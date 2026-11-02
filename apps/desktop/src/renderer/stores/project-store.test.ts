@@ -2,6 +2,32 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { useProjectStore } from "@/stores/project-store";
 
 describe("useProjectStore", () => {
+  it("retains legacy author entries and separate reviewer recents across hydration", async () => {
+    const store = useProjectStore.getState();
+    store.addRecentProject("/paper");
+    store.setRecentProjectLastActiveFile("/paper", "main.tex");
+    store.addRecentProject("/paper", "reviewer");
+    store.setRecentProjectLastActiveFile("/paper", "paper.pdf", "reviewer");
+    const saved = localStorage.getItem("catalex-projects")!;
+    useProjectStore.setState({ recentProjects: [] });
+    localStorage.setItem("catalex-projects", saved);
+    await useProjectStore.persist.rehydrate();
+    expect(
+      useProjectStore
+        .getState()
+        .recentProjects.map((entry) => [
+          entry.role ?? "author",
+          entry.lastActiveFile,
+        ]),
+    ).toEqual([
+      ["reviewer", "paper.pdf"],
+      ["author", "main.tex"],
+    ]);
+    store.removeRecentProject("/paper", "reviewer");
+    expect(useProjectStore.getState().recentProjects).toMatchObject([
+      { path: "/paper", lastActiveFile: "main.tex" },
+    ]);
+  });
   beforeEach(() => {
     // Reset the store between tests
     useProjectStore.setState({

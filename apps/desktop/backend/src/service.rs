@@ -932,6 +932,10 @@ async fn dispatch(
         "list_agent_questions" => {
             tokio::task::block_in_place(|| value(agent_questions::list_agent_questions(window)))
         }
+        "project_session_storage" => tokio::task::block_in_place(|| {
+            result(project_storage::resolve_project_storage(&service, &argument::<String>(&args, "projectRoot")?)
+                .map(|paths| json!({"projectId": paths.project_id, "sessionsDir": paths.sessions_dir})))
+        }),
         "open_reviewer_project" => tokio::task::block_in_place(|| {
             result(reviewer_project::open_reviewer_project(
                 service.clone(),
@@ -973,6 +977,9 @@ struct ChannelId {
 pub async fn run() -> Result<(), String> {
     let _ = dotenvy::dotenv();
     let service = ServiceState::from_environment()?;
+    // Only Electron's internal registration commands can establish a window's
+    // context. Ordinary command arguments never select data/cache roots.
+    let mut reviewer_services: HashMap<String, ServiceContext> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut windows: HashMap<String, tokio::task::JoinSet<()>> = HashMap::new();
     while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
@@ -986,13 +993,39 @@ pub async fn run() -> Result<(), String> {
                 continue;
             }
         };
-        if request.command == "__close_window" {
+        if request.command == "__register_reviewer_context" {
+            let registered = if reviewer_services.contains_key(&request.window_id) {
+                Err("Reviewer window is already registered".to_string())
+            } else {
+                match serde_json::from_value::<String>(request.args["projectRoot"].clone()) {
+                    Ok(root) => reviewer_project::reviewer_context(service.clone(), root),
+                    Err(error) => Err(error.to_string()),
+                }.map(|scope| {
+                    reviewer_services.insert(request.window_id.clone(), ServiceState::with_storage(
+                        scope.data_dir.clone(), scope.cache_dir.clone(), service.resource_dir.clone()));
+                    scope
+                })
+            };
+            let message = match registered {
+                Ok(scope) => json!({"id": request.id, "result": scope}),
+                Err(error) => json!({"id": request.id, "error": error}),
+            };
+            write_message(&message)?;
+            continue;
+        }
+        if request.command == "__close_window" || request.command == "__release_reviewer_context" {
             // Abort asynchronous work first so it cannot start another agent
             // after this window's processes have been cleaned up.
             if let Some(mut requests) = windows.remove(&request.window_id) {
                 requests.shutdown().await;
             }
             service.close_window(&request.window_id).await;
+            if let Some(context) = reviewer_services.get(&request.window_id) {
+                context.close_window(&request.window_id).await;
+            }
+            if request.command == "__release_reviewer_context" {
+                reviewer_services.remove(&request.window_id);
+            }
             write_message(&json!({"id": request.id, "result": null}))?;
             continue;
         }
@@ -1002,7 +1035,11 @@ pub async fn run() -> Result<(), String> {
                 eprintln!("Service task failed: {error}");
             }
         }
-        let service = service.clone();
+        let service = if matches!(request.command.as_str(), "open_reviewer_project" | "select_review_main_pdf") {
+            service.clone()
+        } else {
+            reviewer_services.get(&request.window_id).unwrap_or(&service).clone()
+        };
         requests.spawn(async move {
             if request.binary_response && request.command == "compile_latex" {
                 let response = compile_pdf(
@@ -1042,6 +1079,9 @@ pub async fn run() -> Result<(), String> {
     let mut cleanup = tokio::task::JoinSet::new();
     for (window, mut requests) in windows {
         requests.shutdown().await;
+        if let Some(context) = reviewer_services.get(&window) {
+            context.close_window(&window).await;
+        }
         let service = service.clone();
         cleanup.spawn(async move {
             service.close_window(&window).await;
@@ -1050,6 +1090,10 @@ pub async fn run() -> Result<(), String> {
     while cleanup.join_next().await.is_some() {}
     crate::claude::kill_all_processes(&service.claude).await;
     crate::latex::cleanup_all_builds(&service.latex).await;
+    for context in reviewer_services.values() {
+        crate::claude::kill_all_processes(&context.claude).await;
+        crate::latex::cleanup_all_builds(&context.latex).await;
+    }
     Ok(())
 }
 

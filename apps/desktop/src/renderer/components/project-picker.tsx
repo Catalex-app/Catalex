@@ -30,6 +30,7 @@ import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -51,6 +52,15 @@ import {
 import { cn } from "@/lib/utils";
 import { getElementFromNativeDropPosition } from "@/lib/desktop/native-drop";
 import { detectTexlive, type TexliveStatus } from "@/lib/latex-compiler";
+import { projectKey, type ProjectRole } from "../../project-role";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 
 function formatRecentProjectTimestamp(lastOpened: number) {
   const date = new Date(lastOpened);
@@ -143,6 +153,8 @@ function useSetupGuidance<T extends string>(status: T) {
 }
 
 export function ProjectPicker() {
+  const [pendingFolder, setPendingFolder] = useState<string | null>(null);
+  const [openingRole, setOpeningRole] = useState(false);
   const [trashProject, setTrashProject] = useState<{
     name: string;
     path: string;
@@ -357,14 +369,18 @@ export function ProjectPicker() {
       title: "Open Project Folder",
     });
     if (selected) {
-      await handleOpenRecent(selected);
+      setPendingFolder(selected);
     }
   };
 
-  const handleOpenRecent = async (path: string) => {
+  const handleOpenRecent = async (
+    path: string,
+    role: ProjectRole = "author",
+  ) => {
     try {
-      await openProject(path);
-      addRecentProject(path);
+      if (role === "reviewer") await invoke("desktop:reviewer:open", { path });
+      else await openProject(path);
+      addRecentProject(path, role);
     } catch (error) {
       toast.error(String(error instanceof Error ? error.message : error));
     }
@@ -556,52 +572,63 @@ export function ProjectPicker() {
                 {recentProjects.length === 0 ? (
                   <EmptyRecentProjects />
                 ) : (
-                  <table className="grid w-full grid-cols-[minmax(0,1fr)_min(calc(30%_-_1.95rem),18rem)_max-content] gap-y-1 px-3 text-sm">
-                    <thead className="sticky top-0 z-10 col-span-3 grid grid-cols-subgrid bg-transparent">
-                      <tr className="col-span-3 grid grid-cols-subgrid text-muted-foreground">
+                  <table className="grid w-full grid-cols-[minmax(0,1fr)_max-content_min(calc(30%_-_1.95rem),18rem)_max-content] gap-y-1 px-3 text-sm">
+                    <thead className="sticky top-0 z-10 col-span-4 grid grid-cols-subgrid bg-transparent">
+                      <tr className="col-span-4 grid grid-cols-subgrid text-muted-foreground">
                         {(
                           [
                             ["name", "Title"],
+                            ["role", "Role"],
                             ["lastOpened", "Last Modified"],
                           ] as const
-                        ).map(([column, label]) => (
-                          <th
-                            key={column}
-                            scope="col"
-                            aria-sort={
-                              projectSort.column === column
-                                ? projectSort.direction
-                                : "none"
-                            }
-                            className="px-5 py-3 text-left font-medium"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleProjectSort(column)}
-                              className={cn(
-                                "inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                projectSort.column === column &&
-                                  "text-foreground",
-                              )}
+                        ).map(([column, label]) =>
+                          column === "role" ? (
+                            <th
+                              key={column}
+                              scope="col"
+                              className="px-5 py-3 text-left font-medium"
                             >
-                              {label}
-                              {projectSort.column === column &&
-                                (projectSort.direction === "ascending" ? (
-                                  <ArrowUpIcon
-                                    className="size-3"
-                                    strokeWidth={3}
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <ArrowDownIcon
-                                    className="size-3"
-                                    strokeWidth={3}
-                                    aria-hidden="true"
-                                  />
-                                ))}
-                            </button>
-                          </th>
-                        ))}
+                              Role
+                            </th>
+                          ) : (
+                            <th
+                              key={column}
+                              scope="col"
+                              aria-sort={
+                                projectSort.column === column
+                                  ? projectSort.direction
+                                  : "none"
+                              }
+                              className="px-5 py-3 text-left font-medium"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleProjectSort(column)}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                  projectSort.column === column &&
+                                    "text-foreground",
+                                )}
+                              >
+                                {label}
+                                {projectSort.column === column &&
+                                  (projectSort.direction === "ascending" ? (
+                                    <ArrowUpIcon
+                                      className="size-3"
+                                      strokeWidth={3}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <ArrowDownIcon
+                                      className="size-3"
+                                      strokeWidth={3}
+                                      aria-hidden="true"
+                                    />
+                                  ))}
+                              </button>
+                            </th>
+                          ),
+                        )}
                         <th className="whitespace-nowrap px-5 py-3 text-center font-medium">
                           Actions
                         </th>
@@ -610,14 +637,18 @@ export function ProjectPicker() {
                     <tbody className="contents">
                       {sortedProjects.map((project) => {
                         const occupied =
-                          !!projectOwners[project.path] &&
-                          projectOwners[project.path] !==
-                            window.catalex?.windowId;
+                          !!projectOwners[
+                            projectKey(project.path, project.role)
+                          ] &&
+                          projectOwners[
+                            projectKey(project.path, project.role)
+                          ] !== window.catalex?.windowId;
                         return (
                           <tr
-                            key={project.path}
-                            className="group col-span-3 grid grid-cols-subgrid"
+                            key={projectKey(project.path, project.role)}
+                            className="group col-span-4 grid grid-cols-subgrid"
                             data-project-path={project.path}
+                            data-project-role={project.role ?? "author"}
                             data-occupied={occupied}
                           >
                             <td className="min-w-0 rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 align-middle transition-colors group-hover:border-border/60 group-hover:border-r-0">
@@ -631,12 +662,18 @@ export function ProjectPicker() {
                                   }
                                   onClick={() => {
                                     if (!occupied) {
-                                      void handleOpenRecent(project.path);
+                                      void handleOpenRecent(
+                                        project.path,
+                                        project.role,
+                                      );
                                       return;
                                     }
                                     void invoke<boolean>(
                                       "desktop:project:focus",
-                                      { path: project.path },
+                                      {
+                                        path: project.path,
+                                        role: project.role,
+                                      },
                                     )
                                       .then((focused) => {
                                         if (!focused)
@@ -658,6 +695,19 @@ export function ProjectPicker() {
                                 </button>
                               </Hint>
                             </td>
+                            <td className="flex items-center border-transparent border-y bg-background px-5 py-3 transition-colors group-hover:border-border/60">
+                              <Badge
+                                variant={
+                                  project.role === "reviewer"
+                                    ? "outline"
+                                    : "secondary"
+                                }
+                              >
+                                {project.role === "reviewer"
+                                  ? "Reviewer"
+                                  : "Author"}
+                              </Badge>
+                            </td>
                             <td className="border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">
                               {occupied ? (
                                 <span className="text-orange-600 dark:text-orange-400">
@@ -676,7 +726,10 @@ export function ProjectPicker() {
                                   className="opacity-70 transition-opacity disabled:opacity-30 enabled:group-hover:opacity-100"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    removeRecentProject(project.path);
+                                    removeRecentProject(
+                                      project.path,
+                                      project.role,
+                                    );
                                   }}
                                   aria-label={`Remove ${project.name}`}
                                 >
@@ -711,12 +764,51 @@ export function ProjectPicker() {
       <ProjectTrashDialog
         project={trashProject}
         onClose={() => setTrashProject(null)}
-        onTrashed={removeRecentProject}
+        onTrashed={(path) => {
+          removeRecentProject(path);
+          removeRecentProject(path, "reviewer");
+        }}
       />
       <BlankProjectDialog
         open={showBlankProjectDialog}
         onOpenChange={setShowBlankProjectDialog}
       />
+      <Dialog
+        open={pendingFolder !== null}
+        onOpenChange={(open) => {
+          if (!open && !openingRole) setPendingFolder(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Open project as</DialogTitle>
+            <DialogDescription className="truncate">
+              {pendingFolder?.split(/[/\\]/).pop()}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            {(["author", "reviewer"] as const).map((role) => (
+              <Button
+                key={role}
+                variant={role === "author" ? "outline" : "default"}
+                disabled={openingRole}
+                onClick={async () => {
+                  if (!pendingFolder) return;
+                  setOpeningRole(true);
+                  try {
+                    await handleOpenRecent(pendingFolder, role);
+                    setPendingFolder(null);
+                  } finally {
+                    setOpeningRole(false);
+                  }
+                }}
+              >
+                {role === "author" ? "Author" : "Reviewer"}
+              </Button>
+            ))}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <OverleafCloneDialog
         open={showOverleafCloneDialog}
         onOpenChange={setShowOverleafCloneDialog}

@@ -37,12 +37,67 @@ unsupported, or mismatched saved records produce errors; they are not reset.
 This follows the app's existing single native service per profile model, rather
 than promising cross-process storage coordination.
 
+## Opening and isolation
+
+New folders opened from the project picker offer Author or Reviewer. Recent
+entries retain that role; old entries without a role remain author entries and
+keep their existing storage keys. Ownership is exclusive per canonical folder
+and role, so one author and one reviewer window may use the same source folder.
+Trashing source folders and storage maintenance still consider both roles.
+
+Reviewer projects open in a dedicated window with a persistent Electron browser
+partition keyed by the review UUID. This isolates the existing browser-backed
+chat recovery, draft queues, reader preferences, and layout settings without
+rewriting every path-keyed store or migrating author profiles. Reader settings
+start with their normal defaults and remain local to that review.
+
+One native service process continues to serve the whole app. Electron registers
+each reviewer window through the internal `__register_reviewer_context` command
+before loading its renderer. Renderer IPC rejects internal `__` commands, and
+the host derives window identity from the sender. Ordinary command arguments
+cannot select or change storage contexts. Registration cannot rebind an existing
+reviewer window. Closing/reloading cancels the correct context's operations;
+closing the window releases registration after cleanup.
+
+The registered context has fresh domain service state with data rooted under
+`reviewer/reviews/<review-id>/runtime-data` and a separate app-managed cache.
+Existing session/comment/draft implementations run against these roots. The
+host obtains checkpoint/attachment directories from the selected native context
+through `project_session_storage`, rather than reconstructing author paths.
+Workspace recovery files and cross-window notifications are scoped to the same
+review. Native broadcasts carry their storage context so author annotations
+cannot be delivered as reviewer annotation updates or vice versa.
+
+Reviewer source filesystem mutations, source Git/history restoration, and
+author agent execution are unavailable in this initial opening screen. PDF
+export must target outside the source folder. Opening a supporting PDF changes
+only the viewed document; it does not change the main-paper binding. Missing
+papers produce an error with Retry while retaining the saved review identity.
+
+Author cache/history/agent cleanup preserves reviewer records. Full project
+data cleanup refuses a project containing reviewer data rather than deleting
+it silently. A dedicated reviewer-deletion flow remains future work.
+
 ## Remaining integration
 
-The foundation does not yet expose reviewer mode in project opening or connect
-review records to chat, annotations, or agents. Next steps are mode-aware recent
-projects and window ownership; PDF/main-paper selection; the mirrored reviewer
-layout using existing visual primitives; durable HAD step/sub-point state;
-evidence tools and constrained agents; and editable review plus deliberation
-trace outputs. Reuse agent sandbox infrastructure with a protected source
-folder and review-owned writable workspace.
+The opening screen reuses the existing PDF preview. The mirrored PDF/chat/right
+sidebar layout, annotation UI, guided HAD step/sub-point orchestration, evidence
+tools, constrained agents, and editable review plus deliberation trace outputs
+remain subsequent slices. The independent chat/comment storage is ready but
+those reviewer controls are not yet exposed. Reuse agent sandbox infrastructure
+with a protected source folder and review-owned writable workspace.
+
+## Verification
+
+Native process tests in `backend/tests/reviewer_persistence.rs` exercise stable
+review identity and host-registered context isolation across process restarts.
+Ownership, recent-project persistence, and managed-storage category boundaries
+also have focused module tests.
+
+For the actual renderer/preload/Electron/native flow, build the development
+Electron main/preload, bridge, and native service; start Vite at port 5173; then
+run `node apps/desktop/e2e/electron/reviewer-opening-smoke.mjs`. Override
+`CATALEX_DEV_URL` if necessary. The check uses a disposable profile and sample
+PDFs, exercises both window roles, verifies chat/annotation/event isolation and
+denied internal/source-write operations, and restarts the full application.
+Screenshots are saved under `output/playwright/electron/reviewer-opening/`.

@@ -998,17 +998,19 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
 
       // Initialize history system early so snapshots work before the panel is opened
       const historyStore = useHistoryStore.getState();
-      historyStore
-        .init(rootPath)
-        .then(() => historyStore.loadSnapshots(rootPath))
-        .catch((err) => {
-          log.error("Failed to initialize history", { error: String(err) });
+      if (window.catalex?.projectRole !== "reviewer")
+        historyStore
+          .init(rootPath)
+          .then(() => historyStore.loadSnapshots(rootPath))
+          .catch((err) => {
+            log.error("Failed to initialize history", { error: String(err) });
+          });
+      if (window.catalex?.projectRole !== "reviewer")
+        recoverLatestAgentWorkspace(rootPath).catch((error) => {
+          log.error("Failed to recover isolated agent workspace", {
+            error: String(error),
+          });
         });
-      recoverLatestAgentWorkspace(rootPath).catch((error) => {
-        log.error("Failed to recover isolated agent workspace", {
-          error: String(error),
-        });
-      });
       activeProjectLease = pendingLease;
       pendingLease = null;
     } finally {

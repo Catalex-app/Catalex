@@ -28,10 +28,22 @@ impl ServiceState {
                 .map(PathBuf::from)
                 .ok_or_else(|| format!("Missing service environment variable {name}"))
         }
-        Ok(Arc::new(Self {
-            data_dir: directory("CATALEX_DATA_DIR")?,
-            cache_dir: directory("CATALEX_CACHE_DIR")?,
-            resource_dir: directory("CATALEX_RESOURCE_DIR")?,
+        Ok(Self::with_storage(
+            directory("CATALEX_DATA_DIR")?,
+            directory("CATALEX_CACHE_DIR")?,
+            directory("CATALEX_RESOURCE_DIR")?,
+        ))
+    }
+
+    pub fn with_storage(
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        resource_dir: PathBuf,
+    ) -> ServiceContext {
+        Arc::new(Self {
+            data_dir,
+            cache_dir,
+            resource_dir,
             claude: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
@@ -41,12 +53,12 @@ impl ServiceState {
             project_files: Default::default(),
             questions: Default::default(),
             zotero: Default::default(),
-        }))
+        })
     }
 
     /// Events without a window ID are broadcast by Electron to all windows.
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
-        write_message(&json!({"event": event, "payload": payload}))
+        write_message(&json!({"event": event, "payload": payload, "storageContext": self.data_dir}))
     }
 
     pub async fn close_window(&self, window_id: &str) {

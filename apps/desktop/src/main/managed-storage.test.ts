@@ -58,6 +58,17 @@ afterEach(async () => {
 });
 
 describe("managed project storage", () => {
+  it("protects reviewer records from full author cleanup and retains them during category cleanup", async () => {
+    const review = path.join(entry, "reviewer/reviews/paper/review.json");
+    await write(review, '{"id":"keep-review"}');
+    await expect(storage.clear(id, "all")).rejects.toThrow("reviewer data");
+    for (const action of ["cache", "agent", "history"] as const)
+      await storage.clear(id, action);
+    expect(await fs.readFile(review, "utf8")).toBe('{"id":"keep-review"}');
+    expect(await fs.readFile(path.join(source, "main.tex"), "utf8")).toBe(
+      "source content",
+    );
+  });
   it.each([
     "cache",
     "history",

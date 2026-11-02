@@ -93,6 +93,9 @@ function configureDependencies() {
           env: environment,
         });
         if (result.status === 0) prefixes.push(result.stdout.trim());
+        // Homebrew may resolve a renamed formula to a newer, uninstalled
+        // version. Its existing opt alias still points to the installed one.
+        prefixes.push(path.join(prefix, "opt", formula));
       }
       prependPaths(
         "PKG_CONFIG_PATH",

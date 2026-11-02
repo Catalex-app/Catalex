@@ -46,6 +46,45 @@ struct ReviewerStorage {
     source_project_id: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewerContext {
+    pub project: ReviewerProject,
+    pub project_root: PathBuf,
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+}
+
+/// Called during host-only window registration, never to select a context from
+/// ordinary renderer request arguments. All roots are derived from saved IDs.
+pub fn reviewer_context(
+    app: ServiceContext,
+    project_root: String,
+) -> Result<ReviewerContext, String> {
+    let _guard = REVIEWER_LOCK
+        .lock()
+        .map_err(|_| "Reviewer storage lock is poisoned")?;
+    let storage = ReviewerStorage::resolve(&app, &project_root)?;
+    let project = storage.open()?;
+    let data_dir = storage
+        .root
+        .join("reviews")
+        .join(&project.review.id)
+        .join("runtime-data");
+    let cache_dir = app
+        .cache_dir
+        .join("projects")
+        .join(&storage.source_project_id)
+        .join("reviewer")
+        .join(&project.review.id);
+    Ok(ReviewerContext {
+        project,
+        project_root: storage.source,
+        data_dir,
+        cache_dir,
+    })
+}
+
 impl ReviewerStorage {
     fn resolve(app: &ServiceContext, project_root: &str) -> Result<Self, String> {
         let source = fs::canonicalize(project_root).map_err(|e| e.to_string())?;

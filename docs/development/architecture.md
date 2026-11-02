@@ -32,7 +32,9 @@ importing native shell plugins. Browser harnesses implement the same boundary.
 | `scripts/build-electron.mjs`, `scripts/dev-electron.mjs` | Electron source bundling and development launch |
 | `electron-builder.cjs` | Application files, native/bridge resources, platform artifact targets |
 
-One Rust service runs per Electron application. Requests are
+One Rust service runs per Electron application. Reviewer windows use isolated
+domain contexts inside that service, registered by the Electron host before
+renderer startup; see [reviewer mode](reviewer-mode.md). Requests are
 `{id, windowId, command, args}`; replies contain `{id, result}` or `{id, error}`.
 Events contain `{windowId, event, payload}`, with no `windowId` for broadcasts.
 Electron derives the window identity from the IPC sender. Rust writes protocol

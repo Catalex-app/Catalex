@@ -48,6 +48,30 @@ import { PdfSnapshots } from "./pdf-snapshots";
 import { RENDERER_CSP } from "./security";
 import { ReleaseUpdates } from "./release-updates";
 import { UpdateService } from "./update-service";
+import { projectKey, projectRole } from "../project-role";
+
+interface ReviewerWindowContext {
+  projectRoot: string;
+  project: {
+    id: string;
+    sourceProjectId: string;
+    review: {
+      id: string;
+      version: 1;
+      reviewerProjectId: string;
+      revision: number;
+      mainPdf: string | null;
+    };
+  };
+  dataDir: string;
+  cacheDir: string;
+}
+const reviewerWindows = new Map<string, ReviewerWindowContext>();
+const reviewerRecovery = new Map<string, WorkspaceStateStorage>();
+const openingReviewers = new Map<string, Promise<string>>();
+const closingReviewers = new Map<string, Promise<void>>();
+const reviewerSessions = new Set<string>();
+let initializeReviewerSession: (target: Electron.Session) => void;
 
 const exec = promisify(execFile);
 const releaseUpdates = new ReleaseUpdates(
@@ -73,7 +97,7 @@ const isolatedProfile = process.env.CATALEX_USER_DATA_DIR;
 if (isolatedProfile) app.setPath("userData", path.resolve(isolatedProfile));
 else
   app.setPath("userData", path.join(app.getPath("appData"), PROFILE_DIRECTORY));
-const workspaceState = new WorkspaceStateStorage(
+const defaultWorkspaceState = new WorkspaceStateStorage(
   path.join(app.getPath("userData"), "workspace-state"),
 );
 app.setName(PRODUCT_NAME);
@@ -181,6 +205,14 @@ async function createWindow(id: string, query = "") {
   }
   const settings = id === "settings";
   const debug = id === "debug";
+  const reviewer = reviewerWindows.get(id);
+  const partition = reviewer
+    ? `persist:reviewer-${reviewer.project.review.id}`
+    : undefined;
+  if (partition && !reviewerSessions.has(partition)) {
+    initializeReviewerSession(session.fromPartition(partition));
+    reviewerSessions.add(partition);
+  }
   const win = new BrowserWindow({
     title: settings ? "" : debug ? `${PRODUCT_NAME} — Debug` : PRODUCT_NAME,
     width: settings ? 720 : debug ? 560 : 1400,
@@ -203,7 +235,11 @@ async function createWindow(id: string, query = "") {
       nodeIntegration: false,
       sandbox: true,
       backgroundThrottling: false,
-      additionalArguments: [`--catalex-window=${id}`],
+      ...(partition ? { partition } : {}),
+      additionalArguments: [
+        `--catalex-window=${id}`,
+        `--catalex-role=${reviewer ? "reviewer" : "author"}`,
+      ],
     },
   });
   windows.set(id, win);
@@ -238,6 +274,19 @@ async function createWindow(id: string, query = "") {
     closeHandlers.delete(win.id);
     approvedClose.delete(win.id);
     cleanupWindowProjects(id);
+    if (reviewerWindows.has(id)) {
+      const closing = (projectCleanup.get(id) ?? Promise.resolve()).then(
+        async () => {
+          await service.request(id, "__release_reviewer_context", {});
+          reviewerWindows.delete(id);
+          reviewerRecovery.delete(id);
+        },
+      );
+      closingReviewers.set(id, closing);
+      void closing.finally(() => {
+        if (closingReviewers.get(id) === closing) closingReviewers.delete(id);
+      });
+    }
   });
   win.once("ready-to-show", () => {
     if (!settings && !debug) win.maximize();
@@ -284,9 +333,110 @@ async function hostCommand(
   command: string,
   args: Record<string, any>,
 ): Promise<Reply> {
+  const reviewer = reviewerWindows.get(windowId(win));
+  const workspaceState =
+    reviewerRecovery.get(windowId(win)) ?? defaultWorkspaceState;
+  if (
+    reviewer &&
+    (command.startsWith("desktop:storage:") ||
+      [
+        "desktop:shell:trash",
+        "desktop:project:trash",
+        "list_claude_sessions",
+        "load_session_history",
+      ].includes(command))
+  )
+    throw new Error("This action is unavailable in reviewer mode.");
+  if (
+    reviewer &&
+    command.startsWith("desktop:fs:") &&
+    !["readTextFile", "readFile", "readDir", "exists", "stat"].includes(
+      command.slice(11),
+    )
+  )
+    throw new Error("Reviewer source files are read-only.");
+  if (
+    reviewer &&
+    (command.startsWith("git_") ||
+      command.startsWith("execute_") ||
+      [
+        "save_file_if_unchanged",
+        "export_markdown_pdf_native",
+        "history_restore",
+        "apply_agent_workspace",
+        "rename_project_path",
+      ].includes(command))
+  )
+    throw new Error("Source editing is unavailable in reviewer mode.");
   if (command.startsWith("desktop:fs:"))
     return { result: await filesystemCommand(files, command.slice(11), args) };
   switch (command) {
+    case "desktop:reviewer:context": {
+      if (!reviewer) throw new Error("This is not a reviewer window.");
+      const reply = await service.request(
+        windowId(win),
+        "open_reviewer_project",
+        { projectRoot: reviewer.projectRoot },
+      );
+      if ("error" in reply) return reply;
+      return {
+        result: { projectRoot: reviewer.projectRoot, project: reply.result },
+      };
+    }
+    case "desktop:reviewer:open": {
+      if (reviewer)
+        throw new Error("Open reviewer projects from the project picker.");
+      const root = await fs.realpath(await files.check(args.path));
+      const pending = openingReviewers.get(root);
+      if (pending) return { result: await pending };
+      const opening = (async () => {
+        const opened = await service.request(
+          windowId(win),
+          "open_reviewer_project",
+          { projectRoot: root },
+        );
+        if ("error" in opened) throw new Error(String(opened.error));
+        const project = opened.result as ReviewerWindowContext["project"];
+        if (!/^[0-9a-f-]{36}$/i.test(project?.id ?? ""))
+          throw new Error("Invalid reviewer project identity.");
+        const id = `reviewer-${project.id}`;
+        await closingReviewers.get(id);
+        if (windows.has(id)) {
+          await createWindow(id);
+          return id;
+        }
+        const registered = await service.request(
+          id,
+          "__register_reviewer_context",
+          { projectRoot: root },
+        );
+        if ("error" in registered) throw new Error(String(registered.error));
+        const context = registered.result as ReviewerWindowContext;
+        reviewerWindows.set(id, context);
+        reviewerRecovery.set(
+          id,
+          new WorkspaceStateStorage(
+            path.join(context.dataDir, "workspace-state"),
+          ),
+        );
+        try {
+          await createWindow(id, "?reviewer=1");
+        } catch (error) {
+          await service.request(id, "__release_reviewer_context", {});
+          reviewerWindows.delete(id);
+          reviewerRecovery.delete(id);
+          throw error;
+        }
+        return id;
+      })();
+      openingReviewers.set(root, opening);
+      try {
+        return { result: await opening };
+      } finally {
+        if (openingReviewers.get(root) === opening)
+          openingReviewers.delete(root);
+      }
+    }
     case "desktop:pdf:open":
       return {
         result: await pdfSnapshots.copy(
@@ -298,6 +448,19 @@ async function hostCommand(
       await pdfSnapshots.release(windowId(win), args.id);
       return { result: null };
     case "desktop:pdf:export":
+      if (
+        reviewer &&
+        isWithin(
+          reviewer.projectRoot,
+          path.join(
+            await fs.realpath(path.dirname(await files.check(args.path))),
+            path.basename(args.path),
+          ),
+        )
+      )
+        throw new Error(
+          "Reviewer source files are read-only. Export outside the source folder.",
+        );
       await pdfSnapshots.export(
         windowId(win),
         args.id,
@@ -349,7 +512,12 @@ async function hostCommand(
       });
       if (command.endsWith(":write")) {
         for (const other of windows.values()) {
-          if (other !== win && !other.isDestroyed())
+          if (
+            other !== win &&
+            !other.isDestroyed() &&
+            reviewerWindows.get(windowId(other))?.project.review.id ===
+              reviewer?.project.review.id
+          )
             other.webContents.send("desktop:event", {
               event: "workspace-state-changed",
               payload: { key: args.key },
@@ -372,22 +540,17 @@ async function hostCommand(
       );
       const reply = await service.request(
         windowId(win),
-        "prepare_project_storage",
+        "project_session_storage",
         { projectRoot },
       );
       if ("error" in reply) throw new Error(String(reply.error));
+      const storage = reply.result as { sessionsDir?: string };
       if (
-        typeof reply.result !== "string" ||
-        !/^[a-f0-9-]+$/i.test(reply.result)
+        typeof storage?.sessionsDir !== "string" ||
+        !path.isAbsolute(storage.sessionsDir)
       )
         throw new Error("Invalid project storage ID.");
-      const directory = path.join(
-        managedStorage.dataPath,
-        "projects",
-        reply.result,
-        "sessions",
-        "checkpoints",
-      );
+      const directory = path.join(storage.sessionsDir, "checkpoints");
       const previous = chatCheckpointWrites.get(directory) ?? Promise.resolve();
       const operation = previous
         .catch(() => {})
@@ -473,22 +636,17 @@ async function hostCommand(
         async () => {
           const reply = await service.request(
             windowId(win),
-            "prepare_project_storage",
+            "project_session_storage",
             { projectRoot },
           );
           if ("error" in reply) throw new Error(String(reply.error));
+          const storage = reply.result as { sessionsDir?: string };
           if (
-            typeof reply.result !== "string" ||
-            !/^[a-f0-9-]+$/i.test(reply.result)
+            typeof storage?.sessionsDir !== "string" ||
+            !path.isAbsolute(storage.sessionsDir)
           )
             throw new Error("Invalid project storage ID.");
-          const directory = path.join(
-            managedStorage.dataPath,
-            "projects",
-            reply.result,
-            "sessions",
-            "media",
-          );
+          const directory = path.join(storage.sessionsDir, "media");
           await fs.mkdir(directory, { recursive: true });
           return directory;
         },
@@ -504,7 +662,12 @@ async function hostCommand(
       const projectPath = await files.check(args.path);
       if (win.isDestroyed())
         throw new Error("The requesting window has closed.");
-      const token = await projectOwnership.acquire(projectPath, id, generation);
+      const token = await projectOwnership.acquire(
+        projectPath,
+        id,
+        generation,
+        reviewer ? "reviewer" : "author",
+      );
       if (win.isDestroyed()) {
         projectOwnership.release(token, id);
         throw new Error("The requesting window has closed.");
@@ -540,19 +703,35 @@ async function hostCommand(
         !args.paths.every((p: unknown) => typeof p === "string")
       )
         throw new Error("Project paths are required.");
+      if (
+        args.projects !== undefined &&
+        (!Array.isArray(args.projects) ||
+          args.projects.length > 100 ||
+          !args.projects.every(
+            (entry: any) => entry && typeof entry.path === "string",
+          ))
+      )
+        throw new Error("Project identities are required.");
       const owners = await Promise.all(
-        args.paths.map(async (p: string) => [
-          p,
-          await files
-            .check(p)
-            .then((checked) => projectOwnership.owner(checked))
-            .catch(() => null),
-        ]),
+        (args.projects ?? args.paths.map((path: string) => ({ path }))).map(
+          async (entry: { path: string; role?: unknown }) => [
+            projectKey(entry.path, projectRole(entry.role)),
+            await files
+              .check(entry.path)
+              .then((checked) =>
+                projectOwnership.owner(checked, projectRole(entry.role)),
+              )
+              .catch(() => null),
+          ],
+        ),
       );
       return { result: Object.fromEntries(owners) };
     }
     case "desktop:project:focus": {
-      const owner = await projectOwnership.owner(await files.check(args.path));
+      const owner = await projectOwnership.owner(
+        await files.check(args.path),
+        projectRole(args.role),
+      );
       const target = owner ? windows.get(owner) : undefined;
       if (!target || target.isDestroyed()) return { result: false };
       if (target.isMinimized()) target.restore();
@@ -883,7 +1062,11 @@ async function start() {
     },
     (event) => {
       for (const [id, win] of windows)
-        if (!event.windowId || event.windowId === id)
+        if (
+          (!event.windowId || event.windowId === id) &&
+          (!event.storageContext ||
+            event.storageContext === (reviewerWindows.get(id)?.dataDir ?? data))
+        )
           send(win, event.event, event.payload);
     },
     (message) => {
@@ -895,56 +1078,73 @@ async function start() {
         );
     },
   );
-  protocol.handle(APP_PROTOCOL, async (request) => {
-    const url = new URL(request.url);
-    const filename = path.resolve(
-      rendererRoot,
-      `.${decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname)}`,
+  initializeReviewerSession = (target) => {
+    target.setPermissionRequestHandler((contents, permission, callback) =>
+      callback(
+        !!contents &&
+          [...windows.values()].some((win) => win.webContents === contents) &&
+          permission === "clipboard-sanitized-write",
+      ),
     );
-    if (url.host !== "app" || !isWithin(rendererRoot, filename))
-      return new Response("Not found", { status: 404 });
-    const response = await net.fetch(pathToFileURL(filename).toString());
-    response.headers.set("Content-Security-Policy", RENDERER_CSP);
-    return response;
-  });
-  protocol.handle(ASSET_PROTOCOL, async (request) => {
-    try {
+    target.setPermissionCheckHandler(
+      (contents, permission) =>
+        !!contents &&
+        [...windows.values()].some((win) => win.webContents === contents) &&
+        permission === "clipboard-sanitized-write",
+    );
+    const protocol = target.protocol;
+    protocol.handle(APP_PROTOCOL, async (request) => {
       const url = new URL(request.url);
-      if (url.host === "pdf") {
-        const origin = developmentUrl
-          ? new URL(developmentUrl).origin
-          : `${APP_PROTOCOL}://app`;
-        const response =
-          request.method === "OPTIONS"
-            ? new Response(null, { status: 204 })
-            : await pdfSnapshots.respond(request);
-        response.headers.set("Access-Control-Allow-Origin", origin);
+      const filename = path.resolve(
+        rendererRoot,
+        `.${decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname)}`,
+      );
+      if (url.host !== "app" || !isWithin(rendererRoot, filename))
+        return new Response("Not found", { status: 404 });
+      const response = await net.fetch(pathToFileURL(filename).toString());
+      response.headers.set("Content-Security-Policy", RENDERER_CSP);
+      return response;
+    });
+    protocol.handle(ASSET_PROTOCOL, async (request) => {
+      try {
+        const url = new URL(request.url);
+        if (url.host === "pdf") {
+          const origin = developmentUrl
+            ? new URL(developmentUrl).origin
+            : `${APP_PROTOCOL}://app`;
+          const response =
+            request.method === "OPTIONS"
+              ? new Response(null, { status: 204 })
+              : await pdfSnapshots.respond(request);
+          response.headers.set("Access-Control-Allow-Origin", origin);
+          response.headers.set(
+            "Access-Control-Allow-Methods",
+            "GET, POST, DELETE, OPTIONS",
+          );
+          return response;
+        }
+        if (url.host !== "local") throw new Error("Invalid asset host");
+        const filename = await files.check(
+          decodeURIComponent(url.pathname.slice(1)),
+        );
+        const response = await net.fetch(pathToFileURL(filename).toString());
         response.headers.set(
-          "Access-Control-Allow-Methods",
-          "GET, POST, DELETE, OPTIONS",
+          "Access-Control-Allow-Origin",
+          developmentUrl
+            ? new URL(developmentUrl).origin
+            : `${APP_PROTOCOL}://app`,
+        );
+        response.headers.set(
+          "Content-Security-Policy",
+          "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
         );
         return response;
+      } catch {
+        return new Response("Not found", { status: 404 });
       }
-      if (url.host !== "local") throw new Error("Invalid asset host");
-      const filename = await files.check(
-        decodeURIComponent(url.pathname.slice(1)),
-      );
-      const response = await net.fetch(pathToFileURL(filename).toString());
-      response.headers.set(
-        "Access-Control-Allow-Origin",
-        developmentUrl
-          ? new URL(developmentUrl).origin
-          : `${APP_PROTOCOL}://app`,
-      );
-      response.headers.set(
-        "Content-Security-Policy",
-        "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
-      );
-      return response;
-    } catch {
-      return new Response("Not found", { status: 404 });
-    }
-  });
+    });
+  };
+  initializeReviewerSession(session.defaultSession);
   ipcMain.handle("desktop:invoke", async (event, command, args) => {
     try {
       const win = trustedSender(event);
@@ -1049,6 +1249,9 @@ let serviceStopped = false;
 app.on("will-quit", (event) => {
   // Renderer close handlers have finished their final chat/settings writes.
   if (app.isReady()) session.defaultSession.flushStorageData();
+  if (app.isReady())
+    for (const partition of reviewerSessions)
+      session.fromPartition(partition).flushStorageData();
   if (!service || serviceStopped) return;
   event.preventDefault();
   void service.close().finally(() => {

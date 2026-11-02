@@ -390,6 +390,10 @@ export class ManagedStorage {
     await this.ownership.withStorageMaintenance(entry.paths, async () => {
       const data = await this.projectDirectory(this.dataPath, id);
       const cache = await this.projectDirectory(this.cachePath, id);
+      if (action === "all" && (await stat(path.join(data, "reviewer"))))
+        throw new Error(
+          "This project has reviewer data. Clear individual author categories to preserve it.",
+        );
       if (
         (action === "history" || action === "agent") &&
         (await hasPrivateAgentStorage(path.join(data, "history.git")))

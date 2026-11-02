@@ -115,3 +115,70 @@ fn review_identity_and_pdf_survive_process_restart_and_window_conflicts() {
     assert_eq!(author["result"], json!([]));
     assert_eq!(std::fs::read_dir(source).unwrap().count(), 1);
 }
+
+#[test]
+fn host_registered_context_keeps_sessions_separate_and_survives_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("paper");
+    std::fs::create_dir(&source).unwrap();
+    let mut service = ServiceProcess::start(profile.path());
+    let registered = service.request(
+        1,
+        "reviewer",
+        "__register_reviewer_context",
+        json!({"projectRoot": source}),
+    );
+    assert!(registered["result"]["dataDir"].is_string(), "{registered}");
+    let rebound = service.request(
+        2,
+        "reviewer",
+        "__register_reviewer_context",
+        json!({"projectRoot": source}),
+    );
+    assert!(rebound["error"]
+        .as_str()
+        .unwrap()
+        .contains("already registered"));
+    let save = |title: &str| json!({"projectPath": source, "sharedSessionId": "same-id", "title": title, "lastProvider": "claude", "providerSessionIds": {}, "messages": []});
+    for (id, window, title) in [
+        (3, "author", "Author discussion"),
+        (4, "reviewer", "Review discussion"),
+    ] {
+        let result = service.request(id, window, "save_shared_session", save(title));
+        assert!(result.get("result").is_some(), "{result}");
+    }
+    let root = json!({"projectPath": source, "reviewerProjectRoot": "spoofed-context"});
+    let author = service.request(5, "author", "list_shared_sessions", root.clone());
+    let reviewer = service.request(6, "reviewer", "list_shared_sessions", root.clone());
+    assert_eq!(author["result"][0]["title"], "Author discussion");
+    assert_eq!(reviewer["result"][0]["title"], "Review discussion");
+    let author_storage = service.request(
+        7,
+        "author",
+        "project_session_storage",
+        json!({"projectRoot": source}),
+    );
+    let reviewer_storage = service.request(
+        8,
+        "reviewer",
+        "project_session_storage",
+        json!({"projectRoot": source}),
+    );
+    assert_ne!(
+        author_storage["result"]["sessionsDir"],
+        reviewer_storage["result"]["sessionsDir"]
+    );
+    drop(service);
+    let mut reopened = ServiceProcess::start(profile.path());
+    let registered_again = reopened.request(
+        1,
+        "reviewer",
+        "__register_reviewer_context",
+        json!({"projectRoot": source}),
+    );
+    assert_eq!(registered_again["result"], registered["result"]);
+    let restored = reopened.request(2, "reviewer", "list_shared_sessions", root);
+    assert_eq!(restored["result"][0]["title"], "Review discussion");
+    let close = reopened.request(3, "reviewer", "__release_reviewer_context", json!({}));
+    assert!(close.get("result").is_some());
+}

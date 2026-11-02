@@ -26,6 +26,7 @@ import {
   useProposedChangesStore,
 } from "@/stores/proposed-changes-store";
 import { ProjectPicker } from "@/components/project-picker";
+import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { HistoryWorkspace } from "@/components/workspace/history-workspace";
 import { WorkspaceLayout } from "@/components/workspace/workspace-layout";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -227,7 +228,9 @@ export function App({ onReady }: { onReady?: () => void }) {
             onRetry={() => closeFailure?.retry()}
             onDiscard={() => closeFailure?.discard()}
           />
-          {!onboardingCompleted ? (
+          {window.catalex?.projectRole === "reviewer" ? (
+            <ReviewerProjectScreen />
+          ) : !onboardingCompleted ? (
             <Onboarding />
           ) : projectRoot ? (
             <WorkspaceWithAgent />

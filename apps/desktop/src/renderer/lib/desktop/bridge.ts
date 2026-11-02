@@ -7,6 +7,7 @@ export interface DesktopBridge {
   listen(event: string, callback: (payload: unknown) => void): () => void;
   emit(event: string, payload?: unknown): Promise<void>;
   windowId: string;
+  projectRole?: "author" | "reviewer";
   platform: string;
   getPathForFile(file: File): string;
 }

@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { ServiceOutput } from "./service-output";
 
 export interface ServiceEvent {
+  storageContext?: string;
   windowId?: string;
   event: string;
   payload: unknown;

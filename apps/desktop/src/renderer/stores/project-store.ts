@@ -1,12 +1,14 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
+import { projectKey, type ProjectRole } from "../../project-role";
 
 interface RecentProject {
   path: string;
   name: string;
   lastOpened: number;
   lastActiveFile?: string;
+  role?: ProjectRole;
 }
 
 interface ProjectState {
@@ -14,9 +16,13 @@ interface ProjectState {
   sidebarWidthsByProject: Record<string, number>;
   setProjectSidebarWidth: (path: string, width: number | null) => void;
   lastProjectFolder: string | null;
-  addRecentProject: (path: string) => void;
-  removeRecentProject: (path: string) => void;
-  setRecentProjectLastActiveFile: (path: string, fileId: string) => void;
+  addRecentProject: (path: string, role?: ProjectRole) => void;
+  removeRecentProject: (path: string, role?: ProjectRole) => void;
+  setRecentProjectLastActiveFile: (
+    path: string,
+    fileId: string,
+    role?: ProjectRole,
+  ) => void;
   setLastProjectFolder: (path: string) => void;
 }
 
@@ -40,15 +46,21 @@ export const useProjectStore = create<ProjectState>()(
 
       setLastProjectFolder: (path) => set({ lastProjectFolder: path }),
 
-      addRecentProject: (path) => {
+      addRecentProject: (path, role = "author") => {
         const name = path.split(/[/\\]/).pop() || path;
         set((state) => {
-          const existing = state.recentProjects.find((p) => p.path === path);
-          const filtered = state.recentProjects.filter((p) => p.path !== path);
+          const key = projectKey(path, role);
+          const existing = state.recentProjects.find(
+            (p) => projectKey(p.path, p.role) === key,
+          );
+          const filtered = state.recentProjects.filter(
+            (p) => projectKey(p.path, p.role) !== key,
+          );
           return {
             recentProjects: [
               {
                 path,
+                ...(role === "reviewer" ? { role } : {}),
                 name,
                 lastOpened: Date.now(),
                 lastActiveFile: existing?.lastActiveFile,
@@ -59,16 +71,18 @@ export const useProjectStore = create<ProjectState>()(
         });
       },
 
-      removeRecentProject: (path) => {
+      removeRecentProject: (path, role = "author") => {
         set((state) => ({
-          recentProjects: state.recentProjects.filter((p) => p.path !== path),
+          recentProjects: state.recentProjects.filter(
+            (p) => projectKey(p.path, p.role) !== projectKey(path, role),
+          ),
         }));
       },
 
-      setRecentProjectLastActiveFile: (path, fileId) => {
+      setRecentProjectLastActiveFile: (path, fileId, role = "author") => {
         set((state) => ({
           recentProjects: state.recentProjects.map((project) =>
-            project.path === path
+            projectKey(project.path, project.role) === projectKey(path, role)
               ? { ...project, lastActiveFile: fileId }
               : project,
           ),

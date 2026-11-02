@@ -13,6 +13,23 @@ afterEach(async () => {
 });
 
 describe("project ownership", () => {
+  it("allows author and reviewer windows for one folder while reserving each role", async () => {
+    const registry = new ProjectOwnership();
+    await registry.acquire(root, "author");
+    await registry.acquire(root, "reviewer", undefined, "reviewer");
+    expect(await registry.owner(root)).toBe("author");
+    expect(await registry.owner(root, "reviewer")).toBe("reviewer");
+    await expect(
+      registry.acquire(root, "second-reviewer", undefined, "reviewer"),
+    ).rejects.toThrow("another window");
+    registry.releaseWindow("author");
+    await expect(registry.trash(root, async () => {})).rejects.toThrow(
+      "Close this project",
+    );
+    await expect(
+      registry.withStorageMaintenance([root], async () => {}),
+    ).rejects.toThrow("Close this project");
+  });
   it("admits exactly one competing window, including a symlink alias", async () => {
     const project = path.join(root, "project");
     const alias = path.join(root, "alias");
