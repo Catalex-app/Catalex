@@ -106,6 +106,7 @@ Tectonic still compiles in a separate subprocess to isolate its global C state.
 | --- | --- |
 | `latex`, `compile_diagnostics`, `verification` | Compilation, source/PDF mapping, and agent verification |
 | `project_storage`, `project_files`, `comments` | Project data, file watching, and persisted comments |
+| `reviewer_project` | Isolated reviewer project identity and persistent default review; see [reviewer mode](reviewer-mode.md) |
 | `agent_workspace`, `shared_sessions`, `agent_questions` | Agent drafts, shared conversation state, and questions |
 | `claude`, `codex`, `workspace_mcp` | Provider processes and the shared MCP service |
 | `history`, `git_conflicts` | Automatic snapshots and user Git workflows |

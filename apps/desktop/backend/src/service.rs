@@ -932,6 +932,21 @@ async fn dispatch(
         "list_agent_questions" => {
             tokio::task::block_in_place(|| value(agent_questions::list_agent_questions(window)))
         }
+        "open_reviewer_project" => tokio::task::block_in_place(|| {
+            result(reviewer_project::open_reviewer_project(
+                service.clone(),
+                argument(&args, "projectRoot")?,
+            ))
+        }),
+        "select_review_main_pdf" => tokio::task::block_in_place(|| {
+            result(reviewer_project::select_review_main_pdf(
+                service.clone(),
+                argument(&args, "projectRoot")?,
+                argument(&args, "reviewId")?,
+                argument(&args, "expectedRevision")?,
+                argument(&args, "mainPdf")?,
+            ))
+        }),
         "prepare_project_storage" => tokio::task::block_in_place(|| {
             result(project_storage::prepare_project_storage(
                 service.clone(),

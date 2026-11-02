@@ -1,0 +1,487 @@
+//! Reviewer data lives beside, never inside, the author's sessions and comments.
+//! One default review is exposed initially. Its UUID already owns the storage
+//! boundary so adding named reviews later does not change that identity.
+use crate::{host::ServiceContext, project_storage::resolve_project_storage};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    sync::Mutex,
+};
+
+const VERSION: u32 = 1;
+static REVIEWER_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewRecord {
+    version: u32,
+    id: String,
+    reviewer_project_id: String,
+    revision: u64,
+    main_pdf: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerManifest {
+    version: u32,
+    id: String,
+    source_project_id: String,
+    default_review_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewerProject {
+    id: String,
+    source_project_id: String,
+    review: ReviewRecord,
+}
+
+struct ReviewerStorage {
+    root: PathBuf,
+    source: PathBuf,
+    source_project_id: String,
+}
+
+impl ReviewerStorage {
+    fn resolve(app: &ServiceContext, project_root: &str) -> Result<Self, String> {
+        let source = fs::canonicalize(project_root).map_err(|e| e.to_string())?;
+        let paths = resolve_project_storage(app, project_root)?;
+        Ok(Self {
+            root: paths.data_dir.join("reviewer"),
+            source,
+            source_project_id: paths.project_id,
+        })
+    }
+
+    fn review_path(&self, id: &str) -> Result<PathBuf, String> {
+        uuid::Uuid::parse_str(id).map_err(|_| "Invalid review ID".to_string())?;
+        Ok(self.root.join("reviews").join(id).join("review.json"))
+    }
+
+    fn open(&self) -> Result<ReviewerProject, String> {
+        let manifest_path = self.root.join("project.json");
+        let manifest = match read_json::<ReviewerManifest>(&manifest_path) {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => {
+                let manifest = ReviewerManifest {
+                    version: VERSION,
+                    id: uuid::Uuid::new_v4().to_string(),
+                    source_project_id: self.source_project_id.clone(),
+                    default_review_id: uuid::Uuid::new_v4().to_string(),
+                };
+                let review = ReviewRecord {
+                    version: VERSION,
+                    id: manifest.default_review_id.clone(),
+                    reviewer_project_id: manifest.id.clone(),
+                    revision: 0,
+                    main_pdf: None,
+                };
+                // Publish the pointer last. An interrupted creation may leave
+                // an orphan, but never an acknowledged project missing its review.
+                write_json(&self.review_path(&review.id)?, &review)?;
+                write_json(&manifest_path, &manifest)?;
+                manifest
+            }
+            Err(error) => return Err(error),
+        };
+        if manifest.version != VERSION {
+            return Err("Unsupported reviewer project version".into());
+        }
+        uuid::Uuid::parse_str(&manifest.id)
+            .map_err(|_| "Invalid reviewer project ID".to_string())?;
+        if manifest.source_project_id != self.source_project_id {
+            return Err("Reviewer project belongs to another source project".into());
+        }
+        let review = read_json::<ReviewRecord>(&self.review_path(&manifest.default_review_id)?)?
+            .ok_or("Saved review is missing; refusing to replace it")?;
+        if review.version != VERSION {
+            return Err("Unsupported review version".into());
+        }
+        if review.id != manifest.default_review_id || review.reviewer_project_id != manifest.id {
+            return Err("Saved review identity does not match its reviewer project".into());
+        }
+        // Do not require the selected PDF to still exist: reopening must retain
+        // review identity and let the UI report a missing/renamed source file.
+        if let Some(pdf) = &review.main_pdf {
+            validate_relative_pdf(pdf)?;
+        }
+        Ok(ReviewerProject {
+            id: manifest.id,
+            source_project_id: self.source_project_id.clone(),
+            review,
+        })
+    }
+
+    fn select_pdf(
+        &self,
+        review_id: &str,
+        expected_revision: u64,
+        main_pdf: &str,
+    ) -> Result<ReviewRecord, String> {
+        let mut review = self.open()?.review;
+        if review.id != review_id {
+            return Err("Review does not belong to this reviewer project".into());
+        }
+        if review.revision != expected_revision {
+            return Err("Review changed in another window; reopen it before saving".into());
+        }
+        validate_relative_pdf(main_pdf)?;
+        let selected = fs::canonicalize(self.source.join(main_pdf))
+            .map_err(|e| format!("Cannot open main PDF: {e}"))?;
+        if !selected.starts_with(&self.source) || !selected.is_file() {
+            return Err("Main PDF must be a file inside the source project".into());
+        }
+        // Store a canonical relative path, so internal symlink aliases cannot
+        // accidentally rebind a review. Never follow a symlink outside the source.
+        let relative = selected
+            .strip_prefix(&self.source)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("Main PDF path is not valid UTF-8")?
+            .replace('\\', "/");
+        validate_relative_pdf(&relative)?;
+        if let Some(existing) = &review.main_pdf {
+            if existing == &relative {
+                return Ok(review);
+            }
+            return Err(
+                "This review already has a main PDF; replacing it is not supported yet".into(),
+            );
+        }
+        let mut header = [0; 5];
+        use std::io::Read;
+        fs::File::open(&selected)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .map_err(|e| format!("Cannot read main PDF: {e}"))?;
+        if &header != b"%PDF-" {
+            return Err("Selected file is not a PDF".into());
+        }
+        review.main_pdf = Some(relative);
+        review.revision = review
+            .revision
+            .checked_add(1)
+            .ok_or("Review revision overflow")?;
+        write_json(&self.review_path(&review.id)?, &review)?;
+        Ok(review)
+    }
+}
+
+fn validate_relative_pdf(value: &str) -> Result<(), String> {
+    let path = Path::new(value);
+    if value.is_empty()
+        || value.contains('\\')
+        || value.contains(':')
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        || !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        return Err("Main PDF must be a project-relative .pdf path".into());
+    }
+    Ok(())
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("Invalid reviewer data at {}: {e}", path.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read reviewer data: {error}")),
+    }
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    fs::create_dir_all(path.parent().ok_or("Reviewer storage has no parent")?)
+        .map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    crate::project_files::replace_file(path, &bytes)
+}
+
+pub fn open_reviewer_project(
+    app: ServiceContext,
+    project_root: String,
+) -> Result<ReviewerProject, String> {
+    let _guard = REVIEWER_LOCK
+        .lock()
+        .map_err(|_| "Reviewer storage lock is poisoned")?;
+    ReviewerStorage::resolve(&app, &project_root)?.open()
+}
+
+pub fn select_review_main_pdf(
+    app: ServiceContext,
+    project_root: String,
+    review_id: String,
+    expected_revision: u64,
+    main_pdf: String,
+) -> Result<ReviewRecord, String> {
+    let _guard = REVIEWER_LOCK
+        .lock()
+        .map_err(|_| "Reviewer storage lock is poisoned")?;
+    ReviewerStorage::resolve(&app, &project_root)?.select_pdf(
+        &review_id,
+        expected_revision,
+        &main_pdf,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(root: &Path) -> ServiceContext {
+        std::sync::Arc::new(crate::host::ServiceState {
+            data_dir: root.join("data"),
+            cache_dir: root.join("cache"),
+            resource_dir: root.join("resources"),
+            claude: Default::default(),
+            codex: Default::default(),
+            pi: Default::default(),
+            latex: Default::default(),
+            verification: Default::default(),
+            comments: Default::default(),
+            project_files: Default::default(),
+            questions: Default::default(),
+            zotero: Default::default(),
+        })
+    }
+
+    fn fixture() -> (tempfile::TempDir, ServiceContext, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("source");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("paper.pdf"), b"%PDF-1.7\nfixture").unwrap();
+        let context = app(temp.path());
+        (temp, context, project.to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn default_review_survives_service_restart_without_touching_author_data() {
+        let (temp, context, root) = fixture();
+        let author = resolve_project_storage(&context, &root).unwrap();
+        fs::create_dir_all(&author.sessions_dir).unwrap();
+        let author_chat = author.sessions_dir.join("author.json");
+        fs::write(&author_chat, b"author-only").unwrap();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        assert_ne!(first.id, author.project_id);
+        assert_ne!(first.id, first.review.id);
+        assert_eq!(first.source_project_id, author.project_id);
+        assert_eq!(first.review.main_pdf, None);
+        let selected = select_review_main_pdf(
+            context,
+            root.clone(),
+            first.review.id,
+            0,
+            "paper.pdf".into(),
+        )
+        .unwrap();
+        let restored = open_reviewer_project(app(temp.path()), root.clone()).unwrap();
+        assert_eq!(restored.id, first.id);
+        assert_eq!(restored.review, selected);
+        assert_eq!(selected.revision, 1);
+        assert_eq!(fs::read(author_chat).unwrap(), b"author-only");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn stale_window_and_other_project_cannot_change_review() {
+        let (temp, context, root) = fixture();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        let selected = select_review_main_pdf(
+            context.clone(),
+            root.clone(),
+            first.review.id.clone(),
+            0,
+            "paper.pdf".into(),
+        )
+        .unwrap();
+        assert!(select_review_main_pdf(
+            context.clone(),
+            root.clone(),
+            first.review.id.clone(),
+            0,
+            "paper.pdf".into()
+        )
+        .unwrap_err()
+        .contains("another window"));
+        assert_eq!(
+            select_review_main_pdf(
+                context.clone(),
+                root.clone(),
+                first.review.id.clone(),
+                1,
+                "paper.pdf".into()
+            )
+            .unwrap(),
+            selected
+        );
+        let other = temp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        assert!(select_review_main_pdf(
+            context.clone(),
+            other.to_str().unwrap().into(),
+            first.review.id.clone(),
+            1,
+            "paper.pdf".into()
+        )
+        .unwrap_err()
+        .contains("does not belong"));
+        assert_eq!(
+            open_reviewer_project(context, root).unwrap().review,
+            selected
+        );
+    }
+
+    #[test]
+    fn invalid_selections_do_not_bind_review() {
+        let (_temp, context, root) = fixture();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        fs::write(Path::new(&root).join("fake.pdf"), b"plain text").unwrap();
+        fs::create_dir(Path::new(&root).join("directory.pdf")).unwrap();
+        for invalid in [
+            "../paper.pdf",
+            "/paper.pdf",
+            "paper.txt",
+            "fake.pdf",
+            "missing.pdf",
+            "directory.pdf",
+            "C:\\paper.pdf",
+            "nested/../../paper.pdf",
+        ] {
+            assert!(
+                select_review_main_pdf(
+                    context.clone(),
+                    root.clone(),
+                    first.review.id.clone(),
+                    0,
+                    invalid.into()
+                )
+                .is_err(),
+                "accepted {invalid}"
+            );
+        }
+        assert_eq!(
+            open_reviewer_project(context, root).unwrap().review,
+            first.review
+        );
+    }
+
+    #[test]
+    fn missing_main_pdf_is_retained_and_never_silently_replaced() {
+        let (_temp, context, root) = fixture();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        let selected = select_review_main_pdf(
+            context.clone(),
+            root.clone(),
+            first.review.id.clone(),
+            0,
+            "paper.pdf".into(),
+        )
+        .unwrap();
+        fs::rename(
+            Path::new(&root).join("paper.pdf"),
+            Path::new(&root).join("renamed.pdf"),
+        )
+        .unwrap();
+        assert_eq!(
+            open_reviewer_project(context.clone(), root.clone())
+                .unwrap()
+                .review,
+            selected
+        );
+        assert!(
+            select_review_main_pdf(context, root, first.review.id, 1, "renamed.pdf".into())
+                .unwrap_err()
+                .contains("already has a main PDF")
+        );
+    }
+
+    #[test]
+    fn corrupt_or_future_records_are_not_reset() {
+        let (_temp, context, root) = fixture();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        let storage = ReviewerStorage::resolve(&context, &root).unwrap();
+        let record = storage.review_path(&first.review.id).unwrap();
+        for bytes in [
+            b"not json".to_vec(),
+            serde_json::to_vec(&ReviewRecord {
+                version: 2,
+                ..first.review.clone()
+            })
+            .unwrap(),
+        ] {
+            fs::write(&record, &bytes).unwrap();
+            assert!(open_reviewer_project(context.clone(), root.clone()).is_err());
+            assert_eq!(fs::read(&record).unwrap(), bytes);
+        }
+        fs::remove_file(&record).unwrap();
+        assert!(open_reviewer_project(context.clone(), root.clone())
+            .unwrap_err()
+            .contains("missing"));
+        let manifest = storage.root.join("project.json");
+        fs::write(&manifest, b"bad manifest").unwrap();
+        assert!(open_reviewer_project(context, root).is_err());
+        assert_eq!(fs::read(manifest).unwrap(), b"bad manifest");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_aliases_share_review_but_pdf_symlinks_cannot_escape() {
+        use std::os::unix::fs::symlink;
+        let (temp, context, root) = fixture();
+        let alias = temp.path().join("alias");
+        symlink(&root, &alias).unwrap();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        let aliased =
+            open_reviewer_project(context.clone(), alias.to_str().unwrap().into()).unwrap();
+        assert_eq!(first.review, aliased.review);
+        let outside = temp.path().join("outside.pdf");
+        fs::write(&outside, b"%PDF-1.7\nfixture").unwrap();
+        symlink(outside, Path::new(&root).join("escape.pdf")).unwrap();
+        assert!(select_review_main_pdf(
+            context.clone(),
+            root.clone(),
+            first.review.id.clone(),
+            0,
+            "escape.pdf".into()
+        )
+        .is_err());
+        symlink(
+            Path::new(&root).join("paper.pdf"),
+            Path::new(&root).join("internal.pdf"),
+        )
+        .unwrap();
+        assert_eq!(
+            select_review_main_pdf(context, root, first.review.id, 0, "internal.pdf".into())
+                .unwrap()
+                .main_pdf
+                .as_deref(),
+            Some("paper.pdf")
+        );
+    }
+
+    #[test]
+    fn concurrent_windows_create_one_default_review() {
+        let (_temp, context, root) = fixture();
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let context = context.clone();
+                let root = root.clone();
+                std::thread::spawn(move || open_reviewer_project(context, root).unwrap().review)
+            })
+            .collect();
+        let reviews: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert!(reviews.iter().all(|review| *review == reviews[0]));
+    }
+}

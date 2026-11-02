@@ -16,6 +16,7 @@ mod pi;
 mod private_files;
 mod project_files;
 mod project_storage;
+mod reviewer_project;
 mod service;
 mod shared_sessions;
 mod slash_commands;
