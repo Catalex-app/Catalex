@@ -12,7 +12,7 @@ export interface ReviewRecord {
 
 export interface ReviewerProject {
   id: string;
-  sourceProjectId: string;
+  role: "reviewer";
   review: ReviewRecord;
 }
 

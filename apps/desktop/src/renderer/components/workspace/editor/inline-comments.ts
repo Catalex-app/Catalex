@@ -43,6 +43,9 @@ import {
 
 export interface InlineEditorComment {
   id: string;
+  annotationKind?: "human" | "assistant";
+  /** Presentation only; never changes authorship or storage identity. */
+  tone?: "reviewer";
   number?: number;
   expectedNumber?: number;
   // Retained legacy drafts; never displayed or applied automatically.
@@ -155,8 +158,12 @@ const inlineCommentCopyState = new WeakMap<
 const INLINE_COMMENT_CARD_TRANSITION_DURATION_MS = 160;
 const INLINE_COMMENT_LEAVE_DURATION_MS = 120;
 
+export function isAgentComment(comment: InlineEditorComment): boolean {
+  return !!comment.origin || comment.annotationKind === "assistant";
+}
+
 export function commentLabel(comment: InlineEditorComment): string {
-  return `${comment.origin ? "A" : "H"}-${comment.number ?? comment.expectedNumber ?? 1}`;
+  return `${isAgentComment(comment) ? "A" : "H"}-${comment.number ?? comment.expectedNumber ?? 1}`;
 }
 
 function prefersReducedMotion(): boolean {
@@ -178,6 +185,8 @@ export class InlineCommentCardWidget extends WidgetType {
   eq(other: InlineCommentCardWidget): boolean {
     return (
       other.comment.id === this.comment.id &&
+      other.comment.tone === this.comment.tone &&
+      other.comment.annotationKind === this.comment.annotationKind &&
       other.comment.from === this.comment.from &&
       other.comment.to === this.comment.to &&
       other.comment.number === this.comment.number &&
@@ -247,7 +256,14 @@ export class InlineCommentCardWidget extends WidgetType {
       },
       true,
     );
-    card.classList.toggle("cm-inlineCommentAgent", !!this.comment.origin);
+    card.classList.toggle(
+      "cm-inlineCommentAgent",
+      isAgentComment(this.comment),
+    );
+    card.classList.toggle(
+      "cm-inlineCommentReviewer",
+      this.comment.tone === "reviewer",
+    );
     card.classList.toggle(
       "cm-inlineCommentUnplaced",
       !!this.comment.positionReset,
@@ -448,7 +464,14 @@ export class InlineCommentCardWidget extends WidgetType {
         `Created by ${this.comment.origin.provider}`,
       );
     }
-    card.classList.toggle("cm-inlineCommentAgent", !!this.comment.origin);
+    card.classList.toggle(
+      "cm-inlineCommentAgent",
+      isAgentComment(this.comment),
+    );
+    card.classList.toggle(
+      "cm-inlineCommentReviewer",
+      this.comment.tone === "reviewer",
+    );
     card.classList.toggle(
       "cm-inlineCommentUnplaced",
       !!this.comment.positionReset,
@@ -1321,6 +1344,7 @@ class InlineCommentSuperscriptWidget extends WidgetType {
     readonly commentId: string,
     readonly label: string,
     readonly agent: boolean,
+    readonly tone?: "reviewer",
   ) {
     super();
   }
@@ -1329,7 +1353,8 @@ class InlineCommentSuperscriptWidget extends WidgetType {
     return (
       other.commentId === this.commentId &&
       other.label === this.label &&
-      other.agent === this.agent
+      other.agent === this.agent &&
+      other.tone === this.tone
     );
   }
 
@@ -1338,6 +1363,10 @@ class InlineCommentSuperscriptWidget extends WidgetType {
     button.type = "button";
     button.className = "cm-inlineCommentSuperscript";
     button.classList.toggle("cm-inlineCommentAgentSuperscript", this.agent);
+    button.classList.toggle(
+      "cm-inlineCommentReviewerSuperscript",
+      this.tone === "reviewer",
+    );
     button.textContent = this.label;
     button.dataset.inlineCommentId = this.commentId;
     button.setAttribute("aria-label", `Scroll to comment ${this.label}`);
@@ -1512,9 +1541,12 @@ function buildInlineCommentDecorations(
       )
         ? [
             Decoration.mark({
-              class: comment.origin
-                ? "cm-inlineCommentMark cm-inlineCommentAgentMark"
-                : "cm-inlineCommentMark",
+              class:
+                comment.tone === "reviewer"
+                  ? "cm-inlineCommentMark cm-inlineCommentReviewerMark"
+                  : isAgentComment(comment)
+                    ? "cm-inlineCommentMark cm-inlineCommentAgentMark"
+                    : "cm-inlineCommentMark",
               attributes: { "data-inline-comment-id": comment.id },
             }).range(
               preview?.id === comment.id ? preview.range.from : from,
@@ -1528,7 +1560,8 @@ function buildInlineCommentDecorations(
               widget: new InlineCommentSuperscriptWidget(
                 comment.id,
                 commentLabel(comment),
-                !!comment.origin,
+                isAgentComment(comment),
+                comment.tone,
               ),
               side: 1,
             }).range(to),
@@ -2249,6 +2282,52 @@ export const inlineCommentStyles = {
   ".cm-inlineCommentAgentMark": {
     backgroundColor: "color-mix(in oklch, #7252b5 24%, transparent)",
     borderBottom: "2px solid #7252b5",
+  },
+  ".cm-inlineCommentReviewer, .cm-inlineCommentReviewer .cm-inlineCommentContent":
+    {
+      background: "#277DA1",
+      color: "#ffffff",
+    },
+  ".cm-inlineCommentReviewer": {
+    "--comment-control-background": "color-mix(in srgb, #277DA1 85%, black)",
+    "--comment-pill-active-background": "#ffffff",
+    "--comment-pill-active-color": "color-mix(in srgb, #277DA1 85%, black)",
+    "--comment-selection-stroke": "color-mix(in srgb, #277DA1 85%, black)",
+  },
+  ".cm-inlineCommentReviewer .cm-inlineCommentBadge, .cm-inlineCommentReviewer.cm-inlineCommentCardEditing .cm-inlineCommentContent":
+    {
+      background: "color-mix(in srgb, #277DA1 85%, black)",
+      color: "#ffffff",
+    },
+  ".cm-inlineCommentReviewer .cm-inlineCommentButton:hover:not(:disabled), .cm-inlineCommentReviewer .cm-inlineCommentControls > .cm-inlineCommentButton:hover:not(:disabled)":
+    {
+      background: "color-mix(in srgb, #277DA1 70%, black)",
+      color: "#ffffff",
+    },
+  ".cm-inlineCommentReviewer .cm-inlineCommentControlsConfirmingDelete": {
+    "--comment-control-background": "rgba(0, 0, 0, 0.15)",
+  },
+  ".cm-inlineCommentReviewer .cm-inlineCommentEditor, .cm-inlineCommentReviewer .cm-inlineCommentButton, .cm-inlineCommentReviewer .cm-inlineCommentTime, .cm-inlineCommentReviewer .cm-inlineCommentOrigin":
+    {
+      color: "#ffffff",
+    },
+  ".cm-inlineCommentReviewer .cm-inlineCommentEditor::placeholder": {
+    color: "color-mix(in srgb, #ffffff 78%, transparent)",
+  },
+  ".cm-inlineCommentReviewer.cm-inlineCommentSelected .cm-inlineCommentBadge": {
+    background: "var(--comment-pill-active-background)",
+    color: "var(--comment-pill-active-color)",
+  },
+  ".cm-inlineCommentReviewerMark": {
+    backgroundColor: "color-mix(in oklch, #277DA1 24%, transparent)",
+    borderBottom: "2px solid #277DA1",
+  },
+  ".cm-inlineCommentSuperscript.cm-inlineCommentReviewerSuperscript": {
+    background: "#277DA1",
+    color: "#ffffff",
+  },
+  ".cm-inlineCommentSuperscript.cm-inlineCommentReviewerSuperscript:hover": {
+    background: "color-mix(in srgb, #277DA1 70%, black)",
   },
   ".cm-inlineCommentControlsConfirmingResolve, .cm-inlineCommentAgent .cm-inlineCommentControlsConfirmingResolve":
     {

@@ -9,6 +9,10 @@ import {
   type ProjectWorkspacePreferences,
 } from "@/lib/workspace-mode";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
+import { synchronizeAgentPreferences } from "@/lib/agent-preferences-sync";
+import type { AgentPreferencesSnapshot } from "../../agent-preferences";
+import { invoke } from "@/lib/desktop/core";
+import { toast } from "sonner";
 import {
   DEFAULT_MINIMAP_LAYERS,
   normalizeMinimapLayers,
@@ -882,6 +886,7 @@ export const useSettingsStore = create<SettingsState>()(
         set({ defaultClaudeEffortLevel: normalizeClaudeEffortLevel(level) }),
       setPiBinaryPath: (path) =>
         set((state) => ({
+          ...(state.piBinaryPath !== path.trim() ? { defaultPiModel: "" } : {}),
           piBinaryPath: path.trim(),
           piBinaryPaths: path.trim()
             ? [...new Set([...(state.piBinaryPaths ?? []), path.trim()])]
@@ -889,6 +894,9 @@ export const useSettingsStore = create<SettingsState>()(
         })),
       setPiConfigDirectory: (path) =>
         set((state) => ({
+          ...(state.piConfigDirectory !== path.trim()
+            ? { defaultPiModel: "" }
+            : {}),
           piConfigDirectory: path.trim(),
           piConfigDirectories: path.trim()
             ? [...new Set([...(state.piConfigDirectories ?? []), path.trim()])]
@@ -900,6 +908,7 @@ export const useSettingsStore = create<SettingsState>()(
             (entry) => entry !== path,
           );
           return {
+            ...(state.piBinaryPath === path ? { defaultPiModel: "" } : {}),
             piBinaryPaths: paths,
             piBinaryPath:
               state.piBinaryPath === path
@@ -913,6 +922,7 @@ export const useSettingsStore = create<SettingsState>()(
             (entry) => entry !== path,
           );
           return {
+            ...(state.piConfigDirectory === path ? { defaultPiModel: "" } : {}),
             piConfigDirectories: paths,
             piConfigDirectory:
               state.piConfigDirectory === path
@@ -1098,3 +1108,36 @@ export const useSettingsStore = create<SettingsState>()(
 );
 
 synchronizePersistedStore(useSettingsStore);
+
+let agentPreferencesReady: Promise<void> | undefined;
+let stopAgentPreferences: (() => void) | undefined;
+
+/** Publish shared application preferences after local settings hydrate. */
+export function initializeAgentPreferences() {
+  if (!window.catalex) return Promise.resolve();
+  agentPreferencesReady ??= synchronizeAgentPreferences({
+    reviewer: false,
+    getState: useSettingsStore.getState,
+    getDefaults: useSettingsStore.getInitialState,
+    apply: (preferences) => useSettingsStore.setState(preferences),
+    subscribe: (listener) => useSettingsStore.subscribe(listener),
+    read: () =>
+      invoke<AgentPreferencesSnapshot>("desktop:agent-preferences:read"),
+    announce: () => invoke("desktop:agent-preferences:changed"),
+    listen: (callback) =>
+      window.catalex!.listen("desktop:agent-preferences:changed", (snapshot) =>
+        callback(snapshot as AgentPreferencesSnapshot),
+      ),
+    onError: (error) => {
+      if (String(error).includes("Untrusted desktop request")) return;
+      toast.error("Could not refresh application agent preferences", {
+        description: String(error),
+      });
+    },
+  }).then((stop) => {
+    stopAgentPreferences = stop;
+  });
+  return agentPreferencesReady;
+}
+
+if (import.meta.hot) import.meta.hot.dispose(() => stopAgentPreferences?.());

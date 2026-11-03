@@ -11,9 +11,13 @@ import {
   type WheelEvent,
 } from "react";
 import { FileSpreadsheetIcon, FileTextIcon, ImageIcon } from "lucide-react";
+import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
 import { useDocumentStore } from "@/stores/document-store";
 
-import { createFileListSelector } from "@/lib/file-selectors";
+import {
+  createFileListSelector,
+  type FileListEntry,
+} from "@/lib/file-selectors";
 
 const NO_DRAG_STYLE: CSSProperties = {
   ["WebkitAppRegion" as keyof CSSProperties]: "no-drag",
@@ -25,6 +29,31 @@ export const EditorToolbar = memo(function EditorToolbar() {
   const setActiveFile = useDocumentStore((s) => s.setActiveFile);
   const openFileIds = useDocumentStore((s) => s.openFileIds);
   const closeOpenFile = useDocumentStore((s) => s.closeOpenFile);
+  return (
+    <WorkspaceFileTabs
+      files={files}
+      activeFileId={activeFileId}
+      openFileIds={openFileIds}
+      onSelectFile={setActiveFile}
+      onCloseFile={closeOpenFile}
+    />
+  );
+});
+
+/** The same file tabs in author and reviewer workspaces, with state supplied by each. */
+export function WorkspaceFileTabs({
+  files,
+  activeFileId,
+  openFileIds,
+  onSelectFile,
+  onCloseFile,
+}: {
+  files: readonly FileListEntry[];
+  activeFileId: string;
+  openFileIds: readonly string[];
+  onSelectFile: (fileId: string) => void;
+  onCloseFile: (fileId: string) => void;
+}) {
   const [showLeftFade, setShowLeftFade] = useState(false);
   const [showRightFade, setShowRightFade] = useState(false);
 
@@ -71,9 +100,9 @@ export const EditorToolbar = memo(function EditorToolbar() {
       // Prevent browser middle-click/autoscroll behavior in the tab strip.
       event.preventDefault();
       event.stopPropagation();
-      closeOpenFile(fileId);
+      onCloseFile(fileId);
     },
-    [closeOpenFile],
+    [onCloseFile],
   );
 
   const openFiles = openFileIds
@@ -112,7 +141,9 @@ export const EditorToolbar = memo(function EditorToolbar() {
                   ? ImageIcon
                   : file.type === "csv"
                     ? FileSpreadsheetIcon
-                    : FileTextIcon;
+                    : file.type === "pdf"
+                      ? PdfFileIcon
+                      : FileTextIcon;
               return (
                 <div
                   key={file.id}
@@ -132,7 +163,7 @@ export const EditorToolbar = memo(function EditorToolbar() {
                     <button
                       type="button"
                       className="editor-file-tab-activate flex h-full min-w-0 flex-1 items-center gap-1 truncate text-sm"
-                      onClick={() => setActiveFile(file.id)}
+                      onClick={() => onSelectFile(file.id)}
                       aria-label={file.relativePath}
                     >
                       <TabTypeIcon className="editor-file-tab-icon size-3.5 shrink-0 text-muted-foreground" />
@@ -153,7 +184,7 @@ export const EditorToolbar = memo(function EditorToolbar() {
                         }`}
                         onClick={(event) => {
                           event.stopPropagation();
-                          closeOpenFile(file.id);
+                          onCloseFile(file.id);
                         }}
                         aria-label={`Close ${file.name}`}
                       >
@@ -176,4 +207,4 @@ export const EditorToolbar = memo(function EditorToolbar() {
       <div data-window-drag-region className="min-w-0 flex-1 self-stretch" />
     </div>
   );
-});
+}

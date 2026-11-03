@@ -5,6 +5,7 @@ import { formatRoundDuration } from "@/lib/agent-round-timing";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import {
   type FC,
+  type ReactNode,
   memo,
   useCallback,
   useEffect,
@@ -81,7 +82,83 @@ const StreamingIndicator: FC = memo(() => {
 
 // ─── Chat Messages (main component) ───
 
-export const ChatMessages: FC<{ revealHistory?: boolean }> = ({
+export interface ControlledChatMessage {
+  groupId?: string;
+  id: string;
+  role: "human" | "assistant";
+  text: string;
+  after?: ReactNode;
+}
+export function ChatMessages(
+  props:
+    | { revealHistory?: boolean }
+    | {
+        items: ControlledChatMessage[];
+        sessionKey: string;
+        activeGroupId?: string;
+        footer?: ReactNode;
+      },
+) {
+  return "items" in props ? (
+    <ControlledChatMessages {...props} />
+  ) : (
+    <AuthorChatMessages {...props} />
+  );
+}
+function ControlledChatMessages({
+  items,
+  sessionKey,
+  activeGroupId,
+  footer,
+}: {
+  items: ControlledChatMessage[];
+  sessionKey: string;
+  activeGroupId?: string;
+  footer?: ReactNode;
+}) {
+  const list = useRef<VirtuosoHandle>(null);
+  const currentItems = useRef(items);
+  currentItems.current = items;
+  useEffect(() => {
+    if (!activeGroupId) return;
+    const index = currentItems.current.findIndex(
+      (item) => item.groupId === activeGroupId,
+    );
+    if (index >= 0)
+      list.current?.scrollToIndex({ index, align: "start", behavior: "auto" });
+  }, [activeGroupId, sessionKey]);
+  return (
+    <Virtuoso
+      key={sessionKey}
+      ref={list}
+      className="app-scrollbar h-full"
+      data={items}
+      alignToBottom
+      followOutput="auto"
+      atBottomThreshold={50}
+      increaseViewportBy={300}
+      components={{
+        Footer: () =>
+          footer ? <div className="px-4 pb-2">{footer}</div> : null,
+      }}
+      itemContent={(_, item) => (
+        <div className="px-4" data-review-message={item.role}>
+          <MessageBubble
+            stateKey={`${sessionKey}:${item.id}`}
+            toolResultMap={new Map()}
+            message={{
+              type: item.role === "human" ? "user" : "assistant",
+              uuid: item.id,
+              message: { content: [{ type: "text", text: item.text }] },
+            }}
+          />
+          {item.after}
+        </div>
+      )}
+    />
+  );
+}
+const AuthorChatMessages: FC<{ revealHistory?: boolean }> = ({
   revealHistory,
 }) => {
   const activeTabId = useAgentChatStore((s) => s.activeTabId);

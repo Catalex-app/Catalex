@@ -59,10 +59,10 @@ test("provider switching animates and respects reduced motion", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-pause&provider=claude");
-  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Continue", exact: true }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeDisabled();
   await page
     .getByRole("button", { name: "Default · default", exact: true })
     .click();
@@ -87,21 +87,19 @@ test("provider switching animates and respects reduced motion", async ({
   expect(
     motion.filter((frames) => frames.some((frame) => frame.opacity)).length,
   ).toBeGreaterThanOrEqual(2);
-  const outgoing = popup.locator("[data-model-picker-outgoing]");
-  await expect(outgoing).toHaveAttribute("aria-hidden", "true");
-  await expect(outgoing).toHaveAttribute("inert", "");
+  await expect(popup.locator('[data-model-provider="codex"]')).toBeVisible();
   await page.screenshot({ path: "/tmp/vib398-provider-crossfade.png" });
   await popup.evaluate((element) =>
     element
       .getAnimations({ subtree: true })
       .forEach((animation) => animation.finish()),
   );
-  await expect(outgoing).toHaveCount(0);
+  await expect(popup.locator('[data-model-provider="claude"]')).toHaveCount(0);
   await page.screenshot({ path: "/tmp/vib398-provider-switch.png" });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await group.getByRole("button", { name: "Claude", exact: true }).click();
   await expect(page.locator('[data-model-provider="claude"]')).toBeVisible();
-  await expect(outgoing).toHaveCount(0);
+  await expect(popup.locator('[data-model-provider="codex"]')).toHaveCount(0);
   expect(
     await popup.evaluate(
       (element) => element.getAnimations({ subtree: true }).length,

@@ -32,9 +32,10 @@ importing native shell plugins. Browser harnesses implement the same boundary.
 | `scripts/build-electron.mjs`, `scripts/dev-electron.mjs` | Electron source bundling and development launch |
 | `electron-builder.cjs` | Application files, native/bridge resources, platform artifact targets |
 
-One Rust service runs per Electron application. Reviewer windows use isolated
-domain contexts inside that service, registered by the Electron host before
-renderer startup; see [reviewer mode](reviewer-mode.md). Requests are
+One Rust service runs per Electron application. Author and reviewer projects open
+in the same window/renderer lifecycle. Reviewer projects use isolated domain
+contexts inside that service, registered by the Electron host during opening;
+see [reviewer mode](reviewer-mode.md). Requests are
 `{id, windowId, command, args}`; replies contain `{id, result}` or `{id, error}`.
 Events contain `{windowId, event, payload}`, with no `windowId` for broadcasts.
 Electron derives the window identity from the IPC sender. Rust writes protocol
@@ -180,6 +181,12 @@ Electron-created project registries, history, sessions, and isolated drafts.
 Project source files stay in their original folders. Comments live in the
 app-managed PoloDB database, with snapshots in private project history.
 Development uses its fixed loopback origin and has separate browser state.
+
+The native project registry uses canonical folder path plus role. Each role has
+its own project UUID and storage root, even when both point to the same folder.
+Missing legacy roles mean Author; unknown roles are rejected. Reviewer records
+live under their own `projects/<id>/reviews/<review-id>` tree. Roles do not change
+in place; users add the folder again with the other role from Welcome.
 
 Set `CATALEX_USER_DATA_DIR` for automated checks; Electron then keeps its
 browser profile and the service's `data/` and `project-cache/` under that isolated root.

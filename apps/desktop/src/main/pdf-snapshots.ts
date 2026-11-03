@@ -1,8 +1,8 @@
 import { ASSET_PROTOCOL } from "../branding";
 import fs from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 interface Snapshot {
   owner: string;
@@ -86,6 +86,21 @@ export class PdfSnapshots {
     entry.leases.add(lease);
     try {
       await fs.copyFile(entry.path, destination);
+    } finally {
+      entry.leases.delete(lease);
+      await this.collect(id, entry);
+    }
+  }
+
+  async fingerprint(owner: string, id: string) {
+    const entry = this.owned(owner, id);
+    const lease = randomUUID();
+    entry.leases.add(lease);
+    try {
+      const digest = createHash("sha1");
+      for await (const chunk of createReadStream(entry.path))
+        digest.update(chunk);
+      return digest.digest("hex");
     } finally {
       entry.leases.delete(lease);
       await this.collect(id, entry);

@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PdfSnapshots } from "./pdf-snapshots";
+import { createHash } from "node:crypto";
 
 let root: string;
 let snapshots: PdfSnapshots;
@@ -22,6 +23,10 @@ describe("PDF disk snapshots", () => {
     await fs.writeFile(source, "%PDF-first version");
     const pdf = await snapshots.copy("window", source);
     await fs.writeFile(source, "%PDF-other version");
+    expect(await snapshots.fingerprint("window", pdf.id)).toBe(
+      createHash("sha1").update("%PDF-first version").digest("hex"),
+    );
+    await expect(snapshots.fingerprint("wrong", pdf.id)).rejects.toThrow();
     const lease = await (
       await snapshots.respond(request(`${pdf.url}/lease`, "POST"))
     ).text();

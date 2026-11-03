@@ -58,6 +58,61 @@ afterEach(async () => {
 });
 
 describe("managed project storage", () => {
+  it("lists author and reviewer identities for the same folder and preserves author recovery during reviewer cleanup", async () => {
+    await write(
+      path.join(data, "project-registry.json"),
+      JSON.stringify({
+        version: 1,
+        projects: [
+          { id, paths: [source] },
+          { id: orphanId, paths: [source], role: "reviewer" },
+        ],
+      }),
+    );
+    const reviewRoot = path.join(data, "projects", orphanId);
+    await write(
+      path.join(reviewRoot, "project.json"),
+      JSON.stringify({ currentPath: source, role: "reviewer" }),
+    );
+    await write(
+      path.join(reviewRoot, "reviews/review/workflow.json"),
+      "saved deliberation",
+    );
+    const projects = (await storage.list()).projects;
+    expect(projects.find((project) => project.id === id)?.role).toBe("author");
+    expect(projects.find((project) => project.id === orphanId)?.role).toBe(
+      "reviewer",
+    );
+    let recoveryCleared = false;
+    await storage.clear(orphanId, "agent", async () => {
+      recoveryCleared = true;
+    });
+    expect(recoveryCleared).toBe(false);
+    expect(
+      await fs.readFile(path.join(entry, "sessions/chat.json"), "utf8"),
+    ).toBe("saved session");
+    expect(
+      await fs.readFile(
+        path.join(reviewRoot, "reviews/review/workflow.json"),
+        "utf8",
+      ),
+    ).toBe("saved deliberation");
+    await expect(storage.clear(orphanId, "all")).rejects.toThrow(
+      "reviewer data",
+    );
+  });
+
+  it("rejects unknown registry roles rather than treating them as author", async () => {
+    await write(
+      path.join(data, "project-registry.json"),
+      JSON.stringify({
+        version: 1,
+        projects: [{ id, paths: [source], role: "unknown" }],
+      }),
+    );
+    await expect(storage.list()).rejects.toThrow("Unknown project role");
+  });
+
   it("protects reviewer records from full author cleanup and retains them during category cleanup", async () => {
     const review = path.join(entry, "reviewer/reviews/paper/review.json");
     await write(review, '{"id":"keep-review"}');

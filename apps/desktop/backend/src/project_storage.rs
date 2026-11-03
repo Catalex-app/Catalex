@@ -18,6 +18,14 @@ pub(crate) static COMPILATION_STORAGE_GATE: tokio::sync::RwLock<()> =
 
 static REGISTRY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectRole {
+    #[default]
+    Author,
+    Reviewer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStoragePaths {
     pub project_id: String,
@@ -51,6 +59,11 @@ impl Default for ProjectRegistry {
 struct ProjectRegistryEntry {
     id: String,
     paths: Vec<String>,
+    #[serde(default)]
+    role: ProjectRole,
+    /// Retained until an older nested reviewer directory is fully promoted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_reviewer_source_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,6 +72,7 @@ struct ProjectMetadata<'a> {
     version: u32,
     project_id: &'a str,
     current_path: &'a str,
+    role: ProjectRole,
 }
 
 pub fn resolve_project_storage(
@@ -66,6 +80,14 @@ pub fn resolve_project_storage(
     project_root: &str,
 ) -> Result<ProjectStoragePaths, String> {
     resolve_project_storage_in_roots(&app.data_dir, &app.cache_dir, project_root)
+}
+
+pub fn resolve_project_storage_for_role(
+    app: &ServiceContext,
+    project_root: &str,
+    role: ProjectRole,
+) -> Result<ProjectStoragePaths, String> {
+    resolve_role_storage_in_roots(&app.data_dir, &app.cache_dir, project_root, role)
 }
 
 pub fn prepare_project_storage(
@@ -97,7 +119,9 @@ fn cleanup_missing_draft_storage_in_roots(
     let _guard = REGISTRY_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
-        .map_err(|_| concat!(env!("APP_BRAND_NAME"), " project registry lock is poisoned").to_string())?;
+        .map_err(|_| {
+            concat!(env!("APP_BRAND_NAME"), " project registry lock is poisoned").to_string()
+        })?;
     // Do not let a redirected storage root turn cleanup into deletion outside
     // the app-owned tree. Match the Electron storage manager's boundary checks.
     for root in [app_data_dir, app_cache_dir] {
@@ -127,7 +151,8 @@ fn cleanup_missing_draft_storage_in_roots(
     // An alias or an unexpected registry relationship is not a cleanup target.
     let mut removed = Vec::new();
     for entry in &registry.projects {
-        if entry.id == owner.project_id
+        if entry.role != ProjectRole::Author
+            || entry.id == owner.project_id
             || uuid::Uuid::parse_str(&entry.id).is_err()
             || entry.paths.len() != 1
             || registry
@@ -233,10 +258,24 @@ fn resolve_project_storage_in_roots(
     app_cache_dir: &Path,
     project_root: &str,
 ) -> Result<ProjectStoragePaths, String> {
+    resolve_role_storage_in_roots(
+        app_data_dir,
+        app_cache_dir,
+        project_root,
+        ProjectRole::Author,
+    )
+}
+
+fn resolve_role_storage_in_roots(
+    app_data_dir: &Path,
+    app_cache_dir: &Path,
+    project_root: &str,
+    role: ProjectRole,
+) -> Result<ProjectStoragePaths, String> {
     let registry_lock = REGISTRY_LOCK.get_or_init(|| Mutex::new(()));
-    let _guard = registry_lock
-        .lock()
-        .map_err(|_| concat!(env!("APP_BRAND_NAME"), " project registry lock is poisoned").to_string())?;
+    let _guard = registry_lock.lock().map_err(|_| {
+        concat!(env!("APP_BRAND_NAME"), " project registry lock is poisoned").to_string()
+    })?;
 
     let canonical_path = canonical_project_path(project_root)?;
     let canonical_path_string = canonical_path.to_string_lossy().to_string();
@@ -252,23 +291,48 @@ fn resolve_project_storage_in_roots(
         ));
     }
 
-    let project_id = match registry.projects.iter_mut().find(|entry| {
-        entry
-            .paths
-            .iter()
-            .any(|path| path == &canonical_path_string)
+    let index = match registry.projects.iter().position(|entry| {
+        entry.role == role
+            && entry
+                .paths
+                .iter()
+                .any(|path| path == &canonical_path_string)
     }) {
-        Some(entry) => entry.id.clone(),
+        Some(index) => index,
         None => {
-            let id = uuid::Uuid::new_v4().to_string();
+            let legacy = if role == ProjectRole::Reviewer {
+                legacy_reviewer(app_data_dir, &registry, &canonical_path_string)?
+            } else {
+                None
+            };
+            let id = legacy
+                .as_ref()
+                .map(|(id, _)| id.clone())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            if registry.projects.iter().any(|entry| entry.id == id) {
+                return Err("Reviewer identity is already registered to another project".into());
+            }
             registry.projects.push(ProjectRegistryEntry {
-                id: id.clone(),
+                id,
                 paths: vec![canonical_path_string.clone()],
+                role,
+                legacy_reviewer_source_id: legacy.map(|(_, source)| source),
             });
+            // Publish the recovery pointer before moving legacy data. A restart
+            // can finish either side of the rename without creating a new ID.
             write_json(&registry_path, &registry)?;
-            id
+            registry.projects.len() - 1
         }
     };
+    let project_id = registry.projects[index].id.clone();
+    uuid::Uuid::parse_str(&project_id).map_err(|_| "Invalid project storage ID")?;
+    let promoting = registry.projects[index].legacy_reviewer_source_id.is_some();
+    if let Some(source_id) = &registry.projects[index].legacy_reviewer_source_id {
+        if role != ProjectRole::Reviewer || source_id == &project_id {
+            return Err("Invalid reviewer storage promotion".into());
+        }
+        promote_legacy_reviewer(app_data_dir, app_cache_dir, source_id, &project_id)?;
+    }
 
     let data_dir = app_data_dir.join(PROJECTS_DIR_NAME).join(&project_id);
     let cache_dir = app_cache_dir.join(PROJECTS_DIR_NAME).join(&project_id);
@@ -289,9 +353,97 @@ fn resolve_project_storage_in_roots(
     fs::create_dir_all(&paths.cache_dir)
         .map_err(|error| format!("Failed to create project cache directory: {error}"))?;
 
-    write_project_metadata(&paths, &canonical_path_string)?;
-    remove_legacy_source_gitlink(&canonical_path, &paths)?;
+    write_project_metadata(&paths, &canonical_path_string, role)?;
+    if promoting {
+        registry.projects[index].legacy_reviewer_source_id = None;
+        write_json(&registry_path, &registry)?;
+    }
+    if role == ProjectRole::Author {
+        remove_legacy_source_gitlink(&canonical_path, &paths)?;
+    }
     Ok(paths)
+}
+
+fn legacy_reviewer(
+    data: &Path,
+    registry: &ProjectRegistry,
+    source: &str,
+) -> Result<Option<(String, String)>, String> {
+    let Some(author) = registry.projects.iter().find(|entry| {
+        entry.role == ProjectRole::Author && entry.paths.iter().any(|path| path == source)
+    }) else {
+        return Ok(None);
+    };
+    uuid::Uuid::parse_str(&author.id).map_err(|_| "Invalid legacy source project ID")?;
+    let root = data.join("projects").join(&author.id).join("reviewer");
+    if !root.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("project.json"))
+            .map_err(|e| format!("Cannot read existing reviewer project: {e}"))?,
+    )
+    .map_err(|e| format!("Invalid existing reviewer project: {e}"))?;
+    let id = manifest["id"]
+        .as_str()
+        .ok_or("Missing existing reviewer identity")?;
+    let review = manifest["defaultReviewId"]
+        .as_str()
+        .ok_or("Missing existing review identity")?;
+    uuid::Uuid::parse_str(id).map_err(|_| "Invalid existing reviewer identity")?;
+    uuid::Uuid::parse_str(review).map_err(|_| "Invalid existing review identity")?;
+    if manifest["version"] != 1 || manifest["sourceProjectId"] != author.id {
+        return Err("Existing reviewer project does not match its source project".into());
+    }
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("reviews").join(review).join("review.json"))
+            .map_err(|e| format!("Cannot read existing review: {e}"))?,
+    )
+    .map_err(|e| format!("Invalid existing review: {e}"))?;
+    if record["version"] != 1 || record["id"] != review || record["reviewerProjectId"] != id {
+        return Err("Existing review identity does not match its project".into());
+    }
+    Ok(Some((id.into(), author.id.clone())))
+}
+
+fn promote_legacy_reviewer(
+    data: &Path,
+    cache: &Path,
+    source_id: &str,
+    id: &str,
+) -> Result<(), String> {
+    uuid::Uuid::parse_str(source_id).map_err(|_| "Invalid legacy source project ID")?;
+    let old = data.join("projects").join(source_id).join("reviewer");
+    let target = data.join("projects").join(id);
+    if old.try_exists().map_err(|e| e.to_string())? {
+        if target.try_exists().map_err(|e| e.to_string())? {
+            return Err(
+                "Both old and new reviewer storage exist; refusing to overwrite either".into(),
+            );
+        }
+        fs::rename(&old, &target).map_err(|e| format!("Cannot promote reviewer storage: {e}"))?;
+    }
+    if !target
+        .join("reviewer.json")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        fs::rename(target.join("project.json"), target.join("reviewer.json"))
+            .map_err(|e| format!("Cannot preserve reviewer manifest: {e}"))?;
+    }
+    let old_cache = cache.join("projects").join(source_id).join("reviewer");
+    let new_cache = cache.join("projects").join(id).join("reviews");
+    if old_cache.try_exists().map_err(|e| e.to_string())? {
+        if new_cache.try_exists().map_err(|e| e.to_string())? {
+            return Err(
+                "Both old and new reviewer caches exist; refusing to overwrite either".into(),
+            );
+        }
+        fs::create_dir_all(new_cache.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::rename(old_cache, new_cache)
+            .map_err(|e| format!("Cannot promote reviewer cache: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Remove the `.git` gitfile created by older automatic-history initializers.
@@ -414,11 +566,13 @@ fn load_registry(path: &Path) -> Result<ProjectRegistry, String> {
 fn write_project_metadata(
     paths: &ProjectStoragePaths,
     canonical_project_path: &str,
+    role: ProjectRole,
 ) -> Result<(), String> {
     let metadata = ProjectMetadata {
         version: STORAGE_SCHEMA_VERSION,
         project_id: &paths.project_id,
         current_path: canonical_project_path,
+        role,
     };
     write_json(&paths.data_dir.join(PROJECT_METADATA_FILE_NAME), &metadata)
 }
@@ -434,6 +588,200 @@ mod tests {
     use super::*;
     use git2::{Repository, RepositoryInitOptions, Signature};
     use tempfile::TempDir;
+
+    #[test]
+    fn legacy_author_identity_and_data_survive_role_registration() {
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let cache = temp.path().join("cache");
+        let source = temp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        fs::write(
+            data.join(REGISTRY_FILE_NAME),
+            serde_json::to_vec(&serde_json::json!({
+                "version":1,"projects":[{"id":id,"paths":[fs::canonicalize(&source).unwrap()]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let stored = data.join("projects").join(&id);
+        fs::create_dir_all(stored.join("comments")).unwrap();
+        fs::write(stored.join("comments/keep"), b"author comment database").unwrap();
+        let author =
+            resolve_project_storage_in_roots(&data, &cache, source.to_str().unwrap()).unwrap();
+        assert_eq!(author.project_id, id);
+        let reviewer = resolve_role_storage_in_roots(
+            &data,
+            &cache,
+            source.to_str().unwrap(),
+            ProjectRole::Reviewer,
+        )
+        .unwrap();
+        assert_ne!(reviewer.project_id, id);
+        assert_eq!(
+            reviewer.data_dir,
+            data.join("projects").join(&reviewer.project_id)
+        );
+        assert_eq!(
+            resolve_role_storage_in_roots(
+                &data,
+                &cache,
+                source.to_str().unwrap(),
+                ProjectRole::Reviewer
+            )
+            .unwrap(),
+            reviewer
+        );
+        assert_eq!(
+            resolve_project_storage_in_roots(&data, &cache, source.to_str().unwrap()).unwrap(),
+            author
+        );
+        assert_eq!(
+            fs::read(stored.join("comments/keep")).unwrap(),
+            b"author comment database"
+        );
+        let registry: serde_json::Value =
+            serde_json::from_slice(&fs::read(data.join(REGISTRY_FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(registry["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(registry["projects"][0]["role"], "author");
+        assert_eq!(registry["projects"][1]["role"], "reviewer");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(reviewer.data_dir.join("project.json")).unwrap())
+                .unwrap();
+        assert_eq!(metadata["role"], "reviewer");
+    }
+
+    #[test]
+    fn reviewer_only_registration_does_not_create_an_author_project() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let data = temp.path().join("data");
+        resolve_role_storage_in_roots(
+            &data,
+            &temp.path().join("cache"),
+            source.to_str().unwrap(),
+            ProjectRole::Reviewer,
+        )
+        .unwrap();
+        let registry = load_registry(&data.join(REGISTRY_FILE_NAME)).unwrap();
+        assert_eq!(registry.projects.len(), 1);
+        assert_eq!(registry.projects[0].role, ProjectRole::Reviewer);
+    }
+
+    #[test]
+    fn invalid_saved_roles_fail_without_rewriting_the_registry() {
+        for role in [serde_json::json!("invalid"), serde_json::Value::Null] {
+            let temp = TempDir::new().unwrap();
+            let source = temp.path().join("source");
+            fs::create_dir(&source).unwrap();
+            let path = temp.path().join(REGISTRY_FILE_NAME);
+            let raw = serde_json::to_vec(&serde_json::json!({"version":1,"projects":[{
+                "id":uuid::Uuid::new_v4().to_string(),"paths":[source],"role":role
+            }]}))
+            .unwrap();
+            fs::write(&path, &raw).unwrap();
+            assert!(resolve_project_storage_in_roots(
+                temp.path(),
+                &temp.path().join("cache"),
+                source.to_str().unwrap()
+            )
+            .is_err());
+            assert_eq!(fs::read(path).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn legacy_reviewer_promotion_preserves_identity_and_resumes_after_each_move() {
+        for interrupted_after in 0..=3 {
+            let temp = TempDir::new().unwrap();
+            let data = temp.path().join("data");
+            let cache = temp.path().join("cache");
+            let source = temp.path().join("source");
+            fs::create_dir(&source).unwrap();
+            let author =
+                resolve_project_storage_in_roots(&data, &cache, source.to_str().unwrap()).unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            let review_id = uuid::Uuid::new_v4().to_string();
+            let old = author.data_dir.join("reviewer");
+            let review = old.join("reviews").join(&review_id);
+            fs::create_dir_all(review.join("comments")).unwrap();
+            fs::write(old.join("project.json"), serde_json::to_vec(&serde_json::json!({
+                "version":1,"id":id,"sourceProjectId":author.project_id,"defaultReviewId":review_id
+            })).unwrap()).unwrap();
+            fs::write(review.join("review.json"), serde_json::to_vec(&serde_json::json!({
+                "version":1,"id":review_id,"reviewerProjectId":id,"revision":7,"mainPdf":"paper.pdf"
+            })).unwrap()).unwrap();
+            fs::write(review.join("workflow.json"), b"saved decisions").unwrap();
+            fs::write(review.join("comments/database"), b"saved comments").unwrap();
+            let old_cache = author.cache_dir.join("reviewer");
+            fs::create_dir_all(&old_cache).unwrap();
+            fs::write(old_cache.join("keep"), b"cached evidence").unwrap();
+            let target = data.join("projects").join(&id);
+            if interrupted_after > 0 {
+                let path = data.join(REGISTRY_FILE_NAME);
+                let mut registry = load_registry(&path).unwrap();
+                registry.projects.push(ProjectRegistryEntry {
+                    id: id.clone(),
+                    paths: vec![fs::canonicalize(&source).unwrap().to_str().unwrap().into()],
+                    role: ProjectRole::Reviewer,
+                    legacy_reviewer_source_id: Some(author.project_id.clone()),
+                });
+                write_json(&path, &registry).unwrap();
+            }
+            if interrupted_after > 1 {
+                fs::rename(&old, &target).unwrap();
+            }
+            if interrupted_after > 2 {
+                fs::rename(target.join("project.json"), target.join("reviewer.json")).unwrap();
+            }
+            let result = resolve_role_storage_in_roots(
+                &data,
+                &cache,
+                source.to_str().unwrap(),
+                ProjectRole::Reviewer,
+            )
+            .unwrap();
+            assert_eq!(result.project_id, id);
+            assert_eq!(
+                fs::read(
+                    target
+                        .join("reviews")
+                        .join(&review_id)
+                        .join("workflow.json")
+                )
+                .unwrap(),
+                b"saved decisions"
+            );
+            assert_eq!(
+                fs::read(
+                    target
+                        .join("reviews")
+                        .join(&review_id)
+                        .join("comments/database")
+                )
+                .unwrap(),
+                b"saved comments"
+            );
+            assert_eq!(
+                fs::read(result.cache_dir.join("reviews/keep")).unwrap(),
+                b"cached evidence"
+            );
+            assert!(target.join("reviewer.json").exists());
+            assert!(!old.exists());
+            assert_eq!(
+                resolve_project_storage_in_roots(&data, &cache, source.to_str().unwrap()).unwrap(),
+                author
+            );
+            assert!(load_registry(&data.join(REGISTRY_FILE_NAME))
+                .unwrap()
+                .projects
+                .iter()
+                .all(|entry| entry.legacy_reviewer_source_id.is_none()));
+        }
+    }
 
     struct DraftStorageFixture {
         _temp: TempDir,
@@ -451,6 +799,7 @@ mod tests {
                 cache_dir: temp.path().join("cache"),
                 resource_dir: temp.path().join("resources"),
                 claude: Default::default(),
+                reviewer_agent: Default::default(),
                 codex: Default::default(),
                 pi: Default::default(),
                 latex: Default::default(),

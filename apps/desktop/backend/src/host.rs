@@ -10,6 +10,7 @@ pub struct ServiceState {
     pub cache_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub claude: crate::claude::ClaudeProcessState,
+    pub reviewer_agent: crate::reviewer_agent::ReviewerAgentState,
     pub codex: crate::codex::CodexProcessState,
     pub pi: crate::pi::PiProcessState,
     pub latex: crate::latex::LatexCompilerState,
@@ -45,6 +46,7 @@ impl ServiceState {
             cache_dir,
             resource_dir,
             claude: Default::default(),
+            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             latex: Default::default(),
@@ -62,6 +64,7 @@ impl ServiceState {
     }
 
     pub async fn close_window(&self, window_id: &str) {
+        self.reviewer_agent.close_window(window_id);
         crate::git_credentials::close_window(window_id);
         self.project_files.close_window(window_id);
         self.questions.close_window(window_id);

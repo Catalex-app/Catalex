@@ -1,0 +1,154 @@
+import { useEffect, useState } from "react";
+import { ThemeProvider } from "next-themes";
+import type { ReviewEvidence } from "@/components/reviewer-annotations";
+import { ReviewerProjectScreen } from "@/components/reviewer-project";
+import { useDocumentStore } from "@/stores/document-store";
+import { browserHarness } from "@/lib/desktop/bridge";
+import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
+import type { ReviewerProject } from "@/lib/reviewer-project";
+import type { ReviewAction } from "@/lib/reviewer-workflow";
+import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
+
+declare global {
+  interface Window {
+    __reviewerHarness?: ReturnType<typeof createReviewerWorkflowFixture>;
+  }
+}
+
+const PROJECT_ROOT = "/tmp/reviewer-workspace-harness";
+
+/** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
+export function ReviewerWorkspaceHarness() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    ensureDesktopBrowserMocks();
+    const harness = browserHarness()!;
+    const previousInvoke = harness.invoke;
+    const fixture = createReviewerWorkflowFixture();
+    window.__reviewerHarness = fixture;
+    const project: ReviewerProject = {
+      id: "reviewer-project-fixture",
+      role: "reviewer",
+      review: {
+        id: "review-fixture",
+        version: 1,
+        reviewerProjectId: "reviewer-project-fixture",
+        revision: 0,
+        mainPdf: new URLSearchParams(window.location.search).has("choose")
+          ? null
+          : "paper.pdf",
+      },
+    };
+    let evidenceRevision = 0;
+    let anchors: ReviewEvidence[] = [];
+    harness.invoke = async (command, args, options) => {
+      if (command === "reviewer_workflow_load") return fixture.load();
+      if (command === "reviewer_workflow_update") {
+        const { expectedRevision, action } = args as {
+          expectedRevision: number;
+          action: ReviewAction;
+        };
+        return fixture.update(expectedRevision, action);
+      }
+      if (command === "reviewer_agent_start")
+        return fixture.agent(args as Record<string, unknown>);
+      if (command === "reviewer_agent_cancel")
+        return fixture.cancel((args as { requestId: string }).requestId);
+      if (
+        command === "reviewer_evidence_load" ||
+        command === "reviewer_evidence_update"
+      ) {
+        if (command.endsWith("update")) {
+          const { expectedRevision, action } = args as {
+            expectedRevision: number;
+            action: {
+              type: string;
+              id: string;
+              text: string;
+              resolved: boolean;
+              anchor: ReviewEvidence;
+            };
+          };
+          if (expectedRevision !== evidenceRevision)
+            throw new Error("Comments changed");
+          if (action.type === "add")
+            anchors.push({
+              ...action.anchor,
+              id: crypto.randomUUID(),
+              number: anchors.length + 1,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            });
+          else
+            anchors = anchors.map((a) =>
+              a.id !== action.id
+                ? a
+                : action.type === "remove"
+                  ? { ...a, deleted: true }
+                  : action.type === "setResolved"
+                    ? { ...a, resolved: action.resolved }
+                    : { ...a, text: action.text },
+            );
+          evidenceRevision++;
+        }
+        return {
+          revision: evidenceRevision,
+          anchors: structuredClone(anchors),
+          documents: anchors.map((a) => ({
+            filePath: a.filePath,
+            currentRevision: a.documentRevision,
+            error: null,
+          })),
+        };
+      }
+      if (command === "desktop:reviewer:export")
+        return fixture.export((args as { kind: "review" | "trace" }).kind);
+      if (command === "desktop:reviewer:context")
+        return { projectRoot: PROJECT_ROOT, project };
+      if (command === "select_review_main_pdf") {
+        const { mainPdf } = args as { mainPdf: string };
+        project.review = {
+          ...project.review,
+          mainPdf,
+          revision: project.review.revision + 1,
+        };
+        return project.review;
+      }
+      if (command === "plugin:fs|read_file") {
+        const response = await fetch("/examples/paper-standard/main.pdf");
+        return new Uint8Array(await response.arrayBuffer());
+      }
+      if (command === "desktop:reviewer:leave") {
+        setReady(false);
+        return null;
+      }
+      return previousInvoke(command, args, options);
+    };
+    useDocumentStore.setState({
+      projectRoot: PROJECT_ROOT,
+      files: ["paper.pdf", "supplement.pdf"].map((name) => ({
+        id: name,
+        name,
+        relativePath: name,
+        absolutePath: `${PROJECT_ROOT}/${name}`,
+        type: "pdf",
+        isDirty: false,
+      })),
+      folders: [],
+      activeFileId: "paper.pdf",
+      openFileIds: ["paper.pdf"],
+      initialized: true,
+    });
+    setReady(true);
+    return () => {
+      harness.invoke = previousInvoke;
+    };
+  }, []);
+  return (
+    <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+      <div className="h-screen w-screen bg-background">
+        {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}
+      </div>
+    </ThemeProvider>
+  );
+}

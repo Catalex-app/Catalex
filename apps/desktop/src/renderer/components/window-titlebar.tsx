@@ -1,5 +1,25 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
+import { HomeIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+
+/** Shared project exit control, including the author workspace's exact sizing. */
+export function ProjectHomeButton(props: ComponentProps<typeof Button>) {
+  return (
+    <Hint content="Close project">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-6 [-webkit-app-region:no-drag]"
+        aria-label="Close project"
+        {...props}
+      >
+        <HomeIcon className="size-3.5" />
+      </Button>
+    </Hint>
+  );
+}
 
 interface TrafficLightSafeHeaderProps {
   children?: ReactNode;

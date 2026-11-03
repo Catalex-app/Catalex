@@ -7,7 +7,12 @@ import { SidebarFileContextActions } from "./sidebar-file-context-actions";
 import { fileTreeCollisionDetection } from "./sidebar-file-drop";
 import { Hint } from "@/components/ui/tooltip";
 import { SettingsSwitch } from "@/components/settings/settings-switch";
-import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
+import {
+  SidebarSectionFrame,
+  allocateSidebarSectionHeights,
+  CollapsibleSectionBody,
+} from "./sidebar-layout";
+export { CollapsibleSectionBody } from "./sidebar-layout";
 import {
   SidebarSectionBody,
   SidebarSectionHeader,
@@ -46,7 +51,6 @@ import {
   TriangleAlertIcon,
   CircleXIcon,
   FolderIcon,
-  HomeIcon,
   FolderPlusIcon,
   PlusIcon,
   Trash2Icon,
@@ -142,7 +146,10 @@ import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effec
 import { useZoteroStore } from "@/stores/zotero-store";
 import { readTexFileContent } from "@/lib/project-files";
 import { getElementFromNativeDropPosition } from "@/lib/desktop/native-drop";
-import { TrafficLightSafeHeader } from "@/components/window-titlebar";
+import {
+  ProjectHomeButton,
+  TrafficLightSafeHeader,
+} from "@/components/window-titlebar";
 import {
   AssistantModeSwitch,
   type WorkspaceAssistantMode,
@@ -175,7 +182,7 @@ function openSettingsWindow(section?: "about") {
   );
 }
 
-function SidebarUtilityControls() {
+export function SidebarUtilityControls() {
   const { notice: updateStatus } = useUpdater();
   const hasUpdate = updateStatus.state === "available";
   const { theme, setTheme } = useTheme();
@@ -529,7 +536,7 @@ function getDefaultOpenedSectionHeight(
   );
 }
 
-function useBottomSectionResize(
+export function useBottomSectionResize(
   initialHeight: number,
   getBounds?: () => { min?: number; max?: number },
   onResizingChange?: (isResizing: boolean) => void,
@@ -599,32 +606,6 @@ function useBottomSectionResize(
     startResize,
     setHeight,
   };
-}
-
-export function CollapsibleSectionBody({
-  expanded,
-  className,
-  children,
-}: {
-  expanded: boolean;
-  className?: string;
-  children: React.ReactNode;
-}) {
-  const bodyRef = useCollapsedSidebarBody(!expanded);
-  return (
-    <div
-      ref={bodyRef}
-      aria-hidden={!expanded}
-      className={cn(
-        "grid min-h-0 overflow-hidden transition-[grid-template-rows] ease-out",
-        expanded ? "grid-rows-[1fr]" : "pointer-events-none grid-rows-[0fr]",
-        className,
-      )}
-      style={{ transitionDuration: `${SIDEBAR_SECTION_TRANSITION_MS}ms` }}
-    >
-      <div className="min-h-0 overflow-hidden">{children}</div>
-    </div>
-  );
 }
 
 function PromptSourceToggle({
@@ -825,17 +806,7 @@ function SidebarWizardOnly({
         <div className="-ml-1 flex shrink-0 items-center gap-0.5">
           {showHeaderActions ? (
             <>
-              <Hint content="Close project">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-6"
-                  onClick={onCloseProject}
-                  aria-label="Close project"
-                >
-                  <HomeIcon className="size-3.5" />
-                </Button>
-              </Hint>
+              <ProjectHomeButton onClick={onCloseProject} />
               <Hint content="Hide sidebar">
                 <Button
                   variant="ghost"
@@ -1971,42 +1942,7 @@ function SidebarDefault({
       "system-prompts": systemPromptsBaseHeight,
     };
 
-    if (
-      stackHeight > 0 &&
-      primaryKey &&
-      Object.prototype.hasOwnProperty.call(baseHeights, primaryKey)
-    ) {
-      const usedHeight = Object.entries(baseHeights).reduce(
-        (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
-        0,
-      );
-      // Reserve room for the primary panel when fixed controls reduce the stack.
-      const primaryMinimum = SIDEBAR_SECTION_HEADER_HEIGHT + 64;
-      const deficit = Math.max(0, usedHeight + primaryMinimum - stackHeight);
-      const flexibleHeight = Object.entries(baseHeights).reduce(
-        (sum, [key, value]) =>
-          key === primaryKey
-            ? sum
-            : sum + Math.max(0, value - SIDEBAR_SECTION_HEADER_HEIGHT),
-        0,
-      );
-      if (deficit > 0 && flexibleHeight > 0) {
-        const fraction = Math.min(1, deficit / flexibleHeight);
-        for (const key of Object.keys(baseHeights)) {
-          if (key !== primaryKey)
-            baseHeights[key] -=
-              Math.max(0, baseHeights[key] - SIDEBAR_SECTION_HEADER_HEIGHT) *
-              fraction;
-        }
-      }
-      const remainingUsedHeight = Object.entries(baseHeights).reduce(
-        (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
-        0,
-      );
-      baseHeights[primaryKey] = Math.max(0, stackHeight - remainingUsedHeight);
-    }
-
-    return baseHeights;
+    return allocateSidebarSectionHeights(stackHeight, primaryKey, baseHeights);
   }, [
     filesHeight,
     firstOpenPanelKey,
@@ -2509,17 +2445,7 @@ function SidebarDefault({
         <div className="-ml-1 flex shrink-0 items-center gap-0.5">
           {showHeaderActions ? (
             <>
-              <Hint content="Close project">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-6"
-                  onClick={onCloseProject}
-                  aria-label="Close project"
-                >
-                  <HomeIcon className="size-3.5" />
-                </Button>
-              </Hint>
+              <ProjectHomeButton onClick={onCloseProject} />
               <Hint content="Hide sidebar">
                 <Button
                   variant="ghost"
@@ -2603,26 +2529,20 @@ function SidebarDefault({
             })}
           </div>
 
-          <div
-            data-sidebar-section="outline"
+          <SidebarSectionFrame
+            section="outline"
+            height={sectionHeights.outline}
+            transitionDuration={sectionTransitionDuration}
             className={cn(
-              "relative flex flex-col overflow-hidden transition-[height] ease-out",
+              "overflow-hidden",
               sectionHeights.outline > 0 && "border-sidebar-border border-t",
-              "shrink-0",
             )}
-            style={{
-              height: `${sectionHeights.outline}px`,
-              transitionDuration: sectionTransitionDuration,
-            }}
+            onResize={
+              !layoutOutlineCollapsed && !isOutlinePrimary
+                ? startOutlineResize
+                : undefined
+            }
           >
-            {!layoutOutlineCollapsed && !isOutlinePrimary && (
-              <Hint content="Resize Outline">
-                <div
-                  className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                  onPointerDown={startOutlineResize}
-                />
-              </Hint>
-            )}
             <SidebarSectionHeader
               section="outline"
               title="Outline"
@@ -2754,7 +2674,7 @@ function SidebarDefault({
                 </SidebarSectionBody>
               </div>
             </CollapsibleSectionBody>
-          </div>
+          </SidebarSectionFrame>
 
           <div
             data-sidebar-section="zotero"

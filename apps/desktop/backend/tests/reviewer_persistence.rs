@@ -75,6 +75,154 @@ impl Drop for ServiceProcess {
 }
 
 #[test]
+fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
+    use sha1::{Digest, Sha1};
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("review-source");
+    let unrelated = profile.path().join("unrelated-source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&unrelated).unwrap();
+    let pdf = b"%PDF-1.7\nactual paper";
+    let unrelated_pdf = b"%PDF-1.7\nunrelated paper";
+    std::fs::write(source.join("paper.pdf"), pdf).unwrap();
+    std::fs::write(unrelated.join("paper.pdf"), unrelated_pdf).unwrap();
+    let digest = format!("{:x}", Sha1::digest(pdf));
+    let mut service = ServiceProcess::start(profile.path());
+    let registered = service.request(
+        1,
+        "reviewer",
+        "__register_reviewer_context",
+        json!({"projectRoot":source}),
+    );
+    let review_id = &registered["result"]["project"]["review"]["id"];
+    let bound = service.request(2, "reviewer", "select_review_main_pdf", json!({"projectRoot":source,"reviewId":review_id,"expectedRevision":0,"mainPdf":"paper.pdf"}));
+    assert!(bound.get("result").is_some(), "{bound}");
+    let denied = service.request(
+        3,
+        "author",
+        "reviewer_workflow_load",
+        json!({"projectRoot":source}),
+    );
+    assert!(denied["error"]
+        .as_str()
+        .unwrap()
+        .contains("registered reviewer"));
+    let loaded = service.request(4, "reviewer", "reviewer_workflow_load", json!({}));
+    assert_eq!(loaded["result"]["revision"], 0, "{loaded}");
+    let added = service.request(5, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":0,"action":{"type":"addPoint","step":"summary","text":"My human summary."}}));
+    assert_eq!(added["result"]["revision"], 1, "{added}");
+    let point_id = &added["result"]["viewingPointId"];
+    let anchor = json!({"documentRevision":digest,"filePath":"paper.pdf","page":1,"rects":[{"x":0.1,"y":0.1,"width":0.2,"height":0.03}],"quote":"actual paper","kind":"human","text":"My note","pointId":point_id});
+    // Ordinary request arguments cannot select a different source folder.
+    let evidence = service.request(6, "reviewer", "reviewer_evidence_update", json!({"projectRoot":unrelated,"expectedRevision":0,"action":{"type":"add","anchor":anchor}}));
+    assert_eq!(
+        evidence["result"]["anchors"][0]["quote"], "actual paper",
+        "{evidence}"
+    );
+    let id = &evidence["result"]["anchors"][0]["id"];
+    let attached = service.request(7, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":1,"action":{"type":"attachEvidence","pointId":point_id,"evidenceIds":[id]}}));
+    assert_eq!(attached["result"]["revision"], 2, "{attached}");
+    let kept = service.request(8, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":2,"action":{"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"}}));
+    assert_eq!(
+        kept["result"]["steps"][0]["points"][0]["finalText"], "My human summary.",
+        "{kept}"
+    );
+    drop(service);
+
+    let mut restarted = ServiceProcess::start(profile.path());
+    restarted.request(
+        1,
+        "reviewer",
+        "__register_reviewer_context",
+        json!({"projectRoot":source}),
+    );
+    let restored = restarted.request(2, "reviewer", "reviewer_workflow_load", json!({}));
+    assert_eq!(restored["result"], kept["result"]);
+    let restored_evidence = restarted.request(
+        3,
+        "reviewer",
+        "reviewer_evidence_load",
+        json!({"projectRoot":unrelated}),
+    );
+    assert_eq!(restored_evidence["result"], evidence["result"]);
+    restarted.request(4, "reviewer", "__release_reviewer_context", json!({}));
+    let released = restarted.request(
+        5,
+        "reviewer",
+        "reviewer_evidence_load",
+        json!({"projectRoot":source}),
+    );
+    assert!(released["error"]
+        .as_str()
+        .unwrap()
+        .contains("registered reviewer"));
+    assert_eq!(std::fs::read(source.join("paper.pdf")).unwrap(), pdf);
+    assert_eq!(
+        std::fs::read(unrelated.join("paper.pdf")).unwrap(),
+        unrelated_pdf
+    );
+    assert_eq!(std::fs::read_dir(source).unwrap().count(), 1);
+}
+
+#[test]
+fn registered_reviewers_cannot_enter_legacy_author_agent_execution() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let mut service = ServiceProcess::start(profile.path());
+    let registered = service.request(
+        1,
+        "reviewer",
+        "__register_reviewer_context",
+        json!({"projectRoot":source}),
+    );
+    assert!(registered.get("result").is_some(), "{registered}");
+    for (index, command) in [
+        "execute_claude_code",
+        "continue_claude_code",
+        "resume_claude_code",
+        "execute_codex_code",
+        "resume_codex_code",
+        "reconnect_codex_session",
+        "execute_pi_code",
+        "resume_pi_code",
+        "compact_claude_session",
+        "compact_codex_session",
+        "compact_pi_session",
+        "resume_agent_workspace",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = service.request(index as u64 + 2, "reviewer", command, json!({}));
+        assert!(
+            response["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("Author agent sessions are unavailable")),
+            "{command}: {response}"
+        );
+    }
+    // The context still supports ordinary reviewer-safe reads after denials.
+    let questions = service.request(50, "reviewer", "list_agent_questions", json!({}));
+    assert_eq!(questions["result"], json!([]), "{questions}");
+    let cancelled = service.request(
+        51,
+        "reviewer",
+        "reviewer_agent_cancel",
+        json!({"requestId":"no-active-turn"}),
+    );
+    assert!(cancelled.get("result").is_some(), "{cancelled}");
+    // After releasing the role, the generic dispatcher is restored. Missing
+    // arguments fail validation; no provider is launched by this assertion.
+    service.request(52, "reviewer", "__release_reviewer_context", json!({}));
+    let author = service.request(53, "reviewer", "resume_claude_code", json!({}));
+    assert!(!author["error"]
+        .as_str()
+        .unwrap()
+        .contains("Author agent sessions are unavailable"));
+}
+
+#[test]
 fn review_identity_and_pdf_survive_process_restart_and_window_conflicts() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("paper folder");

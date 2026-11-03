@@ -5,6 +5,13 @@ export async function renderDebugWindow(
   root: Pick<Root, "render">,
   debugMode: string | null,
 ) {
+  if (debugMode === "reviewer-workspace") {
+    const { ReviewerWorkspaceHarness } = await import(
+      "./harnesses/reviewer-workspace-harness"
+    );
+    root.render(<ReviewerWorkspaceHarness />);
+    return;
+  }
   if (debugMode === "updater") {
     const { UpdaterHarness } = await import("./harnesses/updater-harness");
     root.render(<UpdaterHarness />);

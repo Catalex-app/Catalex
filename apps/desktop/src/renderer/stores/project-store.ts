@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
-import { projectKey, type ProjectRole } from "../../project-role";
+import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 
 interface RecentProject {
   path: string;
@@ -47,6 +47,7 @@ export const useProjectStore = create<ProjectState>()(
       setLastProjectFolder: (path) => set({ lastProjectFolder: path }),
 
       addRecentProject: (path, role = "author") => {
+        role = projectRole(role);
         const name = path.split(/[/\\]/).pop() || path;
         set((state) => {
           const key = projectKey(path, role);
@@ -60,7 +61,7 @@ export const useProjectStore = create<ProjectState>()(
             recentProjects: [
               {
                 path,
-                ...(role === "reviewer" ? { role } : {}),
+                role,
                 name,
                 lastOpened: Date.now(),
                 lastActiveFile: existing?.lastActiveFile,
@@ -83,7 +84,11 @@ export const useProjectStore = create<ProjectState>()(
         set((state) => ({
           recentProjects: state.recentProjects.map((project) =>
             projectKey(project.path, project.role) === projectKey(path, role)
-              ? { ...project, lastActiveFile: fileId }
+              ? {
+                  ...project,
+                  role: projectRole(project.role),
+                  lastActiveFile: fileId,
+                }
               : project,
           ),
         }));

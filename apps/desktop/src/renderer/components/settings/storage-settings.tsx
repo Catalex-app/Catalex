@@ -462,6 +462,9 @@ export function StorageSettings() {
                 <div className="min-w-0 flex-1 px-1 py-1">
                   <div className="flex flex-wrap items-center gap-2 text-sm">
                     <span className="truncate font-medium">{project.name}</span>
+                    <Badge variant="outline">
+                      {project.role === "reviewer" ? "Reviewer" : "Author"}
+                    </Badge>
                     {project.isOpen ? (
                       <Badge variant="secondary">Open</Badge>
                     ) : !project.sourceAvailable ? (

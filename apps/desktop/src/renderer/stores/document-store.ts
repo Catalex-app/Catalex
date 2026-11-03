@@ -1,3 +1,4 @@
+import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 import type { PdfSource } from "@/lib/mupdf/pdf-source";
 import { normalizeDocumentText, encodeDocumentText } from "@/lib/document-text";
 import type { ChatContextBadge } from "@/lib/chat-context";
@@ -123,6 +124,7 @@ interface DocumentState {
     fileName: "AGENTS.md" | "CLAUDE.md",
   ) => Promise<void>;
   projectRoot: string | null;
+  projectRole: ProjectRole;
   agentWorkspaceSessionId: string | null;
   agentWorkspaceRoot: string | null;
   isAgentWorkspaceReadOnly: boolean;
@@ -173,7 +175,7 @@ interface DocumentState {
   /** Per-root-file: rootFileId → contentGeneration at last successful compile. */
   lastCompiledGenerations: Map<string, number>;
 
-  openProject: (rootPath: string) => Promise<void>;
+  openProject: (rootPath: string, role?: ProjectRole) => Promise<void>;
   closeProject: () => Promise<boolean>;
   setActiveFile: (id: string) => void;
   openFileInBackground: (id: string) => void;
@@ -900,6 +902,7 @@ let openingProject = false;
 
 export const useDocumentStore = create<DocumentState>()((set, get) => ({
   projectRoot: null,
+  projectRole: "author",
   agentWorkspaceSessionId: null,
   agentWorkspaceRoot: null,
   isAgentWorkspaceReadOnly: false,
@@ -931,19 +934,45 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   compileDiagnosticsCache: new Map(),
   lastCompiledGenerations: new Map(),
 
-  openProject: async (rootPath: string) => {
+  openProject: async (rootPath: string, role: ProjectRole = "author") => {
+    role = projectRole(role);
     if (openingProject)
       throw new Error("A project is already opening in this window.");
+    if (get().projectRoot && get().projectRole !== role)
+      throw new Error(
+        "Return to Welcome and add the folder as a separate project to use another role.",
+      );
     openingProject = true;
     let pendingLease: string | null = null;
+    let reviewerOpened = false;
     try {
+      log.info(`Opening ${role} project: ${rootPath}`);
+      if (get().projectRoot && !(await get().closeProject()))
+        throw new Error("The current project could not be paused and saved.");
+      if (window.catalex && role === "reviewer") {
+        const context = await invoke<{
+          role: ProjectRole;
+          projectRoot?: string;
+        }>("desktop:project:context");
+        if (context.role !== "reviewer")
+          await invoke("desktop:reviewer:open", { path: rootPath });
+        const active = await invoke<{
+          role: ProjectRole;
+          projectRoot?: string;
+        }>("desktop:project:context");
+        // An already-open project is focused in its owning window.
+        if (active.role !== "reviewer") return;
+        if (!active.projectRoot)
+          throw new Error("Reviewer project path is missing.");
+        // Mount the canonical path selected by the host. Aliases such as macOS
+        // /var -> /private/var must not trigger a second open from the screen.
+        rootPath = active.projectRoot;
+        reviewerOpened = true;
+      }
       if (window.catalex)
         pendingLease = await invoke<string>("desktop:project:acquire", {
           path: rootPath,
         });
-      log.info(`Opening project: ${rootPath}`);
-      if (get().projectRoot && !(await get().closeProject()))
-        throw new Error("The current project could not be paused and saved.");
       const { restoreProjectChats } = await import(
         "@/lib/project-chat-lifecycle"
       );
@@ -955,7 +984,9 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const lastActiveFile = useProjectStore
         .getState()
         .recentProjects.find(
-          (project) => project.path === rootPath,
+          (project) =>
+            projectKey(project.path, project.role) ===
+            projectKey(rootPath, role),
         )?.lastActiveFile;
       const restoredFile = lastActiveFile
         ? projectFiles.find((file) => file.id === lastActiveFile)
@@ -964,10 +995,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       // Fallback to the default open file with shallower paths prioritized.
       const initialFile = restoredFile ?? pickDefaultOpenFile(projectFiles);
 
-      await restoreProjectChats(rootPath);
+      if (role === "author") await restoreProjectChats(rootPath);
       clearPdfBytesCache();
       set({
         projectRoot: rootPath,
+        projectRole: role,
         agentWorkspaceSessionId: null,
         agentWorkspaceRoot: null,
         isAgentWorkspaceReadOnly: false,
@@ -998,14 +1030,14 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
 
       // Initialize history system early so snapshots work before the panel is opened
       const historyStore = useHistoryStore.getState();
-      if (window.catalex?.projectRole !== "reviewer")
+      if (role === "author")
         historyStore
           .init(rootPath)
           .then(() => historyStore.loadSnapshots(rootPath))
           .catch((err) => {
             log.error("Failed to initialize history", { error: String(err) });
           });
-      if (window.catalex?.projectRole !== "reviewer")
+      if (role === "author")
         recoverLatestAgentWorkspace(rootPath).catch((error) => {
           log.error("Failed to recover isolated agent workspace", {
             error: String(error),
@@ -1017,6 +1049,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       openingProject = false;
       if (pendingLease)
         await invoke("desktop:project:release", { token: pendingLease });
+      if (reviewerOpened && get().projectRole !== "reviewer")
+        await invoke("desktop:reviewer:leave");
     }
   },
 
@@ -1035,6 +1069,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       }
       if (get().projectRoot !== projectRoot) return false;
     }
+    if (activeProjectLease) {
+      await invoke("desktop:project:release", { token: activeProjectLease });
+      activeProjectLease = null;
+    }
+    if (get().projectRole === "reviewer")
+      await invoke("desktop:reviewer:leave");
     cancelAutoSave();
     clearDocCache();
     clearScrollPositionCache();
@@ -1044,6 +1084,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     clearPdfBytesCache();
     set({
       projectRoot: null,
+      projectRole: "author",
       agentWorkspaceSessionId: null,
       agentWorkspaceRoot: null,
       isAgentWorkspaceReadOnly: false,
@@ -1069,10 +1110,6 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     });
     // All tabs have been saved under the old project before clearing the workspace.
     useAgentChatStore.getState().restoreProjectTabs(null);
-    if (activeProjectLease) {
-      await invoke("desktop:project:release", { token: activeProjectLease });
-      activeProjectLease = null;
-    }
     return true;
   },
 
@@ -1110,7 +1147,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     if (state.projectRoot) {
       useProjectStore
         .getState()
-        .setRecentProjectLastActiveFile(state.projectRoot, id);
+        .setRecentProjectLastActiveFile(
+          state.projectRoot,
+          id,
+          state.projectRole,
+        );
     }
   },
 
@@ -1151,7 +1192,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     if (state.projectRoot) {
       useProjectStore
         .getState()
-        .setRecentProjectLastActiveFile(state.projectRoot, nextActive);
+        .setRecentProjectLastActiveFile(
+          state.projectRoot,
+          nextActive,
+          state.projectRole,
+        );
     }
   },
 

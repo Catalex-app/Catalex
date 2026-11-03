@@ -6,12 +6,20 @@ import { ChatTabBar } from "./chat-tab-bar";
 
 export function ChatWorkspacePane({
   displayControl,
+  header,
+  messages,
+  composer,
+  embedded = false,
   showTabBar = true,
   composerTransferPhase = "idle",
   forceHideComposer = false,
   acceptPendingAttachments = true,
 }: {
   displayControl?: ReactNode;
+  header?: ReactNode;
+  messages?: ReactNode;
+  composer?: ReactNode;
+  embedded?: boolean;
   showTabBar?: boolean;
   composerTransferPhase?:
     | "idle"
@@ -25,14 +33,19 @@ export function ChatWorkspacePane({
   return (
     <div
       data-workspace-panel-screen="true"
-      className="flex h-full min-h-0 flex-col overflow-hidden rounded-panel border border-border/70 bg-card"
+      className={
+        embedded
+          ? "flex h-full min-h-0 flex-col overflow-hidden"
+          : "flex h-full min-h-0 flex-col overflow-hidden rounded-panel border border-border/70 bg-card"
+      }
     >
+      {header}
       {showTabBar ? <ChatTabBar /> : null}
       <div
         data-chat-messages
         className="relative min-h-0 flex-1 overflow-hidden"
       >
-        <ChatMessages />
+        {messages ?? <ChatMessages />}
       </div>
       {displayControl && (
         <div className="flex shrink-0 justify-center px-3 pt-1">
@@ -81,12 +94,16 @@ export function ChatWorkspacePane({
               : undefined,
         }}
       >
-        <AgentDraftNotice />
-        <ChatComposer
-          isOpen
-          isExpanded
-          acceptPendingAttachments={acceptPendingAttachments}
-        />
+        {composer ?? (
+          <>
+            <AgentDraftNotice />
+            <ChatComposer
+              isOpen
+              isExpanded
+              acceptPendingAttachments={acceptPendingAttachments}
+            />
+          </>
+        )}
       </div>
     </div>
   );

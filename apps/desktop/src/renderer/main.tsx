@@ -192,7 +192,17 @@ function hideLoadingScreen() {
 
 async function bootstrap() {
   let announceRecovery = () => {};
+  const projectContext =
+    window.catalex && !isSettingsWindow && !isDebugWindow
+      ? await invoke<{ role: "author" | "reviewer"; projectRoot?: string }>(
+          "desktop:project:context",
+        )
+      : null;
   if (window.catalex) {
+    const { initializeAgentPreferences } = await import(
+      "./stores/settings-store"
+    );
+    await initializeAgentPreferences();
     const { migrateBrowserWorkspaceState, showWorkspaceMigrationNotice } =
       await import("./lib/workspace-state-storage");
     const backups = await migrateBrowserWorkspaceState();
@@ -287,6 +297,13 @@ async function bootstrap() {
     return;
   }
 
+  // Restore the active project role after renderer reload/crash recovery.
+  if (projectContext?.role === "reviewer" && projectContext.projectRoot) {
+    const { useDocumentStore } = await import("./stores/document-store");
+    await useDocumentStore
+      .getState()
+      .openProject(projectContext.projectRoot, "reviewer");
+  }
   // Main app window
   const { App } = await import("./App");
   root.render(

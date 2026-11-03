@@ -8,18 +8,28 @@ import {
   XIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { InlineEditorComment } from "./inline-comments";
+import { isAgentComment, type InlineEditorComment } from "./inline-comments";
 import type { EditorCommentFilter } from "@/stores/settings-store";
 import { getActiveComment, subscribeActiveComment } from "./active-comment";
 
 export type CommentFilter = EditorCommentFilter;
 
-function AuthorBadge({ agent }: { agent: boolean }) {
+function AuthorBadge({
+  agent,
+  reviewer = false,
+}: {
+  agent: boolean;
+  reviewer?: boolean;
+}) {
   return (
     <MessageSquareTextIcon
       className={cn(
         "size-3.5 shrink-0",
-        agent ? "text-[#7352b3]" : "text-[#d49a00]",
+        reviewer
+          ? "text-[#277DA1]"
+          : agent
+            ? "text-[#7352b3]"
+            : "text-[#d49a00]",
       )}
       aria-hidden="true"
     />
@@ -58,13 +68,17 @@ export function CommentAuthorFilter({
           {value === "all" ? (
             <span>All</span>
           ) : (
-            <AuthorBadge agent={value === "agent"} />
+            <AuthorBadge
+              agent={value === "agent"}
+              reviewer={comments.some((comment) => comment.tone === "reviewer")}
+            />
           )}
           <span>
             {
               comments.filter(
                 (comment) =>
-                  value === "all" || (value === "agent") === !!comment.origin,
+                  value === "all" ||
+                  (value === "agent") === isAgentComment(comment),
               ).length
             }
           </span>
@@ -81,7 +95,7 @@ export function CommentsSummaryButton({
   comments: InlineEditorComment[];
   onOpen: () => void;
 }) {
-  const humans = comments.filter((comment) => !comment.origin).length;
+  const humans = comments.filter((comment) => !isAgentComment(comment)).length;
   const agents = comments.length - humans;
   return (
     <Hint content="Show comments">
@@ -92,11 +106,17 @@ export function CommentsSummaryButton({
         className="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-muted-foreground text-xs tabular-nums transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="flex items-center gap-1">
-          <AuthorBadge agent={false} />
+          <AuthorBadge
+            agent={false}
+            reviewer={comments.some((comment) => comment.tone === "reviewer")}
+          />
           {humans}
         </span>
         <span className="flex items-center gap-1">
-          <AuthorBadge agent />
+          <AuthorBadge
+            agent
+            reviewer={comments.some((comment) => comment.tone === "reviewer")}
+          />
           {agents}
         </span>
       </button>
@@ -130,9 +150,16 @@ export function CommentsPanel({
   const visible = comments
     .filter(
       (comment) =>
-        filter === "all" || (filter === "agent") === !!comment.origin,
+        filter === "all" || (filter === "agent") === !!isAgentComment(comment),
     )
-    .sort((a, b) => a.from - b.from || a.to - b.to);
+    .sort(
+      (a, b) =>
+        (a.tone === "reviewer" && b.tone === "reviewer"
+          ? a.line - b.line
+          : 0) ||
+        a.from - b.from ||
+        a.to - b.to,
+    );
   const focusedId = visible.some((comment) => comment.id === activeId)
     ? activeId
     : null;
@@ -170,16 +197,20 @@ export function CommentsPanel({
           <button
             type="button"
             onClick={() => onNavigate(current)}
-            aria-label={`Go to comment ${current.origin ? "A" : "H"}-${current.number ?? current.expectedNumber ?? 1}`}
+            aria-label={`Go to comment ${isAgentComment(current) ? "A" : "H"}-${current.number ?? current.expectedNumber ?? 1}`}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span
               className={cn(
                 "shrink-0 rounded-full px-1.5 py-0.5 font-semibold text-[10px] text-white",
-                current.origin ? "bg-[#7352b3]" : "bg-[#d49a00]",
+                current.tone === "reviewer"
+                  ? "bg-[#277DA1]"
+                  : isAgentComment(current)
+                    ? "bg-[#7352b3]"
+                    : "bg-[#d49a00]",
               )}
             >
-              {current.origin ? "A" : "H"}-
+              {isAgentComment(current) ? "A" : "H"}-
               {current.number ?? current.expectedNumber ?? 1}
             </span>
             <span className="min-w-0 flex-1 truncate text-foreground">

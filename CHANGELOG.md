@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and editable review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
+- Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Recent Projects.
+
 ## [0.1.0-beta]
 
 The first public beta of Catalex, a free, local-first LaTeX writing workspace for Apple Silicon Macs.

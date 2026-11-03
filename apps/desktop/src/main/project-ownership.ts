@@ -94,6 +94,12 @@ export class ProjectOwnership {
     );
   }
 
+  hasWindowProjects(windowId: string) {
+    return [...this.leases.values()].some(
+      (lease) => lease.windowId === windowId,
+    );
+  }
+
   async withStorageMaintenance<T>(
     paths: string[],
     operation: () => Promise<T>,

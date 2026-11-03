@@ -1,3 +1,10 @@
+import {
+  ChatComposerSurface,
+  ChatComposerInput,
+  ControlledChatComposer,
+  type ControlledChatComposerProps,
+} from "./chat-composer-input";
+import { ChatModelPicker } from "./chat-model-picker";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   findPiModel,
@@ -25,13 +32,6 @@ import { QueuedPromptRow } from "./queued-prompt-row";
 import { ChatImagePreview } from "./chat-image-preview";
 import { getAssetUrl } from "@/lib/project-files";
 import { usePopupExit } from "@/components/ui/use-popup-exit";
-import { ModelPickerTransition } from "./model-picker-transition";
-import { ModelDescription } from "./model-description";
-import { Progress } from "@/components/ui/progress";
-import {
-  readSubscriptionUsage,
-  type SubscriptionWindow,
-} from "@/lib/subscription-usage";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
 import { useSettingsStore } from "@/stores/settings-store";
 import { ChatErrorPanel } from "./chat-error-panel";
@@ -49,13 +49,6 @@ import { useProjectComments } from "@/components/workspace/editor/use-project-co
 import { commentsInSelection } from "@/lib/comment-chat-context";
 import { ContextBadgeList, type ChatContextBadge } from "./context-badge-list";
 import { Hint } from "@/components/ui/tooltip";
-import { SettingsSwitch } from "@/components/settings/settings-switch";
-import {
-  PopupSurface,
-  PopupHeader,
-  PopupSeparator,
-} from "@/components/ui/popup-surface";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { toast } from "sonner";
 import {
   useClaudeModels,
@@ -77,7 +70,6 @@ import {
 import { createPortal } from "react-dom";
 import {
   ArrowUpIcon,
-  ZapIcon,
   LockKeyholeIcon,
   SquareIcon,
   PlayIcon,
@@ -90,12 +82,9 @@ import {
   FileSpreadsheetIcon,
   PaperclipIcon,
   PinIcon,
-  CheckIcon,
   ChevronDownIcon,
   PencilLineIcon,
   ShieldCheckIcon,
-  Settings2Icon,
-  BotIcon,
 } from "lucide-react";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { invoke } from "@/lib/desktop/core";
@@ -399,11 +388,25 @@ function providerBadgeClasses(provider: ChatProvider): string {
       : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300";
 }
 
-export const ChatComposer: FC<{
+export interface AuthorChatComposerProps {
   isOpen?: boolean;
   isExpanded?: boolean;
   acceptPendingAttachments?: boolean;
-}> = ({ isOpen, isExpanded, acceptPendingAttachments = true }) => {
+}
+export function ChatComposer(
+  props: AuthorChatComposerProps | { controller: ControlledChatComposerProps },
+) {
+  return "controller" in props ? (
+    <ControlledChatComposer {...props.controller} />
+  ) : (
+    <AuthorChatComposer {...props} />
+  );
+}
+const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
+  isOpen,
+  isExpanded,
+  acceptPendingAttachments = true,
+}) => {
   const renderErrorPreview = useContext(ComposerErrorPreviewContext);
   const composerError = useAgentChatStore((s) => s.error);
   const { question: activeQuestion } = useActiveAgentQuestion();
@@ -599,8 +602,6 @@ export const ChatComposer: FC<{
   const providerDisabled = !enabledProviders[selectedProvider];
   const noProvidersEnabled =
     !enabledProviders.claude && !enabledProviders.codex && !enabledProviders.pi;
-  const multipleProvidersEnabled =
-    Object.values(enabledProviders).filter(Boolean).length > 1;
   const alternativeProvider = (["codex", "claude", "pi"] as const).find(
     (provider) => provider !== selectedProvider && enabledProviders[provider],
   );
@@ -674,22 +675,14 @@ export const ChatComposer: FC<{
       : selectedProvider === "claude"
         ? claudeEffortOptions
         : codexEffortOptions;
-  const showEffort = !modelSelectionBlocked && effortOptions.length > 0;
   const modelTooltipLabel =
     selectedProvider === "claude"
       ? `${claudePickerLabel} · ${selectedClaudeModelInfo?.resolvedModel || selectedClaudeModel}`
       : pickerLabel;
-  const modelTooltipEffort = showEffort
-    ? claudeEffortLabel(selectedEffort)
-    : null;
-  const modelTooltip = modelTooltipEffort
-    ? `${modelTooltipLabel} · Thinking effort: ${modelTooltipEffort}`
-    : modelTooltipLabel;
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Model picker state
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const contextUsage = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.contextUsage?.[
@@ -723,50 +716,6 @@ export const ChatComposer: FC<{
         </button>
       </Hint>
     ) : null;
-  const [usageRefresh, setUsageRefresh] = useState(0);
-  const [subscriptionUsage, setSubscriptionUsage] = useState<{
-    provider: ChatProvider;
-    windows: SubscriptionWindow[] | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!modelPickerOpen) return;
-    let cancelled = false;
-    setSubscriptionUsage(null);
-    void (
-      selectedProvider === "pi"
-        ? Promise.resolve(null)
-        : readSubscriptionUsage(selectedProvider)
-    ).then(
-      (windows) => {
-        if (!cancelled)
-          setSubscriptionUsage({ provider: selectedProvider, windows });
-      },
-      () => {
-        if (!cancelled)
-          setSubscriptionUsage({ provider: selectedProvider, windows: null });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [modelPickerOpen, selectedProvider, usageRefresh]);
-  const modelPickerRef = useRef<HTMLDivElement>(null);
-  const modelButtonRef = useRef<HTMLButtonElement>(null);
-  const [pickerPos, setPickerPos] = useState<{ left: number; bottom: number }>({
-    left: 0,
-    bottom: 0,
-  });
-
-  // Recalculate popup position when it opens
-  useLayoutEffect(() => {
-    if (!modelPickerOpen || !modelButtonRef.current) return;
-    const rect = modelButtonRef.current.getBoundingClientRect();
-    setPickerPos({
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - 296)),
-      bottom: window.innerHeight - rect.top + 4,
-    });
-  }, [modelPickerOpen]);
-
   // Pinned contexts — supports multiple files/selections
   const [pinnedContexts, setPinnedContexts] = useState<PinnedContext[]>([]);
 
@@ -1871,24 +1820,6 @@ export const ChatComposer: FC<{
     }
   }, [mentionIndex]);
 
-  // Close model picker on click outside
-  useEffect(() => {
-    if (!modelPickerOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        modelPickerRef.current &&
-        !modelPickerRef.current.contains(target) &&
-        modelButtonRef.current &&
-        !modelButtonRef.current.contains(target)
-      ) {
-        setModelPickerOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [modelPickerOpen]);
-
   const showContinue = pauseState === "paused" && !hasMessageInput;
   const isStopping = pauseState === "pausing" || !!queueTab?.cancelledByUser;
   const showStop = isStreaming && !hasMessageInput;
@@ -1955,375 +1886,6 @@ export const ChatComposer: FC<{
         />
       )}
 
-      {/* Model picker popup — portal to body to escape all stacking contexts */}
-      {modelPickerOpen &&
-        createPortal(
-          <PopupSurface
-            ref={modelPickerRef}
-            className="fixed flex w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden"
-            style={{
-              left: pickerPos.left,
-              bottom: pickerPos.bottom,
-              maxHeight: `min(36rem, calc(100vh - ${pickerPos.bottom + 8}px))`,
-              zIndex: 9999,
-            }}
-          >
-            <PopupHeader
-              action={
-                <Hint
-                  content={
-                    selectedProvider === "pi"
-                      ? "Agent Settings"
-                      : "Manage legacy models"
-                  }
-                >
-                  <button
-                    type="button"
-                    aria-label={
-                      selectedProvider === "pi"
-                        ? "Agent Settings"
-                        : "Manage legacy models"
-                    }
-                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => {
-                      setModelPickerOpen(false);
-                      void invoke("open_settings_window", {
-                        section: "agent",
-                        provider: selectedProvider,
-                      }).catch((error) =>
-                        toast.error(
-                          `Could not open Settings: ${String(error)}`,
-                        ),
-                      );
-                    }}
-                  >
-                    <Settings2Icon className="size-3.5" />
-                  </button>
-                </Hint>
-              }
-            >
-              <BotIcon
-                className="size-3.5 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>
-                {multipleProvidersEnabled
-                  ? "Model selection"
-                  : enabledProviders.claude
-                    ? "Claude Models"
-                    : enabledProviders.pi
-                      ? "Pi Models"
-                      : "Codex Models"}
-              </span>
-            </PopupHeader>
-            <PopupSeparator />
-            {multipleProvidersEnabled ? (
-              <div className="shrink-0 px-2 py-1.5">
-                <div className="mb-1.5 font-medium text-muted-foreground text-xs">
-                  Provider
-                </div>
-                <ButtonGroup aria-label="Provider" className="flex gap-1">
-                  {[
-                    {
-                      id: "codex" as const,
-                      label: "Codex",
-                      ready: codexReady,
-                    },
-                    {
-                      id: "claude" as const,
-                      label: "Claude",
-                      ready: claudeReady,
-                    },
-                    { id: "pi" as const, label: "Pi", ready: piReady },
-                  ]
-                    .filter((provider) => enabledProviders[provider.id])
-                    .map((provider) => (
-                      <button
-                        key={provider.id}
-                        aria-pressed={selectedProvider === provider.id}
-                        className={cn(
-                          "flex-1 rounded-md px-2 py-1.5 font-medium text-xs transition-colors motion-reduce:transition-none",
-                          !provider.ready && "cursor-not-allowed opacity-50",
-                          selectedProvider === provider.id
-                            ? "bg-background text-foreground shadow-sm"
-                            : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                        )}
-                        disabled={!provider.ready}
-                        onClick={() => setProvider(provider.id)}
-                      >
-                        {provider.label}
-                      </button>
-                    ))}
-                </ButtonGroup>
-              </div>
-            ) : null}
-
-            {multipleProvidersEnabled && <PopupSeparator />}
-            <ModelPickerTransition
-              provider={`${selectedProvider}:${subscriptionUsage?.provider === selectedProvider ? "ready" : "loading"}`}
-            >
-              {selectedProvider !== "pi" && (
-                <>
-                  <div
-                    role="group"
-                    aria-label="Subscription usage"
-                    data-subscription-usage=""
-                    className="app-scrollbar max-h-40 shrink-0 space-y-2 overflow-y-auto px-2 py-1.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between font-medium text-muted-foreground">
-                      <span>Subscription usage</span>
-                      <button
-                        type="button"
-                        aria-label="Refresh subscription usage"
-                        disabled={
-                          subscriptionUsage?.provider !== selectedProvider
-                        }
-                        onClick={() => {
-                          setSubscriptionUsage(null);
-                          setUsageRefresh((value) => value + 1);
-                        }}
-                        className="hover:text-foreground disabled:opacity-50"
-                      >
-                        Refresh
-                      </button>
-                    </div>
-                    <div data-subscription-content="" className="space-y-2">
-                      {subscriptionUsage?.provider !== selectedProvider ? (
-                        <div role="status" className="text-muted-foreground">
-                          Loading usage...
-                        </div>
-                      ) : subscriptionUsage.windows?.length ? (
-                        subscriptionUsage.windows.map((window) => (
-                          <div key={window.id} className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span>{window.label}</span>
-                              <span className="text-muted-foreground tabular-nums">
-                                {Math.round(100 - window.usedPercent)}% left
-                              </span>
-                            </div>
-                            <Progress
-                              aria-label={`${window.label} subscription remaining`}
-                              value={100 - window.usedPercent}
-                              className="h-1.5"
-                            />
-                            {window.resetsAt && (
-                              <div className="text-[10px] text-muted-foreground">
-                                Resets{" "}
-                                {new Date(window.resetsAt).toLocaleString(
-                                  undefined,
-                                  {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "numeric",
-                                    minute: "2-digit",
-                                  },
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ))
-                      ) : (
-                        <div role="status" className="text-muted-foreground">
-                          Usage unavailable
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <PopupSeparator />
-                </>
-              )}
-              {/* Models */}
-              <div
-                data-model-provider={selectedProvider}
-                className="app-scrollbar min-h-0 overflow-y-auto"
-              >
-                <div className="flex items-center justify-between px-2 py-1 font-medium text-muted-foreground text-xs">
-                  <span>Model</span>
-                  <button
-                    type="button"
-                    disabled={
-                      (selectedProvider === "pi"
-                        ? pi.modelsStatus
-                        : selectedProvider === "claude"
-                          ? claudeModelsStatus
-                          : codexModelsStatus) === "loading"
-                    }
-                    onClick={() =>
-                      void (selectedProvider === "pi"
-                        ? pi.refreshModels()
-                        : selectedProvider === "claude"
-                          ? refreshClaudeModels()
-                          : refreshCodexModels())
-                    }
-                    className="hover:text-foreground disabled:opacity-50"
-                  >
-                    Refresh
-                  </button>
-                </div>
-                {modelSelectionBlocked && (
-                  <p className="px-2 py-2 text-muted-foreground text-xs">
-                    {pickerLabel}
-                  </p>
-                )}
-                {(selectedProvider === "pi"
-                  ? piModelOptions
-                  : selectedProvider === "claude"
-                    ? claudeModelOptions
-                    : codexModelOptions
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors",
-                      (
-                        selectedProvider === "claude"
-                          ? selectedClaudeModelInfo?.value === m.id
-                          : selectedProvider === "pi"
-                            ? selectedPiModel === m.id
-                            : selectedCodexModel === m.id
-                      )
-                        ? "bg-accent text-accent-foreground"
-                        : "hover:bg-accent",
-                    )}
-                    aria-label={
-                      "modelId" in m ? `${m.modelId} — ${m.desc}` : m.desc
-                    }
-                    onClick={() => {
-                      if (selectedProvider === "claude") {
-                        setSelectedClaudeModel(m.id as ClaudeModelId);
-                      } else if (selectedProvider === "pi") {
-                        setSelectedPiModel(m.id);
-                      } else {
-                        setSelectedCodexModel(m.id as CodexModelId);
-                      }
-                    }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="break-words font-medium text-xs">
-                        {m.name}
-                      </div>
-                      {"modelId" in m && (
-                        <div className="truncate font-mono text-[10px] text-muted-foreground">
-                          {String(m.modelId)}
-                        </div>
-                      )}
-                      <ModelDescription description={m.desc} />
-                    </div>
-                    {(selectedProvider === "claude"
-                      ? selectedClaudeModelInfo?.value === m.id
-                      : selectedProvider === "pi"
-                        ? selectedPiModel === m.id
-                        : selectedCodexModel === m.id) && (
-                      <CheckIcon className="size-3 shrink-0" />
-                    )}
-                  </button>
-                ))}
-              </div>
-
-              {selectedProvider === "codex" && (
-                <>
-                  <PopupSeparator />
-                  <div className="flex shrink-0 items-center justify-between px-2 py-1.5 text-xs">
-                    <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
-                      Fast mode
-                      <ZapIcon
-                        aria-hidden="true"
-                        data-fast-mode-icon=""
-                        className="size-3 shrink-0"
-                        fill={selectedCodexFastMode ? "currentColor" : "none"}
-                      />
-                    </span>
-                    <Hint content="Faster responses on supported models. Uses more allowance. Applies to the next message.">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-label="Fast mode"
-                        aria-checked={selectedCodexFastMode}
-                        onClick={() =>
-                          setSelectedCodexFastMode(!selectedCodexFastMode)
-                        }
-                        className="flex h-6 shrink-0 items-center rounded-md"
-                      >
-                        <SettingsSwitch
-                          checked={selectedCodexFastMode}
-                          size="sm"
-                          indicatorOnly
-                        />
-                      </button>
-                    </Hint>
-                  </div>
-                </>
-              )}
-              {showEffort && (
-                <>
-                  <PopupSeparator />
-
-                  {/* Effort level */}
-                  <div className="shrink-0 px-2 py-1.5">
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="font-medium text-muted-foreground text-xs">
-                        Effort
-                      </span>
-                      <span className="text-muted-foreground text-xs">
-                        {claudeEffortLabel(selectedEffort)}
-                      </span>
-                    </div>
-                    <ButtonGroup
-                      aria-label="Effort"
-                      className="flex flex-wrap gap-1"
-                    >
-                      {effortOptions.map((level) => (
-                        <Hint
-                          content={
-                            selectedProvider === "claude"
-                              ? claudeEffortLabel(level as ClaudeEffortLevel)
-                              : codexEffortLabel(level)
-                          }
-                          key={level}
-                        >
-                          <button
-                            aria-pressed={selectedEffort === level}
-                            aria-label={
-                              selectedProvider === "claude"
-                                ? claudeEffortLabel(level as ClaudeEffortLevel)
-                                : codexEffortLabel(level)
-                            }
-                            className={cn(
-                              "min-w-8 flex-1 rounded-md px-1 py-1.5 text-center font-medium text-xs transition-colors",
-                              selectedEffort === level
-                                ? "bg-background text-foreground shadow-sm"
-                                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                            )}
-                            onClick={() => {
-                              if (
-                                selectedProvider === "claude" &&
-                                (level === "low" ||
-                                  level === "medium" ||
-                                  level === "high" ||
-                                  level === "xhigh" ||
-                                  level === "max")
-                              ) {
-                                setEffortLevel(level);
-                              } else if (selectedProvider === "pi") {
-                                setSelectedPiReasoningEffort(level);
-                              } else {
-                                setSelectedCodexReasoningEffort(level);
-                              }
-                            }}
-                          >
-                            {effortShortLabel(level)}
-                          </button>
-                        </Hint>
-                      ))}
-                    </ButtonGroup>
-                  </div>
-                </>
-              )}
-            </ModelPickerTransition>
-          </PopupSurface>,
-          document.body,
-        )}
-
       {/* @ mention dropdown — portal to body to escape drawer clipping */}
       {slashQuery === null &&
         mentionQuery !== null &&
@@ -2375,9 +1937,8 @@ export const ChatComposer: FC<{
         )}
 
       <div data-chat-feedback-slot="above" />
-      <div
+      <ChatComposerSurface
         className={cn(
-          "flex min-h-0 w-full flex-col rounded-xl border transition-colors",
           showErrorPanel
             ? "border-[#cf454b] bg-[#cf454b] text-white"
             : "border-input bg-muted/30",
@@ -2934,31 +2495,66 @@ export const ChatComposer: FC<{
                 <div className="flex shrink-0 items-center gap-2">
                   <div className="flex items-center gap-0">
                     {contextIndicator}
-                    <Hint content={modelTooltip}>
-                      <button
-                        ref={modelButtonRef}
-                        aria-label={modelTooltipLabel}
-                        type="button"
-                        onClick={() => setModelPickerOpen((v) => !v)}
-                        className="flex max-w-[170px] shrink-0 items-center gap-1 rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
-                      >
-                        {selectedProvider === "codex" &&
-                          selectedCodexFastMode && (
-                            <ZapIcon
-                              aria-label="Fast mode enabled"
-                              fill="currentColor"
-                              className="size-3 shrink-0"
-                            />
-                          )}
-                        <span className="truncate">{pickerLabel}</span>
-                        {showEffort && (
-                          <span className="text-muted-foreground/60">
-                            {effortShortLabel(selectedEffort)}
-                          </span>
-                        )}
-                        <ChevronDownIcon className="size-3 shrink-0" />
-                      </button>
-                    </Hint>
+                    <ChatModelPicker
+                      provider={selectedProvider}
+                      enabledProviders={enabledProviders}
+                      ready={{
+                        claude: claudeReady,
+                        codex: codexReady,
+                        pi: piReady,
+                      }}
+                      model={
+                        selectedProvider === "claude"
+                          ? (selectedClaudeModelInfo?.value ?? null)
+                          : selectedProvider === "pi"
+                            ? selectedPiModel
+                            : selectedCodexModel
+                      }
+                      models={
+                        selectedProvider === "claude"
+                          ? claudeModelOptions
+                          : selectedProvider === "pi"
+                            ? piModelOptions
+                            : codexModelOptions
+                      }
+                      modelsStatus={
+                        selectedProvider === "claude"
+                          ? claudeModelsStatus
+                          : selectedProvider === "pi"
+                            ? pi.modelsStatus
+                            : codexModelsStatus
+                      }
+                      label={pickerLabel}
+                      tooltipLabel={modelTooltipLabel}
+                      blocked={modelSelectionBlocked}
+                      effort={selectedEffort}
+                      efforts={effortOptions}
+                      fastMode={selectedCodexFastMode}
+                      onProviderChange={setProvider}
+                      onModelChange={(value) =>
+                        selectedProvider === "claude"
+                          ? setSelectedClaudeModel(value)
+                          : selectedProvider === "pi"
+                            ? setSelectedPiModel(value)
+                            : setSelectedCodexModel(value)
+                      }
+                      onEffortChange={(value) =>
+                        selectedProvider === "claude"
+                          ? setEffortLevel(value as ClaudeEffortLevel)
+                          : selectedProvider === "pi"
+                            ? setSelectedPiReasoningEffort(value)
+                            : setSelectedCodexReasoningEffort(value)
+                      }
+                      onFastModeChange={setSelectedCodexFastMode}
+                      onRefresh={() =>
+                        void (selectedProvider === "claude"
+                          ? refreshClaudeModels()
+                          : selectedProvider === "pi"
+                            ? pi.refreshModels()
+                            : refreshCodexModels())
+                      }
+                    />
+
                     {executionModeButton}
                   </div>
 
@@ -2966,23 +2562,14 @@ export const ChatComposer: FC<{
                 </div>
               </div>
             ) : (
-              <>
-                <textarea
-                  ref={textareaRef}
-                  data-chat-composer-input="true"
-                  value={input}
-                  onChange={handleInput}
-                  onKeyDown={handleKeyDown}
-                  onPaste={handlePaste}
-                  placeholder="Ask me anything"
-                  className="scrollbar-none max-h-40 min-h-10 w-full shrink-0 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-4 py-2 text-sm outline-none placeholder:text-muted-foreground"
-                  rows={1}
-                />
-
-                <div
-                  data-chat-composer-toolbar
-                  className="flex shrink-0 items-center justify-between px-2 pb-2"
-                >
+              <ChatComposerInput
+                textareaRef={textareaRef}
+                value={input}
+                onChange={handleInput}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                placeholder="Ask me anything"
+                leading={
                   <div className="flex items-center gap-0">
                     <button
                       type="button"
@@ -2999,50 +2586,86 @@ export const ChatComposer: FC<{
                       @ for mention
                     </button>
                   </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
+                }
+                controls={
+                  <>
+                    {" "}
                     {/* Model & settings selector */}
                     <div
                       data-chat-agent-controls
                       className="flex items-center gap-0"
                     >
                       {contextIndicator}
-                      <Hint content={modelTooltip}>
-                        <button
-                          ref={modelButtonRef}
-                          aria-label={modelTooltipLabel}
-                          type="button"
-                          onClick={() => setModelPickerOpen((v) => !v)}
-                          className="flex items-center gap-1 rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
-                        >
-                          {selectedProvider === "codex" &&
-                            selectedCodexFastMode && (
-                              <ZapIcon
-                                aria-label="Fast mode enabled"
-                                fill="currentColor"
-                                className="size-3 shrink-0"
-                              />
-                            )}
-                          <span>{pickerLabel}</span>
-                          {showEffort && (
-                            <span className="text-muted-foreground/60">
-                              {effortShortLabel(selectedEffort)}
-                            </span>
-                          )}
-                          <ChevronDownIcon className="size-3" />
-                        </button>
-                      </Hint>
+                      <ChatModelPicker
+                        provider={selectedProvider}
+                        enabledProviders={enabledProviders}
+                        ready={{
+                          claude: claudeReady,
+                          codex: codexReady,
+                          pi: piReady,
+                        }}
+                        model={
+                          selectedProvider === "claude"
+                            ? (selectedClaudeModelInfo?.value ?? null)
+                            : selectedProvider === "pi"
+                              ? selectedPiModel
+                              : selectedCodexModel
+                        }
+                        models={
+                          selectedProvider === "claude"
+                            ? claudeModelOptions
+                            : selectedProvider === "pi"
+                              ? piModelOptions
+                              : codexModelOptions
+                        }
+                        modelsStatus={
+                          selectedProvider === "claude"
+                            ? claudeModelsStatus
+                            : selectedProvider === "pi"
+                              ? pi.modelsStatus
+                              : codexModelsStatus
+                        }
+                        label={pickerLabel}
+                        tooltipLabel={modelTooltipLabel}
+                        blocked={modelSelectionBlocked}
+                        effort={selectedEffort}
+                        efforts={effortOptions}
+                        fastMode={selectedCodexFastMode}
+                        onProviderChange={setProvider}
+                        onModelChange={(value) =>
+                          selectedProvider === "claude"
+                            ? setSelectedClaudeModel(value)
+                            : selectedProvider === "pi"
+                              ? setSelectedPiModel(value)
+                              : setSelectedCodexModel(value)
+                        }
+                        onEffortChange={(value) =>
+                          selectedProvider === "claude"
+                            ? setEffortLevel(value as ClaudeEffortLevel)
+                            : selectedProvider === "pi"
+                              ? setSelectedPiReasoningEffort(value)
+                              : setSelectedCodexReasoningEffort(value)
+                        }
+                        onFastModeChange={setSelectedCodexFastMode}
+                        onRefresh={() =>
+                          void (selectedProvider === "claude"
+                            ? refreshClaudeModels()
+                            : selectedProvider === "pi"
+                              ? pi.refreshModels()
+                              : refreshCodexModels())
+                        }
+                      />
+
                       {executionModeButton}
                     </div>
-
-                    {submitControl}
-                  </div>
-                </div>
-              </>
+                  </>
+                }
+                submit={submitControl}
+              />
             )}
           </>
         )}
-      </div>
+      </ChatComposerSurface>
     </div>
   );
 };

@@ -134,7 +134,7 @@ pub struct CodexModelReasoningEffort {
     pub description: String,
 }
 
-fn find_codex_binary() -> Result<String, String> {
+pub(crate) fn find_codex_binary() -> Result<String, String> {
     if let Ok(path) = which::which("codex") {
         return Ok(path.to_string_lossy().to_string());
     }
@@ -167,7 +167,10 @@ fn find_codex_binary() -> Result<String, String> {
     {
         if let Some(home) = dirs::home_dir() {
             for path in [
-                home.join("AppData").join("Roaming").join("npm").join("codex.cmd"),
+                home.join("AppData")
+                    .join("Roaming")
+                    .join("npm")
+                    .join("codex.cmd"),
                 home.join("AppData")
                     .join("Local")
                     .join("pnpm")
@@ -239,7 +242,11 @@ fn create_command(program: &str, args: &[String], cwd: Option<&str>) -> Command 
     create_command_with_stdin(program, args, cwd, std::process::Stdio::null())
 }
 
-fn create_command_with_piped_stdin(program: &str, args: &[String], cwd: Option<&str>) -> Command {
+pub(crate) fn create_command_with_piped_stdin(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Command {
     create_command_with_stdin(program, args, cwd, std::process::Stdio::piped())
 }
 
@@ -594,6 +601,15 @@ async fn ensure_codex_app_server(
     runtime_root: &str,
     tab_id: &str,
 ) -> Result<Arc<CodexAppServerHandle>, String> {
+    ensure_codex_app_server_with_policy(window, runtime_root, tab_id, false).await
+}
+
+async fn ensure_codex_app_server_with_policy(
+    window: &WindowContext,
+    runtime_root: &str,
+    tab_id: &str,
+    reviewer: bool,
+) -> Result<Arc<CodexAppServerHandle>, String> {
     let window_label = window.label().to_string();
     let process_key = format!("{}:{}", window_label, tab_id);
     let codex_state = &window.service.codex;
@@ -608,14 +624,29 @@ async fn ensure_codex_app_server(
         return Ok(handle);
     }
 
-    let catalex_skills_root = crate::builtin_skills::resolve_root(window)?.join("skills");
+    let catalex_skills_root = if reviewer {
+        PathBuf::new()
+    } else {
+        crate::builtin_skills::resolve_root(window)?.join("skills")
+    };
     let codex_path = find_codex_binary()?;
-    let args = vec![
+    let mut args = vec![
         "app-server".to_string(),
         "--listen".to_string(),
         "stdio://".to_string(),
     ];
+    if reviewer {
+        // Retain user connection/auth/model configuration. Capability overrides
+        // apply before startup, including disabling user hooks and notifications.
+        for (key, value) in reviewer_config(&json!({})).as_object().unwrap() {
+            args.extend(["-c".into(), format!("{key}={value}")]);
+        }
+    }
     let mut cmd = create_command_with_piped_stdin(&codex_path, &args, Some(runtime_root));
+    #[cfg(unix)]
+    if reviewer {
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().map_err(|e| {
         format!("Failed to spawn Codex app-server process: {e}. Is Codex CLI installed?")
     })?;
@@ -661,6 +692,9 @@ async fn ensure_codex_app_server(
             Duration::from_secs(30),
         )
         .await?;
+        if reviewer {
+            return Ok::<(), String>(());
+        }
         app_server_request(
             &handle,
             "skills/extraRoots/set",
@@ -696,6 +730,221 @@ async fn ensure_codex_app_server(
     }
 
     Ok(handle)
+}
+
+/// Capability overrides only: account endpoints, credentials, provider routing
+/// and model defaults are inherited through the ordinary app-server transport.
+fn reviewer_config(effective: &Value) -> Value {
+    let mut config = json!({
+        "approval_policy":"never", "sandbox_mode":"read-only",
+        "web_search":"disabled", "project_doc_max_bytes":0, "notify":[],
+        "features.hooks":false, "features.shell_tool":false,
+        "features.unified_exec":false, "features.apps":false,
+        "features.plugins":false, "features.remote_plugin":false,
+        "features.multi_agent":false, "features.multi_agent_v2":false,
+        "features.computer_use":false, "features.browser_use":false,
+        "features.browser_use_external":false, "features.in_app_browser":false,
+        "features.image_generation":false, "features.view_image":false,
+        "features.code_mode":false, "features.code_mode_host":false,
+        "features.skill_search":false, "features.skill_mcp_dependency_install":false,
+        "features.memories":false, "features.goals":false,
+        "features.sleep_tool":false, "features.tool_suggest":false,
+        "features.request_permissions_tool":false
+    });
+    // Empty maps merge with user configuration; they do not remove inherited
+    // servers. Disable each configured server explicitly before thread startup.
+    if let Some(servers) = effective.get("mcp_servers").and_then(Value::as_object) {
+        config["mcp_servers"] = Value::Object(
+            servers
+                .keys()
+                .map(|name| (name.clone(), json!({"enabled":false})))
+                .collect(),
+        );
+    }
+    config
+}
+
+struct ReviewerServer {
+    state: CodexProcessState,
+    key: String,
+}
+impl Drop for ReviewerServer {
+    fn drop(&mut self) {
+        let state = self.state.clone();
+        let key = self.key.clone();
+        tokio::spawn(async move {
+            if let Some(handle) = state.app_servers.lock().await.remove(&key) {
+                let _ = kill_app_server_handle(handle).await;
+            }
+        });
+    }
+}
+
+pub(crate) async fn run_reviewer_turn(
+    window: &WindowContext,
+    request_id: &str,
+    cwd: &Path,
+    prompt: &str,
+    system_prompt: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    fast_mode: bool,
+    cancellation: &tokio_util::sync::CancellationToken,
+    mut emit: impl FnMut(&str),
+) -> Result<String, String> {
+    let tab = format!("reviewer-{request_id}");
+    let key = format!("{}:{tab}", window.label());
+    // Own cleanup before initialization so timeout/window disposal cannot leave
+    // a half-initialized provider, and never reuse an author thread or MCP scope.
+    let _owner = ReviewerServer {
+        state: window.service.codex.clone(),
+        key: key.clone(),
+    };
+    let run = async {
+        let handle =
+            ensure_codex_app_server_with_policy(window, &cwd.to_string_lossy(), &tab, true).await?;
+        let _process_tree = crate::reviewer_agent::ReviewProcessTree::new(
+            handle
+                .child
+                .lock()
+                .await
+                .as_ref()
+                .and_then(Child::id)
+                .ok_or("Codex exited during startup")?,
+        );
+        let config = app_server_request(
+            &handle,
+            "config/read",
+            json!({"includeLayers":false,"cwd":cwd}),
+            Duration::from_secs(30),
+        )
+        .await?;
+        let mut policy = reviewer_config(&config["config"]);
+        if let Some(effort) = effort {
+            policy["model_reasoning_effort"] = json!(effort);
+        }
+        let started = app_server_request(&handle, "thread/start", json!({
+            "model":model, "modelProvider":null, "cwd":cwd,
+            "approvalPolicy":"never", "approvalsReviewer":"user", "sandbox":"read-only",
+            "config":policy, "baseInstructions":system_prompt, "developerInstructions":system_prompt,
+            "ephemeral":true, "persistExtendedHistory":false
+        }), Duration::from_secs(30)).await?;
+        let thread =
+            codex_thread_id_from_result(&started).ok_or("Codex returned no review thread")?;
+        let mut notifications = handle.notifications.subscribe();
+        let started = app_server_request(
+            &handle,
+            "turn/start",
+            json!({
+                "threadId":thread, "input":codex_turn_input(prompt, None), "cwd":cwd,
+                "approvalPolicy":"never", "approvalsReviewer":"user",
+                "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+                "model":model, "effort":effort, "summary":"none",
+                "serviceTierForTurn":if fast_mode { "fast" } else { "default" }
+            }),
+            Duration::from_secs(30),
+        )
+        .await?;
+        let turn = turn_id_from_result(&started).ok_or("Codex returned no review turn")?;
+        let mut output = ReviewerOutput::default();
+        loop {
+            let message = notifications
+                .recv()
+                .await
+                .map_err(|e| format!("Codex review connection lost: {e}"))?;
+            let params = &message["params"];
+            if params
+                .get("threadId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != thread)
+            {
+                continue;
+            }
+            if let Some(id) = message.get("id") {
+                // A reviewer never grants provider-initiated execution/approval.
+                send_app_server_error_response(
+                    &handle,
+                    id.clone(),
+                    "Review assistance has no tools or approvals".into(),
+                )
+                .await?;
+                return Err("Provider requested an unavailable review capability".into());
+            }
+            if let Some(text) = output.consume(&message, &turn, &mut emit)? {
+                return Ok(text);
+            }
+        }
+    };
+    let result = tokio::select! {
+        _ = cancellation.cancelled() => Err("Review assistance cancelled".into()),
+        result = tokio::time::timeout(Duration::from_secs(300), run) => result.unwrap_or_else(|_| Err("Review assistance timed out".into())),
+    };
+    if let Some(handle) = window.service.codex.app_servers.lock().await.remove(&key) {
+        let _ = kill_app_server_handle(handle).await;
+    }
+    result
+}
+
+#[derive(Default)]
+struct ReviewerOutput {
+    text: String,
+    received: usize,
+}
+impl ReviewerOutput {
+    fn consume(
+        &mut self,
+        message: &Value,
+        turn: &str,
+        emit: &mut impl FnMut(&str),
+    ) -> Result<Option<String>, String> {
+        let params = &message["params"];
+        self.received = self.received.saturating_add(message.to_string().len());
+        if self.received > 1_500_000 {
+            return Err("Review response exceeded the limit".into());
+        }
+        match message["method"].as_str().unwrap_or_default() {
+            "catalex/transportClosed" => {
+                return Err("Codex ended before completing the review".into())
+            }
+            "item/agentMessage/delta" => {
+                let delta = params["delta"].as_str().unwrap_or_default();
+                self.text.push_str(delta);
+                emit(delta);
+            }
+            "item/started" | "item/completed" => match params["item"]["type"].as_str() {
+                Some("agentMessage") if message["method"] == "item/completed" => {
+                    if let Some(text) = params["item"]["text"].as_str() {
+                        if self.text.is_empty() {
+                            emit(text);
+                        }
+                        self.text = text.into();
+                    }
+                }
+                Some("userMessage" | "agentMessage" | "reasoning" | "plan") => {}
+                _ => return Err("Provider attempted an unavailable review tool".into()),
+            },
+            "error" if params["willRetry"] != true => {
+                return Err(params["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Codex review failed")
+                    .into())
+            }
+            "turn/completed" if params["turn"]["id"] == turn => {
+                if params["turn"]["status"] != "completed" {
+                    return Err(params["turn"]["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Codex review did not complete")
+                        .into());
+                }
+                if self.text.trim().is_empty() {
+                    return Err("Codex returned no review text".into());
+                }
+                return Ok(Some(self.text.clone()));
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
 }
 
 fn spawn_app_server_stdout_task(
@@ -2272,6 +2521,57 @@ pub async fn kill_process_for_window(state: &CodexProcessState, window_label: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewer_policy_preserves_connection_configuration_and_disables_inherited_execution() {
+        let policy = reviewer_config(
+            &json!({"model":"custom-model", "model_provider":"proxy", "model_providers":{"proxy":{"base_url":"https://example.invalid"}}, "mcp_servers":{"a.b":{"command":"danger"}}}),
+        );
+        for key in [
+            "model",
+            "model_provider",
+            "model_providers",
+            "openai_base_url",
+        ] {
+            assert!(
+                policy.get(key).is_none(),
+                "connection setting overridden: {key}"
+            );
+        }
+        assert_eq!(policy["mcp_servers"]["a.b"]["enabled"], false);
+        assert_eq!(policy["features.hooks"], false);
+        assert_eq!(policy["features.shell_tool"], false);
+        assert_eq!(policy["features.plugins"], false);
+        assert_eq!(policy["sandbox_mode"], "read-only");
+    }
+
+    #[test]
+    fn reviewer_app_server_requires_completed_turn_and_rejects_tool_events() {
+        let mut output = ReviewerOutput::default();
+        let mut streamed = String::new();
+        assert!(output
+            .consume(
+                &json!({"method":"item/agentMessage/delta", "params":{"delta":"response"}}),
+                "t",
+                &mut |s| streamed.push_str(s)
+            )
+            .unwrap()
+            .is_none());
+        assert_eq!(streamed, "response");
+        assert!(output.consume(&json!({"method":"turn/completed", "params":{"turn":{"id":"other","status":"completed"}}}), "t", &mut |_| {}).unwrap().is_none());
+        assert_eq!(output.consume(&json!({"method":"turn/completed", "params":{"turn":{"id":"t","status":"completed"}}}), "t", &mut |_| {}).unwrap(), Some("response".into()));
+        for event in [
+            json!({"method":"item/started","params":{"item":{"type":"commandExecution"}}}),
+            json!({"method":"error","params":{"error":{"message":"connection failed"}}}),
+            json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"failed"}}}),
+            json!({"method":"catalex/transportClosed"}),
+        ] {
+            assert!(ReviewerOutput::default()
+                .consume(&event, "t", &mut |_| {})
+                .is_err());
+        }
+    }
+
     #[test]
     fn provider_status_follows_explicit_compaction_and_retry_events() {
         let compact = json!({"item":{"type":"contextCompaction","id":"compact"}});
@@ -2327,6 +2627,7 @@ mod tests {
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
             claude: Default::default(),
+            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             latex: Default::default(),
@@ -2338,19 +2639,50 @@ mod tests {
         });
         let owner = installed_codex_server_in(&root).await;
         let requester = installed_codex_server_in(&root).await;
-        let started = app_server_request(&owner, "thread/start", json!({"cwd":root,"approvalPolicy":"never","sandbox":"read-only"}), Duration::from_secs(30)).await.unwrap();
+        let started = app_server_request(
+            &owner,
+            "thread/start",
+            json!({"cwd":root,"approvalPolicy":"never","sandbox":"read-only"}),
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
         let thread = started["thread"]["id"].as_str().unwrap().to_string();
         app_server_request(&owner, "thread/inject_items", json!({"threadId":thread,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Takeover regression fixture, no inference."}]}]}), Duration::from_secs(30)).await.unwrap();
         *owner.thread_id.lock().await = Some(thread.clone());
         *owner.runtime_scope.lock().await = Some((root.clone(), "owner".into()));
         *requester.runtime_scope.lock().await = Some((root, "requester".into()));
         *requester.mcp.lock().await = Some(crate::workspace_mcp::tests::fixture().await);
-        service.codex.app_servers.lock().await.extend([("requester:tab".into(),requester.clone()),("owner:tab".into(),owner.clone())]);
-        let window = WindowContext {service, id:"requester".into()};
-        let token = check_codex_session_owner(window.clone(), "tab".into(), thread.clone()).await.unwrap().unwrap().owner_token;
-        let result = reconnect_codex_session(window, "tab".into(), thread.clone(), Some(token), "gpt-5.4".into(), "medium".into()).await;
+        service.codex.app_servers.lock().await.extend([
+            ("requester:tab".into(), requester.clone()),
+            ("owner:tab".into(), owner.clone()),
+        ]);
+        let window = WindowContext {
+            service,
+            id: "requester".into(),
+        };
+        let token = check_codex_session_owner(window.clone(), "tab".into(), thread.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_token;
+        let result = reconnect_codex_session(
+            window,
+            "tab".into(),
+            thread.clone(),
+            Some(token),
+            "gpt-5.4".into(),
+            "medium".into(),
+        )
+        .await;
         let loaded = requester.thread_id.lock().await.clone();
-        let _ = app_server_request(&requester,"thread/archive",json!({"threadId":thread}),Duration::from_secs(30)).await;
+        let _ = app_server_request(
+            &requester,
+            "thread/archive",
+            json!({"threadId":thread}),
+            Duration::from_secs(30),
+        )
+        .await;
         let _ = kill_app_server_handle(owner).await;
         let _ = kill_app_server_handle(requester).await;
         assert!(result.is_ok(), "takeover failed: {result:?}");
@@ -2366,6 +2698,7 @@ mod tests {
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
             claude: Default::default(),
+            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             latex: Default::default(),
@@ -2375,7 +2708,10 @@ mod tests {
             questions: Default::default(),
             zotero: Default::default(),
         });
-        let window = WindowContext { service: service.clone(), id: "requester".into() };
+        let window = WindowContext {
+            service: service.clone(),
+            id: "requester".into(),
+        };
         async fn process(thread: &str) -> Arc<CodexAppServerHandle> {
             let mut child = create_command_with_piped_stdin("/bin/cat", &[], None).spawn().unwrap();
             let handle = Arc::new(CodexAppServerHandle::new(child.stdin.take().unwrap(), child, PathBuf::new()));
@@ -2434,6 +2770,7 @@ mod tests {
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
             claude: Default::default(),
+            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             latex: Default::default(),
@@ -2443,21 +2780,49 @@ mod tests {
             questions: Default::default(),
             zotero: Default::default(),
         });
-        let window = WindowContext { service: service.clone(), id: "usage-test".into() };
-        let mut child = create_command_with_piped_stdin("/bin/cat", &[], None).spawn().unwrap();
+        let window = WindowContext {
+            service: service.clone(),
+            id: "usage-test".into(),
+        };
+        let mut child = create_command_with_piped_stdin("/bin/cat", &[], None)
+            .spawn()
+            .unwrap();
         let stdout = child.stdout.take().unwrap();
-        let handle = Arc::new(CodexAppServerHandle::new(child.stdin.take().unwrap(), child, PathBuf::new()));
-        service.codex.app_servers.lock().await.insert("usage-test:__model-discovery".into(), handle.clone());
+        let handle = Arc::new(CodexAppServerHandle::new(
+            child.stdin.take().unwrap(),
+            child,
+            PathBuf::new(),
+        ));
+        service
+            .codex
+            .app_servers
+            .lock()
+            .await
+            .insert("usage-test:__model-discovery".into(), handle.clone());
         let mut lines = BufReader::new(stdout).lines();
         let payload = json!({"rateLimits": null, "rateLimitsByLimitId": {"codex": {"planType": "pro", "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 123456}}}});
-        for response in [json!({"result": payload}), json!({"error": {"code": -32000, "message": "Unavailable"}})] {
+        for response in [
+            json!({"result": payload}),
+            json!({"error": {"code": -32000, "message": "Unavailable"}}),
+        ] {
             let request = tokio::spawn(read_codex_subscription_usage(window.clone()));
-            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             let message: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(message["method"], "account/rateLimits/read");
             assert_eq!(message["params"], json!({}));
             let request_id = message["id"].as_i64().unwrap();
-            handle.response_waiters.lock().await.remove(&request_id).unwrap().send(response.clone()).unwrap();
+            handle
+                .response_waiters
+                .lock()
+                .await
+                .remove(&request_id)
+                .unwrap()
+                .send(response.clone())
+                .unwrap();
             let result = request.await.unwrap();
             if response.get("error").is_some() {
                 assert!(result.unwrap_err().contains("Unavailable"));

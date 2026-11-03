@@ -52,7 +52,7 @@ import {
 import { cn } from "@/lib/utils";
 import { getElementFromNativeDropPosition } from "@/lib/desktop/native-drop";
 import { detectTexlive, type TexliveStatus } from "@/lib/latex-compiler";
-import { projectKey, type ProjectRole } from "../../project-role";
+import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 import {
   Dialog,
   DialogContent,
@@ -378,8 +378,7 @@ export function ProjectPicker() {
     role: ProjectRole = "author",
   ) => {
     try {
-      if (role === "reviewer") await invoke("desktop:reviewer:open", { path });
-      else await openProject(path);
+      await openProject(path, role);
       addRecentProject(path, role);
     } catch (error) {
       toast.error(String(error instanceof Error ? error.message : error));
@@ -636,6 +635,7 @@ export function ProjectPicker() {
                     </thead>
                     <tbody className="contents">
                       {sortedProjects.map((project) => {
+                        const role = projectRole(project.role);
                         const occupied =
                           !!projectOwners[
                             projectKey(project.path, project.role)
@@ -648,7 +648,7 @@ export function ProjectPicker() {
                             key={projectKey(project.path, project.role)}
                             className="group col-span-4 grid grid-cols-subgrid"
                             data-project-path={project.path}
-                            data-project-role={project.role ?? "author"}
+                            data-project-role={role}
                             data-occupied={occupied}
                           >
                             <td className="min-w-0 rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 align-middle transition-colors group-hover:border-border/60 group-hover:border-r-0">
@@ -662,17 +662,14 @@ export function ProjectPicker() {
                                   }
                                   onClick={() => {
                                     if (!occupied) {
-                                      void handleOpenRecent(
-                                        project.path,
-                                        project.role,
-                                      );
+                                      void handleOpenRecent(project.path, role);
                                       return;
                                     }
                                     void invoke<boolean>(
                                       "desktop:project:focus",
                                       {
                                         path: project.path,
-                                        role: project.role,
+                                        role,
                                       },
                                     )
                                       .then((focused) => {
@@ -698,14 +695,10 @@ export function ProjectPicker() {
                             <td className="flex items-center border-transparent border-y bg-background px-5 py-3 transition-colors group-hover:border-border/60">
                               <Badge
                                 variant={
-                                  project.role === "reviewer"
-                                    ? "outline"
-                                    : "secondary"
+                                  role === "reviewer" ? "outline" : "secondary"
                                 }
                               >
-                                {project.role === "reviewer"
-                                  ? "Reviewer"
-                                  : "Author"}
+                                {role === "reviewer" ? "Reviewer" : "Author"}
                               </Badge>
                             </td>
                             <td className="border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">

@@ -155,3 +155,112 @@ it("follows shared focus while preserving navigation, filters and the last selec
     setActiveComment(null);
   }
 });
+
+it("keeps reviewer author counts and navigation while using the shared blue tone", () => {
+  const comments: InlineEditorComment[] = [
+    {
+      id: "human-review",
+      number: 1,
+      from: 0,
+      to: 3,
+      line: 1,
+      text: "Human",
+      tone: "reviewer",
+    },
+    {
+      id: "ai-review",
+      number: 2,
+      from: 4,
+      to: 7,
+      line: 1,
+      text: "AI",
+      tone: "reviewer",
+      annotationKind: "assistant",
+    },
+  ];
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onNavigate = vi.fn();
+  try {
+    act(() =>
+      root.render(
+        <>
+          <CommentsSummaryButton comments={comments} onOpen={vi.fn()} />
+          <CommentsPanel
+            comments={comments}
+            filter="agent"
+            onFilter={vi.fn()}
+            onClose={vi.fn()}
+            onNavigate={onNavigate}
+          />
+        </>,
+      ),
+    );
+    expect(
+      container.querySelector('[aria-label="Show comments: 1 human, 1 agent"]'),
+    ).not.toBeNull();
+    const current = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Go to comment A-2"]',
+    )!;
+    expect(current).not.toBeNull();
+    expect(current.firstElementChild?.className).toContain("bg-[#277DA1]");
+    act(() => current.click());
+    expect(onNavigate).toHaveBeenCalledWith(comments[1]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("navigates reviewer PDF comments in page order instead of quote length", () => {
+  setActiveComment(null);
+  const comments: InlineEditorComment[] = [
+    {
+      id: "page3",
+      number: 3,
+      from: 0,
+      to: 2,
+      line: 3,
+      text: "Later",
+      tone: "reviewer",
+    },
+    {
+      id: "page1",
+      number: 1,
+      from: 0,
+      to: 20,
+      line: 1,
+      text: "Earlier",
+      tone: "reviewer",
+    },
+  ];
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onNavigate = vi.fn();
+  try {
+    act(() =>
+      root.render(
+        <CommentsPanel
+          comments={comments}
+          filter="all"
+          onFilter={vi.fn()}
+          onClose={vi.fn()}
+          onNavigate={onNavigate}
+        />,
+      ),
+    );
+    const first = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Go to comment H-1"]',
+    )!;
+    expect(first).not.toBeNull();
+    act(() => first.click());
+    expect(onNavigate).toHaveBeenLastCalledWith(comments[1]);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Next comment"]')!
+        .click(),
+    );
+    expect(onNavigate).toHaveBeenLastCalledWith(comments[0]);
+  } finally {
+    act(() => root.unmount());
+  }
+});

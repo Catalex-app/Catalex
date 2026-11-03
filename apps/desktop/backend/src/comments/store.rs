@@ -953,3 +953,234 @@ pub(crate) fn test_write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Resu
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+/// PDF-native reviewer comments share the author database's transaction and
+/// docs/rooms/messages layout. Their owning directory is selected by the review
+/// context, never by a renderer-supplied project or author flag.
+pub(crate) fn read_review_comments(storage: &Path) -> Result<Option<Value>, String> {
+    transaction(storage, read_review_on)
+}
+
+fn read_review_on(db: &Connection) -> Result<Option<Value>, String> {
+    let Some(meta) = one::<Document>(db, "meta", doc! {"_id":"reviewer"})? else {
+        return Ok(None);
+    };
+    let mut header: Value = decode(meta.get_str("header").map_err(error)?)?;
+    let order = meta.get_array("order").map_err(error)?;
+    let mut anchors = BTreeMap::new();
+    for d in all::<Doc>(db, "docs", doc! {})? {
+        for range in d.ranges.comments {
+            let id = thread_id(range.catalex.agent, &range.catalex.id);
+            let room = one::<Room>(db, "rooms", doc! {"_id":id})?
+                .ok_or("invalid_comments_file: missing reviewer room")?;
+            let message = one::<Message>(db, "messages", doc! {"_id":id})?
+                .ok_or("invalid_comments_file: missing reviewer message")?;
+            if range.op.t != room.thread_id.to_hex()
+                || message.room_id != room.id
+                || room.catalex.doc_id != d.id
+                || message.catalex.doc_id != d.id
+                || room.catalex.id != range.catalex.id
+                || room.catalex.path != d.catalex.path
+            {
+                return Err("invalid_comments_file: invalid reviewer comment link".into());
+            }
+            let mut value = message.catalex.body;
+            value.extend(range.catalex.anchor);
+            value.insert("id".into(), json!(range.catalex.id));
+            value.insert("text".into(), json!(message.content));
+            value.insert("resolved".into(), json!(room.resolved.is_some()));
+            if anchors
+                .insert(range.catalex.id, Value::Object(value))
+                .is_some()
+            {
+                return Err("invalid_comments_file: duplicate reviewer comment".into());
+            }
+        }
+    }
+    let values = order
+        .iter()
+        .map(|id| {
+            anchors
+                .remove(id.as_str().ok_or("invalid reviewer comment order")?)
+                .ok_or_else(|| {
+                    "invalid_comments_file: missing ordered reviewer comment".to_string()
+                })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if !anchors.is_empty() {
+        return Err("invalid_comments_file: unindexed reviewer comment".into());
+    }
+    header
+        .as_object_mut()
+        .ok_or("invalid reviewer comment header")?
+        .insert("anchors".into(), Value::Array(values));
+    Ok(Some(header))
+}
+
+pub(crate) fn write_review_comments(
+    storage: &Path,
+    snapshot: &Value,
+    expected_revision: Option<u64>,
+) -> Result<(), String> {
+    transaction(storage, |db| {
+        let previous = read_review_on(db)?;
+        if previous
+            .as_ref()
+            .and_then(|v| v.get("revision"))
+            .and_then(Value::as_u64)
+            != expected_revision
+        {
+            return Err("PDF annotations changed; reload them before saving".into());
+        }
+        let mut header = snapshot
+            .as_object()
+            .ok_or("invalid reviewer comment snapshot")?
+            .clone();
+        let values = header
+            .remove("anchors")
+            .and_then(|v| v.as_array().cloned())
+            .ok_or("invalid reviewer comment list")?;
+        let project_id = project_id(db)?;
+        let previous_docs = all::<Doc>(db, "docs", doc! {})?;
+        let mut docs: BTreeMap<String, Doc> = BTreeMap::new();
+        let mut ids = BTreeSet::new();
+        let mut order = Vec::new();
+        for value in values {
+            let mut body = value.as_object().ok_or("invalid reviewer comment")?.clone();
+            let comment_id = body
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("missing reviewer comment ID")?
+                .to_owned();
+            if !ids.insert(comment_id.clone()) {
+                return Err("duplicate reviewer comment ID".into());
+            }
+            order.push(Bson::String(comment_id.clone()));
+            let path = body
+                .get("filePath")
+                .and_then(Value::as_str)
+                .ok_or("missing reviewer comment path")?
+                .to_owned();
+            let agent = body.get("kind").and_then(Value::as_str) == Some("assistant");
+            let id = thread_id(agent, &comment_id);
+            let doc = docs.entry(path.clone()).or_insert_with(|| Doc {
+                id: doc_id(&path, false),
+                project_id,
+                rev: 0,
+                ranges: Ranges::default(),
+                catalex: DocLocal {
+                    path: path.clone(),
+                    detached: false,
+                    revisions: BTreeMap::new(),
+                },
+            });
+            let mut anchor = serde_json::Map::new();
+            for key in ["documentRevision", "filePath", "page", "rects", "quote"] {
+                if let Some(value) = body.remove(key) {
+                    anchor.insert(key.into(), value);
+                }
+            }
+            doc.ranges.comments.push(Range {
+                op: RangeOp {
+                    p: anchor.get("page").and_then(Value::as_i64).unwrap_or(0),
+                    c: anchor
+                        .get("quote")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    t: id.to_hex(),
+                },
+                catalex: RangeLocal {
+                    agent,
+                    id: comment_id.clone(),
+                    anchor,
+                },
+            });
+            let text = body
+                .remove("text")
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .ok_or("missing reviewer comment text")?;
+            let resolved = body
+                .remove("resolved")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            body.remove("id");
+            let user_id = oid(if agent {
+                "reviewer:assistant"
+            } else {
+                "reviewer:human"
+            });
+            put(db, "users", &doc! {"_id":user_id, "kind":role(agent)})?;
+            let prior = one::<Room>(db, "rooms", doc! {"_id":id})?;
+            put(
+                db,
+                "rooms",
+                &Room {
+                    id,
+                    project_id,
+                    thread_id: id,
+                    resolved: resolved.then(|| {
+                        prior
+                            .and_then(|r| r.resolved)
+                            .unwrap_or_else(|| doc! {"user_id":user_id, "ts":bson::DateTime::now()})
+                    }),
+                    catalex: RoomLocal {
+                        id: comment_id,
+                        agent,
+                        path,
+                        detached: false,
+                        doc_id: doc.id,
+                    },
+                },
+            )?;
+            let timestamp = body
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .map(|v| bson::DateTime::from_millis(v.timestamp_millis()))
+                .unwrap_or_else(|| bson::DateTime::from_millis(0));
+            let edited_at = body.get("updatedAt").and_then(Value::as_str)
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .map(|v| bson::DateTime::from_millis(v.timestamp_millis()));
+            put(
+                db,
+                "messages",
+                &Message {
+                    id,
+                    room_id: id,
+                    user_id,
+                    content: text,
+                    timestamp,
+                    edited_at,
+                    catalex: MessageLocal {
+                        doc_id: doc.id,
+                        body,
+                    },
+                },
+            )?;
+        }
+        // Use the same incremental upsert helper as author comments: unchanged
+        // documents/messages stay untouched by another comment's edit.
+        for previous in previous_docs {
+            for range in previous.ranges.comments {
+                if !ids.contains(&range.catalex.id) {
+                    let id = thread_id(range.catalex.agent, &range.catalex.id);
+                    remove(db, "rooms", doc! {"_id":id})?;
+                    remove(db, "messages", doc! {"_id":id})?;
+                }
+            }
+            if !docs.contains_key(&previous.catalex.path) {
+                remove(db, "docs", doc! {"_id":previous.id})?;
+            }
+        }
+        for doc in docs.values() {
+            put(db, "docs", doc)?;
+        }
+        put(
+            db,
+            "meta",
+            &doc! {"_id":"reviewer", "header":encode(&Value::Object(header))?, "order":order},
+        )?;
+        Ok(())
+    })
+}

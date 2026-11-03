@@ -191,7 +191,9 @@ const unsubscribe = useSettingsStore.subscribe((state, previous) => {
     state.enabledProviders.pi === previous.enabledProviders.pi
   )
     return;
-  if (pathsChanged) state.setDefaultPiModel("");
+  // Explicit path actions clear the prior model in settings-store. Hydration
+  // from another window already contains its matching model selection; never
+  // erase it or write a blank value back into shared application settings.
   if (state.enabledProviders.pi) void usePiSetupStore.getState().checkStatus();
   else {
     ++generation;

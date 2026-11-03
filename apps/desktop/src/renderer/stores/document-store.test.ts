@@ -1544,8 +1544,97 @@ describe("useDocumentStore", () => {
   });
 
   describe("openProject default file selection", () => {
+    it("requires returning to Welcome before opening another role", async () => {
+      useDocumentStore.setState({
+        projectRoot: "/paper",
+        projectRole: "author",
+      });
+      await expect(
+        useDocumentStore.getState().openProject("/paper", "reviewer"),
+      ).rejects.toThrow("Return to Welcome");
+      expect(useDocumentStore.getState().projectRoot).toBe("/paper");
+      expect(useDocumentStore.getState().projectRole).toBe("author");
+      useDocumentStore.setState({
+        projectRoot: "/paper",
+        projectRole: "reviewer",
+      });
+      await expect(
+        useDocumentStore.getState().openProject("/paper", "author"),
+      ).rejects.toThrow("Return to Welcome");
+      useDocumentStore.setState({ projectRoot: null, projectRole: "author" });
+    });
     afterEach(() => {
       vi.restoreAllMocks();
+    });
+
+    it("mounts the canonical reviewer path before loading the workspace", async () => {
+      const previousBridge = window.catalex;
+      let role = "author";
+      Object.defineProperty(window, "catalex", {
+        configurable: true,
+        value: {},
+      });
+      useDocumentStore.setState({ projectRoot: null, projectRole: "author" });
+      const scan = vi
+        .spyOn(fsLib, "scanProjectFolder")
+        .mockResolvedValue({ files: [], folders: [] });
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === "desktop:project:context")
+          return {
+            role,
+            projectRoot: role === "reviewer" ? "/private/var/paper" : undefined,
+          };
+        if (command === "desktop:reviewer:open") {
+          role = "reviewer";
+          return "reviewer-id";
+        }
+        if (command === "desktop:project:acquire") return "lease";
+      });
+      try {
+        await useDocumentStore.getState().openProject("/var/paper", "reviewer");
+        expect(useDocumentStore.getState().projectRoot).toBe(
+          "/private/var/paper",
+        );
+        expect(scan).toHaveBeenCalledWith("/private/var/paper");
+        expect(
+          vi
+            .mocked(invoke)
+            .mock.calls.filter(
+              ([command]) => command === "desktop:reviewer:open",
+            ),
+        ).toHaveLength(1);
+        await useDocumentStore.getState().closeProject();
+      } finally {
+        Object.defineProperty(window, "catalex", {
+          configurable: true,
+          value: previousBridge,
+        });
+        vi.mocked(invoke).mockReset();
+      }
+    });
+
+    it("opens either project role in the same store and resets the role on Home", async () => {
+      const { restoreProjectChats } = await import(
+        "@/lib/project-chat-lifecycle"
+      );
+      vi.mocked(restoreProjectChats).mockClear();
+      historyMock.init.mockClear();
+      useDocumentStore.setState({ projectRoot: null, projectRole: "author" });
+      vi.spyOn(fsLib, "scanProjectFolder").mockResolvedValue({
+        files: [],
+        folders: [],
+      });
+      await useDocumentStore.getState().openProject("/paper", "reviewer");
+      expect(useDocumentStore.getState().projectRole).toBe("reviewer");
+      expect(useDocumentStore.getState().projectRoot).toBe("/paper");
+      expect(restoreProjectChats).not.toHaveBeenCalled();
+      expect(historyMock.init).not.toHaveBeenCalled();
+      await useDocumentStore.getState().closeProject();
+      expect(useDocumentStore.getState().projectRole).toBe("author");
+      expect(useDocumentStore.getState().projectRoot).toBeNull();
+      await useDocumentStore.getState().openProject("/paper", "author");
+      expect(restoreProjectChats).toHaveBeenCalledWith("/paper");
+      expect(historyMock.init).toHaveBeenCalledWith("/paper");
     });
 
     it("prefers a shallower .tex file when no well-known filename exists", async () => {

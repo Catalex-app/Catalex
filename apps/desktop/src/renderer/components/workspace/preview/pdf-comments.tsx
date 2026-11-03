@@ -45,7 +45,10 @@ import type {
 import type { StructuredTextData, StructuredTextLine } from "@/lib/mupdf/types";
 import type { ProjectFile } from "@/stores/document-store";
 import type { InlineCommentsByFile } from "../editor/inline-comment-storage";
-import type { InlineEditorComment } from "../editor/inline-comments";
+import {
+  isAgentComment,
+  type InlineEditorComment,
+} from "../editor/inline-comments";
 
 const PDF_COMMENT_MARGIN = 24;
 
@@ -58,6 +61,11 @@ export interface PdfCommentTarget {
   sourceContent?: string;
   sourceBefore: string;
   sourceAfter: string;
+  /** PDF-native anchors do not depend on source text offsets or SyncTeX. */
+  pdfAnchor?: {
+    page: number;
+    rects: { x: number; y: number; width: number; height: number }[];
+  };
 }
 
 // Newline offsets are shared by all targets in this file for this calculation.
@@ -258,13 +266,14 @@ export function pdfCommentMatchesSource(
   );
 }
 
-type CommentContext = {
+export type PdfCommentsContextValue = {
   targets: PdfCommentTarget[];
   lookup: ReturnType<typeof createPdfCommentLookup>;
   navigate: (target: PdfCommentTarget) => void;
   selectionEnabled?: boolean;
   clearSelection?: () => void;
 };
+type CommentContext = PdfCommentsContextValue;
 export const PdfCommentsContext = createContext<CommentContext | null>(null);
 
 type RangePreview = { target: PdfCommentTarget; range: CommentRange } | null;
@@ -853,55 +862,90 @@ export function PdfCommentLayer({
         lastLine: source.slice(0, to - 1).split("\n").length,
       };
     });
-    return lines.map((line) => {
-      const targets = displayTargets.filter((target) =>
-        pdfCommentMatchesSource(target, line, mapped.boxes),
-      );
-      return {
-        bounds: line.bbox,
-        ranges: targets
-          .map((target) => {
-            const range = pdfCommentTextRange(
-              target.sourceText,
-              line.text,
-              target,
-            );
-            if (!range) return null;
-            const { x, width } = pdfCommentBounds(line, range);
-            const source = target.sourceContent;
-            const mappedStart = source
-              ? pdfCommentEndpoint(source, line, 0, target.firstLine)
-              : null;
-            const mappedEnd = source
-              ? pdfCommentEndpoint(
-                  source,
-                  line,
-                  line.text.length,
-                  target.lastLine,
-                )
-              : null;
-            return {
-              target,
-              x,
-              width,
-              start:
-                mappedStart !== null &&
-                mappedEnd !== null &&
-                target.comment.from >= mappedStart &&
-                target.comment.from < mappedEnd,
-              end:
-                mappedStart !== null &&
-                mappedEnd !== null &&
-                target.comment.to > mappedStart &&
-                target.comment.to <= mappedEnd,
-            };
-          })
-          .filter(
-            (range): range is NonNullable<typeof range> => range !== null,
-          ),
-      };
-    });
-  }, [context?.targets, context?.lookup, mapped, textData, lines, preview]);
+    const nativeRegions: PreviewCommentRegion[] = displayTargets.flatMap(
+      (target) =>
+        target.pdfAnchor?.page === pageNumber
+          ? target.pdfAnchor.rects.map((rect) => ({
+              bounds: {
+                x: rect.x * pageWidth,
+                y: rect.y * pageHeight,
+                w: rect.width * pageWidth,
+                h: rect.height * pageHeight,
+              },
+              ranges: [
+                {
+                  target,
+                  x: rect.x * pageWidth,
+                  width: rect.width * pageWidth,
+                },
+              ],
+            }))
+          : [],
+    );
+    return [
+      ...nativeRegions,
+      ...lines.map((line) => {
+        const targets = displayTargets.filter(
+          (target) =>
+            !target.pdfAnchor &&
+            pdfCommentMatchesSource(target, line, mapped.boxes),
+        );
+        return {
+          bounds: line.bbox,
+          ranges: targets
+            .map((target) => {
+              const range = pdfCommentTextRange(
+                target.sourceText,
+                line.text,
+                target,
+              );
+              if (!range) return null;
+              const { x, width } = pdfCommentBounds(line, range);
+              const source = target.sourceContent;
+              const mappedStart = source
+                ? pdfCommentEndpoint(source, line, 0, target.firstLine)
+                : null;
+              const mappedEnd = source
+                ? pdfCommentEndpoint(
+                    source,
+                    line,
+                    line.text.length,
+                    target.lastLine,
+                  )
+                : null;
+              return {
+                target,
+                x,
+                width,
+                start:
+                  mappedStart !== null &&
+                  mappedEnd !== null &&
+                  target.comment.from >= mappedStart &&
+                  target.comment.from < mappedEnd,
+                end:
+                  mappedStart !== null &&
+                  mappedEnd !== null &&
+                  target.comment.to > mappedStart &&
+                  target.comment.to <= mappedEnd,
+              };
+            })
+            .filter(
+              (range): range is NonNullable<typeof range> => range !== null,
+            ),
+        };
+      }),
+    ];
+  }, [
+    context?.targets,
+    context?.lookup,
+    mapped,
+    textData,
+    lines,
+    preview,
+    pageNumber,
+    pageWidth,
+    pageHeight,
+  ]);
   if (
     !context ||
     mapped?.context.lookup !== context.lookup ||
@@ -1161,7 +1205,8 @@ export function PreviewCommentLayer({
                 hidden={!currentMatch}
                 key={edge}
                 edge={edge}
-                agent={!!target.comment.origin}
+                agent={isAgentComment(target.comment)}
+                tone={target.comment.tone}
                 x={
                   ((match.x + (edge === "to" ? match.width : 0)) / pageWidth) *
                   100
@@ -1187,9 +1232,12 @@ export function PreviewCommentLayer({
             height: `${((block.bottom - block.top) / pageHeight) * 100}%`,
             borderRadius: "4px",
             outline: "2px dashed",
-            outlineColor: block.target.comment.origin
-              ? "color-mix(in oklab, #7252b5 70%, transparent)"
-              : "color-mix(in oklab, var(--color-amber-500) 70%, transparent)",
+            outlineColor:
+              block.target.comment.tone === "reviewer"
+                ? "color-mix(in oklab, #277DA1 70%, transparent)"
+                : isAgentComment(block.target.comment)
+                  ? "color-mix(in oklab, #7252b5 70%, transparent)"
+                  : "color-mix(in oklab, var(--color-amber-500) 70%, transparent)",
             outlineOffset: "2px",
           }}
         />
@@ -1206,11 +1254,13 @@ export function PreviewCommentLayer({
                 data-pdf-comment-id={target.comment.id}
                 aria-pressed={isSelected(target)}
                 type="button"
-                aria-label={`Show ${target.comment.origin ? "agent" : "human"} comment: ${target.comment.text}`}
+                aria-label={`Show ${target.comment.origin || target.comment.annotationKind === "assistant" ? "agent" : "human"} comment: ${target.comment.text}`}
                 className={`pointer-events-none absolute cursor-pointer rounded-[1px] border-b-2 focus-visible:outline-2 ${
-                  target.comment.origin
-                    ? "border-[#7252b5]/70 bg-[#7252b5]/25 hover:bg-[#7252b5]/45 focus-visible:outline-[#7252b5]"
-                    : "border-amber-500/70 bg-amber-300/25 hover:bg-amber-300/45 focus-visible:outline-amber-600"
+                  target.comment.tone === "reviewer"
+                    ? "border-[#277DA1]/70 bg-[#277DA1]/25 hover:bg-[#277DA1]/45 focus-visible:outline-[#277DA1]"
+                    : isAgentComment(target.comment)
+                      ? "border-[#7252b5]/70 bg-[#7252b5]/25 hover:bg-[#7252b5]/45 focus-visible:outline-[#7252b5]"
+                      : "border-amber-500/70 bg-amber-300/25 hover:bg-amber-300/45 focus-visible:outline-amber-600"
                 }`}
                 style={{
                   left: `${(x / pageWidth) * 100}%`,

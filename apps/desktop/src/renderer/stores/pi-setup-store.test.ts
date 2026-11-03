@@ -9,6 +9,7 @@ beforeEach(() => {
     piConfigDirectory: "",
     piBinaryPaths: null,
     piConfigDirectories: null,
+    defaultPiModel: "",
   });
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "check_pi_status")
@@ -23,6 +24,45 @@ beforeEach(() => {
 afterEach(() => useSettingsStore.getState().setProviderEnabled("pi", false));
 
 describe("Pi setup", () => {
+  it("preserves a model hydrated with its configuration instead of writing a blank default back", async () => {
+    useSettingsStore.getState().setProviderEnabled("pi", true);
+    await vi.waitFor(() =>
+      expect(usePiSetupStore.getState().modelsStatus).toBe("ready"),
+    );
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({
+        version: 26,
+        state: {
+          enabledProviders: { claude: true, codex: true, pi: true },
+          piBinaryPath: "/other-window/pi",
+          piBinaryPaths: ["/other-window/pi"],
+          piConfigDirectory: "/other-window/config",
+          piConfigDirectories: ["/other-window/config"],
+          defaultPiModel: '["test","chosen"]',
+        },
+      }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    await vi.waitFor(() =>
+      expect(usePiSetupStore.getState().modelsStatus).toBe("ready"),
+    );
+    expect(useSettingsStore.getState().defaultPiModel).toBe(
+      '["test","chosen"]',
+    );
+    expect(
+      JSON.parse(localStorage.getItem("catalex-settings")!).state
+        .defaultPiModel,
+    ).toBe('["test","chosen"]');
+    useSettingsStore.getState().setProviderEnabled("pi", false);
+    useSettingsStore.getState().setPiConfigDirectory("/new-config");
+    expect(useSettingsStore.getState().defaultPiModel).toBe("");
+    useSettingsStore.getState().setDefaultPiModel("chosen-after-config");
+    useSettingsStore.getState().setPiConfigDirectory("/new-config");
+    expect(useSettingsStore.getState().defaultPiModel).toBe(
+      "chosen-after-config",
+    );
+  });
   it("does not probe an opted-out installation", async () => {
     useSettingsStore.getState().setProviderEnabled("pi", false);
     vi.mocked(invoke).mockClear();
@@ -99,10 +139,8 @@ describe("Pi setup", () => {
     });
     useSettingsStore.getState().setProviderEnabled("pi", true);
     await vi.waitFor(() => expect(resolveOld).toBeDefined());
-    useSettingsStore.setState({
-      piBinaryPath: "/custom bin/pi",
-      piConfigDirectory: "/config two",
-    });
+    useSettingsStore.getState().setPiBinaryPath("/custom bin/pi");
+    useSettingsStore.getState().setPiConfigDirectory("/config two");
     await vi.waitFor(() =>
       expect(usePiSetupStore.getState().models[0]?.id).toBe("new"),
     );

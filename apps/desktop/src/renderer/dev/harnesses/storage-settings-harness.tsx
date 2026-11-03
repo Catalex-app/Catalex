@@ -17,6 +17,7 @@ function fixture(
 ): StoredProject {
   return {
     id,
+    role: "author",
     name,
     paths: [`/Users/researcher/Papers/${name}`],
     sourceAvailable: true,

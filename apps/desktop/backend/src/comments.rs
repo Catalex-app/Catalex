@@ -2,6 +2,7 @@
 //! patches, so an old editor snapshot cannot erase a concurrent agent addition.
 mod paths;
 mod store;
+pub(crate) use store::{read_review_comments, write_review_comments};
 mod text_changes;
 #[cfg(test)]
 pub(crate) use store::{test_read, test_write};

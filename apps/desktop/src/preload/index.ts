@@ -17,9 +17,6 @@ ipcRenderer.on(
 
 contextBridge.exposeInMainWorld(APP_NAMESPACE, {
   windowId,
-  projectRole: process.argv.includes("--catalex-role=reviewer")
-    ? "reviewer"
-    : "author",
   platform: process.platform,
   invoke: (command: string, args?: unknown) =>
     ipcRenderer.invoke("desktop:invoke", command, args ?? {}),

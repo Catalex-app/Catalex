@@ -66,20 +66,20 @@ impl Default for ClaudeProcessState {
     }
 }
 
-enum BridgeEvent {
+pub(crate) enum BridgeEvent {
     Stdout(Vec<u8>),
     Stderr(Vec<u8>),
     Error(String),
     Terminated(BridgeExit),
 }
 
-struct BridgeExit {
-    code: Option<i32>,
-    signal: Option<i32>,
+pub(crate) struct BridgeExit {
+    pub(crate) code: Option<i32>,
+    pub(crate) signal: Option<i32>,
 }
 
 /// The supervisor owns the process so waiting for exit never blocks writes or cancellation.
-struct ClaudeBridgeChild {
+pub(crate) struct ClaudeBridgeChild {
     stdin: ChildStdin,
     pid: u32,
     terminate: oneshot::Sender<()>,
@@ -87,11 +87,14 @@ struct ClaudeBridgeChild {
 }
 
 impl ClaudeBridgeChild {
-    async fn write(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+    pub(crate) async fn write(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
         self.stdin.write_all(bytes).await
     }
 
-    async fn kill(self) -> Result<(), String> {
+    pub(crate) async fn kill(self) -> Result<(), String> {
         let Self { stdin, terminate, stopped, .. } = self;
         // EOF lets the bridge close its SDK query and native Claude child first.
         drop(stdin);
@@ -130,7 +133,7 @@ async fn read_bridge_lines<R: AsyncRead + Unpin>(
     }
 }
 
-fn spawn_claude_bridge(args: &[&str], cwd: Option<&std::path::Path>) -> Result<(mpsc::Receiver<BridgeEvent>, ClaudeBridgeChild), String> {
+pub(crate) fn spawn_claude_bridge(args: &[&str], cwd: Option<&std::path::Path>) -> Result<(mpsc::Receiver<BridgeEvent>, ClaudeBridgeChild), String> {
     let runtime = std::env::var_os("CATALEX_NODE_EXECUTABLE")
         .filter(|value| !value.is_empty())
         .ok_or("Electron did not provide the Claude bridge Node runtime.")?;
@@ -138,6 +141,10 @@ fn spawn_claude_bridge(args: &[&str], cwd: Option<&std::path::Path>) -> Result<(
         .filter(|value| !value.is_empty())
         .ok_or("Electron did not provide the Claude bridge entry point.")?;
     let mut command = Command::new(runtime);
+    #[cfg(unix)]
+    if args.first() == Some(&"--reviewer") {
+        command.process_group(0);
+    }
     command.arg(entry).args(args)
         // Set this only on our bridge, never on the Rust service environment.
         // The JS entry removes it before spawning Claude and its tool children.
@@ -305,7 +312,7 @@ fn expand_env_vars(s: &str) -> String {
 /// Search order: ~/.local/bin → NVM_BIN → which → registry PATH (Windows) →
 /// login shell (Unix) → npm/nvm global → standard paths → user-specific paths.
 /// Returns Err if not found.
-fn find_claude_binary() -> Result<String, String> {
+pub(crate) fn find_claude_binary() -> Result<String, String> {
     // 1. Check the native installer's default location first
     //    (GUI apps often don't have ~/.local/bin in PATH)
     if let Some(home) = dirs::home_dir() {

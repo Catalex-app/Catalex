@@ -7,6 +7,6 @@ export function projectRole(value?: unknown): ProjectRole {
 }
 
 /** Existing author keys remain valid without a migration. */
-export function projectKey(path: string, role: ProjectRole = "author") {
-  return role === "author" ? path : `reviewer:${path}`;
+export function projectKey(path: string, role?: ProjectRole) {
+  return projectRole(role) === "author" ? path : `reviewer:${path}`;
 }

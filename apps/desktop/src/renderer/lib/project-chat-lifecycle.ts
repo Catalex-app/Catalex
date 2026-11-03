@@ -354,6 +354,13 @@ async function pauseAndSave(options: {
   const chat = useAgentChatStore.getState();
   useAgentChatStore.setState({ isLeavingProject: true });
   try {
+    if (useDocumentStore.getState().projectRole === "reviewer") {
+      const { flushReviewerWorkflowWrites } = await import(
+        "./reviewer-workflow"
+      );
+      await flushReviewerWorkflowWrites();
+      return;
+    }
     await Promise.all(chat.tabs.map((tab) => chat.pauseExecution(tab.id)));
     const deadline = Date.now() + 20_000;
     while (true) {

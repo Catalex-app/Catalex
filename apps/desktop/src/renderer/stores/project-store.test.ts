@@ -2,6 +2,41 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { useProjectStore } from "@/stores/project-store";
 
 describe("useProjectStore", () => {
+  it("reuses a legacy author entry and persists its explicit role without touching the reviewer", () => {
+    useProjectStore.setState({
+      recentProjects: [
+        {
+          path: "/paper",
+          name: "Legacy",
+          lastOpened: 1,
+          lastActiveFile: "main.tex",
+        },
+        {
+          path: "/paper",
+          name: "Review",
+          lastOpened: 2,
+          role: "reviewer",
+          lastActiveFile: "paper.pdf",
+        },
+      ],
+    });
+    useProjectStore.getState().addRecentProject("/paper", "author");
+    expect(useProjectStore.getState().recentProjects).toMatchObject([
+      { path: "/paper", role: "author", lastActiveFile: "main.tex" },
+      { path: "/paper", role: "reviewer", lastActiveFile: "paper.pdf" },
+    ]);
+    expect(
+      JSON.parse(localStorage.getItem("catalex-projects")!).state
+        .recentProjects[0].role,
+    ).toBe("author");
+  });
+
+  it("rejects invalid roles without changing recent projects", () => {
+    expect(() =>
+      useProjectStore.getState().addRecentProject("/paper", "invalid" as never),
+    ).toThrow("Unknown project role");
+    expect(useProjectStore.getState().recentProjects).toEqual([]);
+  });
   it("retains legacy author entries and separate reviewer recents across hydration", async () => {
     const store = useProjectStore.getState();
     store.addRecentProject("/paper");

@@ -128,6 +128,7 @@ export function styleCommentRangeHandle(
   handle: HTMLButtonElement,
   edge: CommentRangeEdge,
   agent: boolean,
+  tone?: "reviewer",
 ) {
   handle.type = "button";
   handle.dataset.commentRangeHandle = edge;
@@ -147,7 +148,7 @@ export function styleCommentRangeHandle(
     pointerEvents: "auto",
     zIndex: "8",
     transform: "translateX(-50%)",
-    color: agent ? "#7252b5" : "#ca8a04",
+    color: tone === "reviewer" ? "#277DA1" : agent ? "#7252b5" : "#ca8a04",
   });
   const tip = document.createElement("span");
   Object.assign(tip.style, {

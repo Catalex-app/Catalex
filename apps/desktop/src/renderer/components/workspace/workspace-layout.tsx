@@ -1,4 +1,5 @@
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
+import { ProjectHomeButton } from "@/components/window-titlebar";
 import { AgentFileReview } from "./editor/agent-file-review";
 import {
   AGENT_REVIEW_NAVIGATION_COLORS,
@@ -60,7 +61,6 @@ import {
   FileIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
-  HomeIcon,
   ImageIcon,
   MessagesSquareIcon,
   SidebarIcon,
@@ -2553,17 +2553,7 @@ function ProjectWorkspaceLayout() {
                     aria-hidden="true"
                   />
                   <div className="relative -ml-1 flex shrink-0 items-center gap-0.5">
-                    <Hint content="Close project">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        onClick={closeProject}
-                        aria-label="Close project"
-                      >
-                        <HomeIcon className="size-3.5" />
-                      </Button>
-                    </Hint>
+                    <ProjectHomeButton onClick={closeProject} />
                     <Hint content="Show sidebar">
                       <Button
                         variant="ghost"

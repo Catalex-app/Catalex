@@ -13,12 +13,14 @@ export function ProjectSidebarPanel({
   collapsed,
   transitioning,
   onToggle,
+  side = "left",
   children,
 }: {
   projectRoot: string | null;
   collapsed: boolean;
   transitioning: boolean;
-  onToggle: () => void;
+  onToggle?: () => void;
+  side?: "left" | "right";
   children: ReactNode;
 }) {
   const savedWidth = useProjectStore((state) =>
@@ -32,6 +34,7 @@ export function ProjectSidebarPanel({
     width: number;
   } | null>(null);
   const width = dragWidth ?? savedWidth ?? DEFAULT_PROJECT_SIDEBAR_WIDTH;
+  const direction = side === "left" ? 1 : -1;
   const clamp = (value: number) =>
     Math.min(
       MAX_PROJECT_SIDEBAR_WIDTH,
@@ -41,11 +44,88 @@ export function ProjectSidebarPanel({
     if (projectRoot) saveWidth(projectRoot, value);
   };
 
+  const handle = (
+    <Hint content="Double-click to reset sidebar width">
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-controls="project-sidebar"
+        aria-valuemin={DEFAULT_PROJECT_SIDEBAR_WIDTH}
+        aria-valuemax={MAX_PROJECT_SIDEBAR_WIDTH}
+        aria-valuenow={Math.round(width)}
+        tabIndex={collapsed ? -1 : 0}
+        className={cn(
+          "relative shrink-0 touch-none select-none bg-transparent transition-[width,margin] duration-[320ms] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          collapsed
+            ? "pointer-events-none mx-0 w-0"
+            : "mx-1 w-1 cursor-col-resize",
+        )}
+        onDoubleClick={() => persist(null)}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || collapsed) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { startX: event.clientX, startWidth: width, width };
+        }}
+        onPointerMove={(event) => {
+          if (!drag.current) return;
+          const next = clamp(
+            drag.current.startWidth +
+              direction * (event.clientX - drag.current.startX),
+          );
+          drag.current.width = next;
+          setDragWidth(next);
+        }}
+        onPointerUp={(event) => {
+          if (!drag.current) return;
+          persist(drag.current.width);
+          drag.current = null;
+          setDragWidth(null);
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onLostPointerCapture={() => {
+          drag.current = null;
+          setDragWidth(null);
+        }}
+        onKeyDown={(event) => {
+          let next: number;
+          switch (event.key) {
+            case "ArrowLeft":
+              next = clamp(width - 10 * direction);
+              break;
+            case "ArrowRight":
+              next = clamp(width + 10 * direction);
+              break;
+            case "Home":
+              next = DEFAULT_PROJECT_SIDEBAR_WIDTH;
+              break;
+            case "End":
+              next = MAX_PROJECT_SIDEBAR_WIDTH;
+              break;
+            case "Enter":
+              event.preventDefault();
+              onToggle?.();
+              return;
+            default:
+              return;
+          }
+          event.preventDefault();
+          persist(next);
+        }}
+      >
+        <span className="absolute -inset-x-1 inset-y-0" />
+      </div>
+    </Hint>
+  );
+
   return (
     <>
+      {side === "right" ? handle : null}
       <div
         id="project-sidebar"
         data-project-sidebar
+        data-sidebar-side={side}
         className={cn(
           "h-full shrink-0 overflow-hidden",
           transitioning && "transition-[width] duration-[320ms] ease-out",
@@ -55,77 +135,7 @@ export function ProjectSidebarPanel({
       >
         {children}
       </div>
-      <Hint content="Double-click to reset sidebar width">
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-          aria-controls="project-sidebar"
-          aria-valuemin={DEFAULT_PROJECT_SIDEBAR_WIDTH}
-          aria-valuemax={MAX_PROJECT_SIDEBAR_WIDTH}
-          aria-valuenow={Math.round(width)}
-          tabIndex={collapsed ? -1 : 0}
-          className={cn(
-            "relative shrink-0 touch-none select-none bg-transparent transition-[width,margin] duration-[320ms] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            collapsed
-              ? "pointer-events-none mx-0 w-0"
-              : "mx-1 w-1 cursor-col-resize",
-          )}
-          onDoubleClick={() => persist(null)}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || collapsed) return;
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            drag.current = { startX: event.clientX, startWidth: width, width };
-          }}
-          onPointerMove={(event) => {
-            if (!drag.current) return;
-            const next = clamp(
-              drag.current.startWidth + event.clientX - drag.current.startX,
-            );
-            drag.current.width = next;
-            setDragWidth(next);
-          }}
-          onPointerUp={(event) => {
-            if (!drag.current) return;
-            persist(drag.current.width);
-            drag.current = null;
-            setDragWidth(null);
-            event.currentTarget.releasePointerCapture(event.pointerId);
-          }}
-          onLostPointerCapture={() => {
-            drag.current = null;
-            setDragWidth(null);
-          }}
-          onKeyDown={(event) => {
-            let next: number;
-            switch (event.key) {
-              case "ArrowLeft":
-                next = clamp(width - 10);
-                break;
-              case "ArrowRight":
-                next = clamp(width + 10);
-                break;
-              case "Home":
-                next = DEFAULT_PROJECT_SIDEBAR_WIDTH;
-                break;
-              case "End":
-                next = MAX_PROJECT_SIDEBAR_WIDTH;
-                break;
-              case "Enter":
-                event.preventDefault();
-                onToggle();
-                return;
-              default:
-                return;
-            }
-            event.preventDefault();
-            persist(next);
-          }}
-        >
-          <span className="absolute -inset-x-1 inset-y-0" />
-        </div>
-      </Hint>
+      {side === "left" ? handle : null}
     </>
   );
 }

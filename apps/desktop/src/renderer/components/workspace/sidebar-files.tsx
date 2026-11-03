@@ -20,6 +20,7 @@ import { isMarkdownFile } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import type { ProjectFile } from "@/stores/document-store";
 import {
+  CollapsibleSectionBody,
   SidebarRow,
   SidebarRowIcon,
   SidebarSectionBody,
@@ -236,6 +237,8 @@ interface SidebarFilesProps<TFile extends SidebarFile>
   description?: ReactNode;
   className?: string;
   emptyState?: ReactNode;
+  collapsed?: boolean;
+  onToggle?: () => void;
 }
 
 const NO_FOLDERS: readonly string[] = [];
@@ -249,6 +252,8 @@ export function SidebarFiles<TFile extends SidebarFile>({
   description,
   className,
   emptyState = "No recorded files",
+  collapsed = false,
+  onToggle,
   ...appearance
 }: SidebarFilesProps<TFile>) {
   const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
@@ -276,39 +281,46 @@ export function SidebarFiles<TFile extends SidebarFile>({
       <SidebarSectionHeader
         section="files"
         title="Files"
+        collapsed={collapsed}
+        onToggle={onToggle}
+        label={collapsed ? "Expand Files" : "Collapse Files"}
         icon={<FolderIcon className="size-3.5" />}
       />
-      {description ? (
-        <div className="px-2 pt-1 pb-2 text-muted-foreground text-xs">
-          {description}
+      <CollapsibleSectionBody expanded={!collapsed} className="min-h-0 flex-1">
+        <div className="flex h-full min-h-0 flex-col">
+          {description ? (
+            <div className="px-2 pt-1 pb-2 text-muted-foreground text-xs">
+              {description}
+            </div>
+          ) : null}
+          <SidebarSectionBody
+            className="app-scrollbar min-h-0 flex-1 overflow-y-auto"
+            data-sidebar-files
+          >
+            {tree.length ? (
+              <SidebarFileTree
+                tree={tree}
+                activeFileId={activeFileId}
+                expandedFolders={expandedFolders}
+                onToggleFolder={(path) =>
+                  setExpandedFolders((current) => {
+                    const next = new Set(current);
+                    if (next.has(path)) next.delete(path);
+                    else next.add(path);
+                    return next;
+                  })
+                }
+                onSelectFile={onSelectFile}
+                {...appearance}
+              />
+            ) : (
+              <div className="px-2 py-3 text-muted-foreground text-xs">
+                {emptyState}
+              </div>
+            )}
+          </SidebarSectionBody>
         </div>
-      ) : null}
-      <SidebarSectionBody
-        className="app-scrollbar min-h-0 flex-1 overflow-y-auto"
-        data-sidebar-files
-      >
-        {tree.length ? (
-          <SidebarFileTree
-            tree={tree}
-            activeFileId={activeFileId}
-            expandedFolders={expandedFolders}
-            onToggleFolder={(path) =>
-              setExpandedFolders((current) => {
-                const next = new Set(current);
-                if (next.has(path)) next.delete(path);
-                else next.add(path);
-                return next;
-              })
-            }
-            onSelectFile={onSelectFile}
-            {...appearance}
-          />
-        ) : (
-          <div className="px-2 py-3 text-muted-foreground text-xs">
-            {emptyState}
-          </div>
-        )}
-      </SidebarSectionBody>
+      </CollapsibleSectionBody>
     </div>
   );
 }

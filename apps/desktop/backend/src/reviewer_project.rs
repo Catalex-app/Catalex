@@ -1,7 +1,12 @@
-//! Reviewer data lives beside, never inside, the author's sessions and comments.
+//! Author and reviewer projects have independent role-bound registry identities.
 //! One default review is exposed initially. Its UUID already owns the storage
 //! boundary so adding named reviews later does not change that identity.
-use crate::{host::ServiceContext, project_storage::resolve_project_storage};
+#[cfg(test)]
+use crate::project_storage::resolve_project_storage;
+use crate::{
+    host::ServiceContext,
+    project_storage::{resolve_project_storage_for_role, ProjectRole},
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs,
@@ -28,7 +33,9 @@ pub struct ReviewRecord {
 struct ReviewerManifest {
     version: u32,
     id: String,
-    source_project_id: String,
+    // Read the manifest used before reviewer projects became registry peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_project_id: Option<String>,
     default_review_id: String,
 }
 
@@ -36,14 +43,15 @@ struct ReviewerManifest {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewerProject {
     id: String,
-    source_project_id: String,
+    role: ProjectRole,
     review: ReviewRecord,
 }
 
 struct ReviewerStorage {
     root: PathBuf,
     source: PathBuf,
-    source_project_id: String,
+    project_id: String,
+    cache: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -71,12 +79,7 @@ pub fn reviewer_context(
         .join("reviews")
         .join(&project.review.id)
         .join("runtime-data");
-    let cache_dir = app
-        .cache_dir
-        .join("projects")
-        .join(&storage.source_project_id)
-        .join("reviewer")
-        .join(&project.review.id);
+    let cache_dir = storage.cache.join("reviews").join(&project.review.id);
     Ok(ReviewerContext {
         project,
         project_root: storage.source,
@@ -88,11 +91,12 @@ pub fn reviewer_context(
 impl ReviewerStorage {
     fn resolve(app: &ServiceContext, project_root: &str) -> Result<Self, String> {
         let source = fs::canonicalize(project_root).map_err(|e| e.to_string())?;
-        let paths = resolve_project_storage(app, project_root)?;
+        let paths = resolve_project_storage_for_role(app, project_root, ProjectRole::Reviewer)?;
         Ok(Self {
-            root: paths.data_dir.join("reviewer"),
+            root: paths.data_dir,
             source,
-            source_project_id: paths.project_id,
+            project_id: paths.project_id,
+            cache: paths.cache_dir,
         })
     }
 
@@ -102,14 +106,14 @@ impl ReviewerStorage {
     }
 
     fn open(&self) -> Result<ReviewerProject, String> {
-        let manifest_path = self.root.join("project.json");
+        let manifest_path = self.root.join("reviewer.json");
         let manifest = match read_json::<ReviewerManifest>(&manifest_path) {
             Ok(Some(manifest)) => manifest,
             Ok(None) => {
                 let manifest = ReviewerManifest {
                     version: VERSION,
-                    id: uuid::Uuid::new_v4().to_string(),
-                    source_project_id: self.source_project_id.clone(),
+                    id: self.project_id.clone(),
+                    source_project_id: None,
                     default_review_id: uuid::Uuid::new_v4().to_string(),
                 };
                 let review = ReviewRecord {
@@ -132,8 +136,8 @@ impl ReviewerStorage {
         }
         uuid::Uuid::parse_str(&manifest.id)
             .map_err(|_| "Invalid reviewer project ID".to_string())?;
-        if manifest.source_project_id != self.source_project_id {
-            return Err("Reviewer project belongs to another source project".into());
+        if manifest.id != self.project_id {
+            return Err("Reviewer identity does not match its registered project".into());
         }
         let review = read_json::<ReviewRecord>(&self.review_path(&manifest.default_review_id)?)?
             .ok_or("Saved review is missing; refusing to replace it")?;
@@ -150,7 +154,7 @@ impl ReviewerStorage {
         }
         Ok(ReviewerProject {
             id: manifest.id,
-            source_project_id: self.source_project_id.clone(),
+            role: ProjectRole::Reviewer,
             review,
         })
     }
@@ -282,6 +286,7 @@ mod tests {
             cache_dir: root.join("cache"),
             resource_dir: root.join("resources"),
             claude: Default::default(),
+            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             latex: Default::default(),
@@ -312,7 +317,17 @@ mod tests {
         let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
         assert_ne!(first.id, author.project_id);
         assert_ne!(first.id, first.review.id);
-        assert_eq!(first.source_project_id, author.project_id);
+        assert_eq!(first.role, ProjectRole::Reviewer);
+        let registry: serde_json::Value = serde_json::from_slice(
+            &fs::read(context.data_dir.join("project-registry.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(registry["projects"].as_array().unwrap().len(), 2);
+        assert!(registry["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == first.id && entry["role"] == "reviewer"));
         assert_eq!(first.review.main_pdf, None);
         let selected = select_review_main_pdf(
             context,
@@ -328,6 +343,57 @@ mod tests {
         assert_eq!(selected.revision, 1);
         assert_eq!(fs::read(author_chat).unwrap(), b"author-only");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn existing_nested_review_reopens_as_an_independent_registered_project() {
+        let (temp, context, root) = fixture();
+        let author = resolve_project_storage(&context, &root).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let review_id = uuid::Uuid::new_v4().to_string();
+        let old = author.data_dir.join("reviewer");
+        let review = old.join("reviews").join(&review_id);
+        fs::create_dir_all(&review).unwrap();
+        write_json(
+            &old.join("project.json"),
+            &serde_json::json!({
+                "version":1,"id":id,"sourceProjectId":author.project_id,"defaultReviewId":review_id
+            }),
+        )
+        .unwrap();
+        let saved = ReviewRecord {
+            version: 1,
+            id: review_id.clone(),
+            reviewer_project_id: id.clone(),
+            revision: 3,
+            main_pdf: Some("paper.pdf".into()),
+        };
+        write_json(&review.join("review.json"), &saved).unwrap();
+        fs::write(review.join("workflow.json"), b"retained workflow").unwrap();
+        let opened = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        assert_eq!(opened.id, id);
+        assert_eq!(opened.review, saved);
+        let registered = reviewer_context(context, root.clone()).unwrap();
+        assert_eq!(
+            registered.data_dir,
+            temp.path()
+                .join("data/projects")
+                .join(&id)
+                .join("reviews")
+                .join(&review_id)
+                .join("runtime-data")
+        );
+        assert_eq!(
+            fs::read(registered.data_dir.parent().unwrap().join("workflow.json")).unwrap(),
+            b"retained workflow"
+        );
+        assert_eq!(
+            open_reviewer_project(app(temp.path()), root)
+                .unwrap()
+                .review,
+            saved
+        );
+        assert!(!old.exists());
     }
 
     #[test]
@@ -465,7 +531,7 @@ mod tests {
         assert!(open_reviewer_project(context.clone(), root.clone())
             .unwrap_err()
             .contains("missing"));
-        let manifest = storage.root.join("project.json");
+        let manifest = storage.root.join("reviewer.json");
         fs::write(&manifest, b"bad manifest").unwrap();
         assert!(open_reviewer_project(context, root).is_err());
         assert_eq!(fs::read(manifest).unwrap(), b"bad manifest");

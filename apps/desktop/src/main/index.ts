@@ -49,12 +49,13 @@ import { RENDERER_CSP } from "./security";
 import { ReleaseUpdates } from "./release-updates";
 import { UpdateService } from "./update-service";
 import { projectKey, projectRole } from "../project-role";
+import { GlobalAgentPreferences } from "./agent-preferences";
 
 interface ReviewerWindowContext {
   projectRoot: string;
   project: {
     id: string;
-    sourceProjectId: string;
+    role: "reviewer";
     review: {
       id: string;
       version: 1;
@@ -67,11 +68,12 @@ interface ReviewerWindowContext {
   cacheDir: string;
 }
 const reviewerWindows = new Map<string, ReviewerWindowContext>();
-const reviewerRecovery = new Map<string, WorkspaceStateStorage>();
+// Project role changes keep the native window and renderer intact. The host
+// selects a separate service/storage context for reviewer operations.
+const reviewerContexts = new Map<number, { id: string }>();
+const switchingWindows = new Set<number>();
 const openingReviewers = new Map<string, Promise<string>>();
 const closingReviewers = new Map<string, Promise<void>>();
-const reviewerSessions = new Set<string>();
-let initializeReviewerSession: (target: Electron.Session) => void;
 
 const exec = promisify(execFile);
 const releaseUpdates = new ReleaseUpdates(
@@ -133,9 +135,11 @@ const projectOwnership = new ProjectOwnership(() => {
 const projectCleanup = new Map<string, Promise<void>>();
 function cleanupWindowProjects(id: string) {
   projectOwnership.invalidate(id);
-  void pdfSnapshots.closeWindow(id).catch(console.error);
   const cleanup = (projectCleanup.get(id) ?? Promise.resolve())
-    .then(() => service.request(id, "__close_window", {}))
+    .then(async () => {
+      await service.request(id, "__close_window", {});
+      await pdfSnapshots.closeWindow(id);
+    })
     .catch((error) => console.error("Window cleanup failed", error))
     .then(() => projectOwnership.releaseWindow(id));
   projectCleanup.set(id, cleanup);
@@ -153,9 +157,52 @@ let quitting = false;
 let terminationRequested = false;
 
 function send(win: BrowserWindow, event: string, payload?: unknown) {
-  if (!win.isDestroyed())
-    win.webContents.send("desktop:event", { event, payload });
+  if (!win.isDestroyed() && !activeContents(win).isDestroyed())
+    activeContents(win).send("desktop:event", { event, payload });
 }
+
+function activeContents(win: BrowserWindow) {
+  return win.webContents;
+}
+
+let lastAgentPreferencesSource: Electron.WebContents | undefined;
+const agentPreferences = new GlobalAgentPreferences(
+  async () => {
+    const canonical = [
+      lastAgentPreferencesSource,
+      ...[...windows.values()].map((win) => win.webContents),
+    ].find((contents) => {
+      if (
+        !contents ||
+        contents.isDestroyed() ||
+        contents.session !== session.defaultSession ||
+        contents.isLoadingMainFrame()
+      )
+        return false;
+      try {
+        const url = new URL(contents.getURL());
+        return developmentUrl
+          ? url.origin === new URL(developmentUrl).origin
+          : url.protocol === `${APP_PROTOCOL}:` && url.host === "app";
+      } catch {
+        return false;
+      }
+    });
+    if (!canonical)
+      throw new Error(
+        "Application settings are not ready. Reopen the reviewer workspace.",
+      );
+    // The key and script are host-owned. No renderer can request arbitrary
+    // default-session storage, and only the typed projection leaves the host.
+    return canonical.executeJavaScript(
+      'localStorage.getItem("catalex-settings")',
+    ) as Promise<string | null>;
+  },
+  (snapshot) => {
+    for (const win of windows.values())
+      send(win, "desktop:agent-preferences:changed", snapshot);
+  },
+);
 
 const updateService = new UpdateService(
   () => releaseUpdates.check(true),
@@ -168,10 +215,12 @@ const updateService = new UpdateService(
 function trustedSender(
   event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
 ) {
-  const win = BrowserWindow.fromWebContents(event.sender);
+  const win = [...windows.values()].find(
+    (candidate) => activeContents(candidate) === event.sender,
+  );
   if (
     !win ||
-    ![...windows.values()].includes(win) ||
+    switchingWindows.has(win.id) ||
     event.senderFrame !== event.sender.mainFrame
   ) {
     throw new Error("Untrusted desktop request.");
@@ -185,7 +234,81 @@ function trustedSender(
 }
 
 function windowId(win: BrowserWindow) {
-  return [...windows].find(([, candidate]) => candidate === win)?.[0] ?? "main";
+  return (
+    reviewerContexts.get(win.id)?.id ??
+    [...windows].find(([, candidate]) => candidate === win)?.[0] ??
+    "main"
+  );
+}
+
+function findWindow(id: string) {
+  return [...windows.values()].find((win) => windowId(win) === id);
+}
+
+function currentContentsId(contents: Electron.WebContents, fallback: string) {
+  const win = [...windows.values()].find((win) => win.webContents === contents);
+  return win ? windowId(win) : fallback;
+}
+
+function configureContents(contents: Electron.WebContents, id: string) {
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  contents.on("will-navigate", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+  contents.on("render-process-gone", (_event, details) => {
+    console.error(`Renderer ${id} stopped: ${details.reason}`);
+    closeHandlers.delete(contents.id);
+    cleanupWindowProjects(currentContentsId(contents, id));
+  });
+  contents.on(
+    "did-start-navigation",
+    (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace && contents.getURL()) {
+        closeHandlers.delete(contents.id);
+        cleanupWindowProjects(currentContentsId(contents, id));
+      }
+    },
+  );
+  contents.on("destroyed", () => closeHandlers.delete(contents.id));
+}
+
+function releaseReviewer(id: string) {
+  const pending = closingReviewers.get(id);
+  if (pending) return pending;
+  cleanupWindowProjects(id);
+  const closing = (projectCleanup.get(id) ?? Promise.resolve()).then(
+    async () => {
+      const reply = await service.request(id, "__release_reviewer_context", {});
+      if ("error" in reply) throw new Error(String(reply.error));
+      reviewerWindows.delete(id);
+    },
+  );
+  closingReviewers.set(id, closing);
+  void closing.then(
+    () => {
+      if (closingReviewers.get(id) === closing) closingReviewers.delete(id);
+    },
+    (error) => console.error("Reviewer cleanup failed", error),
+  );
+  return closing;
+}
+
+async function leaveReviewer(win: BrowserWindow) {
+  const reviewer = reviewerContexts.get(win.id);
+  if (!reviewer) throw new Error("This is not a reviewer workspace.");
+  switchingWindows.add(win.id);
+  try {
+    await releaseReviewer(reviewer.id);
+    reviewerContexts.delete(win.id);
+    if (!win.isDestroyed()) {
+      win.setTitle(PRODUCT_NAME);
+      send(win, "project-ownership-changed", null);
+    }
+  } finally {
+    switchingWindows.delete(win.id);
+  }
 }
 
 async function openExternal(value: unknown) {
@@ -205,14 +328,6 @@ async function createWindow(id: string, query = "") {
   }
   const settings = id === "settings";
   const debug = id === "debug";
-  const reviewer = reviewerWindows.get(id);
-  const partition = reviewer
-    ? `persist:reviewer-${reviewer.project.review.id}`
-    : undefined;
-  if (partition && !reviewerSessions.has(partition)) {
-    initializeReviewerSession(session.fromPartition(partition));
-    reviewerSessions.add(partition);
-  }
   const win = new BrowserWindow({
     title: settings ? "" : debug ? `${PRODUCT_NAME} — Debug` : PRODUCT_NAME,
     width: settings ? 720 : debug ? 560 : 1400,
@@ -235,58 +350,34 @@ async function createWindow(id: string, query = "") {
       nodeIntegration: false,
       sandbox: true,
       backgroundThrottling: false,
-      ...(partition ? { partition } : {}),
-      additionalArguments: [
-        `--catalex-window=${id}`,
-        `--catalex-role=${reviewer ? "reviewer" : "author"}`,
-      ],
+      additionalArguments: [`--catalex-window=${id}`],
     },
   });
   windows.set(id, win);
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("will-navigate", (event) => event.preventDefault());
-  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  win.webContents.on("render-process-gone", (_event, details) => {
-    console.error(`Renderer ${id} stopped: ${details.reason}`);
-    closeHandlers.delete(win.id);
-    cleanupWindowProjects(id);
-  });
-  win.webContents.on(
-    "did-start-navigation",
-    (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace && win.webContents.getURL())
-        cleanupWindowProjects(id);
-    },
-  );
+  const authorContents = win.webContents;
+  configureContents(authorContents, id);
   win.on("focus", () => send(win, "window-focus-restored"));
-  win.on("resize", () => send(win, "desktop:window:resized"));
+  win.on("resize", () => {
+    send(win, "desktop:window:resized");
+  });
   win.on("close", (event) => {
-    if (!quitting && closeHandlers.has(win.id) && !approvedClose.has(win.id)) {
+    if (
+      !quitting &&
+      closeHandlers.has(activeContents(win).id) &&
+      !approvedClose.has(win.id)
+    ) {
       event.preventDefault();
       send(win, "desktop:window:close-requested");
     }
   });
   win.on("closed", () => {
     windows.delete(id);
-    closeHandlers.delete(win.id);
+    closeHandlers.delete(authorContents.id);
     approvedClose.delete(win.id);
     cleanupWindowProjects(id);
-    if (reviewerWindows.has(id)) {
-      const closing = (projectCleanup.get(id) ?? Promise.resolve()).then(
-        async () => {
-          await service.request(id, "__release_reviewer_context", {});
-          reviewerWindows.delete(id);
-          reviewerRecovery.delete(id);
-        },
-      );
-      closingReviewers.set(id, closing);
-      void closing.finally(() => {
-        if (closingReviewers.get(id) === closing) closingReviewers.delete(id);
-      });
-    }
+    const reviewer = reviewerContexts.get(win.id);
+    reviewerContexts.delete(win.id);
+    if (reviewer) void releaseReviewer(reviewer.id).catch(console.error);
   });
   win.once("ready-to-show", () => {
     if (!settings && !debug) win.maximize();
@@ -333,9 +424,14 @@ async function hostCommand(
   command: string,
   args: Record<string, any>,
 ): Promise<Reply> {
-  const reviewer = reviewerWindows.get(windowId(win));
-  const workspaceState =
-    reviewerRecovery.get(windowId(win)) ?? defaultWorkspaceState;
+  // Capture the sender's logical identity before any await. Entering a reviewer
+  // view must not reroute an already-running author request into review storage.
+  const senderId = windowId(win);
+  const contents = activeContents(win);
+  const reviewer = reviewerWindows.get(senderId);
+  // Application draft queues remain in the same store across project roles.
+  // Review workflow drafts/evidence use their own service-owned review files.
+  const workspaceState = defaultWorkspaceState;
   if (
     reviewer &&
     (command.startsWith("desktop:storage:") ||
@@ -359,7 +455,11 @@ async function hostCommand(
     reviewer &&
     (command.startsWith("git_") ||
       command.startsWith("execute_") ||
+      command.startsWith("continue_") ||
+      command.startsWith("resume_") ||
+      command.startsWith("compact_") ||
       [
+        "reconnect_codex_session",
         "save_file_if_unchanged",
         "export_markdown_pdf_native",
         "history_restore",
@@ -371,13 +471,25 @@ async function hostCommand(
   if (command.startsWith("desktop:fs:"))
     return { result: await filesystemCommand(files, command.slice(11), args) };
   switch (command) {
+    case "desktop:agent-preferences:read":
+      return { result: await agentPreferences.read() };
+    case "desktop:agent-preferences:changed":
+      // Read the writer's synchronous storage view before another renderer's
+      // asynchronous Chromium storage notification has necessarily arrived.
+      lastAgentPreferencesSource = contents;
+      await agentPreferences.read();
+      return { result: null };
+    case "desktop:project:context":
+      return {
+        result: reviewer
+          ? { role: "reviewer", projectRoot: reviewer.projectRoot }
+          : { role: "author" },
+      };
     case "desktop:reviewer:context": {
       if (!reviewer) throw new Error("This is not a reviewer window.");
-      const reply = await service.request(
-        windowId(win),
-        "open_reviewer_project",
-        { projectRoot: reviewer.projectRoot },
-      );
+      const reply = await service.request(senderId, "open_reviewer_project", {
+        projectRoot: reviewer.projectRoot,
+      });
       if ("error" in reply) return reply;
       return {
         result: { projectRoot: reviewer.projectRoot, project: reply.result },
@@ -388,10 +500,21 @@ async function hostCommand(
         throw new Error("Open reviewer projects from the project picker.");
       const root = await fs.realpath(await files.check(args.path));
       const pending = openingReviewers.get(root);
-      if (pending) return { result: await pending };
+      if (pending) {
+        const id = await pending;
+        findWindow(id)?.focus();
+        return { result: id };
+      }
+      if (projectOwnership.hasWindowProjects(senderId))
+        throw new Error(
+          "Close the current project before opening a reviewer project.",
+        );
+      if (windowId(win) !== senderId || switchingWindows.has(win.id))
+        throw new Error("A workspace is already opening in this window.");
+      switchingWindows.add(win.id);
       const opening = (async () => {
         const opened = await service.request(
-          windowId(win),
+          senderId,
           "open_reviewer_project",
           { projectRoot: root },
         );
@@ -401,10 +524,16 @@ async function hostCommand(
           throw new Error("Invalid reviewer project identity.");
         const id = `reviewer-${project.id}`;
         await closingReviewers.get(id);
-        if (windows.has(id)) {
-          await createWindow(id);
+        const existing = findWindow(id);
+        if (existing) {
+          if (existing.isMinimized()) existing.restore();
+          existing.focus();
           return id;
         }
+        // Welcome has no project lease. In-flight setup/status requests retain
+        // their captured author identity while the project role changes.
+        projectOwnership.invalidate(senderId);
+        if (win.isDestroyed()) throw new Error("The window has closed.");
         const registered = await service.request(
           id,
           "__register_reviewer_context",
@@ -413,39 +542,89 @@ async function hostCommand(
         if ("error" in registered) throw new Error(String(registered.error));
         const context = registered.result as ReviewerWindowContext;
         reviewerWindows.set(id, context);
-        reviewerRecovery.set(
-          id,
-          new WorkspaceStateStorage(
-            path.join(context.dataDir, "workspace-state"),
-          ),
-        );
-        try {
-          await createWindow(id, "?reviewer=1");
-        } catch (error) {
-          await service.request(id, "__release_reviewer_context", {});
-          reviewerWindows.delete(id);
-          reviewerRecovery.delete(id);
-          throw error;
+        if (win.isDestroyed()) {
+          await releaseReviewer(id);
+          throw new Error("The window has closed.");
         }
+        reviewerContexts.set(win.id, { id });
         return id;
       })();
       openingReviewers.set(root, opening);
       try {
         return { result: await opening };
       } finally {
+        switchingWindows.delete(win.id);
         if (openingReviewers.get(root) === opening)
           openingReviewers.delete(root);
       }
     }
+    case "desktop:reviewer:leave":
+      await leaveReviewer(win);
+      return { result: null };
+    case "desktop:reviewer:export": {
+      if (!reviewer) throw new Error("This is not a reviewer workspace.");
+      if (args.kind !== "review" && args.kind !== "trace")
+        throw new Error("Choose a review or deliberation trace to export.");
+      const loaded = await service.request(
+        senderId,
+        "reviewer_workflow_load",
+        {},
+      );
+      if ("error" in loaded) return loaded;
+      const outputs = (
+        loaded.result as {
+          outputs: { review: string; trace: string; stale: boolean } | null;
+        }
+      ).outputs;
+      if (!outputs || outputs.stale)
+        throw new Error("Generate an up-to-date review before exporting.");
+      const selected = await dialog.showSaveDialog(win, {
+        title:
+          args.kind === "review"
+            ? "Export review"
+            : "Export deliberation trace",
+        defaultPath: path.join(
+          app.getPath("documents"),
+          args.kind === "review" ? "review.md" : "deliberation-trace.md",
+        ),
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      if (selected.canceled || !selected.filePath) return { result: false };
+      const parent = await fs.realpath(path.dirname(selected.filePath));
+      const target = path.join(parent, path.basename(selected.filePath));
+      const source = await fs.realpath(reviewer.projectRoot);
+      const resolved = await fs.realpath(target).catch((error) => {
+        if (error.code === "ENOENT") return target;
+        throw error;
+      });
+      if (isWithin(source, target) || isWithin(source, resolved))
+        throw new Error(
+          "Export outside the source project to keep its files unchanged.",
+        );
+      const temporary = path.join(
+        parent,
+        `.${path.basename(target)}.${crypto.randomUUID()}.tmp`,
+      );
+      try {
+        await fs.writeFile(
+          temporary,
+          args.kind === "review" ? outputs.review : outputs.trace,
+          { flag: "wx" },
+        );
+        await fs.rename(temporary, target);
+      } finally {
+        await fs.rm(temporary, { force: true });
+      }
+      return { result: true };
+    }
+    case "desktop:pdf:fingerprint":
+      return { result: await pdfSnapshots.fingerprint(senderId, args.id) };
     case "desktop:pdf:open":
       return {
-        result: await pdfSnapshots.copy(
-          windowId(win),
-          await files.check(args.path),
-        ),
+        result: await pdfSnapshots.copy(senderId, await files.check(args.path)),
       };
     case "desktop:pdf:release":
-      await pdfSnapshots.release(windowId(win), args.id);
+      await pdfSnapshots.release(senderId, args.id);
       return { result: null };
     case "desktop:pdf:export":
       if (
@@ -462,7 +641,7 @@ async function hostCommand(
           "Reviewer source files are read-only. Export outside the source folder.",
         );
       await pdfSnapshots.export(
-        windowId(win),
+        senderId,
         args.id,
         await files.check(args.path),
       );
@@ -471,9 +650,9 @@ async function hostCommand(
       let failure: Reply | undefined;
       try {
         const result = await pdfSnapshots.create(
-          windowId(win),
+          senderId,
           async (snapshotPath) => {
-            const reply = await service.request(windowId(win), command, {
+            const reply = await service.request(senderId, command, {
               ...args,
               snapshotPath,
             });
@@ -512,16 +691,8 @@ async function hostCommand(
       });
       if (command.endsWith(":write")) {
         for (const other of windows.values()) {
-          if (
-            other !== win &&
-            !other.isDestroyed() &&
-            reviewerWindows.get(windowId(other))?.project.review.id ===
-              reviewer?.project.review.id
-          )
-            other.webContents.send("desktop:event", {
-              event: "workspace-state-changed",
-              payload: { key: args.key },
-            });
+          if (other !== win && !other.isDestroyed())
+            send(other, "workspace-state-changed", { key: args.key });
         }
       }
       return { result };
@@ -538,11 +709,9 @@ async function hostCommand(
       const projectRoot = await files.check(
         args.projectRoot ?? args.projectPath,
       );
-      const reply = await service.request(
-        windowId(win),
-        "project_session_storage",
-        { projectRoot },
-      );
+      const reply = await service.request(senderId, "project_session_storage", {
+        projectRoot,
+      });
       if ("error" in reply) throw new Error(String(reply.error));
       const storage = reply.result as { sessionsDir?: string };
       if (
@@ -556,7 +725,7 @@ async function hostCommand(
         .catch(() => {})
         .then<unknown>(async () => {
           if (command === "load_shared_session") {
-            const reply = await service.request(windowId(win), command, args);
+            const reply = await service.request(senderId, command, args);
             if ("error" in reply) throw new Error(String(reply.error));
             const session = reply.result as {
               messages: Array<{ uuid?: string }>;
@@ -590,7 +759,7 @@ async function hostCommand(
             );
           if (command === "desktop:chat:sync-shared") {
             const previous = await service.request(
-              windowId(win),
+              senderId,
               "shared_session_metadata",
               {
                 projectPath: projectRoot,
@@ -635,7 +804,7 @@ async function hostCommand(
       const result = await storeChatAttachment(
         async () => {
           const reply = await service.request(
-            windowId(win),
+            senderId,
             "project_session_storage",
             { projectRoot },
           );
@@ -656,7 +825,7 @@ async function hostCommand(
     }
 
     case "desktop:project:acquire": {
-      const id = windowId(win);
+      const id = senderId;
       await projectCleanup.get(id);
       const generation = projectOwnership.generation(id);
       const projectPath = await files.check(args.path);
@@ -694,7 +863,7 @@ async function hostCommand(
       return { result: null };
     }
     case "desktop:project:release":
-      projectOwnership.release(String(args.token), windowId(win));
+      projectOwnership.release(String(args.token), senderId);
       return { result: null };
     case "desktop:project:owners": {
       if (
@@ -732,7 +901,7 @@ async function hostCommand(
         await files.check(args.path),
         projectRole(args.role),
       );
-      const target = owner ? windows.get(owner) : undefined;
+      const target = owner ? findWindow(owner) : undefined;
       if (!target || target.isDestroyed()) return { result: false };
       if (target.isMinimized()) target.restore();
       target.show();
@@ -806,7 +975,7 @@ async function hostCommand(
         args.scaleFactor > 3
       )
         throw new Error("Invalid zoom level.");
-      win.webContents.setZoomFactor(args.scaleFactor);
+      contents.setZoomFactor(args.scaleFactor);
       if (process.platform === "darwin") {
         win.setWindowButtonPosition({
           x: 14,
@@ -827,8 +996,8 @@ async function hostCommand(
       win.setTitle(String(args.title));
       return { result: null };
     case "desktop:window:setCloseHandler":
-      if (args.enabled) closeHandlers.add(win.id);
-      else closeHandlers.delete(win.id);
+      if (args.enabled) closeHandlers.add(contents.id);
+      else closeHandlers.delete(contents.id);
       return { result: null };
     case "desktop:process:relaunch":
       app.relaunch();
@@ -893,10 +1062,7 @@ async function hostCommand(
               "catalex-proposed-changes",
               "catalex-paused-review",
             ])
-              window.webContents.send("desktop:event", {
-                event: "workspace-state-changed",
-                payload: { key },
-              });
+              send(window, "workspace-state-changed", { key });
           }
         }
       });
@@ -947,7 +1113,7 @@ async function hostCommand(
       return { result: null };
     case "export_markdown_pdf_native": {
       const destination = await files.check(args.filePath);
-      const bytes = await win.webContents.printToPDF({
+      const bytes = await contents.printToPDF({
         pageSize: "A4",
         printBackground: true,
         margins: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -965,7 +1131,18 @@ async function hostCommand(
     default:
       if (command.startsWith("desktop:") || command.startsWith("__"))
         throw new Error(`Unknown desktop operation: ${command}`);
-      return service.request(windowId(win), command, args);
+      if (
+        command.startsWith("reviewer_agent_") ||
+        command.startsWith("reviewer_evidence_")
+      ) {
+        if (!reviewer)
+          throw new Error("This action requires a reviewer workspace.");
+        return service.request(senderId, command, {
+          ...args,
+          projectRoot: reviewer.projectRoot,
+        });
+      }
+      return service.request(senderId, command, args);
   }
 }
 
@@ -975,14 +1152,14 @@ async function start() {
     (contents, permission, callback) => {
       const trusted =
         contents &&
-        [...windows.values()].some((win) => win.webContents === contents);
+        [...windows.values()].some((win) => activeContents(win) === contents);
       callback(!!trusted && permission === "clipboard-sanitized-write");
     },
   );
   session.defaultSession.setPermissionCheckHandler((contents, permission) => {
     return (
       !!contents &&
-      [...windows.values()].some((win) => win.webContents === contents) &&
+      [...windows.values()].some((win) => activeContents(win) === contents) &&
       permission === "clipboard-sanitized-write"
     );
   });
@@ -1061,13 +1238,15 @@ async function start() {
       CATALEX_CLAUDE_BRIDGE: bridge,
     },
     (event) => {
-      for (const [id, win] of windows)
+      for (const win of windows.values()) {
+        const id = windowId(win);
         if (
           (!event.windowId || event.windowId === id) &&
           (!event.storageContext ||
             event.storageContext === (reviewerWindows.get(id)?.dataDir ?? data))
         )
           send(win, event.event, event.payload);
+      }
     },
     (message) => {
       console.error(message);
@@ -1078,18 +1257,20 @@ async function start() {
         );
     },
   );
-  initializeReviewerSession = (target) => {
+  const initializeSession = (target: Electron.Session) => {
     target.setPermissionRequestHandler((contents, permission, callback) =>
       callback(
         !!contents &&
-          [...windows.values()].some((win) => win.webContents === contents) &&
+          [...windows.values()].some(
+            (win) => activeContents(win) === contents,
+          ) &&
           permission === "clipboard-sanitized-write",
       ),
     );
     target.setPermissionCheckHandler(
       (contents, permission) =>
         !!contents &&
-        [...windows.values()].some((win) => win.webContents === contents) &&
+        [...windows.values()].some((win) => activeContents(win) === contents) &&
         permission === "clipboard-sanitized-write",
     );
     const protocol = target.protocol;
@@ -1144,7 +1325,7 @@ async function start() {
       }
     });
   };
-  initializeReviewerSession(session.defaultSession);
+  initializeSession(session.defaultSession);
   ipcMain.handle("desktop:invoke", async (event, command, args) => {
     try {
       const win = trustedSender(event);
@@ -1249,9 +1430,6 @@ let serviceStopped = false;
 app.on("will-quit", (event) => {
   // Renderer close handlers have finished their final chat/settings writes.
   if (app.isReady()) session.defaultSession.flushStorageData();
-  if (app.isReady())
-    for (const partition of reviewerSessions)
-      session.fromPartition(partition).flushStorageData();
   if (!service || serviceStopped) return;
   event.preventDefault();
   void service.close().finally(() => {

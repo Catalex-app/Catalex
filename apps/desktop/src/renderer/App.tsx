@@ -96,6 +96,7 @@ function WorkspaceWithAgent() {
 export function App({ onReady }: { onReady?: () => void }) {
   useProjectFileWatch();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const projectRole = useDocumentStore((s) => s.projectRole);
   const [showDebug, setShowDebug] = useState(false);
   const [closeFailure, setCloseFailure] = useState<{
     waiting?: boolean;
@@ -228,7 +229,7 @@ export function App({ onReady }: { onReady?: () => void }) {
             onRetry={() => closeFailure?.retry()}
             onDiscard={() => closeFailure?.discard()}
           />
-          {window.catalex?.projectRole === "reviewer" ? (
+          {projectRoot && projectRole === "reviewer" ? (
             <ReviewerProjectScreen />
           ) : !onboardingCompleted ? (
             <Onboarding />

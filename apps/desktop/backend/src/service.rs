@@ -936,6 +936,34 @@ async fn dispatch(
             result(project_storage::resolve_project_storage(&service, &argument::<String>(&args, "projectRoot")?)
                 .map(|paths| json!({"projectId": paths.project_id, "sessionsDir": paths.sessions_dir})))
         }),
+        "reviewer_agent_start" => {
+            result(reviewer_agent::start(window, serde_json::from_value(args)
+                .map_err(|e| json!(e.to_string()))?).await)
+        },
+        "reviewer_agent_cancel" => {
+            result(reviewer_agent::cancel(window, argument(&args, "requestId")?))
+        },
+        "reviewer_workflow_load" => tokio::task::block_in_place(|| {
+            result(reviewer_workflow::load(&service))
+        }),
+        "reviewer_evidence_load" => tokio::task::block_in_place(|| {
+            result(reviewer_evidence::load(&service, &argument::<String>(&args, "projectRoot")?))
+        }),
+        "reviewer_evidence_update" => tokio::task::block_in_place(|| {
+            result(reviewer_evidence::update(
+                &service,
+                &argument::<String>(&args, "projectRoot")?,
+                argument(&args, "expectedRevision")?,
+                argument(&args, "action")?,
+            ))
+        }),
+        "reviewer_workflow_update" => tokio::task::block_in_place(|| {
+            result(reviewer_workflow::update(
+                &service,
+                argument(&args, "expectedRevision")?,
+                argument(&args, "action")?,
+            ))
+        }),
         "open_reviewer_project" => tokio::task::block_in_place(|| {
             result(reviewer_project::open_reviewer_project(
                 service.clone(),
@@ -980,13 +1008,14 @@ pub async fn run() -> Result<(), String> {
     // Only Electron's internal registration commands can establish a window's
     // context. Ordinary command arguments never select data/cache roots.
     let mut reviewer_services: HashMap<String, ServiceContext> = HashMap::new();
+    let mut reviewer_sources: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut windows: HashMap<String, tokio::task::JoinSet<()>> = HashMap::new();
     while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
         if line.trim().is_empty() {
             continue;
         }
-        let request: Request = match serde_json::from_str(&line) {
+        let mut request: Request = match serde_json::from_str(&line) {
             Ok(request) => request,
             Err(error) => {
                 eprintln!("Invalid service request: {error}");
@@ -1001,6 +1030,7 @@ pub async fn run() -> Result<(), String> {
                     Ok(root) => reviewer_project::reviewer_context(service.clone(), root),
                     Err(error) => Err(error.to_string()),
                 }.map(|scope| {
+                    reviewer_sources.insert(request.window_id.clone(), scope.project_root.clone());
                     reviewer_services.insert(request.window_id.clone(), ServiceState::with_storage(
                         scope.data_dir.clone(), scope.cache_dir.clone(), service.resource_dir.clone()));
                     scope
@@ -1025,9 +1055,31 @@ pub async fn run() -> Result<(), String> {
             }
             if request.command == "__release_reviewer_context" {
                 reviewer_services.remove(&request.window_id);
+                reviewer_sources.remove(&request.window_id);
             }
             write_message(&json!({"id": request.id, "result": null}))?;
             continue;
+        }
+        if request.command.starts_with("reviewer_") && !reviewer_services.contains_key(&request.window_id) {
+            write_message(&json!({"id": request.id, "error": "HAD workflow requires a registered reviewer context"}))?;
+            continue;
+        }
+        if reviewer_services.contains_key(&request.window_id)
+            && (["execute_", "continue_", "resume_", "compact_"].iter().any(|prefix| request.command.starts_with(prefix))
+                || request.command == "reconnect_codex_session") {
+            write_message(&json!({"id": request.id, "error": "Author agent sessions are unavailable in reviewer mode; use review assistance"}))?;
+            continue;
+        }
+        if request.command.starts_with("reviewer_evidence_") || request.command.starts_with("reviewer_agent_") {
+            let Some(root) = reviewer_sources.get(&request.window_id) else {
+                write_message(&json!({"id": request.id, "error": "Missing host-registered reviewer source"}))?;
+                continue;
+            };
+            let Some(args) = request.args.as_object_mut() else {
+                write_message(&json!({"id": request.id, "error": "Reviewer command arguments must be an object"}))?;
+                continue;
+            };
+            args.insert("projectRoot".into(), json!(root));
         }
         let requests = windows.entry(request.window_id.clone()).or_default();
         while let Some(completed) = requests.try_join_next() {

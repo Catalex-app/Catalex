@@ -851,6 +851,7 @@ mod tests {
             cache_dir: dir.path().join("cache"),
             resource_dir: dir.path().join("resources"),
             claude: Default::default(),
+            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             latex: Default::default(),

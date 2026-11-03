@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
+import { randomUUID } from "node:crypto";
 
 // Start Vite separately and build electron:build plus the native service first.
 const desktop = fileURLToPath(new URL("../..", import.meta.url));
@@ -27,6 +28,21 @@ await fs.copyFile(
 );
 await fs.writeFile(path.join(source, "notes.md"), "# Supporting notes\n");
 const original = await fs.readFile(path.join(source, "paper.pdf"));
+// An existing installation has no role field and already owns durable data.
+const legacyAuthorId = randomUUID();
+const legacyAuthorData = path.join(profile, "data/projects", legacyAuthorId);
+await fs.mkdir(legacyAuthorData, { recursive: true });
+await fs.writeFile(
+  path.join(profile, "data/project-registry.json"),
+  JSON.stringify({
+    version: 1,
+    projects: [{ id: legacyAuthorId, paths: [await fs.realpath(source)] }],
+  }),
+);
+await fs.writeFile(
+  path.join(legacyAuthorData, "keep-existing-data"),
+  "legacy author data",
+);
 const env = {
   ...process.env,
   CATALEX_USER_DATA_DIR: profile,
@@ -40,7 +56,10 @@ delete env.ELECTRON_RUN_AS_NODE;
 let app;
 const errors = [];
 async function ready(page) {
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    errors.push(error.message);
+    console.error("Renderer error:", error.message);
+  });
   await page.waitForFunction(
     () => window.catalex && document.querySelector("#root")?.children.length,
   );
@@ -60,12 +79,44 @@ async function rpc(page, command, args = {}) {
   return reply.result;
 }
 async function openReviewer(page) {
+  await page.evaluate(async (source) => {
+    const specifier = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .find((name) => /\/stores\/document-store\.ts(?:\?|$)/.test(name));
+    if (!specifier) throw new Error("Document store module not loaded");
+    const { useDocumentStore } = await import(specifier);
+    await useDocumentStore.getState().openProject(source, "reviewer");
+  }, source);
+  await page.getByTestId("reviewer-project").waitFor({ state: "visible" });
+  return page;
+}
+async function rendererIdentity(page) {
+  const win = await app.browserWindow(page);
+  return win.evaluate((window) => window.webContents.id);
+}
+async function newAuthorWindow(page) {
   const next = app.waitForEvent("window");
-  await rpc(page, "desktop:reviewer:open", { path: source });
+  await rpc(page, "create_new_window");
   return ready(await next);
+}
+async function nativeWindows() {
+  return app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map((win) => ({
+      id: win.id,
+      bounds: win.getBounds(),
+    })),
+  );
+}
+async function paperVisible(page) {
+  await page
+    .locator('[data-editor-file-tab][data-active="true"]')
+    .getByRole("button", { name: "paper.pdf", exact: true })
+    .waitFor({ state: "visible" });
 }
 try {
   let main = await launch();
+  let welcome = main;
   await main.evaluate(() => {
     localStorage.setItem(
       "catalex-onboarding",
@@ -89,9 +140,79 @@ try {
     .getByRole("dialog", { name: "Open project as" })
     .waitFor({ state: "visible" });
   await main.screenshot({ path: path.join(output, "role-dialog.png") });
-  const next = app.waitForEvent("window");
+  // Seed a valid, empty author draft queue through its real persisted store.
+  // Its CAS revision belongs to this application renderer across both roles.
+  await main.evaluate(async () => {
+    const exactModule = (name) => {
+      const resource = performance
+        .getEntriesByType("resource")
+        .map((entry) => entry.name)
+        .find((url) => new URL(url).pathname.endsWith(`/${name}.ts`));
+      if (!resource) throw new Error(`${name} module not loaded`);
+      return resource;
+    };
+    const { useAgentReviewQueueStore } = await import(
+      exactModule("agent-review-queue-store")
+    );
+    useAgentReviewQueueStore.setState({ entries: [] });
+    const { flushWorkspaceState } = await import(
+      exactModule("workspace-state-storage")
+    );
+    await flushWorkspaceState();
+  });
+  const recoveryKey = "catalex-agent-review-queue";
+  const appRecovery = await rpc(main, "desktop:workspace-state:read", {
+    key: recoveryKey,
+  });
+  assert.ok(
+    appRecovery.value,
+    "Welcome must have a persisted recovery snapshot",
+  );
+  const initialWindows = await nativeWindows();
+  const initialRenderer = await rendererIdentity(main);
   await main.getByRole("button", { name: "Reviewer", exact: true }).click();
-  let reviewer = await ready(await next);
+  let reviewer = main;
+  await reviewer.getByTestId("reviewer-project").waitFor({ state: "visible" });
+  assert.equal(await rendererIdentity(reviewer), initialRenderer);
+  assert.equal(
+    await app.evaluate(
+      ({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].contentView.children.length,
+    ),
+    0,
+    "Opening reviewer must not add a native child view",
+  );
+  await reviewer.getByTestId("welcome-layout").waitFor({ state: "detached" });
+  assert.equal(
+    await reviewer.getByTestId("welcome-layout").count(),
+    0,
+    "Welcome must unmount when the project opens",
+  );
+  const canonicalRoot = await reviewer.evaluate(async () => {
+    const specifier = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .find((name) => /\/stores\/document-store\.ts(?:\?|$)/.test(name));
+    const { useDocumentStore } = await import(specifier);
+    return useDocumentStore.getState().projectRoot;
+  });
+  assert.equal(
+    canonicalRoot,
+    (await rpc(reviewer, "desktop:project:context")).projectRoot,
+    "The renderer must keep the host's canonical root, including when opened through a symlink alias",
+  );
+  assert.deepEqual(await nativeWindows(), initialWindows);
+  assert.deepEqual(
+    await rpc(reviewer, "desktop:workspace-state:read", { key: recoveryKey }),
+    appRecovery,
+    "Reviewer must use the application's existing recovery value and CAS revision",
+  );
+  assert.equal(
+    await reviewer
+      .getByRole("button", { name: /^(Show|Hide) sidebar$/ })
+      .count(),
+    0,
+  );
   await reviewer
     .getByRole("heading", { name: "Choose the main paper" })
     .waitFor({ state: "visible" });
@@ -105,19 +226,419 @@ try {
   await reviewer
     .getByRole("button", { name: "Open paper", exact: true })
     .click();
-  await reviewer
-    .getByRole("combobox", { name: "View PDF" })
-    .waitFor({ state: "visible" });
-  assert.equal(
-    await reviewer.getByRole("combobox", { name: "View PDF" }).innerText(),
-    "paper.pdf",
-  );
+  await paperVisible(reviewer);
   await reviewer
     .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
     .first()
     .waitFor({ state: "visible", timeout: 30000 });
   await reviewer.screenshot({ path: path.join(output, "reviewer-pdf.png") });
+  assert.equal(
+    await reviewer.getByRole("button", { name: /Paper notes/ }).count(),
+    0,
+    "Reviewer must use shared PDF comments rather than a separate notes sidebar",
+  );
+  const commentPopup = () =>
+    reviewer.getByRole("dialog", { name: "PDF comment", exact: true });
+  const activeAnchors = (state) =>
+    state.anchors.filter((anchor) => !anchor.deleted && !anchor.resolved);
+  const evidence = () => rpc(reviewer, "reviewer_evidence_load");
+  const waitForEvidence = async (predicate, description) => {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const value = await evidence();
+      if (predicate(value)) return value;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`Timed out waiting for ${description}`);
+  };
+  const addPdfComment = async () => {
+    const passage = reviewer
+      .locator(".mupdf-text-layer text")
+      .filter({ hasText: "Your abstract here." })
+      .first();
+    await passage.evaluate((element) => {
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.addRange(range);
+      element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    await reviewer
+      .getByRole("button", { name: "Add comment", exact: true })
+      .click();
+    await commentPopup()
+      .getByRole("textbox", { name: "Comment text", exact: true })
+      .waitFor();
+  };
+  await addPdfComment();
+  await commentPopup()
+    .getByRole("textbox", { name: "Comment text", exact: true })
+    .fill("Check the abstract against the contribution.");
+  await commentPopup()
+    .getByRole("button", { name: "Save comment", exact: true })
+    .click();
+  let savedComments = await waitForEvidence(
+    (value) =>
+      activeAnchors(value).some(
+        (anchor) =>
+          anchor.text === "Check the abstract against the contribution.",
+      ),
+    "saved shared PDF comment",
+  );
+  const mainCommentId = activeAnchors(savedComments)[0].id;
+  const ocean = await commentPopup()
+    .locator(".cm-inlineCommentCard")
+    .evaluate((element) => ({
+      background: getComputedStyle(element).backgroundColor,
+      color: getComputedStyle(element).color,
+    }));
+  assert.equal(ocean.background, "rgb(39, 125, 161)");
+  assert.equal(ocean.color, "rgb(255, 255, 255)");
+  await commentPopup()
+    .getByRole("button", { name: "Edit comment", exact: true })
+    .click();
+  await commentPopup()
+    .getByRole("textbox", { name: "Comment text", exact: true })
+    .fill("Check the revised abstract against the contribution.");
+  await commentPopup()
+    .getByRole("button", { name: "Save comment", exact: true })
+    .click();
+  savedComments = await waitForEvidence(
+    (value) =>
+      value.anchors.some(
+        (anchor) =>
+          anchor.id === mainCommentId &&
+          anchor.text ===
+            "Check the revised abstract against the contribution.",
+      ),
+    "edited shared PDF comment",
+  );
+  const commentContext = await rpc(reviewer, "desktop:reviewer:context");
+  const commentPreferenceScope = JSON.stringify([
+    "reviewer",
+    commentContext.project.review.id,
+  ]);
+  const authorPreferenceScope = JSON.stringify(commentContext.projectRoot);
+  const commentPreferences = () =>
+    reviewer.evaluate(
+      async ({ reviewerKey, authorKey }) => {
+        const bootstrap = await (await fetch("/src/renderer/main.tsx")).text();
+        const specifier = bootstrap.match(
+          /import\(\s*["']([^"']*\/stores\/settings-store\.ts(?:\?[^"']*)?)["']/,
+        )?.[1];
+        if (!specifier) throw new Error("Settings bootstrap module not found");
+        const { useSettingsStore } = await import(specifier);
+        const state = useSettingsStore.getState();
+        return {
+          reviewerOpen: state.editorCommentsPanelOpenByProject[reviewerKey],
+          reviewerFilter: state.editorCommentFilterByProject[reviewerKey],
+          authorOpen: state.editorCommentsPanelOpenByProject[authorKey],
+          authorFilter: state.editorCommentFilterByProject[authorKey],
+        };
+      },
+      { reviewerKey: commentPreferenceScope, authorKey: authorPreferenceScope },
+    );
+  const beforeCommentPreferences = await commentPreferences();
+  const summary = reviewer.getByRole("button", {
+    name: "Show comments: 1 human, 0 agent",
+    exact: true,
+  });
+  await summary.click();
+  const commentsPanel = reviewer.locator("[data-comments-panel=true]");
+  await commentsPanel
+    .getByRole("status", { name: "Comment 1 of 1", exact: true })
+    .waitFor();
+  await commentsPanel
+    .getByRole("button", { name: "Human comments", exact: true })
+    .click();
+  const scopedPreferences = await commentPreferences();
+  assert.equal(scopedPreferences.reviewerOpen, true);
+  assert.equal(scopedPreferences.reviewerFilter, "human");
+  assert.equal(
+    scopedPreferences.authorOpen,
+    beforeCommentPreferences.authorOpen,
+    "Reviewer comments panel must not change the author panel preference",
+  );
+  assert.equal(
+    scopedPreferences.authorFilter,
+    beforeCommentPreferences.authorFilter,
+    "Reviewer comments filter must not change the author filter preference",
+  );
+  await commentsPanel
+    .getByRole("button", { name: "All comments", exact: true })
+    .click();
+  await commentsPanel
+    .getByRole("button", { name: "Go to comment H-1", exact: true })
+    .click();
+  await commentPopup()
+    .getByText("Check the revised abstract against the contribution.", {
+      exact: true,
+    })
+    .waitFor();
+  await commentsPanel
+    .getByRole("button", { name: "Hide comments", exact: true })
+    .click();
+  await summary.waitFor();
+
+  // Cancelling an empty draft leaves the saved comment and count unchanged.
+  await addPdfComment();
+  await commentPopup()
+    .getByRole("button", { name: "Cancel comment", exact: true })
+    .click();
+  await waitForEvidence(
+    (value) => activeAnchors(value).length === 1,
+    "empty comment cancellation",
+  );
+  await summary.waitFor();
+
+  // Shared navigation and resolution hide resolved comments without deleting evidence.
+  await addPdfComment();
+  await commentPopup()
+    .getByRole("textbox", { name: "Comment text", exact: true })
+    .fill("Resolved review concern.");
+  await commentPopup()
+    .getByRole("button", { name: "Save comment", exact: true })
+    .click();
+  const twoComments = await waitForEvidence(
+    (value) => activeAnchors(value).length === 2,
+    "second comment",
+  );
+  const resolvedId = activeAnchors(twoComments).find(
+    (anchor) => anchor.text === "Resolved review concern.",
+  ).id;
+  await reviewer
+    .getByRole("button", {
+      name: "Show comments: 2 human, 0 agent",
+      exact: true,
+    })
+    .click();
+  const navigationCounter = commentsPanel.getByRole("status", {
+    name: /^Comment [12] of 2$/,
+  });
+  const initialPosition = await navigationCounter.getAttribute("aria-label");
+  const nextPosition =
+    initialPosition === "Comment 1 of 2" ? "Comment 2 of 2" : "Comment 1 of 2";
+  await commentsPanel
+    .getByRole("button", { name: "Next comment", exact: true })
+    .click();
+  await commentsPanel
+    .getByRole("status", { name: nextPosition, exact: true })
+    .waitFor();
+  await commentsPanel
+    .getByRole("button", { name: "Previous comment", exact: true })
+    .click();
+  await commentsPanel
+    .getByRole("status", { name: initialPosition, exact: true })
+    .waitFor();
+  if (initialPosition === "Comment 1 of 2")
+    await commentsPanel
+      .getByRole("button", { name: "Next comment", exact: true })
+      .click();
+  await commentPopup()
+    .getByText("Resolved review concern.", { exact: true })
+    .waitFor();
+  await commentPopup()
+    .getByRole("button", { name: "Resolve comment", exact: true })
+    .click();
+  await commentPopup()
+    .getByRole("button", { name: "Confirm resolve comment", exact: true })
+    .click();
+  await waitForEvidence(
+    (value) =>
+      value.anchors.some(
+        (anchor) => anchor.id === resolvedId && anchor.resolved,
+      ),
+    "resolved comment archive",
+  );
+  await commentsPanel
+    .getByRole("status", { name: "Comment 1 of 1", exact: true })
+    .waitFor();
+  await commentsPanel
+    .getByRole("button", { name: "Hide comments", exact: true })
+    .click();
+
+  await addPdfComment();
+  await commentPopup()
+    .getByRole("textbox", { name: "Comment text", exact: true })
+    .fill("Disposable review comment.");
+  await commentPopup()
+    .getByRole("button", { name: "Save comment", exact: true })
+    .click();
+  const beforeDelete = await waitForEvidence(
+    (value) =>
+      activeAnchors(value).some(
+        (anchor) => anchor.text === "Disposable review comment.",
+      ),
+    "deletable comment",
+  );
+  const deletedId = activeAnchors(beforeDelete).find(
+    (anchor) => anchor.text === "Disposable review comment.",
+  ).id;
+  await commentPopup()
+    .getByRole("button", { name: "Delete comment", exact: true })
+    .click();
+  await commentPopup()
+    .getByRole("button", { name: "Cancel delete", exact: true })
+    .click();
+  assert.equal(
+    activeAnchors(await evidence()).length,
+    2,
+    "Cancelling delete keeps the comment",
+  );
+  await commentPopup()
+    .getByRole("button", { name: "Delete comment", exact: true })
+    .click();
+  await commentPopup()
+    .getByRole("button", { name: "Confirm delete comment", exact: true })
+    .click();
+  const pdfNotes = await waitForEvidence(
+    (value) =>
+      value.anchors.some((anchor) => anchor.id === deletedId && anchor.deleted),
+    "deleted evidence archive",
+  );
+  assert.equal(activeAnchors(pdfNotes).length, 1);
+  const savedComment = pdfNotes.anchors.find(
+    (anchor) => anchor.id === mainCommentId,
+  );
+  assert.equal(savedComment.kind, "human");
+  assert.equal(savedComment.quote, "Your abstract here.");
+  assert.equal(
+    savedComment.text,
+    "Check the revised abstract against the contribution.",
+  );
+  assert.ok(savedComment.rects.length);
+  await summary.waitFor();
+  await summary.click();
+  await commentsPanel
+    .getByRole("button", { name: "Go to comment H-1", exact: true })
+    .click();
+  await commentPopup()
+    .getByText("Check the revised abstract against the contribution.", {
+      exact: true,
+    })
+    .waitFor();
+  await commentPopup().evaluate(async (node) => {
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+    await Promise.all(
+      node
+        .getAnimations({ subtree: true })
+        .filter(
+          (animation) =>
+            animation.effect?.getComputedTiming().iterations !== Infinity,
+        )
+        .map((animation) => animation.finished.catch(() => {})),
+    );
+  });
+  await reviewer.screenshot({
+    path: path.join(output, "reviewer-annotation.png"),
+  });
   const firstContext = await rpc(reviewer, "desktop:reviewer:context");
+  assert.equal(firstContext.project.role, "reviewer");
+  assert.notEqual(firstContext.project.id, legacyAuthorId);
+  const registryPath = path.join(profile, "data/project-registry.json");
+  const registry = JSON.parse(await fs.readFile(registryPath, "utf8"));
+  assert.equal(registry.projects.length, 2);
+  assert.equal(
+    registry.projects.find((project) => project.id === legacyAuthorId).role,
+    "author",
+  );
+  assert.equal(
+    registry.projects.find((project) => project.id === firstContext.project.id)
+      .role,
+    "reviewer",
+  );
+  const reviewData = path.join(
+    profile,
+    "data/projects",
+    firstContext.project.id,
+  );
+  assert.equal(
+    JSON.parse(await fs.readFile(path.join(reviewData, "project.json"), "utf8"))
+      .role,
+    "reviewer",
+  );
+  assert.equal(
+    JSON.parse(
+      await fs.readFile(
+        path.join(
+          reviewData,
+          "reviews",
+          firstContext.project.review.id,
+          "review.json",
+        ),
+        "utf8",
+      ),
+    ).id,
+    firstContext.project.review.id,
+  );
+  assert.equal(
+    await fs.readFile(
+      path.join(legacyAuthorData, "keep-existing-data"),
+      "utf8",
+    ),
+    "legacy author data",
+  );
+  const reviewerHome = await reviewer
+    .getByRole("button", { name: "Close project", exact: true })
+    .boundingBox();
+  main = await newAuthorWindow(reviewer);
+  await main.getByTestId("welcome-new-project-menu-trigger").click();
+  await main.getByRole("menuitem", { name: "Open Folder" }).click();
+  await main.getByRole("button", { name: "Author", exact: true }).click();
+  const authorHomeControl = main.getByRole("button", {
+    name: "Close project",
+    exact: true,
+  });
+  await authorHomeControl.waitFor({ state: "visible" });
+  assert.deepEqual(await authorHomeControl.boundingBox(), reviewerHome);
+  await authorHomeControl.click();
+  await main
+    .getByTestId("welcome-new-project-menu-trigger")
+    .waitFor({ state: "visible" });
+  // Rendering and opening use the same missing-role fallback for old recents.
+  await main.evaluate(async () => {
+    const specifier = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .find((name) => /\/stores\/project-store\.ts(?:\?|$)/.test(name));
+    const { useProjectStore } = await import(specifier);
+    useProjectStore.setState((state) => ({
+      recentProjects: state.recentProjects.map((project) => {
+        if (project.role === "reviewer") return project;
+        const { role, ...legacy } = project;
+        return legacy;
+      }),
+    }));
+  });
+  const recentAuthor = main
+    .locator('tr[data-project-role="author"]')
+    .filter({ hasText: source });
+  await recentAuthor.getByText("Author", { exact: true }).waitFor();
+  const recentReviewer = main
+    .locator('tr[data-project-role="reviewer"]')
+    .filter({ hasText: source });
+  await recentReviewer.getByText("Reviewer", { exact: true }).waitFor();
+  await main.screenshot({ path: path.join(output, "project-roles.png") });
+  await recentAuthor.getByRole("button").first().click();
+  await main
+    .getByRole("button", { name: "Close project", exact: true })
+    .waitFor();
+  assert.equal((await rpc(main, "desktop:project:context")).role, "author");
+  await main
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await main.getByTestId("welcome-layout").waitFor();
+  const authorPdfComments = await rpc(main, "read_project_comments", {
+    projectRoot: source,
+  });
+  assert.deepEqual(
+    authorPdfComments["paper.pdf"] ?? [],
+    [],
+    "Shared PDF comment cards must persist inside reviewer storage, never author comments",
+  );
   const authorToken = await rpc(main, "desktop:project:acquire", {
     path: source,
   });
@@ -131,7 +652,7 @@ try {
   );
   assert.equal(
     owners[`reviewer:${source}`],
-    await reviewer.evaluate(() => window.catalex.windowId),
+    `reviewer-${firstContext.project.id}`,
   );
   const save = (title) => ({
     projectPath: source,
@@ -207,13 +728,6 @@ try {
       .title,
     "Review discussion",
   );
-  await main.evaluate(() =>
-    localStorage.setItem("role-isolation-probe", "author"),
-  );
-  assert.equal(
-    await reviewer.evaluate(() => localStorage.getItem("role-isolation-probe")),
-    null,
-  );
   const denied = await reviewer.evaluate(() =>
     window.catalex.invoke("__register_reviewer_context", { projectRoot: "/" }),
   );
@@ -227,38 +741,76 @@ try {
     source,
   );
   assert.match(String(sourceWrite.error), /read-only/);
-  await reviewer.getByRole("combobox", { name: "View PDF" }).click();
+  const beforeReload = await nativeWindows();
+  await reviewer.reload();
+  await ready(reviewer);
+  await paperVisible(reviewer);
+  assert.deepEqual(await nativeWindows(), beforeReload);
+  assert.equal(
+    (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
+      .title,
+    "Review discussion",
+  );
   await reviewer
-    .getByRole("option", { name: "supplement.pdf", exact: true })
+    .getByRole("complementary", { name: "Review sidebar" })
+    .getByRole("button", { name: "supplement.pdf", exact: true })
     .click();
   assert.equal(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review.mainPdf,
     "paper.pdf",
   );
-  const closed = reviewer.waitForEvent("close");
+  const beforeHome = await nativeWindows();
   await reviewer
     .getByRole("button", { name: "Close project", exact: true })
     .click();
-  await closed;
-  reviewer = await openReviewer(main);
-  await reviewer
-    .getByRole("combobox", { name: "View PDF" })
+  assert.deepEqual(await nativeWindows(), beforeHome);
+  assert.equal(await rendererIdentity(reviewer), initialRenderer);
+  await welcome
+    .getByTestId("welcome-new-project-menu-trigger")
     .waitFor({ state: "visible" });
+  assert.deepEqual(
+    await rpc(welcome, "desktop:workspace-state:read", { key: recoveryKey }),
+    appRecovery,
+    "Home must preserve the application's recovery scope",
+  );
+  reviewer = await openReviewer(welcome);
+  await paperVisible(reviewer);
   assert.deepEqual(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
     firstContext.project.review,
   );
+  assert.deepEqual(
+    (await rpc(reviewer, "reviewer_evidence_load")).anchors,
+    pdfNotes.anchors,
+  );
   await rpc(main, "desktop:project:release", { token: authorToken });
+  await reviewer
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await welcome.getByTestId("welcome-new-project-menu-trigger").waitFor();
+  await welcome.getByTestId("welcome-new-project-menu-trigger").click();
+  await welcome.getByRole("menuitem", { name: "Open Folder" }).click();
+  await welcome.getByRole("button", { name: "Author", exact: true }).click();
+  await welcome
+    .getByRole("button", { name: "Close project", exact: true })
+    .waitFor();
+  assert.equal(await rendererIdentity(welcome), initialRenderer);
+  assert.equal(await welcome.getByTestId("reviewer-project").count(), 0);
+  assert.deepEqual(
+    await rpc(welcome, "desktop:workspace-state:read", { key: recoveryKey }),
+    appRecovery,
+    "Opening author after reviewer must keep the same recovery value and CAS revision",
+  );
+  await welcome
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await welcome.getByTestId("welcome-new-project-menu-trigger").waitFor();
   await app.close();
   main = await launch();
+  welcome = main;
   reviewer = await openReviewer(main);
-  await reviewer
-    .getByRole("combobox", { name: "View PDF" })
-    .waitFor({ state: "visible" });
-  assert.equal(
-    await reviewer.getByRole("combobox", { name: "View PDF" }).innerText(),
-    "paper.pdf",
-  );
+  await paperVisible(reviewer);
+  main = await newAuthorWindow(reviewer);
   assert.deepEqual(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
     firstContext.project.review,
@@ -284,15 +836,94 @@ try {
     ][0].text,
     "Reviewer annotation",
   );
+  const beforeCrash = await nativeWindows();
+  const crashedContentsId = await rendererIdentity(reviewer);
+  const crashed = reviewer.waitForEvent("crash");
+  await app.evaluate(
+    ({ webContents }, id) => webContents.fromId(id).forcefullyCrashRenderer(),
+    crashedContentsId,
+  );
+  await crashed;
+  const recovered = reviewer.waitForEvent("domcontentloaded");
+  await app.evaluate(
+    ({ webContents }, id) => webContents.fromId(id).reload(),
+    crashedContentsId,
+  );
+  await recovered;
+  const restoredNotes = await app.evaluate(async ({ webContents }, id) => {
+    return webContents.fromId(id).executeJavaScript(`(async () => {
+      const deadline = Date.now() + 30000;
+      while (!document.querySelector('canvas[data-pdf-rendered-scale]')) {
+        if (Date.now() > deadline) throw new Error('Recovered PDF did not render');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      return window.catalex.invoke('reviewer_evidence_load', {});
+    })()`);
+  }, crashedContentsId);
+  const afterCrash = await nativeWindows();
+  assert.deepEqual(
+    afterCrash.map((win) => win.id),
+    beforeCrash.map((win) => win.id),
+  );
+  for (const [index, win] of afterCrash.entries()) {
+    const expected = beforeCrash[index].bounds;
+    for (const key of ["x", "y", "width", "height"])
+      assert.ok(
+        Math.abs(win.bounds[key] - expected[key]) <= 1,
+        `Crash recovery changed window ${win.id} ${key} beyond native pixel rounding`,
+      );
+  }
+  assert.deepEqual(restoredNotes.result.anchors, pdfNotes.anchors);
+  await app.evaluate(async ({ webContents }, id) => {
+    const contents = webContents.fromId(id);
+    await contents.executeJavaScript(
+      `document.querySelector('button[aria-label="Close project"]').click()`,
+    );
+    await contents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 30000;
+      while (!document.querySelector('[data-testid="welcome-layout"]')) {
+        if (Date.now() > deadline) throw new Error('Home did not restore Welcome');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    })()`);
+  }, crashedContentsId);
   assert.deepEqual(await fs.readFile(path.join(source, "paper.pdf")), original);
   assert.equal(
     await fs.readFile(path.join(source, "notes.md"), "utf8"),
     "# Supporting notes\n",
   );
   assert.deepEqual(errors, []);
-  console.log(
-    "PASS: role picker, main PDF, supporting PDF, separate windows/browser/native sessions, internal-command denial, source-write denial, and full app restart.",
+  const finalRegistry = JSON.parse(await fs.readFile(registryPath, "utf8"));
+  assert.equal(
+    finalRegistry.projects.length,
+    2,
+    "Reopening either role must reuse its registry identity",
   );
+  assert.equal(
+    finalRegistry.projects.find((project) => project.role === "author").id,
+    legacyAuthorId,
+  );
+  assert.equal(
+    finalRegistry.projects.find((project) => project.role === "reviewer").id,
+    firstContext.project.id,
+  );
+  console.log(
+    "PASS: role picker, same renderer/native window on author/reviewer/Home, no child views, shared Home alignment, PDF annotations, reload/crash recovery, isolated native sessions, shared application settings, source protection, and full app restart.",
+  );
+} catch (error) {
+  for (const [index, page] of (app?.windows() ?? []).entries()) {
+    await page
+      .screenshot({ path: path.join(output, `failure-${index}.png`) })
+      .catch(() => {});
+    console.error(
+      `Page ${index}:`,
+      await page
+        .locator("body")
+        .innerText()
+        .catch(() => "unavailable"),
+    );
+  }
+  throw error;
 } finally {
   if (app) await app.close();
   await fs.rm(profile, { recursive: true, force: true });

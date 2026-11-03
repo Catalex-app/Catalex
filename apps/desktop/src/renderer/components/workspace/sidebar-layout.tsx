@@ -1,3 +1,5 @@
+import { Hint } from "@/components/ui/tooltip";
+import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
 import {
   useLayoutEffect,
   useRef,
@@ -192,5 +194,125 @@ export function SidebarTreeGuide({
       style={{ left: depth * 16 + 15.5, top, bottom, ...style }}
       {...props}
     />
+  );
+}
+
+export function CollapsibleSectionBody({
+  expanded,
+  className,
+  children,
+}: {
+  expanded: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  const bodyRef = useCollapsedSidebarBody(!expanded);
+  return (
+    <div
+      ref={bodyRef}
+      aria-hidden={!expanded}
+      className={cn(
+        "grid min-h-0 overflow-hidden transition-[grid-template-rows] ease-out",
+        expanded ? "grid-rows-[1fr]" : "pointer-events-none grid-rows-[0fr]",
+        className,
+      )}
+      style={{ transitionDuration: "180ms" }}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
+/** The first open section takes the space left by the lower sections. */
+export function allocateSidebarSectionHeights(
+  stackHeight: number,
+  primaryKey: string | null,
+  requestedHeights: Record<string, number>,
+): Record<string, number> {
+  const baseHeights = { ...requestedHeights };
+  if (
+    stackHeight > 0 &&
+    primaryKey &&
+    Object.prototype.hasOwnProperty.call(baseHeights, primaryKey)
+  ) {
+    const usedHeight = Object.entries(baseHeights).reduce(
+      (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
+      0,
+    );
+    // Reserve room for the primary panel when fixed controls reduce the stack.
+    const primaryMinimum = 32 + 64;
+    const deficit = Math.max(0, usedHeight + primaryMinimum - stackHeight);
+    const flexibleHeight = Object.entries(baseHeights).reduce(
+      (sum, [key, value]) =>
+        key === primaryKey ? sum : sum + Math.max(0, value - 32),
+      0,
+    );
+    if (deficit > 0 && flexibleHeight > 0) {
+      const fraction = Math.min(1, deficit / flexibleHeight);
+      for (const key of Object.keys(baseHeights)) {
+        if (key !== primaryKey)
+          baseHeights[key] -= Math.max(0, baseHeights[key] - 32) * fraction;
+      }
+    }
+    const remainingUsedHeight = Object.entries(baseHeights).reduce(
+      (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
+      0,
+    );
+    baseHeights[primaryKey] = Math.max(0, stackHeight - remainingUsedHeight);
+  }
+
+  return baseHeights;
+}
+
+export function useSidebarStackHeight() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const stack = ref.current;
+    if (!stack) return;
+    const update = () => setHeight(stack.clientHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(stack);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, height };
+}
+
+/** Sized section shared by both workspace sidebars. */
+export function SidebarSectionFrame({
+  section,
+  height,
+  transitionDuration = "180ms",
+  className,
+  onResize,
+  children,
+}: {
+  section: string;
+  height: number;
+  transitionDuration?: string;
+  className?: string;
+  onResize?: ComponentProps<"div">["onPointerDown"];
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-sidebar-section={section}
+      className={cn(
+        "relative flex min-h-0 shrink-0 flex-col transition-[height] ease-out",
+        className,
+      )}
+      style={{ height, transitionDuration }}
+    >
+      {onResize && (
+        <Hint content={`Resize ${section}`}>
+          <div
+            className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
+            onPointerDown={onResize}
+          />
+        </Hint>
+      )}
+      {children}
+    </div>
   );
 }
