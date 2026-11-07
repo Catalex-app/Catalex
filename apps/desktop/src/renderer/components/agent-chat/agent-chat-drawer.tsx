@@ -201,6 +201,7 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
         ),
         messages: (
           <ChatMessages
+            reservePromptSpace
             revealHistory={props.composerTransferPhase !== "drawer_enter_prep"}
           />
         ),
@@ -721,7 +722,7 @@ function ChatDrawerSurface({
           <div
             key={controller.contentKey}
             data-chat-messages
-            className="relative min-h-0 flex-1 overflow-hidden"
+            className="chat-conversation-fade relative min-h-0 flex-1 overflow-hidden"
             style={{ opacity: "var(--drawer-message-opacity, 1)" }}
           >
             {controller.messages}

@@ -6,6 +6,10 @@ import {
   type ControlledChatComposerProps,
 } from "./chat-composer-input";
 import { ChatModelPicker } from "./chat-model-picker";
+import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
+import { PromptSuggestions } from "./prompt-suggestions";
+import { PRODUCT_NAME } from "../../../branding";
+import { isPromptSelection } from "@/lib/prompt-library";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   findPiModel,
@@ -44,6 +48,7 @@ import {
   captureProposedDraft,
   isEarlierDraftContext,
   isSelectionRangeContextLabel,
+  isSameSelectionContext,
 } from "@/lib/chat-context";
 export { isSelectionRangeContextLabel } from "@/lib/chat-context";
 import { useProjectComments } from "@/components/workspace/editor/use-project-comments";
@@ -160,6 +165,7 @@ function pinnedContextsEqual(a: PinnedContext[], b: PinnedContext[]): boolean {
       context.imageDataUrl === other.imageDataUrl &&
       context.selectionPinned === other.selectionPinned &&
       context.selectionKey === other.selectionKey &&
+      JSON.stringify(context.pdf) === JSON.stringify(other.pdf) &&
       JSON.stringify(context.proposedDraft) ===
         JSON.stringify(other.proposedDraft) &&
       context.comment?.id === other.comment?.id &&
@@ -439,6 +445,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const queueTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
   );
+  const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
+  const promptsExpanded = useLibraryPromptsExpanded(queueTab, promptsPinned);
   const queuedPrompts = queueTab?.queuedPrompts ?? [];
   const hasQueuedPrompts = queuedPrompts.length > 0;
   const queueSensors = useSensors(
@@ -682,6 +690,36 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       : pickerLabel;
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [toolbarElement, setToolbarElement] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [hideToolbarShortcuts, setHideToolbarShortcuts] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!toolbarElement) return;
+    const shortcuts = toolbarElement.querySelector<HTMLElement>(
+      "[data-composer-shortcuts]",
+    );
+    const controls = toolbarElement.querySelector<HTMLElement>(
+      "[data-composer-controls]",
+    );
+    if (!shortcuts || !controls) return;
+    const measure = () => {
+      const style = getComputedStyle(toolbarElement);
+      const available =
+        toolbarElement.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      setHideToolbarShortcuts(
+        shortcuts.offsetWidth + controls.offsetWidth + 8 > available,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of [toolbarElement, shortcuts, controls])
+      observer.observe(element);
+    return () => observer.disconnect();
+  }, [toolbarElement]);
 
   // Model picker state
   const contextUsage = useAgentChatStore(
@@ -741,11 +779,14 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
   // / slash command state
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
-  const slashSelectedRef = useRef(false); // true after user picks a command — suppresses re-open
+  const slashRangeRef = useRef<{ start: number; end: number } | null>(null);
 
   // Restore each tab’s persisted draft when switching chats.
   const prevTabIdRef = useRef(activeTabId);
   const restoringDraftRef = useRef(false);
+  const savingDraftRef = useRef(false);
+  const localDraftRef = useRef({ input, pinnedContexts });
+  localDraftRef.current = { input, pinnedContexts };
   useEffect(() => {
     if (
       pi.modelsStatus !== "ready" ||
@@ -791,6 +832,33 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     }
   }, [activeTabId, acceptPendingAttachments]);
 
+  // Another workspace view can edit the same draft without switching chats.
+  useEffect(() => {
+    if (!acceptPendingAttachments) return;
+    return useAgentChatStore.subscribe((state, previous) => {
+      if (
+        savingDraftRef.current ||
+        state.activeTabId !== activeTabId ||
+        previous.activeTabId !== activeTabId
+      )
+        return;
+      const draft = state.tabs.find((tab) => tab.id === activeTabId)?.draft;
+      const before = previous.tabs.find((tab) => tab.id === activeTabId)?.draft;
+      if (!draft || draft === before) return;
+      const local = localDraftRef.current;
+      if (
+        local.input === draft.input &&
+        pinnedContextsEqual(local.pinnedContexts, draft.pinnedContexts)
+      )
+        return;
+      restoringDraftRef.current = true;
+      setInput(draft.input);
+      setPinnedContexts(draft.pinnedContexts);
+      setMentionQuery(null);
+      setSlashQuery(null);
+    });
+  }, [activeTabId, acceptPendingAttachments]);
+
   useEffect(() => {
     if (!acceptPendingAttachments) return;
     if (restoringDraftRef.current) {
@@ -806,14 +874,17 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       pinnedContextsEqual(tab.draft.pinnedContexts, pinnedContexts)
     )
       return;
-    store.saveDraft(activeTabId, {
-      input,
-      pinnedContexts,
-    });
+    savingDraftRef.current = true;
+    try {
+      store.saveDraft(activeTabId, { input, pinnedContexts });
+    } finally {
+      savingDraftRef.current = false;
+    }
   }, [activeTabId, input, pinnedContexts, acceptPendingAttachments]);
 
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
   const composerRef = useRef<HTMLDivElement>(null);
+  const inputSurfaceRef = useRef<HTMLDivElement>(null);
 
   // Watch the live document selection independently of explicitly pinned excerpts
   const selectionRange = useDocumentStore((s) => s.selectionRange);
@@ -1129,9 +1200,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         isSelectionRangeContextLabel(context.label) &&
         (!context.selectionPinned ||
           context.label === currentContextLabel ||
-          context.label === pdfSelectionContext?.label ||
-          (context.selectionKey &&
-            context.selectionKey === pdfSelectionContext?.selectionKey))
+          (pdfSelectionContext &&
+            isSameSelectionContext(context, pdfSelectionContext)))
       ) {
         setSelectionRange(null);
         window.dispatchEvent(
@@ -1251,12 +1321,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       );
       const alreadyPinned =
         liveContext &&
-        retained.some(
-          (context) =>
-            (context.selectionKey &&
-              context.selectionKey === liveContext.selectionKey) ||
-            (context.label === liveContext.label &&
-              context.selectedText === liveContext.selectedText),
+        retained.some((context) =>
+          isSameSelectionContext(context, liveContext),
         );
       const target = liveContext
         ? resolveSelectionContextTarget(liveContext, files)
@@ -1309,13 +1375,17 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   }, [mentionQuery, files]);
 
   useLayoutEffect(() => {
-    if (slashQuery !== null || mentionQuery === null || !composerRef.current)
+    if (
+      slashQuery !== null ||
+      mentionQuery === null ||
+      !inputSurfaceRef.current
+    )
       return;
-    const rect = composerRef.current.getBoundingClientRect();
+    const rect = inputSurfaceRef.current.getBoundingClientRect();
     setMentionPickerPos({
-      left: rect.left + 12,
-      right: Math.max(window.innerWidth - rect.right + 12, 12),
-      bottom: window.innerHeight - rect.top,
+      left: rect.left,
+      right: Math.max(window.innerWidth - rect.right, 12),
+      bottom: window.innerHeight - rect.top + 8,
     });
   }, [mentionQuery, mentionFiles.length, slashQuery, isCollapsed, isVisible]);
 
@@ -1377,24 +1447,33 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
   const selectSlashCommand = useCallback(
     (command: SlashCommand) => {
-      // Insert command syntax into input (opcode-style)
-      const newInput = `${commandSyntaxForProvider(command, selectedProvider)} `;
+      // Replace only the active /query, keeping the rest of the draft intact.
+      const cursor = textareaRef.current?.selectionStart ?? input.length;
+      const range = slashRangeRef.current ?? { start: cursor, end: cursor };
+      const before = input.slice(0, range.start);
+      const after = input.slice(range.end);
+      const separator = before && !/\s$/.test(before) ? " " : "";
+      const existingSpace = after.startsWith(" ");
+      const insertion = `${separator}${commandSyntaxForProvider(command, selectedProvider)}${existingSpace ? "" : " "}`;
+      const newInput = before + insertion + after;
+      const nextCursor =
+        before.length + insertion.length + (existingSpace ? 1 : 0);
 
       setInput(newInput);
       setSlashQuery(null);
-      slashSelectedRef.current = true;
+      slashRangeRef.current = null;
 
-      // Refocus and move cursor to end
+      // Continue typing immediately after the inserted command.
       setTimeout(() => {
         const textarea = textareaRef.current;
         if (textarea) {
           textarea.focus();
-          textarea.selectionStart = textarea.selectionEnd = newInput.length;
+          textarea.selectionStart = textarea.selectionEnd = nextCursor;
           resizeTextarea(textarea);
         }
       }, 0);
     },
-    [resizeTextarea, selectedProvider],
+    [input, resizeTextarea, selectedProvider],
   );
 
   const focusTextareaAt = useCallback(
@@ -1417,17 +1496,21 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       const selectionEnd = textarea?.selectionEnd ?? selectionStart;
       const start = Math.max(0, Math.min(selectionStart, input.length));
       const end = Math.max(start, Math.min(selectionEnd, input.length));
-      const nextInput = input.slice(0, start) + trigger + input.slice(end);
+      const prefix = input.slice(0, start);
+      const separator =
+        trigger === "/" && prefix && !/\s$/.test(prefix) ? " " : "";
+      const triggerStart = start + separator.length;
+      const nextInput = prefix + separator + trigger + input.slice(end);
 
       setInput(nextInput);
-      focusTextareaAt(start + trigger.length);
+      focusTextareaAt(triggerStart + trigger.length);
+      return { start: triggerStart, end: triggerStart + trigger.length };
     },
     [focusTextareaAt, input],
   );
 
   const openSlashTrigger = useCallback(() => {
-    insertTriggerAtSelection("/");
-    slashSelectedRef.current = false;
+    slashRangeRef.current = insertTriggerAtSelection("/");
     setSlashQuery("");
     setMentionQuery(null);
   }, [insertTriggerAtSelection]);
@@ -1436,7 +1519,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     insertTriggerAtSelection("@");
     setMentionQuery("");
     setSlashQuery(null);
-    slashSelectedRef.current = false;
+    slashRangeRef.current = null;
   }, [insertTriggerAtSelection]);
 
   // Handle file drops — guard against duplicate calls from stale HMR listeners
@@ -1682,7 +1765,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         setInput((current) => (current === input ? "" : current));
         setMentionQuery(null);
         setSlashQuery(null);
-        slashSelectedRef.current = false;
+        slashRangeRef.current = null;
         if (textareaRef.current) textareaRef.current.style.height = "auto";
         setPinnedContexts((current) =>
           current === pinnedContexts ? [] : current,
@@ -1782,23 +1865,24 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       const value = e.target.value;
       setInput(value);
 
-      // Detect / slash command trigger — only at the very start of input
-      const slashMatch = value.match(/^\/(\S*)$/);
+      const cursorPos = e.target.selectionStart;
+      const textBefore = value.slice(0, cursorPos);
+      // Complete a /query at the caret, including within an existing draft.
+      const slashMatch = textBefore.match(/(?:^|\s)\/(\S*)$/);
       if (slashMatch) {
-        // Typing /query with no space yet — open picker
-        slashSelectedRef.current = false;
+        slashRangeRef.current = {
+          start: cursorPos - slashMatch[1].length - 1,
+          end: cursorPos,
+        };
         setSlashQuery(slashMatch[1]);
         setMentionQuery(null);
-      } else if (slashSelectedRef.current) {
-        // User already selected a command — don't re-open picker
-      } else if (!value.startsWith("/")) {
+      } else {
+        slashRangeRef.current = null;
         setSlashQuery(null);
       }
 
       // Detect @ mention trigger (only when not in slash command mode)
-      if (!value.startsWith("/")) {
-        const cursorPos = e.target.selectionStart;
-        const textBefore = value.slice(0, cursorPos);
+      if (!slashMatch) {
         // Match @ at start of input or after a space
         const atMatch = textBefore.match(/(?:^|[\s])@([^\s]*)$/);
         if (atMatch) {
@@ -1873,13 +1957,31 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
   return (
     <div ref={composerRef} className="relative flex min-h-0 flex-col p-3">
+      {!isCollapsed && queueTab && (
+        <div
+          data-prompt-shelf=""
+          aria-hidden={isExpanded && !promptsExpanded ? true : undefined}
+          inert={isExpanded && !promptsExpanded}
+          className={cn(
+            "pointer-events-none relative z-10 mb-2 shrink-0 transition-[margin-top,opacity,visibility] duration-200 ease-out motion-reduce:transition-none [&>[data-prompt-suggestions]]:pointer-events-auto",
+            // Cancel the folded shell's 30px height and 8px gap, so it floats
+            // with the same bottom edge without reserving a composer row.
+            promptsExpanded ? "mt-0" : "-mt-[38px]",
+            isExpanded && !promptsExpanded && "invisible opacity-0",
+          )}
+        >
+          <PromptSuggestions
+            foldedPlacement={isExpanded ? undefined : "half"}
+          />
+        </div>
+      )}
       {/* / slash command picker — portal to body to escape all stacking contexts */}
       {slashQuery !== null && (
         <SlashCommandPicker
           projectPath={projectRoot}
           provider={selectedProvider}
           query={slashQuery}
-          anchorRef={composerRef}
+          anchorRef={inputSurfaceRef}
           onSelect={selectSlashCommand}
           onClose={() => {
             setSlashQuery(null);
@@ -1939,6 +2041,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
       <div data-chat-feedback-slot="above" />
       <ChatComposerSurface
+        ref={inputSurfaceRef}
         className={cn(
           showErrorPanel
             ? "border-[#cf454b] bg-[#cf454b] text-white"
@@ -2091,7 +2194,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                               setPinnedContexts(draft.pinnedContexts);
                               setMentionQuery(null);
                               setSlashQuery(null);
-                              slashSelectedRef.current = false;
+                              slashRangeRef.current = null;
                               textareaRef.current?.focus({
                                 preventScroll: true,
                               });
@@ -2306,6 +2409,9 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                     )}
                     title={
                       ctx.comment?.text ??
+                      (ctx.pdf
+                        ? `${ctx.pdf.documentPath} · PDF p.${ctx.pdf.page}\n${ctx.selectedText}`
+                        : undefined) ??
                       (ctx.proposedDraft ? ctx.selectedText : undefined)
                     }
                   >
@@ -2486,7 +2592,11 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                 onChange={handleInput}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
-                placeholder="Ask me anything"
+                placeholder={
+                  pinnedContexts.some(isPromptSelection)
+                    ? "Ask about this selection…"
+                    : `Write with ${PRODUCT_NAME}…`
+                }
                 controls={
                   <>
                     <div className="flex items-center gap-0">
@@ -2560,14 +2670,25 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
               />
             ) : (
               <ChatComposerInput
+                toolbarRef={setToolbarElement}
                 textareaRef={textareaRef}
                 value={input}
                 onChange={handleInput}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
-                placeholder="Ask me anything"
+                placeholder={
+                  pinnedContexts.some(isPromptSelection)
+                    ? "Ask about this selection…"
+                    : `Write with ${PRODUCT_NAME}…`
+                }
                 leading={
-                  <div className="flex items-center gap-0">
+                  <div
+                    data-composer-shortcuts
+                    className={cn(
+                      "flex w-max shrink-0 items-center gap-0 whitespace-nowrap",
+                      hideToolbarShortcuts && "invisible absolute left-2",
+                    )}
+                  >
                     <button
                       type="button"
                       onClick={openSlashTrigger}

@@ -1,3 +1,7 @@
+import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
+import { usePromptLibrary } from "@/stores/prompt-library-store";
+import type { LibraryPrompt } from "../../prompt-library";
+import type { ReviewEvidence } from "./reviewer-annotations";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
@@ -287,16 +291,49 @@ export function ReviewerWorkflowNavigation({
 
 export function ReviewerWorkflowPanel({
   controller,
-  evidence,
+  evidence: renderEvidence,
+  reviewEvidence,
+  onShowEvidence,
   headerHost,
 }: {
   headerHost?: HTMLElement | null;
   controller: ReviewerWorkflowController;
   evidence?: (ids: string[], pointId: string) => ReactNode;
+  reviewEvidence?: ReviewEvidence[];
+  onShowEvidence?: (item: ReviewEvidence) => void;
 }) {
   const { workflow, point, draft, error, running } = controller;
+  const evidence =
+    renderEvidence ??
+    (reviewEvidence && onShowEvidence
+      ? (ids: string[], pointId: string) => (
+          <div className="flex flex-wrap gap-1">
+            {ids.map((id) => {
+              const item = reviewEvidence.find((entry) => entry.id === id);
+              return item ? (
+                <Hint key={id} content={item.quote}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 text-xs"
+                    onClick={() => onShowEvidence({ ...item, pointId })}
+                  >
+                    p.{item.page}
+                  </Button>
+                </Hint>
+              ) : null;
+            })}
+          </div>
+        )
+      : undefined);
   const agent = useReviewerAgentSelection();
   const [focusKey, setFocusKey] = useState("");
+  const library = usePromptLibrary("reviewer");
+  const [promptsExpanded, setPromptsExpanded] = useState(true);
+  const [promptsPinned, setPromptsPinned] = useState(false);
+  useEffect(() => {
+    setPromptsExpanded(true);
+  }, [workflow?.viewingStep]);
   const [replaceDialog, setReplaceDialog] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerHeight, setDrawerHeight] = useState<number>();
@@ -333,8 +370,7 @@ export function ReviewerWorkflowPanel({
   const summaryStarted = isSummary && workflow?.summary.phase !== "writing";
   const summaryDiscussion =
     isSummary && controller.summaryView === "discussion";
-  const showDrawer =
-    !!workflow && (!isSummary || (summaryDiscussion && summaryStarted));
+  const showDrawer = !!workflow;
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
   const documentText = resolved
@@ -631,6 +667,48 @@ export function ReviewerWorkflowPanel({
       return controller.navigate(REVIEW_STEPS[stageIndex + 1].id);
     await controller.advance();
   };
+  const prompts = library
+    .filter(
+      (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
+    )
+    .filter((prompt) => prompt.action !== "retry" || needsRetry)
+    .map((prompt) =>
+      prompt.action === "check-summary" && summaryDiscussion && needsRetry
+        ? { ...prompt, title: "Retry check" }
+        : prompt,
+    );
+  const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
+    if (busy) return "Wait for the current action";
+    if (!agent.ready) return "Choose an available assistant";
+    if (prompt.action === "suggest") return undefined;
+    if (prompt.action === "retry")
+      return needsRetry ? undefined : "No response to retry";
+    if (!draft.text.trim())
+      return isSummary ? "Write your summary first" : "Write a point first";
+    if (prompt.action === "check-summary")
+      return summaryDiscussion && !needsRetry
+        ? "Summary already checked"
+        : undefined;
+    if (resolved || proposal) return "Edit this point first";
+    return undefined;
+  };
+  const sendPrompt = (prompt: LibraryPrompt) => {
+    if (promptUnavailable(prompt)) return;
+    if (!promptsPinned) setPromptsExpanded(false);
+    if (
+      prompt.action === "retry" ||
+      (prompt.action === "check-summary" && summaryDiscussion && needsRetry)
+    ) {
+      saveDrawer(true);
+      fail(controller, () => controller.retryResponse(agent.selection));
+    } else if (
+      prompt.action === "check-summary" ||
+      prompt.action === "feedback"
+    )
+      ask("critique");
+    else if (prompt.action === "split") ask("split");
+    else if (prompt.action === "suggest") ask("suggest");
+  };
   const header = (
     <>
       <ListIcon
@@ -644,24 +722,6 @@ export function ReviewerWorkflowPanel({
         {step?.label ?? "Review"}
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-        {isSummary && (!summaryDiscussion || needsRetry) && (
-          <>
-            {!summaryDiscussion && <ChatModelPicker {...agent.picker} />}
-            <Button
-              size="xs"
-              disabled={busy || !agent.ready || !draft.text.trim()}
-              onClick={() =>
-                summaryDiscussion
-                  ? fail(controller, () =>
-                      controller.retryResponse(agent.selection),
-                    )
-                  : ask("critique")
-              }
-            >
-              {summaryDiscussion ? "Retry check" : "Check summary"}
-            </Button>
-          </>
-        )}
         {canSkip && (
           <Button
             size="xs"
@@ -719,6 +779,8 @@ export function ReviewerWorkflowPanel({
     </>
   );
   const documentTitle = step?.label ?? "Review";
+  const hasEditorToolbar =
+    isTextStep || (step?.id === "review" && !!controller.outputs);
   return (
     <>
       <div
@@ -727,9 +789,27 @@ export function ReviewerWorkflowPanel({
         data-reviewer-editor-workspace="true"
       >
         {headerHost === undefined ? (
-          <WorkspacePanelHeader>{header}</WorkspacePanelHeader>
+          hasEditorToolbar ? (
+            <div className="flex h-12 shrink-0 items-center px-2">{header}</div>
+          ) : (
+            <WorkspacePanelHeader actionsLabel="Review">
+              {header}
+            </WorkspacePanelHeader>
+          )
         ) : headerHost ? (
-          createPortal(header, headerHost)
+          createPortal(
+            hasEditorToolbar ? (
+              header
+            ) : (
+              <WorkspacePanelHeader
+                actionsLabel="Review"
+                className="h-full w-full border-b-0 bg-transparent px-0"
+              >
+                {header}
+              </WorkspacePanelHeader>
+            ),
+            headerHost,
+          )
         ) : null}
         {error && (
           <div
@@ -780,15 +860,6 @@ export function ReviewerWorkflowPanel({
                         <PlusIcon />
                       </Button>
                     )}
-                    {!resolved && !proposal && (
-                      <Button
-                        size="xs"
-                        disabled={busy || !agent.ready || !draft.text.trim()}
-                        onClick={() => ask("critique")}
-                      >
-                        Get feedback
-                      </Button>
-                    )}
                     {!resolved &&
                       !proposal &&
                       !point?.aiResponse &&
@@ -811,47 +882,6 @@ export function ReviewerWorkflowPanel({
                       >
                         Edit point
                       </Button>
-                    )}
-                    {needsRetry && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busy || !agent.ready}
-                        onClick={() => {
-                          saveDrawer(true);
-                          fail(controller, () =>
-                            controller.retryResponse(agent.selection),
-                          );
-                        }}
-                      >
-                        Retry response
-                      </Button>
-                    )}
-                    {workflow && multiStep(workflow.viewingStep) && (
-                      <>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={
-                            busy ||
-                            !agent.ready ||
-                            !draft.text.trim() ||
-                            resolved ||
-                            proposal
-                          }
-                          onClick={() => ask("split")}
-                        >
-                          Split
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={busy || !agent.ready}
-                          onClick={() => ask("suggest")}
-                        >
-                          Find gaps
-                        </Button>
-                      </>
                     )}
                     <Button
                       size="xs"
@@ -977,6 +1007,25 @@ export function ReviewerWorkflowPanel({
                 composer: ({ open }) => (
                   <ChatComposer
                     controller={{
+                      promptBar: prompts.length ? (
+                        <div
+                          className={cn("relative mb-2", !open && "h-[30px]")}
+                        >
+                          <PromptSuggestions
+                            compact={!open}
+                            compactExpanded={promptsPinned || promptsExpanded}
+                            controller={{
+                              prompts,
+                              folded: !promptsPinned && !promptsExpanded,
+                              pinned: promptsPinned,
+                              setExpanded: setPromptsExpanded,
+                              setPinned: setPromptsPinned,
+                              unavailable: promptUnavailable,
+                              send: sendPrompt,
+                            }}
+                          />
+                        </div>
+                      ) : undefined,
                       value: controller.discussionText,
                       onChange: controller.setDiscussionText,
                       onSubmit: () => ask("discuss"),
@@ -989,7 +1038,9 @@ export function ReviewerWorkflowPanel({
                         ? !point ||
                           (!isSummary &&
                             draft.text !== submittedPointText(point))
-                          ? "Get feedback on your draft first…"
+                          ? isSummary
+                            ? "Check your summary first…"
+                            : "Get feedback on your draft first…"
                           : "Discuss this point…"
                         : "Select a point to discuss…",
                       busy: !!running,

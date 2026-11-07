@@ -198,7 +198,7 @@ async function bootstrap() {
           "desktop:project:context",
         )
       : null;
-  if (window.catalex) {
+  if (window.catalex && !urlParams.has("panel-window")) {
     const { initializeAgentPreferences } = await import(
       "./stores/settings-store"
     );
@@ -228,7 +228,7 @@ async function bootstrap() {
         );
     }
   }
-  if (window.catalex) {
+  if (window.catalex && !urlParams.has("panel-window")) {
     const { initializeUpdater } = await import("./stores/updater-store");
     await initializeUpdater();
   }
@@ -251,6 +251,13 @@ async function bootstrap() {
         </React.StrictMode>,
       );
     }
+    hideLoadingScreen();
+    return;
+  }
+
+  if (urlParams.has("panel-window")) {
+    const { PanelWindow } = await import("./components/workspace/panel-window");
+    root.render(<PanelWindow />);
     hideLoadingScreen();
     return;
   }

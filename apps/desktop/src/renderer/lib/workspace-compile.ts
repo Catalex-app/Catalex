@@ -1,10 +1,13 @@
+import { getPanelWindowSession } from "./panel-window-runtime";
+import { invoke } from "./desktop/core";
 import type { PdfSource } from "./mupdf/pdf-source";
 import { isMarkdownFile } from "./markdown";
-import { useDocumentStore, hasPdfData } from "@/stores/document-store";
+import { useDocumentStore, getPdfBytes } from "@/stores/document-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import {
   compileLatex,
+  recordPdfCompilation,
   compileErrorDiagnostics,
   detectTexEngineFromContent,
   formatCompileError,
@@ -13,14 +16,28 @@ import {
 } from "./latex-compiler";
 
 type State = ReturnType<typeof useDocumentStore.getState>;
-type Options = { force?: boolean; snapshot?: boolean; automatic?: boolean };
+export type CompileOptions = {
+  force?: boolean;
+  snapshot?: boolean;
+  automatic?: boolean;
+  fileId?: string;
+};
+type Options = CompileOptions;
 export type Compilation = {
+  readonly id: string;
+  readonly projectDir: string;
+  readonly projectRoot: string;
   readonly rootId: string;
+  readonly fileId?: string;
+  readonly inputs: string;
+  cancelled: boolean;
+  nativeStarted: boolean;
   readonly generation: number;
   readonly revision: number;
 };
 function mergeRequests(previous: Options | null, next: Options): Options {
   return {
+    fileId: next.fileId,
     force: previous?.force || next.force,
     snapshot: previous?.snapshot || next.snapshot,
     // A manual request survives when automatic recompilation is disabled.
@@ -36,6 +53,88 @@ let running: Compilation | null = null;
 let queued: Options | null = null;
 let revision = 0;
 let workspaceRevision = 0;
+let stopRevision = 0;
+let stoppedAutomaticInputs: string | null = null;
+
+function automaticInputs(state: State, fileId = state.activeFileId) {
+  const settings = useSettingsStore.getState();
+  const root = resolveCompileTarget(fileId, state.files)?.rootId;
+  return JSON.stringify([
+    context(state, fileId),
+    state.contentGeneration,
+    state.files.map((file) => file.relativePath),
+    state.projectRoot && root
+      ? settings.getCompilerChoiceForRoot(state.projectRoot, root)
+      : null,
+    settings.compilerBackend,
+    settings.compilerEngine,
+    settings.latexInstallation,
+  ]);
+}
+const operations = new Map<
+  Compilation,
+  { done: Promise<void>; finish: () => void }
+>();
+const stopping = new Set<{ workspace: number }>();
+export const COMPILATION_STOP_EVENT = "catalex-compilation-stop";
+
+/** Scheduled work from before Stop must not restart the compiler. */
+export function captureAutomaticCompileContext() {
+  const current = captureCompileContext();
+  const captured = stopRevision;
+  return () => current() && captured === stopRevision;
+}
+
+function drainCompilationQueue() {
+  if (running || active || stopping.size > 0) return;
+  const next = queued;
+  queued = null;
+  useDocumentStore.setState({ isCompiling: false, pendingRecompile: false });
+  if (next) void compileWorkspace(next);
+}
+
+/** Cancel only this window's current workspace; keep ownership until cleanup. */
+export async function stopCompilation() {
+  const session = getPanelWindowSession();
+  if (session) return session.stopCompilation();
+  observeWorkspace();
+  const state = useDocumentStore.getState();
+  const projectDir = state.agentWorkspaceRoot ?? state.projectRoot;
+  if (!projectDir) return;
+  stoppedAutomaticInputs = automaticInputs(state, active?.fileId);
+  stopRevision += 1;
+  revision += 1;
+  queued = null;
+  window.dispatchEvent(new Event(COMPILATION_STOP_EVENT));
+  const selected = [...operations.keys()].filter(
+    (request) => request.projectDir === projectDir,
+  );
+  for (const request of selected) request.cancelled = true;
+  const barrier = { workspace: workspaceRevision };
+  stopping.add(barrier);
+  useDocumentStore.setState({
+    isStoppingCompilation: true,
+    pendingRecompile: false,
+  });
+  try {
+    const compilationIds = selected
+      .filter((request) => request.nativeStarted)
+      .map((request) => request.id);
+    await Promise.all([
+      // A verification-start event can still be in transit to this renderer.
+      invoke("cancel_compilation", { projectDir, compilationIds }),
+      ...selected.map((request) => operations.get(request)?.done),
+    ]);
+  } finally {
+    stopping.delete(barrier);
+    useDocumentStore.setState({
+      isStoppingCompilation: [...stopping].some(
+        (entry) => entry.workspace === workspaceRevision,
+      ),
+    });
+    drainCompilationQueue();
+  }
+}
 
 export function captureCompileContext() {
   observeWorkspace();
@@ -43,14 +142,14 @@ export function captureCompileContext() {
   return () => workspaceRevision === captured;
 }
 
-function context(state: State) {
+function context(state: State, fileId = state.activeFileId) {
   return JSON.stringify([
     state.projectRoot,
     state.agentWorkspaceRoot,
     state.agentWorkspaceSessionId,
     state.isGitOperationRunning,
     state.isApplyingAgentDraft,
-    resolveCompileTarget(state.activeFileId, state.files),
+    resolveCompileTarget(fileId, state.files),
   ]);
 }
 
@@ -81,7 +180,8 @@ function observeWorkspace() {
       state.isApplyingAgentDraft === previous.isApplyingAgentDraft
     )
       return;
-    const switched = context(state) !== context(previous);
+    const switched =
+      context(state, active?.fileId) !== context(previous, active?.fileId);
     const edited =
       state.contentGeneration !== previous.contentGeneration ||
       JSON.stringify(state.files.map((file) => file.relativePath)) !==
@@ -90,17 +190,23 @@ function observeWorkspace() {
     revision += 1;
     if (!switched) return;
     workspaceRevision += 1;
+    stoppedAutomaticInputs = null;
     active = null;
     queued = null;
     if (state.isCompiling || state.pendingRecompile)
       useDocumentStore.setState({
         isCompiling: false,
+        isStoppingCompilation: false,
         pendingRecompile: false,
       });
   });
 }
 
-export function beginCompilation(rootId: string): Compilation | null {
+export function beginCompilation(
+  rootId: string,
+  id: string = crypto.randomUUID(),
+  fileId?: string,
+): Compilation | null {
   observeWorkspace();
   const state = useDocumentStore.getState();
   if (
@@ -109,10 +215,29 @@ export function beginCompilation(rootId: string): Compilation | null {
     state.isApplyingAgentDraft
   )
     return null;
-  if (resolveCompileTarget(state.activeFileId, state.files)?.rootId !== rootId)
+  if (
+    resolveCompileTarget(fileId ?? state.activeFileId, state.files)?.rootId !==
+    rootId
+  )
     return null;
   revision += 1;
-  const request = { rootId, generation: state.contentGeneration, revision };
+  const request: Compilation = {
+    id,
+    rootId,
+    fileId,
+    inputs: automaticInputs(state, fileId),
+    generation: state.contentGeneration,
+    revision,
+    projectDir: state.agentWorkspaceRoot ?? state.projectRoot,
+    projectRoot: state.projectRoot,
+    cancelled: false,
+    nativeStarted: true,
+  };
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  operations.set(request, { done, finish });
   active = request;
   // An externally started verification must not erase a pending user request.
   if (queued) revision += 1;
@@ -124,7 +249,9 @@ export function beginCompilation(rootId: string): Compilation | null {
 }
 
 export function isCurrentCompilation(request: Compilation) {
-  return active === request && request.revision === revision;
+  return (
+    !request.cancelled && active === request && request.revision === revision
+  );
 }
 
 export function publishCompilation(
@@ -133,6 +260,12 @@ export function publishCompilation(
   diagnostics: CompileDiagnostic[] = [],
 ) {
   if (!isCurrentCompilation(request)) return;
+  recordPdfCompilation(
+    bytes,
+    request.projectRoot,
+    request.projectDir,
+    request.id,
+  );
   useDocumentStore
     .getState()
     .setPdfData(bytes, request.rootId, request.generation, diagnostics);
@@ -150,19 +283,19 @@ export function failCompilation(request: Compilation, error: unknown) {
 }
 
 export function finishCompilation(request: Compilation) {
+  operations.get(request)?.finish();
+  operations.delete(request);
   const ownedExecution = running === request;
   if (ownedExecution) running = null;
   if (active === request) active = null;
   else if (!ownedExecution) return;
-  if (running || active) return;
-  const next = queued;
-  queued = null;
-  useDocumentStore.setState({ isCompiling: false, pendingRecompile: false });
-  if (next) void compileWorkspace(next);
+  drainCompilationQueue();
 }
 
 /** Shared entry point for editor shortcuts, preview buttons and auto-compilation. */
 export async function compileWorkspace(options: Options = {}) {
+  const session = getPanelWindowSession();
+  if (session) return session.compile({ ...options, fileId: session.fileId });
   if (
     options.automatic &&
     !useSettingsStore
@@ -177,20 +310,37 @@ export async function compileWorkspace(options: Options = {}) {
     state.isApplyingAgentDraft
   )
     return;
-  const file = state.files.find((entry) => entry.id === state.activeFileId);
+  if (
+    options.automatic &&
+    stoppedAutomaticInputs === automaticInputs(state, options.fileId)
+  )
+    return;
+  stoppedAutomaticInputs = null;
+  const fileId = options.fileId ?? state.activeFileId;
+  const file = state.files.find((entry) => entry.id === fileId);
   if (
     file?.type === "pdf" ||
     file?.type === "image" ||
     (file && isMarkdownFile(file))
   )
     return;
-  if (running || active) {
+  if (running || active || stopping.size > 0) {
+    // A second view can request the same source revision. Keep one build;
+    // retries from the same view and explicit manual requests queue normally.
+    if (
+      options.automatic &&
+      active &&
+      options.fileId !== active.fileId &&
+      isCurrentCompilation(active) &&
+      active.inputs === automaticInputs(state, fileId)
+    )
+      return;
     revision += 1;
     queued = mergeRequests(queued, options);
     useDocumentStore.setState({ isCompiling: true, pendingRecompile: true });
     return;
   }
-  const target = resolveCompileTarget(state.activeFileId, state.files);
+  const target = resolveCompileTarget(fileId, state.files);
   if (!target) {
     state.setCompileError(
       "No .tex file found in this project. Create a main.tex file to compile.",
@@ -199,14 +349,15 @@ export async function compileWorkspace(options: Options = {}) {
   }
   if (
     !options.force &&
-    hasPdfData() &&
+    getPdfBytes(target.rootId) &&
     state.lastCompiledGenerations.get(target.rootId) === state.contentGeneration
   )
     return;
   useHistoryStore.getState().stopReview();
-  const request = beginCompilation(target.rootId);
+  const request = beginCompilation(target.rootId, undefined, options.fileId);
   if (!request) return;
   running = request;
+  request.nativeStarted = false;
   const started = Date.now();
   const workspace = workspaceRevision;
   let compilerStarted = false;
@@ -239,12 +390,14 @@ export async function compileWorkspace(options: Options = {}) {
         detected,
       );
     compilerStarted = true;
+    request.nativeStarted = true;
     const result = await compileLatex(
       state.agentWorkspaceRoot ?? state.projectRoot,
       target.targetPath,
       backend,
       engine,
       autoEngine,
+      request.id,
     );
     publishCompilation(request, result.pdfData, result.diagnostics);
   } catch (error) {
@@ -254,6 +407,7 @@ export async function compileWorkspace(options: Options = {}) {
     // before it ever reaches the compiler, even with automatic compilation off.
     if (
       !compilerStarted &&
+      !request.cancelled &&
       (!options.automatic ||
         useSettingsStore
           .getState()

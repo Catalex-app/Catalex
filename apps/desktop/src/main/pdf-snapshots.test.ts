@@ -27,6 +27,12 @@ describe("PDF disk snapshots", () => {
       createHash("sha1").update("%PDF-first version").digest("hex"),
     );
     await expect(snapshots.fingerprint("wrong", pdf.id)).rejects.toThrow();
+    expect(pdf.fingerprint).toBe(
+      createHash("sha1").update("%PDF-first version").digest("hex"),
+    );
+    const replacement = await snapshots.copy("other-window", source);
+    expect(replacement.fingerprint).not.toBe(pdf.fingerprint);
+    await snapshots.release("other-window", replacement.id);
     const lease = await (
       await snapshots.respond(request(`${pdf.url}/lease`, "POST"))
     ).text();

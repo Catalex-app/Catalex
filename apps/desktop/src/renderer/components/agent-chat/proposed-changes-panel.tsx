@@ -103,6 +103,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
         {threeWay && onUseStarting && (
           <button
             type="button"
+            disabled={disabled}
             onClick={onUseStarting}
             className="flex h-7 items-center gap-1 rounded-md bg-[#64748b] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#475569]"
           >
@@ -111,8 +112,8 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
         )}
         <button
           type="button"
-          onClick={onUndo}
           disabled={disabled}
+          onClick={onUndo}
           aria-label="Reject All"
           className="flex h-7 items-center gap-1 rounded-md bg-[#ef4444] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#dc3e3e]"
         >
@@ -123,8 +124,8 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
         </button>
         <button
           type="button"
-          onClick={onKeep}
           disabled={disabled}
+          onClick={onKeep}
           aria-label="Accept All"
           className="flex h-7 items-center gap-1 rounded-md bg-[#36ad5e] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#2f9852]"
         >

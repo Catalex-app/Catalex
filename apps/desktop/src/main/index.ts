@@ -1,3 +1,5 @@
+import { PromptLibraryFiles } from "./prompt-library";
+import type { PromptMode, PromptCatalogChange } from "../prompt-library";
 import {
   PRODUCT_NAME,
   APP_NAMESPACE,
@@ -128,12 +130,21 @@ const pdfSnapshots = new PdfSnapshots(
   path.join(app.getPath("userData"), "pdf-snapshots"),
 );
 const windows = new Map<string, BrowserWindow>();
+// Dependent views share the owner's native project context, never another lease.
+const panelOwners = new Map<
+  number,
+  { windowId: string; reviewerId?: string }
+>();
 const projectOwnership = new ProjectOwnership(() => {
   for (const win of windows.values())
     send(win, "project-ownership-changed", null);
 });
 const projectCleanup = new Map<string, Promise<void>>();
 function cleanupWindowProjects(id: string) {
+  for (const child of windows.values()) {
+    if (panelOwners.get(child.id)?.reviewerId === id && !child.isDestroyed())
+      child.destroy();
+  }
   projectOwnership.invalidate(id);
   const cleanup = (projectCleanup.get(id) ?? Promise.resolve())
     .then(async () => {
@@ -166,38 +177,50 @@ function activeContents(win: BrowserWindow) {
 }
 
 let lastAgentPreferencesSource: Electron.WebContents | undefined;
-const agentPreferences = new GlobalAgentPreferences(
+const readCanonicalSettings = async () => {
+  const canonical = [
+    lastAgentPreferencesSource,
+    ...[...windows.values()].map((win) => win.webContents),
+  ].find((contents) => {
+    if (
+      !contents ||
+      contents.isDestroyed() ||
+      contents.session !== session.defaultSession ||
+      contents.isLoadingMainFrame()
+    )
+      return false;
+    try {
+      const url = new URL(contents.getURL());
+      return developmentUrl
+        ? url.origin === new URL(developmentUrl).origin
+        : url.protocol === `${APP_PROTOCOL}:` && url.host === "app";
+    } catch {
+      return false;
+    }
+  });
+  if (!canonical)
+    throw new Error(
+      "Application settings are not ready. Reopen the reviewer workspace.",
+    );
+  // The key and script are host-owned. No renderer can request arbitrary
+  // default-session storage, and only the typed projection leaves the host.
+  return canonical.executeJavaScript(
+    'localStorage.getItem("catalex-settings")',
+  ) as Promise<string | null>;
+};
+const promptLibraries = new PromptLibraryFiles(
+  path.join(app.getPath("userData"), "prompts"),
   async () => {
-    const canonical = [
-      lastAgentPreferencesSource,
-      ...[...windows.values()].map((win) => win.webContents),
-    ].find((contents) => {
-      if (
-        !contents ||
-        contents.isDestroyed() ||
-        contents.session !== session.defaultSession ||
-        contents.isLoadingMainFrame()
-      )
-        return false;
-      try {
-        const url = new URL(contents.getURL());
-        return developmentUrl
-          ? url.origin === new URL(developmentUrl).origin
-          : url.protocol === `${APP_PROTOCOL}:` && url.host === "app";
-      } catch {
-        return false;
-      }
-    });
-    if (!canonical)
-      throw new Error(
-        "Application settings are not ready. Reopen the reviewer workspace.",
-      );
-    // The key and script are host-owned. No renderer can request arbitrary
-    // default-session storage, and only the typed projection leaves the host.
-    return canonical.executeJavaScript(
-      'localStorage.getItem("catalex-settings")',
-    ) as Promise<string | null>;
+    const raw = await readCanonicalSettings();
+    return raw ? JSON.parse(raw)?.state?.promptLibrary : undefined;
   },
+  (snapshot) => {
+    for (const win of windows.values())
+      send(win, "desktop:prompts:changed", snapshot);
+  },
+);
+const agentPreferences = new GlobalAgentPreferences(
+  readCanonicalSettings,
   (snapshot) => {
     for (const win of windows.values())
       send(win, "desktop:agent-preferences:changed", snapshot);
@@ -236,6 +259,8 @@ function trustedSender(
 function windowId(win: BrowserWindow) {
   return (
     reviewerContexts.get(win.id)?.id ??
+    panelOwners.get(win.id)?.reviewerId ??
+    panelOwners.get(win.id)?.windowId ??
     [...windows].find(([, candidate]) => candidate === win)?.[0] ??
     "main"
   );
@@ -311,6 +336,98 @@ async function leaveReviewer(win: BrowserWindow) {
   }
 }
 
+function configureWindowOpening(win: BrowserWindow, ownerId: string) {
+  const panelToken = (value: string) => {
+    const url = new URL(value);
+    const origin = new URL(developmentUrl ?? `${APP_PROTOCOL}://app`);
+    const token = url.searchParams.get("panel-window");
+    return !panelOwners.has(win.id) &&
+      url.origin === origin.origin &&
+      url.protocol === origin.protocol &&
+      url.host === origin.host &&
+      url.pathname === "/" &&
+      !url.hash &&
+      [...url.searchParams.keys()].length === 1 &&
+      token &&
+      /^[a-f0-9-]{36}$/.test(token)
+      ? token
+      : null;
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    const token = panelToken(url);
+    if (token)
+      return {
+        action: "allow",
+        outlivesOpener: false,
+        overrideBrowserWindowOptions: {
+          title: PRODUCT_NAME,
+          width: 960,
+          height: 720,
+          minWidth: 480,
+          minHeight: 360,
+          show: false,
+          backgroundColor: "#ffffff",
+          ...(process.platform === "darwin"
+            ? {
+                titleBarStyle: "hidden" as const,
+                trafficLightPosition: { x: 14, y: 13 },
+              }
+            : {}),
+          webPreferences: {
+            preload: path.join(__dirname, "../preload/index.cjs"),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            backgroundThrottling: false,
+            additionalArguments: [`--catalex-window=panel-${token}`],
+          },
+        },
+      };
+    if (/^https?:/i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("did-create-window", (child, details) => {
+    const token = panelToken(details.url);
+    if (!token) {
+      child.destroy();
+      return;
+    }
+    const id = `panel-${token}`;
+    const childContentsId = child.webContents.id;
+    windows.set(id, child);
+    panelOwners.set(child.id, {
+      windowId: ownerId,
+      reviewerId: reviewerContexts.get(win.id)?.id,
+    });
+    configureWindowOpening(child, ownerId);
+    child.webContents.on("will-navigate", (event, url) => {
+      if (url !== details.url) event.preventDefault();
+    });
+    child.webContents.on("will-attach-webview", (event) =>
+      event.preventDefault(),
+    );
+    child.on("focus", () => send(child, "window-focus-restored"));
+    child.on("resize", () => send(child, "desktop:window:resized"));
+    child.on("close", (event) => {
+      if (
+        !quitting &&
+        closeHandlers.has(childContentsId) &&
+        !approvedClose.has(child.id)
+      ) {
+        event.preventDefault();
+        send(child, "desktop:window:close-requested");
+      }
+    });
+    child.on("closed", () => {
+      windows.delete(id);
+      panelOwners.delete(child.id);
+      closeHandlers.delete(childContentsId);
+      approvedClose.delete(child.id);
+    });
+    child.once("ready-to-show", () => child.show());
+  });
+}
+
 async function openExternal(value: unknown) {
   if (typeof value !== "string") throw new Error("A URL or path is required.");
   if (/^(https?:|mailto:)/i.test(value)) return shell.openExternal(value);
@@ -356,6 +473,7 @@ async function createWindow(id: string, query = "") {
   windows.set(id, win);
   const authorContents = win.webContents;
   configureContents(authorContents, id);
+  configureWindowOpening(win, id);
   win.on("focus", () => send(win, "window-focus-restored"));
   win.on("resize", () => {
     send(win, "desktop:window:resized");
@@ -429,6 +547,8 @@ async function hostCommand(
   const senderId = windowId(win);
   const contents = activeContents(win);
   const reviewer = reviewerWindows.get(senderId);
+  if (panelOwners.get(win.id)?.reviewerId && !reviewer)
+    throw new Error("The owning review is no longer available.");
   // Application draft queues remain in the same store across project roles.
   // Review workflow drafts/evidence use their own service-owned review files.
   const workspaceState = defaultWorkspaceState;
@@ -471,6 +591,17 @@ async function hostCommand(
   if (command.startsWith("desktop:fs:"))
     return { result: await filesystemCommand(files, command.slice(11), args) };
   switch (command) {
+    case "desktop:prompts:read":
+      return { result: await promptLibraries.request(args.mode as PromptMode) };
+    case "desktop:prompts:update":
+      if (!args.change || typeof args.change !== "object")
+        throw new Error("Invalid prompt change.");
+      return {
+        result: await promptLibraries.request(
+          args.mode as PromptMode,
+          args.change as PromptCatalogChange,
+        ),
+      };
     case "desktop:agent-preferences:read":
       return { result: await agentPreferences.read() };
     case "desktop:agent-preferences:changed":
@@ -986,6 +1117,30 @@ async function hostCommand(
     case "desktop:window:show":
       win.show();
       return { result: null };
+    case "desktop:window:focusOwner": {
+      const owner = panelOwners.get(win.id)?.windowId;
+      const target = owner ? windows.get(owner) : undefined;
+      if (!target || target.isDestroyed()) return { result: false };
+      if (target.isMinimized()) target.restore();
+      target.show();
+      target.focus();
+      return { result: true };
+    }
+    case "desktop:window:focusPanel": {
+      const target = windows.get(`panel-${String(args.token)}`);
+      if (
+        !target ||
+        target.isDestroyed() ||
+        panelOwners.has(win.id) ||
+        windows.get(panelOwners.get(target.id)?.windowId ?? "") !== win ||
+        windowId(target) !== windowId(win)
+      )
+        return { result: false };
+      if (target.isMinimized()) target.restore();
+      target.show();
+      target.focus();
+      return { result: true };
+    }
     case "desktop:window:close":
       approvedClose.add(win.id);
       win.close();

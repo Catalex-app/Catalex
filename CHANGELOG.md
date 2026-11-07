@@ -4,6 +4,50 @@
 
 - Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and editable review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
 - Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Recent Projects.
+## [0.2.0]
+
+### TL;DR
+
+- Expand workspace panels with a double-click on the header, or open them in a pop-out window with Option + double-click.
+- Add comments and navigate with the minimap in PDF files.
+- Access built-in prompts from the new prompt bar.
+
+### Full Changelog
+
+- Open editor, preview, and chat panels in synchronized native pop-out windows. Keep file windows pinned to their documents and reuse existing windows, including one LaTeX preview per root document.
+- Expand panels across the workspace, with shared controls, discoverable header gestures, and smooth restore transitions.
+- Send selected text, PDF passages, or whole files to the main chat or an open chat pop-out without submitting a prompt or replacing its draft. Identify PDF selections by document and page, including PDFs with the same name.
+- Open files and saved chat sessions in pop-outs directly from sidebar context menus, preserving the main selection.
+- Keep editor pop-outs synchronized through agent review, edits, decisions, project changes, and application restarts.
+- Add comments to standalone PDF selections, with highlights, editing, resolution, pop-out synchronization, and restart persistence. Store comments separately without modifying PDF files, and disconnect them when the PDF bytes change.
+- Let agents read standalone PDF pages and create, edit, resolve, reopen, or delete anchored comments using verified text and document fingerprints.
+- Add floating document minimaps to standalone PDFs and LaTeX previews, with page navigation, draggable viewports, and comment markers. Share styling and the existing editor minimap setting.
+- Give standalone PDFs the same panel-resize scaling as LaTeX previews, preserving reading position and manual zoom. Share PDF-style fit and percentage zoom controls with images, and remove image cropping.
+- Add four built-in prompt suggestions: Improve writing, Fix issues, Review & comment, and Tighten layout. Support enable/disable controls and ordering in settings while retaining existing custom prompt data for future customization support.
+- Collapse prompt suggestions automatically for standalone PDFs, images, and binary files. Pinning keeps them open; manual expansion choices last until the active file or chat changes.
+- Keep PDF comment creation in the floating selection toolbar and remove its duplicate right-click action. Align shared navigation controls and panel header buttons.
+- Find installed Homebrew ICU libraries reliably when building the macOS native helper.
+
+## [0.1.1]
+
+- Prioritize exact conference matches in the deadline picker, with highlighted search text and separate exact and fuzzy result sections.
+- Stop a running compilation from the compile button or compilation menu while preserving the last published PDF and source mapping.
+- Automatically update the Homebrew tap after publishing a stable macOS release.
+
+## [0.1.0]
+
+The first stable release of Catalex, a free, local-first LaTeX writing workspace for Apple Silicon Macs.
+
+### Changes
+
+- Developer ID signed for the macOS app. No quarantine flags anymore.
+- Includes the writing workspace, Claude Code, Codex and Pi integrations, isolated agent drafts, PDF preview, local compilation, Git sync, and edit recovery introduced in the public beta.
+
+### Install
+
+Requires macOS 13 or later on Apple Silicon. Download `Catalex-0.1.0-arm64.dmg`, open it, and drag **Catalex.app** into **Applications**.
+
+Install LaTeXmk through [MacTeX](https://tug.org/mactex/mactex-download.html) or another TeX distribution for local compilation. The onboarding wizard checks compiler and agent availability.
 
 ## [0.1.0-beta]
 

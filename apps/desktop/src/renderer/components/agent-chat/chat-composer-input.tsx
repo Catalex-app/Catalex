@@ -27,12 +27,14 @@ export function ChatComposerSurface({
 }
 export function ChatComposerInput({
   textareaRef,
+  toolbarRef,
   leading,
   controls,
   submit,
   ...props
 }: ComponentProps<"textarea"> & {
   textareaRef?: Ref<HTMLTextAreaElement>;
+  toolbarRef?: Ref<HTMLDivElement>;
   leading?: ReactNode;
   controls?: ReactNode;
   submit: ReactNode;
@@ -47,11 +49,15 @@ export function ChatComposerInput({
         rows={1}
       />
       <div
+        ref={toolbarRef}
         data-chat-composer-toolbar
         className="flex shrink-0 items-center justify-between gap-2 px-2 pb-2"
       >
         <div className="min-w-0">{leading}</div>
-        <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <div
+          data-composer-controls
+          className="flex min-w-0 shrink-0 items-center gap-2"
+        >
           {controls}
           {submit}
         </div>
@@ -97,6 +103,7 @@ export interface ControlledChatComposerProps {
   controls: ReactNode;
   leading?: ReactNode;
   notice?: ReactNode;
+  promptBar?: ReactNode;
   focusKey?: string;
   mini?: boolean;
 }
@@ -115,6 +122,7 @@ export function ControlledChatComposer({
   controls,
   leading,
   notice,
+  promptBar,
   focusKey,
   mini = false,
 }: ControlledChatComposerProps) {
@@ -174,6 +182,7 @@ export function ControlledChatComposer({
         mini ? "px-3 pb-3" : "p-3",
       )}
     >
+      {promptBar}
       {notice}
       <ChatComposerSurface className="border-input bg-muted/30 focus-within:border-ring focus-within:bg-background">
         {mini ? (

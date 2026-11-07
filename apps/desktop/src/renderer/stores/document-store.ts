@@ -1,7 +1,11 @@
 import { projectKey, projectRole, type ProjectRole } from "../../project-role";
+import { rebaseDocumentEdit } from "@/lib/rebase-document-edit";
+import { connectPanelDocumentView } from "@/lib/panel-document-view";
+import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 import type { PdfSource } from "@/lib/mupdf/pdf-source";
 import { normalizeDocumentText, encodeDocumentText } from "@/lib/document-text";
 import type { ChatContextBadge } from "@/lib/chat-context";
+import type { PromptDiagnosticSnapshot } from "@/lib/prompt-library";
 import type { CompileDiagnostic } from "@/lib/latex-compiler";
 import { create } from "zustand";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -99,11 +103,23 @@ let _currentPdfRootId: string | null = null;
 
 /** Get the PDF source for a specific root file id. */
 export function getPdfBytes(rootFileId: string): PdfSource | undefined {
-  return _pdfBytesCache.get(rootFileId);
+  return (
+    getPanelWindowSession()?.pdf(rootFileId) ?? _pdfBytesCache.get(rootFileId)
+  );
 }
 
 /** Get the current PDF source without needing its root ID. */
 export function getCurrentPdfBytes(): PdfSource | null {
+  const session = getPanelWindowSession();
+  if (session) {
+    const state = useDocumentStore.getState();
+    const root = resolveTexRoot(state.activeFileId, state.files);
+    return root ? (session.pdf(root) ?? null) : null;
+  }
+  const state = useDocumentStore.getState();
+  const root = resolveTexRoot(state.activeFileId, state.files);
+  if (root && _currentPdfRootId !== "__default__")
+    return _pdfBytesCache.get(root) ?? null;
   return _currentPdfRootId
     ? (_pdfBytesCache.get(_currentPdfRootId) ?? null)
     : null;
@@ -111,7 +127,7 @@ export function getCurrentPdfBytes(): PdfSource | null {
 
 /** Check if any PDF data exists for the current root. */
 export function hasPdfData(): boolean {
-  return _currentPdfRootId != null && _pdfBytesCache.has(_currentPdfRootId);
+  return getCurrentPdfBytes() !== null;
 }
 
 export function clearPdfBytesCache() {
@@ -119,7 +135,7 @@ export function clearPdfBytesCache() {
   _currentPdfRootId = null;
 }
 
-interface DocumentState {
+export interface DocumentState {
   openProjectInstructionFile: (
     fileName: "AGENTS.md" | "CLAUDE.md",
   ) => Promise<void>;
@@ -139,14 +155,11 @@ interface DocumentState {
   cursorPosition: number;
   outlineScrollPosition: number | null;
   selectionRange: { start: number; end: number } | null;
+  /** Live editor diagnostics, shared with chat pop-outs but never persisted. */
+  promptDiagnostics: PromptDiagnosticSnapshot | null;
   commentSelectionContext: ChatContextBadge | null;
   setCommentSelectionContext: (context: ChatContextBadge | null) => void;
-  pdfSelectionContext: {
-    selectionKey?: string;
-    label: string;
-    filePath: string;
-    selectedText: string;
-  } | null;
+  pdfSelectionContext: ChatContextBadge | null;
   setPdfSelectionContext: (
     context: DocumentState["pdfSelectionContext"],
   ) => void;
@@ -162,6 +175,7 @@ interface DocumentState {
   pdfRevision: number;
   compileError: string | null;
   isCompiling: boolean;
+  isStoppingCompilation: boolean;
   /** When true, a recompile will be triggered after the current compile finishes. */
   pendingRecompile: boolean;
   isSaving: boolean;
@@ -185,8 +199,7 @@ interface DocumentState {
   deleteFolder: (folderPath: string) => Promise<void>;
   renameFile: (id: string, name: string) => Promise<void>;
   renameFolder: (folderPath: string, name: string) => Promise<string | null>;
-  updateFileContent: (id: string, content: string) => void;
-  updateImageDataUrl: (id: string, dataUrl: string) => void;
+  updateFileContent: (id: string, content: string, base?: string) => void;
   setCursorPosition: (position: number) => void;
   setSelectionRange: (range: { start: number; end: number } | null) => void;
   setSelectionPreviewRange: (
@@ -289,7 +302,7 @@ interface DocumentState {
   get fileName(): string;
   get content(): string;
   setFileName: (name: string) => void;
-  setContent: (content: string) => void;
+  setContent: (content: string, base?: string) => void;
 }
 
 function getActiveFile(state: { files: ProjectFile[]; activeFileId: string }) {
@@ -916,6 +929,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   cursorPosition: 0,
   outlineScrollPosition: null,
   selectionRange: null,
+  promptDiagnostics: null,
   pdfSelectionContext: null,
   commentSelectionContext: null,
   selectionPreviewRange: null,
@@ -925,6 +939,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   pdfRevision: 0,
   compileError: null,
   isCompiling: false,
+  isStoppingCompilation: false,
   pendingRecompile: false,
   isSaving: false,
   isGitOperationRunning: false,
@@ -1473,8 +1488,13 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     }
   },
 
-  updateFileContent: (id, content) => {
+  updateFileContent: (id, content, base) => {
     content = normalizeDocumentText(content);
+    const current = get().files.find((file) => file.id === id)?.content;
+    if (current === undefined) return;
+    if (base !== undefined)
+      content = rebaseDocumentEdit(base, content, current);
+    if (current === content) return;
     if (get().isAgentWorkspaceReadOnly || get().isGitOperationRunning) return;
     set((state) => ({
       files: state.files.map((f) =>
@@ -1490,13 +1510,6 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       contentGeneration: state.contentGeneration + 1,
     }));
     scheduleAutoSave();
-  },
-
-  updateImageDataUrl: (id, dataUrl) => {
-    if (get().isAgentWorkspaceReadOnly || get().isGitOperationRunning) return;
-    set((state) => ({
-      files: state.files.map((f) => (f.id === id ? { ...f, dataUrl } : f)),
-    }));
   },
 
   setThreadOpen: (open) => set({ isThreadOpen: open }),
@@ -1531,7 +1544,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         );
         set((prev) => ({
           pdfRevision: prev.pdfRevision + 1,
-          compileError: null,
+          compileError:
+            resolveTexRoot(prev.activeFileId, prev.files) === rootFileId
+              ? null
+              : prev.compileError,
           compileErrorCache,
           compileDiagnosticsCache,
           lastCompiledGenerations,
@@ -1564,7 +1580,14 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       } else {
         compileErrorCache.delete(rootFileId);
       }
-      set({ compileError: error, compileErrorCache, compileDiagnosticsCache });
+      set({
+        compileError:
+          resolveTexRoot(get().activeFileId, get().files) === rootFileId
+            ? error
+            : get().compileError,
+        compileErrorCache,
+        compileDiagnosticsCache,
+      });
     } else {
       set({ compileError: error });
     }
@@ -2747,8 +2770,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     });
   },
 
-  setContent: (content) => {
+  setContent: (content, base) => {
     content = normalizeDocumentText(content);
+    const current = getActiveFile(get())?.content ?? "";
+    if (base !== undefined)
+      content = rebaseDocumentEdit(base, content, current);
+    if (current === content) return;
     const state = get();
     if (
       state.isApplyingAgentDraft ||
@@ -2773,11 +2800,30 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   },
 }));
 
+connectPanelDocumentView(useDocumentStore);
 storeRef = useDocumentStore;
 
 // Observe transitions rather than comparing root strings: A → B → A is a new
 // workspace even when an old disk request still refers to A.
 useDocumentStore.subscribe((state, previous) => {
+  // Manual prompt visibility lasts for one file visit. Only the owner resets
+  // shared chat state; pinned editor/preview windows have local file selections.
+  if (
+    !getPanelWindowSession() &&
+    (state.activeFileId !== previous.activeFileId ||
+      state.projectRoot !== previous.projectRoot)
+  ) {
+    const { tabs } = useAgentChatStore.getState();
+    if (tabs.some((tab) => tab.miniPromptsExpanded !== undefined)) {
+      useAgentChatStore.setState({
+        tabs: tabs.map((tab) =>
+          tab.miniPromptsExpanded === undefined
+            ? tab
+            : { ...tab, miniPromptsExpanded: undefined },
+        ),
+      });
+    }
+  }
   if (state.projectRoot && state.projectRoot !== previous.projectRoot) {
     useSettingsStore.getState().initializeProjectAutoCompile(state.projectRoot);
   }

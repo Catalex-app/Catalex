@@ -131,8 +131,9 @@ async function launch() {
       .getEntriesByType("resource")
       .map((entry) => entry.name)
       .find((name) => /\/stores\/document-store\.ts(?:\?|$)/.test(name));
-    if (!specifier) throw new Error("Document store module not loaded");
-    const { useDocumentStore } = await import(specifier);
+    const { useDocumentStore } = await import(
+      specifier ?? "/src/renderer/stores/document-store.ts"
+    );
     await useDocumentStore.getState().openProject(source, "reviewer");
   }, source);
   reviewer = main;
@@ -154,6 +155,9 @@ async function quit() {
   app = undefined;
 }
 async function ask(text) {
+  for (const label of ["Show prompt cards", "Show prompts"]) {
+    if (await button(label).isVisible()) await button(label).click();
+  }
   await reviewer
     .getByRole("textbox", { name: "Review point", exact: true })
     .fill(text);
@@ -215,14 +219,105 @@ try {
       .click();
     await button("Open paper").click();
     await stepVisible("summary");
+    const promptBar = reviewer.locator('[data-prompt-suggestions="compact"]');
+    await promptBar.waitFor({ state: "visible" });
+    assert.equal(
+      await promptBar.locator("[data-prompt-scroll] button").count(),
+      1,
+    );
+    assert.equal(await button("Check summary").isDisabled(), true);
+    await reviewer.screenshot({
+      path: path.join(output, "summary-prompt-bar.png"),
+    });
+    for (const label of ["PDF", "Review"]) {
+      await button(`More ${label} view actions`).click();
+      await reviewer
+        .getByRole("menuitem", { name: `Expand ${label}`, exact: true })
+        .click();
+      const expanded = reviewer.getByRole("dialog", {
+        name: `${label} expanded`,
+        exact: true,
+      });
+      await expanded.waitFor();
+      await reviewer.keyboard.press("Escape");
+      await expanded.waitFor({ state: "hidden" });
+
+      await button(`More ${label} view actions`).click();
+      const opened = app.waitForEvent("window");
+      await reviewer
+        .getByRole("menuitem", { name: `Pop out ${label}`, exact: true })
+        .click();
+      const panel = await ready(await opened);
+      assert.equal(
+        (await rpc(panel, "desktop:project:context")).role,
+        "reviewer",
+      );
+      if (label === "PDF") {
+        await panel
+          .locator("canvas[data-pdf-rendered-scale]")
+          .first()
+          .waitFor();
+        await assert.rejects(
+          rpc(panel, "save_file_if_unchanged"),
+          /Source editing is unavailable in reviewer mode/,
+        );
+        const passage = panel
+          .locator(".mupdf-text-layer text")
+          .filter({ hasText: "Your abstract here." })
+          .first();
+        await passage.scrollIntoViewIfNeeded();
+        await panel.getByTestId("pdf-scroll-container").focus();
+        await passage.evaluate((element) => {
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          selection.addRange(range);
+          element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        });
+        await panel
+          .getByRole("button", { name: "Add comment", exact: true })
+          .click();
+        await panel
+          .getByRole("textbox", { name: "Comment text", exact: true })
+          .fill("Note entered from the PDF pop-out.");
+      } else {
+        const point = panel.getByRole("textbox", {
+          name: "Review point",
+          exact: true,
+        });
+        await point.fill("Draft entered from the reviewer pop-out.");
+        await reviewer
+          .getByRole("textbox", { name: "Review point", exact: true })
+          .getByText("Draft entered from the reviewer pop-out.")
+          .waitFor();
+      }
+      await panel.screenshot({
+        path: path.join(output, `reviewer-panel-${label.toLowerCase()}.png`),
+      });
+      const closed = panel.waitForEvent("close");
+      await app.evaluate(({ BrowserWindow }, url) => {
+        BrowserWindow.getAllWindows()
+          .find((win) => win.webContents.getURL() === url)
+          ?.close();
+      }, panel.url());
+      await closed;
+      if (label === "PDF") {
+        assert.ok(
+          (await rpc(reviewer, "reviewer_evidence_load")).anchors.some(
+            (anchor) => anchor.text === "Note entered from the PDF pop-out.",
+          ),
+        );
+      }
+    }
     await reviewer
       .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
       .first()
       .waitFor({ state: "visible", timeout: 30000 });
     assert.equal(
       await reviewer.locator("[data-chat-drawer-panel]").count(),
-      0,
-      "The drawer is hidden while the reviewer writes",
+      1,
+      "The prompt drawer remains visible while the reviewer writes",
     );
     assert.equal(
       await fs.readFile(fixtureLog, "utf8"),
@@ -350,8 +445,8 @@ try {
     );
     await reviewer
       .locator("[data-chat-drawer-panel]")
-      .waitFor({ state: "detached" });
-    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
+      .waitFor({ state: "visible" });
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 1);
     assert.equal(
       await reviewer.locator("[data-proposed-changes-panel]").count(),
       0,
@@ -368,7 +463,7 @@ try {
         .getAttribute("aria-current"),
       "true",
     );
-    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 1);
     await reviewNavigation
       .getByRole("button", { name: "Discussion & refinement", exact: true })
       .click();
@@ -393,20 +488,24 @@ try {
     );
     assert.equal(summary.evidenceIds.length, 1);
     let evidence = await rpc(reviewer, "reviewer_evidence_load");
-    assert.equal(evidence.anchors[0].id, summary.evidenceIds[0]);
-    assert.equal(evidence.anchors[0].kind, "assistant");
-    assert.ok(evidence.anchors[0].quote.length >= 20);
+    const summaryEvidence = evidence.anchors.find(
+      (anchor) => anchor.id === summary.evidenceIds[0],
+    );
+    assert.ok(summaryEvidence);
+    assert.equal(summaryEvidence.kind, "assistant");
+    assert.ok(summaryEvidence.quote.length >= 20);
     await reviewer
       .getByRole("button", {
-        name: `p.${evidence.anchors[0].page}`,
+        name: `p.${summaryEvidence.page}`,
         exact: true,
       })
       .first()
       .click();
     await waitFor(
       async () =>
-        (await rpc(reviewer, "reviewer_evidence_load")).anchors[0].rects
-          .length > 0,
+        (await rpc(reviewer, "reviewer_evidence_load")).anchors.find(
+          (anchor) => anchor.id === summaryEvidence.id,
+        ).rects.length > 0,
       "exact citation geometry",
     );
     await reviewer.screenshot({
@@ -458,6 +557,8 @@ try {
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
       .fill("UNSENT PRIVATE DRAFT");
+    if (await button("Show prompt cards").isVisible())
+      await button("Show prompt cards").click();
     await button("Find gaps").click();
     await waitFor(
       async () =>

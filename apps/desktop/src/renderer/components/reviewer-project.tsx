@@ -1,4 +1,15 @@
 import {
+  getCommentDraft,
+  setCommentDraft,
+} from "@/components/workspace/editor/comment-draft-history";
+import { createStore } from "zustand";
+import { browserHarness } from "@/lib/desktop/bridge";
+import { openReviewerPanelWindow } from "@/lib/panel-windows";
+import type {
+  ReviewerPanelKind,
+  ReviewerPanelSnapshot,
+} from "@/lib/panel-window-runtime";
+import {
   useEffect,
   useCallback,
   useLayoutEffect,
@@ -33,6 +44,7 @@ import { useDocumentStore } from "@/stores/document-store";
 import { createFileListSelector } from "@/lib/file-selectors";
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
+import { flushReviewerWorkflowWrites } from "@/lib/reviewer-workflow";
 import { useReviewerWorkflow } from "@/hooks/use-reviewer-workflow";
 import { useReviewerAnnotations } from "@/components/reviewer-annotations";
 import {
@@ -222,35 +234,68 @@ export function ReviewerProjectScreen({
         ? (id) => workflow.attachEvidence(workflow.point!.id, [id])
         : undefined,
   });
+  const [panelState] = useState(() =>
+    createStore<ReviewerPanelSnapshot | null>(() => null),
+  );
+  const [expandedPanel, setExpandedPanel] = useState<ReviewerPanelKind | null>(
+    null,
+  );
+  const reviewId = context?.project.review.id;
+  useLayoutEffect(() => {
+    if (reviewId)
+      panelState.setState(
+        {
+          paper: pdf
+            ? {
+                source: pdf,
+                filePath: viewing,
+                annotations: annotations.pdfAnnotations,
+              }
+            : null,
+          workflow,
+          flush: flushReviewerWorkflowWrites,
+          commentDrafts: { getCommentDraft, setCommentDraft },
+          evidence: annotations.evidence,
+          showEvidence: annotations.showEvidence,
+        },
+        true,
+      );
+  });
+  useLayoutEffect(
+    () => () => panelState.setState(null, true),
+    [panelState, reviewId],
+  );
+  const panelExpansion = (kind: ReviewerPanelKind, label: string) => ({
+    label,
+    expanded: expandedPanel === kind,
+    onExpandedChange: (expanded: boolean) =>
+      setExpandedPanel(expanded ? kind : null),
+    disabled: layoutMotion.isAnimating,
+    onPopOut:
+      context &&
+      reviewId &&
+      (window.catalex || (import.meta.env.DEV && browserHarness()))
+        ? () => {
+            openReviewerPanelWindow(
+              kind,
+              context.projectRoot,
+              reviewId,
+              panelState,
+            );
+            setExpandedPanel(null);
+          }
+        : undefined,
+  });
   const discussionContent =
     discussion ??
     (context?.project.review.mainPdf ? (
       <ReviewerWorkflowPanel
         controller={workflow}
-        headerHost={headerHost}
-        evidence={(ids, pointId) => (
-          <div className="flex flex-wrap gap-1">
-            {ids.map((id) => {
-              const evidence = annotations.evidence.find(
-                (item) => item.id === id,
-              );
-              return evidence ? (
-                <Hint key={id} content={evidence.quote}>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-6 text-xs"
-                    onClick={() =>
-                      void annotations.showEvidence({ ...evidence, pointId })
-                    }
-                  >
-                    p.{evidence.page}
-                  </Button>
-                </Hint>
-              ) : null;
-            })}
-          </div>
-        )}
+        headerHost={
+          expandedPanel === "reviewer-review" ? undefined : headerHost
+        }
+        reviewEvidence={annotations.evidence}
+        onShowEvidence={annotations.showEvidence}
       />
     ) : null);
   useWorkspaceTheme("duet");
@@ -271,6 +316,7 @@ export function ReviewerProjectScreen({
             : splitLayout.current,
       );
     }
+    setExpandedPanel(null);
     setViewMode(next);
   };
   useLayoutEffect(() => {
@@ -385,6 +431,7 @@ export function ReviewerProjectScreen({
   const paper = (
     <WorkspacePanel
       ref={paperSurface}
+      expansion={pdf ? panelExpansion("reviewer-paper", "PDF") : undefined}
       className="flex h-full flex-col"
       data-reviewer-workspace="paper"
       inert={hasDiscussion && viewMode === "review"}
@@ -610,6 +657,7 @@ export function ReviewerProjectScreen({
                 >
                   <WorkspacePanel
                     ref={setReviewPane}
+                    expansion={panelExpansion("reviewer-review", "Review")}
                     className="flex h-full flex-col"
                     data-reviewer-workspace="discussion"
                     inert={viewMode === "pdf"}
