@@ -54,6 +54,28 @@ beforeEach(async () => {
   vi.mocked(loadReviewWorkflow).mockImplementation(async () =>
     structuredClone(saved),
   );
+  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
+    const step = saved.steps.find((item) => item.id === saved.viewingStep)!;
+    if (action.type === "newConversation") {
+      const conversations = (step.conversations ??= []);
+      const id = `chat-${conversations.length + 1}`;
+      conversations.push({
+        id,
+        title: `Summary chat ${conversations.length + 1}`,
+        createdAt: new Date().toISOString(),
+        draft: "",
+      });
+      step.selectedConversationId = id;
+    } else if (action.type === "selectConversation") {
+      step.selectedConversationId = action.conversationId;
+    } else if (action.type === "setConversationDraft") {
+      step.conversations!.find(
+        (chat) => chat.id === action.conversationId,
+      )!.draft = action.text;
+    }
+    saved.revision++;
+    return structuredClone(saved);
+  });
   vi.mocked(invoke).mockResolvedValue(null);
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Harness />));
@@ -406,4 +428,34 @@ it("reads the saved reviewer instructions for every turn without sending author 
       reviewerAgentPrompt: reviewer,
     });
   }
+});
+
+it("restores each conversation draft without replacing the editor document", async () => {
+  await act(async () => {
+    await controller.newConversation();
+  });
+  const first = controller.activeConversation!.id;
+  const documentKey = controller.documentKey;
+  act(() => controller.setDiscussionText("First chat draft"));
+  await act(async () => {
+    await controller.newConversation();
+  });
+  const second = controller.activeConversation!.id;
+  expect(second).not.toBe(first);
+  expect(controller.discussionText).toBe("");
+  act(() => controller.setDiscussionText("Second chat draft"));
+  await act(async () => {
+    await controller.selectConversation(first);
+  });
+  expect(controller.discussionText).toBe("First chat draft");
+  expect(controller.documentKey).toBe(documentKey);
+  await act(async () => {
+    await controller.reload();
+  });
+  expect(controller.activeConversation?.id).toBe(first);
+  await act(async () => {
+    await controller.selectConversation(second);
+  });
+  expect(controller.discussionText).toBe("Second chat draft");
+  expect(saved.steps[0].points).toHaveLength(0);
 });

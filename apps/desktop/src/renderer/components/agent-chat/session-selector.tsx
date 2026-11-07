@@ -41,7 +41,7 @@ const CURRENT_SESSION_CLASS_NAME =
   "bg-foreground/3 ring-1 ring-border ring-inset focus:bg-foreground/3 dark:bg-foreground/10 dark:focus:bg-foreground/10";
 const SESSION_HOVER_CLASS_NAME = "focus:bg-foreground/4 dark:focus:bg-muted/50";
 
-interface SharedSessionInfo {
+export interface SharedSessionInfo {
   shared_session_id: string;
   title: string;
   last_modified: number;
@@ -50,6 +50,15 @@ interface SharedSessionInfo {
   last_claude_model?: string | null;
   last_codex_model?: string | null;
   last_pi_model?: string | null;
+}
+
+/** Alternate session source; rendering remains shared with Author. */
+export interface SessionNavigationController {
+  sessions: SharedSessionInfo[];
+  selectedId: string | null;
+  busy: boolean;
+  onSelect: (id: string) => void;
+  onNew: () => void;
 }
 
 interface ArchiveChoiceState {
@@ -114,17 +123,21 @@ function providerLabel(provider: ChatProvider): {
 }
 
 export function SessionSelector({
+  controller,
   triggerMode = "icon",
   titleLabel,
   className,
 }: {
+  controller?: SessionNavigationController;
   triggerMode?: "icon" | "title";
   titleLabel?: string;
   className?: string;
 }) {
-  const [sessions, setSessions] = useState<SharedSessionInfo[]>([]);
+  const [authorSessions, setSessions] = useState<SharedSessionInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [isResolvingSession, setIsResolvingSession] = useState(false);
+  const [authorResolvingSession, setIsResolvingSession] = useState(false);
+  const sessions = controller?.sessions ?? authorSessions;
+  const isResolvingSession = controller?.busy ?? authorResolvingSession;
   const [showArchived, setShowArchived] = useState(false);
   const [archiveChoice, setArchiveChoice] = useState<ArchiveChoiceState | null>(
     null,
@@ -144,11 +157,12 @@ export function SessionSelector({
   );
   const resumeSession = useAgentChatStore((s) => s.resumeSession);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
-  const activeSharedSessionId =
-    tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null;
+  const activeSharedSessionId = controller
+    ? controller.selectedId
+    : (tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null);
 
   const loadSessions = useCallback(async () => {
-    if (!projectRoot) return;
+    if (controller || !projectRoot) return;
     setIsLoading(true);
     log.debug(`loading shared sessions for projectRoot: ${projectRoot}`);
     try {
@@ -163,9 +177,9 @@ export function SessionSelector({
     } finally {
       setIsLoading(false);
     }
-  }, [projectRoot]);
+  }, [projectRoot, controller]);
 
-  useSessionHistoryRefresh(projectRoot, loadSessions);
+  useSessionHistoryRefresh(controller ? null : projectRoot, loadSessions);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -210,6 +224,10 @@ export function SessionSelector({
   const handleSelectSession = useCallback(
     async (session: SharedSessionInfo) => {
       if (isResolvingSession) return;
+      if (controller) {
+        controller.onSelect(session.shared_session_id);
+        return;
+      }
       if (session.shared_session_id === activeSharedSessionId) return;
 
       const existingTab = tabs.find(
@@ -271,6 +289,7 @@ export function SessionSelector({
       }
     },
     [
+      controller,
       isResolvingSession,
       activeSharedSessionId,
       selectedProvider,
@@ -286,7 +305,7 @@ export function SessionSelector({
 
   const handleArchiveToggle = useCallback(
     async (session: SharedSessionInfo) => {
-      if (!projectRoot) return;
+      if (controller || !projectRoot) return;
       const nextArchived = !session.archived;
       try {
         const chat = useAgentChatStore.getState();
@@ -337,7 +356,7 @@ export function SessionSelector({
         toast.error(`Could not update archive: ${String(err)}`);
       }
     },
-    [projectRoot],
+    [projectRoot, controller],
   );
 
   const confirmArchiveToggle = useCallback(async () => {
@@ -444,10 +463,15 @@ export function SessionSelector({
                           {session.title}
                         </span>
                         <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                          <span className={providerMeta.className}>
+                          <span
+                            hidden={!!controller}
+                            className={providerMeta.className}
+                          >
                             {providerMeta.label}
                           </span>
-                          <span aria-hidden="true">·</span>
+                          <span hidden={!!controller} aria-hidden="true">
+                            ·
+                          </span>
                           <span>
                             {formatRelativeTime(session.last_modified)}
                           </span>
@@ -513,6 +537,7 @@ export function SessionSelector({
                             type="button"
                             className="flex size-6 items-center justify-center self-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                             aria-label="Archive chat"
+                            hidden={!!controller}
                             onMouseDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -591,10 +616,18 @@ export function SessionSelector({
                                   {session.title}
                                 </span>
                                 <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                                  <span className={providerMeta.className}>
+                                  <span
+                                    hidden={!!controller}
+                                    className={providerMeta.className}
+                                  >
                                     {providerMeta.label}
                                   </span>
-                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    hidden={!!controller}
+                                    aria-hidden="true"
+                                  >
+                                    ·
+                                  </span>
                                   <span>
                                     {formatRelativeTime(session.last_modified)}
                                   </span>

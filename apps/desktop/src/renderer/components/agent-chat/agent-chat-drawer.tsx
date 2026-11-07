@@ -126,6 +126,8 @@ export interface ChatDrawerController {
 }
 
 interface AgentChatDrawerProps {
+  /** Workflow-only presentation; never exposed in the manual mode switch. */
+  nano?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   preferredHeight?: number;
@@ -213,6 +215,7 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
 }
 
 function ChatDrawerSurface({
+  nano = false,
   open,
   onOpenChange,
   preferredHeight,
@@ -231,7 +234,7 @@ function ChatDrawerSurface({
   const drawerOpenRequested = controller.openRequested;
 
   const [localIsOpen, setLocalIsOpen] = useState(false);
-  const isOpen = open ?? localIsOpen;
+  const isOpen = !nano && (open ?? localIsOpen);
   const setIsOpen = onOpenChange ?? setLocalIsOpen;
   const [localPreferredHeight, setLocalPreferredHeight] =
     useState(DEFAULT_HEIGHT);
@@ -253,6 +256,7 @@ function ChatDrawerSurface({
   }, []);
   useEffect(() => clearHandleHoverTimer, [clearHandleHoverTimer]);
   const showDisplayControl =
+    !nano &&
     Boolean(displayControl) &&
     !transitionMorphActive &&
     (isOpen || isHandleHovered || isHandleFocused || isDragging);
@@ -535,7 +539,7 @@ function ChatDrawerSurface({
     controller.onOpenRequestHandled?.();
   }, [drawerOpenRequested, setDrawerOpen, controller.onOpenRequestHandled]);
 
-  const showFullChatContent = isOpen || transitionMorphActive;
+  const showFullChatContent = !nano && (isOpen || transitionMorphActive);
   const sessionsInHeader = isOpen && !transitionMorphActive;
   const presentation = {
     open: isOpen,
@@ -570,7 +574,7 @@ function ChatDrawerSurface({
       <div
         ref={panelRef}
         data-chat-drawer-panel="true"
-        data-chat-drawer-mode={isOpen ? "half" : "mini"}
+        data-chat-drawer-mode={nano ? "nano" : isOpen ? "half" : "mini"}
         className={cn(
           "flex w-full flex-col overflow-hidden border bg-background transition-[height,max-width,border-radius,border-color,box-shadow,opacity,transform] duration-300 ease-out",
           transitionMorphActive ? "pointer-events-none" : "pointer-events-auto",
@@ -594,128 +598,130 @@ function ChatDrawerSurface({
         }}
       >
         {/* Header with drag handle, tab bar, and session selector */}
-        <div
-          ref={chromeRef}
-          className="@container/chat-drawer shrink-0 transition-[opacity,transform,max-height] duration-200 ease-out"
-          style={{
-            opacity: transitionMorphActive ? (morphToPanel ? 0 : 1) : 1,
-            transform:
-              transitionMorphActive && morphToPanel
-                ? "translate3d(0, -8px, 0)"
-                : "translate3d(0, 0, 0)",
-            maxHeight: transitionMorphActive && morphToPanel ? 0 : 160,
-            transition: chromeTransition,
-            pointerEvents: transitionMorphActive ? "none" : undefined,
-          }}
-        >
+        {!nano && (
           <div
-            className={cn(
-              "relative",
-              sessionsInHeader &&
-                "grid grid-cols-[minmax(2.75rem,1fr)_auto_minmax(2.75rem,1fr)]",
-            )}
+            ref={chromeRef}
+            className="@container/chat-drawer shrink-0 transition-[opacity,transform,max-height] duration-200 ease-out"
+            style={{
+              opacity: transitionMorphActive ? (morphToPanel ? 0 : 1) : 1,
+              transform:
+                transitionMorphActive && morphToPanel
+                  ? "translate3d(0, -8px, 0)"
+                  : "translate3d(0, 0, 0)",
+              maxHeight: transitionMorphActive && morphToPanel ? 0 : 160,
+              transition: chromeTransition,
+              pointerEvents: transitionMorphActive ? "none" : undefined,
+            }}
           >
             <div
               className={cn(
-                "relative mx-auto flex w-64 max-w-full items-center justify-center transition-[height] ease-out",
+                "relative",
                 sessionsInHeader &&
-                  "col-start-2 w-auto @max-[280px]/chat-drawer:[&_[data-chat-display]_svg]:hidden",
+                  "grid grid-cols-[minmax(2.75rem,1fr)_auto_minmax(2.75rem,1fr)]",
               )}
-              style={{
-                height: 16 + displayControlExtraHeight,
-                transitionDuration: `${panelTransitionMs}ms`,
-              }}
-              onMouseEnter={() => {
-                clearHandleHoverTimer();
-                handleHoverTimerRef.current = setTimeout(() => {
-                  handleHoverTimerRef.current = null;
-                  setPanelTransitionMs(COLLAPSE_OPEN_TRANSITION_MS);
-                  setIsHandleHovered(true);
-                }, HANDLE_HOVER_SHOW_MS);
-              }}
-              onMouseLeave={() => {
-                clearHandleHoverTimer();
-                handleHoverTimerRef.current = setTimeout(() => {
-                  handleHoverTimerRef.current = null;
-                  setIsHandleHovered(false);
-                }, HANDLE_HOVER_HIDE_MS);
-              }}
-              onFocus={(event) => {
-                if (event.target.matches(":focus-visible"))
-                  setIsHandleFocused(true);
-              }}
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget))
-                  setIsHandleFocused(false);
-              }}
-              onMouseDownCapture={(event) => {
-                if (
-                  (event.target as HTMLElement).closest(
-                    '[data-chat-display="Expanded"]',
-                  )
-                ) {
-                  handleMouseDown(event);
-                }
-              }}
-              onClickCapture={(event) => {
-                if (hasDraggedRef.current) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  hasDraggedRef.current = false;
-                }
-              }}
             >
-              <button
-                type="button"
-                aria-label="Toggle drawer"
-                onMouseDown={handleMouseDown}
-                onClick={handleHeaderBarClick}
-                disabled={transitionMorphActive}
-                tabIndex={showDisplayControl ? -1 : 0}
-                className={cn(
-                  "absolute inset-0 flex items-center justify-center",
-                  showDisplayControl && "pointer-events-none",
-                )}
-              >
-                <span
-                  className="h-[3px] w-10 rounded-full bg-muted-foreground/30 transition-opacity duration-150 motion-reduce:transition-none"
-                  style={{
-                    opacity: showDisplayControl ? 0 : 1,
-                  }}
-                />
-              </button>
               <div
-                inert={!showDisplayControl}
-                data-drag-snap-target={
-                  isDragging && isCollapsePreview ? "mini" : undefined
-                }
                 className={cn(
-                  "relative transition-opacity duration-150 motion-reduce:transition-none",
-                  showDisplayControl
-                    ? "opacity-100"
-                    : "pointer-events-none opacity-0",
-                  "[&_[data-chat-display=Expanded]]:cursor-row-resize",
-                  isDragging &&
-                    isCollapsePreview &&
-                    "[&_[data-chat-display=Collapsed]]:bg-primary/5 [&_[data-chat-display=Collapsed]]:text-primary [&_[data-chat-display=Collapsed]]:ring-1 [&_[data-chat-display=Collapsed]]:ring-primary/40 [&_[data-chat-display=Collapsed]]:ring-inset dark:[&_[data-chat-display=Collapsed]]:bg-primary/10",
+                  "relative mx-auto flex w-64 max-w-full items-center justify-center transition-[height] ease-out",
+                  sessionsInHeader &&
+                    "col-start-2 w-auto @max-[280px]/chat-drawer:[&_[data-chat-display]_svg]:hidden",
                 )}
+                style={{
+                  height: 16 + displayControlExtraHeight,
+                  transitionDuration: `${panelTransitionMs}ms`,
+                }}
+                onMouseEnter={() => {
+                  clearHandleHoverTimer();
+                  handleHoverTimerRef.current = setTimeout(() => {
+                    handleHoverTimerRef.current = null;
+                    setPanelTransitionMs(COLLAPSE_OPEN_TRANSITION_MS);
+                    setIsHandleHovered(true);
+                  }, HANDLE_HOVER_SHOW_MS);
+                }}
+                onMouseLeave={() => {
+                  clearHandleHoverTimer();
+                  handleHoverTimerRef.current = setTimeout(() => {
+                    handleHoverTimerRef.current = null;
+                    setIsHandleHovered(false);
+                  }, HANDLE_HOVER_HIDE_MS);
+                }}
+                onFocus={(event) => {
+                  if (event.target.matches(":focus-visible"))
+                    setIsHandleFocused(true);
+                }}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget))
+                    setIsHandleFocused(false);
+                }}
+                onMouseDownCapture={(event) => {
+                  if (
+                    (event.target as HTMLElement).closest(
+                      '[data-chat-display="Expanded"]',
+                    )
+                  ) {
+                    handleMouseDown(event);
+                  }
+                }}
+                onClickCapture={(event) => {
+                  if (hasDraggedRef.current) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    hasDraggedRef.current = false;
+                  }
+                }}
               >
-                {displayControl}
+                <button
+                  type="button"
+                  aria-label="Toggle drawer"
+                  onMouseDown={handleMouseDown}
+                  onClick={handleHeaderBarClick}
+                  disabled={transitionMorphActive}
+                  tabIndex={showDisplayControl ? -1 : 0}
+                  className={cn(
+                    "absolute inset-0 flex items-center justify-center",
+                    showDisplayControl && "pointer-events-none",
+                  )}
+                >
+                  <span
+                    className="h-[3px] w-10 rounded-full bg-muted-foreground/30 transition-opacity duration-150 motion-reduce:transition-none"
+                    style={{
+                      opacity: showDisplayControl ? 0 : 1,
+                    }}
+                  />
+                </button>
+                <div
+                  inert={!showDisplayControl}
+                  data-drag-snap-target={
+                    isDragging && isCollapsePreview ? "mini" : undefined
+                  }
+                  className={cn(
+                    "relative transition-opacity duration-150 motion-reduce:transition-none",
+                    showDisplayControl
+                      ? "opacity-100"
+                      : "pointer-events-none opacity-0",
+                    "[&_[data-chat-display=Expanded]]:cursor-row-resize",
+                    isDragging &&
+                      isCollapsePreview &&
+                      "[&_[data-chat-display=Collapsed]]:bg-primary/5 [&_[data-chat-display=Collapsed]]:text-primary [&_[data-chat-display=Collapsed]]:ring-1 [&_[data-chat-display=Collapsed]]:ring-primary/40 [&_[data-chat-display=Collapsed]]:ring-inset dark:[&_[data-chat-display=Collapsed]]:bg-primary/10",
+                  )}
+                >
+                  {displayControl}
+                </div>
               </div>
+              {sessionsInHeader && (
+                <>
+                  <div className="absolute inset-y-0 left-2 flex items-center">
+                    {controller.headerLeading}
+                  </div>
+                  <div className="absolute inset-y-0 right-2 flex items-center">
+                    {controller.headerTrailing}
+                  </div>
+                </>
+              )}
             </div>
-            {sessionsInHeader && (
-              <>
-                <div className="absolute inset-y-0 left-2 flex items-center">
-                  {controller.headerLeading}
-                </div>
-                <div className="absolute inset-y-0 right-2 flex items-center">
-                  {controller.headerTrailing}
-                </div>
-              </>
-            )}
+            {controller.header(presentation)}
           </div>
-          {controller.header(presentation)}
-        </div>
+        )}
 
         {/* Messages area (hidden in collapsed mode) */}
         {showFullChatContent && (

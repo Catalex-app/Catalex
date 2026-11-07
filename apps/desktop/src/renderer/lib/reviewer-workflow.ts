@@ -75,8 +75,14 @@ export interface ReviewDimension {
 }
 export interface ReviewScore {
   dimensionId: string;
-  value: number;
+  value: number | null;
   rationale: string;
+}
+export interface ReviewConversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  draft: string;
 }
 export interface ReviewWorkflow {
   version: 1;
@@ -91,7 +97,13 @@ export interface ReviewWorkflow {
     phase: "writing" | "discussion" | "completed";
     view: "writing" | "discussion";
   };
-  steps: { id: ReviewStep; points: ReviewPoint[]; skipped: boolean }[];
+  steps: {
+    id: ReviewStep;
+    points: ReviewPoint[];
+    skipped: boolean;
+    conversations?: ReviewConversation[];
+    selectedConversationId?: string | null;
+  }[];
   dimensions: ReviewDimension[];
   assessment: ReviewScore[];
   events: {
@@ -112,6 +124,15 @@ export interface ReviewWorkflow {
   } | null;
 }
 export type ReviewAction =
+  | { type: "deletePoint"; pointId: string }
+  | { type: "newConversation"; step: ReviewStep }
+  | { type: "selectConversation"; step: ReviewStep; conversationId: string }
+  | {
+      type: "setConversationDraft";
+      step: ReviewStep;
+      conversationId: string;
+      text: string;
+    }
   | { type: "viewSummary"; view: "writing" | "discussion" }
   | { type: "completeSummary" }
   | { type: "submitPoint"; pointId: string }

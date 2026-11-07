@@ -2,6 +2,8 @@ import {
   type ComponentProps,
   type ReactNode,
   type Ref,
+  type RefObject,
+  useCallback,
   useLayoutEffect,
   useRef,
 } from "react";
@@ -9,6 +11,76 @@ import { ArrowUpIcon, SquareIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { cn } from "@/lib/utils";
 import { isComposingKey, consumeKey } from "@/lib/keyboard-events";
+
+/** Autosize content after width changes, including drawer/workspace transfers. */
+export function useChatTextareaAutosize(
+  ref: RefObject<HTMLTextAreaElement | null>,
+  value: string,
+  maxHeight: number,
+) {
+  const resize = useCallback(
+    (element: HTMLTextAreaElement | null = ref.current) => {
+      if (!element) return;
+      element.style.height = "auto";
+      // Placeholder wrapping during the zero-width transfer must not size an empty input.
+      if (element.value)
+        element.style.height = `${Math.min(element.scrollHeight, maxHeight)}px`;
+    },
+    [ref, maxHeight],
+  );
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    resize(element);
+    let width = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth === width) return;
+      width = element.clientWidth;
+      resize(element);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, value, resize]);
+  return resize;
+}
+
+export function ChatComposerContainer({
+  className,
+  ...props
+}: ComponentProps<"div">) {
+  return (
+    <div
+      {...props}
+      className={cn("relative flex min-h-0 flex-col p-3", className)}
+    />
+  );
+}
+
+/** Shared prompt shelf: folded prompts float above Half's composer. */
+export function ChatPromptShelf({
+  expanded,
+  full = false,
+  children,
+}: {
+  expanded: boolean;
+  full?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-prompt-shelf=""
+      aria-hidden={full && !expanded ? true : undefined}
+      inert={full && !expanded}
+      className={cn(
+        "pointer-events-none relative z-10 mb-2 shrink-0 transition-[margin-top,opacity,visibility] duration-200 ease-out motion-reduce:transition-none [&>[data-prompt-suggestions]]:pointer-events-auto",
+        expanded ? "mt-0" : "-mt-[38px]",
+        full && !expanded && "invisible opacity-0",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
 
 export function ChatComposerSurface({
   className,
@@ -127,12 +199,7 @@ export function ControlledChatComposer({
   mini = false,
 }: ControlledChatComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    if (textarea.current) {
-      textarea.current.style.height = "auto";
-      textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, mini ? 48 : 160)}px`;
-    }
-  }, [value, mini]);
+  useChatTextareaAutosize(textarea, value, mini ? 48 : 160);
   useLayoutEffect(() => {
     if (focusKey) textarea.current?.focus();
   }, [focusKey]);
@@ -176,12 +243,7 @@ export function ControlledChatComposer({
     },
   };
   return (
-    <div
-      className={cn(
-        "relative flex min-h-0 flex-col",
-        mini ? "px-3 pb-3" : "p-3",
-      )}
-    >
+    <ChatComposerContainer>
       {promptBar}
       {notice}
       <ChatComposerSurface className="border-input bg-muted/30 focus-within:border-ring focus-within:bg-background">
@@ -204,6 +266,6 @@ export function ControlledChatComposer({
           />
         )}
       </ChatComposerSurface>
-    </div>
+    </ChatComposerContainer>
   );
 }

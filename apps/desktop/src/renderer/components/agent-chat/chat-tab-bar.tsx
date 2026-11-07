@@ -23,6 +23,7 @@ import {
 } from "./session-status";
 import { ButtonGroup } from "@/components/ui/button-group";
 import {
+  type ReactNode,
   useCallback,
   useRef,
   useEffect,
@@ -47,17 +48,22 @@ import {
   isNewChatTab,
   type TabState,
 } from "@/stores/agent-chat-store";
-import { SessionSelector } from "./session-selector";
+import {
+  SessionSelector,
+  type SessionNavigationController,
+} from "./session-selector";
 
 import { collapsedStatus } from "./collapsed-status";
 
 export function ChatTabBar({
+  controller,
   compact = false,
   chrome = "panel",
   showSessionSelector = true,
   showNewChatButton = true,
   insetDivider = false,
 }: {
+  controller?: SessionNavigationController;
   compact?: boolean;
   chrome?: "panel" | "header" | "handoff";
   showSessionSelector?: boolean;
@@ -67,10 +73,12 @@ export function ChatTabBar({
   const isDrawerPanel = chrome === "panel" && insetDivider;
   const allTabs = useAgentChatStore((s) => s.tabs);
   const tabs = useMemo(() => allTabs.filter((tab) => !tab.archived), [allTabs]);
-  const activeTabId = useAgentChatStore((s) => s.activeTabId);
-  const newChat =
-    tabs.find((tab) => tab.id === activeTabId && isNewChatTab(tab)) ??
-    tabs.find(isNewChatTab);
+  const authorActiveTabId = useAgentChatStore((s) => s.activeTabId);
+  const activeTabId = controller ? controller.selectedId : authorActiveTabId;
+  const newChat = controller
+    ? undefined
+    : (tabs.find((tab) => tab.id === activeTabId && isNewChatTab(tab)) ??
+      tabs.find(isNewChatTab));
   const conversationTabs = tabs.filter((tab) => !isNewChatTab(tab));
   const getStatus = useSessionStatus();
   const setActiveTab = useAgentChatStore((s) => s.setActiveTab);
@@ -129,33 +137,8 @@ export function ChatTabBar({
     activeTab,
     keepMiniPromptsOpen,
   );
-  const miniBarRef = useRef<HTMLDivElement>(null);
-  const miniPresentation = JSON.stringify([
-    compact,
-    activeTabId,
-    isNewChatActive,
-    showPromptSuggestions,
-    keepMiniPromptsOpen,
-  ]);
-  const previousMiniPresentation = useRef(miniPresentation);
-  useLayoutEffect(() => {
-    const changed = previousMiniPresentation.current !== miniPresentation;
-    previousMiniPresentation.current = miniPresentation;
-    const bar = miniBarRef.current;
-    if (
-      !changed ||
-      !bar ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
-    // One subtle fade for every presentation change; leave live status updates alone.
-    const animation = bar.animate([{ opacity: 0.65 }, { opacity: 1 }], {
-      duration: 200,
-      easing: "ease-out",
-    });
-    return () => animation.cancel();
-  }, [miniPresentation]);
-  const conversationCount = conversationTabs.length;
+  const conversationCount =
+    controller?.sessions.length ?? conversationTabs.length;
   const scrollActiveTabIntoView = useCallback(
     (behavior: ScrollBehavior = "smooth") => {
       if (compact) return;
@@ -181,7 +164,7 @@ export function ChatTabBar({
 
   useEffect(() => {
     updateEdgeFade();
-  }, [tabs, activeTabId, updateEdgeFade]);
+  }, [tabs, activeTabId, conversationCount, updateEdgeFade]);
 
   // When switching from collapsed -> open, the full tab strip mounts with the
   // same active tab id, so re-run the scroll after layout settles.
@@ -213,6 +196,7 @@ export function ChatTabBar({
 
   // Keyboard shortcuts: Ctrl+Tab / Ctrl+Shift+Tab to switch tabs, Ctrl+T new, Ctrl+W close
   useEffect(() => {
+    if (controller) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const isMac = navigator.platform.startsWith("Mac");
       const state = useAgentChatStore.getState();
@@ -253,11 +237,12 @@ export function ChatTabBar({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [controller]);
 
   const handleCreate = useCallback(() => {
-    requestNewChat();
-  }, [requestNewChat]);
+    if (controller) controller.onNew();
+    else requestNewChat();
+  }, [controller, requestNewChat]);
 
   const handleClose = useCallback(
     (e: React.MouseEvent, tabId: string) => {
@@ -269,120 +254,100 @@ export function ChatTabBar({
 
   if (compact) {
     return (
-      <div
-        ref={miniBarRef}
-        data-mini-chat-bar
-        className="@container/mini-bar flex items-center gap-1 px-3 pt-1 pb-0.5"
+      <ChatMiniBar
+        title={activeTab?.title}
+        onNew={handleCreate}
+        showNew={showNewChatButton && !isNewChatActive}
+        presentationKey={JSON.stringify([
+          activeTabId,
+          isNewChatActive,
+          showPromptSuggestions,
+          keepMiniPromptsOpen,
+        ])}
       >
-        <div className="flex shrink-0 items-center gap-1">
-          <SessionSelector
-            triggerMode="title"
-            titleLabel={activeTab?.title}
-            className="max-w-[min(190px,32cqw)]"
-          />
-          {showNewChatButton && !isNewChatActive && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={handleCreate}
-                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  aria-label="New chat"
-                >
-                  <PlusIcon className="size-3.5" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top" sideOffset={6}>
-                New chat
-              </TooltipContent>
-            </Tooltip>
-          )}
-        </div>
-        <div className="flex h-[30px] min-w-0 flex-1 items-center gap-2">
+        {!isNewChatActive && (
+          <Hint content={activeStatus ? null : statusText}>
+            <span
+              data-mini-status-icon
+              role="img"
+              aria-label={statusText}
+              className="flex size-3.5 shrink-0 items-center justify-center"
+            >
+              {activeStatus ? (
+                <SessionStatusIndicator status={activeStatus} />
+              ) : statusMeta.state === "streaming" ? (
+                <LoaderCircleIcon
+                  className="size-3.5 shrink-0 animate-spin text-primary"
+                  aria-hidden="true"
+                />
+              ) : statusMeta.state === "finished" ? (
+                <CheckCircle2Icon
+                  className="size-3.5 shrink-0 text-emerald-500"
+                  aria-hidden="true"
+                />
+              ) : statusMeta.state === "error" ? (
+                <AlertCircleIcon
+                  className="size-3.5 shrink-0 text-destructive"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CircleIcon
+                  className="size-3 shrink-0 text-muted-foreground/60"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          </Hint>
+        )}
+        <div className="relative h-full min-w-0 flex-1">
           {!isNewChatActive && (
-            <Hint content={activeStatus ? null : statusText}>
-              <span
-                data-mini-status-icon
-                role="img"
-                aria-label={statusText}
-                className="flex size-3.5 shrink-0 items-center justify-center"
-              >
-                {activeStatus ? (
-                  <SessionStatusIndicator status={activeStatus} />
-                ) : statusMeta.state === "streaming" ? (
-                  <LoaderCircleIcon
-                    className="size-3.5 shrink-0 animate-spin text-primary"
-                    aria-hidden="true"
-                  />
-                ) : statusMeta.state === "finished" ? (
-                  <CheckCircle2Icon
-                    className="size-3.5 shrink-0 text-emerald-500"
-                    aria-hidden="true"
-                  />
-                ) : statusMeta.state === "error" ? (
-                  <AlertCircleIcon
-                    className="size-3.5 shrink-0 text-destructive"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <CircleIcon
-                    className="size-3 shrink-0 text-muted-foreground/60"
-                    aria-hidden="true"
-                  />
+            <Hint content={statusText}>
+              <div
+                aria-hidden={showPromptSuggestions}
+                inert={showPromptSuggestions}
+                className={cn(
+                  "absolute inset-0 flex min-w-0 items-center gap-1.5 truncate pr-8 text-xs leading-none transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
+                  showPromptSuggestions
+                    ? "invisible opacity-0"
+                    : "visible opacity-100",
+                  activeTab?.isStreaming
+                    ? "text-foreground"
+                    : "text-muted-foreground",
                 )}
-              </span>
-            </Hint>
-          )}
-          <div className="relative h-full min-w-0 flex-1">
-            {!isNewChatActive && (
-              <Hint content={statusText}>
-                <div
-                  aria-hidden={showPromptSuggestions}
-                  inert={showPromptSuggestions}
-                  className={cn(
-                    "absolute inset-0 flex min-w-0 items-center gap-1.5 truncate pr-8 text-xs leading-none transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
-                    showPromptSuggestions
-                      ? "invisible opacity-0"
-                      : "visible opacity-100",
-                    activeTab?.isStreaming
-                      ? "text-foreground"
-                      : "text-muted-foreground",
-                  )}
-                >
-                  {activeStatus === "review" ||
-                  activeStatus === "queued" ||
-                  holdsReview ? (
-                    <AgentDraftNotice compact />
-                  ) : (
+              >
+                {activeStatus === "review" ||
+                activeStatus === "queued" ||
+                holdsReview ? (
+                  <AgentDraftNotice compact />
+                ) : (
+                  <span
+                    data-testid="collapsed-chat-status"
+                    className="truncate"
+                  >
+                    {statusText}
+                  </span>
+                )}
+                {activeTab?.roundTiming &&
+                  activeTab.pauseState !== "paused" && (
                     <span
-                      data-testid="collapsed-chat-status"
-                      className="truncate"
+                      data-testid="collapsed-round-timer"
+                      className="shrink-0"
                     >
-                      {statusText}
+                      <RoundElapsedTime timing={activeTab.roundTiming} />
                     </span>
                   )}
-                  {activeTab?.roundTiming &&
-                    activeTab.pauseState !== "paused" && (
-                      <span
-                        data-testid="collapsed-round-timer"
-                        className="shrink-0"
-                      >
-                        <RoundElapsedTime timing={activeTab.roundTiming} />
-                      </span>
-                    )}
-                </div>
-              </Hint>
-            )}
-            <PromptSuggestions
-              compact
-              compactExpanded={showPromptSuggestions}
-              onCompactExpandedChange={(expanded) =>
-                setMiniPromptsExpanded(activeTabId, expanded)
-              }
-            />
-          </div>
+              </div>
+            </Hint>
+          )}
+          <PromptSuggestions
+            compact
+            compactExpanded={showPromptSuggestions}
+            onCompactExpandedChange={(expanded) =>
+              setMiniPromptsExpanded(authorActiveTabId, expanded)
+            }
+          />
         </div>
-      </div>
+      </ChatMiniBar>
     );
   }
 
@@ -404,7 +369,7 @@ export function ChatTabBar({
     >
       {showSessionSelector ? (
         <div className="mr-1 shrink-0">
-          <SessionSelector />
+          <SessionSelector controller={controller} />
         </div>
       ) : null}
       <ButtonGroup
@@ -439,17 +404,39 @@ export function ChatTabBar({
                 chrome !== "panel" && "px-1",
               )}
             >
-              {conversationTabs.map((tab) => (
-                <TabButton
-                  key={tab.id}
-                  tab={tab}
-                  isActive={tab.id === activeTabId}
-                  isStreaming={tab.isStreaming}
-                  chrome={chrome}
-                  onClick={() => setActiveTab(tab.id)}
-                  onClose={(e) => handleClose(e, tab.id)}
-                />
-              ))}
+              {controller
+                ? controller.sessions.map((session) => (
+                    <TabButton
+                      key={session.shared_session_id}
+                      tab={{
+                        id: session.shared_session_id,
+                        title: session.title,
+                        reviewer: true,
+                      }}
+                      isActive={session.shared_session_id === activeTabId}
+                      isStreaming={
+                        controller.busy &&
+                        session.shared_session_id === activeTabId
+                      }
+                      disabled={controller.busy}
+                      chrome={chrome}
+                      onClick={() =>
+                        controller.onSelect(session.shared_session_id)
+                      }
+                      onClose={() => {}}
+                    />
+                  ))
+                : conversationTabs.map((tab) => (
+                    <TabButton
+                      key={tab.id}
+                      tab={tab}
+                      isActive={tab.id === activeTabId}
+                      isStreaming={tab.isStreaming}
+                      chrome={chrome}
+                      onClick={() => setActiveTab(tab.id)}
+                      onClose={(e) => handleClose(e, tab.id)}
+                    />
+                  ))}
             </div>
           </div>
           {showLeftFade ? (
@@ -474,6 +461,7 @@ export function ChatTabBar({
           <button
             type="button"
             onClick={handleCreate}
+            disabled={controller?.busy}
             className={cn(
               "rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
               "flex size-7 shrink-0 items-center justify-center",
@@ -488,6 +476,78 @@ export function ChatTabBar({
   );
 }
 
+/** The compact drawer row shared by Author and Reviewer. */
+export function ChatMiniBar({
+  title,
+  controller,
+  onNew,
+  showNew = true,
+  presentationKey,
+  children,
+}: {
+  title?: string;
+  controller?: SessionNavigationController;
+  onNew: () => void;
+  showNew?: boolean;
+  presentationKey: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const previous = useRef(presentationKey);
+  useLayoutEffect(() => {
+    const changed = previous.current !== presentationKey;
+    previous.current = presentationKey;
+    if (
+      !changed ||
+      !ref.current ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const animation = ref.current.animate([{ opacity: 0.65 }, { opacity: 1 }], {
+      duration: 200,
+      easing: "ease-out",
+    });
+    return () => animation.cancel();
+  }, [presentationKey]);
+  return (
+    <div
+      ref={ref}
+      data-mini-chat-bar
+      className="@container/mini-bar flex items-center gap-1 px-3 pt-1 pb-0.5"
+    >
+      <div className="flex shrink-0 items-center gap-1">
+        <SessionSelector
+          controller={controller}
+          triggerMode="title"
+          titleLabel={title}
+          className="max-w-[min(190px,32cqw)]"
+        />
+        {showNew && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={onNew}
+                disabled={controller?.busy}
+                className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+                aria-label="New chat"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top" sideOffset={6}>
+              New chat
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+      <div className="flex h-[30px] min-w-0 flex-1 items-center gap-2">
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function TabButton({
   tab,
   isActive,
@@ -495,8 +555,10 @@ function TabButton({
   chrome,
   onClick,
   onClose,
+  disabled,
 }: {
-  tab: TabState;
+  disabled?: boolean;
+  tab: TabState | { id: string; title: string; reviewer: true };
   isActive: boolean;
   isStreaming: boolean;
   chrome: "panel" | "header" | "handoff";
@@ -504,20 +566,26 @@ function TabButton({
   onClose: (e: React.MouseEvent) => void;
 }) {
   const getStatus = useSessionStatus();
-  const status = getStatus(tab);
+  const authorTab = "reviewer" in tab ? undefined : tab;
+  const status = authorTab
+    ? getStatus(authorTab)
+    : isStreaming
+      ? "working"
+      : null;
   const reviewPhase = useAgentReviewQueueStore(
     (state) =>
       state.entries.find((entry) => entry.session.tabId === tab.id)?.phase,
   );
   const canClose =
+    !!authorTab &&
     isChatArchiveEligible(
-      { ...tab, isStreaming },
+      { ...authorTab, isStreaming },
       {
-        isNewChat: isNewChatTab(tab),
+        isNewChat: isNewChatTab(authorTab),
         reviewPhases: reviewPhase ? [reviewPhase] : [],
       },
     ) &&
-    (!status || tab.pauseState === "paused");
+    (!status || authorTab.pauseState === "paused");
   const [confirmArchive, setConfirmArchive] = useState(false);
   const tabRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -542,11 +610,13 @@ function TabButton({
     <MessagesSquareIcon
       className={cn(
         "size-3.5 shrink-0",
-        tab.provider === "pi"
+        authorTab?.provider === "pi"
           ? "text-emerald-500"
-          : tab.provider === "codex"
+          : authorTab?.provider === "codex"
             ? "text-blue-500"
-            : "text-amber-500",
+            : authorTab
+              ? "text-amber-500"
+              : "text-muted-foreground",
       )}
       aria-hidden="true"
     />
@@ -567,6 +637,7 @@ function TabButton({
             type="button"
             data-tab-id={tab.id}
             onClick={onClick}
+            disabled={disabled}
             className="flex min-w-0 flex-1 items-center gap-1 truncate text-sm"
             aria-label={tab.title}
           >
@@ -622,6 +693,7 @@ function TabButton({
         type="button"
         data-tab-id={tab.id}
         onClick={onClick}
+        disabled={disabled}
         tabIndex={confirmArchive ? -1 : 0}
         className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left transition-transform duration-200 motion-reduce:transition-none"
         style={{ transform: confirmArchive ? "translateX(-100px)" : undefined }}

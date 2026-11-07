@@ -120,6 +120,11 @@ function review(params) {
       result.verdict = "noChanges";
       result.proposedText = null;
       result.evidence = [];
+    } else if (context.step === "feedback") {
+      result.response =
+        "The feedback would be more actionable with a specific request.";
+      result.proposedText =
+        "Please clarify the evaluation details, including dataset selection and baseline settings.";
     } else if (context.step === "questions") {
       result.response =
         "The paper partially addresses the question in this passage.";

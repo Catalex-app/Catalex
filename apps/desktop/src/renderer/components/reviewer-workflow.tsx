@@ -1,3 +1,23 @@
+import {
+  SidebarRowConfirmation,
+  SIDEBAR_CONFIRM_SHIFT,
+} from "./workspace/sidebar-row-confirmation";
+import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
+import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
+import {
+  SessionSelector,
+  type SessionNavigationController,
+} from "./agent-chat/session-selector";
+import {
+  runWorkspaceChatTransfer,
+  type ComposerTransferPhase,
+  COMPOSER_TRANSFER_TARGET_ENTER_MS,
+} from "./workspace/workspace-chat-transfer";
+import { ChatWorkspacePaneSurface } from "./agent-chat/chat-workspace-pane";
+import type {
+  ChatDisplayMode,
+  ChatDrawerController,
+} from "./agent-chat/agent-chat-drawer";
 import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import type { LibraryPrompt } from "../../prompt-library";
@@ -14,15 +34,23 @@ import {
   ChatDisplayControl,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
+  Trash2Icon,
   CheckIcon,
   ChevronRightIcon,
   ChevronLeftIcon,
   ChevronDownIcon,
   ListIcon,
   DownloadIcon,
+  RefreshCwIcon,
   LoaderCircleIcon,
   PlusIcon,
   Settings2Icon,
@@ -40,9 +68,9 @@ import {
 import { invoke } from "@/lib/desktop/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -58,7 +86,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   WorkspacePanelHeader,
   WORKSPACE_TITLE_CLASS_NAME,
@@ -86,12 +113,32 @@ const fail = (
   void action().catch((error) => controller.setError(String(error)));
 };
 
+export function reviewerSessionNavigation(
+  controller: ReviewerWorkflowController,
+): SessionNavigationController {
+  return {
+    sessions: controller.conversations.map((conversation) => ({
+      shared_session_id: conversation.id,
+      title: conversation.title,
+      last_modified: Date.parse(conversation.createdAt) / 1000 || 0,
+      archived: false,
+      last_provider: "",
+    })),
+    selectedId: controller.activeConversation?.id ?? null,
+    busy: !!controller.running || controller.acting,
+    onSelect: (id) => fail(controller, () => controller.selectConversation(id)),
+    onNew: () => fail(controller, controller.newConversation),
+  };
+}
+
 export function ReviewerWorkflowNavigation({
   controller,
 }: {
   controller: ReviewerWorkflowController;
 }) {
   const { workflow, point, running } = controller;
+  const [deleteChoice, setDeleteChoice] = useState<string | null>(null);
+  useEffect(() => setDeleteChoice(null), [workflow?.viewingStep, point?.id]);
   const [expanded, setExpanded] = useState<
     Partial<Record<ReviewStep, boolean>>
   >({});
@@ -124,12 +171,25 @@ export function ReviewerWorkflowNavigation({
             ? workflow.summary.phase === "completed"
             : data.skipped ||
               (data.points.length > 0 && data.points.every(isResolvedPoint));
+        const canAddPoint = multiStep(step.id) && index <= current;
+        const pointLabel =
+          step.id === "strongPoints"
+            ? "Strong point"
+            : step.id === "weakPoints"
+              ? "Weak point"
+              : "Question";
+        const newPointSelected =
+          selected &&
+          canAddPoint &&
+          controller.draft.step === step.id &&
+          !controller.draft.pointId;
         const hasChildren =
-          step.id === "summary" ||
-          (multiStep(step.id) && data.points.length > 0);
+          step.id === "assessment" ||
+          step.id === "review" ||
+          (multiStep(step.id) && data.points.length > 0) ||
+          canAddPoint;
         const isExpanded = expanded[step.id] ?? selected;
         const disabled = index > current || busy;
-        const started = workflow.summary.phase !== "writing";
         const childrenId = `review-children-${step.id}`;
         return (
           <div key={step.id} className="relative">
@@ -141,6 +201,9 @@ export function ReviewerWorkflowNavigation({
                 className={cn(
                   "py-1.5",
                   selected &&
+                    !newPointSelected &&
+                    step.id !== "assessment" &&
+                    step.id !== "review" &&
                     "bg-sidebar-accent text-sidebar-accent-foreground",
                 )}
                 aria-current={selected ? "step" : undefined}
@@ -157,8 +220,7 @@ export function ReviewerWorkflowNavigation({
                     ) : (
                       <ChevronRightIcon className="size-4" />
                     )
-                  ) : index < current &&
-                    (resolved || step.id === "assessment") ? (
+                  ) : index < current && resolved ? (
                     <CheckIcon className="size-3.5" />
                   ) : (
                     <span className="text-[11px] tabular-nums">
@@ -167,15 +229,10 @@ export function ReviewerWorkflowNavigation({
                   )}
                 </SidebarRowIcon>
                 <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                {(step.id === "summary" || data.points.length > 0) && (
+                {step.id !== "summary" && data.points.length > 0 && (
                   <span className="text-[10px] text-muted-foreground tabular-nums">
-                    {step.id === "summary"
-                      ? resolved
-                        ? "2/2"
-                        : started
-                          ? "1/2"
-                          : "0/2"
-                      : `${data.points.filter(isResolvedPoint).length}/${data.points.length}`}
+                    {data.points.filter(isResolvedPoint).length}/
+                    {data.points.length}
                   </span>
                 )}
               </SidebarRow>
@@ -198,88 +255,197 @@ export function ReviewerWorkflowNavigation({
             </div>
             {hasChildren && isExpanded && (
               <div id={childrenId}>
-                {step.id === "summary"
-                  ? (
-                      [
-                        { id: "writing", label: "Writing" },
-                        { id: "discussion", label: "Discussion & refinement" },
-                      ] as const
-                    ).map((view, viewIndex) => (
-                      <SidebarRow
-                        key={view.id}
-                        depth={1}
-                        aria-label={view.label}
-                        className={cn(
-                          "py-1.5 text-xs",
-                          selected &&
-                            controller.summaryView === view.id &&
-                            "bg-sidebar-accent/50",
+                {step.id === "review" &&
+                  (
+                    [
+                      { id: "review", label: "Review" },
+                      { id: "trace", label: "Deliberation trace" },
+                    ] as const
+                  ).map((section) => (
+                    <SidebarRow
+                      key={section.id}
+                      depth={1}
+                      aria-label={section.label}
+                      disabled={disabled}
+                      aria-current={
+                        selected && controller.outputKind === section.id
+                          ? "true"
+                          : undefined
+                      }
+                      className={cn(
+                        "py-1.5",
+                        selected &&
+                          controller.outputKind === section.id &&
+                          "bg-sidebar-accent text-sidebar-accent-foreground",
+                      )}
+                      onClick={() =>
+                        fail(controller, () =>
+                          controller.selectOutput(section.id),
+                        )
+                      }
+                    >
+                      <SidebarRowIcon>
+                        <ListIcon className="size-3.5" />
+                      </SidebarRowIcon>
+                      <span className="min-w-0 flex-1 truncate">
+                        {section.label}
+                      </span>
+                    </SidebarRow>
+                  ))}
+                {step.id === "assessment" &&
+                  [
+                    { id: "scales", label: "Set scales" },
+                    ...workflow.dimensions,
+                  ].map((section, sectionIndex) => (
+                    <SidebarRow
+                      key={section.id}
+                      aria-label={section.label}
+                      depth={1}
+                      disabled={disabled}
+                      aria-current={
+                        selected && controller.assessmentSection === section.id
+                          ? "true"
+                          : undefined
+                      }
+                      className={cn(
+                        "py-1.5",
+                        selected &&
+                          controller.assessmentSection === section.id &&
+                          "bg-sidebar-accent text-sidebar-accent-foreground",
+                      )}
+                      onClick={() =>
+                        fail(controller, () =>
+                          controller.selectAssessmentSection(section.id),
+                        )
+                      }
+                    >
+                      <SidebarRowIcon>
+                        {section.id !== "scales" &&
+                        controller.scores.some(
+                          (score) =>
+                            score.dimensionId === section.id &&
+                            score.value !== null,
+                        ) ? (
+                          <CheckIcon className="size-3.5" />
+                        ) : (
+                          <span className="text-[11px] tabular-nums">
+                            {sectionIndex + 1}
+                          </span>
                         )}
-                        aria-current={
-                          selected && controller.summaryView === view.id
-                            ? "true"
-                            : undefined
-                        }
-                        disabled={
-                          disabled || (view.id === "discussion" && !started)
-                        }
-                        onClick={() =>
-                          fail(controller, () =>
-                            controller.navigateSummary(view.id),
-                          )
-                        }
-                      >
-                        <SidebarRowIcon>
-                          {(view.id === "writing" ? started : resolved) ? (
-                            <CheckIcon className="size-3" />
-                          ) : (
-                            <span className="text-[10px]">{viewIndex + 1}</span>
-                          )}
-                        </SidebarRowIcon>
-                        <span className="min-w-0 truncate">{view.label}</span>
-                      </SidebarRow>
-                    ))
-                  : data.points.map((item, pointIndex) => (
-                      <SidebarRow
-                        key={item.id}
-                        depth={1}
-                        aria-label={
-                          item.originalText ||
+                      </SidebarRowIcon>
+                      <span className="min-w-0 flex-1 truncate">
+                        {section.label}
+                      </span>
+                    </SidebarRow>
+                  ))}
+                {data.points.map((item, pointIndex) => (
+                  <div
+                    key={item.id}
+                    className="relative overflow-hidden rounded-lg"
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setDeleteChoice(null);
+                    }}
+                  >
+                    <SidebarRow
+                      depth={1}
+                      style={{
+                        transform:
+                          deleteChoice === item.id
+                            ? `translateX(-${SIDEBAR_CONFIRM_SHIFT}px)`
+                            : undefined,
+                      }}
+                      aria-label={
+                        item.originalText ||
+                        item.proposedText ||
+                        `Point ${pointIndex + 1}`
+                      }
+                      className={cn(
+                        "py-1.5 transition-transform duration-200",
+                        canAddPoint && "pr-10",
+                        selected &&
+                          point?.id === item.id &&
+                          "bg-sidebar-accent/50",
+                      )}
+                      aria-current={
+                        selected && point?.id === item.id ? "true" : undefined
+                      }
+                      disabled={disabled}
+                      onClick={() =>
+                        fail(controller, () =>
+                          controller.navigate(step.id, item.id),
+                        )
+                      }
+                    >
+                      <SidebarRowIcon>
+                        {isResolvedPoint(item) ? (
+                          <CheckIcon className="size-3" />
+                        ) : (
+                          <span className="text-[11px] tabular-nums">
+                            {pointIndex + 1}
+                          </span>
+                        )}
+                      </SidebarRowIcon>
+                      <span className="min-w-0 truncate">
+                        {item.originalText ||
                           item.proposedText ||
-                          `Point ${pointIndex + 1}`
-                        }
-                        className={cn(
-                          "py-1.5 text-xs",
-                          selected &&
-                            point?.id === item.id &&
-                            "bg-sidebar-accent/50",
-                        )}
-                        aria-current={
-                          selected && point?.id === item.id ? "true" : undefined
-                        }
+                          `Point ${pointIndex + 1}`}
+                      </span>
+                    </SidebarRow>
+                    {canAddPoint && (
+                      <SidebarRowConfirmation
+                        open={deleteChoice === item.id}
                         disabled={disabled}
-                        onClick={() =>
-                          fail(controller, () =>
-                            controller.navigate(step.id, item.id),
-                          )
+                        label={`Delete ${pointLabel.toLowerCase()}`}
+                        question="Delete?"
+                        destructive
+                        confirmTooltip="Confirm"
+                        cancelTooltip="Cancel"
+                        confirmLabel="Confirm delete"
+                        cancelLabel="Cancel delete"
+                        icon={<Trash2Icon className="size-3.5" />}
+                        onReveal={() => setDeleteChoice(item.id)}
+                        onCancel={() => setDeleteChoice(null)}
+                        onConfirm={() =>
+                          fail(controller, async () => {
+                            await controller.deletePoint(item.id);
+                            setDeleteChoice(null);
+                          })
                         }
-                      >
-                        <SidebarRowIcon>
-                          {isResolvedPoint(item) ? (
-                            <CheckIcon className="size-3" />
-                          ) : (
-                            <span className="text-[10px]">
-                              {pointIndex + 1}
-                            </span>
-                          )}
-                        </SidebarRowIcon>
-                        <span className="min-w-0 truncate">
-                          {item.originalText ||
-                            item.proposedText ||
-                            `Point ${pointIndex + 1}`}
-                        </span>
-                      </SidebarRow>
-                    ))}
+                      />
+                    )}
+                  </div>
+                ))}
+                {canAddPoint && (
+                  <SidebarRow
+                    depth={1}
+                    className={cn(
+                      "py-1.5",
+                      newPointSelected
+                        ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                        : "text-muted-foreground",
+                    )}
+                    aria-current={newPointSelected ? "true" : undefined}
+                    disabled={disabled}
+                    onClick={() =>
+                      fail(controller, async () => {
+                        if (!selected) await controller.navigate(step.id);
+                        await controller.newPoint();
+                        requestAnimationFrame(() =>
+                          document
+                            .querySelector<HTMLElement>(
+                              '[aria-label="Review point"]',
+                            )
+                            ?.focus(),
+                        );
+                      })
+                    }
+                  >
+                    <SidebarRowIcon>
+                      <PlusIcon className="size-3" />
+                    </SidebarRowIcon>
+                    <span>New {pointLabel}</span>
+                  </SidebarRow>
+                )}
               </div>
             )}
           </div>
@@ -295,7 +461,11 @@ export function ReviewerWorkflowPanel({
   reviewEvidence,
   onShowEvidence,
   headerHost,
+  fullChatHost,
+  onChatModeChange,
 }: {
+  fullChatHost?: HTMLElement | null;
+  onChatModeChange?: (mode: ChatDisplayMode) => void;
   headerHost?: HTMLElement | null;
   controller: ReviewerWorkflowController;
   evidence?: (ids: string[], pointId: string) => ReactNode;
@@ -335,7 +505,18 @@ export function ReviewerWorkflowPanel({
     setPromptsExpanded(true);
   }, [workflow?.viewingStep]);
   const [replaceDialog, setReplaceDialog] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const nano =
+    workflow?.viewingStep === "summary" &&
+    controller.conversations.length === 0;
+  const [drawerMode, setDrawerMode] = useState<ChatDisplayMode>("mini");
+  const assessmentOnly = workflow?.viewingStep === "assessment";
+  const fullChat =
+    !assessmentOnly && !nano && drawerMode === "full" && !!onChatModeChange;
+  const drawerOpen = !nano && drawerMode !== "mini" && !fullChat;
+  useLayoutEffect(
+    () => onChatModeChange?.(nano || assessmentOnly ? "mini" : drawerMode),
+    [nano, assessmentOnly, drawerMode, onChatModeChange],
+  );
   const [drawerHeight, setDrawerHeight] = useState<number>();
   const [drawerInset, setDrawerInset] = useState(180);
   const preferenceKey = workflow
@@ -345,57 +526,123 @@ export function ReviewerWorkflowPanel({
     if (!preferenceKey) return;
     try {
       const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? "null");
-      setDrawerOpen(saved?.mode === "half");
+      setDrawerMode(
+        saved?.mode === "full"
+          ? "full"
+          : saved?.mode === "half"
+            ? "half"
+            : "mini",
+      );
       setDrawerHeight(
         typeof saved?.height === "number" ? saved.height : undefined,
       );
     } catch {
-      setDrawerOpen(false);
+      setDrawerMode("mini");
     }
   }, [preferenceKey]);
-  const saveDrawer = (open: boolean, height = drawerHeight) => {
-    setDrawerOpen(open);
+  const wasNano = useRef(false);
+  useEffect(() => {
+    if (nano || wasNano.current) {
+      setDrawerMode("mini");
+      if (preferenceKey) {
+        const saved = { mode: "mini", height: drawerHeight };
+        localStorage.setItem(preferenceKey, JSON.stringify(saved));
+      }
+    }
+    wasNano.current = nano;
+  }, [nano, preferenceKey, drawerHeight]);
+  const saveDrawer = (mode: ChatDisplayMode, height = drawerHeight) => {
+    if (nano) return;
+    setDrawerMode(mode);
     setDrawerHeight(height);
     if (preferenceKey)
-      localStorage.setItem(
-        preferenceKey,
-        JSON.stringify({ mode: open ? "half" : "mini", height }),
-      );
+      localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
+  const [transferPhase, setTransferPhase] =
+    useState<ComposerTransferPhase>("idle");
+  const [hidePanelComposer, setHidePanelComposer] = useState(false);
+  const transferToken = useRef(0);
+  const transferTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(() => {
+    setTransferPhase("idle");
+    setHidePanelComposer(false);
+    return () => {
+      transferToken.current++;
+      for (const timer of transferTimers.current) clearTimeout(timer);
+      transferTimers.current = [];
+    };
+  }, [preferenceKey, nano]);
+  const changeChatMode = (mode: ChatDisplayMode) => {
+    if (nano || transferPhase !== "idle") return;
+    if (!onChatModeChange || (mode === "full") === fullChat) {
+      saveDrawer(mode);
+      return;
+    }
+    const token = ++transferToken.current;
+    for (const timer of transferTimers.current) clearTimeout(timer);
+    transferTimers.current = [];
+    const delay = (callback: () => void, milliseconds: number) => {
+      transferTimers.current.push(setTimeout(callback, milliseconds));
+    };
+    runWorkspaceChatTransfer({
+      toWorkspace: mode === "full",
+      current: () => token === transferToken.current,
+      delay,
+      phase: setTransferPhase,
+      hidePanel: setHidePanelComposer,
+      commit: () => saveDrawer(mode),
+      // The reviewer drawer is anchored inside its panel, so it needs no
+      // floating-host geometry stabilization as the author drawer does.
+      enterDrawer: () => {
+        setTransferPhase("drawer_enter");
+        delay(() => {
+          if (token !== transferToken.current) return;
+          setTransferPhase("idle");
+          setHidePanelComposer(false);
+        }, COMPOSER_TRANSFER_TARGET_ENTER_MS + 140);
+      },
+    });
+  };
+  const drawerTransferPhase =
+    transferPhase === "drawer_exit" ||
+    transferPhase === "drawer_enter_prep" ||
+    transferPhase === "drawer_enter"
+      ? transferPhase
+      : "idle";
+  const panelTransferPhase =
+    transferPhase === "panel_exit" ||
+    transferPhase === "panel_enter_prep" ||
+    transferPhase === "panel_enter"
+      ? transferPhase
+      : "idle";
   const busy = !!running || controller.acting;
   const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
   const data = workflow?.steps.find((item) => item.id === workflow.viewingStep);
   const isTextStep = !!step && step.id !== "assessment" && step.id !== "review";
   const isSummary = step?.id === "summary";
   const summaryStarted = isSummary && workflow?.summary.phase !== "writing";
-  const summaryDiscussion =
-    isSummary && controller.summaryView === "discussion";
-  const showDrawer = !!workflow;
+  const summaryDiscussion = isSummary;
+  const showDrawer = !!workflow && !assessmentOnly;
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
-  const documentText = resolved
-    ? (point.finalText ?? draft.text)
-    : proposal
-      ? (point.proposedText ?? draft.text)
-      : draft.text;
+  const documentText = draft.dirty
+    ? draft.text
+    : resolved
+      ? (point.finalText ?? draft.text)
+      : proposal
+        ? (point.proposedText ?? draft.text)
+        : draft.text;
   const ask = (operation: "critique" | "discuss" | "suggest" | "split") => {
-    if (operation !== "discuss") saveDrawer(true);
+    if (operation !== "discuss") saveDrawer(fullChat ? "full" : "half");
     fail(controller, () => controller.startAgent(operation, agent.selection));
   };
   const discuss = () => {
-    saveDrawer(true);
+    saveDrawer(fullChat ? "full" : "half");
     setFocusKey(crypto.randomUUID());
   };
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
   ) => fail(controller, () => controller.resolve(resolution));
-  const editPoint = () => {
-    if (resolved || proposal) fail(controller, controller.reopenPoint);
-    else
-      document
-        .querySelector<HTMLElement>('[aria-label="Review point"]')
-        ?.focus();
-  };
   const actions = (item: ReviewPoint) => (
     <div className="flex flex-wrap items-center gap-2 pt-2 pb-3">
       {isResolvedPoint(item) ? (
@@ -455,7 +702,10 @@ export function ReviewerWorkflowPanel({
   );
   const exchanges = (workflow?.events ?? []).filter(
     (event) =>
-      event.kind === "agentExchange" && event.step === workflow?.viewingStep,
+      event.kind === "agentExchange" &&
+      event.step === workflow?.viewingStep &&
+      (event.detail as { conversationId?: string }).conversationId ===
+        controller.activeConversation?.id,
   );
   const items: ControlledChatMessage[] = [];
   for (const event of exchanges) {
@@ -528,7 +778,12 @@ export function ReviewerWorkflowPanel({
       ),
     });
   }
-  if (isTextStep && point && !exchanges.length) {
+  if (
+    isTextStep &&
+    point &&
+    !exchanges.length &&
+    controller.activeConversation?.id.startsWith("legacy-")
+  ) {
     const submitted = submittedPointText(point);
     if (
       submitted &&
@@ -625,10 +880,10 @@ export function ReviewerWorkflowPanel({
     });
   const needsRetry =
     !!point &&
-    !resolved &&
-    !!submittedPointText(point) &&
-    (point.discussion[point.discussion.length - 1]?.role === "human" ||
-      (!isSummary && !point.aiResponse));
+    exchanges[exchanges.length - 1]?.pointId === point.id &&
+    !!(
+      exchanges[exchanges.length - 1]?.detail as { error?: string } | undefined
+    )?.error;
   const stageIndex = REVIEW_STEPS.findIndex(
     (item) => item.id === workflow?.viewingStep,
   );
@@ -653,11 +908,38 @@ export function ReviewerWorkflowPanel({
         : workflow.viewingStep === "assessment" &&
           workflow.dimensions.every((dimension) =>
             controller.scores.some(
-              (score) => score.dimensionId === dimension.id,
+              (score) =>
+                score.dimensionId === dimension.id && score.value !== null,
             ),
           ));
+  const assessmentIndex = assessmentOnly
+    ? (workflow?.dimensions.findIndex(
+        (dimension) => dimension.id === controller.assessmentSection,
+      ) ?? -1)
+    : -1;
+  const nextDimension =
+    assessmentIndex >= 0
+      ? workflow?.dimensions[assessmentIndex + 1]
+      : undefined;
+  const canAdvanceAssessment =
+    assessmentIndex >= 0 &&
+    (nextDimension
+      ? controller.scores.some(
+          (score) =>
+            score.dimensionId === controller.assessmentSection &&
+            score.value !== null,
+        )
+      : canAdvance);
+  const previousStage = () =>
+    assessmentOnly && assessmentIndex >= 0
+      ? controller.selectAssessmentSection(
+          workflow!.dimensions[assessmentIndex - 1]?.id ?? "scales",
+        )
+      : controller.navigate(REVIEW_STEPS[stageIndex - 1].id);
   const nextStage = async () => {
     if (!workflow) return;
+    if (assessmentOnly && nextDimension)
+      return controller.selectAssessmentSection(nextDimension.id);
     if (isSummary) {
       if (!resolved || draft.dirty) await controller.resolve("keptOriginal");
       await controller.completeSummary();
@@ -685,21 +967,18 @@ export function ReviewerWorkflowPanel({
       return needsRetry ? undefined : "No response to retry";
     if (!draft.text.trim())
       return isSummary ? "Write your summary first" : "Write a point first";
-    if (prompt.action === "check-summary")
-      return summaryDiscussion && !needsRetry
-        ? "Summary already checked"
-        : undefined;
+    if (prompt.action === "check-summary") return undefined;
     if (resolved || proposal) return "Edit this point first";
     return undefined;
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
-    if (!promptsPinned) setPromptsExpanded(false);
+    if (!nano && !promptsPinned) setPromptsExpanded(false);
     if (
       prompt.action === "retry" ||
       (prompt.action === "check-summary" && summaryDiscussion && needsRetry)
     ) {
-      saveDrawer(true);
+      saveDrawer(fullChat ? "full" : "half");
       fail(controller, () => controller.retryResponse(agent.selection));
     } else if (
       prompt.action === "check-summary" ||
@@ -719,7 +998,9 @@ export function ReviewerWorkflowPanel({
         className={cn(WORKSPACE_TITLE_CLASS_NAME, "min-w-0 flex-1")}
         data-review-stage-title
       >
-        {step?.label ?? "Review"}
+        {step?.id === "review" && controller.outputKind === "trace"
+          ? "Deliberation trace"
+          : (step?.label ?? "Review")}
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
         {canSkip && (
@@ -734,9 +1015,11 @@ export function ReviewerWorkflowPanel({
         )}
         <Hint
           content={
-            stageIndex > 0
-              ? `Previous: ${REVIEW_STEPS[stageIndex - 1].label}`
-              : "Previous stage"
+            assessmentOnly && assessmentIndex >= 0
+              ? `Previous: ${workflow!.dimensions[assessmentIndex - 1]?.label ?? "Set scales"}`
+              : stageIndex > 0
+                ? `Previous: ${REVIEW_STEPS[stageIndex - 1].label}`
+                : "Previous stage"
           }
         >
           <Button
@@ -744,20 +1027,18 @@ export function ReviewerWorkflowPanel({
             variant="ghost"
             aria-label="Previous stage"
             disabled={busy || stageIndex <= 0}
-            onClick={() =>
-              fail(controller, () =>
-                controller.navigate(REVIEW_STEPS[stageIndex - 1].id),
-              )
-            }
+            onClick={() => fail(controller, previousStage)}
           >
             <ChevronLeftIcon className="size-3.5" />
           </Button>
         </Hint>
         <Hint
           content={
-            stageIndex >= 0 && stageIndex < REVIEW_STEPS.length - 1
-              ? `Next: ${REVIEW_STEPS[stageIndex + 1].label}`
-              : "Next stage"
+            assessmentOnly && nextDimension
+              ? `Next: ${nextDimension.label}`
+              : stageIndex >= 0 && stageIndex < REVIEW_STEPS.length - 1
+                ? `Next: ${REVIEW_STEPS[stageIndex + 1].label}`
+                : "Next stage"
           }
         >
           <Button
@@ -768,7 +1049,9 @@ export function ReviewerWorkflowPanel({
               busy ||
               stageIndex < 0 ||
               stageIndex >= REVIEW_STEPS.length - 1 ||
-              (isCurrentStage && !canAdvance)
+              (assessmentOnly
+                ? !canAdvanceAssessment
+                : isCurrentStage && !canAdvance)
             }
             onClick={() => fail(controller, nextStage)}
           >
@@ -778,15 +1061,310 @@ export function ReviewerWorkflowPanel({
       </div>
     </>
   );
-  const documentTitle = step?.label ?? "Review";
+  const documentTitle =
+    step?.id === "review" && controller.outputKind === "trace"
+      ? "Deliberation trace"
+      : (step?.label ?? "Review");
   const hasEditorToolbar =
-    isTextStep || (step?.id === "review" && !!controller.outputs);
+    isTextStep ||
+    step?.id === "assessment" ||
+    (step?.id === "review" && !!controller.outputs);
+  const displayControl = nano ? undefined : (
+    <ChatDisplayControl
+      mode={fullChat ? "full" : drawerOpen ? "half" : "mini"}
+      modes={onChatModeChange ? undefined : ["mini", "half"]}
+      onChange={changeChatMode}
+    />
+  );
+  const sessions = reviewerSessionNavigation(controller);
+  const newChatButton = (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className="size-7 text-muted-foreground disabled:hover:bg-transparent disabled:hover:text-muted-foreground dark:disabled:hover:bg-transparent"
+      aria-label="New chat"
+      disabled={busy}
+      onClick={sessions.onNew}
+    >
+      <PlusIcon className="size-3.5" />
+    </Button>
+  );
+  const chatController: ChatDrawerController | undefined = workflow
+    ? {
+        contentKey:
+          controller.activeConversation?.id ??
+          `${workflow.reviewId}:${draft.step}`,
+        headerLeading: <SessionSelector controller={sessions} />,
+        headerTrailing: newChatButton,
+        header: ({ open, sessionsInHeader }) =>
+          open ? (
+            <ChatTabBar
+              controller={sessions}
+              insetDivider
+              showSessionSelector={!sessionsInHeader}
+              showNewChatButton={!sessionsInHeader}
+            />
+          ) : (
+            <ChatMiniBar
+              controller={sessions}
+              title={controller.activeConversation?.title ?? "New chat"}
+              onNew={sessions.onNew}
+              presentationKey={JSON.stringify([
+                controller.activeConversation?.id,
+                promptsPinned,
+                promptsExpanded,
+              ])}
+            >
+              {running && (
+                <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
+              )}
+              <div className="relative h-full min-w-0 flex-1">
+                <PromptSuggestions
+                  compact
+                  compactExpanded={promptsPinned || promptsExpanded}
+                  controller={{
+                    prompts,
+                    folded: !promptsPinned && !promptsExpanded,
+                    pinned: promptsPinned,
+                    setExpanded: setPromptsExpanded,
+                    setPinned: setPromptsPinned,
+                    unavailable: promptUnavailable,
+                    send: sendPrompt,
+                  }}
+                />
+              </div>
+            </ChatMiniBar>
+          ),
+        messages: (
+          <ChatMessages
+            reservePromptSpace={!fullChat && !promptsPinned && !promptsExpanded}
+            items={items}
+            sessionKey={
+              controller.activeConversation?.id ??
+              `${workflow.reviewId}:${draft.step}`
+            }
+            footer={
+              <>
+                {running && !controller.stream && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
+                  >
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    Reading and discussing…
+                  </div>
+                )}
+                {controller.splitPoints && (
+                  <div className="space-y-3 py-3">
+                    <p className="font-medium text-sm">Review the split</p>
+                    <ol className="list-decimal space-y-2 pl-5 text-sm">
+                      {controller.splitPoints.map((text, index) => (
+                        <li key={`${index}-${text}`}>{text}</li>
+                      ))}
+                    </ol>
+                    <div className="flex gap-2">
+                      <Button
+                        size="xs"
+                        onClick={() =>
+                          fail(controller, controller.useSplitPoints)
+                        }
+                      >
+                        Use these points
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={controller.dismissSplit}
+                      >
+                        Keep as one
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </>
+            }
+          />
+        ),
+        composer: ({ open }) =>
+          nano ? (
+            <div data-chat-nano className="flex min-w-0 items-center gap-2 p-2">
+              <div className="relative h-[30px] min-w-0 flex-1">
+                <PromptSuggestions
+                  compact
+                  compactExpanded
+                  collapsible={false}
+                  controller={{
+                    prompts,
+                    folded: false,
+                    pinned: false,
+                    setExpanded: setPromptsExpanded,
+                    setPinned: setPromptsPinned,
+                    unavailable: promptUnavailable,
+                    send: sendPrompt,
+                  }}
+                />
+              </div>
+              <ChatModelPicker {...agent.picker} className="shrink-0" />
+            </div>
+          ) : (
+            <ChatComposer
+              controller={{
+                promptBar:
+                  open && prompts.length ? (
+                    <ChatPromptShelf
+                      expanded={promptsPinned || promptsExpanded}
+                      full={fullChat}
+                    >
+                      <PromptSuggestions
+                        foldedPlacement={fullChat ? undefined : "half"}
+                        compactExpanded={promptsPinned || promptsExpanded}
+                        controller={{
+                          prompts,
+                          folded: !promptsPinned && !promptsExpanded,
+                          pinned: promptsPinned,
+                          setExpanded: setPromptsExpanded,
+                          setPinned: setPromptsPinned,
+                          unavailable: promptUnavailable,
+                          send: sendPrompt,
+                        }}
+                      />
+                    </ChatPromptShelf>
+                  ) : undefined,
+                value: controller.discussionText,
+                onChange: controller.setDiscussionText,
+                onSubmit: () => ask("discuss"),
+                onStop: () => fail(controller, controller.cancel),
+                onBlur: () => fail(controller, controller.flush),
+                label: "Review message",
+                mini: !open,
+                inputDisabled: !isTextStep || !point,
+                placeholder: isTextStep
+                  ? !point ||
+                    (!isSummary && draft.text !== submittedPointText(point))
+                    ? isSummary
+                      ? "Check your summary first…"
+                      : "Get feedback on your draft first…"
+                    : "Discuss this point…"
+                  : "Select a point to discuss…",
+                busy: !!running,
+                disabled:
+                  busy ||
+                  !agent.ready ||
+                  !isTextStep ||
+                  !point ||
+                  !submittedPointText(point) ||
+                  (!isSummary &&
+                    (draft.text !== submittedPointText(point) ||
+                      resolved ||
+                      draft.dirty)),
+                focusKey,
+                controls: <ChatModelPicker {...agent.picker} />,
+                notice: !agent.ready ? (
+                  <div className="mb-2 text-muted-foreground text-xs">
+                    {agent.checking ? (
+                      "Loading assistant…"
+                    ) : (
+                      <>
+                        {agent.error ?? "Choose an available assistant."}{" "}
+                        <button
+                          type="button"
+                          className="underline"
+                          onClick={() =>
+                            fail(controller, () =>
+                              invoke("open_settings_window", {
+                                section: "agent",
+                                provider: agent.selection.provider,
+                              }),
+                            )
+                          }
+                        >
+                          Settings
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : undefined,
+              }}
+            />
+          ),
+      }
+    : undefined;
+  const editorContent = (
+    <div
+      className="flex h-full min-h-0 flex-col"
+      style={{
+        paddingBottom:
+          isTextStep || step?.id === "review" || fullChat || !showDrawer
+            ? 0
+            : drawerInset,
+      }}
+    >
+      {!workflow ? (
+        <div className="m-auto p-5 text-muted-foreground text-sm">
+          {controller.loading ? (
+            "Loading review…"
+          ) : (
+            <Button
+              variant="outline"
+              onClick={() => fail(controller, controller.reload)}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
+      ) : isTextStep ? (
+        <MarkdownEditor
+          key={controller.documentKey}
+          workspace
+          ariaLabel="Review point"
+          placeholder={step?.prompt}
+          value={documentText}
+          onChange={controller.setPointText}
+          disabled={busy}
+          overlayInset={showDrawer && !fullChat ? drawerInset : 0}
+          review={
+            point?.proposedText && !resolved
+              ? {
+                  id: `${point.id}:${point.revision}`,
+                  filename: `${step?.id ?? "review"}.md`,
+                  original: point.originalText,
+                  proposed: point.proposedText,
+                  disabled: busy,
+                  onAccept: () => resolvePoint("accepted"),
+                  onReject: () =>
+                    resolvePoint(
+                      point.proposedBy === "assistant"
+                        ? "skipped"
+                        : "keptOriginal",
+                    ),
+                }
+              : undefined
+          }
+          onSave={() => fail(controller, controller.flush)}
+          onBlur={() => fail(controller, controller.flush)}
+        />
+      ) : workflow.viewingStep === "assessment" ? (
+        <ReviewerAssessment controller={controller} />
+      ) : (
+        <ReviewerOutputs
+          controller={controller}
+          overlayInset={showDrawer && !fullChat ? drawerInset : 0}
+          onRegenerate={() =>
+            workflow.outputs?.edited || controller.outputDirty
+              ? setReplaceDialog(true)
+              : fail(controller, () => controller.generate())
+          }
+        />
+      )}
+    </div>
+  );
   return (
     <>
       <div
         className="flex h-full min-h-0 flex-col"
         data-review-step={workflow?.viewingStep}
         data-reviewer-editor-workspace="true"
+        data-reviewer-chat-mode={nano ? "nano" : drawerMode}
       >
         {headerHost === undefined ? (
           hasEditorToolbar ? (
@@ -798,7 +1376,7 @@ export function ReviewerWorkflowPanel({
           )
         ) : headerHost ? (
           createPortal(
-            hasEditorToolbar ? (
+            hasEditorToolbar || fullChat ? (
               header
             ) : (
               <WorkspacePanelHeader
@@ -811,6 +1389,11 @@ export function ReviewerWorkflowPanel({
             headerHost,
           )
         ) : null}
+        {fullChat && !hasEditorToolbar && (
+          <WorkspacePanelHeader actionsLabel="Review">
+            {documentTitle}
+          </WorkspacePanelHeader>
+        )}
         {error && (
           <div
             role="alert"
@@ -828,263 +1411,37 @@ export function ReviewerWorkflowPanel({
           </div>
         )}
         <div className="relative min-h-0 flex-1">
-          <div
-            className="flex h-full min-h-0 flex-col"
-            style={{ paddingBottom: isSummary ? 0 : drawerInset }}
-          >
-            {!workflow ? (
-              <div className="m-auto p-5 text-muted-foreground text-sm">
-                {controller.loading ? (
-                  "Loading review…"
-                ) : (
-                  <Button
-                    variant="outline"
-                    onClick={() => fail(controller, controller.reload)}
-                  >
-                    Retry
-                  </Button>
-                )}
-              </div>
-            ) : isTextStep ? (
-              <>
-                {!isSummary && (
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
-                    {workflow && multiStep(workflow.viewingStep) && (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label="New point"
-                        disabled={busy}
-                        onClick={() => fail(controller, controller.newPoint)}
-                      >
-                        <PlusIcon />
-                      </Button>
-                    )}
-                    {!resolved &&
-                      !proposal &&
-                      !point?.aiResponse &&
-                      !point?.proposedText && (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={busy || !draft.text.trim()}
-                          onClick={() => resolvePoint("keptOriginal")}
-                        >
-                          Keep original
-                        </Button>
-                      )}
-                    {point && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={editPoint}
-                      >
-                        Edit point
-                      </Button>
-                    )}
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={busy || !draft.dirty}
-                      onClick={() => fail(controller, controller.flush)}
-                    >
-                      Save changes
-                    </Button>
-                  </div>
-                )}
-                <MarkdownEditor
-                  key={controller.documentKey}
-                  workspace
-                  ariaLabel="Review point"
-                  placeholder={step?.prompt}
-                  value={documentText}
-                  onChange={controller.setPointText}
-                  disabled={busy || (!isSummary && (resolved || proposal))}
-                  overlayInset={isSummary && showDrawer ? drawerInset : 0}
-                  review={
-                    summaryDiscussion && point?.proposedText && !resolved
-                      ? {
-                          id: `${point.id}:${point.revision}`,
-                          filename: "summary.md",
-                          original: point.originalText,
-                          proposed: point.proposedText,
-                          disabled: busy,
-                          onAccept: () => resolvePoint("accepted"),
-                          onReject: () => resolvePoint("keptOriginal"),
-                        }
-                      : undefined
-                  }
-                  onSave={() => fail(controller, controller.flush)}
-                  onBlur={() => fail(controller, controller.flush)}
-                />
-              </>
-            ) : workflow.viewingStep === "assessment" ? (
-              <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
-                <ReviewerAssessment controller={controller} />
-              </div>
-            ) : (
-              <ReviewerOutputs
-                controller={controller}
-                onRegenerate={() =>
-                  workflow.outputs?.edited || controller.outputDirty
-                    ? setReplaceDialog(true)
-                    : fail(controller, () => controller.generate())
-                }
-              />
+          {editorContent}
+          {fullChat &&
+            fullChatHost &&
+            chatController &&
+            createPortal(
+              <ChatWorkspacePaneSurface
+                embedded
+                composerTransferPhase={panelTransferPhase}
+                forceHideComposer={hidePanelComposer}
+                header={null}
+                messages={chatController.messages}
+                composer={chatController.composer({
+                  open: true,
+                  showMessages: true,
+                  sessionsInHeader: false,
+                })}
+                displayControl={displayControl}
+              />,
+              fullChatHost,
             )}
-          </div>
-          {showDrawer && workflow && (
+          {showDrawer && workflow && !fullChat && (
             <AgentChatDrawer
+              nano={nano}
+              composerTransferPhase={drawerTransferPhase}
               open={drawerOpen}
-              onOpenChange={(open) => saveDrawer(open)}
+              onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
               preferredHeight={drawerHeight}
-              onHeightChange={(height) => saveDrawer(drawerOpen, height)}
+              onHeightChange={(height) => saveDrawer(drawerMode, height)}
               onOccupiedHeightChange={setDrawerInset}
-              displayControl={
-                <ChatDisplayControl
-                  mode={drawerOpen ? "half" : "mini"}
-                  modes={["mini", "half"]}
-                  onChange={(mode) => saveDrawer(mode === "half")}
-                />
-              }
-              controller={{
-                contentKey: `${workflow.reviewId}:${draft.pointId ?? draft.step}`,
-                header: ({ open }) =>
-                  open ? (
-                    <div className="truncate border-b px-3 pb-2 text-muted-foreground text-xs">
-                      {documentTitle} · Discussion
-                    </div>
-                  ) : null,
-                messages: (
-                  <ChatMessages
-                    items={items}
-                    sessionKey={`${workflow.reviewId}:${draft.step}`}
-                    footer={
-                      <>
-                        {running && !controller.stream && (
-                          <div
-                            role="status"
-                            className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
-                          >
-                            <LoaderCircleIcon className="size-3.5 animate-spin" />
-                            Reading and discussing…
-                          </div>
-                        )}
-                        {controller.splitPoints && (
-                          <div className="space-y-3 py-3">
-                            <p className="font-medium text-sm">
-                              Review the split
-                            </p>
-                            <ol className="list-decimal space-y-2 pl-5 text-sm">
-                              {controller.splitPoints.map((text, index) => (
-                                <li key={`${index}-${text}`}>{text}</li>
-                              ))}
-                            </ol>
-                            <div className="flex gap-2">
-                              <Button
-                                size="xs"
-                                onClick={() =>
-                                  fail(controller, controller.useSplitPoints)
-                                }
-                              >
-                                Use these points
-                              </Button>
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                onClick={controller.dismissSplit}
-                              >
-                                Keep as one
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    }
-                  />
-                ),
-                composer: ({ open }) => (
-                  <ChatComposer
-                    controller={{
-                      promptBar: prompts.length ? (
-                        <div
-                          className={cn("relative mb-2", !open && "h-[30px]")}
-                        >
-                          <PromptSuggestions
-                            compact={!open}
-                            compactExpanded={promptsPinned || promptsExpanded}
-                            controller={{
-                              prompts,
-                              folded: !promptsPinned && !promptsExpanded,
-                              pinned: promptsPinned,
-                              setExpanded: setPromptsExpanded,
-                              setPinned: setPromptsPinned,
-                              unavailable: promptUnavailable,
-                              send: sendPrompt,
-                            }}
-                          />
-                        </div>
-                      ) : undefined,
-                      value: controller.discussionText,
-                      onChange: controller.setDiscussionText,
-                      onSubmit: () => ask("discuss"),
-                      onStop: () => fail(controller, controller.cancel),
-                      onBlur: () => fail(controller, controller.flush),
-                      label: "Review message",
-                      mini: !open,
-                      inputDisabled: !isTextStep || !point,
-                      placeholder: isTextStep
-                        ? !point ||
-                          (!isSummary &&
-                            draft.text !== submittedPointText(point))
-                          ? isSummary
-                            ? "Check your summary first…"
-                            : "Get feedback on your draft first…"
-                          : "Discuss this point…"
-                        : "Select a point to discuss…",
-                      busy: !!running,
-                      disabled:
-                        busy ||
-                        !agent.ready ||
-                        !isTextStep ||
-                        !point ||
-                        !submittedPointText(point) ||
-                        (!isSummary &&
-                          (draft.text !== submittedPointText(point) ||
-                            resolved ||
-                            draft.dirty)),
-                      focusKey,
-                      controls: <ChatModelPicker {...agent.picker} />,
-                      notice: !agent.ready ? (
-                        <div className="mb-2 text-muted-foreground text-xs">
-                          {agent.checking ? (
-                            "Loading assistant…"
-                          ) : (
-                            <>
-                              {agent.error ?? "Choose an available assistant."}{" "}
-                              <button
-                                type="button"
-                                className="underline"
-                                onClick={() =>
-                                  fail(controller, () =>
-                                    invoke("open_settings_window", {
-                                      section: "agent",
-                                      provider: agent.selection.provider,
-                                    }),
-                                  )
-                                }
-                              >
-                                Settings
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      ) : undefined,
-                    }}
-                  />
-                ),
-              }}
+              displayControl={displayControl}
+              controller={chatController!}
             />
           )}
         </div>
@@ -1125,127 +1482,175 @@ function ReviewerAssessment({
   controller: ReviewerWorkflowController;
 }) {
   const workflow = controller.workflow!;
-  const [dimensions, setDimensions] = useState<ReviewDimension[] | null>(null);
+  const [dimensions, setDimensions] = useState<ReviewDimension[]>(() =>
+    structuredClone(workflow.dimensions),
+  );
+  useEffect(
+    () => setDimensions(structuredClone(workflow.dimensions)),
+    [workflow.dimensions],
+  );
+  const setup =
+    controller.assessmentSection === "scales" ||
+    !workflow.dimensions.some(
+      (item) => item.id === controller.assessmentSection,
+    );
   return (
-    <div className="space-y-5">
-      <div className="flex items-center gap-2">
-        <p className="min-w-0 flex-1 text-muted-foreground text-sm">
-          Your assessment and confidence.
-        </p>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Configure assessment"
-          onClick={() => setDimensions(structuredClone(workflow.dimensions))}
-        >
-          <Settings2Icon className="size-3.5" />
-        </Button>
-      </div>
-      {workflow.dimensions.map((dimension) => {
-        const score = controller.scores.find(
-          (score) => score.dimensionId === dimension.id,
-        );
-        return (
-          <div key={dimension.id} className="space-y-2">
-            <div className="flex items-center gap-3">
-              <label
-                htmlFor={`score-${dimension.id}`}
-                className="flex-1 font-medium text-sm"
-              >
-                {dimension.label}
-              </label>
-              <Select
-                value={score ? String(score.value) : ""}
-                onValueChange={(value) =>
-                  controller.setScores(
-                    value === "clear"
-                      ? controller.scores.filter(
-                          (item) => item.dimensionId !== dimension.id,
-                        )
-                      : [
-                          ...controller.scores.filter(
-                            (item) => item.dimensionId !== dimension.id,
-                          ),
-                          {
-                            dimensionId: dimension.id,
-                            value: Number(value),
-                            rationale: score?.rationale ?? "",
-                          },
-                        ],
-                  )
-                }
-              >
-                <SelectTrigger
-                  id={`score-${dimension.id}`}
-                  aria-label={`${dimension.label} score`}
-                  className="h-8 w-28"
-                >
-                  <SelectValue placeholder="Choose" />
-                </SelectTrigger>
-                <SelectContent>
-                  {score && <SelectItem value="clear">Clear score</SelectItem>}
-                  {Array.from(
-                    { length: dimension.max - dimension.min + 1 },
-                    (_, index) => index + dimension.min,
-                  ).map((value) => (
-                    <SelectItem key={value} value={String(value)}>
-                      {value}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {dimension.description && (
-              <p className="text-muted-foreground text-xs">
-                {dimension.description}
-              </p>
-            )}
-            <Textarea
-              aria-label={`${dimension.label} rationale`}
-              placeholder="Your rationale…"
-              disabled={!score}
-              value={score?.rationale ?? ""}
-              onChange={(event) =>
-                controller.setScores(
-                  controller.scores.map((item) =>
-                    item.dimensionId === dimension.id
-                      ? { ...item, rationale: event.target.value }
-                      : item,
-                  ),
-                )
-              }
-              onBlur={() => fail(controller, controller.flush)}
-            />
+    <div className="flex min-h-0 flex-1 flex-col" data-review-assessment>
+      <WorkspacePanelHeader
+        actionsLabel="Assessment"
+        overflowContent={
+          <DropdownMenuItem
+            onSelect={() =>
+              fail(controller, () =>
+                controller.selectAssessmentSection("scales"),
+              )
+            }
+          >
+            <Settings2Icon className="size-4" />
+            Configure assessment
+          </DropdownMenuItem>
+        }
+      >
+        <span className={WORKSPACE_TITLE_CLASS_NAME}>
+          {setup
+            ? "Set scales"
+            : workflow.dimensions.find(
+                (item) => item.id === controller.assessmentSection,
+              )?.label}
+        </span>
+      </WorkspacePanelHeader>
+      {!setup && (
+        <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto px-5 py-6">
+          <div className="mx-auto h-full max-w-3xl">
+            {workflow.dimensions
+              .filter((item) => item.id === controller.assessmentSection)
+              .map((dimension) => {
+                const score = controller.scores.find(
+                  (item) => item.dimensionId === dimension.id,
+                );
+                const values = Array.from(
+                  { length: dimension.max - dimension.min + 1 },
+                  (_, index) => index + dimension.min,
+                );
+                const selectScore = (value: string) =>
+                  controller.setScores([
+                    ...controller.scores.filter(
+                      (item) => item.dimensionId !== dimension.id,
+                    ),
+                    {
+                      dimensionId: dimension.id,
+                      value: value === "clear" ? null : Number(value),
+                      rationale: score?.rationale ?? "",
+                    },
+                  ]);
+                return (
+                  <section
+                    key={dimension.id}
+                    className="flex h-full min-h-[360px] flex-col gap-4"
+                    aria-label={dimension.label}
+                  >
+                    <div className="space-y-1">
+                      <h3 className="font-semibold text-base">
+                        {dimension.label}
+                      </h3>
+                      <p className="text-muted-foreground text-sm">
+                        {dimension.description ||
+                          `Score: ${dimension.min}–${dimension.max}`}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {values.length <= 11 ? (
+                        <div
+                          role="group"
+                          aria-label={`${dimension.label} score`}
+                          className="flex min-w-0 flex-wrap overflow-hidden rounded-md border"
+                        >
+                          {values.map((value) => (
+                            <Button
+                              key={value}
+                              variant="ghost"
+                              size="sm"
+                              aria-pressed={score?.value === value}
+                              className={cn(
+                                "h-9 min-w-8 flex-1 rounded-none border-r px-2 last:border-r-0",
+                                score?.value === value &&
+                                  "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground",
+                              )}
+                              onClick={() => selectScore(String(value))}
+                            >
+                              {value}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : (
+                        <Select
+                          value={
+                            score?.value != null ? String(score.value) : ""
+                          }
+                          onValueChange={selectScore}
+                        >
+                          <SelectTrigger
+                            aria-label={`${dimension.label} score`}
+                            className="h-9 w-28"
+                          >
+                            <SelectValue placeholder="Choose" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {values.map((value) => (
+                              <SelectItem key={value} value={String(value)}>
+                                {value}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                      {score?.value != null && (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Clear ${dimension.label} score`}
+                          onClick={() => selectScore("clear")}
+                        >
+                          <XIcon className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                    <div className="flex min-h-0 flex-1 flex-col gap-2">
+                      <p className="font-medium text-sm">Rationale</p>
+                      <div className="min-h-[220px] flex-1 overflow-hidden rounded-lg border">
+                        <MarkdownEditor
+                          workspace
+                          ariaLabel={`${dimension.label} rationale`}
+                          placeholder="Your rationale…"
+                          value={score?.rationale ?? ""}
+                          onChange={(rationale) =>
+                            controller.setScores([
+                              ...controller.scores.filter(
+                                (item) => item.dimensionId !== dimension.id,
+                              ),
+                              {
+                                dimensionId: dimension.id,
+                                value: score?.value ?? null,
+                                rationale,
+                              },
+                            ])
+                          }
+                          onBlur={() => fail(controller, controller.flush)}
+                          onSave={() => fail(controller, controller.flush)}
+                        />
+                      </div>
+                    </div>
+                  </section>
+                );
+              })}
           </div>
-        );
-      })}
-      {!workflow.dimensions.every((dimension) =>
-        controller.scores.some((score) => score.dimensionId === dimension.id),
-      ) && (
-        <p className="text-muted-foreground text-xs">
-          Choose a score for each dimension to continue.
-        </p>
+        </div>
       )}
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => fail(controller, controller.flush)}
-      >
-        Save assessment
-      </Button>
-      <Dialog
-        open={!!dimensions}
-        onOpenChange={(open) => {
-          if (!open) setDimensions(null);
-        }}
-      >
-        <DialogContent size="wide">
-          <DialogHeader>
-            <DialogTitle>Assessment dimensions</DialogTitle>
-            <DialogDescription>
-              Choose the dimensions and score ranges for your review.
-            </DialogDescription>
-          </DialogHeader>
+      {setup && (
+        <div className="app-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+          <p className="text-muted-foreground text-sm">
+            Set the score ranges and meanings for this review.
+          </p>
           <div className="app-scrollbar max-h-[55vh] space-y-4 overflow-y-auto">
             {dimensions?.map((dimension, index) => (
               <div className="space-y-2" key={dimension.id}>
@@ -1343,28 +1748,26 @@ function ReviewerAssessment({
             <PlusIcon className="size-3.5" />
             Add dimension
           </Button>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setDimensions(null)}>
-              Cancel
-            </Button>
+          <div className="flex justify-end">
             <Button
               onClick={() =>
                 fail(controller, async () => {
-                  await controller.configure(dimensions!);
-                  setDimensions(null);
+                  await controller.configure(dimensions);
+                  if (dimensions[0])
+                    await controller.selectAssessmentSection(dimensions[0].id);
                 })
               }
             >
-              Save dimensions
+              Apply scales
             </Button>
-          </DialogFooter>
+          </div>
           {controller.error && (
             <p role="alert" className="text-destructive text-xs">
               {controller.error}
             </p>
           )}
-        </DialogContent>
-      </Dialog>
+        </div>
+      )}
     </div>
   );
 }
@@ -1372,11 +1775,13 @@ function ReviewerAssessment({
 function ReviewerOutputs({
   controller,
   onRegenerate,
+  overlayInset,
 }: {
   controller: ReviewerWorkflowController;
   onRegenerate: () => void;
+  overlayInset: number;
 }) {
-  const [kind, setKind] = useState<"review" | "trace">("review");
+  const kind = controller.outputKind;
   const output = controller.outputs;
   const stale = controller.workflow?.outputs?.stale;
   if (!output)
@@ -1396,29 +1801,59 @@ function ReviewerOutputs({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {stale && (
-        <p
-          role="status"
-          className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm"
-        >
+        <p role="status" className="sr-only">
           Your decisions changed. Regenerate to include them before exporting.
         </p>
       )}
-      <Tabs
-        value={kind}
-        onValueChange={(value) => setKind(value as "review" | "trace")}
-      >
-        <TabsList className="w-full">
-          <TabsTrigger value="review" className="flex-1">
-            Review
-          </TabsTrigger>
-          <TabsTrigger value="trace" className="flex-1">
-            Deliberation trace
-          </TabsTrigger>
-        </TabsList>
-      </Tabs>
       <MarkdownEditor
         key={kind}
         workspace
+        overlayInset={overlayInset}
+        trailingContent={
+          <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
+            <Hint
+              content={
+                stale
+                  ? "Regenerate before exporting"
+                  : `Export ${kind === "review" ? "review" : "trace"}`
+              }
+            >
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label={`Export ${kind === "review" ? "review" : "trace"}`}
+                disabled={stale || !!controller.saving || !!controller.acting}
+                onClick={() =>
+                  fail(controller, () => controller.exportOutput(kind))
+                }
+              >
+                <DownloadIcon className="size-3.5" />
+                Export
+              </Button>
+            </Hint>
+            <Hint
+              content={
+                stale
+                  ? "Decisions changed. Regenerate to update."
+                  : "Regenerate"
+              }
+            >
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label="Regenerate"
+                className={cn(
+                  stale && "bg-amber-700 text-white hover:bg-amber-800",
+                )}
+                disabled={!!controller.acting}
+                onClick={onRegenerate}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                Regenerate
+              </Button>
+            </Hint>
+          </div>
+        }
         ariaLabel={
           kind === "review" ? "Review output" : "Deliberation trace output"
         }
@@ -1427,26 +1862,6 @@ function ReviewerOutputs({
         onBlur={() => fail(controller, controller.flush)}
         onSave={() => fail(controller, controller.flush)}
       />
-      <div className="flex shrink-0 flex-wrap gap-2 border-t p-2">
-        <Button
-          size="sm"
-          disabled={stale || controller.saving || controller.acting}
-          onClick={() => fail(controller, () => controller.exportOutput(kind))}
-        >
-          <DownloadIcon className="size-3.5" />
-          Export {kind === "review" ? "review" : "trace"}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => fail(controller, controller.flush)}
-        >
-          Save changes
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onRegenerate}>
-          Regenerate
-        </Button>
-      </div>
     </div>
   );
 }

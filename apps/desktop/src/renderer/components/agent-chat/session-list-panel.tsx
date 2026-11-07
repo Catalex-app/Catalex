@@ -1,3 +1,8 @@
+import {
+  SidebarRowConfirmation,
+  SIDEBAR_CONFIRM_SHIFT as SESSION_CONFIRM_SHIFT,
+} from "../workspace/sidebar-row-confirmation";
+import type { SessionNavigationController } from "./session-selector";
 import { toast } from "sonner";
 import { Hint } from "@/components/ui/tooltip";
 import { useSessionHistoryRefresh } from "@/hooks/use-session-history-refresh";
@@ -43,9 +48,6 @@ import { createLogger } from "@/lib/debug/logger";
 import { cn } from "@/lib/utils";
 
 const log = createLogger("session-list-panel");
-const SESSION_ACTION_WIDTH = 32;
-const SESSION_CONFIRM_WIDTH = 132;
-const SESSION_CONFIRM_SHIFT = SESSION_CONFIRM_WIDTH - SESSION_ACTION_WIDTH;
 const SESSION_SECTION_TRANSITION_MS = 180;
 
 interface SharedSessionInfo {
@@ -111,6 +113,7 @@ function providerBubbleColor(provider: ChatProvider): string {
 }
 
 export function SessionListPanel({
+  controller,
   className,
   collapsible = false,
   collapsed = false,
@@ -118,15 +121,18 @@ export function SessionListPanel({
   active = true,
 }: {
   className?: string;
+  controller?: SessionNavigationController;
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   active?: boolean;
 }) {
   const bodyRef = useCollapsedSidebarBody(collapsed);
-  const [sessions, setSessions] = useState<SharedSessionInfo[]>([]);
+  const [authorSessions, setSessions] = useState<SharedSessionInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [isResolvingSession, setIsResolvingSession] = useState(false);
+  const [authorResolvingSession, setIsResolvingSession] = useState(false);
+  const sessions = controller?.sessions ?? authorSessions;
+  const isResolvingSession = controller?.busy ?? authorResolvingSession;
   const [showArchived, setShowArchived] = useState(false);
   const [archiveChoice, setArchiveChoice] = useState<ArchiveChoiceState | null>(
     null,
@@ -147,11 +153,12 @@ export function SessionListPanel({
   );
   const resumeSession = useAgentChatStore((s) => s.resumeSession);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
-  const activeSharedSessionId =
-    tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null;
+  const activeSharedSessionId = controller
+    ? controller.selectedId
+    : (tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null);
 
   const loadSessions = useCallback(async () => {
-    if (!projectRoot) return;
+    if (controller || !projectRoot) return;
     setIsLoading(true);
     try {
       const result = await invoke<SharedSessionInfo[]>("list_shared_sessions", {
@@ -164,9 +171,13 @@ export function SessionListPanel({
     } finally {
       setIsLoading(false);
     }
-  }, [projectRoot]);
+  }, [projectRoot, controller]);
 
-  useSessionHistoryRefresh(projectRoot, loadSessions, active);
+  useSessionHistoryRefresh(
+    controller ? null : projectRoot,
+    loadSessions,
+    active,
+  );
 
   // Refresh when a new live conversation is first persisted, not on each token.
   const liveSessionIds = tabs
@@ -214,6 +225,10 @@ export function SessionListPanel({
   const handleSelectSession = useCallback(
     async (session: SharedSessionInfo, popOut = false) => {
       if (isResolvingSession) return;
+      if (controller) {
+        controller.onSelect(session.shared_session_id);
+        return;
+      }
       if (!popOut && session.shared_session_id === activeSharedSessionId)
         return;
       if (popOut && session.archived) return;
@@ -292,6 +307,7 @@ export function SessionListPanel({
       }
     },
     [
+      controller,
       activeSharedSessionId,
       isResolvingSession,
       resumeSessionInNewTab,
@@ -307,12 +323,13 @@ export function SessionListPanel({
 
   const handleNewChat = useCallback(() => {
     if (isResolvingSession) return;
-    requestNewChat();
-  }, [isResolvingSession, requestNewChat]);
+    if (controller) controller.onNew();
+    else requestNewChat();
+  }, [controller, isResolvingSession, requestNewChat]);
 
   const handleArchiveToggle = useCallback(
     async (session: SharedSessionInfo, archived: boolean) => {
-      if (!projectRoot) return;
+      if (controller || !projectRoot) return;
       try {
         const chat = useAgentChatStore.getState();
         const existing = chat.tabs.find(
@@ -362,7 +379,7 @@ export function SessionListPanel({
         toast.error(`Could not update archive: ${String(err)}`);
       }
     },
-    [projectRoot],
+    [projectRoot, controller],
   );
 
   const confirmArchiveToggle = useCallback(async () => {
@@ -392,6 +409,7 @@ export function SessionListPanel({
                 size="icon"
                 className="size-5"
                 aria-label="Refresh"
+                hidden={!!controller}
                 onClick={() => void loadSessions()}
               >
                 <RefreshCwIcon
@@ -453,6 +471,7 @@ export function SessionListPanel({
                       <ContextMenuTrigger
                         asChild
                         disabled={
+                          !!controller ||
                           !(
                             window.catalex ||
                             (import.meta.env.DEV && browserHarness())
@@ -489,7 +508,9 @@ export function SessionListPanel({
                               <MessagesSquareIcon
                                 className={cn(
                                   "size-3.5 shrink-0",
-                                  providerBubbleColor(provider),
+                                  controller
+                                    ? "text-muted-foreground"
+                                    : providerBubbleColor(provider),
                                 )}
                                 aria-hidden="true"
                               />
@@ -508,96 +529,23 @@ export function SessionListPanel({
                               {formatRelativeTime(session.last_modified)}
                             </span>
                           </button>
-                          <Hint content="Archive chat">
-                            <button
-                              type="button"
-                              className="absolute top-1/2 right-2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0"
-                              data-hidden={isArchiveConfirmOpen}
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setArchiveChoice({
-                                  sharedSessionId: session.shared_session_id,
-                                  nextArchived: true,
-                                });
-                              }}
-                              aria-label="Archive chat"
-                            >
-                              <ArchiveIcon className="size-3.5" />
-                            </button>
-                          </Hint>
-                          <div
-                            className={cn(
-                              "absolute inset-y-0 right-0 z-10 w-[132px] overflow-hidden",
-                              isArchiveConfirmOpen
-                                ? "pointer-events-auto"
-                                : "pointer-events-none",
-                            )}
-                            style={{
-                              transform: isArchiveConfirmOpen
-                                ? "translateX(0)"
-                                : `translateX(${SESSION_CONFIRM_SHIFT}px)`,
-                              transition: "transform 200ms",
-                            }}
-                          >
-                            <div
-                              className={cn(
-                                "absolute inset-y-0 right-0 flex w-[132px] items-center justify-end gap-2.5 px-2",
-                                isArchiveConfirmOpen
-                                  ? "border-l bg-muted/30"
-                                  : "border-l-0 bg-transparent",
-                              )}
-                            >
-                              <span
-                                className={cn(
-                                  "font-medium text-muted-foreground text-xs transition-opacity duration-150",
-                                  isArchiveConfirmOpen
-                                    ? "opacity-100"
-                                    : "opacity-0",
-                                )}
-                              >
-                                Archive?
-                              </span>
-                              <div
-                                className={cn(
-                                  "flex items-center gap-1 transition-opacity duration-150",
-                                  isArchiveConfirmOpen
-                                    ? "opacity-100"
-                                    : "opacity-0",
-                                )}
-                              >
-                                <Hint content="Confirm archive">
-                                  <Button
-                                    size="sm"
-                                    className="h-6 w-6 p-0"
-                                    aria-label="Confirm archive"
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void confirmArchiveToggle();
-                                    }}
-                                  >
-                                    <CheckIcon className="size-3.5 text-white dark:text-black" />
-                                  </Button>
-                                </Hint>
-                                <Hint content="Cancel archive">
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-6 w-6 p-0"
-                                    aria-label="Cancel archive"
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setArchiveChoice(null);
-                                    }}
-                                  >
-                                    <XIcon className="size-3.5" />
-                                  </Button>
-                                </Hint>
-                              </div>
-                            </div>
-                          </div>
+                          <SidebarRowConfirmation
+                            open={isArchiveConfirmOpen}
+                            hidden={!!controller}
+                            label="Archive chat"
+                            question="Archive?"
+                            confirmLabel="Confirm archive"
+                            cancelLabel="Cancel archive"
+                            icon={<ArchiveIcon className="size-3.5" />}
+                            onReveal={() =>
+                              setArchiveChoice({
+                                sharedSessionId: session.shared_session_id,
+                                nextArchived: true,
+                              })
+                            }
+                            onConfirm={() => void confirmArchiveToggle()}
+                            onCancel={() => setArchiveChoice(null)}
+                          />
                         </div>
                       </ContextMenuTrigger>
                       <ContextMenuContent aria-label="Chat session actions">
@@ -674,7 +622,9 @@ export function SessionListPanel({
                                   <MessagesSquareIcon
                                     className={cn(
                                       "size-3.5 shrink-0",
-                                      providerBubbleColor(provider),
+                                      controller
+                                        ? "text-muted-foreground"
+                                        : providerBubbleColor(provider),
                                     )}
                                     aria-hidden="true"
                                   />

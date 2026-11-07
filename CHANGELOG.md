@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Refine reviewer stages with separate conversations per stage, shared author chat layouts and workspace transitions, autosaving point and feedback editors, sidebar point creation and deletion, and separate assessment steps. Split review and deliberation-trace views and highlight regeneration when the output is out of date.
 - Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and editable review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
 - Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Recent Projects.
 ## [0.2.0]

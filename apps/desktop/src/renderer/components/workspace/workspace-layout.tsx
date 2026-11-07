@@ -1,3 +1,8 @@
+import {
+  runWorkspaceChatTransfer,
+  type ComposerTransferPhase,
+  COMPOSER_TRANSFER_TARGET_ENTER_MS,
+} from "./workspace-chat-transfer";
 import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "./editor/editor-toolbar";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
@@ -114,15 +119,6 @@ import {
 
 type SyncNavigationDirection = "to-editor" | "to-pdf" | "to-preview";
 type WorkspaceColumnId = "chat" | "editor" | "incoming" | "pdf";
-type ComposerTransferPhase =
-  | "idle"
-  | "drawer_exit"
-  | "panel_exit"
-  | "panel_tv_exit"
-  | "panel_enter_prep"
-  | "panel_enter"
-  | "drawer_enter_prep"
-  | "drawer_enter";
 const DEFAULT_HANDOFF_LAYOUT: [number, number] = [50, 50];
 const SIDECAR_MODE_LAYOUT: [number, number] = [0, 100];
 const WORKSPACE_COLUMN_ORDER: WorkspaceColumnId[] = [
@@ -173,9 +169,6 @@ const BACK_MORPH_EASE = "cubic-bezier(0.2, 0.9, 0.25, 1)";
 const DRAWER_EXIT_DURATION_MS = 180;
 const DRAWER_REVEAL_MS = 240;
 const PANEL_TV_EXIT_MS = 220;
-const COMPOSER_TRANSFER_SOURCE_EXIT_MS = 180;
-const COMPOSER_TRANSFER_REVERSE_SOURCE_EXIT_MS = 180;
-const COMPOSER_TRANSFER_TARGET_ENTER_MS = 210;
 const DRAWER_ANCHOR_STABILIZE_FRAMES = 2;
 const DRAWER_ANCHOR_STABILIZE_FRAME_CAP = 6;
 const DRAWER_ANCHOR_STABILIZE_TIMEOUT_MS = 120;
@@ -1367,70 +1360,28 @@ function ProjectWorkspaceLayout() {
     [updateDrawerAnchor],
   );
 
-  const runDrawerToWorkspaceComposerTransfer = useCallback(
-    (onModeSwitch: () => void) => {
-      const token = composerTransferTokenRef.current + 1;
-      composerTransferTokenRef.current = token;
+  const runChatComposerTransfer = useCallback(
+    (toWorkspace: boolean, onModeSwitch: () => void) => {
+      const token = ++composerTransferTokenRef.current;
       clearComposerTransferTimers();
-      setForceHidePanelComposer(false);
-      setComposerTransferPhase("drawer_exit");
-
-      const sourceExitTimer = setTimeout(() => {
-        if (composerTransferTokenRef.current !== token) return;
-        onModeSwitch();
-        setComposerTransferPhase("panel_enter_prep");
-
-        const panelPrepTimer = setTimeout(() => {
-          window.requestAnimationFrame(() => {
-            if (composerTransferTokenRef.current !== token) return;
-            setComposerTransferPhase("panel_enter");
-            const targetEnterTimer = setTimeout(() => {
-              if (composerTransferTokenRef.current !== token) return;
-              setComposerTransferPhase("idle");
-              setForceHidePanelComposer(false);
-            }, COMPOSER_TRANSFER_TARGET_ENTER_MS);
-            composerTransferTimersRef.current.push(targetEnterTimer);
-          });
-        }, WORKSPACE_PANEL_EXPAND_ANIMATION_MS);
-        composerTransferTimersRef.current.push(panelPrepTimer);
-      }, COMPOSER_TRANSFER_SOURCE_EXIT_MS);
-      composerTransferTimersRef.current.push(sourceExitTimer);
-    },
-    [clearComposerTransferTimers],
-  );
-
-  const runWorkspaceToDrawerComposerTransfer = useCallback(
-    (onModeSwitch: () => void) => {
-      const token = composerTransferTokenRef.current + 1;
-      composerTransferTokenRef.current = token;
-      clearComposerTransferTimers();
-      setForceHidePanelComposer(false);
-      setComposerTransferPhase("panel_exit");
-
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          if (composerTransferTokenRef.current !== token) return;
-          const sourceExitTimer = setTimeout(() => {
-            if (composerTransferTokenRef.current !== token) return;
-            setForceHidePanelComposer(true);
-            onModeSwitch();
-            setComposerTransferPhase("drawer_enter_prep");
-
-            const drawerPrepTimer = setTimeout(() => {
-              window.requestAnimationFrame(() => {
-                if (composerTransferTokenRef.current !== token) return;
-                runDrawerEnterWithStabilizedAnchor(token, () => {
-                  runDrawerComposerEnterTransition(token, {
-                    resyncAnchorOnComplete: false,
-                    unlockDrawerAnchorOnComplete: true,
-                  });
-                });
-              });
-            }, WORKSPACE_PANEL_EXPAND_ANIMATION_MS);
-            composerTransferTimersRef.current.push(drawerPrepTimer);
-          }, COMPOSER_TRANSFER_REVERSE_SOURCE_EXIT_MS);
-          composerTransferTimersRef.current.push(sourceExitTimer);
-        });
+      runWorkspaceChatTransfer({
+        toWorkspace,
+        current: () => composerTransferTokenRef.current === token,
+        delay: (callback, milliseconds) => {
+          composerTransferTimersRef.current.push(
+            setTimeout(callback, milliseconds),
+          );
+        },
+        phase: setComposerTransferPhase,
+        hidePanel: setForceHidePanelComposer,
+        commit: onModeSwitch,
+        enterDrawer: () =>
+          runDrawerEnterWithStabilizedAnchor(token, () => {
+            runDrawerComposerEnterTransition(token, {
+              resyncAnchorOnComplete: false,
+              unlockDrawerAnchorOnComplete: true,
+            });
+          }),
       });
     },
     [
@@ -1438,6 +1389,14 @@ function ProjectWorkspaceLayout() {
       runDrawerComposerEnterTransition,
       runDrawerEnterWithStabilizedAnchor,
     ],
+  );
+  const runDrawerToWorkspaceComposerTransfer = useCallback(
+    (onModeSwitch: () => void) => runChatComposerTransfer(true, onModeSwitch),
+    [runChatComposerTransfer],
+  );
+  const runWorkspaceToDrawerComposerTransfer = useCallback(
+    (onModeSwitch: () => void) => runChatComposerTransfer(false, onModeSwitch),
+    [runChatComposerTransfer],
   );
 
   const runWorkspaceToArtisanComposerTransfer = useCallback(

@@ -128,6 +128,8 @@ pub(crate) struct Paper {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
     pub request_id: String,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
     // The host and native dispatch overwrite this from the registered scope.
     // It validates source bytes, never selects service/storage context.
     pub project_root: String,
@@ -274,6 +276,9 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
     };
     if step >= Step::Assessment {
         return Err("Assessment and final judgments belong to the human reviewer".into());
+    }
+    if let Some(id) = &request.conversation_id {
+        workflow.conversation(step, id)?;
     }
     Ok(step)
 }
@@ -471,8 +476,9 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
     let point_context = |point: &crate::reviewer_workflow::Point, text: &str| {
         json!({
             "id":point.id, "originalText":text, "proposedBy":point.proposed_by,
-            "status":point.status, "aiResponse":point.ai_response, "proposedText":point.proposed_text,
-            "finalText":point.final_text, "discussion":point.discussion,
+            "status":point.status,
+            "finalText":point.final_text,
+            "discussion": if request.conversation_id.is_none() { serde_json::to_value(&point.discussion).unwrap_or_default() } else { json!([]) },
         })
     };
     let current = point
@@ -492,8 +498,23 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         .iter()
         .filter_map(|point| committed_point_text(point).map(|text| point_context(point, text)))
         .collect::<Vec<_>>();
+    let conversation = workflow.events.iter().filter(|event| event.kind == "agentExchange" && event.step == Some(step)
+        && request.conversation_id.as_deref().is_some_and(|id| event.detail["conversationId"].as_str() == Some(id)))
+        .map(|event| json!({"task":event.detail["task"],"response":event.detail["response"],"proposedText":event.detail["proposedText"],"error":event.detail["error"]})).collect::<Vec<_>>();
+    let accepted_content = workflow
+        .steps
+        .iter()
+        .flat_map(|data| {
+            data.points.iter().filter_map(move |point| {
+                point
+                    .final_text
+                    .as_ref()
+                    .map(|text| json!({"step": data.id, "text":text}))
+            })
+        })
+        .collect::<Vec<_>>();
     serde_json::to_string(
-        &json!({"operation": request.operation, "step": step, "stepLabel": step.label(),
+        &json!({"conversation": conversation, "acceptedContent": accepted_content, "operation": request.operation, "step": step, "stepLabel": step.label(),
         "task": task_message(request, workflow, step)?,
         "currentPoint": current, "existingPoints": committed,
         "humanInputToSplit": if request.operation == Operation::Split {request.text.as_deref()} else {None},
@@ -887,7 +908,7 @@ pub(crate) async fn start(
         Action::RecordExchange {
             step,
             point_id: request.point_id.clone(),
-            detail: json!({"requestId": request.request_id, "task": task,
+            detail: json!({"conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
             "response": text, "error": error, "system": system_prompt(&request), "context": prompt, "evidenceIds": evidence_ids, "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()), "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(), "pointIds": current.steps.iter().flat_map(|data| data.points.iter()).filter(|point| !workflow.steps.iter().flat_map(|data| data.points.iter()).any(|previous| previous.id == point.id)).map(|point| point.id.clone()).collect::<Vec<_>>()}),
         },
     )?;
@@ -953,6 +974,7 @@ mod tests {
         .unwrap();
         let point = &workflow.steps[0].points[0];
         let request = Request {
+            conversation_id: None,
             request_id: uuid::Uuid::new_v4().to_string(),
             reviewer_prompt: "Review only the submitted point using the supplied paper.".into(),
             project_root: source.to_string_lossy().into_owned(),
@@ -993,6 +1015,43 @@ mod tests {
     }
 
     #[test]
+    fn fresh_conversations_do_not_inherit_other_chat_history() {
+        let (_dir, window, mut request, mut workflow) = fixture();
+        workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::NewConversation {
+                step: Step::Summary,
+            },
+        )
+        .unwrap();
+        let first = workflow.steps[0].selected_conversation_id.clone().unwrap();
+        workflow = reviewer_workflow::update(&window.service, workflow.revision, Action::RecordExchange {
+            step: Step::Summary, point_id: request.point_id.clone(),
+            detail: json!({"conversationId": first, "task":"PRIVATE_OLD_QUESTION", "response":"PRIVATE_OLD_ANSWER"}),
+        }).unwrap();
+        request.conversation_id = Some(first);
+        assert!(build_prompt(&request, &workflow, Step::Summary)
+            .unwrap()
+            .contains("PRIVATE_OLD_ANSWER"));
+        workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::NewConversation {
+                step: Step::Summary,
+            },
+        )
+        .unwrap();
+        request.conversation_id = workflow.steps[0].selected_conversation_id.clone();
+        let prompt = build_prompt(&request, &workflow, Step::Summary).unwrap();
+        assert!(!prompt.contains("PRIVATE_OLD"));
+        assert!(prompt.contains("The paper proposes a method."));
+        assert!(prompt.contains("three independent datasets"));
+        request.conversation_id = Some("foreign-stage-chat".into());
+        assert!(validate_request(&request, &workflow).is_err());
+    }
+
+    #[test]
     fn transcript_tasks_match_actual_request() {
         let (_dir, window, mut request, mut workflow) = fixture();
         workflow.steps[0].points[0].submitted_text =
@@ -1021,7 +1080,13 @@ mod tests {
         )
         .unwrap();
         let reloaded = reviewer_workflow::load(&window.service).unwrap();
-        assert_eq!(reloaded.events.last().unwrap().detail, detail);
+        let mut recorded = reloaded.events.last().unwrap().detail.clone();
+        assert!(recorded
+            .as_object_mut()
+            .unwrap()
+            .remove("conversationId")
+            .is_some());
+        assert_eq!(recorded, detail);
         assert!(reloaded.steps[0].points[0].ai_response.is_empty());
     }
 

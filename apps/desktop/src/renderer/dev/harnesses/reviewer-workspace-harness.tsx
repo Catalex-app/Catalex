@@ -24,7 +24,9 @@ export function ReviewerWorkspaceHarness() {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;
     const previousInvoke = harness.invoke;
-    const fixture = createReviewerWorkflowFixture();
+    const fixture = createReviewerWorkflowFixture({
+      demo: new URLSearchParams(window.location.search).get("demo") === "all",
+    });
     window.__reviewerHarness = fixture;
     const project: ReviewerProject = {
       id: "reviewer-project-fixture",

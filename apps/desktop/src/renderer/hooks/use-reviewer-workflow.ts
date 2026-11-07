@@ -47,6 +47,33 @@ export function useReviewerWorkflow(
   const [workflow, setWorkflow] = useState<ReviewWorkflow | null>(null);
   const current = useRef<ReviewWorkflow | null>(null);
   const summaryView = workflow?.summary.view ?? "writing";
+  const [outputKind, setOutputKind] = useState<"review" | "trace">("review");
+  useEffect(() => {
+    if (!workflow?.reviewId) return;
+    try {
+      setOutputKind(
+        localStorage.getItem(`catalex-review-output:${workflow.reviewId}`) ===
+          "trace"
+          ? "trace"
+          : "review",
+      );
+    } catch {
+      setOutputKind("review");
+    }
+  }, [workflow?.reviewId]);
+  const [assessmentSection, setAssessmentSection] = useState("scales");
+  useEffect(() => {
+    if (!workflow?.reviewId) return;
+    try {
+      setAssessmentSection(
+        localStorage.getItem(
+          `catalex-assessment-section:${workflow.reviewId}`,
+        ) ?? "scales",
+      );
+    } catch {
+      setAssessmentSection("scales");
+    }
+  }, [workflow?.reviewId]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(0);
@@ -59,6 +86,8 @@ export function useReviewerWorkflow(
   const [discussionText, setDiscussionText] = useState("");
   const discussionDraft = useRef<{
     pointId: string | null;
+    conversationId?: string;
+    step?: ReviewStep;
     text: string;
     dirty: boolean;
   }>({ pointId: null, text: "", dirty: false });
@@ -116,6 +145,23 @@ export function useReviewerWorkflow(
       setOutputsState(value);
     }
   }, []);
+  const selectConversationDraft = useCallback((next: ReviewWorkflow) => {
+    const data = next.steps.find((step) => step.id === next.viewingStep);
+    const conversation = data?.conversations?.find(
+      (item) => item.id === data.selectedConversationId,
+    );
+    const point = data?.points.find((item) => item.id === next.viewingPointId);
+    const text = conversation?.draft ?? point?.discussionDraft ?? "";
+    discussionDraft.current = {
+      pointId: point?.id ?? null,
+      conversationId: conversation?.id,
+      step: next.viewingStep,
+      text,
+      dirty: false,
+    };
+    setDiscussionText(text);
+    setSplitPoints(null);
+  }, []);
   const selectDraft = useCallback(
     (next: ReviewWorkflow) => {
       const point = next.steps
@@ -129,15 +175,9 @@ export function useReviewerWorkflow(
         dirty: false,
         generation: draftRef.current.generation + 1,
       });
-      discussionDraft.current = {
-        pointId: point?.id ?? null,
-        text: point?.discussionDraft ?? "",
-        dirty: false,
-      };
-      setDiscussionText(point?.discussionDraft ?? "");
-      setSplitPoints(null);
+      selectConversationDraft(next);
     },
-    [setDraft],
+    [setDraft, selectConversationDraft],
   );
 
   const reload = useCallback(async () => {
@@ -237,13 +277,26 @@ export function useReviewerWorkflow(
   }, [mutate, setDraft]);
 
   const flushExtras = useCallback(async () => {
-    if (discussionDraft.current.dirty && discussionDraft.current.pointId) {
+    if (
+      discussionDraft.current.dirty &&
+      (discussionDraft.current.conversationId ||
+        discussionDraft.current.pointId)
+    ) {
       const snapshot = discussionDraft.current;
-      await mutate({
-        type: "setDiscussionDraft",
-        pointId: snapshot.pointId!,
-        text: snapshot.text,
-      });
+      await mutate(
+        snapshot.conversationId && snapshot.step
+          ? {
+              type: "setConversationDraft",
+              step: snapshot.step,
+              conversationId: snapshot.conversationId,
+              text: snapshot.text,
+            }
+          : {
+              type: "setDiscussionDraft",
+              pointId: snapshot.pointId!,
+              text: snapshot.text,
+            },
+      );
       if (discussionDraft.current === snapshot)
         discussionDraft.current.dirty = false;
     }
@@ -357,6 +410,29 @@ export function useReviewerWorkflow(
     await flush();
     selectDraft(await mutate({ type: "view", step, pointId }));
   };
+  const newConversation = async () => {
+    if (runningRef.current)
+      throw new Error("Wait for the current response before starting a chat.");
+    await flush();
+    selectConversationDraft(
+      await mutate({
+        type: "newConversation",
+        step: current.current!.viewingStep,
+      }),
+    );
+  };
+  const selectConversation = async (conversationId: string) => {
+    if (runningRef.current)
+      throw new Error("Wait for the current response before switching chats.");
+    await flush();
+    selectConversationDraft(
+      await mutate({
+        type: "selectConversation",
+        step: current.current!.viewingStep,
+        conversationId,
+      }),
+    );
+  };
   const navigateSummary = async (view: "writing" | "discussion") => {
     await flush();
     const sameStage = current.current?.viewingStep === "summary";
@@ -377,9 +453,7 @@ export function useReviewerWorkflow(
       dirty: false,
       generation: draftRef.current.generation + 1,
     });
-    setDiscussionText("");
-    discussionDraft.current = { pointId: null, text: "", dirty: false };
-    setSplitPoints(null);
+    selectConversationDraft(current.current!);
   };
   const reopenPoint = async () => {
     await flush();
@@ -459,6 +533,15 @@ export function useReviewerWorkflow(
       try {
         if (operation !== "split") await flush();
         let state = current.current!;
+        let stage = state.steps.find((step) => step.id === state.viewingStep)!;
+        if (!stage.selectedConversationId) {
+          state = await mutate({
+            type: "newConversation",
+            step: state.viewingStep,
+          });
+          stage = state.steps.find((step) => step.id === state.viewingStep)!;
+        }
+        const conversationId = stage.selectedConversationId!;
         if (operation === "critique" && draftRef.current.pointId) {
           if (draftRef.current.step === "summary") {
             const point = state.steps[0].points.find(
@@ -510,7 +593,19 @@ export function useReviewerWorkflow(
             pointId,
             text: discussionText,
           });
-          discussionDraft.current = { pointId, text: "", dirty: false };
+          state = await mutate({
+            type: "setConversationDraft",
+            step: state.viewingStep,
+            conversationId,
+            text: "",
+          });
+          discussionDraft.current = {
+            pointId,
+            conversationId,
+            step: state.viewingStep,
+            text: "",
+            dirty: false,
+          };
           setDiscussionText("");
         }
         const point = state.steps
@@ -523,6 +618,7 @@ export function useReviewerWorkflow(
         if (canceledRequests.current.has(requestId)) return;
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
           requestId,
+          conversationId,
           ...selection,
           reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
           operation,
@@ -578,6 +674,13 @@ export function useReviewerWorkflow(
     .flatMap((step) => step.points)
     .find((point) => point.id === draft.pointId);
 
+  const stage = workflow?.steps.find(
+    (step) => step.id === workflow.viewingStep,
+  );
+  const conversations = stage?.conversations ?? [];
+  const activeConversation = conversations.find(
+    (conversation) => conversation.id === stage?.selectedConversationId,
+  );
   // Keep a human action's save and decision together. Otherwise a fast next
   // navigation could change the selected point while resolution awaits a save.
   const perform = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -592,6 +695,8 @@ export function useReviewerWorkflow(
 
   return {
     workflow,
+    conversations,
+    activeConversation,
     summaryView,
     point,
     draft,
@@ -610,6 +715,11 @@ export function useReviewerWorkflow(
     setDiscussionText: (text: string) => {
       discussionDraft.current = {
         pointId: draftRef.current.pointId,
+        conversationId:
+          current.current?.steps.find(
+            (step) => step.id === current.current?.viewingStep,
+          )?.selectedConversationId ?? undefined,
+        step: current.current?.viewingStep,
         text,
         dirty: true,
       };
@@ -617,10 +727,23 @@ export function useReviewerWorkflow(
     },
     setError,
     reload,
+    newConversation: () => perform(newConversation),
+    selectConversation: (id: string) => perform(() => selectConversation(id)),
     navigateSummary: (view: "writing" | "discussion") =>
       perform(() => navigateSummary(view)),
     navigate: (...args: Parameters<typeof navigate>) =>
       perform(() => navigate(...args)),
+    deletePoint: (pointId: string) =>
+      perform(async () => {
+        if (runningRef.current)
+          throw new Error(
+            "Wait for the current response before deleting a point.",
+          );
+        await flush();
+        const selected = draftRef.current.pointId === pointId;
+        const next = await mutate({ type: "deletePoint", pointId });
+        if (selected) selectDraft(next);
+      }),
     newPoint: () => perform(newPoint),
     reopenPoint: () => perform(reopenPoint),
     advance: () => perform(advance),
@@ -650,6 +773,39 @@ export function useReviewerWorkflow(
       perform(() => generate(...args)),
     exportOutput: (...args: Parameters<typeof exportOutput>) =>
       perform(() => exportOutput(...args)),
+    outputKind,
+    selectOutput: (kind: "review" | "trace") =>
+      perform(async () => {
+        await flush();
+        if (current.current?.viewingStep !== "review") await navigate("review");
+        setOutputKind(kind);
+        try {
+          if (current.current)
+            localStorage.setItem(
+              `catalex-review-output:${current.current.reviewId}`,
+              kind,
+            );
+        } catch {
+          /* Keep navigation available without local storage. */
+        }
+      }),
+    assessmentSection,
+    selectAssessmentSection: (section: string) =>
+      perform(async () => {
+        await flush();
+        if (current.current?.viewingStep !== "assessment")
+          await navigate("assessment");
+        setAssessmentSection(section);
+        try {
+          if (current.current)
+            localStorage.setItem(
+              `catalex-assessment-section:${current.current.reviewId}`,
+              section,
+            );
+        } catch {
+          /* Selection remains usable without local storage. */
+        }
+      }),
     configure: (...args: Parameters<typeof configure>) =>
       perform(() => configure(...args)),
     useSplitPoints: () => perform(useSplitPoints),

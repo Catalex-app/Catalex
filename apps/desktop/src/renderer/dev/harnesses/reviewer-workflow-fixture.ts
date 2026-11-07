@@ -10,7 +10,12 @@ import {
 const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 
 /** In-memory IPC fixture; native transition/persistence rules have separate Rust tests. */
-export function createReviewerWorkflowFixture() {
+export function createReviewerWorkflowFixture({
+  demo = false,
+}: {
+  demo?: boolean;
+} = {}) {
+  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v1` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
     version: 1,
     reviewId: "review-fixture",
@@ -21,7 +26,13 @@ export function createReviewerWorkflowFixture() {
     viewingStep: "summary",
     viewingPointId: null,
     summary: { phase: "writing", view: "writing" },
-    steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [], skipped: false })),
+    steps: REVIEW_STEPS.map(({ id }) => ({
+      id,
+      points: [],
+      skipped: false,
+      conversations: [],
+      selectedConversationId: null,
+    })),
     dimensions: [
       {
         id: "overall",
@@ -42,7 +53,109 @@ export function createReviewerWorkflowFixture() {
     events: [],
     outputs: null,
   };
-  const saved = localStorage.getItem(STORAGE_KEY);
+  if (demo) {
+    const samples: Partial<Record<ReviewStep, string[]>> = {
+      summary: [
+        "This paper presents a method for improving document analysis and evaluates it across several datasets. The results suggest better accuracy with modest computational cost.",
+      ],
+      strongPoints: [
+        "The writing is clear and the method is easy to follow.",
+        "The evaluation includes useful comparisons with established baselines.",
+      ],
+      weakPoints: [
+        "The experimental scope is limited to a small number of datasets.",
+        "The paper does not fully discuss computational cost at larger scales.",
+      ],
+      questions: [
+        "How does the method generalize to documents from other domains?",
+        "Which component contributes most to the reported improvement?",
+      ],
+      feedback: [
+        "Please expand the discussion of limitations and provide more detail about the evaluation setup.",
+      ],
+    };
+    const createdAt = new Date().toISOString();
+    for (const data of initial.steps) {
+      const label = REVIEW_STEPS.find((step) => step.id === data.id)!.label;
+      const conversationId = `demo-chat-${data.id}`;
+      data.conversations = [
+        {
+          id: conversationId,
+          title: `${label} discussion`,
+          createdAt,
+          draft: "",
+        },
+      ];
+      data.selectedConversationId = conversationId;
+      data.points = (samples[data.id] ?? []).map((text, index) => ({
+        id: `demo-${data.id}-${index}`,
+        revision: 0,
+        originalText: text,
+        submittedText: text,
+        proposedBy: "human",
+        status: "keptOriginal",
+        aiResponse: "This is a useful point to include in your review.",
+        proposedText: null,
+        finalText: text,
+        discussion: [],
+        discussionDraft: "",
+        evidenceIds: [],
+      }));
+      if (data.points.length)
+        initial.events.push({
+          id: `demo-exchange-${data.id}`,
+          at: createdAt,
+          actor: "assistant",
+          kind: "agentExchange",
+          step: data.id,
+          pointId: data.points[0].id,
+          detail: {
+            conversationId,
+            requestId: `demo-turn-${data.id}`,
+            task: `Check my ${label.toLowerCase()} against the paper.`,
+            response: data.points[0].aiResponse,
+            error: null,
+            evidenceIds: [],
+            pointIds: [],
+          },
+        });
+    }
+    const revision = initial.steps[2].points[1];
+    revision.status = "aiResponded";
+    revision.finalText = null;
+    revision.proposedText =
+      "The paper would benefit from an analysis of runtime and memory usage as document size increases.";
+    initial.currentStep = "review";
+    initial.summary = { phase: "completed", view: "discussion" };
+    initial.viewingPointId = initial.steps[0].points[0].id;
+    initial.assessment = [
+      {
+        dimensionId: "overall",
+        value: 7,
+        rationale:
+          "A promising contribution with room for a broader evaluation.",
+      },
+      {
+        dimensionId: "confidence",
+        value: 4,
+        rationale: "The methods and experiments are clearly presented.",
+      },
+    ];
+    initial.outputs = {
+      review: Object.entries(samples)
+        .map(
+          ([id, points]) =>
+            `## ${REVIEW_STEPS.find((step) => step.id === id)!.label}\n\n${points.join("\n\n")}`,
+        )
+        .join("\n\n"),
+      trace:
+        "# Demo review history\n\nThe reviewer accepted the summary and identified strengths, weaknesses, and questions. One proposed revision remains to be considered.",
+      sourceRevision: 0,
+      stale: true,
+      edited: false,
+    };
+  }
+  const saved = localStorage.getItem(storageKey);
   const state: ReviewWorkflow = saved ? JSON.parse(saved) : initial;
   let requestCount = 0;
   let delay = 200;
@@ -51,7 +164,7 @@ export function createReviewerWorkflowFixture() {
   const exports: { kind: string; content: string }[] = [];
   const clone = () => structuredClone(state);
   const save = () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(storageKey, JSON.stringify(state));
     return clone();
   };
   const event = (
@@ -103,12 +216,32 @@ export function createReviewerWorkflowFixture() {
   const complete = (step: ReviewStep) => {
     if (step === "summary" && state.summary.phase !== "completed") return false;
     if (step === "assessment")
-      return state.assessment.length === state.dimensions.length;
+      return state.dimensions.every((dim) =>
+        state.assessment.some(
+          (score) => score.dimensionId === dim.id && score.value !== null,
+        ),
+      );
     const data = state.steps.find((item) => item.id === step)!;
     return (
       data.skipped ||
       (data.points.length > 0 && data.points.every(isResolvedPoint))
     );
+  };
+  const newConversation = (step: ReviewStep) => {
+    const data = state.steps.find((item) => item.id === step)!;
+    const conversations = (data.conversations ??= []);
+    const id = crypto.randomUUID();
+    conversations.push({
+      id,
+      title: `${REVIEW_STEPS.find((item) => item.id === step)!.label} chat ${conversations.length + 1}`,
+      createdAt: new Date().toISOString(),
+      draft: "",
+    });
+    data.selectedConversationId = id;
+  };
+  const ensureConversation = (step: ReviewStep) => {
+    if (!state.steps.find((item) => item.id === step)?.conversations?.length)
+      newConversation(step);
   };
   const update = (expectedRevision: number, action: ReviewAction) => {
     if (state.revision !== expectedRevision)
@@ -127,9 +260,45 @@ export function createReviewerWorkflowFixture() {
       state.summary = { phase: "completed", view: "discussion" };
       if (state.currentStep === "summary") state.currentStep = "strongPoints";
       state.viewingStep = "strongPoints";
+      ensureConversation("strongPoints");
       state.viewingPointId = state.steps[1].points[0]?.id ?? null;
     };
     switch (action.type) {
+      case "deletePoint": {
+        const data = state.steps.find((step) =>
+          step.points.some((point) => point.id === action.pointId),
+        );
+        if (
+          !data ||
+          !["strongPoints", "weakPoints", "questions"].includes(data.id)
+        )
+          throw new Error("Point cannot be deleted");
+        const index = data.points.findIndex(
+          (point) => point.id === action.pointId,
+        );
+        if (index < 0) throw new Error("Point not found");
+        data.points.splice(index, 1);
+        if (state.viewingPointId === action.pointId)
+          state.viewingPointId =
+            (data.points[index] ?? data.points[data.points.length - 1])?.id ??
+            null;
+        break;
+      }
+      case "newConversation":
+        newConversation(action.step);
+        break;
+      case "selectConversation":
+        state.steps.find(
+          (item) => item.id === action.step,
+        )!.selectedConversationId = action.conversationId;
+        break;
+      case "setConversationDraft":
+        state.steps
+          .find((item) => item.id === action.step)!
+          .conversations!.find(
+            (chat) => chat.id === action.conversationId,
+          )!.draft = action.text;
+        break;
       case "viewSummary":
         if (action.view === "discussion" && state.summary.phase === "writing")
           throw new Error("Check your summary before opening its discussion");
@@ -170,6 +339,7 @@ export function createReviewerWorkflowFixture() {
         )
           throw new Error("Complete the current step first");
         state.viewingStep = action.step;
+        if (action.step !== "summary") ensureConversation(action.step);
         state.viewingPointId =
           action.pointId ??
           state.steps.find((step) => step.id === action.step)?.points[0]?.id ??
@@ -247,6 +417,7 @@ export function createReviewerWorkflowFixture() {
           throw new Error("Resolve the current points before continuing");
         state.currentStep = REVIEW_STEPS[index + 1].id;
         state.viewingStep = state.currentStep;
+        ensureConversation(state.currentStep);
         state.viewingPointId =
           state.steps.find((step) => step.id === state.currentStep)?.points[0]
             ?.id ?? null;
@@ -261,6 +432,24 @@ export function createReviewerWorkflowFixture() {
       }
       case "configureAssessment":
         state.dimensions = action.dimensions;
+        state.assessment = state.assessment
+          .filter((score) =>
+            state.dimensions.some((dim) => dim.id === score.dimensionId),
+          )
+          .map((score) => {
+            const dim = state.dimensions.find(
+              (item) => item.id === score.dimensionId,
+            )!;
+            return {
+              ...score,
+              value:
+                score.value !== null &&
+                score.value >= dim.min &&
+                score.value <= dim.max
+                  ? score.value
+                  : null,
+            };
+          });
         break;
       case "setAssessment":
         state.assessment = action.scores;
@@ -349,6 +538,7 @@ export function createReviewerWorkflowFixture() {
         "agentExchange",
         {
           requestId: args.requestId,
+          conversationId: args.conversationId,
           task:
             args.operation === "suggest"
               ? "Find gaps in my review against the paper."

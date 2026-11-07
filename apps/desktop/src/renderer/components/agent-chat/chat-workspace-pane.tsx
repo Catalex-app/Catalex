@@ -22,18 +22,7 @@ import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 
-export function ChatWorkspacePane({
-  expansion,
-  displayControl,
-  header,
-  messages,
-  composer,
-  embedded = false,
-  showTabBar = true,
-  composerTransferPhase = "idle",
-  forceHideComposer = false,
-  acceptPendingAttachments = true,
-}: {
+type ChatWorkspacePaneProps = {
   expansion?: WorkspacePanelExpansion;
   displayControl?: ReactNode;
   header?: ReactNode;
@@ -49,7 +38,20 @@ export function ChatWorkspacePane({
     | "panel_enter";
   forceHideComposer?: boolean;
   acceptPendingAttachments?: boolean;
-}) {
+};
+
+export function ChatWorkspacePane({
+  expansion,
+  displayControl,
+  header,
+  messages,
+  composer,
+  embedded = false,
+  showTabBar = true,
+  composerTransferPhase = "idle",
+  forceHideComposer = false,
+  acceptPendingAttachments = true,
+}: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
   );
@@ -188,65 +190,101 @@ export function ChatWorkspacePane({
     };
   }, [outgoingTitle]);
 
+  return ChatWorkspacePaneSurface({
+    expansion,
+    embedded,
+    displayControl,
+    header:
+      header ??
+      (showTabBar && (
+        <WorkspacePanelHeader actionsLabel="Chat">
+          <div
+            data-chat-panel-title
+            className="flex min-w-0 flex-1 items-center px-1 font-medium text-sm"
+          >
+            <div className="relative flex h-5 min-w-0 flex-1 items-center">
+              <span
+                ref={currentTitleRef}
+                data-chat-title-current=""
+                className="flex min-w-0 items-center"
+              >
+                {title}
+              </span>
+              {outgoingTitle && (
+                <span
+                  ref={outgoingTitleRef}
+                  data-chat-title-outgoing=""
+                  aria-hidden="true"
+                  inert
+                  className="pointer-events-none absolute inset-0 flex min-w-0 items-center overflow-hidden"
+                >
+                  {outgoingTitle.title}
+                </span>
+              )}
+            </div>
+          </div>
+        </WorkspacePanelHeader>
+      )),
+    messages: messages ?? <ChatMessages reservePromptSpace />,
+    composer: composer ?? (
+      <ChatComposer
+        isOpen
+        isExpanded
+        acceptPendingAttachments={acceptPendingAttachments}
+      />
+    ),
+    notice: <AgentDraftNotice />,
+    foldedPromptToggle: promptsFolded ? <PromptSuggestions /> : undefined,
+    composerTransferPhase,
+    forceHideComposer,
+  });
+}
+
+export function ChatWorkspacePaneSurface({
+  expansion,
+  embedded,
+  displayControl,
+  header,
+  messages,
+  composer,
+  notice,
+  foldedPromptToggle,
+  composerTransferPhase = "idle",
+  forceHideComposer = false,
+}: ChatWorkspacePaneProps & {
+  notice?: ReactNode;
+  foldedPromptToggle?: ReactNode;
+}) {
   return (
     <WorkspacePanel
       expansion={expansion}
       data-workspace-panel-screen="true"
       className={
         embedded
-          ? "flex h-full min-h-0 flex-col overflow-hidden"
+          ? "flex h-full min-h-0 flex-col overflow-hidden rounded-none border-0"
           : "flex h-full min-h-0 flex-col overflow-hidden rounded-panel border border-border/70 bg-card"
       }
     >
-      {header ??
-        (showTabBar && (
-          <WorkspacePanelHeader actionsLabel="Chat">
-            <div
-              data-chat-panel-title
-              className="flex min-w-0 flex-1 items-center px-1 font-medium text-sm"
-            >
-              <div className="relative flex h-5 min-w-0 flex-1 items-center">
-                <span
-                  ref={currentTitleRef}
-                  data-chat-title-current=""
-                  className="flex min-w-0 items-center"
-                >
-                  {title}
-                </span>
-                {outgoingTitle && (
-                  <span
-                    ref={outgoingTitleRef}
-                    data-chat-title-outgoing=""
-                    aria-hidden="true"
-                    inert
-                    className="pointer-events-none absolute inset-0 flex min-w-0 items-center overflow-hidden"
-                  >
-                    {outgoingTitle.title}
-                  </span>
-                )}
-              </div>
-            </div>
-          </WorkspacePanelHeader>
-        ))}
+      {header}
       <div
         data-chat-messages
         className="chat-conversation-fade relative min-h-0 flex-1 overflow-hidden"
       >
-        {messages ?? <ChatMessages reservePromptSpace />}
+        {messages}
       </div>
-      <AgentDraftNotice />
-      {(displayControl || promptsFolded) && (
+      {notice}
+      {(displayControl || foldedPromptToggle) && (
         <div
           data-chat-mode-row
           className="relative flex min-h-[34px] shrink-0 items-center justify-center px-3 pt-1"
         >
           {displayControl}
-          {promptsFolded && (
+          {foldedPromptToggle && (
             <div
               data-folded-prompt-toggle="full"
               className="fade-in absolute right-3 bottom-0 animate-in duration-200 motion-reduce:animate-none"
             >
-              <PromptSuggestions />
+              {foldedPromptToggle}
             </div>
           )}
         </div>
@@ -293,13 +331,7 @@ export function ChatWorkspacePane({
               : undefined,
         }}
       >
-        {composer ?? (
-          <ChatComposer
-            isOpen
-            isExpanded
-            acceptPendingAttachments={acceptPendingAttachments}
-          />
-        )}
+        {composer}
       </div>
     </WorkspacePanel>
   );

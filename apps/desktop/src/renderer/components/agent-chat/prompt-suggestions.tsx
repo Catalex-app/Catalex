@@ -43,6 +43,7 @@ export interface PromptSuggestionsController {
   send: (prompt: LibraryPrompt) => void;
 }
 interface PromptSuggestionsProps {
+  collapsible?: boolean;
   compact?: boolean;
   menuOnly?: boolean;
   compactExpanded?: boolean;
@@ -129,6 +130,7 @@ function AuthorPromptSuggestions({
 }
 
 function PromptSuggestionsSurface({
+  collapsible = true,
   compact = false,
   menuOnly = false,
   compactExpanded = true,
@@ -183,7 +185,7 @@ function PromptSuggestionsSurface({
             )
       }
     >
-      {!compact && !menuOnly && (
+      {collapsible && !compact && !menuOnly && (
         <Hint
           content={
             pinned
@@ -265,16 +267,18 @@ function PromptSuggestionsSurface({
             );
           })}
           {prompts.length > 0 && <DropdownMenuSeparator />}
-          <DropdownMenuCheckboxItem
-            checked={pinned}
-            indicatorPosition="end"
-            onCheckedChange={(checked) => {
-              if (checked) setPinned(true);
-              else unpinAndFold();
-            }}
-          >
-            Pin prompt bar
-          </DropdownMenuCheckboxItem>
+          {collapsible && (
+            <DropdownMenuCheckboxItem
+              checked={pinned}
+              indicatorPosition="end"
+              onCheckedChange={(checked) => {
+                if (checked) setPinned(true);
+                else unpinAndFold();
+              }}
+            >
+              Pin prompt bar
+            </DropdownMenuCheckboxItem>
+          )}
           <DropdownMenuItem onSelect={manage}>Manage prompts…</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -305,7 +309,7 @@ function PromptSuggestionsSurface({
               ),
       )}
     >
-      {compact && (
+      {collapsible && compact && (
         <Hint
           content={
             pinned

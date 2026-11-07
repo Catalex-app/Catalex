@@ -390,7 +390,7 @@ mod tests {
         }
         state.assessment.push(Score {
             dimension_id: "overall".into(),
-            value: 7,
+            value: Some(7),
             rationale: "Human rationale".into(),
         });
         state.outputs = Some(Outputs {

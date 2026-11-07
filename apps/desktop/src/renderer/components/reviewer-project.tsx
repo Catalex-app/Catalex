@@ -1,3 +1,6 @@
+import { SessionListPanel } from "./agent-chat/session-list-panel";
+import { reviewerSessionNavigation } from "./reviewer-workflow";
+import type { ChatDisplayMode } from "./agent-chat/agent-chat-drawer";
 import {
   getCommentDraft,
   setCommentDraft,
@@ -108,10 +111,18 @@ export function ReviewerProjectScreen({
   const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [viewMode, setViewMode] = useState<"pdf" | "split" | "review">("split");
+  const [fullChat, setFullChat] = useState(false);
+  const [fullWorkspace, setFullWorkspace] = useState<"pdf" | "review">("pdf");
+  const [fullChatHost, setFullChatHost] = useState<HTMLDivElement | null>(null);
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitLayout = useRef([55, 45]);
   const paperSurface = useRef<HTMLDivElement>(null);
   const reviewSurface = useRef<HTMLDivElement>(null);
+  const chatSurface = useRef<HTMLDivElement>(null);
+  const setChatPane = useCallback((node: HTMLDivElement | null) => {
+    chatSurface.current = node;
+    setFullChatHost(node);
+  }, []);
   const initializedLayout = useRef(false);
   const [pdfLayoutTarget, setPdfLayoutTarget] = useState<{
     from: number;
@@ -123,6 +134,7 @@ export function ReviewerProjectScreen({
     () => [
       { index: 0, ref: paperSurface },
       { index: 1, ref: reviewSurface },
+      { index: 2, ref: chatSurface },
     ],
     [],
   );
@@ -167,6 +179,42 @@ export function ReviewerProjectScreen({
     onFrame: onAnimationFrame,
     onComplete: onAnimationComplete,
   });
+  const targetLayout = useCallback(
+    (full: boolean, workspace: "pdf" | "review", view: typeof viewMode) => {
+      const [left, right] = splitLayout.current;
+      if (full)
+        return workspace === "pdf" ? [left, 0, right] : [0, left, right];
+      return view === "pdf"
+        ? [100, 0, 0]
+        : view === "review"
+          ? [0, 100, 0]
+          : [left, right, 0];
+    },
+    [],
+  );
+  const onChatModeChange = useCallback(
+    (mode: ChatDisplayMode) => {
+      const nextFull = mode === "full";
+      if (nextFull === fullChat) return;
+      const group = panels.current;
+      // Start motion before committing the new column arrangement.
+      if (group)
+        layoutMotion.animate(
+          group.getLayout(),
+          targetLayout(nextFull, fullWorkspace, viewMode),
+        );
+      setFullChat(nextFull);
+    },
+    [fullChat, fullWorkspace, viewMode, layoutMotion.animate, targetLayout],
+  );
+  const pdfWidthChanging =
+    !!pdfLayoutTarget &&
+    Math.abs(pdfLayoutTarget.from - pdfLayoutTarget.to) > 0.25;
+  const handoffBesidePdf =
+    layoutMotion.isAnimating &&
+    !!pdfLayoutTarget &&
+    !pdfWidthChanging &&
+    pdfLayoutTarget.from > 0.5;
   const trafficLightInset = useTrafficLightInset();
   const titleRow = useRef<HTMLDivElement>(null);
   const [editorPane, setEditorPane] = useState<HTMLDivElement | null>(null);
@@ -181,9 +229,18 @@ export function ReviewerProjectScreen({
   } | null>(null);
   useLayoutEffect(() => {
     const row = titleRow.current;
-    if (!row || !editorPane) return;
+    const activePane = fullChat ? fullChatHost : editorPane;
+    if (!row || !activePane) return;
     const measure = () => {
-      const pane = editorPane.getBoundingClientRect();
+      // Review and Chat exchange the right-hand space during a handoff.
+      // Follow that space's left edge, not the incoming zero-width column.
+      const pane = (
+        handoffBesidePdf ? editorPane : activePane
+      )?.getBoundingClientRect();
+      if (!pane) return;
+      const right = handoffBesidePdf
+        ? (fullChatHost?.getBoundingClientRect().right ?? pane.right)
+        : pane.right;
       const parent = row.getBoundingClientRect();
       const left = Math.max(
         pane.left,
@@ -191,7 +248,7 @@ export function ReviewerProjectScreen({
       );
       const bounds = {
         left: left - parent.left,
-        width: Math.max(0, Math.min(pane.right, parent.right) - left),
+        width: Math.max(0, Math.min(right, parent.right) - left),
       };
       setStageHeaderBounds((previous) =>
         previous?.left === bounds.left && previous.width === bounds.width
@@ -202,17 +259,30 @@ export function ReviewerProjectScreen({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(row);
-    observer.observe(editorPane);
+    observer.observe(activePane);
     return () => observer.disconnect();
-  }, [editorPane, viewMode, sidebarCollapsed, trafficLightInset]);
+  }, [
+    editorPane,
+    fullChatHost,
+    fullChat,
+    handoffBesidePdf,
+    viewMode,
+    sidebarCollapsed,
+    trafficLightInset,
+  ]);
   const sidebarStack = useSidebarStackHeight();
   const [resizing, setResizing] = useState(false);
   const filesSize = useBottomSectionResize(160, undefined, setResizing);
+  const sessionsSize = useBottomSectionResize(180, undefined, setResizing);
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
   const sectionHeights = allocateSidebarSectionHeights(
     sidebarStack.height,
     "review",
     {
       review: 0,
+      ...(fullChat
+        ? { sessions: sessionsCollapsed ? 32 : sessionsSize.height + 32 }
+        : {}),
       files: filesCollapsed ? 32 : filesSize.height + 32,
     },
   );
@@ -291,17 +361,39 @@ export function ReviewerProjectScreen({
     (context?.project.review.mainPdf ? (
       <ReviewerWorkflowPanel
         controller={workflow}
-        headerHost={
-          expandedPanel === "reviewer-review" ? undefined : headerHost
-        }
+        fullChatHost={fullChatHost}
+        onChatModeChange={onChatModeChange}
+        headerHost={expandedPanel === "reviewer-review" ? null : headerHost}
         reviewEvidence={annotations.evidence}
         onShowEvidence={annotations.showEvidence}
       />
     ) : null);
   useWorkspaceTheme("duet");
   const hasDiscussion = !!discussionContent;
-  const selectedViewMode = hasDiscussion ? viewMode : "pdf";
+  const selectedViewMode = hasDiscussion
+    ? fullChat
+      ? fullWorkspace
+      : viewMode
+    : "pdf";
+  const minimumPanelSize = (index: number) =>
+    !layoutMotion.isAnimating &&
+    (fullChat || viewMode === "split") &&
+    targetLayout(fullChat, fullWorkspace, viewMode)[index] > 0
+      ? 30
+      : 0;
   const changeViewMode = (next: typeof viewMode) => {
+    if (fullChat) {
+      if (next !== "split") {
+        const group = panels.current;
+        if (group)
+          layoutMotion.animate(
+            group.getLayout(),
+            targetLayout(true, next, viewMode),
+          );
+        setFullWorkspace(next);
+      }
+      return;
+    }
     if (next === viewMode) return;
     const group = panels.current;
     if (group) {
@@ -309,11 +401,7 @@ export function ReviewerProjectScreen({
       // keep a zero minimum until the shared animation reaches their split size.
       layoutMotion.animate(
         group.getLayout(),
-        next === "pdf"
-          ? [100, 0]
-          : next === "review"
-            ? [0, 100]
-            : splitLayout.current,
+        targetLayout(false, fullWorkspace, next),
       );
     }
     setExpandedPanel(null);
@@ -323,12 +411,7 @@ export function ReviewerProjectScreen({
     if (!hasDiscussion) return;
     const group = panels.current;
     if (!group) return;
-    const target =
-      viewMode === "pdf"
-        ? [100, 0]
-        : viewMode === "review"
-          ? [0, 100]
-          : splitLayout.current;
+    const target = targetLayout(fullChat, fullWorkspace, viewMode);
     if (!initializedLayout.current) {
       initializedLayout.current = true;
       group.setLayout(target);
@@ -337,6 +420,9 @@ export function ReviewerProjectScreen({
       layoutMotion.animate(group.getLayout(), target);
     }
   }, [
+    fullChat,
+    fullWorkspace,
+    targetLayout,
     viewMode,
     hasDiscussion,
     layoutMotion.animate,
@@ -434,8 +520,14 @@ export function ReviewerProjectScreen({
       expansion={pdf ? panelExpansion("reviewer-paper", "PDF") : undefined}
       className="flex h-full flex-col"
       data-reviewer-workspace="paper"
-      inert={hasDiscussion && viewMode === "review"}
-      aria-hidden={hasDiscussion && viewMode === "review"}
+      inert={
+        hasDiscussion &&
+        (fullChat ? fullWorkspace === "review" : viewMode === "review")
+      }
+      aria-hidden={
+        hasDiscussion &&
+        (fullChat ? fullWorkspace === "review" : viewMode === "review")
+      }
     >
       {error && (
         <div
@@ -515,7 +607,9 @@ export function ReviewerProjectScreen({
           {pdf ? (
             <PdfPreview
               layoutAnimating={layoutMotion.isAnimating}
-              layoutTarget={pdfLayoutTarget ?? undefined}
+              layoutTarget={
+                pdfWidthChanging ? (pdfLayoutTarget ?? undefined) : undefined
+              }
               standalonePdfData={pdf}
               standaloneRootFileId={viewing}
               isolatedSnapshot
@@ -551,7 +645,9 @@ export function ReviewerProjectScreen({
               className="absolute inset-y-0 left-0"
               style={{
                 width:
-                  discussionContent && viewMode !== "pdf" && stageHeaderBounds
+                  discussionContent &&
+                  (fullChat || viewMode !== "pdf") &&
+                  stageHeaderBounds
                     ? stageHeaderBounds.left
                     : "100%",
               }}
@@ -566,43 +662,50 @@ export function ReviewerProjectScreen({
                 <div
                   className={cn(
                     "flex h-full min-w-0 flex-1 items-center",
-                    viewMode === "review" && discussionContent && "hidden",
+                    !fullChat &&
+                      viewMode === "review" &&
+                      discussionContent &&
+                      "hidden",
                   )}
                   data-workspace-header="true"
                 >
-                  <Select value={activeFile?.id} onValueChange={selectFile}>
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Viewed paper"
-                      disabled={!pdfs.length}
-                      className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
-                    >
-                      <SelectValue
-                        className="truncate"
-                        placeholder="Choose file"
-                      />
-                    </SelectTrigger>
-                    <SelectContent
-                      position="popper"
-                      align="start"
-                      sideOffset={1}
-                    >
-                      {pdfs.map((file) => (
-                        <SelectItem key={file.id} value={file.id}>
-                          <div className="flex min-w-0 items-center gap-2">
-                            <FileSpreadsheetIcon className="size-4 shrink-0" />
-                            <span className="truncate">
-                              {file.relativePath}
-                            </span>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  {fullChat && fullWorkspace === "review" ? (
+                    <span className="truncate font-medium text-sm">Review</span>
+                  ) : (
+                    <Select value={activeFile?.id} onValueChange={selectFile}>
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Viewed paper"
+                        disabled={!pdfs.length}
+                        className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
+                      >
+                        <SelectValue
+                          className="truncate"
+                          placeholder="Choose file"
+                        />
+                      </SelectTrigger>
+                      <SelectContent
+                        position="popper"
+                        align="start"
+                        sideOffset={1}
+                      >
+                        {pdfs.map((file) => (
+                          <SelectItem key={file.id} value={file.id}>
+                            <div className="flex min-w-0 items-center gap-2">
+                              <FileSpreadsheetIcon className="size-4 shrink-0" />
+                              <span className="truncate">
+                                {file.relativePath}
+                              </span>
+                            </div>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
               </TrafficLightSafeHeader>
             </div>
-            {discussionContent && viewMode !== "pdf" && (
+            {discussionContent && (fullChat || viewMode !== "pdf") && (
               <div
                 ref={setHeaderHost}
                 data-review-stage-header
@@ -625,34 +728,33 @@ export function ReviewerProjectScreen({
                   layoutMotion.isAnimating,
                 )}
                 onLayout={(sizes) => {
+                  if (layoutMotion.isAnimatingRef.current) return;
+                  const visible = sizes.filter((size) => size > 0);
                   if (
-                    viewMode === "split" &&
-                    !layoutMotion.isAnimatingRef.current &&
-                    sizes.every((size) => size > 0)
+                    (fullChat || viewMode === "split") &&
+                    visible.length === 2
                   )
-                    splitLayout.current = sizes;
+                    splitLayout.current = visible;
                 }}
               >
                 <Panel
                   id="reviewer-paper"
                   order={0}
-                  minSize={
-                    viewMode === "split" && !layoutMotion.isAnimating ? 30 : 0
-                  }
+                  minSize={minimumPanelSize(0)}
                   defaultSize={55}
                 >
                   {paper}
                 </Panel>
                 <WorkspacePanelResizeHandle
-                  collapsed={viewMode !== "split"}
+                  collapsed={
+                    fullChat ? fullWorkspace !== "pdf" : viewMode !== "split"
+                  }
                   disabled={layoutMotion.isAnimating}
                 />
                 <Panel
                   id="reviewer-discussion"
                   order={1}
-                  minSize={
-                    viewMode === "split" && !layoutMotion.isAnimating ? 30 : 0
-                  }
+                  minSize={minimumPanelSize(1)}
                   defaultSize={45}
                 >
                   <WorkspacePanel
@@ -660,11 +762,33 @@ export function ReviewerProjectScreen({
                     expansion={panelExpansion("reviewer-review", "Review")}
                     className="flex h-full flex-col"
                     data-reviewer-workspace="discussion"
-                    inert={viewMode === "pdf"}
-                    aria-hidden={viewMode === "pdf"}
+                    inert={
+                      fullChat ? fullWorkspace !== "review" : viewMode === "pdf"
+                    }
+                    aria-hidden={
+                      fullChat ? fullWorkspace !== "review" : viewMode === "pdf"
+                    }
                   >
                     {discussionContent}
                   </WorkspacePanel>
+                </Panel>
+                <WorkspacePanelResizeHandle
+                  collapsed={!fullChat || fullWorkspace !== "review"}
+                  disabled={layoutMotion.isAnimating}
+                />
+                <Panel
+                  id="reviewer-chat"
+                  order={2}
+                  minSize={minimumPanelSize(2)}
+                  defaultSize={0}
+                >
+                  <div
+                    ref={setChatPane}
+                    data-reviewer-full-chat
+                    className="h-full overflow-hidden rounded-panel border border-border/70 bg-card"
+                    inert={!fullChat}
+                    aria-hidden={!fullChat}
+                  />
                 </Panel>
               </PanelGroup>
             ) : (
@@ -705,6 +829,26 @@ export function ReviewerProjectScreen({
                   )}
                 </SidebarSectionBody>
               </SidebarSectionFrame>
+              {fullChat && (
+                <SidebarSectionFrame
+                  section="sessions"
+                  height={sectionHeights.sessions}
+                  transitionDuration={resizing ? "0ms" : undefined}
+                  onResize={
+                    !sessionsCollapsed ? sessionsSize.startResize : undefined
+                  }
+                >
+                  <SessionListPanel
+                    controller={reviewerSessionNavigation(workflow)}
+                    className="h-full border-sidebar-border border-t bg-background"
+                    collapsible
+                    collapsed={sessionsCollapsed}
+                    onToggleCollapse={() =>
+                      setSessionsCollapsed((value) => !value)
+                    }
+                  />
+                </SidebarSectionFrame>
+              )}
               <SidebarSectionFrame
                 section="files"
                 height={sectionHeights.files}
@@ -756,26 +900,35 @@ export function ReviewerProjectScreen({
               },
               { value: "review", label: "Review only", icon: ListIcon },
             ] as const
-          ).map(({ value, label, icon: Icon }) => (
-            <Hint content={label} key={value}>
-              <button
-                type="button"
-                role="tab"
-                aria-label={label}
-                aria-selected={selectedViewMode === value}
-                disabled={!hasDiscussion && value !== "pdf"}
-                onClick={() => changeViewMode(value)}
-                className={cn(
-                  "workspace-view-mode-tab flex h-6 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-45",
-                  selectedViewMode === value
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                )}
+          )
+            .filter((item) => !fullChat || item.value !== "split")
+            .map(({ value, label, icon: Icon }) => (
+              <Hint
+                content={
+                  fullChat ? (value === "pdf" ? "PDF" : "Review") : label
+                }
+                key={value}
               >
-                <Icon className="size-4" />
-              </button>
-            </Hint>
-          ))}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-label={
+                    fullChat ? (value === "pdf" ? "PDF" : "Review") : label
+                  }
+                  aria-selected={selectedViewMode === value}
+                  disabled={!hasDiscussion && value !== "pdf"}
+                  onClick={() => changeViewMode(value)}
+                  className={cn(
+                    "workspace-view-mode-tab flex h-6 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-45",
+                    selectedViewMode === value
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-4" />
+                </button>
+              </Hint>
+            ))}
         </ButtonGroup>
         <Hint
           content={

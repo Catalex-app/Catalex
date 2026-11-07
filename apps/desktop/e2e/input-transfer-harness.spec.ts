@@ -544,7 +544,9 @@ test("Full to Half keeps the drawer stationary when focusing a chat with history
     const positions: number[] = [];
     const opacities: number[] = [];
     const start = performance.now();
-    while (performance.now() - start < 1200) {
+    // Sample until history has rendered and completed its fade, with a bounded
+    // timeout. Virtual-list measurement can outlast a fixed 1.2s window.
+    while (performance.now() - start < 5000) {
       await new Promise(requestAnimationFrame);
       const panel = document.querySelector<HTMLElement>(
         '[data-chat-drawer-panel="true"]',
@@ -560,6 +562,7 @@ test("Full to Half keeps the drawer stationary when focusing a chat with history
         getComputedStyle(message).visibility !== "hidden"
       )
         opacities.push(Number(getComputedStyle(history).opacity));
+      if (opacities.at(-1) === 1 && positions.length > 5) break;
     }
     return { positions, opacities };
   });

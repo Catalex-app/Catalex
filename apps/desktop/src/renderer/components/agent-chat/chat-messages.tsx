@@ -96,6 +96,7 @@ export function ChatMessages(
   props:
     | { revealHistory?: boolean; reservePromptSpace?: boolean }
     | {
+        reservePromptSpace?: boolean;
         items: ControlledChatMessage[];
         sessionKey: string;
         activeGroupId?: string;
@@ -112,8 +113,10 @@ function ControlledChatMessages({
   items,
   sessionKey,
   activeGroupId,
+  reservePromptSpace = false,
   footer,
 }: {
+  reservePromptSpace?: boolean;
   items: ControlledChatMessage[];
   sessionKey: string;
   activeGroupId?: string;
@@ -193,8 +196,18 @@ function ControlledChatMessages({
       atBottomThreshold={50}
       increaseViewportBy={300}
       components={{
-        Footer: () =>
-          footer ? <div className="px-4 pb-2">{footer}</div> : null,
+        Footer: () => (
+          <>
+            {footer && <div className="px-4 pb-2">{footer}</div>}
+            {reservePromptSpace && (
+              <div
+                data-prompt-scroll-clearance
+                aria-hidden="true"
+                className="h-9"
+              />
+            )}
+          </>
+        ),
       }}
       itemContent={(_, item) => (
         <div className="px-4" data-review-message={item.role}>

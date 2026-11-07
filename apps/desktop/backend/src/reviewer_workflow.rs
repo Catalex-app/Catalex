@@ -163,7 +163,20 @@ impl Point {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Conversation {
+    pub id: String,
+    pub title: String,
+    pub created_at: String,
+    pub draft: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StepData {
+    #[serde(default)]
+    pub conversations: Vec<Conversation>,
+    #[serde(default)]
+    pub selected_conversation_id: Option<String>,
     pub id: Step,
     pub points: Vec<Point>,
     pub skipped: bool,
@@ -183,7 +196,7 @@ pub(crate) struct Dimension {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Score {
     pub dimension_id: String,
-    pub value: i32,
+    pub value: Option<i32>,
     pub rationale: String,
 }
 
@@ -275,6 +288,18 @@ pub(crate) enum Verdict {
     deny_unknown_fields
 )]
 pub(crate) enum Action {
+    NewConversation {
+        step: Step,
+    },
+    SelectConversation {
+        step: Step,
+        conversation_id: String,
+    },
+    SetConversationDraft {
+        step: Step,
+        conversation_id: String,
+        text: String,
+    },
     RecordExchange {
         step: Step,
         point_id: Option<String>,
@@ -296,6 +321,9 @@ pub(crate) enum Action {
     AddPoints {
         step: Step,
         texts: Vec<String>,
+    },
+    DeletePoint {
+        point_id: String,
     },
     EditPoint {
         point_id: String,
@@ -437,7 +465,7 @@ fn default_dimensions() -> Vec<Dimension> {
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     let (path, binding) = storage(app)?;
     documents::recover(&path, &binding)?;
-    let workflow = match fs::read(&path) {
+    let mut workflow = match fs::read(&path) {
         Ok(_) => documents::read(&path)?,
         Err(e) if e.kind() == ErrorKind::NotFound => Workflow {
             version: VERSION,
@@ -456,6 +484,8 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
                 .into_iter()
                 .map(|id| StepData {
                     id,
+                    conversations: vec![],
+                    selected_conversation_id: None,
                     points: vec![],
                     skipped: false,
                 })
@@ -476,7 +506,11 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     {
         return Err("Saved workflow belongs to a different review or main paper".into());
     }
+    let upgraded = workflow.restore_conversations();
     workflow.validate()?;
+    if upgraded {
+        save(&path, &workflow)?;
+    }
     Ok((path, workflow))
 }
 
@@ -610,6 +644,88 @@ fn dimensions_valid(dimensions: &[Dimension]) -> Result<(), String> {
 }
 
 impl Workflow {
+    // Older workflows kept chats on points. Preserve those as each stage's
+    // first conversation without changing any point or accepted decision.
+    fn restore_conversations(&mut self) -> bool {
+        let mut changed = false;
+        for (index, data) in self.steps.iter_mut().enumerate() {
+            let has_history = self
+                .events
+                .iter()
+                .any(|event| event.step == Some(data.id) && event.kind == "agentExchange")
+                || data.points.iter().any(|point| {
+                    !point.discussion.is_empty()
+                        || !point.discussion_draft.is_empty()
+                        || !point.ai_response.is_empty()
+                });
+            if data.conversations.is_empty() && has_history {
+                let id = format!("legacy-{}-{index}", self.review_id);
+                let draft = data
+                    .points
+                    .iter()
+                    .find(|point| Some(&point.id) == self.viewing_point_id.as_ref())
+                    .or_else(|| {
+                        data.points
+                            .iter()
+                            .find(|point| !point.discussion_draft.is_empty())
+                    })
+                    .map(|point| point.discussion_draft.clone())
+                    .unwrap_or_default();
+                data.conversations.push(Conversation {
+                    id: id.clone(),
+                    title: format!("{} chat", data.id.label()),
+                    created_at: self
+                        .events
+                        .iter()
+                        .find(|event| event.step == Some(data.id))
+                        .map(|event| event.at.clone())
+                        .unwrap_or_default(),
+                    draft,
+                });
+                data.selected_conversation_id = Some(id);
+                changed = true;
+            }
+            if let Some(first) = data.conversations.first() {
+                for event in self
+                    .events
+                    .iter_mut()
+                    .filter(|event| event.step == Some(data.id) && event.kind == "agentExchange")
+                {
+                    if event.detail.get("conversationId").is_none() {
+                        event.detail["conversationId"] = json!(first.id);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn conversation(&self, step: Step, id: &str) -> Result<&Conversation, String> {
+        self.step(step)?
+            .conversations
+            .iter()
+            .find(|conversation| conversation.id == id)
+            .ok_or_else(|| "Conversation does not belong to this review stage".into())
+    }
+
+    fn new_conversation(&mut self, step: Step) -> Result<(), String> {
+        self.reachable(step)?;
+        let data = self.step_mut(step)?;
+        if data.conversations.len() >= 200 {
+            return Err("Too many conversations in this stage".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        data.conversations.push(Conversation {
+            id: id.clone(),
+            title: format!("{} chat {}", step.label(), data.conversations.len() + 1),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            draft: String::new(),
+        });
+        data.selected_conversation_id = Some(id);
+        Ok(())
+    }
+
     fn step(&self, step: Step) -> Result<&StepData, String> {
         self.steps
             .iter()
@@ -673,7 +789,10 @@ impl Workflow {
                 .iter()
                 .find(|d| d.id == score.dimension_id)
                 .ok_or("Unknown assessment dimension")?;
-            if !unique.insert(&score.dimension_id) || score.value < dim.min || score.value > dim.max
+            if !unique.insert(&score.dimension_id)
+                || score
+                    .value
+                    .is_some_and(|value| value < dim.min || value > dim.max)
             {
                 return Err(format!(
                     "{} must be between {} and {}",
@@ -686,6 +805,23 @@ impl Workflow {
     }
 
     fn validate(&self) -> Result<(), String> {
+        let mut conversation_ids = HashSet::new();
+        for data in &self.steps {
+            if data.conversations.len() > 200 {
+                return Err("Too many conversations".into());
+            }
+            for conversation in &data.conversations {
+                if conversation.id.is_empty() || !conversation_ids.insert(&conversation.id) {
+                    return Err("Invalid conversation ID".into());
+                }
+                text(&conversation.title, false)?;
+                text(&conversation.draft, true)?;
+            }
+            if let Some(id) = &data.selected_conversation_id {
+                self.conversation(data.id, id)?;
+            }
+        }
+
         let summary = self.step(Step::Summary)?.points.first();
         if (self.summary.phase == SummaryPhase::Writing
             && (self.summary.view != SummaryView::Writing || self.current_step != Step::Summary))
@@ -790,6 +926,9 @@ impl Workflow {
         self.summary.view = SummaryView::Discussion;
         self.current_step = self.current_step.max(Step::StrongPoints);
         self.viewing_step = Step::StrongPoints;
+        if self.step(Step::StrongPoints)?.conversations.is_empty() {
+            self.new_conversation(Step::StrongPoints)?;
+        }
         self.viewing_point_id = self
             .step(Step::StrongPoints)?
             .points
@@ -813,7 +952,7 @@ impl Workflow {
             return Ok(self.dimensions.iter().all(|dimension| {
                 self.assessment
                     .iter()
-                    .any(|score| score.dimension_id == dimension.id)
+                    .any(|score| score.dimension_id == dimension.id && score.value.is_some())
             }));
         }
         if step == Step::Review {
@@ -906,7 +1045,10 @@ impl Workflow {
     fn apply(&mut self, action: Action) -> Result<(), String> {
         let changes_material = !matches!(
             &action,
-            Action::View { .. }
+            Action::NewConversation { .. }
+                | Action::SelectConversation { .. }
+                | Action::SetConversationDraft { .. }
+                | Action::View { .. }
                 | Action::ViewSummary { .. }
                 | Action::CompleteSummary
                 | Action::SetDiscussionDraft { .. }
@@ -915,11 +1057,76 @@ impl Workflow {
                 | Action::EditOutputs { .. }
         );
         match action {
+            Action::DeletePoint { point_id } => {
+                let step = self.find_point(&point_id)?.0;
+                if !step.is_multi() {
+                    return Err(
+                        "Only strong points, weak points, and questions can be deleted".into(),
+                    );
+                }
+                let data = self.step_mut(step)?;
+                let index = data
+                    .points
+                    .iter()
+                    .position(|point| point.id == point_id)
+                    .unwrap();
+                let removed = data.points.remove(index);
+                let next = data
+                    .points
+                    .get(index)
+                    .or_else(|| data.points.last())
+                    .map(|point| point.id.clone());
+                if self.viewing_point_id.as_deref() == Some(&point_id) {
+                    self.viewing_point_id = next;
+                }
+                self.event(
+                    Speaker::Human,
+                    "pointDeleted",
+                    Some(step),
+                    Some(point_id),
+                    json!({"point": removed}),
+                );
+            }
+            Action::NewConversation { step } => self.new_conversation(step)?,
+            Action::SelectConversation {
+                step,
+                conversation_id,
+            } => {
+                self.reachable(step)?;
+                self.conversation(step, &conversation_id)?;
+                self.step_mut(step)?.selected_conversation_id = Some(conversation_id);
+            }
+            Action::SetConversationDraft {
+                step,
+                conversation_id,
+                text: value,
+            } => {
+                self.reachable(step)?;
+                text(&value, true)?;
+                self.conversation(step, &conversation_id)?;
+                self.step_mut(step)?
+                    .conversations
+                    .iter_mut()
+                    .find(|conversation| conversation.id == conversation_id)
+                    .unwrap()
+                    .draft = value;
+            }
             Action::RecordExchange {
                 step,
                 point_id,
-                detail,
+                mut detail,
             } => {
+                if self.step(step)?.conversations.is_empty() {
+                    self.new_conversation(step)?;
+                }
+                let id = detail
+                    .get("conversationId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.step(step).ok()?.selected_conversation_id.clone())
+                    .ok_or("Missing conversation")?;
+                self.conversation(step, &id)?;
+                detail["conversationId"] = json!(id);
                 self.event(
                     Speaker::Assistant,
                     "agentExchange",
@@ -947,6 +1154,9 @@ impl Workflow {
                     if self.find_point(id)?.0 != step {
                         return Err("Point does not belong to this step".into());
                     }
+                }
+                if step != Step::Summary && self.step(step)?.conversations.is_empty() {
+                    self.new_conversation(step)?;
                 }
                 self.viewing_step = step;
                 self.viewing_point_id =
@@ -1242,6 +1452,9 @@ impl Workflow {
                     .ok_or("No next step")?;
                 self.current_step = next;
                 self.viewing_step = next;
+                if self.step(next)?.conversations.is_empty() {
+                    self.new_conversation(next)?;
+                }
                 self.viewing_point_id = self.step(next)?.points.first().map(|p| p.id.clone());
                 self.event(Speaker::Human, "stepAdvanced", Some(next), None, json!({}));
             }
@@ -1249,7 +1462,26 @@ impl Workflow {
                 dimensions_valid(&dimensions)?;
                 let previous = self.dimensions.clone();
                 self.dimensions = dimensions;
-                // Do not silently discard an already entered score when changing its scale.
+                self.assessment.retain(|score| {
+                    self.dimensions
+                        .iter()
+                        .any(|dim| dim.id == score.dimension_id)
+                });
+                for score in &mut self.assessment {
+                    if let Some(dim) = self
+                        .dimensions
+                        .iter()
+                        .find(|dim| dim.id == score.dimension_id)
+                    {
+                        if score
+                            .value
+                            .is_some_and(|value| value < dim.min || value > dim.max)
+                        {
+                            // Keep the rationale while requiring a new human rating.
+                            score.value = None;
+                        }
+                    }
+                }
                 self.scores_valid(&self.assessment)?;
                 self.event(
                     Speaker::Human,
@@ -1364,7 +1596,10 @@ impl Workflow {
                 format!(
                     "- {}: {}{}",
                     label,
-                    score.value,
+                    score
+                        .value
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "Unrated".into()),
                     if score.rationale.is_empty() {
                         String::new()
                     } else {
@@ -1520,6 +1755,180 @@ mod tests {
                 resolution: Resolution::KeptOriginal,
                 final_text: None,
             },
+        );
+    }
+
+    #[test]
+    fn deleting_points_preserves_history_and_restores_valid_selection() {
+        for target in [Step::StrongPoints, Step::WeakPoints, Step::Questions] {
+            let (_temp, app) = fixture();
+            let mut state = load(&app).unwrap();
+            let summary = add(&app, &mut state, Step::Summary, "Summary.");
+            keep(&app, &mut state, &summary);
+            apply(&app, &mut state, Action::CompleteSummary);
+            for previous in [Step::StrongPoints, Step::WeakPoints] {
+                if previous >= target {
+                    break;
+                }
+                let id = add(&app, &mut state, previous, "Resolved preceding point.");
+                keep(&app, &mut state, &id);
+                apply(&app, &mut state, Action::Advance);
+            }
+            let first = add(&app, &mut state, target, "First strength.");
+            let second = add(&app, &mut state, target, "Second strength.");
+            let third = add(&app, &mut state, target, "Third strength.");
+            let chat = state.step(target).unwrap().selected_conversation_id.clone();
+            assert!(update(
+                &app,
+                state.revision,
+                Action::DeletePoint { point_id: summary }
+            )
+            .is_err());
+            apply(
+                &app,
+                &mut state,
+                Action::DeletePoint {
+                    point_id: first.clone(),
+                },
+            );
+            assert_eq!(state.viewing_point_id.as_ref(), Some(&third));
+            apply(&app, &mut state, Action::DeletePoint { point_id: third });
+            assert_eq!(state.viewing_point_id.as_ref(), Some(&second));
+            let reloaded = load(&app).unwrap();
+            assert_eq!(reloaded.step(target).unwrap().points.len(), 1);
+            assert_eq!(
+                reloaded.step(target).unwrap().selected_conversation_id,
+                chat
+            );
+            assert!(reloaded
+                .events
+                .iter()
+                .any(|event| event.kind == "pointDeleted"
+                    && event.detail["point"]["originalText"] == "First strength."));
+            assert!(update(
+                &app,
+                state.revision,
+                Action::DeletePoint { point_id: first }
+            )
+            .is_err());
+            apply(&app, &mut state, Action::DeletePoint { point_id: second });
+            assert!(load(&app).unwrap().viewing_point_id.is_none());
+            assert!(state.step(target).unwrap().points.is_empty());
+            assert_eq!(state.step(target).unwrap().selected_conversation_id, chat);
+        }
+    }
+
+    #[test]
+    fn conversations_preserve_decisions_and_isolate_stage_selection_and_drafts() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let point_id = add(&app, &mut state, Step::Summary, "Durable summary.");
+        keep(&app, &mut state, &point_id);
+        let before = serde_json::to_value(state.find_point(&point_id).unwrap().1).unwrap();
+        let first = state.steps[0].selected_conversation_id.clone().unwrap();
+        apply(
+            &app,
+            &mut state,
+            Action::SetConversationDraft {
+                step: Step::Summary,
+                conversation_id: first.clone(),
+                text: "Draft in first chat".into(),
+            },
+        );
+        apply(
+            &app,
+            &mut state,
+            Action::NewConversation {
+                step: Step::Summary,
+            },
+        );
+        let second = state.steps[0].selected_conversation_id.clone().unwrap();
+        assert_ne!(first, second);
+        assert!(state
+            .conversation(Step::Summary, &second)
+            .unwrap()
+            .draft
+            .is_empty());
+        assert_eq!(
+            serde_json::to_value(state.find_point(&point_id).unwrap().1).unwrap(),
+            before
+        );
+        apply(
+            &app,
+            &mut state,
+            Action::SelectConversation {
+                step: Step::Summary,
+                conversation_id: first.clone(),
+            },
+        );
+        assert_eq!(
+            load(&app)
+                .unwrap()
+                .conversation(Step::Summary, &first)
+                .unwrap()
+                .draft,
+            "Draft in first chat"
+        );
+        apply(&app, &mut state, Action::CompleteSummary);
+        let strong = state
+            .step(Step::StrongPoints)
+            .unwrap()
+            .selected_conversation_id
+            .clone()
+            .unwrap();
+        assert_ne!(first, strong);
+        assert!(update(
+            &app,
+            state.revision,
+            Action::SelectConversation {
+                step: Step::StrongPoints,
+                conversation_id: first.clone()
+            }
+        )
+        .is_err());
+        apply(
+            &app,
+            &mut state,
+            Action::View {
+                step: Step::Summary,
+                point_id: None,
+            },
+        );
+        assert_eq!(
+            state.steps[0].selected_conversation_id.as_deref(),
+            Some(first.as_str())
+        );
+        assert_eq!(
+            serde_json::to_value(state.find_point(&point_id).unwrap().1).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn legacy_chats_are_preserved_once_on_reload() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let point_id = add(&app, &mut state, Step::Summary, "Existing summary.");
+        keep(&app, &mut state, &point_id);
+        state.steps[0].conversations.clear();
+        state.steps[0].selected_conversation_id = None;
+        state.steps[0].points[0].discussion_draft = "Unsent legacy draft".into();
+        let before = serde_json::to_value(&state.steps[0].points).unwrap();
+        let (path, _) = storage(&app).unwrap();
+        save(&path, &state).unwrap();
+        let restored = load(&app).unwrap();
+        assert_eq!(restored.steps[0].conversations.len(), 1);
+        assert_eq!(
+            restored.steps[0].conversations[0].draft,
+            "Unsent legacy draft"
+        );
+        assert_eq!(
+            serde_json::to_value(&restored.steps[0].points).unwrap(),
+            before
+        );
+        assert_eq!(
+            serde_json::to_value(load(&app).unwrap()).unwrap(),
+            serde_json::to_value(restored).unwrap()
         );
     }
 
@@ -1767,7 +2176,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: 6,
+                    value: Some(6),
                     rationale: "Human judgment.".into(),
                 }],
             },
@@ -1905,7 +2314,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "confidence".into(),
-                    value: 4,
+                    value: Some(4),
                     rationale: "I checked the experiments.".into(),
                 }],
             },
@@ -1971,7 +2380,7 @@ mod tests {
             },
         );
         assert_eq!(state.current_step, Step::Review);
-        assert_eq!(state.assessment[0].value, 6);
+        assert_eq!(state.assessment[0].value, Some(6));
         assert!(state.outputs.as_ref().unwrap().stale);
         assert_eq!(state.outputs.as_ref().unwrap().review, original_output);
         assert!(update(
@@ -2187,7 +2596,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: 9,
+                    value: Some(9),
                     rationale: String::new()
                 }]
             }
@@ -2200,17 +2609,27 @@ mod tests {
             max: 3,
             description: String::new(),
         }];
+        let rationale = state.assessment[0].rationale.clone();
+        apply(
+            &app,
+            &mut state,
+            Action::ConfigureAssessment {
+                dimensions: small_scale,
+            },
+        );
+        let restored = load(&app).unwrap();
+        assert_eq!(restored.assessment[0].value, None);
+        assert_eq!(restored.assessment[0].rationale, rationale);
+        assert_eq!(restored.dimensions[0].max, 3);
+        assert!(!restored.completed(Step::Assessment).unwrap());
         assert!(update(
             &app,
             state.revision,
-            Action::ConfigureAssessment {
-                dimensions: small_scale
+            Action::GenerateOutputs {
+                replace_edited: false
             }
         )
         .is_err());
-        let restored = load(&app).unwrap();
-        assert_eq!(restored.assessment[0].value, 6);
-        assert_eq!(restored.dimensions[0].max, 7);
         // Provider results cannot smuggle assessment writes into their schema.
         assert!(serde_json::from_value::<Action>(json!({"type":"recordAgentResult","pointId":"x","pointRevision":0,
             "response":"LGTM","verdict":"noChanges","scores":[{"dimensionId":"overall","value":10}]})).is_err());
@@ -2226,7 +2645,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: 7,
+                    value: Some(7),
                     rationale: String::new(),
                 }],
             },
@@ -2240,7 +2659,7 @@ mod tests {
             .iter()
             .map(|dimension| Score {
                 dimension_id: dimension.id.clone(),
-                value: dimension.min,
+                value: Some(dimension.min),
                 rationale: String::new(),
             })
             .collect();

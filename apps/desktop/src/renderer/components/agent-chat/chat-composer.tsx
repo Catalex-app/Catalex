@@ -1,4 +1,7 @@
 import {
+  useChatTextareaAutosize,
+  ChatPromptShelf,
+  ChatComposerContainer,
   ChatComposerSurface,
   ChatComposerInput,
   ChatComposerMiniInput,
@@ -935,16 +938,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const toggleQueueFolded = useAgentChatStore((s) => s.togglePromptQueueFolded);
   const queueListId = useId();
   const textareaMaxHeight = isCollapsed ? 48 : 160;
-  const resizeTextarea = useCallback(
-    (textarea: HTMLTextAreaElement | null = textareaRef.current) => {
-      if (!textarea) return;
-      textarea.style.height = "auto";
-      textarea.style.height = `${Math.min(
-        textarea.scrollHeight,
-        textareaMaxHeight,
-      )}px`;
-    },
-    [textareaMaxHeight],
+  const resizeTextarea = useChatTextareaAutosize(
+    textareaRef,
+    input,
+    textareaMaxHeight,
   );
   const currentLlmLabel = llmConfigLabel(
     selectedProvider,
@@ -1956,24 +1953,13 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   );
 
   return (
-    <div ref={composerRef} className="relative flex min-h-0 flex-col p-3">
+    <ChatComposerContainer ref={composerRef}>
       {!isCollapsed && queueTab && (
-        <div
-          data-prompt-shelf=""
-          aria-hidden={isExpanded && !promptsExpanded ? true : undefined}
-          inert={isExpanded && !promptsExpanded}
-          className={cn(
-            "pointer-events-none relative z-10 mb-2 shrink-0 transition-[margin-top,opacity,visibility] duration-200 ease-out motion-reduce:transition-none [&>[data-prompt-suggestions]]:pointer-events-auto",
-            // Cancel the folded shell's 30px height and 8px gap, so it floats
-            // with the same bottom edge without reserving a composer row.
-            promptsExpanded ? "mt-0" : "-mt-[38px]",
-            isExpanded && !promptsExpanded && "invisible opacity-0",
-          )}
-        >
+        <ChatPromptShelf expanded={promptsExpanded} full={isExpanded}>
           <PromptSuggestions
             foldedPlacement={isExpanded ? undefined : "half"}
           />
-        </div>
+        </ChatPromptShelf>
       )}
       {/* / slash command picker — portal to body to escape all stacking contexts */}
       {slashQuery !== null && (
@@ -2784,6 +2770,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
           </>
         )}
       </ChatComposerSurface>
-    </div>
+    </ChatComposerContainer>
   );
 };
