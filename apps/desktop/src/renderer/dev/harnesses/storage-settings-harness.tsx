@@ -67,6 +67,16 @@ export function StorageSettingsHarness() {
             paths: ["/Volumes/Research/Papers/Archived study"],
           }),
         ];
+    if (params.has("reviewerStorage"))
+      projects.push(
+        fixture("reviewer", "Research paper", {
+          role: "reviewer",
+          historyBytes: 0,
+          agentBytes: 0,
+          otherBytes: 80 * MB,
+          totalBytes: 112 * MB,
+        }),
+      );
     harness.invoke = async (command, args) => {
       const values = (args ?? {}) as Record<string, unknown>;
       if (command === "desktop:storage:list") {

@@ -97,9 +97,66 @@ describe("managed project storage", () => {
         "utf8",
       ),
     ).toBe("saved deliberation");
-    await expect(storage.clear(orphanId, "all")).rejects.toThrow(
-      "reviewer data",
+    const reviewCache = path.join(cache, "projects", orphanId);
+    await write(
+      path.join(reviewCache, "reviews/first/preview.pdf"),
+      "review cache",
     );
+    await write(
+      path.join(reviewRoot, "reviews/first/summary.md"),
+      "Human summary",
+    );
+    await write(
+      path.join(reviewRoot, "reviews/second/trace.md"),
+      "Other review",
+    );
+    await write(
+      path.join(
+        reviewRoot,
+        "reviews/first/runtime-data/review-assistance/draft/candidate/summary.md",
+      ),
+      "Agent proposal",
+    );
+    const lease = await ownership.acquire(
+      source,
+      "reviewer-window",
+      undefined,
+      "reviewer",
+    );
+    await expect(storage.clear(orphanId, "all")).rejects.toThrow(
+      "Close this project",
+    );
+    expect(
+      await fs.readFile(
+        path.join(reviewRoot, "reviews/first/summary.md"),
+        "utf8",
+      ),
+    ).toBe("Human summary");
+    ownership.release(lease, "reviewer-window");
+    await storage.clear(orphanId, "all", async () => {
+      recoveryCleared = true;
+    });
+    expect(recoveryCleared).toBe(false);
+    await expect(fs.stat(reviewRoot)).rejects.toThrow();
+    await expect(fs.stat(reviewCache)).rejects.toThrow();
+    expect(
+      await fs.readFile(path.join(entry, "sessions/chat.json"), "utf8"),
+    ).toBe("saved session");
+    expect(await fs.readFile(path.join(source, "main.tex"), "utf8")).toBe(
+      "source content",
+    );
+    expect(await fs.readFile(path.join(source, ".git/config"), "utf8")).toBe(
+      "user remote configuration",
+    );
+    expect(
+      await fs.readFile(path.join(root, "profile/Preferences"), "utf8"),
+    ).toBe("profile settings");
+    expect(
+      JSON.parse(
+        await fs.readFile(path.join(data, "project-registry.json"), "utf8"),
+      ).projects.find((project: { id: string }) => project.id === orphanId)
+        .role,
+    ).toBe("reviewer");
   });
 
   it("rejects unknown registry roles rather than treating them as author", async () => {

@@ -20,6 +20,16 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
   const separateThemesRow = page.locator(
     '[data-settings-row-id="rendering-markdown-separate-themes"]',
   );
+  const toggleSeparateThemes = async () => {
+    // A tooltip from the preceding row can overlap this switch. Dismiss it
+    // through the normal keyboard action before testing the settings change.
+    await page.mouse.move(10, 10);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await separateThemesRow
+      .getByRole("switch", { name: "Separate light and dark Markdown themes" })
+      .click();
+  };
   const lightThemeRow = page.locator(
     '[data-settings-row-id="rendering-markdown-light-theme"]',
   );
@@ -96,11 +106,7 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
     darkTheme: "__catalex_github_dark__",
   });
 
-  await separateThemesRow
-    .getByRole("switch", {
-      name: "Separate light and dark Markdown themes",
-    })
-    .click();
+  await toggleSeparateThemes();
   await expect(lightThemeRow).toHaveCount(0);
   await expect(darkThemeRow).toHaveCount(0);
   const sharedThemeRow = page.locator(
@@ -114,11 +120,7 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
   await expect(sharedThemeRow.getByRole("combobox")).toContainText(
     "GitHub Dark",
   );
-  await separateThemesRow
-    .getByRole("switch", {
-      name: "Separate light and dark Markdown themes",
-    })
-    .click();
+  await toggleSeparateThemes();
   await expect(lightThemeRow.getByRole("combobox")).toContainText("Academic");
   await expect(darkThemeRow.getByRole("combobox")).toContainText("GitHub Dark");
 

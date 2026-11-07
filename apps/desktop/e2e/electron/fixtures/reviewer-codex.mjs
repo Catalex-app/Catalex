@@ -115,7 +115,8 @@ function review(params) {
         "Consider narrowing the strength to the evaluated setting.";
       result.proposedText = "Suggested fixture strength with a caveat.";
     } else if (context.step === "weakPoints") {
-      result.response = "LGTM";
+      result.response =
+        "This is a fair limitation supported by the paper; I have no changes to suggest.";
       result.verdict = "noChanges";
       result.proposedText = null;
       result.evidence = [];
@@ -194,6 +195,17 @@ if (args.includes("--version")) {
         },
       });
     else if (method === "thread/start") {
+      if (
+        !params.developerInstructions?.includes("REVIEWER-SAVED-PROMPT") ||
+        !params.developerInstructions.includes(
+          "Return exactly one JSON object",
+        ) ||
+        params.developerInstructions.includes("AUTHOR-ONLY-PROMPT") ||
+        params.baseInstructions !== params.developerInstructions
+      )
+        throw new Error(
+          "Saved reviewer instructions missing, author instructions leaked, or response protocol missing",
+        );
       if (args.includes("--ignore-user-config"))
         throw new Error("Reviewer discarded connection settings");
       if (

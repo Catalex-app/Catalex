@@ -13,6 +13,7 @@ import {
 } from "@/lib/reviewer-workflow";
 import { prepareReviewPaper } from "@/lib/reviewer-evidence";
 import { invoke } from "@/lib/desktop/core";
+import { useSettingsStore } from "@/stores/settings-store";
 
 vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/desktop/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -43,6 +44,7 @@ beforeEach(async () => {
     currentStep: "summary",
     viewingStep: "summary",
     viewingPointId: null,
+    summary: { phase: "writing", view: "writing" },
     steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [], skipped: false })),
     dimensions: [],
     assessment: [],
@@ -62,6 +64,7 @@ afterEach(() => {
 });
 
 it("saves typing that continues during the first write into the same new point", async () => {
+  const documentKey = controller.documentKey;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -111,7 +114,57 @@ it("saves typing that continues during the first write into the same new point",
   );
   expect(controller.draft.dirty).toBe(false);
   expect(controller.draft.pointId).toBe("point-1");
+  expect(controller.documentKey).toBe(documentKey);
   expect(updateReviewWorkflow).toHaveBeenCalledTimes(2);
+});
+
+it("reopens accepted wording for editing without silently adopting a pending proposal", async () => {
+  const point = {
+    id: "point-1",
+    revision: 1,
+    originalText: "Human original",
+    submittedText: "Human original",
+    proposedBy: "human" as const,
+    status: "accepted" as const,
+    aiResponse: "Suggestion",
+    proposedText: "Pending proposal",
+    finalText: "Accepted wording",
+    discussion: [],
+    discussionDraft: "",
+    evidenceIds: [],
+  };
+  saved.steps[0].points.push(point);
+  saved.viewingPointId = point.id;
+  await act(async () => {
+    await controller.reload();
+  });
+  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
+    if (action.type === "editPoint")
+      Object.assign(point, {
+        originalText: action.text,
+        finalText: null,
+        proposedText: null,
+        status: "drafting",
+      });
+    saved.revision++;
+    return structuredClone(saved);
+  });
+  await act(async () => {
+    await controller.reopenPoint();
+  });
+  expect(controller.draft.text).toBe("Accepted wording");
+  expect(controller.point?.status).toBe("drafting");
+  Object.assign(point, {
+    originalText: "Human position",
+    proposedText: "Unaccepted suggestion",
+    finalText: null,
+    status: "aiResponded",
+  });
+  await act(async () => {
+    await controller.reload();
+    await controller.reopenPoint();
+  });
+  expect(controller.draft.text).toBe("Human position");
 });
 
 it("preserves unsaved text when a stale write refreshes the authoritative workflow", async () => {
@@ -239,4 +292,118 @@ it("sends only editable output fields to the strict native action schema", async
     review: "Edited review",
     trace: "Trace",
   });
+});
+
+it("uses saved workflow progress for summary navigation instead of old browser preferences", async () => {
+  saved.summary = { phase: "discussion", view: "writing" };
+  localStorage.setItem("catalex-reviewer-summary-view:review", "discussion");
+  await act(async () => {
+    await controller.reload();
+  });
+  expect(controller.summaryView).toBe("writing");
+  vi.mocked(updateReviewWorkflow).mockImplementation(
+    async (revision, action) => {
+      expect(revision).toBe(saved.revision);
+      if (action.type !== "viewSummary") throw new Error("Unexpected action");
+      saved.summary.view = action.view;
+      saved.revision++;
+      return structuredClone(saved);
+    },
+  );
+  await act(async () => {
+    await controller.navigateSummary("discussion");
+  });
+  expect(controller.summaryView).toBe("discussion");
+  expect(saved.summary.phase).toBe("discussion");
+  await act(async () => {
+    await controller.navigateSummary("writing");
+  });
+  expect(saved.summary.phase).toBe("discussion");
+  await act(async () => {
+    await controller.reload();
+  });
+  expect(controller.summaryView).toBe("writing");
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(([command]) => command === "reviewer_agent_start"),
+  ).toBe(false);
+  localStorage.removeItem("catalex-reviewer-summary-view:review");
+});
+
+it("only completes summary when its explicit completion action succeeds", async () => {
+  saved.summary = { phase: "discussion", view: "discussion" };
+  await act(async () => {
+    await controller.reload();
+  });
+  vi.mocked(updateReviewWorkflow).mockRejectedValueOnce(
+    new Error("Resolve Summary before continuing"),
+  );
+  await act(async () => {
+    await expect(controller.completeSummary()).rejects.toThrow(
+      "Resolve Summary",
+    );
+  });
+  expect(controller.workflow?.summary.phase).toBe("discussion");
+  expect(controller.workflow?.currentStep).toBe("summary");
+  expect(controller.error).toContain("Resolve Summary");
+  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
+    expect(action.type).toBe("completeSummary");
+    saved.summary.phase = "completed";
+    saved.currentStep = "strongPoints";
+    saved.viewingStep = "strongPoints";
+    saved.revision++;
+    return structuredClone(saved);
+  });
+  await act(async () => {
+    await controller.completeSummary();
+  });
+  expect(controller.workflow?.summary.phase).toBe("completed");
+  expect(controller.draft.step).toBe("strongPoints");
+});
+
+it("reads the saved reviewer instructions for every turn without sending author instructions", async () => {
+  const initial = useSettingsStore.getState();
+  const author = initial.globalAgentPrompt;
+  const reviewer = initial.reviewerAgentPrompt;
+  try {
+    initial.setGlobalAgentPrompt("AUTHOR-ONLY INSTRUCTIONS");
+    initial.setReviewerAgentPrompt("Review instructions A");
+    vi.mocked(prepareReviewPaper).mockResolvedValue({
+      mainPdf: "paper.pdf",
+      documentRevision: "a".repeat(40),
+      pages: [{ page: 1, text: "Paper text" }],
+    });
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "reviewer_agent_start"
+        ? { workflow: null, result: { points: [] } }
+        : null,
+    );
+    await act(async () => {
+      await controller.startAgent("suggest", { provider: "codex" });
+    });
+    useSettingsStore.getState().setReviewerAgentPrompt("Review instructions B");
+    await act(async () => {
+      await controller.startAgent("suggest", { provider: "codex" });
+    });
+    const requests = vi
+      .mocked(invoke)
+      .mock.calls.filter(([command]) => command === "reviewer_agent_start");
+    expect(requests).toHaveLength(2);
+    expect(requests[0][1]).toMatchObject({
+      reviewerPrompt: "Review instructions A",
+    });
+    expect(requests[1][1]).toMatchObject({
+      reviewerPrompt: "Review instructions B",
+    });
+    expect(JSON.stringify(requests)).not.toContain("AUTHOR-ONLY");
+    expect(useSettingsStore.getState().globalAgentPrompt).toBe(
+      "AUTHOR-ONLY INSTRUCTIONS",
+    );
+  } finally {
+    useSettingsStore.setState({
+      globalAgentPrompt: author,
+      reviewerAgentPrompt: reviewer,
+    });
+  }
 });

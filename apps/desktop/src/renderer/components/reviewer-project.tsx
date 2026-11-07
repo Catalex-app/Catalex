@@ -1,6 +1,27 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { BookOpenIcon } from "lucide-react";
-import { Panel, PanelGroup } from "react-resizable-panels";
+import {
+  useEffect,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  FileSpreadsheetIcon,
+  ListIcon,
+  PanelRightIcon,
+  SplitSquareHorizontalIcon,
+} from "lucide-react";
+import {
+  Panel,
+  PanelGroup,
+  type ImperativePanelGroupHandle,
+} from "react-resizable-panels";
+import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { cn } from "@/lib/utils";
+import { useWorkspaceLayoutAnimation } from "@/components/workspace/use-workspace-layout-animation";
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
@@ -20,7 +41,7 @@ import {
 } from "@/components/reviewer-workflow";
 import { PdfPreview } from "@/components/workspace/preview/pdf-preview";
 import { ProjectSidebarPanel } from "@/components/workspace/project-sidebar-panel";
-import { WorkspaceFileTabs } from "@/components/workspace/editor/editor-toolbar";
+import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "@/components/workspace/editor/editor-toolbar";
 import {
   WorkspacePanel,
   WorkspacePanelResizeHandle,
@@ -67,13 +88,111 @@ export function ReviewerProjectScreen({
   const [context, setContext] = useState<ReviewerContext | null>(null);
   const [selection, setSelection] = useState("");
   const [viewing, setViewing] = useState("");
-  const [openFileIds, setOpenFileIds] = useState<string[]>([]);
   const [pdf, setPdf] = useState<PdfSource | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [pdfRefresh, setPdfRefresh] = useState(0);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [viewMode, setViewMode] = useState<"pdf" | "split" | "review">("split");
+  const panels = useRef<ImperativePanelGroupHandle>(null);
+  const splitLayout = useRef([55, 45]);
+  const paperSurface = useRef<HTMLDivElement>(null);
+  const reviewSurface = useRef<HTMLDivElement>(null);
+  const initializedLayout = useRef(false);
+  const [pdfLayoutTarget, setPdfLayoutTarget] = useState<{
+    from: number;
+    to: number;
+    width: number;
+    currentWidth: number;
+  } | null>(null);
+  const animatedPanels = useMemo(
+    () => [
+      { index: 0, ref: paperSurface },
+      { index: 1, ref: reviewSurface },
+    ],
+    [],
+  );
+  const panelWidth = useCallback(() => {
+    const group = paperSurface.current?.closest("[data-panel-group]");
+    return Array.from(
+      group?.querySelectorAll(":scope > [data-panel]") ?? [],
+    ).reduce((sum, panel) => sum + panel.getBoundingClientRect().width, 0);
+  }, []);
+  const onAnimationStart = useCallback(
+    (from: number[], to: number[]) => {
+      const width = panelWidth();
+      setPdfLayoutTarget({
+        from: from[0],
+        to: to[0],
+        width: (width * to[0]) / 100,
+        currentWidth: (width * from[0]) / 100,
+      });
+    },
+    [panelWidth],
+  );
+  const onAnimationFrame = useCallback(
+    (layout: number[]) => {
+      const width = panelWidth();
+      setPdfLayoutTarget((current) =>
+        current
+          ? {
+              ...current,
+              width: (width * current.to) / 100,
+              currentWidth: (width * layout[0]) / 100,
+            }
+          : null,
+      );
+    },
+    [panelWidth],
+  );
+  const onAnimationComplete = useCallback(() => setPdfLayoutTarget(null), []);
+  const layoutMotion = useWorkspaceLayoutAnimation({
+    groupRef: panels,
+    panels: animatedPanels,
+    onStart: onAnimationStart,
+    onFrame: onAnimationFrame,
+    onComplete: onAnimationComplete,
+  });
+  const trafficLightInset = useTrafficLightInset();
+  const titleRow = useRef<HTMLDivElement>(null);
+  const [editorPane, setEditorPane] = useState<HTMLDivElement | null>(null);
+  const setReviewPane = useCallback((node: HTMLDivElement | null) => {
+    reviewSurface.current = node;
+    setEditorPane(node);
+  }, []);
+  const [headerHost, setHeaderHost] = useState<HTMLDivElement | null>(null);
+  const [stageHeaderBounds, setStageHeaderBounds] = useState<{
+    left: number;
+    width: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const row = titleRow.current;
+    if (!row || !editorPane) return;
+    const measure = () => {
+      const pane = editorPane.getBoundingClientRect();
+      const parent = row.getBoundingClientRect();
+      const left = Math.max(
+        pane.left,
+        parent.left + (viewMode === "review" ? trafficLightInset + 48 : 0),
+      );
+      const bounds = {
+        left: left - parent.left,
+        width: Math.max(0, Math.min(pane.right, parent.right) - left),
+      };
+      setStageHeaderBounds((previous) =>
+        previous?.left === bounds.left && previous.width === bounds.width
+          ? previous
+          : bounds,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    observer.observe(editorPane);
+    return () => observer.disconnect();
+  }, [editorPane, viewMode, sidebarCollapsed, trafficLightInset]);
   const sidebarStack = useSidebarStackHeight();
   const [resizing, setResizing] = useState(false);
   const filesSize = useBottomSectionResize(160, undefined, setResizing);
@@ -86,7 +205,6 @@ export function ReviewerProjectScreen({
     },
   );
   const files = useDocumentStore(useMemo(createFileListSelector, []));
-  const trafficLightInset = useTrafficLightInset();
   const workflow = useReviewerWorkflow(
     context?.projectRoot,
     context?.project.review.mainPdf,
@@ -109,6 +227,7 @@ export function ReviewerProjectScreen({
     (context?.project.review.mainPdf ? (
       <ReviewerWorkflowPanel
         controller={workflow}
+        headerHost={headerHost}
         evidence={(ids, pointId) => (
           <div className="flex flex-wrap gap-1">
             {ids.map((id) => {
@@ -135,6 +254,48 @@ export function ReviewerProjectScreen({
       />
     ) : null);
   useWorkspaceTheme("duet");
+  const hasDiscussion = !!discussionContent;
+  const selectedViewMode = hasDiscussion ? viewMode : "pdf";
+  const changeViewMode = (next: typeof viewMode) => {
+    if (next === viewMode) return;
+    const group = panels.current;
+    if (group) {
+      // Start motion in the same commit as the mode change, so opening panes
+      // keep a zero minimum until the shared animation reaches their split size.
+      layoutMotion.animate(
+        group.getLayout(),
+        next === "pdf"
+          ? [100, 0]
+          : next === "review"
+            ? [0, 100]
+            : splitLayout.current,
+      );
+    }
+    setViewMode(next);
+  };
+  useLayoutEffect(() => {
+    if (!hasDiscussion) return;
+    const group = panels.current;
+    if (!group) return;
+    const target =
+      viewMode === "pdf"
+        ? [100, 0]
+        : viewMode === "review"
+          ? [0, 100]
+          : splitLayout.current;
+    if (!initializedLayout.current) {
+      initializedLayout.current = true;
+      group.setLayout(target);
+      layoutMotion.applyOpacity(target);
+    } else {
+      layoutMotion.animate(group.getLayout(), target);
+    }
+  }, [
+    viewMode,
+    hasDiscussion,
+    layoutMotion.animate,
+    layoutMotion.applyOpacity,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -204,23 +365,10 @@ export function ReviewerProjectScreen({
   }, [context?.projectRoot, viewing]);
 
   const activeFile = files.find((file) => file.relativePath === viewing);
-  useEffect(() => {
-    if (!activeFile) return;
-    setOpenFileIds((current) =>
-      current.includes(activeFile.id) ? current : [...current, activeFile.id],
-    );
-  }, [activeFile?.id]);
-
   const pdfs = files.filter((file) => file.type === "pdf");
   const selectFile = (id: string) => {
     const file = files.find((file) => file.id === id);
     if (file?.type === "pdf") setViewing(file.relativePath);
-  };
-  const closeFile = (id: string) => {
-    if (openFileIds.length <= 1) return;
-    const next = openFileIds.filter((fileId) => fileId !== id);
-    if (activeFile?.id === id) selectFile(next[next.length - 1]);
-    setOpenFileIds(next);
   };
   const closeProject = async () => {
     setBusy(true);
@@ -236,8 +384,11 @@ export function ReviewerProjectScreen({
 
   const paper = (
     <WorkspacePanel
+      ref={paperSurface}
       className="flex h-full flex-col"
       data-reviewer-workspace="paper"
+      inert={hasDiscussion && viewMode === "review"}
+      aria-hidden={hasDiscussion && viewMode === "review"}
     >
       {error && (
         <div
@@ -316,6 +467,8 @@ export function ReviewerProjectScreen({
         <div className="min-h-0 flex-1">
           {pdf ? (
             <PdfPreview
+              layoutAnimating={layoutMotion.isAnimating}
+              layoutTarget={pdfLayoutTarget ?? undefined}
               standalonePdfData={pdf}
               standaloneRootFileId={viewing}
               isolatedSnapshot
@@ -335,52 +488,132 @@ export function ReviewerProjectScreen({
 
   return (
     <main
-      className="h-full bg-background pt-0 pr-2 pl-3"
+      className="relative h-full bg-background pt-0 pr-3 pl-2"
       data-testid="reviewer-project"
     >
       <div className="flex h-full">
         <div className="flex min-w-0 flex-1 flex-col pb-2">
-          <TrafficLightSafeHeader trafficLightInset={trafficLightInset}>
-            <div className="mr-2 -ml-1 flex shrink-0 items-center gap-0.5">
-              <ProjectHomeButton
-                onClick={() => void closeProject()}
-                disabled={busy}
-              />
+          <div
+            ref={titleRow}
+            className={cn(
+              "relative h-10 shrink-0",
+              sidebarCollapsed && "mr-32",
+            )}
+          >
+            <div
+              className="absolute inset-y-0 left-0"
+              style={{
+                width:
+                  discussionContent && viewMode !== "pdf" && stageHeaderBounds
+                    ? stageHeaderBounds.left
+                    : "100%",
+              }}
+            >
+              <TrafficLightSafeHeader trafficLightInset={trafficLightInset}>
+                <div className="mr-2 -ml-1 flex shrink-0 items-center gap-0.5">
+                  <ProjectHomeButton
+                    onClick={() => void closeProject()}
+                    disabled={busy}
+                  />
+                </div>
+                <div
+                  className={cn(
+                    "flex h-full min-w-0 flex-1 items-center",
+                    viewMode === "review" && discussionContent && "hidden",
+                  )}
+                  data-workspace-header="true"
+                >
+                  <Select value={activeFile?.id} onValueChange={selectFile}>
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="Viewed paper"
+                      disabled={!pdfs.length}
+                      className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
+                    >
+                      <SelectValue
+                        className="truncate"
+                        placeholder="Choose file"
+                      />
+                    </SelectTrigger>
+                    <SelectContent
+                      position="popper"
+                      align="start"
+                      sideOffset={1}
+                    >
+                      {pdfs.map((file) => (
+                        <SelectItem key={file.id} value={file.id}>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <FileSpreadsheetIcon className="size-4 shrink-0" />
+                            <span className="truncate">
+                              {file.relativePath}
+                            </span>
+                          </div>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </TrafficLightSafeHeader>
             </div>
-            <div className="h-full min-w-0 flex-1" data-workspace-header="true">
-              <WorkspaceFileTabs
-                files={files}
-                activeFileId={activeFile?.id ?? ""}
-                openFileIds={openFileIds}
-                onSelectFile={selectFile}
-                onCloseFile={closeFile}
+            {discussionContent && viewMode !== "pdf" && (
+              <div
+                ref={setHeaderHost}
+                data-review-stage-header
+                className="absolute inset-y-0 flex min-w-0 items-center px-2"
+                style={{
+                  left: stageHeaderBounds?.left,
+                  width: stageHeaderBounds?.width,
+                  visibility: stageHeaderBounds ? "visible" : "hidden",
+                }}
               />
-            </div>
-          </TrafficLightSafeHeader>
+            )}
+          </div>
           <div className="min-h-0 flex-1">
             {discussionContent ? (
               <PanelGroup
+                ref={panels}
                 direction="horizontal"
                 autoSaveId="reviewer-workspace"
+                data-workspace-layout-animating={String(
+                  layoutMotion.isAnimating,
+                )}
+                onLayout={(sizes) => {
+                  if (
+                    viewMode === "split" &&
+                    !layoutMotion.isAnimatingRef.current &&
+                    sizes.every((size) => size > 0)
+                  )
+                    splitLayout.current = sizes;
+                }}
               >
                 <Panel
                   id="reviewer-paper"
                   order={0}
-                  minSize={30}
+                  minSize={
+                    viewMode === "split" && !layoutMotion.isAnimating ? 30 : 0
+                  }
                   defaultSize={55}
                 >
                   {paper}
                 </Panel>
-                <WorkspacePanelResizeHandle />
+                <WorkspacePanelResizeHandle
+                  collapsed={viewMode !== "split"}
+                  disabled={layoutMotion.isAnimating}
+                />
                 <Panel
                   id="reviewer-discussion"
                   order={1}
-                  minSize={30}
+                  minSize={
+                    viewMode === "split" && !layoutMotion.isAnimating ? 30 : 0
+                  }
                   defaultSize={45}
                 >
                   <WorkspacePanel
+                    ref={setReviewPane}
                     className="flex h-full flex-col"
                     data-reviewer-workspace="discussion"
+                    inert={viewMode === "pdf"}
+                    aria-hidden={viewMode === "pdf"}
                   >
                     {discussionContent}
                   </WorkspacePanel>
@@ -394,19 +627,15 @@ export function ReviewerProjectScreen({
         <ProjectSidebarPanel
           projectRoot={context?.projectRoot ?? null}
           side="right"
-          collapsed={false}
+          collapsed={sidebarCollapsed}
           transitioning={false}
+          onToggle={() => setSidebarCollapsed((value) => !value)}
         >
           <aside
-            className="flex h-full min-h-0 flex-col bg-background px-2 text-sidebar-foreground"
+            className="flex h-full min-h-0 flex-col bg-background text-sidebar-foreground"
             aria-label="Review sidebar"
           >
-            <div className="flex h-10 shrink-0 items-center gap-2 px-2">
-              <span className="min-w-0 flex-1 truncate font-medium text-sm">
-                {context?.projectRoot.split(/[\\/]/).pop() ?? "Project"}
-              </span>
-              <Badge variant="outline">Reviewer</Badge>
-            </div>
+            <div className="h-10 shrink-0" />
             <div
               ref={sidebarStack.ref}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -420,7 +649,7 @@ export function ReviewerProjectScreen({
                 <SidebarSectionHeader
                   section="review"
                   title="Review"
-                  icon={<BookOpenIcon className="size-3.5" />}
+                  icon={<ListIcon className="size-3.5" />}
                 />
                 <SidebarSectionBody className="app-scrollbar min-h-0 flex-1 overflow-y-auto">
                   {reviewNavigation ?? (
@@ -459,6 +688,66 @@ export function ReviewerProjectScreen({
             <SidebarUtilityControls />
           </aside>
         </ProjectSidebarPanel>
+      </div>
+      <div
+        className="absolute top-0 right-3 z-10 flex h-10 w-32 items-center justify-end gap-2"
+        data-reviewer-layout-controls
+      >
+        <ButtonGroup
+          role="tablist"
+          aria-label="Workspace view mode"
+          className="workspace-view-mode-switch flex h-8 shrink-0 items-center"
+        >
+          {(
+            [
+              { value: "pdf", label: "PDF only", icon: PdfFileIcon },
+              {
+                value: "split",
+                label: "Split",
+                icon: SplitSquareHorizontalIcon,
+              },
+              { value: "review", label: "Review only", icon: ListIcon },
+            ] as const
+          ).map(({ value, label, icon: Icon }) => (
+            <Hint content={label} key={value}>
+              <button
+                type="button"
+                role="tab"
+                aria-label={label}
+                aria-selected={selectedViewMode === value}
+                disabled={!hasDiscussion && value !== "pdf"}
+                onClick={() => changeViewMode(value)}
+                className={cn(
+                  "workspace-view-mode-tab flex h-6 w-7 items-center justify-center rounded-md transition-colors disabled:opacity-45",
+                  selectedViewMode === value
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                )}
+              >
+                <Icon className="size-4" />
+              </button>
+            </Hint>
+          ))}
+        </ButtonGroup>
+        <Hint
+          content={
+            sidebarCollapsed ? "Show right sidebar" : "Hide right sidebar"
+          }
+        >
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-6"
+            aria-label={
+              sidebarCollapsed ? "Show right sidebar" : "Hide right sidebar"
+            }
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="project-sidebar"
+            onClick={() => setSidebarCollapsed((value) => !value)}
+          >
+            <PanelRightIcon className="size-3.5" />
+          </Button>
+        </Hint>
       </div>
     </main>
   );

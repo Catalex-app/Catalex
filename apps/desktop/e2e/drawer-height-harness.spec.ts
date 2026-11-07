@@ -303,15 +303,21 @@ test("resizing an expanded drawer down keeps it open until dragged below its min
   page,
 }) => {
   const drawer = await openDrawer(page);
+  // Opening/hover chrome can still clamp the initial height to the viewport.
+  // Measure the drag's starting height after that layout has settled.
+  await revealDisplay(page);
   const before = await baseHeight(page);
-  await resize(page, 75);
+  // Drag the visible Half control; the hidden Toggle drawer rectangle can
+  // point at a different position while the display-control chrome settles.
+  await dragHalf(page, 75);
+  await page.mouse.move(1000, 10);
   await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
   expect(await baseHeight(page)).toBeCloseTo(before - 75, 0);
   await page.screenshot({
     path: test.info().outputPath("resized-drawer.png"),
     animations: "disabled",
   });
-  await resize(page, 300);
+  await dragHalf(page, 300);
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
 });
 
@@ -319,6 +325,7 @@ test("switching between history and New Chat does not accumulate drawer height",
   page,
 }) => {
   const drawer = await openDrawer(page);
+  await revealDisplay(page);
   await resize(page, 40);
   await resize(page, 40);
   await page.evaluate(async () => {

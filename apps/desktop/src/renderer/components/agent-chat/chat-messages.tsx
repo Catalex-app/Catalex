@@ -118,8 +118,33 @@ function ControlledChatMessages({
 }) {
   const list = useRef<VirtuosoHandle>(null);
   const currentItems = useRef(items);
+  const userScrolled = useRef(false);
+  const viewport = useRef<HTMLElement | null>(null);
+  const followFrame = useRef<number | null>(null);
+  const followTail = useCallback(() => {
+    if (userScrolled.current) return;
+    if (followFrame.current !== null) cancelAnimationFrame(followFrame.current);
+    followFrame.current = requestAnimationFrame(() => {
+      followFrame.current = null;
+      if (!userScrolled.current && viewport.current)
+        viewport.current.scrollTop = viewport.current.scrollHeight;
+    });
+  }, []);
+  useLayoutEffect(followTail, [items, followTail]);
+  useEffect(
+    () => () => {
+      if (followFrame.current !== null)
+        cancelAnimationFrame(followFrame.current);
+    },
+    [],
+  );
+  const initialPosition = useMemo(
+    () => ({ index: Math.max(0, items.length - 1), align: "end" as const }),
+    [sessionKey],
+  );
   currentItems.current = items;
   useEffect(() => {
+    userScrolled.current = !!activeGroupId;
     if (!activeGroupId) return;
     const index = currentItems.current.findIndex(
       (item) => item.groupId === activeGroupId,
@@ -133,8 +158,35 @@ function ControlledChatMessages({
       ref={list}
       className="app-scrollbar h-full"
       data={items}
+      initialTopMostItemIndex={initialPosition}
+      scrollerRef={(element) => {
+        viewport.current = element instanceof HTMLElement ? element : null;
+        followTail();
+      }}
       alignToBottom
-      followOutput="auto"
+      followOutput={() => (!userScrolled.current ? "auto" : false)}
+      totalListHeightChanged={followTail}
+      onWheel={(event) => {
+        if (event.deltaY < 0) userScrolled.current = true;
+      }}
+      onPointerDown={() => {
+        userScrolled.current = true;
+      }}
+      onTouchMove={() => {
+        userScrolled.current = true;
+      }}
+      onKeyDown={(event) => {
+        if (["ArrowUp", "PageUp", "Home"].includes(event.key))
+          userScrolled.current = true;
+      }}
+      onScroll={(event) => {
+        const viewport = event.currentTarget;
+        if (
+          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <
+          50
+        )
+          userScrolled.current = false;
+      }}
       atBottomThreshold={50}
       increaseViewportBy={300}
       components={{

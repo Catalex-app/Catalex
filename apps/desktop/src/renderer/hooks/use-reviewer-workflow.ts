@@ -1,11 +1,13 @@
 import type { ReviewerAgentSelection } from "./use-reviewer-agent-selection";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
+import { useSettingsStore } from "@/stores/settings-store";
 import { listen } from "@/lib/desktop/event";
 import {
   loadReviewWorkflow,
   updateReviewWorkflow,
   registerReviewerWorkflowFlush,
+  isResolvedPoint,
   type ReviewAction,
   type ReviewDimension,
   type ReviewPoint,
@@ -44,6 +46,7 @@ export function useReviewerWorkflow(
 ) {
   const [workflow, setWorkflow] = useState<ReviewWorkflow | null>(null);
   const current = useRef<ReviewWorkflow | null>(null);
+  const summaryView = workflow?.summary.view ?? "writing";
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(0);
@@ -51,6 +54,7 @@ export function useReviewerWorkflow(
   const actions = useRef<Promise<unknown>>(Promise.resolve());
   const closing = useRef(false);
   const [draft, setDraftState] = useState<PointDraft>(emptyDraft);
+  const [documentKey, setDocumentKey] = useState(() => crypto.randomUUID());
   const draftRef = useRef(draft);
   const [discussionText, setDiscussionText] = useState("");
   const discussionDraft = useRef<{
@@ -61,6 +65,9 @@ export function useReviewerWorkflow(
   const [running, setRunning] = useState<{
     requestId: string;
     operation: Operation;
+    task?: string;
+    system?: string;
+    context?: string;
   } | null>(null);
   const runningRef = useRef(running);
   const runningWork = useRef<Promise<void> | null>(null);
@@ -114,6 +121,7 @@ export function useReviewerWorkflow(
       const point = next.steps
         .find((step) => step.id === next.viewingStep)
         ?.points.find((point) => point.id === next.viewingPointId);
+      setDocumentKey(crypto.randomUUID());
       setDraft({
         step: next.viewingStep,
         pointId: point?.id ?? null,
@@ -297,6 +305,15 @@ export function useReviewerWorkflow(
   }, [discussionText, flushExtras]);
 
   useEffect(() => {
+    if (!scoresRef.current.dirty && !outputsRef.current.dirty) return;
+    const timer = setTimeout(
+      () => void flushExtras().catch((error) => setError(String(error))),
+      600,
+    );
+    return () => clearTimeout(timer);
+  }, [scores, outputs, flushExtras]);
+
+  useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
     void listen<{ requestId: string; delta: string }>(
@@ -315,12 +332,44 @@ export function useReviewerWorkflow(
     };
   }, []);
 
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen<{
+      requestId: string;
+      task: string;
+      system: string;
+      context: string;
+    }>("reviewer-agent-request", ({ payload }) => {
+      if (runningRef.current?.requestId === payload.requestId)
+        setRunning((value) => (value ? { ...value, ...payload } : value));
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
+
   const navigate = async (step: ReviewStep, pointId?: string) => {
     await flush();
     selectDraft(await mutate({ type: "view", step, pointId }));
   };
+  const navigateSummary = async (view: "writing" | "discussion") => {
+    await flush();
+    const sameStage = current.current?.viewingStep === "summary";
+    const next = await mutate({ type: "viewSummary", view });
+    if (!sameStage) selectDraft(next);
+  };
+  const completeSummary = async () => {
+    await flush();
+    selectDraft(await mutate({ type: "completeSummary" }));
+  };
   const newPoint = async () => {
     await flush();
+    setDocumentKey(crypto.randomUUID());
     setDraft({
       step: current.current!.viewingStep,
       pointId: null,
@@ -331,6 +380,22 @@ export function useReviewerWorkflow(
     setDiscussionText("");
     discussionDraft.current = { pointId: null, text: "", dirty: false };
     setSplitPoints(null);
+  };
+  const reopenPoint = async () => {
+    await flush();
+    const pointId = draftRef.current.pointId;
+    const point = current.current?.steps
+      .flatMap((step) => step.points)
+      .find((item) => item.id === pointId);
+    if (!point) return;
+    const text =
+      point.finalText ??
+      (point.proposedBy === "assistant"
+        ? point.proposedText
+        : point.originalText) ??
+      point.originalText;
+    const next = await mutate({ type: "editPoint", pointId: point.id, text });
+    selectDraft(next);
   };
   const advance = async () => {
     await flush();
@@ -364,6 +429,11 @@ export function useReviewerWorkflow(
       resolution,
       finalText,
     });
+    if (snapshot.step === "summary") {
+      const point = next.steps[0].points.find((point) => point.id === pointId);
+      if (point?.finalText)
+        setDraft({ ...draftRef.current, text: point.finalText, dirty: false });
+    }
     if (discardEmptyDraft) {
       const point = next.steps
         .flatMap((step) => step.points)
@@ -390,15 +460,51 @@ export function useReviewerWorkflow(
         if (operation !== "split") await flush();
         let state = current.current!;
         if (operation === "critique" && draftRef.current.pointId) {
+          if (draftRef.current.step === "summary") {
+            const point = state.steps[0].points.find(
+              (point) => point.id === draftRef.current.pointId,
+            );
+            if (point && isResolvedPoint(point)) {
+              const text = point.finalText ?? point.originalText;
+              state = await mutate({
+                type: "editPoint",
+                pointId: point.id,
+                text,
+              });
+              setDraft({ ...draftRef.current, text, dirty: false });
+            }
+          }
           state = await mutate({
             type: "submitPoint",
             pointId: draftRef.current.pointId,
           });
         }
+        if (
+          draftRef.current.step === "summary" &&
+          state.summary.phase !== "writing" &&
+          state.summary.view !== "discussion"
+        ) {
+          state = await mutate({ type: "viewSummary", view: "discussion" });
+        }
         if (operation === "discuss" && !reuseDiscussion) {
           const pointId = draftRef.current.pointId;
           if (!pointId || !discussionText.trim())
             throw new Error("Enter a message to discuss this point.");
+          if (draftRef.current.step === "summary") {
+            const summary = state.steps[0].points.find(
+              (point) => point.id === pointId,
+            );
+            const text = summary?.finalText ?? summary?.originalText;
+            if (
+              summary &&
+              text &&
+              (summary.finalText || summary.submittedText !== text)
+            ) {
+              state = await mutate({ type: "editPoint", pointId, text });
+              setDraft({ ...draftRef.current, text, dirty: false });
+              state = await mutate({ type: "submitPoint", pointId });
+            }
+          }
           state = await mutate({
             type: "discuss",
             pointId,
@@ -418,6 +524,7 @@ export function useReviewerWorkflow(
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
           requestId,
           ...selection,
+          reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
           operation,
           paper,
           ...(point && operation !== "suggest" && operation !== "split"
@@ -430,6 +537,7 @@ export function useReviewerWorkflow(
           selectDraft(reply.workflow);
         if (operation === "split") setSplitPoints(reply.result.points);
       } catch (error) {
+        await reload().catch(() => {});
         setError(String(error));
       } finally {
         canceledRequests.current.delete(requestId);
@@ -484,8 +592,10 @@ export function useReviewerWorkflow(
 
   return {
     workflow,
+    summaryView,
     point,
     draft,
+    documentKey,
     scores,
     outputs,
     outputDirty: outputsRef.current.dirty,
@@ -507,10 +617,14 @@ export function useReviewerWorkflow(
     },
     setError,
     reload,
+    navigateSummary: (view: "writing" | "discussion") =>
+      perform(() => navigateSummary(view)),
     navigate: (...args: Parameters<typeof navigate>) =>
       perform(() => navigate(...args)),
     newPoint: () => perform(newPoint),
+    reopenPoint: () => perform(reopenPoint),
     advance: () => perform(advance),
+    completeSummary: () => perform(completeSummary),
     skip: () => perform(skip),
     resolve: (...args: Parameters<typeof resolve>) =>
       perform(() => resolve(...args)),

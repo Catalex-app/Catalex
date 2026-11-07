@@ -284,3 +284,134 @@ keys include the review ID. Existing reviewer evidence is imported once into a
 review-owned instance of the existing PoloDB comment schema/transaction engine;
 the original evidence.json is retained as backup. IDs and citation anchors remain
 stable; deletion archives cited anchors. Author storage and colors are preserved.
+
+## Follow-up #345: reviewer editor and chat drawer
+
+The user selected an editor following the active HAD section/point, with Review
+and Trace documents once generated. Following design discussion, the user chose
+physical stage Markdown files under each review-ID folder. `workflow.json` owns
+progress, point IDs, discussion and decisions, while stage files own original,
+proposed and final wording. `assessment.json` owns human scores/rationales and
+`review.md` / `trace.md` own generated outputs. Assessment remains an explicit
+human form. Source manuscript buffers and author conversations are not used for
+reviewer documents.
+
+The shared Markdown editor now supports workspace chrome, the author formatting
+commands/toolbar and statistics. The existing drawer has a controlled reviewer
+adapter and an author adapter; geometry, resizing, drag behavior and display
+controls remain shared. Reviewer supports Mini/Half only and stores presentation
+preferences by review UUID. The right panel reserves the measured drawer area,
+and the selected-point discussion follows the same document.
+
+Get feedback submits the editor text. The drawer's Send submits discussion only;
+new wording must be submitted before continuing discussion about it. AI wording
+stays pending. Resolved points show final text until explicitly reopened; pending
+human points retain their human wording when edited. Editor autosave preserves
+focus when the first point ID is assigned. Review/trace edits also autosave and
+flush on Home/close through the existing revision-checked workflow API.
+
+Disk format 2 maps stable point IDs to checksummed UTF-8 ranges in the stage
+documents. The existing frontend/provider model is hydrated by native storage.
+A recoverable transaction commits all documents with workflow metadata; an
+interrupted save finishes before any subsequent read. Per user direction, this
+initial development change has no compatibility migration or backup mechanism.
+Missing or externally changed files and conflicting recovery records fail
+without silently overwriting data. Author storage is unchanged.
+
+Verification for #345 passed 1,457 renderer tests and 30 browser checks covering
+drawer geometry, author input transfer and Markdown settings. Renderer and
+Electron typechecks passed. Repository Biome CI passed with the existing 13
+warnings and 31 informational findings. Desktop and 900-pixel layouts were
+inspected, including Mini/Half and visible proposal actions.
+
+Actual Electron passed the eight-turn fixture-provider workflow, including
+editor autosave without inference, first-save focus, explicit proposal decisions,
+selected-point discussion, automatic following of new responses, drawer recovery,
+output edits/exports and full restart. The separate opening/Home test passed
+role isolation, PDF comments, reload/crash recovery and source protection. These
+checks used a local provider fixture, not live inference. Production build and
+packaging remain part of parent #340 completion.
+
+The physical-document refinement passed all 525 native unit tests and eight
+real-process tests (12 intentionally ignored), including per-stage/point wording,
+Unicode/Markdown round trips, interrupted-save recovery, first-save recovery,
+missing/externally changed documents, invalid references and conflicting review
+transactions. The affected seven renderer tests, renderer/Electron typechecks,
+Rust formatting and repository Biome CI passed. The actual Electron fixture
+workflow also passed with on-disk assertions for stage text, scores, edited
+review/trace files and unchanged content after full restart. The final Electron
+opening/Home, PDF comments, reload/crash recovery, isolation and restart check
+passed too. Its selection helper now scrolls the target PDF text into view before
+selecting it; the previous helper could select an offscreen passage after comment
+navigation and time out waiting for the selection toolbar. No compatibility
+migration or backup path is included, as requested during initial development.
+
+### Summary-first refinement
+
+Summary now starts as an editor without a drawer or action/footer rows. The
+header's Check summary action submits the human draft and opens the shared drawer
+in Half mode; Mini uses the shared author single-row composer. The editor keeps
+its full height under the floating drawer. A proposal is shown using the shared
+editor merge presentation and Accept All / Reject All controls. Reviewers can
+continue chatting or editing after a decision, then advance from the header.
+Retry preserves a failed discussion message and its operation.
+
+Summary agent turns use the existing private Git-worktree machinery with only a
+review-owned summary candidate. Reviewer provider capabilities remain constrained;
+validated structured proposals populate the worktree and human decisions update
+the review workflow. Failed/cancelled drafts are marked failed. Other HAD stages
+retain their current interaction for subsequent refinement.
+
+Verification: 57 reviewer/native tests passed, including private worktree and
+source isolation; 28 author drawer/input-transfer browser checks passed; affected
+renderer tests, TypeScript and Biome CI passed. Desktop and 900-pixel rendered
+states were inspected. Electron completed a nine-turn fixture-provider workflow,
+including hidden initial drawer, physical worktree contents, shared acceptance,
+Mini discussion after accepting, rejection, later HAD stages and full restart.
+No paid/live inference was used.
+
+Reviewer PDF tabs are replaced by a title-row file dropdown using the existing
+Select and the shared author Full-chat file-switcher appearance. It lists project
+PDFs, supports main/supporting-file switching and retains the main-paper binding
+and workflow. Browser desktop/narrow checks and actual Electron file switching,
+Home/reload/crash recovery, storage reset and full restart passed; types and Biome
+CI passed. The native comment-selection helper explicitly focuses the PDF before
+its synthetic selection, matching ordinary pointer selection after comment UI.
+
+Review sections now expand using shared file-tree rows, indentation, chevrons
+and vertical guides. Existing strength/weakness/question points become selectable
+children. Summary has Writing and Discussion & refinement views of one document;
+the latter unlocks after the first check. Switching flushes edits without another
+provider turn, and the selected Summary view persists as a review-scoped UI
+preference. Same-document view switching preserves the editor instance/history.
+Verification passed affected renderer tests, all six sidebar layout/motion
+checks, types and Biome CI. Desktop/narrow views and multi-point folding and
+selection were inspected. The full nine-turn Electron workflow passed Summary
+folding, view selection/reload, retained pending proposal, no extra inference,
+later stages and full restart.
+
+The reviewer stage title now lives in the window title row above the editor,
+aligned to the actual editor pane as panels resize. It shares author Full-chat
+title typography. Filename/Discussion chrome and the bottom Continue row are
+removed; Previous/Next and conditional Skip own stage navigation, with progression
+gates preserved. Initial summary checking/retry remains a title-row action.
+Verification passed affected renderer tests, TypeScript and Biome CI, plus the
+nine-turn actual Electron workflow/restart. Browser checks exercised Previous,
+Next and Skip, desktop/narrow layouts and alignment with the editor pane.
+
+### Reviewer storage removal
+
+Settings now reuses Remove stored data for reviewer projects. The confirmation
+identifies the role and explicitly includes all reviews, stage/output documents,
+deliberation, scores, PDF comments, agent worktrees and cache. Removal targets
+only the selected reviewer project ID and keeps the registry identity. Reopening
+creates a fresh default review with no selected main paper. Author data, source
+files/Git and application settings remain intact; the existing closed-project
+maintenance gate prevents concurrent writes or reopening during cleanup.
+
+Verification passed 24 storage unit tests, 11 Settings browser checks including
+light/dark confirmation and cancellation, renderer/Electron types and Biome CI.
+Both rendered confirmations were inspected. Actual Electron verified removal of
+all review data/cache, retained registry/author recovery/source PDF, a new default
+review under the same project ID and recovery after full application restart.
+Only disposable test profiles were cleared.

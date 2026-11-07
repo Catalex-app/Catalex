@@ -1,3 +1,4 @@
+import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "./editor/editor-toolbar";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
 import { ProjectHomeButton } from "@/components/window-titlebar";
 import { AgentFileReview } from "./editor/agent-file-review";
@@ -16,7 +17,11 @@ import {
 } from "@/lib/file-selectors";
 import { useSettingsStore } from "@/stores/settings-store";
 import { Hint } from "@/components/ui/tooltip";
-import { WorkspacePanel, WorkspacePanelResizeHandle } from "./workspace-panel";
+import {
+  WorkspacePanel,
+  WorkspacePanelResizeHandle,
+  WORKSPACE_TITLE_CLASS_NAME,
+} from "./workspace-panel";
 import {
   areWorkspaceLayoutsClose as areLayoutsClose,
   WORKSPACE_PANEL_EXPAND_ANIMATION_MS,
@@ -74,7 +79,10 @@ import { CsvTable } from "./preview/csv-table";
 import { ExternalAppSelector } from "./external-app-selector";
 import { GitActionsControl } from "./git-actions-control";
 import { SyncNavigationControl } from "./sync-navigation-control";
-import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
+import {
+  AgentChatDrawer,
+  ChatDisplayControl,
+} from "@/components/agent-chat/agent-chat-drawer";
 import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
 import { Button } from "@/components/ui/button";
 import {
@@ -1933,72 +1941,23 @@ function ProjectWorkspaceLayout() {
     });
   }, []);
   const chatDisplayControl = (
-    <ButtonGroup
-      aria-label="Chat display"
-      className="flex w-max items-center gap-1"
-    >
-      {(["Collapsed", "Expanded", "Workspace"] as const).map((label) => {
-        const selected = isWorkspaceChat
-          ? label === "Workspace"
-          : label === (chatDrawerOpen ? "Expanded" : "Collapsed");
-        const fillTop =
-          label === "Collapsed" ? 16 : label === "Expanded" ? 11 : 5.5;
-        return (
-          <Button
-            key={label}
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-pressed={selected}
-            data-chat-display={label}
-            disabled={
-              modeTransitionPhase !== "idle" || composerTransferPhase !== "idle"
-            }
-            className={cn(
-              selected
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-            )}
-            onClick={() => {
-              if (label === "Workspace")
-                requestWorkspacePreferences({
-                  mode: "duet",
-                  chatLayout: "workspace",
-                });
-              else {
-                setChatDrawerOpen(label === "Expanded");
-                requestWorkspacePreferences({
-                  mode: "duet",
-                  chatLayout: "drawer",
-                });
-              }
-            }}
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect x="3" y="3" width="18" height="18" rx="3" />
-              <rect
-                x="5.5"
-                y={fillTop}
-                width="13"
-                height={18.5 - fillTop}
-                rx="1"
-                fill="currentColor"
-                stroke="none"
-              />
-            </svg>
-            {{ Collapsed: "Mini", Expanded: "Half", Workspace: "Full" }[label]}
-          </Button>
-        );
-      })}
-    </ButtonGroup>
+    <ChatDisplayControl
+      mode={isWorkspaceChat ? "full" : chatDrawerOpen ? "half" : "mini"}
+      disabled={
+        modeTransitionPhase !== "idle" || composerTransferPhase !== "idle"
+      }
+      onChange={(mode) => {
+        if (mode === "full")
+          requestWorkspacePreferences({
+            mode: "duet",
+            chatLayout: "workspace",
+          });
+        else {
+          setChatDrawerOpen(mode === "half");
+          requestWorkspacePreferences({ mode: "duet", chatLayout: "drawer" });
+        }
+      }}
+    />
   );
 
   useEffect(() => {
@@ -2604,7 +2563,7 @@ function ProjectWorkspaceLayout() {
                     aria-hidden="true"
                   />
                   <Hint content={activeChatTitle}>
-                    <div className="truncate font-semibold text-foreground text-sm">
+                    <div className={WORKSPACE_TITLE_CLASS_NAME}>
                       {formatWorkspaceChatTitle(activeChatTitle)}
                     </div>
                   </Hint>
@@ -2670,7 +2629,7 @@ function ProjectWorkspaceLayout() {
                       >
                         <SelectTrigger
                           size="sm"
-                          className="h-8 w-full min-w-0 max-w-[280px] justify-start gap-2 overflow-hidden rounded-md px-2 py-0 font-normal text-sm leading-none shadow-none"
+                          className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
                         >
                           <SelectValue
                             className="truncate"

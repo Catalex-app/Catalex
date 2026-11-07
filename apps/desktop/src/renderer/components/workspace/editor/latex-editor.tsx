@@ -1,3 +1,4 @@
+import { formatMarkdownInline, formatMarkdownBlock } from "./markdown-editor";
 import { spellCheckExtension } from "@/lib/spelling/extension";
 import {
   normalizeDocumentText,
@@ -5219,182 +5220,17 @@ export function LatexEditor({
   const applyMarkdownInlineFormat = useCallback(
     (format: MarkdownInlineFormat) => {
       const view = viewRef.current;
-      if (!view || !isMarkdownDocument) return;
-
-      const { from, to } = view.state.selection.main;
-      const selected = view.state.sliceDoc(from, to);
-
-      if (format === "link") {
-        const linkText = selected || "link text";
-        const destination = "https://";
-        const inserted = `[${linkText}](${destination})`;
-        const selection = selected
-          ? {
-              anchor: from + linkText.length + 3,
-              head: from + linkText.length + 3 + destination.length,
-            }
-          : { anchor: from + 1, head: from + 1 + linkText.length };
-        view.dispatch({
-          changes: { from, to, insert: inserted },
-          selection,
-          scrollIntoView: true,
-          annotations: Transaction.userEvent.of("input"),
-        });
-        view.focus();
-        return;
-      }
-
-      const marker =
-        format === "bold"
-          ? "**"
-          : format === "italic"
-            ? "_"
-            : format === "strikethrough"
-              ? "~~"
-              : "`";
-      const placeholder = format === "code" ? "code" : "text";
-      const hasWrappingMarkers =
-        selected.length > 0 &&
-        from >= marker.length &&
-        view.state.sliceDoc(from - marker.length, from) === marker &&
-        view.state.sliceDoc(to, to + marker.length) === marker;
-
-      if (hasWrappingMarkers) {
-        view.dispatch({
-          changes: [
-            { from: from - marker.length, to: from, insert: "" },
-            { from: to, to: to + marker.length, insert: "" },
-          ],
-          selection: {
-            anchor: from - marker.length,
-            head: to - marker.length,
-          },
-          scrollIntoView: true,
-          annotations: Transaction.userEvent.of("input"),
-        });
-      } else {
-        const innerText = selected || placeholder;
-        view.dispatch({
-          changes: {
-            from,
-            to,
-            insert: `${marker}${innerText}${marker}`,
-          },
-          selection: {
-            anchor: from + marker.length,
-            head: from + marker.length + innerText.length,
-          },
-          scrollIntoView: true,
-          annotations: Transaction.userEvent.of("input"),
-        });
-      }
-      view.focus();
+      if (view && isMarkdownDocument) formatMarkdownInline(view, format);
     },
     [isMarkdownDocument],
   );
-
   const applyMarkdownBlockFormat = useCallback(
     (format: MarkdownBlockFormat) => {
       const view = viewRef.current;
       if (!view || !isMarkdownDocument) return;
-
-      const selection = view.state.selection.main;
-      const startLine = view.state.doc.lineAt(selection.from);
-      const endPosition =
-        selection.to > selection.from &&
-        view.state.doc.lineAt(selection.to).from === selection.to
-          ? selection.to - 1
-          : selection.to;
-      const endLine = view.state.doc.lineAt(Math.max(0, endPosition));
-      const lines = Array.from(
-        { length: endLine.number - startLine.number + 1 },
-        (_, index) => view.state.doc.line(startLine.number + index),
-      );
-      const changes: Array<{ from: number; to: number; insert: string }> = [];
-
-      if (format === "paragraph" || format.startsWith("heading-")) {
-        const headingLevel =
-          format === "paragraph"
-            ? 0
-            : Number.parseInt(format.slice("heading-".length), 10);
-        for (const line of lines) {
-          const existingHeading = line.text.match(/^ {0,3}#{1,6}(?:[ \t]+|$)/);
-          const insert = headingLevel > 0 ? `${"#".repeat(headingLevel)} ` : "";
-          changes.push({
-            from: line.from,
-            to: line.from + (existingHeading?.[0].length ?? 0),
-            insert,
-          });
-        }
-      } else if (format === "blockquote") {
-        const quoteMatches = lines.map((line) => line.text.match(/^(\s*)>\s?/));
-        const removeQuotes = quoteMatches.every(Boolean);
-        lines.forEach((line, index) => {
-          const match = quoteMatches[index];
-          const indentation = line.text.match(/^\s*/)?.[0] ?? "";
-          if (removeQuotes && match) {
-            changes.push({
-              from: line.from + indentation.length,
-              to: line.from + match[0].length,
-              insert: "",
-            });
-          } else if (!match) {
-            changes.push({
-              from: line.from + indentation.length,
-              to: line.from + indentation.length,
-              insert: "> ",
-            });
-          }
-        });
-      } else {
-        const listMatches = lines.map((line) =>
-          line.text.match(
-            /^(\s*)((?:[-+*][ \t]+\[[ xX]\])|[-+*]|\d+[.)])(?:[ \t]+|$)/,
-          ),
-        );
-        const isOrdered = format === "ordered-list";
-        const isChecklist = format === "checklist";
-        const removeList = listMatches.every((match) => {
-          if (!match) return false;
-          if (isOrdered) return /^\d/.test(match[2]);
-          if (isChecklist) return /^[-+*][ \t]+\[[ xX]\]$/.test(match[2]);
-          return /^[-+*]$/.test(match[2]);
-        });
-
-        lines.forEach((line, index) => {
-          const match = listMatches[index];
-          const indentation = match?.[1] ?? line.text.match(/^\s*/)?.[0] ?? "";
-          const markerFrom = line.from + indentation.length;
-          const markerTo =
-            line.from + (match?.[0].length ?? indentation.length);
-          changes.push({
-            from: markerFrom,
-            to: markerTo,
-            insert: removeList
-              ? ""
-              : isOrdered
-                ? `${index + 1}. `
-                : isChecklist
-                  ? "- [ ] "
-                  : "- ",
-          });
-        });
-      }
-
-      if (changes.length === 0) return;
-      const changeSet = view.state.changes(changes);
-      view.dispatch({
-        changes: changeSet,
-        selection: {
-          anchor: changeSet.mapPos(selection.anchor, 1),
-          head: changeSet.mapPos(selection.head, 1),
-        },
-        scrollIntoView: true,
-        annotations: Transaction.userEvent.of("input"),
-      });
+      formatMarkdownBlock(view, format);
       const { from, to } = view.state.selection.main;
       setEditorSelectedText(view.state.sliceDoc(from, to));
-      window.setTimeout(() => view.focus(), 0);
     },
     [isMarkdownDocument],
   );

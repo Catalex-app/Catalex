@@ -1,6 +1,52 @@
 import { expect, test } from "@playwright/test";
 
 for (const theme of ["light", "dark"]) {
+  test(`reviewer removal identifies its scope and preserves the author entry in ${theme}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `/?debug=storage-settings&section=storage&reviewerStorage&theme=${theme}`,
+    );
+    const reviewer = page.getByTestId("stored-project-reviewer");
+    const author = page.getByTestId("stored-project-paper");
+    await expect(reviewer.getByText("Reviewer", { exact: true })).toBeVisible();
+    await expect(author.getByText("Author", { exact: true })).toBeVisible();
+    await reviewer
+      .getByRole("button", { name: "Remove stored data…", exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Remove stored data?" });
+    await expect(dialog.getByText("Reviewer", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("listitem")).toHaveText([
+      "All reviews in this reviewer project",
+      "Stage documents, final reviews and traces",
+      "Discussions, decisions, scores and PDF comments",
+      "Agent draft worktrees",
+      "Cache",
+      "Source files",
+      "Project Git repository",
+      "Author-mode data",
+      "Application settings",
+    ]);
+    await expect(dialog).toContainText("Reopening creates a fresh review.");
+    await page.screenshot({
+      path: test.info().outputPath(`remove-reviewer-${theme}.png`),
+      animations: "disabled",
+    });
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(reviewer).toBeVisible();
+    await reviewer
+      .getByRole("button", { name: "Remove stored data…", exact: true })
+      .click();
+    await dialog
+      .getByRole("button", { name: "Remove stored data", exact: true })
+      .click();
+    await expect(dialog).toBeHidden();
+    await expect(reviewer).toHaveCount(0);
+    await expect(author).toBeVisible();
+  });
+}
+
+for (const theme of ["light", "dark"]) {
   test(`Storage follows Settings layout in ${theme} and manages retained projects`, async ({
     page,
   }) => {

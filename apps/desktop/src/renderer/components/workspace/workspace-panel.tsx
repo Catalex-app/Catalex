@@ -2,6 +2,9 @@ import type { ComponentPropsWithRef, ComponentProps } from "react";
 import { PanelResizeHandle } from "react-resizable-panels";
 import { cn } from "@/lib/utils";
 
+export const WORKSPACE_TITLE_CLASS_NAME =
+  "truncate font-semibold text-foreground text-sm";
+
 /** The shared visual boundary of live and historical workspace panes. */
 export function WorkspacePanel({
   className,

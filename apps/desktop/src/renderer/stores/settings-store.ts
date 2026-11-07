@@ -24,6 +24,10 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
 import {
+  DEFAULT_REVIEWER_AGENT_PROMPT,
+  PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
+} from "@/lib/default-reviewer-agent-prompt";
+import {
   DEFAULT_MODE_THEMES,
   normalizeModeThemes,
   type UiThemeId,
@@ -135,6 +139,7 @@ export interface SettingsState {
   defaultCodexReasoningEffort: CodexReasoningEffort;
   defaultAgentExecutionMode: AgentExecutionMode;
   globalAgentPrompt: string;
+  reviewerAgentPrompt: string;
   editorColorScheme: EditorColorScheme;
   editorFontSize: number;
   spellCheck: boolean;
@@ -205,6 +210,8 @@ export interface SettingsState {
   setDefaultAgentExecutionMode: (mode: AgentExecutionMode) => void;
   setGlobalAgentPrompt: (prompt: string) => void;
   resetGlobalAgentPrompt: () => void;
+  setReviewerAgentPrompt: (prompt: string) => void;
+  resetReviewerAgentPrompt: () => void;
   setEditorColorScheme: (scheme: EditorColorScheme) => void;
   setEditorFontSize: (fontSize: number) => void;
   setEditorProblemsPanelOpen: (projectKey: string, open: boolean) => void;
@@ -371,6 +378,13 @@ function normalizeGlobalAgentPrompt(value: unknown): string {
   return typeof value === "string" ? value : DEFAULT_AGENT_MD;
 }
 
+function normalizeReviewerAgentPrompt(value: unknown): string {
+  return typeof value === "string" &&
+    value !== PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT
+    ? value
+    : DEFAULT_REVIEWER_AGENT_PROMPT;
+}
+
 function normalizeBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
@@ -479,6 +493,7 @@ export function migrateSettingsState(persistedState: unknown) {
         defaultDuetExecutionMode?: AgentExecutionMode | "plan";
         defaultVibeExecutionMode?: AgentExecutionMode | "plan";
         globalAgentPrompt?: string;
+        reviewerAgentPrompt?: string;
         useGlobalAgentPrompt?: boolean;
         useProjectAgentPrompt?: unknown;
         useClaudeAgentPrompt?: unknown;
@@ -606,6 +621,9 @@ export function migrateSettingsState(persistedState: unknown) {
         persisted?.defaultDuetExecutionMode,
     ),
     globalAgentPrompt: normalizeGlobalAgentPrompt(persisted?.globalAgentPrompt),
+    reviewerAgentPrompt: normalizeReviewerAgentPrompt(
+      persisted?.reviewerAgentPrompt,
+    ),
     editorColorScheme,
     editorFontSize,
     spellCheck: normalizeBoolean(persisted?.spellCheck, true),
@@ -786,6 +804,7 @@ export const useSettingsStore = create<SettingsState>()(
       defaultCodexReasoningEffort: "medium",
       defaultAgentExecutionMode: "default",
       globalAgentPrompt: DEFAULT_AGENT_MD,
+      reviewerAgentPrompt: DEFAULT_REVIEWER_AGENT_PROMPT,
       editorColorScheme: "default",
       editorFontSize: 14,
       spellCheck: true,
@@ -945,6 +964,10 @@ export const useSettingsStore = create<SettingsState>()(
         set({ globalAgentPrompt: normalizeGlobalAgentPrompt(prompt) }),
       resetGlobalAgentPrompt: () =>
         set({ globalAgentPrompt: DEFAULT_AGENT_MD }),
+      setReviewerAgentPrompt: (prompt) =>
+        set({ reviewerAgentPrompt: normalizeReviewerAgentPrompt(prompt) }),
+      resetReviewerAgentPrompt: () =>
+        set({ reviewerAgentPrompt: DEFAULT_REVIEWER_AGENT_PROMPT }),
       setEditorColorScheme: (scheme) => set({ editorColorScheme: scheme }),
       setEditorFontSize: (fontSize) =>
         set({ editorFontSize: normalizeEditorFontSize(fontSize) }),
@@ -1050,6 +1073,9 @@ export const useSettingsStore = create<SettingsState>()(
         return {
           ...current,
           ...saved,
+          reviewerAgentPrompt: normalizeReviewerAgentPrompt(
+            saved?.reviewerAgentPrompt,
+          ),
           skippedUpdateVersions: [
             ...new Set(
               skippedVersions.filter(

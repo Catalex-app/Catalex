@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 
+mod documents;
+
 const VERSION: u32 = 1;
 const MAX_TEXT: usize = 200_000;
 const MAX_POINTS: usize = 200;
@@ -207,6 +209,28 @@ pub(crate) struct Outputs {
     pub edited: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SummaryPhase {
+    Writing,
+    Discussion,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SummaryView {
+    Writing,
+    Discussion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SummaryProgress {
+    pub phase: SummaryPhase,
+    pub view: SummaryView,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Workflow {
@@ -218,6 +242,7 @@ pub(crate) struct Workflow {
     pub current_step: Step,
     pub viewing_step: Step,
     pub viewing_point_id: Option<String>,
+    pub summary: SummaryProgress,
     pub steps: Vec<StepData>,
     pub dimensions: Vec<Dimension>,
     pub assessment: Vec<Score>,
@@ -250,6 +275,15 @@ pub(crate) enum Verdict {
     deny_unknown_fields
 )]
 pub(crate) enum Action {
+    RecordExchange {
+        step: Step,
+        point_id: Option<String>,
+        detail: Value,
+    },
+    ViewSummary {
+        view: SummaryView,
+    },
+    CompleteSummary,
     View {
         step: Step,
         #[serde(default)]
@@ -402,10 +436,9 @@ fn default_dimensions() -> Vec<Dimension> {
 
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     let (path, binding) = storage(app)?;
+    documents::recover(&path, &binding)?;
     let workflow = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Workflow>(&bytes).map_err(|e| {
-            format!("Invalid saved HAD workflow; the original file was preserved: {e}")
-        })?,
+        Ok(_) => documents::read(&path)?,
         Err(e) if e.kind() == ErrorKind::NotFound => Workflow {
             version: VERSION,
             review_id: binding.id.clone(),
@@ -415,6 +448,10 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
             current_step: Step::Summary,
             viewing_step: Step::Summary,
             viewing_point_id: None,
+            summary: SummaryProgress {
+                phase: SummaryPhase::Writing,
+                view: SummaryView::Writing,
+            },
             steps: Step::ALL
                 .into_iter()
                 .map(|id| StepData {
@@ -444,8 +481,7 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
 }
 
 fn save(path: &std::path::Path, workflow: &Workflow) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(workflow).map_err(|e| e.to_string())?;
-    crate::project_files::replace_file(path, &bytes)
+    documents::save(path, workflow)
 }
 
 pub(crate) fn load(app: &ServiceContext) -> Result<Workflow, String> {
@@ -650,6 +686,18 @@ impl Workflow {
     }
 
     fn validate(&self) -> Result<(), String> {
+        let summary = self.step(Step::Summary)?.points.first();
+        if (self.summary.phase == SummaryPhase::Writing
+            && (self.summary.view != SummaryView::Writing || self.current_step != Step::Summary))
+            || (self.summary.phase != SummaryPhase::Writing
+                && summary
+                    .and_then(|point| point.submitted_text.as_ref())
+                    .is_none())
+            || (self.summary.phase == SummaryPhase::Completed
+                && !summary.is_some_and(|point| point.status.resolved()))
+        {
+            return Err("Invalid saved summary progress".into());
+        }
         if self.steps.iter().map(|s| s.id).collect::<Vec<_>>() != Step::ALL {
             return Err("Invalid saved review steps".into());
         }
@@ -726,7 +774,41 @@ impl Workflow {
         Ok(())
     }
 
+    fn complete_summary(&mut self) -> Result<(), String> {
+        if self.viewing_step != Step::Summary || self.summary.phase == SummaryPhase::Writing {
+            return Err("Check and discuss Summary before continuing".into());
+        }
+        if !self
+            .step(Step::Summary)?
+            .points
+            .first()
+            .is_some_and(|point| point.status.resolved())
+        {
+            return Err("Resolve Summary before continuing".into());
+        }
+        self.summary.phase = SummaryPhase::Completed;
+        self.summary.view = SummaryView::Discussion;
+        self.current_step = self.current_step.max(Step::StrongPoints);
+        self.viewing_step = Step::StrongPoints;
+        self.viewing_point_id = self
+            .step(Step::StrongPoints)?
+            .points
+            .first()
+            .map(|point| point.id.clone());
+        self.event(
+            Speaker::Human,
+            "summaryCompleted",
+            Some(Step::Summary),
+            None,
+            json!({}),
+        );
+        Ok(())
+    }
+
     fn completed(&self, step: Step) -> Result<bool, String> {
+        if step == Step::Summary && self.summary.phase != SummaryPhase::Completed {
+            return Ok(false);
+        }
         if step == Step::Assessment {
             return Ok(self.dimensions.iter().all(|dimension| {
                 self.assessment
@@ -825,12 +907,40 @@ impl Workflow {
         let changes_material = !matches!(
             &action,
             Action::View { .. }
+                | Action::ViewSummary { .. }
+                | Action::CompleteSummary
                 | Action::SetDiscussionDraft { .. }
                 | Action::Advance
                 | Action::GenerateOutputs { .. }
                 | Action::EditOutputs { .. }
         );
         match action {
+            Action::RecordExchange {
+                step,
+                point_id,
+                detail,
+            } => {
+                self.event(
+                    Speaker::Assistant,
+                    "agentExchange",
+                    Some(step),
+                    point_id,
+                    detail,
+                );
+            }
+            Action::ViewSummary { view } => {
+                if view == SummaryView::Discussion && self.summary.phase == SummaryPhase::Writing {
+                    return Err("Check your summary before opening its discussion".into());
+                }
+                self.summary.view = view;
+                self.viewing_step = Step::Summary;
+                self.viewing_point_id = self
+                    .step(Step::Summary)?
+                    .points
+                    .first()
+                    .map(|point| point.id.clone());
+            }
+            Action::CompleteSummary => self.complete_summary()?,
             Action::View { step, point_id } => {
                 self.reachable(step)?;
                 if let Some(id) = &point_id {
@@ -878,6 +988,9 @@ impl Workflow {
             } => {
                 text(&value, false)?;
                 let step = self.find_point(&point_id)?.0;
+                if step == Step::Summary && self.summary.phase == SummaryPhase::Completed {
+                    self.summary.phase = SummaryPhase::Discussion;
+                }
                 let point = self.point_mut(&point_id)?;
                 point.preserve_legacy_submission();
                 // Editing an AI proposal is a human-authored position from this moment.
@@ -902,6 +1015,10 @@ impl Workflow {
             }
             Action::SubmitPoint { point_id } => {
                 let step = self.find_point(&point_id)?.0;
+                if step == Step::Summary {
+                    self.summary.phase = SummaryPhase::Discussion;
+                    self.summary.view = SummaryView::Discussion;
+                }
                 let point = self.point_mut(&point_id)?;
                 if point.proposed_by != Speaker::Human {
                     return Err("Only a human-authored point can be submitted".into());
@@ -945,6 +1062,13 @@ impl Workflow {
             } => {
                 text(&value, false)?;
                 let step = self.find_point(&point_id)?.0;
+                if step == Step::Summary {
+                    if self.summary.phase == SummaryPhase::Writing {
+                        return Err("Check your summary before discussing it".into());
+                    }
+                    self.summary.phase = SummaryPhase::Discussion;
+                    self.summary.view = SummaryView::Discussion;
+                }
                 let point = self.point_mut(&point_id)?;
                 point.discussion_draft.clear();
                 point.discussion.push(Message {
@@ -973,6 +1097,11 @@ impl Workflow {
                 resolution,
                 final_text,
             } => {
+                if self.find_point(&point_id)?.0 == Step::Summary
+                    && self.summary.phase == SummaryPhase::Writing
+                {
+                    return Err("Check your summary before choosing its wording".into());
+                }
                 let step = self.find_point(&point_id)?.0;
                 let point = self.point_mut(&point_id)?;
                 let (status, selected) = match resolution {
@@ -1043,12 +1172,12 @@ impl Workflow {
                     return Err("The point changed while the assistant was responding; its result was not applied".into());
                 }
                 if matches!(verdict, Verdict::NoChanges)
-                    && (response.trim() != "LGTM"
-                        || proposed_text.is_some()
+                    && (proposed_text.is_some()
+                        || !evidence_ids.is_empty()
                         || current.proposed_by != Speaker::Human)
                 {
                     return Err(
-                        "Auto-approval requires an unqualified LGTM result without a proposed edit"
+                        "Auto-approval requires a noChanges result without proposed edits or citations for a human point"
                             .into(),
                     );
                 }
@@ -1097,6 +1226,9 @@ impl Workflow {
                 self.event(Speaker::Human, "stepSkipped", Some(step), None, json!({}));
             }
             Action::Advance => {
+                if self.viewing_step == Step::Summary {
+                    return self.complete_summary();
+                }
                 if self.viewing_step != self.current_step {
                     return Err("Return to the current step before continuing".into());
                 }
@@ -1330,7 +1462,7 @@ fn quote(value: &str) -> String {
 mod tests {
     use super::*;
 
-    fn fixture() -> (tempfile::TempDir, ServiceContext) {
+    pub(super) fn fixture() -> (tempfile::TempDir, ServiceContext) {
         let temp = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let root = temp.path().join("reviewer").join("reviews").join(&id);
@@ -1369,6 +1501,17 @@ mod tests {
     }
 
     fn keep(app: &ServiceContext, state: &mut Workflow, id: &str) {
+        if state.find_point(id).unwrap().0 == Step::Summary
+            && state.summary.phase == SummaryPhase::Writing
+        {
+            apply(
+                app,
+                state,
+                Action::SubmitPoint {
+                    point_id: id.into(),
+                },
+            );
+        }
         apply(
             app,
             state,
@@ -1378,6 +1521,99 @@ mod tests {
                 final_text: None,
             },
         );
+    }
+
+    #[test]
+    fn summary_progress_persists_separately_from_wording_decisions_and_browsing() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        assert_eq!(state.summary.phase, SummaryPhase::Writing);
+        assert!(update(
+            &app,
+            state.revision,
+            Action::ViewSummary {
+                view: SummaryView::Discussion
+            }
+        )
+        .is_err());
+        let id = add(&app, &mut state, Step::Summary, "Human summary.");
+        assert_eq!(state.summary.phase, SummaryPhase::Writing);
+        apply(
+            &app,
+            &mut state,
+            Action::SubmitPoint {
+                point_id: id.clone(),
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        assert!(update(&app, state.revision, Action::CompleteSummary).is_err());
+        let revision = state.find_point(&id).unwrap().1.revision;
+        apply(
+            &app,
+            &mut state,
+            Action::RecordAgentResult {
+                point_id: id.clone(),
+                point_revision: revision,
+                response: "Clarify the contribution.".into(),
+                proposed_text: Some("Refined summary.".into()),
+                verdict: Verdict::ChangesSuggested,
+                evidence_ids: vec![],
+            },
+        );
+        apply(
+            &app,
+            &mut state,
+            Action::ResolvePoint {
+                point_id: id.clone(),
+                resolution: Resolution::Accepted,
+                final_text: None,
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        assert!(!state.completed(Step::Summary).unwrap());
+        apply(
+            &app,
+            &mut state,
+            Action::ViewSummary {
+                view: SummaryView::Writing,
+            },
+        );
+        state = load(&app).unwrap();
+        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        assert_eq!(state.summary.view, SummaryView::Writing);
+        assert_eq!(
+            state.find_point(&id).unwrap().1.final_text.as_deref(),
+            Some("Refined summary.")
+        );
+        apply(&app, &mut state, Action::CompleteSummary);
+        state = load(&app).unwrap();
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        assert_eq!(state.current_step, Step::StrongPoints);
+        let (path, _) = storage(&app).unwrap();
+        let disk: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(disk["summary"]["phase"], "completed");
+        apply(
+            &app,
+            &mut state,
+            Action::ViewSummary {
+                view: SummaryView::Writing,
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        apply(
+            &app,
+            &mut state,
+            Action::EditPoint {
+                point_id: id.clone(),
+                text: "A later correction.".into(),
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        assert!(state.require_complete(Step::Summary).is_err());
+        keep(&app, &mut state, &id);
+        apply(&app, &mut state, Action::CompleteSummary);
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        assert_eq!(state.current_step, Step::StrongPoints);
     }
 
     #[test]
@@ -1449,7 +1685,7 @@ mod tests {
         );
         apply(&app, &mut state, action);
         let (path, _) = storage(&app).unwrap();
-        let mut json = serde_json::to_value(&state).unwrap();
+        let mut json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         json["steps"][0]["points"][0]
             .as_object_mut()
             .unwrap()
@@ -1748,6 +1984,8 @@ mod tests {
         .unwrap_err()
         .contains("Resolve Summary"));
         keep(&app, &mut state, &summary);
+        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        apply(&app, &mut state, Action::CompleteSummary);
         apply(
             &app,
             &mut state,
@@ -1822,7 +2060,13 @@ mod tests {
             Step::Summary,
             "Exact original\nwith newlines.",
         );
-        let result = result_action(&state, &id, "LGTM", None, Verdict::NoChanges);
+        let result = result_action(
+            &state,
+            &id,
+            "This accurately reflects the paper; I have no changes to suggest.",
+            None,
+            Verdict::NoChanges,
+        );
         apply(
             &app,
             &mut state,
@@ -1841,18 +2085,16 @@ mod tests {
     }
 
     #[test]
-    fn lgtm_with_criticism_or_proposed_edit_cannot_autoapprove() {
+    fn empty_agreement_or_proposed_edit_cannot_autoapprove() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         let id = add(&app, &mut state, Step::Summary, "Original.");
         for (response, proposal) in [
-            ("LGTM, but the claim is unsupported.", None),
-            ("LGTM", Some("A different claim.")),
+            ("", None),
+            ("This looks good to me.", Some("A different claim.")),
         ] {
             let action = result_action(&state, &id, response, proposal, Verdict::NoChanges);
-            assert!(update(&app, state.revision, action)
-                .unwrap_err()
-                .contains("unqualified LGTM"));
+            assert!(update(&app, state.revision, action).is_err());
         }
         assert_eq!(
             load(&app).unwrap().find_point(&id).unwrap().1.status,

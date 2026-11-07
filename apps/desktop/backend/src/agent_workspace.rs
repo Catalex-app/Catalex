@@ -139,7 +139,9 @@ pub struct ReviewProjectState {
 /// Git index entries omit stat-cache data so a read-only status refresh is harmless.
 pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, String> {
     let root = Path::new(&project_root);
-    if !root.is_dir() { return Err("The source project is unavailable".into()); }
+    if !root.is_dir() {
+        return Err("The source project is unavailable".into());
+    }
     let mut hash = Sha1::new();
     let mut files = BTreeMap::new();
     visit_inventory(root, root, &mut |path, file| {
@@ -158,7 +160,9 @@ pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, 
             hash.update(format!("{:?}", repo.state()).as_bytes());
             if let Ok(head) = repo.head() {
                 hash.update(head.name_bytes());
-                if let Some(target) = head.target() { hash.update(target.as_bytes()); }
+                if let Some(target) = head.target() {
+                    hash.update(target.as_bytes());
+                }
             }
             let index = repo.index().map_err(|error| error.to_string())?;
             for entry in index.iter() {
@@ -169,12 +173,16 @@ pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, 
                 hash.update([(entry.flags >> 12 & 3) as u8]);
             }
             git_pending = repo.state() != git2::RepositoryState::Clean
-                || index.has_conflicts() || repo.path().join("index.lock").exists();
+                || index.has_conflicts()
+                || repo.path().join("index.lock").exists();
         }
         Err(error) if error.code() == git2::ErrorCode::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    Ok(ReviewProjectState { revision: format!("{:x}", hash.finalize()), git_pending })
+    Ok(ReviewProjectState {
+        revision: format!("{:x}", hash.finalize()),
+        git_pending,
+    })
 }
 
 fn check_review_project(project_root: &str, expected: &str) -> Result<(), String> {
@@ -245,7 +253,8 @@ fn preview_workspace(
     let project_revision = review_project_state(session.project_root.clone())?.revision;
     let records = reconcile_records(session_dir)?;
     let source_root = Path::new(&session.project_root);
-    let source_snapshot = git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
+    let source_snapshot =
+        git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
     let revision = source_revision(source_root, &records)?;
     let mut changes = Vec::new();
     let mut conflicts = Vec::new();
@@ -356,6 +365,108 @@ struct FileEntry {
     mode: u32,
     bytes: Vec<u8>,
     digest: String,
+}
+
+/// A review-owned one-document draft using the same Git worktree storage as
+/// author drafts. The reviewer harness alone decides what reaches the source.
+pub(crate) struct ReviewDocumentDraft {
+    dir: PathBuf,
+    candidate: PathBuf,
+    finished: bool,
+}
+
+impl ReviewDocumentDraft {
+    pub(crate) fn create(
+        root: &Path,
+        request_id: &str,
+        point_id: &str,
+        text: &str,
+    ) -> Result<Self, String> {
+        uuid::Uuid::parse_str(request_id).map_err(|_| "Invalid review request ID")?;
+        uuid::Uuid::parse_str(point_id).map_err(|_| "Invalid review point ID")?;
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let dir = root.join(request_id);
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        let result = (|| {
+            let _history = crate::history::lock_history_operations();
+            let bytes = text.as_bytes().to_vec();
+            let files = BTreeMap::from([(
+                "summary.md".to_string(),
+                FileEntry {
+                    mode: 0o100644,
+                    digest: hex_digest(&bytes),
+                    bytes,
+                },
+            )]);
+            let (source_commit, baseline_commit) =
+                git_storage::create(&dir, &files, &files, &mut Vec::new())?;
+            let candidate = dir.join(CANDIDATE_DIR_NAME);
+            let now = now_millis();
+            save_session(
+                &dir,
+                &AgentWorkspaceSession {
+                    version: WORKSPACE_SCHEMA_VERSION,
+                    session_id: request_id.into(),
+                    project_root: root.to_string_lossy().to_string(),
+                    tab_id: point_id.into(),
+                    shared_session_id: None,
+                    mode: "edit".into(),
+                    status: "active".into(),
+                    created_at: now,
+                    updated_at: now,
+                    source_commit,
+                    baseline_commit,
+                    candidate_root: candidate.to_string_lossy().to_string(),
+                    warnings: vec![],
+                    dirty_buffers: vec![],
+                },
+            )?;
+            Ok(Self {
+                dir: dir.clone(),
+                candidate,
+                finished: false,
+            })
+        })();
+        if result.is_err() {
+            let _ = git_storage::discard(&dir);
+            let _ = fs::remove_dir_all(&dir);
+        }
+        result
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.candidate
+    }
+
+    pub(crate) fn finish(&mut self, proposal: Option<&str>) -> Result<(), String> {
+        let _history = crate::history::lock_history_operations();
+        if let Some(text) = proposal {
+            crate::project_files::replace_file(
+                &self.candidate.join("summary.md"),
+                text.as_bytes(),
+            )?;
+        }
+        git_storage::checkpoint(&self.dir)?;
+        let mut session = load_session(&self.dir)?;
+        session.status = "review".into();
+        session.updated_at = now_millis();
+        save_session(&self.dir, &session)?;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for ReviewDocumentDraft {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let Ok(mut session) = load_session(&self.dir) {
+            session.status = "failed".into();
+            session.updated_at = now_millis();
+            let _ = save_session(&self.dir, &session);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -590,7 +701,8 @@ pub fn reconcile_agent_workspace(
     session.updated_at = now_millis();
     save_session(&session_dir, &session)?;
     let records = reconcile_records(&session_dir)?;
-    let source_snapshot = git_storage::snapshot_records(&session_dir, &session.source_commit, &records)?;
+    let source_snapshot =
+        git_storage::snapshot_records(&session_dir, &session.source_commit, &records)?;
     let changes = records
         .iter()
         .map(|record| {
@@ -627,9 +739,15 @@ pub fn apply_agent_workspace(
     }
     let before_warning = if decisions.iter().any(|decision| decision.accept) {
         crate::history::history_snapshot_unlocked_at(
-            &project_root, &storage, "[agent] Before applying reviewed changes".into(),
-        ).err().map(|error| format!("Before-review checkpoint could not be saved: {error}"))
-    } else { None };
+            &project_root,
+            &storage,
+            "[agent] Before applying reviewed changes".into(),
+        )
+        .err()
+        .map(|error| format!("Before-review checkpoint could not be saved: {error}"))
+    } else {
+        None
+    };
     let mut result = apply_workspace_with_comments(
         Some(&comment_storage),
         &session_dir,
@@ -641,7 +759,10 @@ pub fn apply_agent_workspace(
         // Receipts precede the source handoff and use the ordinary notification
         // path. Background refresh latency cannot leave old ranges on new text.
         let patches = std::mem::take(&mut result.comment_patches);
-        let _ = app.emit("catalex-comments-changed", serde_json::json!({"projectRoot": project_root, "patches": patches}));
+        let _ = app.emit(
+            "catalex-comments-changed",
+            serde_json::json!({"projectRoot": project_root, "patches": patches}),
+        );
     }
     if let Some(warning) = before_warning {
         result.comment_warning = Some(match result.comment_warning {
@@ -676,7 +797,9 @@ fn load_project_session(
     ensure_session_project(&session, project_root)?;
     if session_dir.join("history-pending").exists() {
         if let Err(error) = record_applied_history(project_root, storage, session_dir, true) {
-            session.warnings.push(format!("History checkpoint pending: {error}"));
+            session
+                .warnings
+                .push(format!("History checkpoint pending: {error}"));
         }
     }
     Ok(session)
@@ -693,7 +816,12 @@ fn record_applied_history(
     crate::history::history_snapshot_unlocked_at(
         project_root,
         storage,
-        if recovered { "[agent] Recovered checkpoint" } else { "[agent] Applied reviewed changes" }.into(),
+        if recovered {
+            "[agent] Recovered checkpoint"
+        } else {
+            "[agent] Applied reviewed changes"
+        }
+        .into(),
     )?;
     if session_dir.join("history-pending").exists() {
         fs::remove_file(session_dir.join("history-pending")).map_err(|e| e.to_string())?;
@@ -733,7 +861,8 @@ fn apply_workspace_with_comments(
         .collect();
 
     let source_root = PathBuf::from(&session.project_root);
-    let source_snapshot = git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
+    let source_snapshot =
+        git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
     let revision = source_revision(&source_root, &records)?;
     if expected_source_revision
         .as_ref()
@@ -774,7 +903,10 @@ fn apply_workspace_with_comments(
                 || !decision.resolved_conflict
                 || decision.delete_file
                 || decision.content.is_none()
-                || !record.candidate.as_ref().is_some_and(|file| text_content(&file.bytes).is_some()))
+                || !record
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|file| text_content(&file.bytes).is_some()))
         {
             return Err("Partial review requires an explicit reviewed text result".into());
         }
@@ -804,7 +936,10 @@ fn apply_workspace_with_comments(
             }
             // Inline text approval does not approve a pending filename change.
             let path = if decision.partial && record.kind == ChangeKind::Renamed {
-                record.old_path.clone().ok_or("A rename needs its original path")?
+                record
+                    .old_path
+                    .clone()
+                    .ok_or("A rename needs its original path")?
             } else {
                 display_path(record)
             };
@@ -918,8 +1053,21 @@ fn apply_workspace_with_comments(
             })
         })
         .collect();
-    let comment_paths: BTreeSet<_> = operations.iter().flat_map(|operation| operation.remove_paths.iter().chain(operation.write_path.iter()).cloned()).collect();
-    let before_comments = comment_storage.filter(|_| !comment_paths.is_empty()).and_then(|storage| crate::comments::stored_document_comments(storage, &comment_paths).ok());
+    let comment_paths: BTreeSet<_> = operations
+        .iter()
+        .flat_map(|operation| {
+            operation
+                .remove_paths
+                .iter()
+                .chain(operation.write_path.iter())
+                .cloned()
+        })
+        .collect();
+    let before_comments = comment_storage
+        .filter(|_| !comment_paths.is_empty())
+        .and_then(|storage| {
+            crate::comments::stored_document_comments(storage, &comment_paths).ok()
+        });
     git_storage::prepare_settlement(
         session_dir,
         &session,
@@ -930,9 +1078,14 @@ fn apply_workspace_with_comments(
     )?;
     let changed_paths = git_storage::apply_settlement_files(&session_dir)?;
     let comment_warning = git_storage::recover_settlement(session_dir, &mut session)?;
-    let comment_patches = before_comments.zip(comment_storage).and_then(|(before, storage)| {
-        crate::comments::stored_document_comments(storage, &comment_paths).ok().map(|after| crate::comments::document_comment_notifications(before, after))
-    }).unwrap_or_default();
+    let comment_patches = before_comments
+        .zip(comment_storage)
+        .and_then(|(before, storage)| {
+            crate::comments::stored_document_comments(storage, &comment_paths)
+                .ok()
+                .map(|after| crate::comments::document_comment_notifications(before, after))
+        })
+        .unwrap_or_default();
     let remaining_preview = if session.status == "settled" {
         None
     } else {
@@ -1099,7 +1252,9 @@ pub fn list_agent_workspaces(
         ensure_session_project(&known, &project_root)?;
         if known.version == 1 {
             if entry.path().join("history-pending").exists() {
-                if let Err(error) = record_applied_history(&project_root, &storage, &entry.path(), true) {
+                if let Err(error) =
+                    record_applied_history(&project_root, &storage, &entry.path(), true)
+                {
                     known
                         .warnings
                         .push(format!("Old draft checkpoint pending: {error}"));
@@ -1125,8 +1280,11 @@ pub fn list_agent_workspaces(
         })?;
         ensure_session_project(&session, &project_root)?;
         if entry.path().join("history-pending").exists() {
-            if let Err(error) = record_applied_history(&project_root, &storage, &entry.path(), true) {
-                session.warnings.push(format!("History checkpoint pending: {error}"));
+            if let Err(error) = record_applied_history(&project_root, &storage, &entry.path(), true)
+            {
+                session
+                    .warnings
+                    .push(format!("History checkpoint pending: {error}"));
                 // Preserve the recovery marker and Git refs, but do not make
                 // a completed review active again or block other chats loading.
                 sessions.push(session);
@@ -1185,8 +1343,12 @@ fn prepare_workspace_in_root(
         let mut baseline = source.clone();
         for dirty in &dirty_buffers {
             let relative = safe_relative_path(&dirty.relative_path)?;
-            let disk = source.get(&relative.to_string_lossy().replace('\\', "/")).and_then(|entry| std::str::from_utf8(&entry.bytes).ok()).unwrap_or("");
-            let bytes = catalex_document_core::encode_document_text(&dirty.content, disk).into_bytes();
+            let disk = source
+                .get(&relative.to_string_lossy().replace('\\', "/"))
+                .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+                .unwrap_or("");
+            let bytes =
+                catalex_document_core::encode_document_text(&dirty.content, disk).into_bytes();
             baseline.insert(
                 relative.to_string_lossy().replace('\\', "/"),
                 FileEntry {
@@ -1325,7 +1487,10 @@ fn read_session_manifest(session_dir: &Path) -> Result<AgentWorkspaceSession, St
 fn load_session(session_dir: &Path) -> Result<AgentWorkspaceSession, String> {
     let mut session = read_session_manifest(session_dir)?;
     if session.version == 1 {
-        return Err("retired_agent_workspace: old copied-folder draft was cancelled; start a new request".into());
+        return Err(
+            "retired_agent_workspace: old copied-folder draft was cancelled; start a new request"
+                .into(),
+        );
     }
     if session.version != WORKSPACE_SCHEMA_VERSION {
         return Err(format!(
@@ -1579,7 +1744,12 @@ fn serialize_change_with_snapshot(
 // A reviewed result comes from LF editor text. Preserve the candidate's physical
 // line endings while retaining byte-exact native revision/conflict checks.
 fn encode_review_content(record: &ChangeRecord, content: &str) -> Vec<u8> {
-    let disk = record.candidate.as_ref().or(record.baseline.as_ref()).and_then(|entry| std::str::from_utf8(&entry.bytes).ok()).unwrap_or("");
+    let disk = record
+        .candidate
+        .as_ref()
+        .or(record.baseline.as_ref())
+        .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+        .unwrap_or("");
     catalex_document_core::encode_document_text(content, disk).into_bytes()
 }
 
@@ -1795,6 +1965,32 @@ fn hex_digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewer_summary_draft_uses_private_git_worktree_and_preserves_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("paper.pdf");
+        fs::write(&source, b"unchanged paper").unwrap();
+        let root = temp.path().join("review-assistance");
+        let request = uuid::Uuid::new_v4().to_string();
+        let point = uuid::Uuid::new_v4().to_string();
+        let mut draft =
+            ReviewDocumentDraft::create(&root, &request, &point, "Human summary").unwrap();
+        assert_eq!(
+            fs::read_to_string(draft.path().join("summary.md")).unwrap(),
+            "Human summary"
+        );
+        draft.finish(Some("Agent suggestion")).unwrap();
+        assert_eq!(
+            fs::read_to_string(draft.path().join("summary.md")).unwrap(),
+            "Agent suggestion"
+        );
+        assert_eq!(load_session(&root.join(&request)).unwrap().status, "review");
+        assert_eq!(fs::read(source).unwrap(), b"unchanged paper");
+        let failed = uuid::Uuid::new_v4().to_string();
+        drop(ReviewDocumentDraft::create(&root, &failed, &point, "Human summary").unwrap());
+        assert_eq!(load_session(&root.join(failed)).unwrap().status, "failed");
+    }
     use tempfile::TempDir;
 
     #[test]
@@ -1805,13 +2001,24 @@ mod tests {
         fs::write(project.path().join("pending.tex"), "pending text\n").unwrap();
         let before = review_project_state(root.into()).unwrap();
         fs::write(project.path().join("pending.aux"), "compiler output").unwrap();
-        assert_eq!(before.revision, review_project_state(root.into()).unwrap().revision);
+        assert_eq!(
+            before.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
         fs::write(project.path().join("accepted.tex"), "external text\n").unwrap();
-        assert!(check_review_project(root, &before.revision).unwrap_err().starts_with("project_changed:"));
+        assert!(check_review_project(root, &before.revision)
+            .unwrap_err()
+            .starts_with("project_changed:"));
         let edited = review_project_state(root.into()).unwrap();
         fs::remove_file(project.path().join("accepted.tex")).unwrap();
-        assert_ne!(edited.revision, review_project_state(root.into()).unwrap().revision);
-        assert_eq!(fs::read_to_string(project.path().join("pending.tex")).unwrap(), "pending text\n");
+        assert_ne!(
+            edited.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
+        assert_eq!(
+            fs::read_to_string(project.path().join("pending.tex")).unwrap(),
+            "pending text\n"
+        );
     }
 
     #[test]
@@ -1819,10 +2026,24 @@ mod tests {
         let project = TempDir::new().unwrap();
         let root = project.path().to_str().unwrap();
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git").current_dir(project.path())
-                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
-                .args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let output = std::process::Command::new("git")
+                .current_dir(project.path())
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         git(&["init", "--initial-branch=main"]);
         fs::write(project.path().join("main.tex"), "source\n").unwrap();
@@ -1830,7 +2051,10 @@ mod tests {
         git(&["commit", "-m", "Initial"]);
         let before = review_project_state(root.into()).unwrap();
         git(&["status", "--porcelain"]);
-        assert_eq!(before.revision, review_project_state(root.into()).unwrap().revision);
+        assert_eq!(
+            before.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
         git(&["checkout", "-b", "other"]);
         let switched = review_project_state(root.into()).unwrap();
         assert_ne!(before.revision, switched.revision);
@@ -1838,9 +2062,16 @@ mod tests {
         let committed = review_project_state(root.into()).unwrap();
         assert_ne!(switched.revision, committed.revision);
         git(&["update-index", "--chmod=+x", "main.tex"]);
-        assert_ne!(committed.revision, review_project_state(root.into()).unwrap().revision);
+        assert_ne!(
+            committed.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
         let repo = git2::Repository::open(project.path()).unwrap();
-        fs::write(repo.path().join("MERGE_HEAD"), repo.head().unwrap().target().unwrap().to_string()).unwrap();
+        fs::write(
+            repo.path().join("MERGE_HEAD"),
+            repo.head().unwrap().target().unwrap().to_string(),
+        )
+        .unwrap();
         let merging = review_project_state(root.into()).unwrap();
         assert!(merging.git_pending);
         // Even without unresolved index entries, an unfinished merge blocks acceptance.
@@ -2207,7 +2438,12 @@ mod tests {
         .unwrap();
         assert!(result.applied);
         assert_eq!(result.comment_patches.len(), 2);
-        assert!(result.comment_patches.iter().all(|patch| patch.file_path == "main.tex" && patch.before.is_some() && patch.after.is_some()));
+        assert!(result
+            .comment_patches
+            .iter()
+            .all(|patch| patch.file_path == "main.tex"
+                && patch.before.is_some()
+                && patch.after.is_some()));
         assert!(result.comment_warning.is_none());
         assert_eq!(
             fs::read_to_string(project.path().join("main.tex")).unwrap(),
@@ -2259,8 +2495,10 @@ mod tests {
         assert!(result.applied);
         assert_eq!(result.path_changes.len(), 1);
         assert!(result.comment_warning.is_none());
-        let saved: serde_json::Value =
-            serde_json::from_slice(&crate::comments::test_read(comments.path().join("human.json")).unwrap()).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(
+            &crate::comments::test_read(comments.path().join("human.json")).unwrap(),
+        )
+        .unwrap();
         assert!(saved["files"]["old.md"].is_null());
         assert_eq!(saved["files"]["new.md"][0]["id"], "H-1");
         assert_eq!(saved["files"]["new.md"][0]["resolved"], true);

@@ -5,11 +5,19 @@ import {
   ChatMessages,
   type ControlledChatMessage,
 } from "@/components/agent-chat/chat-messages";
-import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
+import {
+  AgentChatDrawer,
+  ChatDisplayControl,
+} from "@/components/agent-chat/agent-chat-drawer";
+import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   CheckIcon,
   ChevronRightIcon,
+  ChevronLeftIcon,
+  ChevronDownIcon,
+  ListIcon,
   DownloadIcon,
   LoaderCircleIcon,
   PlusIcon,
@@ -47,10 +55,15 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { WorkspacePanelHeader } from "@/components/workspace/workspace-panel";
+import {
+  WorkspacePanelHeader,
+  WORKSPACE_TITLE_CLASS_NAME,
+} from "@/components/workspace/workspace-panel";
+import { Hint } from "@/components/ui/tooltip";
 import {
   SidebarRow,
   SidebarRowIcon,
+  SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
 
 const submittedPointText = (point: ReviewPoint) =>
@@ -75,6 +88,16 @@ export function ReviewerWorkflowNavigation({
   controller: ReviewerWorkflowController;
 }) {
   const { workflow, point, running } = controller;
+  const [expanded, setExpanded] = useState<
+    Partial<Record<ReviewStep, boolean>>
+  >({});
+  useEffect(() => {
+    if (workflow)
+      setExpanded((previous) => ({
+        ...previous,
+        [workflow.viewingStep]: true,
+      }));
+  }, [workflow?.reviewId, workflow?.viewingStep]);
   if (!workflow)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -86,73 +109,175 @@ export function ReviewerWorkflowNavigation({
   const current = REVIEW_STEPS.findIndex(
     (step) => step.id === workflow.currentStep,
   );
+  const busy = !!running || controller.acting;
   return (
     <nav aria-label="Review steps" className="min-h-0">
       {REVIEW_STEPS.map((step, index) => {
         const selected = workflow.viewingStep === step.id;
         const data = workflow.steps.find((item) => item.id === step.id)!;
         const resolved =
-          data.skipped ||
-          (data.points.length > 0 && data.points.every(isResolvedPoint));
+          step.id === "summary"
+            ? workflow.summary.phase === "completed"
+            : data.skipped ||
+              (data.points.length > 0 && data.points.every(isResolvedPoint));
+        const hasChildren =
+          step.id === "summary" ||
+          (multiStep(step.id) && data.points.length > 0);
+        const isExpanded = expanded[step.id] ?? selected;
+        const disabled = index > current || busy;
+        const started = workflow.summary.phase !== "writing";
+        const childrenId = `review-children-${step.id}`;
         return (
-          <div key={step.id}>
-            <SidebarRow
-              aria-current={selected ? "step" : undefined}
-              disabled={index > current || !!running || controller.acting}
-              className={cn(
-                selected && "bg-sidebar-accent text-sidebar-accent-foreground",
-              )}
-              onClick={() =>
-                fail(controller, () => controller.navigate(step.id))
-              }
-            >
-              <SidebarRowIcon>
-                {index < current && (resolved || step.id === "assessment") ? (
-                  <CheckIcon className="size-3.5" />
-                ) : (
-                  <span className="text-[11px] tabular-nums">{index + 1}</span>
+          <div key={step.id} className="relative">
+            {hasChildren && isExpanded && (
+              <SidebarTreeGuide depth={0} data-review-tree-guide />
+            )}
+            <div className="relative">
+              <SidebarRow
+                className={cn(
+                  "py-1.5",
+                  selected &&
+                    "bg-sidebar-accent text-sidebar-accent-foreground",
                 )}
-              </SidebarRowIcon>
-              <span className="min-w-0 flex-1 truncate">{step.label}</span>
-              {data.points.length > 0 && (
-                <span className="text-[10px] text-muted-foreground tabular-nums">
-                  {data.points.filter(isResolvedPoint).length}/
-                  {data.points.length}
-                </span>
-              )}
-            </SidebarRow>
-            {selected &&
-              multiStep(step.id) &&
-              data.points.map((item, index) => (
-                <SidebarRow
-                  key={item.id}
-                  depth={1}
-                  disabled={!!running || controller.acting}
-                  aria-current={point?.id === item.id ? "true" : undefined}
-                  className={cn(
-                    "text-xs",
-                    point?.id === item.id && "bg-sidebar-accent/50",
-                  )}
-                  onClick={() =>
-                    fail(controller, () =>
-                      controller.navigate(step.id, item.id),
-                    )
-                  }
-                >
-                  <SidebarRowIcon>
-                    {isResolvedPoint(item) ? (
-                      <CheckIcon className="size-3" />
+                aria-current={selected ? "step" : undefined}
+                disabled={disabled}
+                onClick={() => {
+                  setExpanded((previous) => ({ ...previous, [step.id]: true }));
+                  fail(controller, () => controller.navigate(step.id));
+                }}
+              >
+                <SidebarRowIcon>
+                  {hasChildren ? (
+                    isExpanded ? (
+                      <ChevronDownIcon className="size-4" />
                     ) : (
-                      <span className="text-[10px]">{index + 1}</span>
-                    )}
-                  </SidebarRowIcon>
-                  <span className="truncate">
-                    {item.originalText ||
-                      item.proposedText ||
-                      `Point ${index + 1}`}
+                      <ChevronRightIcon className="size-4" />
+                    )
+                  ) : index < current &&
+                    (resolved || step.id === "assessment") ? (
+                    <CheckIcon className="size-3.5" />
+                  ) : (
+                    <span className="text-[11px] tabular-nums">
+                      {index + 1}
+                    </span>
+                  )}
+                </SidebarRowIcon>
+                <span className="min-w-0 flex-1 truncate">{step.label}</span>
+                {(step.id === "summary" || data.points.length > 0) && (
+                  <span className="text-[10px] text-muted-foreground tabular-nums">
+                    {step.id === "summary"
+                      ? resolved
+                        ? "2/2"
+                        : started
+                          ? "1/2"
+                          : "0/2"
+                      : `${data.points.filter(isResolvedPoint).length}/${data.points.length}`}
                   </span>
-                </SidebarRow>
-              ))}
+                )}
+              </SidebarRow>
+              {hasChildren && (
+                <button
+                  type="button"
+                  aria-label={`${isExpanded ? "Collapse" : "Expand"} ${step.label}`}
+                  aria-expanded={isExpanded}
+                  aria-controls={childrenId}
+                  disabled={disabled}
+                  className="absolute top-2 left-2 flex size-4 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:cursor-not-allowed"
+                  onClick={() =>
+                    setExpanded((previous) => ({
+                      ...previous,
+                      [step.id]: !isExpanded,
+                    }))
+                  }
+                />
+              )}
+            </div>
+            {hasChildren && isExpanded && (
+              <div id={childrenId}>
+                {step.id === "summary"
+                  ? (
+                      [
+                        { id: "writing", label: "Writing" },
+                        { id: "discussion", label: "Discussion & refinement" },
+                      ] as const
+                    ).map((view, viewIndex) => (
+                      <SidebarRow
+                        key={view.id}
+                        depth={1}
+                        aria-label={view.label}
+                        className={cn(
+                          "py-1.5 text-xs",
+                          selected &&
+                            controller.summaryView === view.id &&
+                            "bg-sidebar-accent/50",
+                        )}
+                        aria-current={
+                          selected && controller.summaryView === view.id
+                            ? "true"
+                            : undefined
+                        }
+                        disabled={
+                          disabled || (view.id === "discussion" && !started)
+                        }
+                        onClick={() =>
+                          fail(controller, () =>
+                            controller.navigateSummary(view.id),
+                          )
+                        }
+                      >
+                        <SidebarRowIcon>
+                          {(view.id === "writing" ? started : resolved) ? (
+                            <CheckIcon className="size-3" />
+                          ) : (
+                            <span className="text-[10px]">{viewIndex + 1}</span>
+                          )}
+                        </SidebarRowIcon>
+                        <span className="min-w-0 truncate">{view.label}</span>
+                      </SidebarRow>
+                    ))
+                  : data.points.map((item, pointIndex) => (
+                      <SidebarRow
+                        key={item.id}
+                        depth={1}
+                        aria-label={
+                          item.originalText ||
+                          item.proposedText ||
+                          `Point ${pointIndex + 1}`
+                        }
+                        className={cn(
+                          "py-1.5 text-xs",
+                          selected &&
+                            point?.id === item.id &&
+                            "bg-sidebar-accent/50",
+                        )}
+                        aria-current={
+                          selected && point?.id === item.id ? "true" : undefined
+                        }
+                        disabled={disabled}
+                        onClick={() =>
+                          fail(controller, () =>
+                            controller.navigate(step.id, item.id),
+                          )
+                        }
+                      >
+                        <SidebarRowIcon>
+                          {isResolvedPoint(item) ? (
+                            <CheckIcon className="size-3" />
+                          ) : (
+                            <span className="text-[10px]">
+                              {pointIndex + 1}
+                            </span>
+                          )}
+                        </SidebarRowIcon>
+                        <span className="min-w-0 truncate">
+                          {item.originalText ||
+                            item.proposedText ||
+                            `Point ${pointIndex + 1}`}
+                        </span>
+                      </SidebarRow>
+                    ))}
+              </div>
+            )}
           </div>
         );
       })}
@@ -163,515 +288,756 @@ export function ReviewerWorkflowNavigation({
 export function ReviewerWorkflowPanel({
   controller,
   evidence,
+  headerHost,
 }: {
+  headerHost?: HTMLElement | null;
   controller: ReviewerWorkflowController;
   evidence?: (ids: string[], pointId: string) => ReactNode;
 }) {
   const { workflow, point, draft, error, running } = controller;
   const agent = useReviewerAgentSelection();
-  const [editing, setEditing] = useState(false);
-  const [discussing, setDiscussing] = useState(false);
   const [focusKey, setFocusKey] = useState("");
   const [replaceDialog, setReplaceDialog] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerHeight, setDrawerHeight] = useState<number>();
+  const [drawerInset, setDrawerInset] = useState(180);
+  const preferenceKey = workflow
+    ? `catalex-reviewer-drawer:${workflow.reviewId}`
+    : null;
   useEffect(() => {
-    setEditing(false);
-    setDiscussing(false);
-  }, [draft.pointId]);
+    if (!preferenceKey) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? "null");
+      setDrawerOpen(saved?.mode === "half");
+      setDrawerHeight(
+        typeof saved?.height === "number" ? saved.height : undefined,
+      );
+    } catch {
+      setDrawerOpen(false);
+    }
+  }, [preferenceKey]);
+  const saveDrawer = (open: boolean, height = drawerHeight) => {
+    setDrawerOpen(open);
+    setDrawerHeight(height);
+    if (preferenceKey)
+      localStorage.setItem(
+        preferenceKey,
+        JSON.stringify({ mode: open ? "half" : "mini", height }),
+      );
+  };
   const busy = !!running || controller.acting;
-  const step = REVIEW_STEPS.find((s) => s.id === workflow?.viewingStep);
-  const data = workflow?.steps.find((s) => s.id === workflow.viewingStep);
+  const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
+  const data = workflow?.steps.find((item) => item.id === workflow.viewingStep);
   const isTextStep = !!step && step.id !== "assessment" && step.id !== "review";
-  const writingPoint =
-    !discussing &&
-    point?.proposedBy !== "assistant" &&
-    (editing ||
-      !point ||
-      !submittedPointText(point) ||
-      draft.text !== submittedPointText(point));
-  const text = writingPoint ? draft.text : controller.discussionText;
-  const ask = (operation: "critique" | "discuss" | "suggest" | "split") =>
-    fail(controller, async () => {
-      await controller.startAgent(operation, agent.selection);
-      setEditing(false);
-    });
+  const isSummary = step?.id === "summary";
+  const summaryStarted = isSummary && workflow?.summary.phase !== "writing";
+  const summaryDiscussion =
+    isSummary && controller.summaryView === "discussion";
+  const showDrawer =
+    !!workflow && (!isSummary || (summaryDiscussion && summaryStarted));
+  const resolved = !!point && isResolvedPoint(point);
+  const proposal = point?.proposedBy === "assistant";
+  const documentText = resolved
+    ? (point.finalText ?? draft.text)
+    : proposal
+      ? (point.proposedText ?? draft.text)
+      : draft.text;
+  const ask = (operation: "critique" | "discuss" | "suggest" | "split") => {
+    if (operation !== "discuss") saveDrawer(true);
+    fail(controller, () => controller.startAgent(operation, agent.selection));
+  };
   const discuss = () => {
-    setEditing(false);
-    setDiscussing(true);
+    saveDrawer(true);
     setFocusKey(crypto.randomUUID());
   };
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
-  ) =>
-    fail(controller, async () => {
-      await controller.resolve(resolution);
-      setEditing(false);
-      setDiscussing(false);
-    });
+  ) => fail(controller, () => controller.resolve(resolution));
+  const editPoint = () => {
+    if (resolved || proposal) fail(controller, controller.reopenPoint);
+    else
+      document
+        .querySelector<HTMLElement>('[aria-label="Review point"]')
+        ?.focus();
+  };
   const actions = (item: ReviewPoint) => (
-    <div className="space-y-2 pt-2 pb-3">
-      {point?.id === item.id ? (
+    <div className="flex flex-wrap items-center gap-2 pt-2 pb-3">
+      {isResolvedPoint(item) ? (
+        <Badge variant="secondary">{REVIEW_STATUS_LABELS[item.status]}</Badge>
+      ) : (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            {isResolvedPoint(item) && (
-              <Badge variant="secondary" className="text-[10px]">
-                {REVIEW_STATUS_LABELS[item.status]}
-              </Badge>
-            )}
-            {!writingPoint &&
-              !isResolvedPoint(item) &&
-              submittedPointText(item) &&
-              (item.discussion[item.discussion.length - 1]?.role === "human" ||
-                !item.aiResponse) && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy || !agent.ready}
-                  onClick={() =>
-                    fail(controller, () =>
-                      controller.retryResponse(agent.selection),
-                    )
-                  }
-                >
-                  Retry response
-                </Button>
-              )}
-            {!writingPoint && !isResolvedPoint(item) && item.proposedText && (
-              <Button
-                size="xs"
-                disabled={busy}
-                onClick={() => resolvePoint("accepted")}
-              >
-                <CheckIcon />
-                Accept revision
-              </Button>
-            )}
-            {!writingPoint &&
-              !isResolvedPoint(item) &&
-              item.proposedBy !== "assistant" && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => resolvePoint("keptOriginal")}
-                >
-                  Keep original
-                </Button>
-              )}
+          {item.proposedText && (
+            <Button
+              size="xs"
+              disabled={busy || draft.dirty}
+              onClick={() => resolvePoint("accepted")}
+            >
+              <CheckIcon />
+              Accept revision
+            </Button>
+          )}
+          {item.proposedBy !== "assistant" && (
             <Button
               size="xs"
               variant="outline"
-              disabled={busy || !agent.ready}
-              onClick={discuss}
+              disabled={busy || draft.dirty}
+              onClick={() => resolvePoint("keptOriginal")}
             >
-              Discuss
+              Keep original
             </Button>
-            {item.proposedBy !== "assistant" && (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  setEditing(true);
-                  setDiscussing(false);
-                  setFocusKey(crypto.randomUUID());
-                }}
-              >
-                Edit point
-              </Button>
-            )}
-            {workflow?.viewingStep !== "summary" && !isResolvedPoint(item) && (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={busy}
-                onClick={() =>
-                  resolvePoint(
-                    item.proposedBy === "assistant" ? "skipped" : "discarded",
-                  )
-                }
-              >
-                {item.proposedBy === "assistant"
-                  ? "Skip suggestion"
-                  : "Discard"}
-              </Button>
-            )}
-          </div>
-          {isResolvedPoint(item) && item.finalText && (
-            <p className="text-muted-foreground text-xs">
-              Included in your review
-            </p>
+          )}
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={
+              busy ||
+              !agent.ready ||
+              !submittedPointText(item) ||
+              draft.text !== submittedPointText(item)
+            }
+            onClick={discuss}
+          >
+            Discuss
+          </Button>
+          {workflow?.viewingStep !== "summary" && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() =>
+                resolvePoint(
+                  item.proposedBy === "assistant" ? "skipped" : "discarded",
+                )
+              }
+            >
+              {item.proposedBy === "assistant" ? "Skip suggestion" : "Discard"}
+            </Button>
           )}
         </>
-      ) : (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() =>
-            fail(controller, () =>
-              controller.navigate(workflow!.viewingStep, item.id),
-            )
-          }
-          className="text-muted-foreground text-xs hover:text-foreground"
-        >
-          {REVIEW_STATUS_LABELS[item.status]} · Review point
-        </button>
       )}
     </div>
   );
-  const items: ControlledChatMessage[] = step
-    ? [{ id: `instruction-${step.id}`, role: "assistant", text: step.prompt }]
-    : [];
-  if (isTextStep)
-    for (const item of data?.points ?? []) {
-      const groupStart = items.length;
-      const submittedText = submittedPointText(item);
-      const messages = item.discussion;
-      // Original drafts are deliberately absent until the explicit submission is persisted.
-      if (
-        submittedText &&
-        !messages.some((m) => m.role === "human" && m.text === submittedText)
+  const exchanges = (workflow?.events ?? []).filter(
+    (event) =>
+      event.kind === "agentExchange" && event.step === workflow?.viewingStep,
+  );
+  const items: ControlledChatMessage[] = [];
+  for (const event of exchanges) {
+    const exchange = event.detail as {
+      requestId: string;
+      task: string;
+      response: string;
+      error: string | null;
+      system: string;
+      context: string;
+      evidenceIds: string[];
+      proposedText?: string | null;
+      points?: string[];
+      pointIds?: string[];
+    };
+    const exchangePoint = data?.points.find(
+      (item) => item.id === event.pointId,
+    );
+    items.push({
+      id: `task-${exchange.requestId}`,
+      role: "human",
+      text: exchange.task,
+      after: (
+        <details className="text-muted-foreground text-xs">
+          <summary>Sent context</summary>
+          <pre className="whitespace-pre-wrap">
+            {exchange.system}
+            {"\n\n"}
+            {exchange.context}
+          </pre>
+        </details>
+      ),
+    });
+    items.push({
+      id: `stream-${exchange.requestId}`,
+      role: "assistant",
+      text: exchange.response,
+      after: (
+        <>
+          {exchange.error && (
+            <p className="text-destructive text-xs">Failed: {exchange.error}</p>
+          )}
+          {!!exchange.evidenceIds.length &&
+            evidence?.(exchange.evidenceIds, event.pointId ?? "")}
+          {exchange.proposedText && (
+            <p className="whitespace-pre-wrap">{exchange.proposedText}</p>
+          )}
+          {exchange.points?.map((text, index) => (
+            <p key={`${event.id}-${index}`} className="whitespace-pre-wrap">
+              {text}
+            </p>
+          ))}
+          {exchange.pointIds?.map((id) => {
+            const item = data?.points.find((point) => point.id === id);
+            return item && item.id === point?.id && !running ? (
+              <div key={id}>{actions(item)}</div>
+            ) : null;
+          })}
+          {exchangePoint &&
+            exchangePoint.id === point?.id &&
+            !exchange.error &&
+            !running &&
+            !isSummary &&
+            event ===
+              exchanges
+                .filter((item) => item.pointId === event.pointId)
+                .slice(-1)[0] &&
+            actions(exchangePoint)}
+        </>
+      ),
+    });
+  }
+  if (isTextStep && point && !exchanges.length) {
+    const submitted = submittedPointText(point);
+    if (
+      submitted &&
+      !point.discussion.some(
+        (message) => message.role === "human" && message.text === submitted,
       )
-        items.push({
-          id: `original-${item.id}`,
-          role: "human",
-          text: submittedText,
-        });
-      let lastAssistant = -1;
-      for (let i = 0; i < messages.length; i++)
-        if (messages[i].role === "assistant") lastAssistant = i;
-      for (const [index, message] of messages.entries()) {
-        const latest = index === lastAssistant;
-        items.push({
-          id: message.id,
-          role: message.role === "human" ? "human" : "assistant",
-          text:
-            message.text +
-            (latest && item.proposedText
-              ? `\n\n**Suggested revision**\n\n${item.proposedText}`
-              : ""),
-          after: (
-            <>
-              {!!message.evidenceIds.length &&
-                evidence?.(message.evidenceIds, item.id)}
-              {index === messages.length - 1 && actions(item)}
-            </>
-          ),
-        });
-      }
-      if (lastAssistant < 0 && (item.aiResponse || item.proposedText))
-        items.push({
-          id: `proposal-${item.id}`,
-          role: "assistant",
-          text: [item.aiResponse, item.proposedText]
-            .filter(Boolean)
-            .join("\n\n"),
-          after: actions(item),
-        });
-      else if (
-        lastAssistant < 0 &&
-        submittedText &&
-        items.length > groupStart
-      ) {
-        items[items.length - 1].after = actions(item);
-      }
-      for (let index = groupStart; index < items.length; index++)
-        items[index].groupId = item.id;
-      const remaining = item.evidenceIds.filter(
-        (id) => !messages.some((m) => m.evidenceIds.includes(id)),
-      );
-      if (remaining.length && items.length)
-        items[items.length - 1].after = (
+    )
+      items.push({
+        id: `original-${point.id}`,
+        role: "human",
+        text: submitted,
+      });
+    let lastAssistant = -1;
+    point.discussion.forEach((message, index) => {
+      if (message.role === "assistant") lastAssistant = index;
+    });
+    for (const [index, message] of point.discussion.entries()) {
+      items.push({
+        id: message.id,
+        role: message.role === "human" ? "human" : "assistant",
+        text:
+          message.text +
+          (index === lastAssistant && point.proposedText
+            ? `\n\n**Suggested revision**\n\n${point.proposedText}`
+            : ""),
+        after: (
           <>
-            {items[items.length - 1].after}
-            {evidence?.(remaining, item.id)}
+            {!!message.evidenceIds.length &&
+              evidence?.(message.evidenceIds, point.id)}
+            {!isSummary &&
+              index === point.discussion.length - 1 &&
+              actions(point)}
           </>
-        );
+        ),
+      });
     }
-  if (running && controller.stream)
+    if (lastAssistant < 0 && (point.aiResponse || point.proposedText))
+      items.push({
+        id: `proposal-${point.id}`,
+        role: "assistant",
+        text: [point.aiResponse, point.proposedText]
+          .filter(Boolean)
+          .join("\n\n"),
+        after: isSummary ? undefined : actions(point),
+      });
+    if (!isSummary && !point.discussion.length && submitted && items.length > 1)
+      items[items.length - 1].after = actions(point);
+    const remaining = point.evidenceIds.filter(
+      (id) =>
+        !point.discussion.some((message) => message.evidenceIds.includes(id)),
+    );
+    if (remaining.length)
+      items[items.length - 1].after = (
+        <>
+          {items[items.length - 1].after}
+          {evidence?.(remaining, point.id)}
+        </>
+      );
+  }
+  if (
+    running?.task &&
+    !exchanges.some(
+      (event) =>
+        (event.detail as { requestId: string }).requestId === running.requestId,
+    )
+  )
+    items.push({
+      id: `task-${running.requestId}`,
+      role: "human",
+      text: running.task,
+      after: (
+        <details className="text-muted-foreground text-xs">
+          <summary>Sent context</summary>
+          <pre className="whitespace-pre-wrap">
+            {running.system}
+            {"\n\n"}
+            {running.context}
+          </pre>
+        </details>
+      ),
+    });
+  if (
+    running &&
+    controller.stream &&
+    !exchanges.some(
+      (event) =>
+        (event.detail as { requestId: string }).requestId === running.requestId,
+    )
+  )
     items.push({
       id: `stream-${running.requestId}`,
       role: "assistant",
       text: controller.stream,
     });
-  const progress =
-    workflow && workflow.viewingStep !== "review" ? (
-      <div className="flex flex-wrap items-center justify-end gap-2 px-3 pt-2">
-        {workflow.viewingStep !== workflow.currentStep ? (
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              fail(controller, () => controller.navigate(workflow.currentStep))
-            }
-          >
-            Return to current step
-          </Button>
-        ) : (
-          <>
-            {isTextStep &&
-              workflow.viewingStep !== "summary" &&
-              !data?.points.length &&
-              !draft.text.trim() && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => fail(controller, controller.skip)}
-                >
-                  Skip step
-                </Button>
-              )}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={
-                busy ||
-                (isTextStep &&
-                  (!data?.points.length ||
-                    !data.points.every(isResolvedPoint) ||
-                    draft.dirty)) ||
-                (workflow.viewingStep === "assessment" &&
-                  !workflow.dimensions.every((d) =>
-                    controller.scores.some((s) => s.dimensionId === d.id),
-                  ))
-              }
-              onClick={() => fail(controller, controller.advance)}
-            >
-              Continue
-              <ChevronRightIcon className="size-3.5" />
-            </Button>
-          </>
-        )}
-      </div>
-    ) : null;
+  const needsRetry =
+    !!point &&
+    !resolved &&
+    !!submittedPointText(point) &&
+    (point.discussion[point.discussion.length - 1]?.role === "human" ||
+      (!isSummary && !point.aiResponse));
+  const stageIndex = REVIEW_STEPS.findIndex(
+    (item) => item.id === workflow?.viewingStep,
+  );
+  const isCurrentStage = workflow?.viewingStep === workflow?.currentStep;
+  const canSkip =
+    isCurrentStage &&
+    isTextStep &&
+    !isSummary &&
+    !data?.points.length &&
+    !draft.text.trim();
+  const canAdvance =
+    !!workflow &&
+    (isSummary
+      ? summaryStarted &&
+        !needsRetry &&
+        (!point?.proposedText || resolved) &&
+        !!documentText.trim()
+      : isTextStep
+        ? !!data?.points.length &&
+          data.points.every(isResolvedPoint) &&
+          !draft.dirty
+        : workflow.viewingStep === "assessment" &&
+          workflow.dimensions.every((dimension) =>
+            controller.scores.some(
+              (score) => score.dimensionId === dimension.id,
+            ),
+          ));
+  const nextStage = async () => {
+    if (!workflow) return;
+    if (isSummary) {
+      if (!resolved || draft.dirty) await controller.resolve("keptOriginal");
+      await controller.completeSummary();
+      return;
+    }
+    if (!isCurrentStage)
+      return controller.navigate(REVIEW_STEPS[stageIndex + 1].id);
+    await controller.advance();
+  };
   const header = (
     <>
-      <WorkspacePanelHeader className="gap-2">
-        <span className="min-w-0 flex-1 truncate font-medium text-sm">
-          {step?.label ?? "Review"}
-        </span>
-        {controller.saving && (
-          <span className="text-muted-foreground text-xs" role="status">
-            Saving…
-          </span>
-        )}
-        {isTextStep && workflow && multiStep(workflow.viewingStep) && (
+      <ListIcon
+        className="mr-2 size-3.5 shrink-0 text-[#277DA1]"
+        aria-hidden="true"
+      />
+      <span
+        className={cn(WORKSPACE_TITLE_CLASS_NAME, "min-w-0 flex-1")}
+        data-review-stage-title
+      >
+        {step?.label ?? "Review"}
+      </span>
+      <div className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+        {isSummary && (!summaryDiscussion || needsRetry) && (
           <>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="New point"
-              disabled={busy}
-              onClick={() => fail(controller, controller.newPoint)}
-            >
-              <PlusIcon />
-            </Button>
+            {!summaryDiscussion && <ChatModelPicker {...agent.picker} />}
             <Button
               size="xs"
-              variant="ghost"
-              disabled={busy || !agent.ready}
-              onClick={() => ask("suggest")}
+              disabled={busy || !agent.ready || !draft.text.trim()}
+              onClick={() =>
+                summaryDiscussion
+                  ? fail(controller, () =>
+                      controller.retryResponse(agent.selection),
+                    )
+                  : ask("critique")
+              }
             >
-              Find gaps
+              {summaryDiscussion ? "Retry check" : "Check summary"}
             </Button>
           </>
         )}
-      </WorkspacePanelHeader>
-      {error && (
-        <div
-          role="alert"
-          className="flex shrink-0 items-start gap-2 border-b p-3 text-destructive text-xs"
-        >
-          <span className="min-w-0 flex-1 break-words">{error}</span>
+        {canSkip && (
           <Button
+            size="xs"
             variant="ghost"
-            size="icon-xs"
-            aria-label="Dismiss review error"
-            onClick={() => controller.setError(null)}
+            disabled={busy}
+            onClick={() => fail(controller, controller.skip)}
           >
-            <XIcon className="size-3.5" />
+            Skip
           </Button>
-        </div>
-      )}
+        )}
+        <Hint
+          content={
+            stageIndex > 0
+              ? `Previous: ${REVIEW_STEPS[stageIndex - 1].label}`
+              : "Previous stage"
+          }
+        >
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Previous stage"
+            disabled={busy || stageIndex <= 0}
+            onClick={() =>
+              fail(controller, () =>
+                controller.navigate(REVIEW_STEPS[stageIndex - 1].id),
+              )
+            }
+          >
+            <ChevronLeftIcon className="size-3.5" />
+          </Button>
+        </Hint>
+        <Hint
+          content={
+            stageIndex >= 0 && stageIndex < REVIEW_STEPS.length - 1
+              ? `Next: ${REVIEW_STEPS[stageIndex + 1].label}`
+              : "Next stage"
+          }
+        >
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Next stage"
+            disabled={
+              busy ||
+              stageIndex < 0 ||
+              stageIndex >= REVIEW_STEPS.length - 1 ||
+              (isCurrentStage && !canAdvance)
+            }
+            onClick={() => fail(controller, nextStage)}
+          >
+            <ChevronRightIcon className="size-3.5" />
+          </Button>
+        </Hint>
+      </div>
     </>
   );
+  const documentTitle = step?.label ?? "Review";
   return (
     <>
-      <ChatWorkspacePane
-        embedded
-        showTabBar={false}
-        header={header}
-        messages={
-          !workflow ? (
-            <div className="m-auto space-y-3 p-5 text-center text-muted-foreground text-sm">
-              <p>
-                {controller.loading
-                  ? "Loading review…"
-                  : "Review could not be loaded."}
-              </p>
-              {!controller.loading && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => fail(controller, controller.reload)}
-                >
-                  Retry
-                </Button>
-              )}
-            </div>
-          ) : isTextStep ? (
-            <div className="h-full" data-review-step={workflow.viewingStep}>
-              <ChatMessages
-                items={items}
-                sessionKey={`${workflow.reviewId}:${workflow.viewingStep}`}
-                activeGroupId={point?.id}
-                footer={
-                  <>
-                    {running && !controller.stream && (
-                      <div
-                        role="status"
-                        className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
-                      >
-                        <LoaderCircleIcon className="size-3.5 animate-spin" />{" "}
-                        {running.operation === "split"
-                          ? "Separating points…"
-                          : "Reading and discussing…"}
-                      </div>
-                    )}
-                    {controller.splitPoints && (
-                      <div className="space-y-3 py-3">
-                        <p className="font-medium text-sm">Review the split</p>
-                        <ol className="list-decimal space-y-2 pl-5 text-sm">
-                          {controller.splitPoints.map((text, index) => (
-                            <li key={`${index}-${text}`}>{text}</li>
-                          ))}
-                        </ol>
-                        <div className="flex gap-2">
-                          <Button
-                            size="xs"
-                            onClick={() =>
-                              fail(controller, controller.useSplitPoints)
-                            }
-                          >
-                            Use these points
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onClick={controller.dismissSplit}
-                          >
-                            Keep as one
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                }
-              />
-            </div>
-          ) : (
-            <div
-              className="app-scrollbar h-full space-y-5 overflow-y-auto p-4"
-              data-review-step={workflow.viewingStep}
+      <div
+        className="flex h-full min-h-0 flex-col"
+        data-review-step={workflow?.viewingStep}
+        data-reviewer-editor-workspace="true"
+      >
+        {headerHost === undefined ? (
+          <WorkspacePanelHeader>{header}</WorkspacePanelHeader>
+        ) : headerHost ? (
+          createPortal(header, headerHost)
+        ) : null}
+        {error && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-start gap-2 border-b p-3 text-destructive text-xs"
+          >
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Dismiss review error"
+              onClick={() => controller.setError(null)}
             >
-              {workflow.viewingStep === "assessment" && (
-                <ReviewerAssessment controller={controller} />
-              )}
-              {workflow.viewingStep === "review" && (
-                <ReviewerOutputs
-                  controller={controller}
-                  onRegenerate={() =>
-                    workflow.outputs?.edited || controller.outputDirty
-                      ? setReplaceDialog(true)
-                      : fail(controller, () => controller.generate())
-                  }
-                />
-              )}
-            </div>
-          )
-        }
-        composer={
-          <>
-            {progress}
-            {isTextStep && (
-              <ChatComposer
-                controller={{
-                  value: text,
-                  onChange: writingPoint
-                    ? controller.setPointText
-                    : controller.setDiscussionText,
-                  onSubmit: () => ask(writingPoint ? "critique" : "discuss"),
-                  onStop: () => fail(controller, controller.cancel),
-                  onBlur: () => fail(controller, controller.flush),
-                  label: "Review message",
-                  placeholder: writingPoint
-                    ? step?.prompt
-                    : "Discuss this point…",
-                  busy: !!running,
-                  disabled:
-                    busy ||
-                    !agent.ready ||
-                    (writingPoint &&
-                      !!point &&
-                      isResolvedPoint(point) &&
-                      draft.text === submittedPointText(point)),
-                  focusKey,
-                  controls: <ChatModelPicker {...agent.picker} />,
-                  leading:
-                    writingPoint && draft.text.trim() ? (
-                      <div className="flex flex-wrap gap-1">
+              <XIcon className="size-3.5" />
+            </Button>
+          </div>
+        )}
+        <div className="relative min-h-0 flex-1">
+          <div
+            className="flex h-full min-h-0 flex-col"
+            style={{ paddingBottom: isSummary ? 0 : drawerInset }}
+          >
+            {!workflow ? (
+              <div className="m-auto p-5 text-muted-foreground text-sm">
+                {controller.loading ? (
+                  "Loading review…"
+                ) : (
+                  <Button
+                    variant="outline"
+                    onClick={() => fail(controller, controller.reload)}
+                  >
+                    Retry
+                  </Button>
+                )}
+              </div>
+            ) : isTextStep ? (
+              <>
+                {!isSummary && (
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+                    {workflow && multiStep(workflow.viewingStep) && (
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label="New point"
+                        disabled={busy}
+                        onClick={() => fail(controller, controller.newPoint)}
+                      >
+                        <PlusIcon />
+                      </Button>
+                    )}
+                    {!resolved && !proposal && (
+                      <Button
+                        size="xs"
+                        disabled={busy || !agent.ready || !draft.text.trim()}
+                        onClick={() => ask("critique")}
+                      >
+                        Get feedback
+                      </Button>
+                    )}
+                    {!resolved &&
+                      !proposal &&
+                      !point?.aiResponse &&
+                      !point?.proposedText && (
                         <Button
                           size="xs"
-                          variant="ghost"
-                          disabled={busy}
+                          variant="outline"
+                          disabled={busy || !draft.text.trim()}
                           onClick={() => resolvePoint("keptOriginal")}
                         >
                           Keep original
                         </Button>
-                        {workflow && multiStep(workflow.viewingStep) && (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={busy || !agent.ready}
-                            onClick={() => ask("split")}
-                          >
-                            Split
-                          </Button>
-                        )}
-                      </div>
-                    ) : undefined,
-                  notice: !agent.ready ? (
-                    <div className="mb-2 text-muted-foreground text-xs">
-                      {agent.checking ? (
-                        "Loading assistant…"
-                      ) : (
-                        <>
-                          {agent.error ?? "Choose an available assistant."}{" "}
-                          <button
-                            type="button"
-                            className="underline"
-                            onClick={() =>
-                              fail(controller, () =>
-                                invoke("open_settings_window", {
-                                  section: "agent",
-                                  provider: agent.selection.provider,
-                                }),
-                              )
-                            }
-                          >
-                            Settings
-                          </button>
-                        </>
                       )}
-                    </div>
-                  ) : undefined,
-                }}
+                    {point && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={editPoint}
+                      >
+                        Edit point
+                      </Button>
+                    )}
+                    {needsRetry && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy || !agent.ready}
+                        onClick={() => {
+                          saveDrawer(true);
+                          fail(controller, () =>
+                            controller.retryResponse(agent.selection),
+                          );
+                        }}
+                      >
+                        Retry response
+                      </Button>
+                    )}
+                    {workflow && multiStep(workflow.viewingStep) && (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={
+                            busy ||
+                            !agent.ready ||
+                            !draft.text.trim() ||
+                            resolved ||
+                            proposal
+                          }
+                          onClick={() => ask("split")}
+                        >
+                          Split
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={busy || !agent.ready}
+                          onClick={() => ask("suggest")}
+                        >
+                          Find gaps
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy || !draft.dirty}
+                      onClick={() => fail(controller, controller.flush)}
+                    >
+                      Save changes
+                    </Button>
+                  </div>
+                )}
+                <MarkdownEditor
+                  key={controller.documentKey}
+                  workspace
+                  ariaLabel="Review point"
+                  placeholder={step?.prompt}
+                  value={documentText}
+                  onChange={controller.setPointText}
+                  disabled={busy || (!isSummary && (resolved || proposal))}
+                  overlayInset={isSummary && showDrawer ? drawerInset : 0}
+                  review={
+                    summaryDiscussion && point?.proposedText && !resolved
+                      ? {
+                          id: `${point.id}:${point.revision}`,
+                          filename: "summary.md",
+                          original: point.originalText,
+                          proposed: point.proposedText,
+                          disabled: busy,
+                          onAccept: () => resolvePoint("accepted"),
+                          onReject: () => resolvePoint("keptOriginal"),
+                        }
+                      : undefined
+                  }
+                  onSave={() => fail(controller, controller.flush)}
+                  onBlur={() => fail(controller, controller.flush)}
+                />
+              </>
+            ) : workflow.viewingStep === "assessment" ? (
+              <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto p-4">
+                <ReviewerAssessment controller={controller} />
+              </div>
+            ) : (
+              <ReviewerOutputs
+                controller={controller}
+                onRegenerate={() =>
+                  workflow.outputs?.edited || controller.outputDirty
+                    ? setReplaceDialog(true)
+                    : fail(controller, () => controller.generate())
+                }
               />
             )}
-          </>
-        }
-      />
+          </div>
+          {showDrawer && workflow && (
+            <AgentChatDrawer
+              open={drawerOpen}
+              onOpenChange={(open) => saveDrawer(open)}
+              preferredHeight={drawerHeight}
+              onHeightChange={(height) => saveDrawer(drawerOpen, height)}
+              onOccupiedHeightChange={setDrawerInset}
+              displayControl={
+                <ChatDisplayControl
+                  mode={drawerOpen ? "half" : "mini"}
+                  modes={["mini", "half"]}
+                  onChange={(mode) => saveDrawer(mode === "half")}
+                />
+              }
+              controller={{
+                contentKey: `${workflow.reviewId}:${draft.pointId ?? draft.step}`,
+                header: ({ open }) =>
+                  open ? (
+                    <div className="truncate border-b px-3 pb-2 text-muted-foreground text-xs">
+                      {documentTitle} · Discussion
+                    </div>
+                  ) : null,
+                messages: (
+                  <ChatMessages
+                    items={items}
+                    sessionKey={`${workflow.reviewId}:${draft.step}`}
+                    footer={
+                      <>
+                        {running && !controller.stream && (
+                          <div
+                            role="status"
+                            className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
+                          >
+                            <LoaderCircleIcon className="size-3.5 animate-spin" />
+                            Reading and discussing…
+                          </div>
+                        )}
+                        {controller.splitPoints && (
+                          <div className="space-y-3 py-3">
+                            <p className="font-medium text-sm">
+                              Review the split
+                            </p>
+                            <ol className="list-decimal space-y-2 pl-5 text-sm">
+                              {controller.splitPoints.map((text, index) => (
+                                <li key={`${index}-${text}`}>{text}</li>
+                              ))}
+                            </ol>
+                            <div className="flex gap-2">
+                              <Button
+                                size="xs"
+                                onClick={() =>
+                                  fail(controller, controller.useSplitPoints)
+                                }
+                              >
+                                Use these points
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={controller.dismissSplit}
+                              >
+                                Keep as one
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    }
+                  />
+                ),
+                composer: ({ open }) => (
+                  <ChatComposer
+                    controller={{
+                      value: controller.discussionText,
+                      onChange: controller.setDiscussionText,
+                      onSubmit: () => ask("discuss"),
+                      onStop: () => fail(controller, controller.cancel),
+                      onBlur: () => fail(controller, controller.flush),
+                      label: "Review message",
+                      mini: !open,
+                      inputDisabled: !isTextStep || !point,
+                      placeholder: isTextStep
+                        ? !point ||
+                          (!isSummary &&
+                            draft.text !== submittedPointText(point))
+                          ? "Get feedback on your draft first…"
+                          : "Discuss this point…"
+                        : "Select a point to discuss…",
+                      busy: !!running,
+                      disabled:
+                        busy ||
+                        !agent.ready ||
+                        !isTextStep ||
+                        !point ||
+                        !submittedPointText(point) ||
+                        (!isSummary &&
+                          (draft.text !== submittedPointText(point) ||
+                            resolved ||
+                            draft.dirty)),
+                      focusKey,
+                      controls: <ChatModelPicker {...agent.picker} />,
+                      notice: !agent.ready ? (
+                        <div className="mb-2 text-muted-foreground text-xs">
+                          {agent.checking ? (
+                            "Loading assistant…"
+                          ) : (
+                            <>
+                              {agent.error ?? "Choose an available assistant."}{" "}
+                              <button
+                                type="button"
+                                className="underline"
+                                onClick={() =>
+                                  fail(controller, () =>
+                                    invoke("open_settings_window", {
+                                      section: "agent",
+                                      provider: agent.selection.provider,
+                                    }),
+                                  )
+                                }
+                              >
+                                Settings
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      ) : undefined,
+                    }}
+                  />
+                ),
+              }}
+            />
+          )}
+        </div>
+      </div>
       <Dialog open={replaceDialog} onOpenChange={setReplaceDialog}>
         <DialogContent>
           <DialogHeader>
@@ -977,7 +1343,7 @@ function ReviewerOutputs({
       </div>
     );
   return (
-    <div className="space-y-3">
+    <div className="flex h-full min-h-0 flex-col">
       {stale && (
         <p
           role="status"
@@ -999,18 +1365,18 @@ function ReviewerOutputs({
           </TabsTrigger>
         </TabsList>
       </Tabs>
-      <Textarea
-        aria-label={
+      <MarkdownEditor
+        key={kind}
+        workspace
+        ariaLabel={
           kind === "review" ? "Review output" : "Deliberation trace output"
         }
-        className="min-h-80 resize-y font-mono text-xs"
         value={output[kind]}
-        onChange={(event) =>
-          controller.setOutputs({ ...output, [kind]: event.target.value })
-        }
+        onChange={(text) => controller.setOutputs({ ...output, [kind]: text })}
         onBlur={() => fail(controller, controller.flush)}
+        onSave={() => fail(controller, controller.flush)}
       />
-      <div className="flex flex-wrap gap-2">
+      <div className="flex shrink-0 flex-wrap gap-2 border-t p-2">
         <Button
           size="sm"
           disabled={stale || controller.saving || controller.acting}

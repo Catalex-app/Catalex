@@ -1,6 +1,7 @@
 import {
   ChatComposerSurface,
   ChatComposerInput,
+  ChatComposerMiniInput,
   ControlledChatComposer,
   type ControlledChatComposerProps,
 } from "./chat-composer-input";
@@ -2479,88 +2480,84 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                 </div>
               </div>
             ) : activeQuestion ? null : isCollapsed ? (
-              <div className="flex shrink-0 items-end gap-1 px-2 py-2">
-                <textarea
-                  ref={textareaRef}
-                  data-chat-composer-input="true"
-                  value={input}
-                  onChange={handleInput}
-                  onKeyDown={handleKeyDown}
-                  onPaste={handlePaste}
-                  placeholder="Ask me anything"
-                  className="scrollbar-none max-h-12 min-h-8 flex-1 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
-                  rows={1}
-                />
+              <ChatComposerMiniInput
+                textareaRef={textareaRef}
+                value={input}
+                onChange={handleInput}
+                onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
+                placeholder="Ask me anything"
+                controls={
+                  <>
+                    <div className="flex items-center gap-0">
+                      {contextIndicator}
+                      <ChatModelPicker
+                        provider={selectedProvider}
+                        enabledProviders={enabledProviders}
+                        ready={{
+                          claude: claudeReady,
+                          codex: codexReady,
+                          pi: piReady,
+                        }}
+                        model={
+                          selectedProvider === "claude"
+                            ? (selectedClaudeModelInfo?.value ?? null)
+                            : selectedProvider === "pi"
+                              ? selectedPiModel
+                              : selectedCodexModel
+                        }
+                        models={
+                          selectedProvider === "claude"
+                            ? claudeModelOptions
+                            : selectedProvider === "pi"
+                              ? piModelOptions
+                              : codexModelOptions
+                        }
+                        modelsStatus={
+                          selectedProvider === "claude"
+                            ? claudeModelsStatus
+                            : selectedProvider === "pi"
+                              ? pi.modelsStatus
+                              : codexModelsStatus
+                        }
+                        label={pickerLabel}
+                        tooltipLabel={modelTooltipLabel}
+                        blocked={modelSelectionBlocked}
+                        effort={selectedEffort}
+                        efforts={effortOptions}
+                        fastMode={selectedCodexFastMode}
+                        onProviderChange={setProvider}
+                        onModelChange={(value) =>
+                          selectedProvider === "claude"
+                            ? setSelectedClaudeModel(value)
+                            : selectedProvider === "pi"
+                              ? setSelectedPiModel(value)
+                              : setSelectedCodexModel(value)
+                        }
+                        onEffortChange={(value) =>
+                          selectedProvider === "claude"
+                            ? setEffortLevel(value as ClaudeEffortLevel)
+                            : selectedProvider === "pi"
+                              ? setSelectedPiReasoningEffort(value)
+                              : setSelectedCodexReasoningEffort(value)
+                        }
+                        onFastModeChange={setSelectedCodexFastMode}
+                        onRefresh={() =>
+                          void (selectedProvider === "claude"
+                            ? refreshClaudeModels()
+                            : selectedProvider === "pi"
+                              ? pi.refreshModels()
+                              : refreshCodexModels())
+                        }
+                      />
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <div className="flex items-center gap-0">
-                    {contextIndicator}
-                    <ChatModelPicker
-                      provider={selectedProvider}
-                      enabledProviders={enabledProviders}
-                      ready={{
-                        claude: claudeReady,
-                        codex: codexReady,
-                        pi: piReady,
-                      }}
-                      model={
-                        selectedProvider === "claude"
-                          ? (selectedClaudeModelInfo?.value ?? null)
-                          : selectedProvider === "pi"
-                            ? selectedPiModel
-                            : selectedCodexModel
-                      }
-                      models={
-                        selectedProvider === "claude"
-                          ? claudeModelOptions
-                          : selectedProvider === "pi"
-                            ? piModelOptions
-                            : codexModelOptions
-                      }
-                      modelsStatus={
-                        selectedProvider === "claude"
-                          ? claudeModelsStatus
-                          : selectedProvider === "pi"
-                            ? pi.modelsStatus
-                            : codexModelsStatus
-                      }
-                      label={pickerLabel}
-                      tooltipLabel={modelTooltipLabel}
-                      blocked={modelSelectionBlocked}
-                      effort={selectedEffort}
-                      efforts={effortOptions}
-                      fastMode={selectedCodexFastMode}
-                      onProviderChange={setProvider}
-                      onModelChange={(value) =>
-                        selectedProvider === "claude"
-                          ? setSelectedClaudeModel(value)
-                          : selectedProvider === "pi"
-                            ? setSelectedPiModel(value)
-                            : setSelectedCodexModel(value)
-                      }
-                      onEffortChange={(value) =>
-                        selectedProvider === "claude"
-                          ? setEffortLevel(value as ClaudeEffortLevel)
-                          : selectedProvider === "pi"
-                            ? setSelectedPiReasoningEffort(value)
-                            : setSelectedCodexReasoningEffort(value)
-                      }
-                      onFastModeChange={setSelectedCodexFastMode}
-                      onRefresh={() =>
-                        void (selectedProvider === "claude"
-                          ? refreshClaudeModels()
-                          : selectedProvider === "pi"
-                            ? pi.refreshModels()
-                            : refreshCodexModels())
-                      }
-                    />
+                      {executionModeButton}
+                    </div>
 
-                    {executionModeButton}
-                  </div>
-
-                  {submitControl}
-                </div>
-              </div>
+                    {submitControl}
+                  </>
+                }
+              />
             ) : (
               <ChatComposerInput
                 textareaRef={textareaRef}

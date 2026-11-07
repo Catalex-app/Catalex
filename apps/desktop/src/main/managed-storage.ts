@@ -405,10 +405,11 @@ export class ManagedStorage {
       const cache = await this.projectDirectory(this.cachePath, id);
       if (
         action === "all" &&
-        (entry.role === "reviewer" || (await stat(path.join(data, "reviewer"))))
+        entry.role === "author" &&
+        (await stat(path.join(data, "reviewer")))
       )
         throw new Error(
-          "This project has reviewer data. Review deletion requires a dedicated review action.",
+          "This author project has reviewer data. Remove that data separately before clearing author storage.",
         );
       if (
         (action === "history" || action === "agent") &&

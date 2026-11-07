@@ -59,6 +59,30 @@ export function ChatComposerInput({
     </>
   );
 }
+export function ChatComposerMiniInput({
+  textareaRef,
+  controls,
+  ...props
+}: ComponentProps<"textarea"> & {
+  textareaRef?: Ref<HTMLTextAreaElement>;
+  controls: ReactNode;
+}) {
+  return (
+    <div
+      data-chat-composer-mini
+      className="flex shrink-0 items-end gap-1 px-2 py-2"
+    >
+      <textarea
+        {...props}
+        ref={textareaRef}
+        data-chat-composer-input="true"
+        className="scrollbar-none max-h-12 min-h-8 flex-1 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
+        rows={1}
+      />
+      <div className="flex shrink-0 items-center gap-2">{controls}</div>
+    </div>
+  );
+}
 export interface ControlledChatComposerProps {
   value: string;
   onChange: (text: string) => void;
@@ -69,10 +93,12 @@ export interface ControlledChatComposerProps {
   label?: string;
   busy: boolean;
   disabled?: boolean;
+  inputDisabled?: boolean;
   controls: ReactNode;
   leading?: ReactNode;
   notice?: ReactNode;
   focusKey?: string;
+  mini?: boolean;
 }
 /** Controlled presentation only: no author chat/session or editing capabilities. */
 export function ControlledChatComposer({
@@ -85,65 +111,89 @@ export function ControlledChatComposer({
   label = "Message",
   busy,
   disabled,
+  inputDisabled,
   controls,
   leading,
   notice,
   focusKey,
+  mini = false,
 }: ControlledChatComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     if (textarea.current) {
       textarea.current.style.height = "auto";
-      textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, 160)}px`;
+      textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, mini ? 48 : 160)}px`;
     }
-  }, [value]);
+  }, [value, mini]);
   useLayoutEffect(() => {
     if (focusKey) textarea.current?.focus();
   }, [focusKey]);
+  const submit = (
+    <TooltipIconButton
+      tooltip={busy ? "Stop" : "Send"}
+      aria-label={busy ? "Stop" : "Send"}
+      side="top"
+      variant={busy ? "secondary" : "default"}
+      size="icon"
+      className="size-7 shrink-0 rounded-full"
+      onClick={busy ? onStop : onSubmit}
+      disabled={!busy && (disabled || !value.trim())}
+    >
+      {busy ? (
+        <SquareIcon className="size-3 fill-current" />
+      ) : (
+        <ArrowUpIcon className="size-3.5" />
+      )}
+    </TooltipIconButton>
+  );
+  const inputProps = {
+    textareaRef: textarea,
+    "aria-label": label,
+    value,
+    placeholder,
+    disabled: busy || inputDisabled,
+    onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) =>
+      onChange(e.target.value),
+    onBlur,
+    onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (
+        !isComposingKey(e) &&
+        !e.defaultPrevented &&
+        e.key === "Enter" &&
+        !e.shiftKey
+      ) {
+        consumeKey(e);
+        if (!disabled && !busy && value.trim()) onSubmit();
+      }
+    },
+  };
   return (
-    <div className="relative flex min-h-0 flex-col p-3">
+    <div
+      className={cn(
+        "relative flex min-h-0 flex-col",
+        mini ? "px-3 pb-3" : "p-3",
+      )}
+    >
       {notice}
       <ChatComposerSurface className="border-input bg-muted/30 focus-within:border-ring focus-within:bg-background">
-        <ChatComposerInput
-          textareaRef={textarea}
-          aria-label={label}
-          value={value}
-          placeholder={placeholder}
-          disabled={busy}
-          onChange={(e) => onChange(e.target.value)}
-          onBlur={onBlur}
-          onKeyDown={(e) => {
-            if (
-              !isComposingKey(e) &&
-              !e.defaultPrevented &&
-              e.key === "Enter" &&
-              !e.shiftKey
-            ) {
-              consumeKey(e);
-              if (!disabled && !busy && value.trim()) onSubmit();
+        {mini ? (
+          <ChatComposerMiniInput
+            {...inputProps}
+            controls={
+              <>
+                {controls}
+                {submit}
+              </>
             }
-          }}
-          leading={leading}
-          controls={controls}
-          submit={
-            <TooltipIconButton
-              tooltip={busy ? "Stop" : "Send"}
-              aria-label={busy ? "Stop" : "Send"}
-              side="top"
-              variant={busy ? "secondary" : "default"}
-              size="icon"
-              className="size-7 shrink-0 rounded-full"
-              onClick={busy ? onStop : onSubmit}
-              disabled={!busy && (disabled || !value.trim())}
-            >
-              {busy ? (
-                <SquareIcon className="size-3 fill-current" />
-              ) : (
-                <ArrowUpIcon className="size-3.5" />
-              )}
-            </TooltipIconButton>
-          }
-        />
+          />
+        ) : (
+          <ChatComposerInput
+            {...inputProps}
+            leading={leading}
+            controls={controls}
+            submit={submit}
+          />
+        )}
       </ChatComposerSurface>
     </div>
   );

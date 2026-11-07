@@ -691,9 +691,16 @@ export function StorageSettings() {
               <div>
                 {confirmation && (
                   <>
-                    <span className="block font-medium text-foreground">
+                    <span className="flex flex-wrap items-center gap-2 font-medium text-foreground">
                       {confirmation.project?.name ??
                         "All " + PRODUCT_NAME + " windows"}
+                      {confirmation.project && (
+                        <Badge variant="outline">
+                          {confirmation.project.role === "reviewer"
+                            ? "Reviewer"
+                            : "Author"}
+                        </Badge>
+                      )}
                     </span>
                     <span className="mt-2 block">
                       {ACTIONS[confirmation.action].explanation}
@@ -708,9 +715,22 @@ export function StorageSettings() {
                     </span>
                     {confirmation.action === "all" && (
                       <ul className="mt-2 list-disc space-y-1 pl-5">
-                        <li>Human and agent comments</li>
-                        <li>Automatic history</li>
-                        <li>Saved sessions and draft workspaces</li>
+                        {confirmation.project?.role === "reviewer" ? (
+                          <>
+                            <li>All reviews in this reviewer project</li>
+                            <li>Stage documents, final reviews and traces</li>
+                            <li>
+                              Discussions, decisions, scores and PDF comments
+                            </li>
+                            <li>Agent draft worktrees</li>
+                          </>
+                        ) : (
+                          <>
+                            <li>Human and agent comments</li>
+                            <li>Automatic history</li>
+                            <li>Saved sessions and draft workspaces</li>
+                          </>
+                        )}
                         <li>Cache</li>
                       </ul>
                     )}
@@ -720,7 +740,18 @@ export function StorageSettings() {
                         <ul className="mt-2 list-disc space-y-1 pl-5">
                           <li>Source files</li>
                           <li>Project Git repository</li>
+                          {confirmation.project?.role === "reviewer" && (
+                            <>
+                              <li>Author-mode data</li>
+                              <li>Application settings</li>
+                            </>
+                          )}
                         </ul>
+                        {confirmation.project?.role === "reviewer" && (
+                          <span className="mt-2 block">
+                            Reopening creates a fresh review.
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="mt-2 block">

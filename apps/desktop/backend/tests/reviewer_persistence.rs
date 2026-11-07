@@ -122,12 +122,34 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
     let id = &evidence["result"]["anchors"][0]["id"];
     let attached = service.request(7, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":1,"action":{"type":"attachEvidence","pointId":point_id,"evidenceIds":[id]}}));
     assert_eq!(attached["result"]["revision"], 2, "{attached}");
-    let kept = service.request(8, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":2,"action":{"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"}}));
+    let submitted = service.request(
+        80,
+        "reviewer",
+        "reviewer_workflow_update",
+        json!({"expectedRevision":2,"action":{"type":"submitPoint","pointId":point_id}}),
+    );
+    assert_eq!(submitted["result"]["summary"]["phase"], "discussion");
+    let kept = service.request(8, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":3,"action":{"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"}}));
+    assert_eq!(kept["result"]["summary"]["phase"], "discussion");
     assert_eq!(
         kept["result"]["steps"][0]["points"][0]["finalText"], "My human summary.",
         "{kept}"
     );
     drop(service);
+
+    let review_root = profile
+        .path()
+        .join("data/projects")
+        .join(registered["result"]["project"]["id"].as_str().unwrap())
+        .join("reviews")
+        .join(review_id.as_str().unwrap());
+    let workflow_path = review_root.join("workflow.json");
+    let metadata: Value = serde_json::from_slice(&std::fs::read(&workflow_path).unwrap()).unwrap();
+    assert_eq!(metadata["version"], 2);
+    assert!(metadata["steps"][0]["points"][0]["originalText"].is_object());
+    assert!(std::fs::read_to_string(review_root.join("summary.md"))
+        .unwrap()
+        .contains("My human summary."));
 
     let mut restarted = ServiceProcess::start(profile.path());
     restarted.request(
@@ -138,6 +160,9 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
     );
     let restored = restarted.request(2, "reviewer", "reviewer_workflow_load", json!({}));
     assert_eq!(restored["result"], kept["result"]);
+    assert!(std::fs::read_to_string(review_root.join("summary.md"))
+        .unwrap()
+        .contains("My human summary."));
     let restored_evidence = restarted.request(
         3,
         "reviewer",

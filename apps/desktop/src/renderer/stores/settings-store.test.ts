@@ -7,6 +7,10 @@ import {
   useSettingsStore,
 } from "./settings-store";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
+import {
+  DEFAULT_REVIEWER_AGENT_PROMPT,
+  PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
+} from "@/lib/default-reviewer-agent-prompt";
 import { DEFAULT_MODE_THEMES } from "@/lib/ui-theme";
 import {
   GITHUB_DARK_MARKDOWN_THEME_ID,
@@ -15,6 +19,7 @@ import {
 
 beforeEach(() => {
   useSettingsStore.setState({
+    reviewerAgentPrompt: DEFAULT_REVIEWER_AGENT_PROMPT,
     skippedUpdateVersions: [],
     modeThemes: { ...DEFAULT_MODE_THEMES },
     displayComments: true,
@@ -402,6 +407,98 @@ describe("settings-store cat display settings", () => {
     expect(useSettingsStore.getState().globalAgentPrompt).toBe(
       DEFAULT_AGENT_MD,
     );
+  });
+
+  it("persists reviewer instructions alongside author instructions with independent resets", async () => {
+    const store = useSettingsStore.getState;
+    store().setGlobalAgentPrompt(
+      "Author instructions stay private to author mode.",
+    );
+    store().setReviewerAgentPrompt(
+      "Reviewer instructions apply to every request.",
+    );
+    const saved = localStorage.getItem("catalex-settings")!;
+    expect(JSON.parse(saved).state.reviewerAgentPrompt).toBe(
+      store().reviewerAgentPrompt,
+    );
+    useSettingsStore.setState({
+      reviewerAgentPrompt: "",
+      globalAgentPrompt: "",
+    });
+    localStorage.setItem("catalex-settings", saved);
+    await useSettingsStore.persist.rehydrate();
+    expect(store().reviewerAgentPrompt).toBe(
+      "Reviewer instructions apply to every request.",
+    );
+    expect(store().globalAgentPrompt).toBe(
+      "Author instructions stay private to author mode.",
+    );
+    store().resetReviewerAgentPrompt();
+    expect(store().reviewerAgentPrompt).toBe(DEFAULT_REVIEWER_AGENT_PROMPT);
+    expect(store().globalAgentPrompt).toBe(
+      "Author instructions stay private to author mode.",
+    );
+    store().setReviewerAgentPrompt("Keep reviewer customization.");
+    store().resetGlobalAgentPrompt();
+    expect(store().reviewerAgentPrompt).toBe("Keep reviewer customization.");
+    expect(store().globalAgentPrompt).toBe(DEFAULT_AGENT_MD);
+  });
+
+  it("adds reviewer defaults to older settings without replacing author customizations", async () => {
+    const settings = migrateSettingsState({
+      globalAgentPrompt: "My existing author prompt.",
+    });
+    expect(settings.globalAgentPrompt).toBe("My existing author prompt.");
+    expect(settings.reviewerAgentPrompt).toBe(DEFAULT_REVIEWER_AGENT_PROMPT);
+    expect(
+      migrateSettingsState({ reviewerAgentPrompt: "" }).reviewerAgentPrompt,
+    ).toBe("");
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({
+        version: 26,
+        state: { globalAgentPrompt: "My existing author prompt." },
+      }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().globalAgentPrompt).toBe(
+      "My existing author prompt.",
+    );
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(
+      DEFAULT_REVIEWER_AGENT_PROMPT,
+    );
+    useSettingsStore.getState().resetGlobalAgentPrompt();
+  });
+
+  it("refreshes the old bundled reviewer prompt while preserving custom instructions", async () => {
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({
+        version: 26,
+        state: {
+          globalAgentPrompt: "Keep my author prompt.",
+          reviewerAgentPrompt: PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
+        },
+      }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(
+      DEFAULT_REVIEWER_AGENT_PROMPT,
+    );
+    expect(useSettingsStore.getState().reviewerAgentPrompt).not.toContain(
+      "response=LGTM",
+    );
+    expect(useSettingsStore.getState().globalAgentPrompt).toBe(
+      "Keep my author prompt.",
+    );
+    const custom = `${PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT}\nMy custom review instruction.`;
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({ version: 26, state: { reviewerAgentPrompt: custom } }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(custom);
+    useSettingsStore.getState().resetGlobalAgentPrompt();
   });
 
   it("migrates, updates, unassigns, and resets keyboard shortcuts", () => {

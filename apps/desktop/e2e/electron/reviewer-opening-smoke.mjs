@@ -110,8 +110,8 @@ async function nativeWindows() {
 }
 async function paperVisible(page) {
   await page
-    .locator('[data-editor-file-tab][data-active="true"]')
-    .getByRole("button", { name: "paper.pdf", exact: true })
+    .getByRole("combobox", { name: "Viewed paper", exact: true })
+    .getByText("paper.pdf", { exact: true })
     .waitFor({ state: "visible" });
 }
 try {
@@ -256,6 +256,8 @@ try {
       .locator(".mupdf-text-layer text")
       .filter({ hasText: "Your abstract here." })
       .first();
+    await passage.scrollIntoViewIfNeeded();
+    await reviewer.getByTestId("pdf-scroll-container").focus();
     await passage.evaluate((element) => {
       const selection = window.getSelection();
       selection.removeAllRanges();
@@ -752,8 +754,10 @@ try {
     "Review discussion",
   );
   await reviewer
-    .getByRole("complementary", { name: "Review sidebar" })
-    .getByRole("button", { name: "supplement.pdf", exact: true })
+    .getByRole("combobox", { name: "Viewed paper", exact: true })
+    .click();
+  await reviewer
+    .getByRole("option", { name: "supplement.pdf", exact: true })
     .click();
   assert.equal(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review.mainPdf,
@@ -907,8 +911,75 @@ try {
     finalRegistry.projects.find((project) => project.role === "reviewer").id,
     firstContext.project.id,
   );
+  // Settings removal resets only this reviewer's private storage. Keep the
+  // registry identity so opening the source again creates a fresh default review.
+  // Playwright retains a crashed Page after the intentional renderer crash
+  // above; use a fresh app/page for the settings-removal IPC checks.
+  await app.close();
+  app = null;
+  const resetWindow = await launch();
+  const beforeResetRecovery = await rpc(
+    resetWindow,
+    "desktop:workspace-state:read",
+    { key: recoveryKey },
+  );
+  const reviewCache = path.join(
+    profile,
+    "project-cache/projects",
+    firstContext.project.id,
+  );
+  await fs.mkdir(path.join(reviewData, "reviews/another-review"), {
+    recursive: true,
+  });
+  await fs.writeFile(
+    path.join(reviewData, "reviews/another-review/review.md"),
+    "Another private review",
+  );
+  await fs.mkdir(reviewCache, { recursive: true });
+  await fs.writeFile(path.join(reviewCache, "preview"), "Review cache");
+  await rpc(resetWindow, "desktop:storage:clear", {
+    projectId: firstContext.project.id,
+    action: "all",
+  });
+  await assert.rejects(fs.stat(reviewData), { code: "ENOENT" });
+  await assert.rejects(fs.stat(reviewCache), { code: "ENOENT" });
+  assert.deepEqual(
+    JSON.parse(await fs.readFile(registryPath, "utf8")),
+    finalRegistry,
+  );
+  assert.equal(
+    await fs.readFile(
+      path.join(legacyAuthorData, "keep-existing-data"),
+      "utf8",
+    ),
+    "legacy author data",
+  );
+  assert.deepEqual(await fs.readFile(path.join(source, "paper.pdf")), original);
+  assert.deepEqual(
+    await rpc(resetWindow, "desktop:workspace-state:read", {
+      key: recoveryKey,
+    }),
+    beforeResetRecovery,
+  );
+  reviewer = await openReviewer(resetWindow);
+  const freshContext = await rpc(reviewer, "desktop:reviewer:context");
+  assert.equal(freshContext.project.id, firstContext.project.id);
+  assert.notEqual(
+    freshContext.project.review.id,
+    firstContext.project.review.id,
+  );
+  assert.equal(freshContext.project.review.mainPdf, null);
+  await app.close();
+  app = null;
+  reviewer = await openReviewer(await launch());
+  const afterResetRestart = await rpc(reviewer, "desktop:reviewer:context");
+  assert.deepEqual(
+    afterResetRestart.project.review,
+    freshContext.project.review,
+  );
+  assert.deepEqual(errors, []);
   console.log(
-    "PASS: role picker, same renderer/native window on author/reviewer/Home, no child views, shared Home alignment, PDF annotations, reload/crash recovery, isolated native sessions, shared application settings, source protection, and full app restart.",
+    "PASS: role picker, same renderer/native window on author/reviewer/Home, no child views, shared Home alignment, PDF annotations, reload/crash recovery, isolated native sessions, shared application settings, source protection, reviewer storage removal and fresh review recovery after full app restart.",
   );
 } catch (error) {
   for (const [index, page] of (app?.windows() ?? []).entries()) {

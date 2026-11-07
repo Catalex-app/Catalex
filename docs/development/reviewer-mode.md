@@ -29,14 +29,35 @@ its badge, ownership key and opening action.
 
 Reviewer project metadata lives in `projects/<reviewer-project-id>/project.json`,
 with its default-review pointer in `reviewer.json`. The review lives in
-`reviews/<review-id>/review.json`; `workflow.json` stores the HAD state,
-decisions, discussion drafts, assessment, editable outputs and trace events;
+`reviews/<review-id>/review.json`; `workflow.json` stores HAD progress,
+point IDs, decisions, discussion history/drafts, document references and events.
+Stage wording lives in `summary.md`, `strong-points.md`, `weak-points.md`,
+`questions.md` and `feedback.md`. Each file groups original, proposed and final
+wording by stable point UUID. `assessment.json` owns configurable dimensions,
+human scores and rationales. `review.md` and `trace.md` own the editable generated
+outputs (empty until generated). All these files live directly under the same
+review-ID folder, independently of the source project and other reviews;
 `comments/comments.polodb` stores PDF-native comments and citation anchors using
 the existing comment database transaction and docs/rooms/messages layout.
 Existing `evidence.json` records are validated and imported once, retaining the
 original file as a backup. Comment IDs and HAD evidence links stay unchanged.
 Author sessions,
 comments, and manuscripts are not modified by the reviewer module.
+
+Workflow disk format 2 references exact UTF-8 byte ranges in the Markdown
+documents and verifies document checksums. Historical submitted wording remains
+in discussion records; editable point/output text has a single document owner.
+The existing renderer/provider API receives the hydrated workflow model, so
+changing storage does not create a second editor save path. Files are internally
+managed: unsupported external edits or missing documents produce an error while
+preserving the saved files, rather than guessing how to remap text ranges.
+
+Multi-file saves first publish a recoverable `.workflow-write.json` transaction,
+then replace documents and finally `workflow.json`. The next read finishes an
+interrupted transaction before returning content; identity/revision conflicts
+stop recovery without overwriting another review. New reviews use the document
+layout directly; this development change adds no migration or backup mechanism
+for earlier workflow formats. The registry and author storage do not change.
 
 Reviews saved by the earlier nested layout are promoted on first reviewer open.
 The registry retains the original reviewer UUID and a temporary source-ID pointer
@@ -88,7 +109,7 @@ Reviewer opening skips author chat/history restoration and author file-watch
 effects. Application draft queues keep the same storage/revision scope across
 roles; their normal application hydration runs once on renderer startup. Reviewer closing flushes its workflow and evidence without
 saving retained author chat state. Author data continues to use its existing
-paths. Review data and provider sessions remain scoped by review UUID. The reviewer sidebar stays visible and resizable.
+paths. Review data and provider sessions remain scoped by review UUID. The reviewer sidebar is resizable and can be hidden from its persistent top-right toggle.
 
 The registered context has fresh domain service state with data rooted under
 `projects/<reviewer-project-id>/reviews/<review-id>/runtime-data` and a separate
@@ -108,19 +129,34 @@ only the viewed document; it does not change the main-paper binding. Missing
 papers produce an error with Retry while retaining the saved review identity.
 
 Author cache/history/agent cleanup preserves reviewer records. Reviewer cleanup
-does not clear path-keyed author recovery records. Full project data cleanup
-refuses a project containing reviewer data rather than deleting
-it silently. A dedicated reviewer-deletion flow remains future work.
+does not clear path-keyed author recovery records. Settings identifies project
+roles in both the inventory and confirmation. Remove stored data for a reviewer
+project deletes its entire private data/cache directories, including every review,
+documents, deliberation, scores, comments and agent worktrees. The source folder,
+source Git repository, author project data, application settings and registry
+identity remain. Reopening creates a new default review and asks for a main PDF.
+Storage maintenance requires the project closed in every window and prevents
+opening it during cleanup. Author storage containing old nested reviewer records
+is still protected from full author cleanup.
 
 ## Workspace and deliberation
 
-The workspace reuses the author Home control, traffic-light header, file tabs,
-workspace panels, PDF viewer and resizable sidebar. The PDF is on the left,
+The workspace reuses the author Home control, traffic-light header, Full-chat
+file-switch dropdown styling, workspace panels, PDF viewer and resizable sidebar. The PDF is on the left,
 guided discussion beside it, and review navigation and files in
-the far-right sidebar. Supporting PDFs open in tabs without changing the review.
+the far-right sidebar. The dropdown lists project PDFs and switches the viewed
+file without changing the main-paper binding, discussion or review progress.
 The sidebar shares the author section frames, height allocation, resize behavior
 and utility controls. Review stays expanded and takes the remaining height;
 Files collapses toward the bottom and scrolls independently.
+
+The sidebar heading contains right-aligned PDF-only, split and review-only view
+controls followed by a mirrored right-sidebar toggle. It no longer shows the
+project name or role badge. The controls remain accessible when the sidebar is
+hidden. View changes reuse the author's `useWorkspaceLayoutAnimation` hook and
+PDF resize handling, preserving mounted editors, drafts and the current split
+ratio while switching views. The outer margins mirror author mode; sidebar
+content uses the shared rows' own padding without an extra inset.
 
 Reviewer comments use the author PDF comment cards, selection action, editing,
 save/cancel/delete/resolve controls, summary and navigation bar. Their ocean-blue
@@ -131,13 +167,90 @@ until saved. Deleted comments disappear from cards and the bar but retain their
 archived anchors for HAD citations. PDF fingerprints prevent highlights from
 reattaching silently after the paper changes.
 
-The discussion uses the author chat workspace, message bubbles, composer input
-and model picker. A controlled adapter supplies HAD messages and actions without
-opening author chat sessions. Each step starts with a local assistant instruction;
-Send records the human submission and requests assistance. Relevant responses
-offer Accept revision, Keep original, Discuss and Edit point. Unsent text stays
-in the composer; submitted messages remain in history when a point is edited.
-Retrying the same submission does not add a duplicate human message.
+The right workspace panel edits the selected HAD section/point using the shared
+controlled Markdown editor, formatting toolbar/commands and word counts. Review
+and Trace are editable documents once generated; assessment retains its human
+score/rationale form. The editor selects a point's text within its stage Markdown
+file; it does not edit source manuscript buffers or expose the internal file
+structure. Point/review identity and revisions select their durable content.
+
+The discussion uses the author drawer geometry, drag/resize behavior, message
+bubbles, composer input and model picker through a controlled adapter. Reviewer
+mode offers Mini and Half only; drawer presentation preferences use the review
+UUID. Author state/session hooks live in the author adapter and are not mounted
+by the reviewer drawer. Editor space is reserved for the measured drawer height.
+The paper remains on the left and the navigation sidebar on the far right.
+
+The window title row shows the current stage above the editor, using the author
+Full-chat title typography. Its position and width follow the actual editor pane
+through pane/window/sidebar resizing. The former filename/Discussion bar and
+bottom Continue row are removed. Previous/Next navigate reached stages; Next
+advances the current stage only when its HAD requirements are met. Skip appears
+for the current empty optional stage. The initial Check summary and retry actions
+remain available in that title row. Multi-point creation stays with stage tools.
+
+Review navigation reuses the file tree's shared rows, chevrons, indentation and
+vertical guide. Entering a stage expands it; its chevron folds/unfolds the child
+list independently of navigation. Strengths, weaknesses and questions expose their
+existing workflow points, including resolution and current-point selection.
+Summary adds Writing and Discussion & refinement views of the same saved text.
+Writing hides the discussion drawer and proposal diff; discussion restores them.
+Discussion becomes available after the first explicit check. Selecting either
+view flushes edits but never requests inference or discards deliberation. The
+chosen Summary view is saved with review-owned workflow state; switching views
+of the same Summary preserves the mounted editor and its history.
+
+Summary has one authoritative saved progression: Writing, Discussion, Completed.
+Submitting the first explicit check enters Discussion. Accepting or rejecting
+agent wording records a text decision while leaving that phase open. The header's
+Next stage action completes Summary and opens Strong Points. The sidebar count
+and substep checkmarks read this phase directly (0/2, 1/2, 2/2); they no longer
+count the single document's wording decision. Browsing Writing or Discussion
+changes the saved view without changing progress or invoking a provider. Editing
+a completed summary reopens Discussion and blocks final generation until Summary
+is explicitly completed again, while preserving work in later sections. Both
+phase and view live in workflow.json; there is no separate browser progress or
+Summary-view preference. Pre-change development workflows require a fresh review;
+this change adds no migration or automatic deletion.
+
+Summary begins with just the editor and a top-right Check summary action. Checking
+submits the draft, starts the reviewer agent with the internal summary prompt and
+opens the floating drawer in Half mode. Mini uses the same single-row composer
+as author mode. The editor remains full height underneath the drawer. Proposed
+wording appears in the shared editor diff and Accept All / Reject All controls;
+the saved summary is updated only by a human decision. After either decision,
+the reviewer can edit and continue the conversation, or advance to Strong Points
+from the header. A failed turn can be retried without repeating the message.
+
+Reviewer behavioral instructions follow the author's saving format: a bundled
+TypeScript default (`default-reviewer-agent-prompt.ts`) and a separate string
+`reviewerAgentPrompt` in the existing `catalex-settings` store. Author
+`globalAgentPrompt`, its default text, Settings editor and first-session
+application are unchanged. Reviewer requests read the latest reviewer value on
+every call, including retries; Codex, Claude and Pi receive it through their
+reviewer adapters. Native code adds the fixed JSON response protocol and keeps
+response validation in place. The reviewer prompt has independent set/reset
+operations for future editing, but no new Settings editor is exposed yet.
+
+For Summary turns, the reviewer harness uses the author agent's Git worktree
+storage to create a review-owned, single-document sandbox. Provider tools remain
+disabled; a validated structured proposal is written to the candidate document
+and the HAD decision controls acceptance. The paper and author workspace are not
+part of that worktree. Other review stages retain their existing workflow.
+
+For other stages, Get feedback explicitly submits the editor's wording. Send
+in the drawer submits a discussion message about the selected, submitted point;
+editing/autosaving documents does not request assistance. Summary discussion
+submits new wording automatically when the reviewer sends a message. Elsewhere,
+new wording must be submitted before continuing discussion. Suggestions remain
+pending until accepted. Other stages show resolved wording read-only until Edit
+point reopens it. Editing a pending human point does not silently adopt an
+unaccepted AI proposal.
+
+Point, discussion, assessment and output edits autosave and flush through the
+existing close gate. The first point-ID assignment preserves the mounted editor
+and its focus/history. Submitted messages remain in history when a point is
+edited, and retrying a submission does not duplicate the human message.
 
 Application preferences use the same settings store and browser session in both
 roles, including providers, model defaults, Pi paths and appearance. Reviewer
@@ -153,8 +266,13 @@ material makes generated outputs stale without deleting later work or history.
 Each point retains the human original, proposed wording, conversation, citation
 IDs and resolution. Accept adopts the proposal; Keep Original preserves the
 human text verbatim; Discuss continues the saved conversation. AI suggestions
-remain pending until accepted or discarded. Only a strict structured LGTM
-response with no caveat or proposed change can auto-approve a human point.
+remain pending until accepted or discarded. A structured `noChanges` verdict
+with no proposed edit, additional points or citations can auto-approve a human
+point. Its response uses brief natural-language agreement rather than a required
+shorthand or fixed phrase. The prompt permits genuine agreement and discourages
+invented objections and unnecessary stylistic rewrites; substantive concerns
+must use a different verdict. Unmodified copies of the previous bundled reviewer
+prompt refresh to these instructions; custom reviewer and author prompts are preserved.
 Semantic splitting previews candidate points for human confirmation.
 
 Mutations use revision checks and atomic replacement. Stale saves preserve
@@ -226,3 +344,12 @@ and persistence without a paid/live request. It seeds preferences only in the
 normal app session and checks discovered-model resolution. The development-only
 `?debug=reviewer-workspace` browser harness exercises the actual UI with
 deterministic workflow/provider fixtures, including cancellation and failures.
+
+Reviewer exchanges are retained as `agentExchange` workflow events. Each event
+captures the human task included in the provider request, the complete readable
+reply, exact reviewer instructions/protocol and paper/history context, proposal
+references and any application failure. Find gaps and Split retain their replies
+even when no points are returned. The shared chat renders these records by stage,
+keeps request-based message IDs through streaming completion, and exposes the
+request snapshot under Sent context. Proposal application still uses the existing
+citation, revision, verdict and human-decision checks.

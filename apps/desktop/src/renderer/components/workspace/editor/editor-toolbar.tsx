@@ -40,7 +40,11 @@ export const EditorToolbar = memo(function EditorToolbar() {
   );
 });
 
-/** The same file tabs in author and reviewer workspaces, with state supplied by each. */
+/** Shared appearance for the author Full-chat and reviewer file switchers. */
+export const WORKSPACE_FILE_SWITCHER_CLASS_NAME =
+  "h-8 w-fit min-w-0 max-w-[280px] justify-start gap-2 overflow-hidden rounded-md px-2 py-0 font-normal text-sm leading-none shadow-none";
+
+/** Author file tabs, with state supplied by the workspace. */
 export function WorkspaceFileTabs({
   files,
   activeFileId,

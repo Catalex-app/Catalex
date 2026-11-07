@@ -14,6 +14,7 @@ interface ProposedChangesPanelProps {
   onKeep: () => void;
   onUndo: () => void;
   settlementError?: string | null;
+  disabled?: boolean;
 }
 
 export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
@@ -27,6 +28,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
   onKeep,
   onUndo,
   settlementError,
+  disabled = false,
 }) => {
   const oldLines = change.oldContent.split("\n").length;
   const newLines = change.newContent.split("\n").length;
@@ -39,7 +41,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
       className="flex h-12 shrink-0 items-center justify-between gap-3 border-border border-b bg-muted/50 px-3"
     >
       <div className="flex min-w-0 items-center gap-2 overflow-hidden text-sm">
-        <span className="shrink-0 font-medium text-foreground">
+        <span className="min-w-0 truncate font-medium text-foreground">
           {change.workspaceSessionId ? "Review draft" : "Proposed Changes"}
         </span>
         {showChunkNavigation &&
@@ -110,6 +112,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
         <button
           type="button"
           onClick={onUndo}
+          disabled={disabled}
           aria-label="Reject All"
           className="flex h-7 items-center gap-1 rounded-md bg-[#ef4444] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#dc3e3e]"
         >
@@ -121,6 +124,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
         <button
           type="button"
           onClick={onKeep}
+          disabled={disabled}
           aria-label="Accept All"
           className="flex h-7 items-center gap-1 rounded-md bg-[#36ad5e] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#2f9852]"
         >

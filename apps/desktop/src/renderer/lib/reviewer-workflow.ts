@@ -87,6 +87,10 @@ export interface ReviewWorkflow {
   currentStep: ReviewStep;
   viewingStep: ReviewStep;
   viewingPointId: string | null;
+  summary: {
+    phase: "writing" | "discussion" | "completed";
+    view: "writing" | "discussion";
+  };
   steps: { id: ReviewStep; points: ReviewPoint[]; skipped: boolean }[];
   dimensions: ReviewDimension[];
   assessment: ReviewScore[];
@@ -108,6 +112,8 @@ export interface ReviewWorkflow {
   } | null;
 }
 export type ReviewAction =
+  | { type: "viewSummary"; view: "writing" | "discussion" }
+  | { type: "completeSummary" }
   | { type: "submitPoint"; pointId: string }
   | { type: "setDiscussionDraft"; pointId: string; text: string }
   | { type: "attachEvidence"; pointId: string; evidenceIds: string[] }

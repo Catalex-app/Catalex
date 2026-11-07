@@ -7,7 +7,7 @@ import {
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
 
-const STORAGE_KEY = "catalex-reviewer-workflow-harness";
+const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 
 /** In-memory IPC fixture; native transition/persistence rules have separate Rust tests. */
 export function createReviewerWorkflowFixture() {
@@ -20,6 +20,7 @@ export function createReviewerWorkflowFixture() {
     currentStep: "summary",
     viewingStep: "summary",
     viewingPointId: null,
+    summary: { phase: "writing", view: "writing" },
     steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [], skipped: false })),
     dimensions: [
       {
@@ -100,6 +101,7 @@ export function createReviewerWorkflowFixture() {
     return point;
   };
   const complete = (step: ReviewStep) => {
+    if (step === "summary" && state.summary.phase !== "completed") return false;
     if (step === "assessment")
       return state.assessment.length === state.dimensions.length;
     const data = state.steps.find((item) => item.id === step)!;
@@ -113,9 +115,35 @@ export function createReviewerWorkflowFixture() {
       throw new Error(
         "The review changed; reload it before saving your changes",
       );
+    const finishSummary = () => {
+      const point = state.steps[0].points[0];
+      if (
+        state.viewingStep !== "summary" ||
+        state.summary.phase === "writing" ||
+        !point ||
+        !isResolvedPoint(point)
+      )
+        throw new Error("Check and resolve Summary before continuing");
+      state.summary = { phase: "completed", view: "discussion" };
+      if (state.currentStep === "summary") state.currentStep = "strongPoints";
+      state.viewingStep = "strongPoints";
+      state.viewingPointId = state.steps[1].points[0]?.id ?? null;
+    };
     switch (action.type) {
+      case "viewSummary":
+        if (action.view === "discussion" && state.summary.phase === "writing")
+          throw new Error("Check your summary before opening its discussion");
+        state.summary.view = action.view;
+        state.viewingStep = "summary";
+        state.viewingPointId = state.steps[0].points[0]?.id ?? null;
+        break;
+      case "completeSummary":
+        finishSummary();
+        break;
       case "submitPoint": {
         const point = find(action.pointId);
+        if (state.steps[0].points.includes(point))
+          state.summary = { phase: "discussion", view: "discussion" };
         if (point.submittedText !== point.originalText) {
           point.submittedText = point.originalText;
           point.discussion.push({
@@ -156,10 +184,14 @@ export function createReviewerWorkflowFixture() {
         break;
       case "editPoint": {
         const point = find(action.pointId);
+        if (
+          state.steps[0].points.includes(point) &&
+          state.summary.phase === "completed"
+        )
+          state.summary.phase = "discussion";
         if (!action.text.trim()) throw new Error("Enter some text first");
         Object.assign(point, {
           originalText: action.text,
-          submittedText: null,
           proposedBy: "human",
           status: "drafting",
           aiResponse: "",
@@ -201,6 +233,10 @@ export function createReviewerWorkflowFixture() {
         break;
       }
       case "advance": {
+        if (state.viewingStep === "summary") {
+          finishSummary();
+          break;
+        }
         const index = REVIEW_STEPS.findIndex(
           (step) => step.id === state.currentStep,
         );
@@ -278,6 +314,8 @@ export function createReviewerWorkflowFixture() {
       state.outputs &&
       ![
         "view",
+        "viewSummary",
+        "completeSummary",
         "advance",
         "generateOutputs",
         "editOutputs",
@@ -306,12 +344,46 @@ export function createReviewerWorkflowFixture() {
       points: [] as string[],
       evidence: [],
     };
+    const record = () =>
+      event(
+        "agentExchange",
+        {
+          requestId: args.requestId,
+          task:
+            args.operation === "suggest"
+              ? "Find gaps in my review against the paper."
+              : args.operation === "split"
+                ? `Split this into separate review points:\n\n${args.text}`
+                : args.operation === "discuss"
+                  ? find(args.pointId)
+                      .discussion.filter((message) => message.role === "human")
+                      .slice(-1)[0]?.text
+                  : `Check my summary against the paper:\n\n${find(args.pointId).originalText}`,
+          response: result.response,
+          proposedText: result.proposedText,
+          points: result.points,
+          evidenceIds: [],
+          pointIds:
+            args.operation === "suggest"
+              ? state.steps
+                  .find((data) => data.id === args.step)
+                  ?.points.slice(-1)
+                  .map((point) => point.id)
+              : [],
+          error: null,
+          system: args.reviewerPrompt,
+          context: JSON.stringify({ paperPages: args.paper.pages }),
+        },
+        args.pointId,
+      );
     if (args.operation === "split") {
       result.points = String(args.text)
         .split(/\n+|(?<=\.)\s+/)
         .map((text) => text.trim())
         .filter(Boolean);
-      return { requestId: args.requestId, workflow: null, result };
+      record();
+      state.revision++;
+      return { requestId: args.requestId, workflow: save(), result };
     }
     if (args.operation === "suggest") {
       result.points = [
@@ -335,6 +407,7 @@ export function createReviewerWorkflowFixture() {
         evidenceIds: [],
       });
     }
+    record();
     event("agentResult", result, args.pointId);
     state.revision++;
     return { requestId: args.requestId, workflow: save(), result };

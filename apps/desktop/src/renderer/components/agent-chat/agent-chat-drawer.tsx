@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { isNewChatTab, useAgentChatStore } from "@/stores/agent-chat-store";
 import { PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
 import { Hint } from "@/components/ui/tooltip";
 import {
   AgentDraftNotice,
@@ -36,18 +37,95 @@ const HANDLE_HOVER_SHOW_MS = 50;
 const HANDLE_HOVER_HIDE_MS = 150;
 const DRAWER_CORNER_RADIUS = 16;
 
-export function AgentChatDrawer({
-  open,
-  onOpenChange,
-  preferredHeight,
-  onHeightChange,
-  displayControl,
-  isExiting = false,
-  transitionMorphActive = false,
-  morphToPanel = false,
-  composerTransferPhase = "idle",
-  introRevealActive = false,
+export type ChatDisplayMode = "mini" | "half" | "full";
+
+export function ChatDisplayControl({
+  mode,
+  onChange,
+  modes = ["mini", "half", "full"],
+  disabled,
 }: {
+  mode: ChatDisplayMode;
+  onChange: (mode: ChatDisplayMode) => void;
+  modes?: readonly ChatDisplayMode[];
+  disabled?: boolean;
+}) {
+  return (
+    <ButtonGroup
+      aria-label="Chat display"
+      className="flex w-max items-center gap-1"
+    >
+      {modes.map((option) => {
+        const selected = mode === option;
+        const fillTop = option === "mini" ? 16 : option === "half" ? 11 : 5.5;
+        return (
+          <Button
+            key={option}
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-pressed={selected}
+            data-chat-display={
+              { mini: "Collapsed", half: "Expanded", full: "Workspace" }[option]
+            }
+            disabled={disabled}
+            className={cn(
+              selected
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+            )}
+            onClick={() => onChange(option)}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <rect
+                x="5.5"
+                y={fillTop}
+                width="13"
+                height={18.5 - fillTop}
+                rx="1"
+                fill="currentColor"
+                stroke="none"
+              />
+            </svg>
+            {{ mini: "Mini", half: "Half", full: "Full" }[option]}
+          </Button>
+        );
+      })}
+    </ButtonGroup>
+  );
+}
+
+interface DrawerPresentation {
+  open: boolean;
+  showMessages: boolean;
+  sessionsInHeader: boolean;
+}
+
+export interface ChatDrawerController {
+  header: (presentation: DrawerPresentation) => ReactNode;
+  composer: (presentation: DrawerPresentation) => ReactNode;
+  messages: ReactNode;
+  notice?: ReactNode;
+  headerLeading?: ReactNode;
+  headerTrailing?: ReactNode;
+  contentKey?: string;
+  maxHeightRatio?: number;
+  collapseRequestNonce?: number;
+  openRequested?: boolean;
+  openForContext?: boolean;
+  onOpenRequestHandled?: () => void;
+}
+
+interface AgentChatDrawerProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   preferredHeight?: number;
@@ -62,16 +140,94 @@ export function AgentChatDrawer({
     | "drawer_enter_prep"
     | "drawer_enter";
   introRevealActive?: boolean;
-}) {
+  controller?: ChatDrawerController;
+  onOccupiedHeightChange?: (height: number) => void;
+}
+
+/** Both roles share drawer geometry and interaction; only author binds author state. */
+export function AgentChatDrawer(props: AgentChatDrawerProps) {
+  return props.controller ? (
+    <ChatDrawerSurface {...props} controller={props.controller} />
+  ) : (
+    <AuthorChatDrawer {...props} />
+  );
+}
+
+function AuthorChatDrawer(props: AgentChatDrawerProps) {
   const { resume } = useActiveAgentQuestion();
-  const heightRatio = resume ? 0.85 : OPEN_HEIGHT_RATIO;
-  const drawerCollapseRequestNonce = useAgentChatStore(
+  const collapseRequestNonce = useAgentChatStore(
     (s) => s.drawerCollapseRequestNonce,
   );
-  const drawerOpenRequested = useAgentChatStore((s) => s.drawerOpenRequested);
+  const openRequested = useAgentChatStore((s) => s.drawerOpenRequested);
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
   const hasNewChat = useAgentChatStore((s) => s.tabs.some(isNewChatTab));
   const requestNewChat = useAgentChatStore((s) => s.requestNewChat);
+  const pendingAttachments = useAgentChatStore((s) => s.pendingAttachments);
+  return (
+    <ChatDrawerSurface
+      {...props}
+      controller={{
+        maxHeightRatio: resume ? 0.85 : OPEN_HEIGHT_RATIO,
+        collapseRequestNonce,
+        openRequested,
+        onOpenRequestHandled: () =>
+          useAgentChatStore.getState().consumeDrawerOpenRequest(),
+        openForContext: pendingAttachments.some(
+          (context) => !context.selectionKey?.startsWith("file:"),
+        ),
+        contentKey: activeTabId,
+        header: ({ open, sessionsInHeader }) => (
+          <ChatTabBar
+            compact={props.transitionMorphActive ? false : !open}
+            showSessionSelector={!sessionsInHeader}
+            showNewChatButton={!sessionsInHeader}
+            insetDivider
+          />
+        ),
+        headerLeading: <SessionSelector />,
+        headerTrailing: (
+          <Hint content="New chat">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-7 text-muted-foreground disabled:hover:bg-transparent disabled:hover:text-muted-foreground dark:disabled:hover:bg-transparent"
+              aria-label="New tab"
+              disabled={hasNewChat}
+              onClick={() => requestNewChat()}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
+          </Hint>
+        ),
+        messages: (
+          <ChatMessages
+            revealHistory={props.composerTransferPhase !== "drawer_enter_prep"}
+          />
+        ),
+        notice: <AgentDraftNotice />,
+        composer: ({ showMessages }) => <ChatComposer isOpen={showMessages} />,
+      }}
+    />
+  );
+}
+
+function ChatDrawerSurface({
+  open,
+  onOpenChange,
+  preferredHeight,
+  onHeightChange,
+  displayControl,
+  isExiting = false,
+  transitionMorphActive = false,
+  morphToPanel = false,
+  composerTransferPhase = "idle",
+  introRevealActive = false,
+  controller,
+  onOccupiedHeightChange,
+}: AgentChatDrawerProps & { controller: ChatDrawerController }) {
+  const heightRatio = controller.maxHeightRatio ?? OPEN_HEIGHT_RATIO;
+  const drawerCollapseRequestNonce = controller.collapseRequestNonce ?? 0;
+  const drawerOpenRequested = controller.openRequested;
 
   const [localIsOpen, setLocalIsOpen] = useState(false);
   const isOpen = open ?? localIsOpen;
@@ -106,6 +262,17 @@ export function AgentChatDrawer({
   const panelRef = useRef<HTMLDivElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const composerSlotRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!onOccupiedHeightChange || !panelRef.current) return;
+    const measure = () =>
+      onOccupiedHeightChange(
+        Math.ceil(panelRef.current!.getBoundingClientRect().height) + 32,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(panelRef.current);
+    return () => observer.disconnect();
+  }, [onOccupiedHeightChange]);
   const handledCollapseRequestRef = useRef(drawerCollapseRequestNonce);
   const hasDraggedRef = useRef(false);
   const dragActiveRef = useRef(false);
@@ -113,7 +280,6 @@ export function AgentChatDrawer({
   const heightRef = useRef(height);
   useEffect(() => () => dragCleanupRef.current?.(), []);
 
-  const pendingAttachments = useAgentChatStore((s) => s.pendingAttachments);
   const getOpenMaxHeight = useCallback(() => {
     const parent = containerRef.current?.parentElement;
     return parent ? parent.clientHeight * heightRatio : 400;
@@ -160,13 +326,11 @@ export function AgentChatDrawer({
 
   // Auto-open only when a new attachment is added.
   useEffect(() => {
-    const shouldOpen = pendingAttachments.some(
-      (context) => !context.selectionKey?.startsWith("file:"),
-    );
+    const shouldOpen = controller.openForContext;
     if (shouldOpen && !isOpen) {
       setIsOpen(true);
     }
-  }, [isOpen, pendingAttachments]);
+  }, [isOpen, controller.openForContext, setIsOpen]);
 
   // Preserve the chosen height across composer/tab changes. Grow only when
   // header and composer content cannot fit, never by accumulating resize deltas.
@@ -367,11 +531,16 @@ export function AgentChatDrawer({
   useEffect(() => {
     if (!drawerOpenRequested) return;
     setDrawerOpen(true);
-    useAgentChatStore.getState().consumeDrawerOpenRequest();
-  }, [drawerOpenRequested, setDrawerOpen]);
+    controller.onOpenRequestHandled?.();
+  }, [drawerOpenRequested, setDrawerOpen, controller.onOpenRequestHandled]);
 
   const showFullChatContent = isOpen || transitionMorphActive;
   const sessionsInHeader = isOpen && !transitionMorphActive;
+  const presentation = {
+    open: isOpen,
+    showMessages: showFullChatContent,
+    sessionsInHeader,
+  };
   const isComposerTransferActive = composerTransferPhase !== "idle";
   const chromeTransition = transitionMorphActive
     ? morphToPanel
@@ -400,6 +569,7 @@ export function AgentChatDrawer({
       <div
         ref={panelRef}
         data-chat-drawer-panel="true"
+        data-chat-drawer-mode={isOpen ? "half" : "mini"}
         className={cn(
           "flex w-full flex-col overflow-hidden border bg-background transition-[height,max-width,border-radius,border-color,box-shadow,opacity,transform] duration-300 ease-out",
           transitionMorphActive ? "pointer-events-none" : "pointer-events-auto",
@@ -535,48 +705,30 @@ export function AgentChatDrawer({
             {sessionsInHeader && (
               <>
                 <div className="absolute inset-y-0 left-2 flex items-center">
-                  <SessionSelector />
+                  {controller.headerLeading}
                 </div>
                 <div className="absolute inset-y-0 right-2 flex items-center">
-                  <Hint content="New chat">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="size-7 text-muted-foreground disabled:hover:bg-transparent disabled:hover:text-muted-foreground dark:disabled:hover:bg-transparent"
-                      aria-label="New tab"
-                      disabled={hasNewChat}
-                      onClick={() => requestNewChat()}
-                    >
-                      <PlusIcon className="size-3.5" />
-                    </Button>
-                  </Hint>
+                  {controller.headerTrailing}
                 </div>
               </>
             )}
           </div>
-          <ChatTabBar
-            compact={transitionMorphActive ? false : !isOpen}
-            showSessionSelector={!sessionsInHeader}
-            showNewChatButton={!sessionsInHeader}
-            insetDivider
-          />
+          {controller.header(presentation)}
         </div>
 
         {/* Messages area (hidden in collapsed mode) */}
         {showFullChatContent && (
           <div
-            key={activeTabId}
+            key={controller.contentKey}
             data-chat-messages
             className="relative min-h-0 flex-1 overflow-hidden"
             style={{ opacity: "var(--drawer-message-opacity, 1)" }}
           >
-            <ChatMessages
-              revealHistory={composerTransferPhase !== "drawer_enter_prep"}
-            />
+            {controller.messages}
           </div>
         )}
 
-        {showFullChatContent && <AgentDraftNotice />}
+        {showFullChatContent && controller.notice}
 
         {/* Composer */}
         <div
@@ -610,7 +762,7 @@ export function AgentChatDrawer({
                 : undefined,
           }}
         >
-          <ChatComposer isOpen={showFullChatContent} />
+          {controller.composer(presentation)}
         </div>
       </div>
     </div>

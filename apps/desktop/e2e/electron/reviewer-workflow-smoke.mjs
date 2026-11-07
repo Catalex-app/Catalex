@@ -43,10 +43,9 @@ const env = {
   PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
   CATALEX_USER_DATA_DIR: profile,
   CATALEX_DEV_URL: process.env.CATALEX_DEV_URL ?? "http://127.0.0.1:5177",
-  CATALEX_SERVICE_PATH: path.join(
-    desktop,
-    "backend/target/release/catalex-desktop",
-  ),
+  CATALEX_SERVICE_PATH:
+    process.env.CATALEX_SERVICE_PATH ??
+    path.join(desktop, "backend/target/release/catalex-desktop"),
   CATALEX_REVIEW_FIXTURE_LOG: fixtureLog,
 };
 delete env.ELECTRON_RUN_AS_NODE;
@@ -92,6 +91,7 @@ async function launch() {
   app = await electron.launch({ args: [desktop], env, timeout: 30000 });
   await app.context().addInitScript(() => {
     if (!location.href.startsWith("http://")) return;
+    if (localStorage.getItem("catalex-settings")) return;
     // Author and reviewer use the normal application session and settings.
     localStorage.setItem(
       "catalex-settings",
@@ -118,6 +118,8 @@ async function launch() {
       defaultAgent: "codex",
       defaultCodexModel: "default",
       enabledProviders: { claude: false, codex: true, pi: false },
+      globalAgentPrompt: "AUTHOR-ONLY-PROMPT",
+      reviewerAgentPrompt: `${useSettingsStore.getState().reviewerAgentPrompt}\nREVIEWER-SAVED-PROMPT`,
     });
     const { useOnboardingStore } = await import(
       "/src/renderer/stores/onboarding-store.ts"
@@ -153,9 +155,13 @@ async function quit() {
 }
 async function ask(text) {
   await reviewer
-    .getByRole("textbox", { name: "Review message", exact: true })
+    .getByRole("textbox", { name: "Review point", exact: true })
     .fill(text);
-  await button("Send").click();
+  await button(
+    (await state()).viewingStep === "summary"
+      ? "Check summary"
+      : "Get feedback",
+  ).click();
 }
 async function resolve(name, step, status) {
   await button(name).click();
@@ -165,7 +171,7 @@ async function resolve(name, step, status) {
   );
 }
 async function next(step) {
-  await button("Continue").click();
+  await button("Next stage").click();
   await stepVisible(step);
 }
 
@@ -213,9 +219,10 @@ try {
       .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
       .first()
       .waitFor({ state: "visible", timeout: 30000 });
-    await waitFor(
-      async () => await button("Send").isVisible(),
-      "review composer",
+    assert.equal(
+      await reviewer.locator("[data-chat-drawer-panel]").count(),
+      0,
+      "The drawer is hidden while the reviewer writes",
     );
     assert.equal(
       await fs.readFile(fixtureLog, "utf8"),
@@ -223,12 +230,161 @@ try {
       "Opening a reviewer project must not submit a provider turn",
     );
 
+    const editor = reviewer.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    await editor.waitFor({ state: "visible" });
+    const reviewNavigation = reviewer.getByRole("navigation", {
+      name: "Review steps",
+    });
+    assert.equal(
+      await reviewNavigation
+        .getByRole("button", { name: "Writing", exact: true })
+        .getAttribute("aria-current"),
+      "true",
+    );
+    assert.equal(
+      await reviewNavigation
+        .getByRole("button", { name: "Discussion & refinement", exact: true })
+        .isDisabled(),
+      true,
+    );
+    await reviewNavigation
+      .getByRole("button", { name: "Collapse Summary", exact: true })
+      .click();
+    assert.equal(
+      await reviewNavigation
+        .getByRole("button", { name: "Writing", exact: true })
+        .count(),
+      0,
+    );
+    await reviewNavigation
+      .getByRole("button", { name: "Expand Summary", exact: true })
+      .click();
+    assert.equal(
+      await reviewer.locator('[data-chat-display="Workspace"]').count(),
+      0,
+      "Reviewer chat has no Full mode",
+    );
+    await editor.fill("A locally saved draft, before requesting assistance.");
+    await waitFor(
+      async () =>
+        point(await state(), "summary")?.originalText ===
+        "A locally saved draft, before requesting assistance.",
+      "editor autosave",
+    );
+    assert.equal(
+      await editor.evaluate((element) => element === document.activeElement),
+      true,
+      "Assigning the first saved point ID must not remount the focused editor",
+    );
+    assert.equal(
+      await fs.readFile(fixtureLog, "utf8"),
+      "",
+      "Editor autosave must not send a provider turn",
+    );
+
     await ask("Human summary to refine.");
     await waitFor(
       async () => point(await state(), "summary").status === "aiResponded",
       "summary response",
     );
-    await resolve("Accept revision", "summary", "accepted");
+    assert.equal(
+      await reviewer
+        .locator("[data-chat-drawer-panel]")
+        .getAttribute("data-chat-drawer-mode"),
+      "half",
+    );
+    assert.equal(
+      point(await state(), "summary").originalText,
+      "Human summary to refine.",
+    );
+    assert.equal(
+      point(await state(), "summary").finalText,
+      null,
+      "The proposal remains separate until accepted",
+    );
+    const summaryWorkflow = await state();
+    const draftRoot = path.join(
+      profile,
+      "data/projects",
+      summaryWorkflow.reviewerProjectId,
+      "reviews",
+      summaryWorkflow.reviewId,
+      "runtime-data/review-assistance",
+    );
+    const draftDirectories = (
+      await fs.readdir(draftRoot, { withFileTypes: true })
+    ).filter(
+      (entry) => entry.isDirectory() && /^[0-9a-f-]{36}$/.test(entry.name),
+    );
+    assert.equal(
+      draftDirectories.length,
+      1,
+      "Summary check creates a private agent worktree",
+    );
+    const candidate = path.join(
+      draftRoot,
+      draftDirectories[0].name,
+      "candidate",
+    );
+    assert.equal(
+      await fs.readFile(path.join(candidate, "summary.md"), "utf8"),
+      point(summaryWorkflow, "summary").proposedText,
+    );
+    assert.deepEqual((await fs.readdir(candidate)).sort(), [
+      ".git",
+      "summary.md",
+    ]);
+    await reviewer.locator('[data-proposed-changes-panel="true"]').waitFor();
+    assert.equal((await state()).summary.phase, "discussion");
+    await reviewNavigation.getByText("1/2", { exact: true }).waitFor();
+    const callsBeforeViewChange = await fs.readFile(fixtureLog, "utf8");
+    await reviewNavigation
+      .getByRole("button", { name: "Writing", exact: true })
+      .click();
+    await waitFor(
+      async () => (await state()).summary.view === "writing",
+      "saved Summary writing view",
+    );
+    await reviewer
+      .locator("[data-chat-drawer-panel]")
+      .waitFor({ state: "detached" });
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
+    assert.equal(
+      await reviewer.locator("[data-proposed-changes-panel]").count(),
+      0,
+    );
+    assert.equal(await editor.textContent(), "Human summary to refine.");
+    await reviewer.reload();
+    await stepVisible("summary");
+    await reviewNavigation
+      .getByRole("button", { name: "Writing", exact: true })
+      .waitFor();
+    assert.equal(
+      await reviewNavigation
+        .getByRole("button", { name: "Writing", exact: true })
+        .getAttribute("aria-current"),
+      "true",
+    );
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
+    await reviewNavigation
+      .getByRole("button", { name: "Discussion & refinement", exact: true })
+      .click();
+    await reviewer.locator('[data-proposed-changes-panel="true"]').waitFor();
+    assert.equal(
+      await fs.readFile(fixtureLog, "utf8"),
+      callsBeforeViewChange,
+      "Substep navigation must not request another provider turn",
+    );
+    await resolve("Accept All", "summary", "accepted");
+    assert.equal(
+      (await state()).summary.phase,
+      "discussion",
+      "Accepting wording does not complete Summary",
+    );
+    await reviewNavigation.getByText("1/2", { exact: true }).waitFor();
     const summary = point(await state(), "summary");
     assert.equal(summary.originalText, "Human summary to refine.");
     assert.equal(
@@ -256,8 +412,31 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "summary-evidence.png"),
     });
+    await reviewer.locator('[data-chat-display="Collapsed"]').click();
+    await reviewer.locator("[data-chat-composer-mini]").waitFor();
+    await reviewer
+      .getByRole("textbox", { name: "Review message" })
+      .fill("Please reconsider this summary.");
+    await button("Send").click();
+    await waitFor(
+      async () => point(await state(), "summary").status === "aiResponded",
+      "continued summary discussion",
+    );
+    assert.equal(
+      await reviewer
+        .locator("[data-chat-drawer-panel]")
+        .getAttribute("data-chat-drawer-mode"),
+      "mini",
+    );
+    await resolve("Reject All", "summary", "keptOriginal");
+    assert.equal(
+      point(await state(), "summary").finalText,
+      "Accepted fixture summary grounded in the paper.",
+    );
 
     await next("strongPoints");
+    assert.equal((await state()).summary.phase, "completed");
+    await reviewNavigation.getByText("2/2", { exact: true }).waitFor();
     await ask("The evaluation is useful.");
     await waitFor(
       async () => point(await state(), "strongPoints").status === "aiResponded",
@@ -286,6 +465,34 @@ try {
           .length === 2,
       "gap suggestion",
     );
+    await waitFor(
+      async () =>
+        (await state()).events.some(
+          (event) =>
+            event.kind === "agentExchange" &&
+            event.step === "strongPoints" &&
+            event.detail.response ===
+              "One additional point may be worth considering.",
+        ),
+      "saved gap exchange",
+    );
+    const gapExchange = (await state()).events
+      .filter((event) => event.kind === "agentExchange")
+      .slice(-1)[0];
+    assert.equal(
+      gapExchange.detail.response,
+      "One additional point may be worth considering.",
+    );
+    assert.equal(
+      JSON.parse(gapExchange.detail.context).task,
+      gapExchange.detail.task,
+    );
+    assert.ok(
+      gapExchange.detail.system.includes("Return exactly one JSON object"),
+    );
+    await reviewer
+      .getByText(gapExchange.detail.response, { exact: true })
+      .waitFor();
     await button("Skip suggestion").click();
     await waitFor(
       async () =>
@@ -308,6 +515,16 @@ try {
       async () => point(await state(), "weakPoints").status === "autoApproved",
       "no-change approval",
     );
+    assert.equal(
+      point(await state(), "weakPoints").aiResponse,
+      "This is a fair limitation supported by the paper; I have no changes to suggest.",
+    );
+    await reviewer
+      .getByText(
+        "This is a fair limitation supported by the paper; I have no changes to suggest.",
+        { exact: true },
+      )
+      .waitFor();
     await next("questions");
 
     await ask("[fixture-cancel] Can the method generalize?");
@@ -333,7 +550,7 @@ try {
     await resolve("Keep original", "questions", "keptOriginal");
     await next("feedback");
     await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
+      .getByRole("textbox", { name: "Review point", exact: true })
       .fill("Please clarify the evaluation details.");
     await resolve("Keep original", "feedback", "keptOriginal");
     await next("assessment");
@@ -394,6 +611,35 @@ try {
       async () => (await state()).outputs.review === edited,
       "edited review save",
     );
+    const savedWorkflow = await state();
+    const reviewDirectory = path.join(
+      profile,
+      "data/projects",
+      savedWorkflow.reviewerProjectId,
+      "reviews",
+      savedWorkflow.reviewId,
+    );
+    const diskWorkflow = JSON.parse(
+      await fs.readFile(path.join(reviewDirectory, "workflow.json"), "utf8"),
+    );
+    assert.equal(diskWorkflow.version, 2);
+    assert.equal(
+      diskWorkflow.steps[0].points[0].originalText.document,
+      "summary.md",
+    );
+    assert.equal(diskWorkflow.outputs.review.document, "review.md");
+    assert.equal(
+      await fs.readFile(path.join(reviewDirectory, "review.md"), "utf8"),
+      edited,
+    );
+    assert.equal(
+      await fs.readFile(path.join(reviewDirectory, "trace.md"), "utf8"),
+      generated.trace,
+    );
+    const assessmentDocument = JSON.parse(
+      await fs.readFile(path.join(reviewDirectory, "assessment.json"), "utf8"),
+    );
+    assert.deepEqual(assessmentDocument.scores, savedWorkflow.assessment);
     await app.evaluate(
       ({ dialog }, filePath) => {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath });
@@ -435,6 +681,9 @@ try {
       path: path.join(output, "completed-deliberation.png"),
     });
     const beforeRestart = await state();
+    const drawerModeBeforeRestart = await reviewer
+      .locator("[data-chat-drawer-panel]")
+      .getAttribute("data-chat-drawer-mode");
     evidence = await rpc(reviewer, "reviewer_evidence_load");
     const callsBeforeRestart = await fs.readFile(fixtureLog, "utf8");
     const turns = callsBeforeRestart
@@ -449,6 +698,12 @@ try {
     await launch();
     await stepVisible("review");
     const reopened = await state();
+    assert.equal(
+      await reviewer
+        .locator("[data-chat-drawer-panel]")
+        .getAttribute("data-chat-drawer-mode"),
+      drawerModeBeforeRestart,
+    );
     assert.deepEqual(reopened, beforeRestart);
     assert.deepEqual(
       (await rpc(reviewer, "reviewer_evidence_load")).anchors,

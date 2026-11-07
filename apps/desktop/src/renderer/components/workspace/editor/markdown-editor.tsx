@@ -1,13 +1,28 @@
 import { spellCheckExtension } from "@/lib/spelling/extension";
 import { createEditorFontSizeTheme } from "./editor-appearance";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  MarkdownEditorHeader,
+  type MarkdownInlineFormat,
+  type MarkdownBlockFormat,
+} from "./markdown-editor-header";
+import {
+  countMarkdownWords,
+  countMarkdownCharacters,
+  useDocumentStatistics,
+} from "./use-document-statistics";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import {
   defaultHighlightStyle,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { EditorState, type Extension } from "@codemirror/state";
+import {
+  Compartment,
+  EditorState,
+  Transaction,
+  type Extension,
+} from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import {
   drawSelection,
@@ -16,11 +31,14 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  placeholder as editorPlaceholder,
 } from "@codemirror/view";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings-store";
 import { modelBackedCopyExtension } from "./editor-clipboard";
+import { unifiedMergeView } from "@codemirror/merge";
+import { ProposedChangesPanel } from "@/components/agent-chat/proposed-changes-panel";
 
 const markdownEditorTheme = EditorView.theme({
   "&": {
@@ -60,6 +78,21 @@ interface MarkdownEditorProps {
   ariaLabel: string;
   className?: string;
   disabled?: boolean;
+  workspace?: boolean;
+  onSave?: () => void;
+  onBlur?: () => void;
+  trailingContent?: ReactNode;
+  placeholder?: string;
+  overlayInset?: number;
+  review?: {
+    id: string;
+    filename: string;
+    original: string;
+    proposed: string;
+    disabled?: boolean;
+    onAccept: () => void;
+    onReject: () => void;
+  };
 }
 
 export function MarkdownEditor({
@@ -68,11 +101,28 @@ export function MarkdownEditor({
   ariaLabel,
   className,
   disabled = false,
+  workspace = false,
+  onSave,
+  onBlur,
+  trailingContent,
+  placeholder,
+  overlayInset = 0,
+  review,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const syncingValueRef = useRef(false);
+  const saveRef = useRef(onSave);
+  const blurRef = useRef(onBlur);
+  saveRef.current = onSave;
+  blurRef.current = onBlur;
+  const editable = useRef(new Compartment());
+  const merge = useRef(new Compartment());
+  const reviewRef = useRef(review);
+  reviewRef.current = review;
+  const [selection, setSelection] = useState("");
+  const statistics = useDocumentStatistics(value);
   const { resolvedTheme } = useTheme();
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
 
@@ -88,20 +138,63 @@ export function MarkdownEditor({
       highlightActiveLine(),
       highlightActiveLineGutter(),
       history(),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      keymap.of([
+        {
+          key: "Mod-y",
+          run: () => {
+            if (!reviewRef.current) return false;
+            if (!reviewRef.current.disabled) reviewRef.current.onAccept();
+            return true;
+          },
+        },
+        {
+          key: "Mod-n",
+          run: () => {
+            if (!reviewRef.current) return false;
+            if (!reviewRef.current.disabled) reviewRef.current.onReject();
+            return true;
+          },
+        },
+        {
+          key: "Mod-s",
+          run: () => {
+            saveRef.current?.();
+            return !!saveRef.current;
+          },
+        },
+        ...defaultKeymap,
+        ...historyKeymap,
+      ]),
       markdown(),
+      placeholder ? editorPlaceholder(placeholder) : [],
       spellCheckExtension("document.md"),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       drawSelection(),
       modelBackedCopyExtension(),
       EditorView.lineWrapping,
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && !syncingValueRef.current) {
+        if (
+          update.docChanged &&
+          !syncingValueRef.current &&
+          !reviewRef.current
+        ) {
           onChangeRef.current(update.state.doc.toString());
         }
+        if (update.selectionSet || update.docChanged) {
+          const { from, to } = update.state.selection.main;
+          setSelection(update.state.sliceDoc(from, to));
+        }
       }),
-      EditorState.readOnly.of(disabled),
-      EditorView.editable.of(!disabled),
+      editable.current.of([
+        EditorState.readOnly.of(disabled || !!reviewRef.current),
+        EditorView.editable.of(!disabled && !reviewRef.current),
+      ]),
+      merge.current.of([]),
+      EditorView.domEventHandlers({
+        blur: () => {
+          blurRef.current?.();
+        },
+      }),
       EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
       markdownEditorTheme,
       createEditorFontSizeTheme(editorFontSize),
@@ -110,7 +203,10 @@ export function MarkdownEditor({
 
     const view = new EditorView({
       parent: containerRef.current,
-      state: EditorState.create({ doc: value, extensions }),
+      state: EditorState.create({
+        doc: reviewRef.current?.proposed ?? value,
+        extensions,
+      }),
     });
     viewRef.current = view;
 
@@ -118,11 +214,55 @@ export function MarkdownEditor({
       view.destroy();
       viewRef.current = null;
     };
-  }, [ariaLabel, disabled, editorFontSize, resolvedTheme]);
+  }, [ariaLabel, editorFontSize, resolvedTheme, placeholder]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: editable.current.reconfigure([
+        EditorState.readOnly.of(disabled || !!review),
+        EditorView.editable.of(!disabled && !review),
+      ]),
+    });
+  }, [disabled, !!review]);
 
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    view.contentDOM.style.paddingBottom = `${overlayInset + 12}px`;
+    view.scrollDOM.style.scrollPaddingBottom = `${overlayInset}px`;
+  }, [overlayInset]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    syncingValueRef.current = true;
+    view.dispatch({
+      effects: merge.current.reconfigure(
+        review
+          ? [
+              unifiedMergeView({
+                original: review.original,
+                highlightChanges: true,
+                gutter: true,
+                mergeControls: false,
+                diffConfig: { scanLimit: 10000 },
+              }),
+            ]
+          : [],
+      ),
+      changes: {
+        from: 0,
+        to: view.state.doc.length,
+        insert: review?.proposed ?? value,
+      },
+      annotations: Transaction.addToHistory.of(false),
+    });
+    syncingValueRef.current = false;
+  }, [review?.id, review?.original, review?.proposed]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || reviewRef.current) return;
     const current = view.state.doc.toString();
     if (current === value) return;
     syncingValueRef.current = true;
@@ -132,14 +272,230 @@ export function MarkdownEditor({
     syncingValueRef.current = false;
   }, [value]);
 
-  return (
+  const editor = (
     <div
       className={cn(
-        "overflow-hidden rounded-md border border-input bg-background shadow-xs",
-        disabled && "opacity-50",
-        className,
+        workspace
+          ? "min-h-0 flex-1 overflow-hidden bg-background"
+          : "overflow-hidden rounded-md border border-input bg-background shadow-xs",
+        !workspace && disabled && "opacity-50",
+        !workspace && className,
       )}
       ref={containerRef}
     />
   );
+  return workspace ? (
+    <div className={cn("flex h-full min-h-0 flex-col", className)}>
+      {review && (
+        <ProposedChangesPanel
+          change={{
+            id: review.id,
+            filePath: review.filename,
+            absolutePath: "",
+            oldContent: review.original,
+            newContent: review.proposed,
+            toolName: "Edit",
+            timestamp: 0,
+            workspaceSessionId: review.id,
+            workspaceChangeKind: "modified",
+          }}
+          showChunkNavigation={false}
+          disabled={review.disabled}
+          onKeep={review.onAccept}
+          onUndo={review.onReject}
+        />
+      )}
+      <MarkdownEditorHeader
+        {...statistics}
+        selectedWords={countMarkdownWords(selection)}
+        selectedCharacters={countMarkdownCharacters(selection)}
+        trailingContent={trailingContent}
+        onInlineFormat={(format) => {
+          if (!disabled && !review && viewRef.current)
+            formatMarkdownInline(viewRef.current, format);
+        }}
+        onBlockFormat={(format) => {
+          if (!disabled && !review && viewRef.current)
+            formatMarkdownBlock(viewRef.current, format);
+        }}
+      />
+      {editor}
+    </div>
+  ) : (
+    editor
+  );
+}
+
+export function formatMarkdownInline(
+  view: EditorView,
+  format: MarkdownInlineFormat,
+) {
+  const { from, to } = view.state.selection.main;
+  const selected = view.state.sliceDoc(from, to);
+
+  if (format === "link") {
+    const linkText = selected || "link text";
+    const destination = "https://";
+    const inserted = `[${linkText}](${destination})`;
+    const selection = selected
+      ? {
+          anchor: from + linkText.length + 3,
+          head: from + linkText.length + 3 + destination.length,
+        }
+      : { anchor: from + 1, head: from + 1 + linkText.length };
+    view.dispatch({
+      changes: { from, to, insert: inserted },
+      selection,
+      scrollIntoView: true,
+      annotations: Transaction.userEvent.of("input"),
+    });
+    view.focus();
+    return;
+  }
+
+  const marker =
+    format === "bold"
+      ? "**"
+      : format === "italic"
+        ? "_"
+        : format === "strikethrough"
+          ? "~~"
+          : "`";
+  const placeholder = format === "code" ? "code" : "text";
+  const hasWrappingMarkers =
+    selected.length > 0 &&
+    from >= marker.length &&
+    view.state.sliceDoc(from - marker.length, from) === marker &&
+    view.state.sliceDoc(to, to + marker.length) === marker;
+
+  if (hasWrappingMarkers) {
+    view.dispatch({
+      changes: [
+        { from: from - marker.length, to: from, insert: "" },
+        { from: to, to: to + marker.length, insert: "" },
+      ],
+      selection: {
+        anchor: from - marker.length,
+        head: to - marker.length,
+      },
+      scrollIntoView: true,
+      annotations: Transaction.userEvent.of("input"),
+    });
+  } else {
+    const innerText = selected || placeholder;
+    view.dispatch({
+      changes: {
+        from,
+        to,
+        insert: `${marker}${innerText}${marker}`,
+      },
+      selection: {
+        anchor: from + marker.length,
+        head: from + marker.length + innerText.length,
+      },
+      scrollIntoView: true,
+      annotations: Transaction.userEvent.of("input"),
+    });
+  }
+  view.focus();
+}
+
+export function formatMarkdownBlock(
+  view: EditorView,
+  format: MarkdownBlockFormat,
+) {
+  const selection = view.state.selection.main;
+  const startLine = view.state.doc.lineAt(selection.from);
+  const endPosition =
+    selection.to > selection.from &&
+    view.state.doc.lineAt(selection.to).from === selection.to
+      ? selection.to - 1
+      : selection.to;
+  const endLine = view.state.doc.lineAt(Math.max(0, endPosition));
+  const lines = Array.from(
+    { length: endLine.number - startLine.number + 1 },
+    (_, index) => view.state.doc.line(startLine.number + index),
+  );
+  const changes: Array<{ from: number; to: number; insert: string }> = [];
+
+  if (format === "paragraph" || format.startsWith("heading-")) {
+    const headingLevel =
+      format === "paragraph"
+        ? 0
+        : Number.parseInt(format.slice("heading-".length), 10);
+    for (const line of lines) {
+      const existingHeading = line.text.match(/^ {0,3}#{1,6}(?:[ \t]+|$)/);
+      const insert = headingLevel > 0 ? `${"#".repeat(headingLevel)} ` : "";
+      changes.push({
+        from: line.from,
+        to: line.from + (existingHeading?.[0].length ?? 0),
+        insert,
+      });
+    }
+  } else if (format === "blockquote") {
+    const quoteMatches = lines.map((line) => line.text.match(/^(\s*)>\s?/));
+    const removeQuotes = quoteMatches.every(Boolean);
+    lines.forEach((line, index) => {
+      const match = quoteMatches[index];
+      const indentation = line.text.match(/^\s*/)?.[0] ?? "";
+      if (removeQuotes && match) {
+        changes.push({
+          from: line.from + indentation.length,
+          to: line.from + match[0].length,
+          insert: "",
+        });
+      } else if (!match) {
+        changes.push({
+          from: line.from + indentation.length,
+          to: line.from + indentation.length,
+          insert: "> ",
+        });
+      }
+    });
+  } else {
+    const listMatches = lines.map((line) =>
+      line.text.match(
+        /^(\s*)((?:[-+*][ \t]+\[[ xX]\])|[-+*]|\d+[.)])(?:[ \t]+|$)/,
+      ),
+    );
+    const isOrdered = format === "ordered-list";
+    const isChecklist = format === "checklist";
+    const removeList = listMatches.every((match) => {
+      if (!match) return false;
+      if (isOrdered) return /^\d/.test(match[2]);
+      if (isChecklist) return /^[-+*][ \t]+\[[ xX]\]$/.test(match[2]);
+      return /^[-+*]$/.test(match[2]);
+    });
+
+    lines.forEach((line, index) => {
+      const match = listMatches[index];
+      const indentation = match?.[1] ?? line.text.match(/^\s*/)?.[0] ?? "";
+      const markerFrom = line.from + indentation.length;
+      const markerTo = line.from + (match?.[0].length ?? indentation.length);
+      changes.push({
+        from: markerFrom,
+        to: markerTo,
+        insert: removeList
+          ? ""
+          : isOrdered
+            ? `${index + 1}. `
+            : isChecklist
+              ? "- [ ] "
+              : "- ",
+      });
+    });
+  }
+
+  if (changes.length === 0) return;
+  const changeSet = view.state.changes(changes);
+  view.dispatch({
+    changes: changeSet,
+    selection: {
+      anchor: changeSet.mapPos(selection.anchor, 1),
+      head: changeSet.mapPos(selection.head, 1),
+    },
+    scrollIntoView: true,
+    annotations: Transaction.userEvent.of("input"),
+  });
+  window.setTimeout(() => view.focus(), 0);
 }
