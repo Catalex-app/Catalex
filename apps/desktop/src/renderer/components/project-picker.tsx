@@ -571,13 +571,13 @@ export function ProjectPicker() {
                 {recentProjects.length === 0 ? (
                   <EmptyRecentProjects />
                 ) : (
-                  <table className="grid w-full grid-cols-[minmax(0,1fr)_max-content_min(calc(30%_-_1.95rem),18rem)_max-content] gap-y-1 px-3 text-sm">
+                  <table className="grid w-full grid-cols-[max-content_minmax(0,1fr)_min(calc(30%_-_1.95rem),18rem)_max-content] gap-y-1 px-3 text-sm">
                     <thead className="sticky top-0 z-10 col-span-4 grid grid-cols-subgrid bg-transparent">
                       <tr className="col-span-4 grid grid-cols-subgrid text-muted-foreground">
                         {(
                           [
-                            ["name", "Title"],
                             ["role", "Role"],
+                            ["name", "Title"],
                             ["lastOpened", "Last Modified"],
                           ] as const
                         ).map(([column, label]) =>
@@ -651,7 +651,19 @@ export function ProjectPicker() {
                             data-project-role={role}
                             data-occupied={occupied}
                           >
-                            <td className="min-w-0 rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 align-middle transition-colors group-hover:border-border/60 group-hover:border-r-0">
+                            <td className="flex items-center rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 transition-colors group-hover:border-border/60 group-hover:border-r-0">
+                              <Badge
+                                variant="outline"
+                                className={
+                                  role === "reviewer"
+                                    ? "border-neutral-600 bg-black text-white"
+                                    : "border-transparent bg-neutral-200 text-neutral-900"
+                                }
+                              >
+                                {role === "reviewer" ? "Reviewer" : "Author"}
+                              </Badge>
+                            </td>
+                            <td className="min-w-0 border-transparent border-y bg-background px-5 py-3 align-middle transition-colors group-hover:border-border/60">
                               <Hint
                                 content={occupied ? "Go to window" : undefined}
                               >
@@ -692,16 +704,7 @@ export function ProjectPicker() {
                                 </button>
                               </Hint>
                             </td>
-                            <td className="flex items-center border-transparent border-y bg-background px-5 py-3 transition-colors group-hover:border-border/60">
-                              <Badge
-                                variant={
-                                  role === "reviewer" ? "outline" : "secondary"
-                                }
-                              >
-                                {role === "reviewer" ? "Reviewer" : "Author"}
-                              </Badge>
-                            </td>
-                            <td className="border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">
+                            <td className="flex items-center border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">
                               {occupied ? (
                                 <span className="text-orange-600 dark:text-orange-400">
                                   Currently open
