@@ -93,6 +93,10 @@ try {
   }, project);
   await page.getByTestId("welcome-new-project-menu-trigger").click();
   await page.getByRole("menuitem", { name: "Open Folder" }).click();
+  await page
+    .getByRole("dialog", { name: "Open project as" })
+    .getByRole("button", { name: "Author", exact: true })
+    .click();
   await page.locator(".cm-content").first().waitFor();
   await page.screenshot({ path: path.join(artifacts, "workspace.png") });
   const editor = page.locator(".cm-content").first();
