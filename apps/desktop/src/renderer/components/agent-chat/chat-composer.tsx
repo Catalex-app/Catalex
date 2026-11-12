@@ -969,6 +969,9 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         pendingResumeChoice.sessionPiModel,
       )
     : null;
+  const isReviewer = useDocumentStore(
+    (state) => state.projectRole === "reviewer",
+  );
   const selectedExecutionMode =
     selectedProvider === "claude"
       ? selectedClaudeExecutionMode
@@ -976,6 +979,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         ? selectedPiExecutionMode
         : selectedCodexExecutionMode;
   const cycleExecutionMode = useCallback(() => {
+    if (isReviewer) return;
     if (selectedProvider === "claude") {
       setSelectedClaudeExecutionMode(
         nextExecutionMode(selectedClaudeExecutionMode),
@@ -989,6 +993,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         nextExecutionMode(selectedCodexExecutionMode),
       );
   }, [
+    isReviewer,
     selectedProvider,
     selectedClaudeExecutionMode,
     selectedCodexExecutionMode,
@@ -999,9 +1004,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   ]);
   const ExecutionModeIcon = executionModeIcon(selectedExecutionMode);
   const executionModeButton =
-    selectedProvider === "claude" ||
-    selectedProvider === "codex" ||
-    selectedProvider === "pi" ? (
+    !isReviewer &&
+    (selectedProvider === "claude" ||
+      selectedProvider === "codex" ||
+      selectedProvider === "pi") ? (
       <Hint
         content={
           selectedExecutionMode === "edit"

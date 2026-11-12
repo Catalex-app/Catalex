@@ -1318,12 +1318,14 @@ export function LatexEditor({
   const isReviewApplying = useProposedChangesStore(
     (s) => !!s.workspaceReview?.isApplying,
   );
-  const isEditorReadOnly = useDocumentStore(
-    (s) =>
-      s.isApplyingAgentDraft ||
-      s.isAgentWorkspaceReadOnly ||
-      s.isGitOperationRunning,
-  );
+  const reviewerSource = useDocumentStore((s) => s.projectRole === "reviewer");
+  const isEditorReadOnly =
+    useDocumentStore(
+      (s) =>
+        s.isApplyingAgentDraft ||
+        s.isAgentWorkspaceReadOnly ||
+        s.isGitOperationRunning,
+    ) || reviewerSource;
   const setContent = useDocumentStore((s) => s.setContent);
   const setCursorPosition = useDocumentStore((s) => s.setCursorPosition);
   const setSelectionRange = useDocumentStore((s) => s.setSelectionRange);
@@ -5600,7 +5602,7 @@ export function LatexEditor({
               )}
             </div>
           )}
-        {isMarkdownDocument && !reviewingSnapshot ? (
+        {isMarkdownDocument && !reviewingSnapshot && !reviewerSource ? (
           <MarkdownEditorHeader
             selectedWords={editorTextStatistics.selectedWords}
             selectedCharacters={editorTextStatistics.selectedCharacters}
@@ -5611,7 +5613,7 @@ export function LatexEditor({
             onBlockFormat={applyMarkdownBlockFormat}
           />
         ) : null}
-        {isLatexDocument && !reviewingSnapshot ? (
+        {isLatexDocument && !reviewingSnapshot && !reviewerSource ? (
           <LatexEditorHeader
             selectedWords={editorTextStatistics.selectedWords}
             selectedCharacters={editorTextStatistics.selectedCharacters}
@@ -5625,7 +5627,9 @@ export function LatexEditor({
         {!isPdf &&
           !isFilePreview &&
           !isWholeFileReview &&
-          (!(isMarkdownDocument || isLatexDocument) || reviewingSnapshot) && (
+          (!(isMarkdownDocument || isLatexDocument) ||
+            reviewingSnapshot ||
+            reviewerSource) && (
             <FilePanelHeader
               textEditor
               fileName={activeFile?.name}

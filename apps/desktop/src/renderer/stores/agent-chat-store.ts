@@ -508,6 +508,7 @@ function showDocumentWorkspaceForTab(tab: TabState): Promise<void> {
 
 async function updateDocumentWorkspaceForTab(tab: TabState): Promise<void> {
   const documentStore = useDocumentStore.getState();
+  if (documentStore.projectRole === "reviewer") return;
   const { useAgentReviewQueueStore } = await import(
     "./agent-review-queue-store"
   );
@@ -797,11 +798,13 @@ const DEFAULT_TAB_ID = nextTabId();
 
 interface AgentChatState {
   chatProjectRoot: string | null;
+  chatProjectRole: "author" | "reviewer";
   isLeavingProject: boolean;
   restoreProjectTabs: (
     projectRoot: string | null,
     tabs?: TabState[],
     activeTabId?: string,
+    role?: "author" | "reviewer",
   ) => void;
   // ── Projected fields (from active tab — read by consumers) ──
   selectedProvider: ChatProvider;
@@ -1318,8 +1321,14 @@ const initialDefaultProvider = initialAgentDefaults.selectedProvider;
 
 const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   chatProjectRoot: null,
+  chatProjectRole: "author",
   isLeavingProject: false,
-  restoreProjectTabs: (projectRoot, savedTabs, savedActiveTabId) => {
+  restoreProjectTabs: (
+    projectRoot,
+    savedTabs,
+    savedActiveTabId,
+    role = "author",
+  ) => {
     set(getAgentDefaults());
     const tabs = savedTabs?.length
       ? savedTabs.map((tab) => ({
@@ -1355,8 +1364,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const paused = tabs.filter(
       (tab) => !tab.archived && tab.pauseState === "paused",
     );
-    let active: TabState | undefined =
-      paused.find((tab) => tab.id === savedActiveTabId) ?? paused[0];
+    let active =
+      role === "reviewer"
+        ? tabs.find((tab) => !tab.archived && tab.id === savedActiveTabId)
+        : undefined;
+    active ??= paused.find((tab) => tab.id === savedActiveTabId) ?? paused[0];
     if (!active) {
       active = tabs.find(isNewChatTab);
       if (!active) {
@@ -1368,6 +1380,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     set((state) => ({
       composerFocusRequestNonce: state.composerFocusRequestNonce + 1,
       chatProjectRoot: projectRoot,
+      chatProjectRole: role,
       isLeavingProject: false,
       tabs: discardEmptyNewChats(tabs, selected.id),
       activeTabId: selected.id,
@@ -1778,6 +1791,13 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const requestedProvider = requestedState.provider;
     const compact = userPrompt.trim().match(/^\/compact(?:\s+([\s\S]*))?$/);
     if (compact) {
+      if (useDocumentStore.getState().projectRole === "reviewer") {
+        get()._setError(
+          requestedTab,
+          "Manual compaction is unavailable in Reviewer chats.",
+        );
+        return;
+      }
       if (!HARNESSES[requestedProvider].compact) {
         get()._setError(
           requestedTab,
@@ -2123,8 +2143,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         : null;
     const claudeExecutionMode = selectedClaudeExecutionMode;
     const codexExecutionMode = selectedCodexExecutionMode;
-    const executionMode =
-      selectedProvider === "claude"
+    const isReviewer = useDocumentStore.getState().projectRole === "reviewer";
+    const executionMode = isReviewer
+      ? "default"
+      : selectedProvider === "claude"
         ? claudeExecutionMode
         : selectedProvider === "pi"
           ? selectedPiExecutionMode
@@ -2344,7 +2366,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         const source = useDocumentStore.getState();
         if (source.projectRoot !== projectPath)
           throw new Error("The project changed before saving. Try again.");
-        if (!source.agentWorkspaceRoot)
+        if (!isReviewer && !source.agentWorkspaceRoot)
           await source.saveAllFiles({ requireClean: true });
         if (
           get().tabs.find((tab) => tab.id === activeTabId)?.cancelledByUser &&
@@ -2570,6 +2592,9 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         "[User/context prompt]",
         prompt,
       ].join("\n\n");
+    }
+    if (isReviewer) {
+      prompt = `You are helping review this project. Read the project files as needed and discuss your findings in chat. Do not make changes.\n\n${prompt}`;
     }
     if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
     const verificationContext = (() => {

@@ -41,7 +41,8 @@ export function saveProjectChats(): Promise<void> {
     .catch(() => {})
     .then(() =>
       writeProjectChats(
-        useAgentChatStore.getState().chatProjectRoot === chat.chatProjectRoot
+        useAgentChatStore.getState().chatProjectRoot === chat.chatProjectRoot &&
+          useAgentChatStore.getState().chatProjectRole === chat.chatProjectRole
           ? useAgentChatStore.getState()
           : chat,
       ),
@@ -67,6 +68,11 @@ export async function waitForChatCheckpointWrites() {
 }
 async function writeProjectChats(chat: ChatState) {
   if (!chat.chatProjectRoot) return;
+  if (
+    useDocumentStore.getState().projectRole === "reviewer" &&
+    chat.chatProjectRole !== "reviewer"
+  )
+    return;
   const snapshot: ProjectChats = {
     version: 1,
     tabs: chat.tabs,
@@ -199,11 +205,17 @@ async function writeProjectChats(chat: ChatState) {
   });
 }
 
-export async function restoreProjectChats(projectRoot: string) {
+export async function restoreProjectChats(
+  projectRoot: string,
+  role: "author" | "reviewer" = "author",
+) {
   await checkpointQueue.catch(() => {});
   for (const key of previousMessages.keys())
     if (key.startsWith(`${projectRoot}:`)) previousMessages.delete(key);
-  const raw = await readLegacyProjectChats(storageKey(projectRoot));
+  const raw =
+    role === "author"
+      ? await readLegacyProjectChats(storageKey(projectRoot))
+      : null;
   const checkpoint = await invoke<ProjectChats | null>(
     "desktop:chat:checkpoint-load",
     { projectRoot },
@@ -273,7 +285,7 @@ export async function restoreProjectChats(projectRoot: string) {
   }
   useAgentChatStore
     .getState()
-    .restoreProjectTabs(projectRoot, tabs, saved?.activeTabId);
+    .restoreProjectTabs(projectRoot, tabs, saved?.activeTabId, role);
   const active = useAgentChatStore
     .getState()
     .tabs.find((tab) => tab.id === useAgentChatStore.getState().activeTabId);
@@ -308,8 +320,14 @@ export function subscribeProjectChats(onError: (error: unknown) => void) {
     saving = true;
     clearTimeout(timer);
     timer = undefined;
+    if (useAgentChatStore.getState().isLeavingProject) {
+      saving = false;
+      dirty = false;
+      return;
+    }
     try {
-      useAgentReviewQueueStore.getState().captureEdits();
+      if (useDocumentStore.getState().projectRole === "author")
+        useAgentReviewQueueStore.getState().captureEdits();
       await saveProjectChats();
     } catch (error) {
       onError(error);
@@ -361,13 +379,14 @@ async function pauseAndSave(options: {
 }) {
   const chat = useAgentChatStore.getState();
   useAgentChatStore.setState({ isLeavingProject: true });
+  const isReviewer = useDocumentStore.getState().projectRole === "reviewer";
   try {
-    if (useDocumentStore.getState().projectRole === "reviewer") {
+    if (isReviewer) {
       const { flushReviewerWorkflowWrites } = await import(
         "./reviewer-workflow"
       );
       await flushReviewerWorkflowWrites();
-      return;
+      if (chat.chatProjectRole !== "reviewer") return;
     }
     await Promise.all(chat.tabs.map((tab) => chat.pauseExecution(tab.id)));
     const deadline = Date.now() + 20_000;
@@ -383,14 +402,15 @@ async function pauseAndSave(options: {
           (tab) =>
             tab.isStreaming || tab.isSettling || tab.turnPhase === "starting",
         ) ||
-        useAgentReviewQueueStore
-          .getState()
-          .entries.some(
-            (entry) =>
-              entry.session.projectRoot === projectRoot &&
-              ["checking", "applying"].includes(entry.phase),
-          ) ||
-        useProposedChangesStore.getState().workspaceReview?.isApplying;
+        (!isReviewer &&
+          (useAgentReviewQueueStore
+            .getState()
+            .entries.some(
+              (entry) =>
+                entry.session.projectRoot === projectRoot &&
+                ["checking", "applying"].includes(entry.phase),
+            ) ||
+            useProposedChangesStore.getState().workspaceReview?.isApplying));
       if (!busy) break;
       if (Date.now() >= deadline)
         throw new Error(
@@ -398,10 +418,10 @@ async function pauseAndSave(options: {
         );
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    useAgentReviewQueueStore.getState().captureEdits();
+    if (!isReviewer) useAgentReviewQueueStore.getState().captureEdits();
     const doc = useDocumentStore.getState();
     // Review buffers are persisted separately; writing them to source would accept the draft.
-    if (!doc.agentWorkspaceRoot)
+    if (!isReviewer && !doc.agentWorkspaceRoot)
       await doc.saveAllFiles({ requireClean: true, deferCommentSync: true });
     await Promise.all(
       useAgentChatStore
@@ -413,7 +433,7 @@ async function pauseAndSave(options: {
     await flushWorkspaceState();
     // Comment-only changes must land before the project lease or window closes.
     // Manuscript/chat writes above remain independent if comment storage fails.
-    if (doc.projectRoot && !options.skipCommentWrites) {
+    if (!isReviewer && doc.projectRoot && !options.skipCommentWrites) {
       const { flushProjectCommentWrites, synchronizeProjectCommentAnchors } =
         await import("@/components/workspace/editor/inline-comment-storage");
       try {

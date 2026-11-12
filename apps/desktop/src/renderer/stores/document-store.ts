@@ -1010,7 +1010,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       // Fallback to the default open file with shallower paths prioritized.
       const initialFile = restoredFile ?? pickDefaultOpenFile(projectFiles);
 
-      if (role === "author") await restoreProjectChats(rootPath);
+      await restoreProjectChats(rootPath, role);
       clearPdfBytesCache();
       set({
         projectRoot: rootPath,

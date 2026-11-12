@@ -82,6 +82,19 @@ pub fn resolve_project_storage(
     resolve_project_storage_in_roots(&app.data_dir, &app.cache_dir, project_root)
 }
 
+pub(crate) fn project_session_storage(
+    app: &ServiceContext,
+    project_root: &str,
+) -> Result<(String, PathBuf), String> {
+    if let Some((source, project_id, sessions)) = &app.reviewer_chat_storage {
+        if fs::canonicalize(project_root).map_err(|e| e.to_string())? != *source {
+            return Err("Chat storage requires the registered reviewer project".into());
+        }
+        return Ok((project_id.clone(), sessions.clone()));
+    }
+    resolve_project_storage(app, project_root).map(|paths| (paths.project_id, paths.sessions_dir))
+}
+
 pub fn resolve_project_storage_for_role(
     app: &ServiceContext,
     project_root: &str,
@@ -795,6 +808,7 @@ mod tests {
         fn new() -> Self {
             let temp = TempDir::new().unwrap();
             let app = std::sync::Arc::new(crate::host::ServiceState {
+                reviewer_chat_storage: None,
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 resource_dir: temp.path().join("resources"),

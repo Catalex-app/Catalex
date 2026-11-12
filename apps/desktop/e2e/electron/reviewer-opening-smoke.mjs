@@ -47,10 +47,9 @@ const env = {
   ...process.env,
   CATALEX_USER_DATA_DIR: profile,
   CATALEX_DEV_URL: process.env.CATALEX_DEV_URL ?? "http://127.0.0.1:5173",
-  CATALEX_SERVICE_PATH: path.join(
-    desktop,
-    "backend/target/release/catalex-desktop",
-  ),
+  CATALEX_SERVICE_PATH:
+    process.env.CATALEX_SERVICE_PATH ??
+    path.join(desktop, "backend/target/release/catalex-desktop"),
 };
 delete env.ELECTRON_RUN_AS_NODE;
 let app;
@@ -68,6 +67,9 @@ async function ready(page) {
 }
 async function launch() {
   app = await electron.launch({ args: [desktop], env, timeout: 30000 });
+  await app
+    .context()
+    .addInitScript(() => performance.setResourceTimingBufferSize(3000));
   return ready(await app.firstWindow());
 }
 async function rpc(page, command, args = {}) {
@@ -108,10 +110,10 @@ async function nativeWindows() {
     })),
   );
 }
-async function paperVisible(page) {
+async function paperVisible(page, name = "paper.pdf") {
   await page
-    .getByRole("combobox", { name: "Viewed paper", exact: true })
-    .getByText("paper.pdf", { exact: true })
+    .getByRole("combobox", { name: "Viewed file", exact: true })
+    .getByText(name, { exact: true })
     .waitFor({ state: "visible" });
 }
 try {
@@ -730,6 +732,65 @@ try {
       .title,
     "Review discussion",
   );
+  const freeformSessions = path.join(
+    profile,
+    "data/projects",
+    firstContext.project.id,
+    "sessions",
+  );
+  const reviewerStorage = await rpc(reviewer, "project_session_storage", {
+    projectRoot: source,
+  });
+  assert.equal(
+    await fs.realpath(reviewerStorage.sessionsDir),
+    await fs.realpath(freeformSessions),
+  );
+  assert.equal(
+    JSON.parse(
+      await fs.readFile(path.join(freeformSessions, "same-id.json"), "utf8"),
+    ).title,
+    "Review discussion",
+  );
+  await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
+  assert.equal(
+    await reviewer.locator('[data-reviewer-workspace="discussion"]').count(),
+    0,
+  );
+  await reviewer
+    .getByRole("button", { name: "paper.pdf Main", exact: true })
+    .click();
+  const freeformDraft = "Keep this reviewer chat draft across restart";
+  await reviewer
+    .getByRole("textbox", { name: "Write with Catalex…" })
+    .fill(freeformDraft);
+  await reviewer.waitForFunction(
+    async ({ source, draft }) => {
+      const reply = await window.catalex.invoke(
+        "desktop:chat:checkpoint-load",
+        {
+          projectRoot: source,
+        },
+      );
+      return reply.result?.tabs.some((tab) =>
+        JSON.stringify(tab).includes(draft),
+      );
+    },
+    { source, draft: freeformDraft },
+  );
+  const deniedTurn = await reviewer.evaluate(
+    (source) =>
+      window.catalex.invoke("execute_codex_code", {
+        projectPath: source,
+        sourceProjectPath: source,
+        tabId: "outside-draft",
+      }),
+    source,
+  );
+  assert.ok(
+    deniedTurn.error,
+    "Reviewer agent turns require an isolated workspace",
+  );
   const denied = await reviewer.evaluate(() =>
     window.catalex.invoke("__register_reviewer_context", { projectRoot: "/" }),
   );
@@ -746,15 +807,31 @@ try {
   const beforeReload = await nativeWindows();
   await reviewer.reload();
   await ready(reviewer);
-  await paperVisible(reviewer);
+  await reviewer
+    .locator("[data-workspace-titlebar]")
+    .getByRole("button", { name: "paper.pdf", exact: true })
+    .waitFor();
   assert.deepEqual(await nativeWindows(), beforeReload);
+  await reviewer
+    .getByRole("tab", { name: "Freeform", selected: true })
+    .waitFor();
+  await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
+  assert.match(
+    await reviewer
+      .getByRole("textbox", { name: "Write with Catalex…" })
+      .inputValue(),
+    /Keep this reviewer chat draft across restart/,
+  );
+  await fs.access(path.join(freeformSessions, "checkpoints", "manifest.json"));
+  await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
+  await reviewer.locator('[data-reviewer-workspace="discussion"]').waitFor();
   assert.equal(
     (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
       .title,
     "Review discussion",
   );
   await reviewer
-    .getByRole("combobox", { name: "Viewed paper", exact: true })
+    .getByRole("combobox", { name: "Viewed file", exact: true })
     .click();
   await reviewer
     .getByRole("option", { name: "supplement.pdf", exact: true })
@@ -778,7 +855,7 @@ try {
     "Home must preserve the application's recovery scope",
   );
   reviewer = await openReviewer(welcome);
-  await paperVisible(reviewer);
+  await paperVisible(reviewer, "supplement.pdf");
   assert.deepEqual(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
     firstContext.project.review,
@@ -813,7 +890,7 @@ try {
   main = await launch();
   welcome = main;
   reviewer = await openReviewer(main);
-  await paperVisible(reviewer);
+  await paperVisible(reviewer, "supplement.pdf");
   main = await newAuthorWindow(reviewer);
   assert.deepEqual(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,

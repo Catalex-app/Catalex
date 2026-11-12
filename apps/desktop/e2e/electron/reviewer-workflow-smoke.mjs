@@ -75,19 +75,10 @@ const state = () => rpc(reviewer, "reviewer_workflow_load");
 const point = (workflow, step) =>
   workflow.steps.find((item) => item.id === step).points[0];
 const button = (name) => reviewer.getByRole("button", { name, exact: true });
-const stepVisible = async (step) => {
-  await reviewer
+const stepVisible = (step) =>
+  reviewer
     .locator(`[data-review-step="${step}"]`)
-    .waitFor({ state: "attached" });
-  // In Full + PDF, the workflow remains mounted in the collapsed Review
-  // column and renders its chat into the visible third column.
-  await reviewer
-    .locator(
-      `[data-review-step="${step}"]:visible, [data-reviewer-full-chat]:not([inert])`,
-    )
-    .first()
     .waitFor({ state: "visible" });
-};
 async function waitFor(test, description) {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
@@ -167,120 +158,20 @@ async function displayChat(value) {
   await reviewer
     .locator('[data-workspace-layout-animating="true"]')
     .waitFor({ state: "hidden" });
-  const handle = button("Toggle drawer");
-  if (await handle.count()) await handle.locator("..").hover();
-  const control = reviewer.locator(`[data-chat-display="${value}"]`);
-  await waitFor(
-    async () => control.evaluate((element) => !element.closest("[inert]")),
-    "chat display controls revealed",
-  );
-  const before = await reviewer
-    .locator("[data-reviewer-chat-mode]")
-    .getAttribute("data-reviewer-chat-mode");
-  const expected = { Workspace: "full", Expanded: "half", Collapsed: "mini" }[
-    value
-  ];
-  await reviewer.evaluate(() => {
-    window.__reviewMotion = [];
-    window.__reviewSampling = true;
-    const sample = () => {
-      window.__reviewMotion.push({
-        phase: document
-          .querySelector("[data-composer-transfer-phase]")
-          ?.getAttribute("data-composer-transfer-phase"),
-        fileWidth: document
-          .querySelector('[aria-label="Viewed paper"]')
-          ?.getBoundingClientRect().width,
-        headerWidth: document
-          .querySelector("[data-workspace-header]")
-          ?.getBoundingClientRect().width,
-        pdfWidth: document
-          .querySelector("canvas[data-pdf-page-canvas]")
-          ?.getBoundingClientRect().width,
-        widths: [
-          ...document.querySelectorAll("[data-panel-group] > [data-panel]"),
-        ].map((element) => element.getBoundingClientRect().width),
-      });
-      if (window.__reviewSampling) requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-  });
-  await control.click();
+  const expected = value === "Expanded" ? "half" : "mini";
+  const drawer = reviewer.locator("[data-chat-drawer-panel]");
+  const current = await drawer.getAttribute("data-chat-drawer-mode");
+  if (current === "mini" && expected === "half") {
+    await drawer.getByRole("button", { name: "Toggle drawer" }).press("Space");
+  } else if (current !== expected) {
+    await drawer.locator(`[data-chat-display="${value}"]`).click();
+  }
   await waitFor(
     async () =>
-      reviewer.evaluate(
-        (expected) =>
-          document
-            .querySelector("[data-reviewer-chat-mode]")
-            ?.getAttribute("data-reviewer-chat-mode") === expected &&
-          [
-            ...document.querySelectorAll("[data-composer-transfer-phase]"),
-          ].every(
-            (element) =>
-              element.getAttribute("data-composer-transfer-phase") === "idle",
-          ) &&
-          !document.querySelector('[data-workspace-layout-animating="true"]'),
-        expected,
-      ),
-    "chat transfer completes",
-  );
-  const frames = await reviewer.evaluate(() => {
-    window.__reviewSampling = false;
-    return window.__reviewMotion;
-  });
-  if ((before === "full") !== (expected === "full")) {
-    const phases = frames.map((frame) => frame.phase);
-    for (const phase of expected === "full"
-      ? ["drawer_exit", "panel_enter_prep", "panel_enter"]
-      : ["panel_exit", "drawer_enter_prep", "drawer_enter"])
-      assert.ok(
-        phases.includes(phase),
-        `Shared transfer renders ${phase}: ${phases}`,
-      );
-    await fs.writeFile(
-      path.join(output, `transfer-${before}-${expected}.json`),
-      JSON.stringify(frames, null, 2),
-    );
-    const first = frames[0];
-    const last = frames.at(-1);
-    if (
-      first.widths[0] > 100 &&
-      Math.abs(first.widths[0] - last.widths[0]) < 1
-    ) {
-      for (const key of ["pdfWidth", "headerWidth", "fileWidth"]) {
-        const widths = frames
-          .map((frame) => frame[key])
-          .filter((value) => typeof value === "number");
-        assert.ok(
-          Math.max(...widths) - Math.min(...widths) < 1,
-          `${key} stays steady when transferring chat beside an unchanged PDF: ${Math.min(...widths)}–${Math.max(...widths)}`,
-        );
-      }
-    }
-  }
-}
-async function assertNano() {
-  await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
-  assert.equal(
-    await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
-      .count(),
-    0,
-  );
-  assert.equal(await reviewer.locator("[data-chat-display]").count(), 0);
-  assert.equal(await button("Toggle drawer").count(), 0);
-  const prompt = await reviewer
-    .locator("[data-chat-nano] [data-prompt-suggestions]")
-    .boundingBox();
-  const model = await reviewer
-    .locator("[data-chat-nano] > button")
-    .boundingBox();
-  assert.ok(
-    prompt &&
-      model &&
-      prompt.x + prompt.width <= model.x &&
-      Math.abs(prompt.y + prompt.height / 2 - model.y - model.height / 2) < 2,
-    "Nano keeps prompts and the model picker on the same row",
+      (await reviewer
+        .locator("[data-reviewer-chat-mode]")
+        .getAttribute("data-reviewer-chat-mode")) === expected,
+    "drawer mode changes",
   );
 }
 async function ask(text) {
@@ -383,25 +274,64 @@ async function checkPointStageControls(stage, label) {
   assert.equal(await add.getAttribute("aria-current"), "true");
 }
 
+async function selectMainPaper() {
+  await reviewer.getByRole("combobox", { name: "Main PDF" }).click();
+  await reviewer
+    .getByRole("option", { name: "paper.pdf", exact: true })
+    .click();
+  await button("Open paper").click();
+  await stepVisible("summary");
+}
+
 try {
   await launch();
-  const legacyCommands = [
+  if (process.argv.includes("--layout-only")) {
+    await selectMainPaper();
+    const title = reviewer.locator(
+      "[data-workspace-titlebar] [data-review-stage-title]",
+    );
+    assert.equal(await title.textContent(), "Summary");
+    assert.equal(
+      await reviewer.locator('[data-chat-display="Workspace"]').count(),
+      0,
+    );
+    assert.equal(
+      await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
+      false,
+    );
+    await displayChat("Expanded");
+    await reviewer.screenshot({ path: path.join(output, "layout-guided.png") });
+    await quit();
+    console.log(
+      JSON.stringify({ status: "passed", mode: "layout-only", output }),
+    );
+    process.exit(0);
+  }
+  const scopedCommands = [
     "execute_claude_code",
     "continue_claude_code",
     "resume_claude_code",
-    "compact_claude_session",
     "execute_codex_code",
     "resume_codex_code",
-    "compact_codex_session",
-    "reconnect_codex_session",
     "execute_pi_code",
     "resume_pi_code",
-    "compact_pi_session",
   ];
-  for (const command of legacyCommands)
+  for (const command of scopedCommands)
     await assert.rejects(
       rpc(reviewer, command),
-      /Source editing is unavailable in reviewer mode/,
+      /Missing source project/,
+      command,
+    );
+  const blockedCommands = [
+    "compact_claude_session",
+    "compact_codex_session",
+    "reconnect_codex_session",
+    "compact_pi_session",
+  ];
+  for (const command of blockedCommands)
+    await assert.rejects(
+      rpc(reviewer, command),
+      /unavailable in (reviewer chats|reviewer mode)/i,
       command,
     );
   if (process.argv.includes("--guard-only")) {
@@ -412,17 +342,12 @@ try {
       JSON.stringify({
         status: "passed",
         mode: "guard-only",
-        commands: legacyCommands.length,
+        commands: scopedCommands.length + blockedCommands.length,
         profile,
       }),
     );
   } else {
-    await reviewer.getByRole("combobox", { name: "Main PDF" }).click();
-    await reviewer
-      .getByRole("option", { name: "paper.pdf", exact: true })
-      .click();
-    await button("Open paper").click();
-    await stepVisible("summary");
+    await selectMainPaper();
     const promptBar = reviewer.locator('[data-prompt-suggestions="compact"]');
     await promptBar.waitFor({ state: "visible" });
     assert.equal(
@@ -430,8 +355,7 @@ try {
       1,
     );
     assert.equal(await button("Check summary").isDisabled(), true);
-    await assertNano();
-    // Saved manual modes cannot override a workflow-owned Nano presentation.
+    await reviewer.locator('[data-chat-drawer-mode="mini"]').waitFor();
     await reviewer.evaluate(
       (reviewId) =>
         localStorage.setItem(
@@ -442,12 +366,7 @@ try {
     );
     await reviewer.reload();
     await stepVisible("summary");
-    await assertNano();
-    await reviewer.locator("[data-chat-nano] > button").click();
-    await reviewer
-      .locator("[data-model-provider]")
-      .waitFor({ state: "visible" });
-    await reviewer.keyboard.press("Escape");
+    await reviewer.locator('[data-chat-drawer-mode="mini"]').waitFor();
     await reviewer.screenshot({
       path: path.join(output, "summary-prompt-bar.png"),
     });
@@ -590,7 +509,7 @@ try {
     assert.equal(
       await reviewer.locator('[data-chat-display="Workspace"]').count(),
       0,
-      "Nano does not offer manual chat modes",
+      "Guided offers Mini and Half",
     );
     await editor.fill("A locally saved draft, before requesting assistance.");
     await waitFor(
@@ -622,33 +541,12 @@ try {
       "mini",
       "Entering discussion automatically selects Mini",
     );
-    await reviewer
-      .getByRole("tab", { name: "Review only", exact: true })
-      .click();
-    await displayChat("Workspace");
-    await waitFor(async () => {
-      const left = await reviewer
-        .locator('[data-panel-id="reviewer-paper"]')
-        .boundingBox();
-      return left && left.width > 200;
-    }, "Full mode expands the left workspace from Review-only");
+    const titlebar = reviewer.locator("[data-workspace-titlebar]");
+    assert.equal(
+      await titlebar.locator("[data-review-stage-title]").textContent(),
+      "Summary",
+    );
     await displayChat("Expanded");
-    await reviewer.getByRole("tab", { name: "Split", exact: true }).click();
-    if (process.argv.includes("--layout-only")) {
-      await reviewer.waitForTimeout(400);
-      for (let index = 0; index < 2; index++) {
-        await displayChat("Workspace");
-        await reviewer.screenshot({
-          path: path.join(output, "layout-full.png"),
-        });
-        await displayChat("Expanded");
-      }
-      await quit();
-      console.log(
-        JSON.stringify({ status: "passed", mode: "layout-only", output }),
-      );
-      process.exit(0);
-    }
     assert.equal(
       point(await state(), "summary").originalText,
       "Human summary to refine.",
@@ -763,29 +661,10 @@ try {
         .inputValue(),
       "Draft for the second conversation",
     );
-    await displayChat("Workspace");
-    assert.equal(
-      await button("Session history").count(),
-      0,
-      "Full uses sidebar sessions",
-    );
-    await reviewer
-      .locator('[data-sidebar-section="sessions"]')
-      .getByRole("button")
-      .filter({ hasText: firstChat.title })
-      .click();
-    await waitFor(
-      async () =>
-        (await state()).steps[0].selectedConversationId === firstChat.id,
-      "sidebar session selection",
-    );
-    await reviewer.screenshot({
-      path: path.join(output, "summary-sessions-full.png"),
-    });
     await displayChat("Expanded");
     assert.equal(
-      await reviewer.locator('[data-sidebar-section="sessions"]').count(),
-      0,
+      await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
+      false,
       "Half uses drawer sessions",
     );
     const halfTabs = reviewer.locator("[data-chat-tab-strip]");
@@ -882,57 +761,11 @@ try {
     await reviewer
       .getByRole("textbox", { name: "Review message" })
       .fill("Please reconsider this summary.");
-    await displayChat("Workspace");
+    await displayChat("Expanded");
     const mode = () =>
       reviewer
         .locator("[data-reviewer-chat-mode]")
         .getAttribute("data-reviewer-chat-mode");
-    await waitFor(async () => (await mode()) === "full", "Full chat mode");
-    const layout = reviewer.getByRole("tablist", {
-      name: "Workspace view mode",
-    });
-    assert.equal(await layout.getByRole("tab").count(), 2);
-    await reviewer.evaluate(() => {
-      window.__workspaceFrames = [];
-      window.__workspaceSampling = true;
-      const sample = () => {
-        window.__workspaceFrames.push(
-          ["reviewer-paper", "reviewer-discussion", "reviewer-chat"].map(
-            (id) => {
-              const rect = document
-                .querySelector(`[data-panel-id="${id}"]`)
-                .getBoundingClientRect();
-              return { x: rect.x, width: rect.width };
-            },
-          ),
-        );
-        if (window.__workspaceSampling) requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-    });
-    await layout.getByRole("tab", { name: "Review", exact: true }).click();
-    await waitFor(
-      async () =>
-        reviewer.locator('[data-workspace-layout-animating="false"]').count(),
-      "workspace movement completes",
-    );
-    const frames = await reviewer.evaluate(() => {
-      window.__workspaceSampling = false;
-      return window.__workspaceFrames;
-    });
-    assert.ok(
-      frames.some(([pdf, review]) => pdf.width > 10 && review.width > 10),
-      "PDF and Review move through intermediate column widths",
-    );
-    const chatWidths = frames.map((frame) => frame[2].width);
-    assert.ok(
-      Math.max(...chatWidths) - Math.min(...chatWidths) < 4,
-      "Full chat width stays fixed during workspace movement",
-    );
-    await fs.writeFile(
-      path.join(output, "workspace-motion.json"),
-      JSON.stringify(frames, null, 2),
-    );
     await editor.waitFor({ state: "visible" });
     await button("More Review view actions").click();
     await reviewer
@@ -953,27 +786,10 @@ try {
       .getByRole("button", { name: "Restore Review", exact: true })
       .click();
     await expandedReview.waitFor({ state: "hidden" });
-    const left = await editor.boundingBox();
-    const right = await reviewer
-      .getByRole("textbox", { name: "Review message" })
-      .boundingBox();
-    assert.ok(
-      left && right && left.x + left.width <= right.x,
-      "Review stays left of Full chat",
+    assert.equal(
+      await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
+      false,
     );
-    await waitFor(
-      async () =>
-        reviewer
-          .locator('[data-reviewer-workspace="discussion"]')
-          .evaluate((element) => getComputedStyle(element).opacity === "1"),
-      "Review transition complete",
-    );
-    await reviewer.screenshot({
-      path: path.join(output, "summary-full-review.png"),
-    });
-    await layout.getByRole("tab", { name: "PDF", exact: true }).click();
-    assert.equal(await mode(), "full", "Workspace switch keeps Full chat");
-    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
     await waitFor(
       async () =>
         (await state()).steps[0].conversations.find(
@@ -983,7 +799,7 @@ try {
     );
     await reviewer.reload();
     await stepVisible("summary");
-    await waitFor(async () => (await mode()) === "full", "restored Full mode");
+    await waitFor(async () => (await mode()) === "half", "restored Half mode");
     assert.equal(
       await reviewer
         .getByRole("textbox", { name: "Review message" })
@@ -995,9 +811,9 @@ try {
       .first()
       .waitFor({ state: "visible", timeout: 30000 });
     await reviewer.screenshot({
-      path: path.join(output, "summary-full-chat.png"),
+      path: path.join(output, "summary-half-chat.png"),
     });
-    for (const display of ["Expanded", "Collapsed", "Workspace"]) {
+    for (const display of ["Collapsed", "Expanded"]) {
       await displayChat(display);
       assert.equal(
         await reviewer
@@ -1011,7 +827,7 @@ try {
       async () => point(await state(), "summary").status === "aiResponded",
       "continued summary discussion",
     );
-    assert.equal(await mode(), "full", "Sending preserves Full mode");
+    assert.equal(await mode(), "half", "Sending preserves Half mode");
     await displayChat("Collapsed");
     await editor.waitFor({ state: "visible" });
     await resolve("Reject All", "summary", "keptOriginal");
@@ -1423,8 +1239,8 @@ try {
       path: path.join(output, "completed-deliberation.png"),
     });
     const beforeRestart = await state();
-    await displayChat("Workspace");
-    const drawerModeBeforeRestart = "full";
+    await displayChat("Expanded");
+    const drawerModeBeforeRestart = "half";
     evidence = await rpc(reviewer, "reviewer_evidence_load");
     const callsBeforeRestart = await fs.readFile(fixtureLog, "utf8");
     const turns = callsBeforeRestart

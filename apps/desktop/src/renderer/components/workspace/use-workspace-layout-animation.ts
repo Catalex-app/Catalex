@@ -5,6 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import type { PdfLayoutTarget } from "./preview/pdf-preview";
 import type { ImperativePanelGroupHandle } from "react-resizable-panels";
 
 // Shared with composer handoff, which waits for panel expansion to finish.
@@ -21,6 +22,64 @@ type AnimatedPanel = {
   index: number;
   ref: RefObject<HTMLElement | null>;
 };
+
+const pdfPaneWidth = (total: number, percent: number) =>
+  Math.max(0, (total * percent) / 100 - 2);
+
+/** Fit standalone and compiled PDFs to their own pane on each animation frame. */
+export function useWorkspacePdfLayoutTargets({
+  editor: { index: editorIndex, ref: editor },
+  pdf: { index: pdfIndex, ref: preview },
+}: Record<"editor" | "pdf", AnimatedPanel>) {
+  const [targets, setTargets] =
+    useState<Record<"editor" | "pdf", PdfLayoutTarget>>();
+  const measureWidth = useCallback(() => {
+    const group = preview.current?.closest("[data-panel-group]");
+    return Array.from(
+      group?.querySelectorAll(":scope > [data-panel]") ?? [],
+    ).reduce((sum, panel) => sum + panel.getBoundingClientRect().width, 0);
+  }, [preview]);
+  const start = useCallback(
+    (from: number[], to: number[]) => {
+      const width = measureWidth();
+      const target = (
+        index: number,
+        element: HTMLElement | null,
+      ): PdfLayoutTarget => ({
+        from: from[index],
+        to: to[index],
+        width: pdfPaneWidth(width, to[index]),
+        currentWidth: element?.clientWidth ?? 0,
+      });
+      setTargets({
+        editor: target(editorIndex, editor.current),
+        pdf: target(pdfIndex, preview.current),
+      });
+    },
+    [editor, editorIndex, measureWidth, pdfIndex, preview],
+  );
+  const frame = useCallback(
+    (layout: number[], width = measureWidth()) => {
+      setTargets((current) => {
+        if (!current) return current;
+        const target = (
+          previous: PdfLayoutTarget,
+          index: number,
+        ): PdfLayoutTarget => ({
+          ...previous,
+          width: pdfPaneWidth(width, previous.to),
+          currentWidth: pdfPaneWidth(width, layout[index]),
+        });
+        return {
+          editor: target(current.editor, editorIndex),
+          pdf: target(current.pdf, pdfIndex),
+        };
+      });
+    },
+    [editorIndex, measureWidth, pdfIndex],
+  );
+  return { targets, measureWidth, start, frame };
+}
 
 /** Shared panel motion; layout selection and pane-specific effects stay with the caller. */
 export function useWorkspaceLayoutAnimation({
@@ -94,9 +153,9 @@ export function useWorkspaceLayoutAnimation({
       setIsAnimating(true);
       // Reveal opening content immediately; closing content remains until completion.
       for (const { index, ref } of panels) {
-        if (from[index] <= 0.5 && to[index] > 0.5 && ref.current) {
+        if (!ref.current) continue;
+        if (from[index] <= 0.5 && to[index] > 0.5)
           ref.current.style.opacity = "1";
-        }
       }
 
       // Preserve rendered-frame timing: editor setup must not skip visible motion.

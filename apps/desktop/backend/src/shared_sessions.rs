@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::project_storage::resolve_project_storage;
+use crate::project_storage::project_session_storage;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SharedSessionFile {
@@ -70,7 +70,7 @@ fn now_unix_seconds() -> i64 {
 }
 
 fn shared_sessions_dir(app: &crate::host::ServiceContext, project_path: &str) -> Result<PathBuf, String> {
-    resolve_project_storage(app, project_path).map(|paths| paths.sessions_dir)
+    project_session_storage(app, project_path).map(|(_, sessions)| sessions)
 }
 
 fn session_file_path(
@@ -252,6 +252,7 @@ mod tests {
         std::fs::create_dir(&project).unwrap();
         let project = project.to_string_lossy().to_string();
         let app = std::sync::Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             resource_dir: temp.path().join("resources"),

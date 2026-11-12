@@ -105,11 +105,13 @@ captures its context before awaiting work. Reload/crash cancels active operation
 Home and native window close release registration after cleanup. Registration
 binds the source root, preventing redirected evidence or provider reads.
 
-Reviewer opening skips author chat/history restoration and author file-watch
+Reviewer opening restores Freeform chats from the Reviewer project’s own
+session storage. It skips author history restoration and author file-watch
 effects. Application draft queues keep the same storage/revision scope across
 roles; their normal application hydration runs once on renderer startup. Reviewer closing flushes its workflow and evidence without
-saving retained author chat state. Author data continues to use its existing
-paths. Review data and provider sessions remain scoped by review UUID. The reviewer sidebar is resizable and can be hidden from its persistent top-right toggle.
+saving retained author chat state. Reviewer Freeform uses
+`projects/<reviewer-project-id>/sessions/` for chats and checkpoints, shared
+across the project’s reviews. Guided discussions remain scoped by review UUID. The reviewer sidebar is resizable and can be hidden from its persistent top-right toggle.
 
 The registered context has fresh domain service state with data rooted under
 `projects/<reviewer-project-id>/reviews/<review-id>/runtime-data` and a separate
@@ -122,8 +124,8 @@ drafts and evidence use the review-owned files. Native broadcasts carry their
 storage context so author annotations
 cannot be delivered as reviewer annotation updates or vice versa.
 
-Reviewer source filesystem mutations, source Git/history restoration, and
-author agent execution are unavailable. PDF and review/trace
+Reviewer source filesystem mutations and source Git/history restoration are
+unavailable. Freeform uses the shared chat UI with read-only provider access. PDF and review/trace
 export must target outside the source folder. Opening a supporting PDF changes
 only the viewed document; it does not change the main-paper binding. Missing
 papers produce an error with Retry while retaining the saved review identity.
@@ -141,22 +143,22 @@ is still protected from full author cleanup.
 
 ## Workspace and deliberation
 
-The workspace reuses the author Home control, traffic-light header, Full-chat
-file-switch dropdown styling, workspace panels, PDF viewer and resizable sidebar. The PDF is on the left,
-guided discussion beside it, and review navigation and files in
-the far-right sidebar. The dropdown lists project PDFs and switches the viewed
-file without changing the main-paper binding, discussion or review progress.
-The sidebar shares the author section frames, height allocation, resize behavior
-and utility controls. Review stays expanded and takes the remaining height;
-Files collapses toward the bottom and scrolls independently.
+Guided shows the selected file on the left and review writing on the right.
+The title bar above the writing pane shows the active review stage and its
+navigation controls. The review chat uses the Mini or Half drawer in that pane,
+and its session controls live in the drawer. The Guided sidebar contains
+review navigation and files. Editor and Preview remain available for files with
+both views.
 
-The sidebar heading contains right-aligned PDF-only, split and review-only view
-controls followed by a mirrored right-sidebar toggle. It no longer shows the
-project name or role badge. The controls remain accessible when the sidebar is
-hidden. View changes reuse the author's `useWorkspaceLayoutAnimation` hook and
-PDF resize handling, preserving mounted editors, drafts and the current split
-ratio while switching views. The outer margins mirror author mode; sidebar
-content uses the shared rows' own padding without an extra inset.
+Freeform uses Author’s Editor, Split, and Preview layouts for the selected file.
+Split puts preview on the left and read-only source on the right. Mini and Half
+use the same title-bar file tabs for PDFs and split files. Full puts chat on the
+right and uses the title bar to select a file on the left. Files stays in the
+sidebar and Sessions opens above it in Full. Sidebar sections use the shared
+height transition on mode changes. Switching modes preserves the selected file
+and drawer size. If Freeform was in Full, Guided uses the last drawer size and
+returning to Freeform restores Full. Selecting a file never changes the
+main-paper binding.
 
 Reviewer comments use the author PDF comment cards, selection action, editing,
 save/cancel/delete/resolve controls, summary and navigation bar. Their ocean-blue
@@ -174,17 +176,11 @@ score/rationale form. The editor selects a point's text within its stage Markdow
 file; it does not edit source manuscript buffers or expose the internal file
 structure. Point/review identity and revisions select their durable content.
 
-The discussion uses the author drawer geometry, drag/resize behavior, message
-bubbles, composer input and model picker through a controlled adapter. Reviewer
-mode offers Mini and Half only; drawer presentation preferences use the review
-UUID. Author state/session hooks live in the author adapter and are not mounted
-by the reviewer drawer. Editor space is reserved for the measured drawer height.
-The paper remains on the left and the navigation sidebar on the far right.
-
-The window title row shows the current stage above the editor, using the author
-Full-chat title typography. Its position and width follow the actual editor pane
-through pane/window/sidebar resizing. The former filename/Discussion bar and
-bottom Continue row are removed. Previous/Next navigate reached stages; Next
+Switching modes mounts a fresh drawer for the Guided workflow controller or
+the Freeform project sessions. The Guided writing pane reserves space for
+the measured drawer height and keeps its stage controls in the title bar.
+Standalone review pop-outs retain their local Mini and Half drawer controls.
+Previous/Next navigate reached stages; Next
 advances the current stage only when its HAD requirements are met. Skip appears
 for the current empty optional stage. The initial Check summary and retry actions
 remain available in that title row. Multi-point creation stays with stage tools.

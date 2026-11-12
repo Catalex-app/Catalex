@@ -806,6 +806,7 @@ struct ClaudeErrorEvent {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaudeAgentTurnRequest {
+    reviewer_freeform: bool,
     #[serde(rename = "type")]
     message_type: &'static str,
     request_id: String,
@@ -1044,6 +1045,7 @@ async fn send_claude_agent_turn(
     };
     let mcp_turn = mcp.begin_turn_with_model(project_path.clone(), verification_context, model.clone(), effort.clone())?;
     let request = ClaudeAgentTurnRequest {
+        reviewer_freeform: window.service.reviewer_chat_storage.is_some(),
         message_type: "start_turn",
         request_id: uuid::Uuid::new_v4().to_string(),
         conversation_key: runtime_session_key.clone(),
@@ -2296,6 +2298,7 @@ mod tests {
     #[test]
     fn test_agent_turn_request_uses_camel_case_protocol_fields() {
         let request = ClaudeAgentTurnRequest {
+            reviewer_freeform: false,
             message_type: "start_turn",
             request_id: "request-1".to_string(),
             conversation_key: "conversation-1".to_string(),

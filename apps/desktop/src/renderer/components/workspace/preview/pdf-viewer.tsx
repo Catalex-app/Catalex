@@ -19,7 +19,13 @@ import {
   measurePdfSelection,
   pdfSelectionFragments,
 } from "./pdf-selection-geometry";
-import { useCallback, useRef, useEffect, useState } from "react";
+import {
+  useCallback,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 import { LoaderIcon, ChevronLeftIcon } from "lucide-react";
 import { open as shellOpen } from "@/lib/desktop/shell";
 import { ask } from "@/lib/desktop/dialog";
@@ -626,10 +632,11 @@ export function PdfViewer({
     };
   }, [pageSizes, scale, focusGen, renderPaused]);
 
-  // Report container dimensions to parent for fit-to-width/height
-  useEffect(() => {
+  // Establish the viewport before a newly opened PDF paints at fit zoom.
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container || !onContainerResize) return;
+    onContainerResize(container.clientWidth, container.clientHeight, container);
     const ro = new ResizeObserver((entries) => {
       // Apply a hidden panel's pending anchor before its first visible paint.
       readingAnchor.restore();

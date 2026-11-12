@@ -574,10 +574,6 @@ async function hostCommand(
   if (
     reviewer &&
     (command.startsWith("git_") ||
-      command.startsWith("execute_") ||
-      command.startsWith("continue_") ||
-      command.startsWith("resume_") ||
-      command.startsWith("compact_") ||
       [
         "reconnect_codex_session",
         "save_file_if_unchanged",

@@ -190,7 +190,7 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
 }
 
 #[test]
-fn registered_reviewers_cannot_enter_legacy_author_agent_execution() {
+fn registered_reviewers_require_scoped_workspaces_for_agent_execution() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -202,19 +202,19 @@ fn registered_reviewers_cannot_enter_legacy_author_agent_execution() {
         json!({"projectRoot":source}),
     );
     assert!(registered.get("result").is_some(), "{registered}");
-    for (index, command) in [
-        "execute_claude_code",
-        "continue_claude_code",
-        "resume_claude_code",
-        "execute_codex_code",
-        "resume_codex_code",
-        "reconnect_codex_session",
-        "execute_pi_code",
-        "resume_pi_code",
-        "compact_claude_session",
-        "compact_codex_session",
-        "compact_pi_session",
-        "resume_agent_workspace",
+    for (index, (command, expected)) in [
+        ("execute_claude_code", "Missing source project"),
+        ("continue_claude_code", "Missing source project"),
+        ("resume_claude_code", "Missing source project"),
+        ("execute_codex_code", "Missing source project"),
+        ("resume_codex_code", "Missing source project"),
+        ("execute_pi_code", "Missing source project"),
+        ("resume_pi_code", "Missing source project"),
+        ("reconnect_codex_session", "unavailable in Reviewer chats"),
+        ("compact_claude_session", "unavailable in Reviewer chats"),
+        ("compact_codex_session", "unavailable in Reviewer chats"),
+        ("compact_pi_session", "unavailable in Reviewer chats"),
+        ("apply_agent_workspace", "unavailable in Reviewer chats"),
     ]
     .into_iter()
     .enumerate()
@@ -223,10 +223,27 @@ fn registered_reviewers_cannot_enter_legacy_author_agent_execution() {
         assert!(
             response["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("Author agent sessions are unavailable")),
+                .is_some_and(|error| error.contains(expected)),
             "{command}: {response}"
         );
     }
+    let edit = service.request(
+        20,
+        "reviewer",
+        "prepare_agent_workspace",
+        json!({"projectRoot":source, "mode":"edit"}),
+    );
+    assert_eq!(edit["error"], "Reviewer chats use Ask mode");
+    let foreign = service.request(
+        21,
+        "reviewer",
+        "execute_codex_code",
+        json!({"sourceProjectPath":profile.path()}),
+    );
+    assert_eq!(
+        foreign["error"],
+        "Chat storage requires the registered reviewer project"
+    );
     // The context still supports ordinary reviewer-safe reads after denials.
     let questions = service.request(50, "reviewer", "list_agent_questions", json!({}));
     assert_eq!(questions["result"], json!([]), "{questions}");
@@ -241,10 +258,10 @@ fn registered_reviewers_cannot_enter_legacy_author_agent_execution() {
     // arguments fail validation; no provider is launched by this assertion.
     service.request(52, "reviewer", "__release_reviewer_context", json!({}));
     let author = service.request(53, "reviewer", "resume_claude_code", json!({}));
-    assert!(!author["error"]
+    assert!(author["error"]
         .as_str()
         .unwrap()
-        .contains("Author agent sessions are unavailable"));
+        .contains("Invalid argument projectPath"));
 }
 
 #[test]

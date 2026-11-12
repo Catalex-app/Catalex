@@ -42,7 +42,7 @@ struct ReviewerManifest {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewerProject {
-    id: String,
+    pub(crate) id: String,
     role: ProjectRole,
     review: ReviewRecord,
 }
@@ -61,6 +61,8 @@ pub struct ReviewerContext {
     pub project_root: PathBuf,
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
+    #[serde(skip)]
+    pub(crate) sessions_dir: PathBuf,
 }
 
 /// Called during host-only window registration, never to select a context from
@@ -85,6 +87,7 @@ pub fn reviewer_context(
         project_root: storage.source,
         data_dir,
         cache_dir,
+        sessions_dir: storage.root.join("sessions"),
     })
 }
 
@@ -282,6 +285,7 @@ mod tests {
 
     fn app(root: &Path) -> ServiceContext {
         std::sync::Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             resource_dir: root.join("resources"),

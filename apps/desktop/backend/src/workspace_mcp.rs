@@ -91,6 +91,15 @@ impl WorkspaceMcp {
             origin.model = scope.model.clone();
             origin.thinking_effort = scope.thinking_effort.clone();
             Box::pin(async move {
+                if window.service.reviewer_chat_storage.is_some()
+                    && !matches!(tool.as_str(), "read_pdf" | "ask_user" | "list_comments")
+                {
+                    return VerificationToolResult {
+                        success: false,
+                        payload: json!({"status":"error","message":"Reviewer chats can only read project content"}),
+                        images: vec![],
+                    };
+                }
                 if tool == "ask_user" {
                     let result = async {
                         crate::agent_workspace::validate_comment_scope(

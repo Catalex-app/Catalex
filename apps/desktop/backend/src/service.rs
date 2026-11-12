@@ -945,8 +945,8 @@ async fn dispatch(
             tokio::task::block_in_place(|| value(agent_questions::list_agent_questions(window)))
         }
         "project_session_storage" => tokio::task::block_in_place(|| {
-            result(project_storage::resolve_project_storage(&service, &argument::<String>(&args, "projectRoot")?)
-                .map(|paths| json!({"projectId": paths.project_id, "sessionsDir": paths.sessions_dir})))
+            result(project_storage::project_session_storage(&service, &argument::<String>(&args, "projectRoot")?)
+                .map(|(id, sessions)| json!({"projectId": id, "sessionsDir": sessions})))
         }),
         "reviewer_agent_start" => {
             result(reviewer_agent::start(window, serde_json::from_value(args)
@@ -1043,8 +1043,9 @@ pub async fn run() -> Result<(), String> {
                     Err(error) => Err(error.to_string()),
                 }.map(|scope| {
                     reviewer_sources.insert(request.window_id.clone(), scope.project_root.clone());
-                    reviewer_services.insert(request.window_id.clone(), ServiceState::with_storage(
-                        scope.data_dir.clone(), scope.cache_dir.clone(), service.resource_dir.clone()));
+                    reviewer_services.insert(request.window_id.clone(), ServiceState::with_reviewer_chat_storage(
+                        scope.data_dir.clone(), scope.cache_dir.clone(), service.resource_dir.clone(),
+                        Some((scope.project_root.clone(), scope.project.id.clone(), scope.sessions_dir.clone()))));
                     scope
                 })
             };
@@ -1076,11 +1077,35 @@ pub async fn run() -> Result<(), String> {
             write_message(&json!({"id": request.id, "error": "HAD workflow requires a registered reviewer context"}))?;
             continue;
         }
-        if reviewer_services.contains_key(&request.window_id)
-            && (["execute_", "continue_", "resume_", "compact_"].iter().any(|prefix| request.command.starts_with(prefix))
-                || request.command == "reconnect_codex_session") {
-            write_message(&json!({"id": request.id, "error": "Author agent sessions are unavailable in reviewer mode; use review assistance"}))?;
-            continue;
+        if let Some(context) = reviewer_services.get(&request.window_id) {
+            let source = &reviewer_sources[&request.window_id];
+            let command = request.command.as_str();
+            let checked = (|| -> Result<(), String> {
+                if command == "prepare_agent_workspace" {
+                    if request.args["mode"] != "ask" {
+                        return Err("Reviewer chats use Ask mode".into());
+                    }
+                    let root = request.args["projectRoot"].as_str().ok_or("Missing project root")?;
+                    project_storage::project_session_storage(context, root)?;
+                }
+                if matches!(command, "execute_claude_code" | "resume_claude_code" | "continue_claude_code"
+                    | "execute_codex_code" | "resume_codex_code" | "execute_pi_code" | "resume_pi_code") {
+                    let root = request.args["sourceProjectPath"].as_str().ok_or("Missing source project")?;
+                    project_storage::project_session_storage(context, root)?;
+                    let candidate = request.args["projectPath"].as_str().ok_or("Missing chat workspace")?;
+                    let tab = request.args["tabId"].as_str().ok_or("Missing chat tab")?;
+                    agent_workspace::validate_comment_scope(context, &source.to_string_lossy(), candidate, tab)?;
+                } else if command.starts_with("execute_") || command.starts_with("continue_")
+                    || command.starts_with("compact_") || command == "reconnect_codex_session"
+                    || command == "apply_agent_workspace" {
+                    return Err("This action is unavailable in Reviewer chats".into());
+                }
+                Ok(())
+            })();
+            if let Err(error) = checked {
+                write_message(&json!({"id": request.id, "error": error}))?;
+                continue;
+            }
         }
         if request.command.starts_with("reviewer_evidence_") || request.command.starts_with("reviewer_agent_") {
             let Some(root) = reviewer_sources.get(&request.window_id) else {

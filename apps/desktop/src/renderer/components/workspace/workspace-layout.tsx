@@ -1,9 +1,17 @@
 import {
+  getWorkspaceViewOptions,
+  WorkspaceChatTitle,
+  WorkspaceContentSwitch,
+  WorkspaceFileSwitcher,
+  WorkspaceHeaderColumns,
+  WorkspacePanelGroup,
+  WorkspaceTitlebar,
+} from "./workspace-shell";
+import {
   runWorkspaceChatTransfer,
   type ComposerTransferPhase,
   COMPOSER_TRANSFER_TARGET_ENTER_MS,
 } from "./workspace-chat-transfer";
-import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "./editor/editor-toolbar";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
 import { ProjectHomeButton } from "@/components/window-titlebar";
@@ -32,11 +40,10 @@ import {
   areWorkspaceLayoutsClose as areLayoutsClose,
   WORKSPACE_PANEL_EXPAND_ANIMATION_MS,
   useWorkspaceLayoutAnimation,
+  useWorkspacePdfLayoutTargets,
 } from "./use-workspace-layout-animation";
 import { ProjectSidebarPanel } from "./project-sidebar-panel";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
-import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { WorkspaceHistoryControl } from "./workspace-history-control";
 import { preparePdfCommentLayout } from "@/lib/workspace-events";
 import { invoke } from "@/lib/desktop/core";
@@ -59,24 +66,13 @@ import {
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
 import {
   Panel,
-  PanelGroup,
   PanelResizeHandle,
   type ImperativePanelGroupHandle,
 } from "react-resizable-panels";
-import {
-  CodeXmlIcon,
-  FileCodeIcon,
-  FileIcon,
-  FileSpreadsheetIcon,
-  FileTextIcon,
-  ImageIcon,
-  MessagesSquareIcon,
-  SidebarIcon,
-  SplitSquareHorizontalIcon,
-} from "lucide-react";
+import { SidebarIcon } from "lucide-react";
 import { Sidebar } from "./sidebar";
 import { LatexEditor } from "./editor/latex-editor";
-import { PdfPreview, type PdfLayoutTarget } from "./preview/pdf-preview";
+import { PdfPreview } from "./preview/pdf-preview";
 import { MarkdownPreview } from "./preview/markdown-preview";
 import { CsvTable } from "./preview/csv-table";
 import { ExternalAppSelector } from "./external-app-selector";
@@ -88,15 +84,8 @@ import {
 } from "@/components/agent-chat/agent-chat-drawer";
 import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { APP_VISIBILITY_RESTORED } from "@/lib/debug/log-store";
-import { isMarkdownFile, isMarkdownPath } from "@/lib/markdown";
+import { isMarkdownPath } from "@/lib/markdown";
 import { openPanelWindow } from "@/lib/panel-windows";
 import { shouldMuteLatexScrollSync } from "@/lib/latex-project";
 import { cn } from "@/lib/utils";
@@ -111,6 +100,9 @@ import type {
   ProjectWorkspacePreferences,
 } from "@/lib/workspace-mode";
 import {
+  layoutWorkspaceColumns,
+  resolveFileWorkspacePanes,
+  resolveWorkspacePanes,
   shouldShowEditorForProposedChange,
   type WorkspaceContentMode,
   type ModeTransitionPhase,
@@ -128,36 +120,6 @@ const WORKSPACE_COLUMN_ORDER: WorkspaceColumnId[] = [
   "pdf",
 ];
 const OPEN_COLUMN_MIN_PERCENT = 20;
-
-function getWorkspaceViewOptions({
-  isMarkdownDocument,
-  isCsvDocument,
-}: {
-  isMarkdownDocument: boolean;
-  isCsvDocument: boolean;
-}): Array<{
-  value: WorkspaceViewMode;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> {
-  return [
-    {
-      value: "editor",
-      label: isCsvDocument ? "Raw" : "Editor",
-      icon: CodeXmlIcon,
-    },
-    { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
-    {
-      value: "pdf",
-      label: isCsvDocument ? "Table" : isMarkdownDocument ? "Preview" : "PDF",
-      icon: isCsvDocument
-        ? FileSpreadsheetIcon
-        : isMarkdownDocument
-          ? FileTextIcon
-          : PdfFileIcon,
-    },
-  ];
-}
 
 const SIDEBAR_TOGGLE_ANIMATION_MS = 320;
 const FRONT_MORPH_DURATION_MS = 220;
@@ -262,24 +224,6 @@ function anchorsEqual(left: DrawerHostAnchor, right: DrawerHostAnchor) {
     Math.abs(left.clipTop - right.clipTop) < 0.5 &&
     Math.abs(left.clipHeight - right.clipHeight) < 0.5
   );
-}
-
-function getWorkspaceChatFileIcon(file: FileListEntry) {
-  if (file.type === "image") return <ImageIcon className="size-4 shrink-0" />;
-  if (file.type === "csv")
-    return <FileSpreadsheetIcon className="size-4 shrink-0" />;
-  if (file.type === "pdf")
-    return <FileSpreadsheetIcon className="size-4 shrink-0" />;
-  if (file.type === "style")
-    return <FileCodeIcon className="size-4 shrink-0" />;
-  if (isMarkdownFile(file)) return <FileTextIcon className="size-4 shrink-0" />;
-  if (file.type === "other") return <FileIcon className="size-4 shrink-0" />;
-  return <FileTextIcon className="size-4 shrink-0" />;
-}
-
-function formatWorkspaceChatTitle(title: string) {
-  if (!title) return title;
-  return title.charAt(0).toUpperCase() + title.slice(1);
 }
 
 export function WorkspaceLayout() {
@@ -606,40 +550,23 @@ function ProjectWorkspaceLayout() {
     from: DrawerHostAnchor;
     progress: number;
   } | null>(null);
-  const [pdfLayoutTargets, setPdfLayoutTargets] =
-    useState<Record<"editor" | "pdf", PdfLayoutTarget>>();
+  const {
+    targets: pdfLayoutTargets,
+    start: startPdfMotion,
+    frame: updatePdfMotion,
+  } = useWorkspacePdfLayoutTargets({
+    editor: { index: getColumnIndex("editor"), ref: editorPanelRef },
+    pdf: { index: getColumnIndex("pdf"), ref: pdfPanelRef },
+  });
   const handlePanelAnimationStart = useCallback(
     (from: number[], to: number[]) => {
-      const group = pdfPanelRef.current?.closest("[data-panel-group]");
-      const panels = group?.querySelectorAll(":scope > [data-panel]");
-      const availableWidth = Array.from(panels ?? []).reduce(
-        (sum, panel) => sum + panel.getBoundingClientRect().width,
-        0,
-      );
-      // Standalone PDFs live in the editor column; both viewers consume the
-      // same frame policy, using the dimensions of their own column.
-      const target = (
-        column: "editor" | "pdf",
-        element: HTMLElement | null,
-      ) => ({
-        currentWidth: element?.clientWidth ?? 0,
-        from: from[getColumnIndex(column)],
-        to: to[getColumnIndex(column)],
-        width: Math.max(
-          0,
-          (availableWidth * to[getColumnIndex(column)]) / 100 - 2,
-        ),
-      });
-      setPdfLayoutTargets({
-        editor: target("editor", editorPanelRef.current),
-        pdf: target("pdf", pdfPanelRef.current),
-      });
+      startPdfMotion(from, to);
       // A replacement conflict can mount into an already-open Incoming column.
       if (to[getColumnIndex("incoming")] > 0.5 && incomingPanelRef.current) {
         incomingPanelRef.current.style.opacity = "1";
       }
     },
-    [],
+    [startPdfMotion],
   );
   const handlePanelAnimationFrame = useCallback(
     (layout: number[], progress: number) => {
@@ -648,28 +575,9 @@ function ProjectWorkspaceLayout() {
           ? { ...current, progress: progress * progress * (3 - 2 * progress) }
           : current,
       );
-      const group = pdfPanelRef.current?.closest("[data-panel-group]");
-      const panels = group?.querySelectorAll(":scope > [data-panel]");
-      // Handle visibility commits with the new mode; measure its available space
-      // before deriving both the current and opening PDF sizes for this frame.
-      const availableWidth = Array.from(panels ?? []).reduce(
-        (sum, panel) => sum + panel.getBoundingClientRect().width,
-        0,
-      );
-      setPdfLayoutTargets((current) => {
-        if (!current) return current;
-        const frame = (column: "editor" | "pdf") => ({
-          ...current[column],
-          currentWidth: Math.max(
-            0,
-            (availableWidth * layout[getColumnIndex(column)]) / 100 - 2,
-          ),
-          width: Math.max(0, (availableWidth * current[column].to) / 100 - 2),
-        });
-        return { editor: frame("editor"), pdf: frame("pdf") };
-      });
+      updatePdfMotion(layout);
     },
-    [],
+    [updatePdfMotion],
   );
   const handlePanelAnimationComplete = useCallback((layout: number[]) => {
     setDrawerViewMotion(null);
@@ -890,45 +798,39 @@ function ProjectWorkspaceLayout() {
   const computeLayoutFromOpenColumns = useCallback(
     (columns: WorkspaceColumnId[]) => {
       const normalized = normalizeOpenColumns(columns, "editor");
-      const layout = WORKSPACE_COLUMN_ORDER.map(() => 0);
-      if (normalized.length === 1) {
-        const idx = getColumnIndex(normalized[0]);
-        layout[idx] = 100;
-        return layout;
-      }
-      const [left, right] = normalized as [
-        WorkspaceColumnId,
-        WorkspaceColumnId,
-      ];
+      const [left, right] = normalized;
       // Current is the editor: exchanging Incoming and preview must preserve its width.
       const ratioKey =
-        right === "incoming" ? "editor|pdf" : getOrderedPairKey(left, right);
-      const storedRatio = pairRatioByKeyRef.current[ratioKey] ?? 50;
-      const leftWidth = Math.max(
+        right === "incoming"
+          ? "editor|pdf"
+          : right
+            ? getOrderedPairKey(left, right)
+            : undefined;
+      return layoutWorkspaceColumns(
+        WORKSPACE_COLUMN_ORDER.map((column) => normalized.includes(column)),
+        (ratioKey && pairRatioByKeyRef.current[ratioKey]) || 50,
         OPEN_COLUMN_MIN_PERCENT,
-        Math.min(100 - OPEN_COLUMN_MIN_PERCENT, storedRatio),
       );
-      layout[getColumnIndex(left)] = leftWidth;
-      layout[getColumnIndex(right)] = 100 - leftWidth;
-      return layout;
     },
     [],
   );
 
   const resolveAssistOpenColumns = useCallback((): WorkspaceColumnId[] => {
     if (hasWholeFileComparison) return ["editor", "incoming"];
-    if (!isPreviewableFile) {
-      return ["editor"];
-    }
-    if (viewMode === "editor") return ["editor"];
-    if (viewMode === "pdf") return ["pdf"];
-    return ["editor", "pdf"];
+    return resolveFileWorkspacePanes({
+      view: viewMode,
+      editorSide: "left",
+      singlePane: isPreviewableFile ? undefined : "editor",
+    });
   }, [hasWholeFileComparison, isPreviewableFile, viewMode]);
 
   const resolveDirectOpenColumns = useCallback((): WorkspaceColumnId[] => {
     if (hasWholeFileComparison) return ["editor", "incoming"];
     const content = isPreviewableFile ? workspaceChatRightPanelMode : "editor";
-    return ["chat", content];
+    return resolveWorkspacePanes<WorkspaceColumnId>({
+      content,
+      chat: { pane: "chat", side: "left" },
+    });
   }, [hasWholeFileComparison, workspaceChatRightPanelMode, isPreviewableFile]);
 
   const getWorkspaceChatDrawerAnchor =
@@ -2481,16 +2383,12 @@ function ProjectWorkspaceLayout() {
         </ProjectSidebarPanel>
         <div className="min-w-0 flex-1 pb-2">
           <div className="flex h-full min-h-0 flex-col">
-            <div
+            <WorkspaceTitlebar
               ref={headerRowRef}
-              data-workspace-titlebar=""
-              // Chat workspace hides the file-tab toolbar that normally supplies
-              // the drag region. Its replacement row needs the same native behavior.
-              data-window-drag-region={isWorkspaceChat ? "" : undefined}
-              className={cn(
-                "relative flex h-10 shrink-0 items-center gap-2 overflow-hidden",
-                isSidebarCollapsed && !isWorkspaceChat && "pl-2",
-              )}
+              workspaceChat={isWorkspaceChat}
+              className={
+                isSidebarCollapsed && !isWorkspaceChat ? "pl-2" : undefined
+              }
             >
               {isSidebarCollapsed ? (
                 <div
@@ -2524,245 +2422,116 @@ function ProjectWorkspaceLayout() {
                   </div>
                 </div>
               ) : null}
-              <div
-                data-workspace-header="true"
-                className="grid h-full min-w-0 flex-1 items-center overflow-hidden"
-                style={{
-                  gridTemplateColumns: isWorkspaceChat
-                    ? `${workspaceChatHeaderLayout[0]}fr ${workspaceChatHeaderLayout[1]}fr`
-                    : "0fr 1fr",
-                  columnGap: isWorkspaceChat ? 8 : 0,
-                }}
-              >
-                <div
-                  className="flex h-full min-w-0 items-center overflow-hidden"
-                  inert={!isWorkspaceChat}
-                  style={{
-                    paddingLeft:
-                      isWorkspaceChat &&
-                      isSidebarCollapsed &&
-                      collapsedHeaderControlsWidth > 0
-                        ? Math.round(collapsedHeaderControlsWidth + 8)
-                        : 0,
-                  }}
-                >
-                  {isWorkspaceChat && (
-                    <span
-                      data-workspace-chat-title=""
-                      className="flex min-w-0 items-center gap-2 px-2 font-medium text-sm"
+              <WorkspaceHeaderColumns
+                chatSide="left"
+                chatWidth={
+                  isWorkspaceChat ? workspaceChatHeaderLayout[0] : undefined
+                }
+                documentWidth={workspaceChatHeaderLayout[1]}
+                chatInset={
+                  isWorkspaceChat &&
+                  isSidebarCollapsed &&
+                  collapsedHeaderControlsWidth > 0
+                    ? Math.round(collapsedHeaderControlsWidth + 8)
+                    : undefined
+                }
+                chat={
+                  isWorkspaceChat && (
+                    <WorkspaceChatTitle
                       title={activeChatTitle}
-                    >
-                      <MessagesSquareIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3.5 shrink-0",
-                          lastChatProvider === "codex"
-                            ? "text-blue-500"
-                            : lastChatProvider === "claude"
-                              ? "text-amber-500"
-                              : lastChatProvider === "pi"
-                                ? "text-emerald-500"
-                                : "text-muted-foreground",
-                        )}
-                      />
-                      <span className="truncate">
-                        {formatWorkspaceChatTitle(activeChatTitle)}
-                      </span>
-                    </span>
-                  )}
-                </div>
-                <div
-                  data-git-actions-compact-root
-                  data-git-actions-compact-threshold={
-                    isWorkspaceChat ? "760" : "620"
-                  }
-                  className="flex h-full min-w-0 items-center gap-2"
-                >
-                  {pendingReviewFiles.length > 0 &&
-                    (isReviewNavigation ? (
-                      <AgentReviewFileNavigation
-                        currentIndex={reviewFileIndex}
-                        totalFiles={pendingReviewFiles.length}
-                        onPrevious={() => navigateReviewFile(-1)}
-                        onNext={() => navigateReviewFile(1)}
-                      />
-                    ) : (
-                      <GitReviewFileNavigation
-                        currentIndex={reviewFileIndex}
-                        totalFiles={pendingReviewFiles.length}
-                        onPrevious={() => navigateReviewFile(-1)}
-                        onNext={() => navigateReviewFile(1)}
-                      />
-                    ))}
+                      provider={lastChatProvider}
+                    />
+                  )
+                }
+                document={
                   <div
-                    ref={setGlobalHeaderHost}
-                    className={cn(
-                      "h-full min-w-0 flex-1 overflow-hidden",
-                      isWorkspaceChat && "hidden",
-                      reviewFileIndex >= 0 &&
-                        "[--review-tab-marker:var(--review-tab-marker-light)] dark:[--review-tab-marker:var(--review-tab-marker-dark)]",
-                    )}
-                    style={
-                      reviewFileIndex >= 0
-                        ? ({
-                            "--review-tab-marker-light":
-                              reviewNavigationColors.light,
-                            "--review-tab-marker-dark":
-                              reviewNavigationColors.dark,
-                          } as CSSProperties)
-                        : undefined
+                    data-git-actions-compact-root
+                    data-git-actions-compact-threshold={
+                      isWorkspaceChat ? "760" : "620"
                     }
-                  />
-                  {isWorkspaceChat && (
-                    <div
-                      data-git-actions-overlap-anchor
-                      className="min-w-0 shrink overflow-hidden"
-                    >
-                      <Select
-                        value={activeFileId || undefined}
-                        onValueChange={setActiveFile}
-                      >
-                        <SelectTrigger
-                          size="sm"
-                          className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
-                        >
-                          <SelectValue
-                            className="truncate"
-                            placeholder="Choose file"
-                          />
-                        </SelectTrigger>
-                        <SelectContent
-                          position="popper"
-                          align="start"
-                          sideOffset={1}
-                        >
-                          {workspaceChatFileOptions.map((file) => (
-                            <SelectItem key={file.id} value={file.id}>
-                              <div className="flex min-w-0 items-center gap-2">
-                                {getWorkspaceChatFileIcon(file)}
-                                <span className="truncate">
-                                  {file.relativePath}
-                                </span>
-                              </div>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-                  <div
-                    data-workspace-header-git
-                    className="ml-auto flex shrink-0 items-center gap-2"
+                    className="flex h-full min-w-0 items-center gap-2"
                   >
-                    <GitActionsControl projectPath={projectRoot} />
-                  </div>
-                  <WorkspaceHistoryControl />
-                  {isWorkspaceChat ? (
-                    <ButtonGroup
-                      aria-label="Chat workspace content"
-                      data-comment-layout-control
-                      className="flex h-8 shrink-0 items-center p-0"
+                    {pendingReviewFiles.length > 0 &&
+                      (isReviewNavigation ? (
+                        <AgentReviewFileNavigation
+                          currentIndex={reviewFileIndex}
+                          totalFiles={pendingReviewFiles.length}
+                          onPrevious={() => navigateReviewFile(-1)}
+                          onNext={() => navigateReviewFile(1)}
+                        />
+                      ) : (
+                        <GitReviewFileNavigation
+                          currentIndex={reviewFileIndex}
+                          totalFiles={pendingReviewFiles.length}
+                          onPrevious={() => navigateReviewFile(-1)}
+                          onNext={() => navigateReviewFile(1)}
+                        />
+                      ))}
+                    <div
+                      ref={setGlobalHeaderHost}
+                      className={cn(
+                        "h-full min-w-0 flex-1 overflow-hidden",
+                        isWorkspaceChat && "hidden",
+                        reviewFileIndex >= 0 &&
+                          "[--review-tab-marker:var(--review-tab-marker-light)] dark:[--review-tab-marker:var(--review-tab-marker-dark)]",
+                      )}
+                      style={
+                        reviewFileIndex >= 0
+                          ? ({
+                              "--review-tab-marker-light":
+                                reviewNavigationColors.light,
+                              "--review-tab-marker-dark":
+                                reviewNavigationColors.dark,
+                            } as CSSProperties)
+                          : undefined
+                      }
+                    />
+                    {isWorkspaceChat && (
+                      <div
+                        data-git-actions-overlap-anchor
+                        className="min-w-0 shrink overflow-hidden"
+                      >
+                        <WorkspaceFileSwitcher
+                          fileId={activeFileId}
+                          files={workspaceChatFileOptions}
+                          onSelect={setActiveFile}
+                        />
+                      </div>
+                    )}
+                    <div
+                      data-workspace-header-git
+                      className="ml-auto flex shrink-0 items-center gap-2"
                     >
-                      {isPreviewableFile ? (
-                        <div
-                          role="tablist"
-                          aria-label="Chat workspace content"
-                          className="flex items-center p-1"
-                        >
-                          {(["editor", "pdf"] as const).map((option) => (
-                            <Hint
-                              content={
-                                option === "editor"
-                                  ? editorPanelLabel
-                                  : previewPanelLabel
-                              }
-                              key={option}
-                            >
-                              <button
-                                type="button"
-                                role="tab"
-                                aria-selected={
-                                  workspaceChatRightPanelMode === option
-                                }
-                                aria-label={
-                                  option === "editor"
-                                    ? editorPanelLabel
-                                    : previewPanelLabel
-                                }
-                                className={cn(
-                                  "flex h-6 w-7 items-center justify-center rounded-md transition-colors",
-                                  workspaceChatRightPanelMode === option
-                                    ? "bg-background text-foreground shadow-sm"
-                                    : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                                )}
-                                onClick={() =>
-                                  updateWorkspaceContentMode(option)
-                                }
-                              >
-                                {option === "editor" ? (
-                                  <CodeXmlIcon className="size-4" />
-                                ) : isCsvDocument ? (
-                                  <FileSpreadsheetIcon className="size-4" />
-                                ) : isMarkdownDocument ? (
-                                  <FileTextIcon className="size-4" />
-                                ) : (
-                                  <PdfFileIcon className="size-4" />
-                                )}
-                                <span className="sr-only">
-                                  {option === "editor"
-                                    ? editorPanelLabel
-                                    : previewPanelLabel}
-                                </span>
-                              </button>
-                            </Hint>
-                          ))}
-                        </div>
-                      ) : null}
-                    </ButtonGroup>
-                  ) : (
-                    <>
-                      {isPreviewableFile ? (
-                        <ButtonGroup
-                          role="tablist"
-                          aria-label="Workspace view mode"
-                          data-comment-layout-control
-                          data-assistant-mode={workspaceMode}
-                          data-chat-layout={chatLayout}
-                          className="workspace-view-mode-switch flex h-8 shrink-0 items-center"
-                        >
-                          {workspaceViewOptions.map((option) => {
-                            const isActive = viewMode === option.value;
-                            const Icon = option.icon;
-                            return (
-                              <Hint content={option.label} key={option.value}>
-                                <button
-                                  type="button"
-                                  role="tab"
-                                  aria-selected={isActive}
-                                  aria-label={option.label}
-                                  onClick={() => changeViewMode(option.value)}
-                                  className={cn(
-                                    "workspace-view-mode-tab flex h-6 w-7 items-center justify-center rounded-md transition-colors",
-                                    isActive
-                                      ? "bg-background text-foreground shadow-sm"
-                                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                                  )}
-                                >
-                                  <Icon className="size-4" />
-                                  <span className="sr-only">
-                                    {option.label}
-                                  </span>
-                                </button>
-                              </Hint>
-                            );
-                          })}
-                        </ButtonGroup>
-                      ) : null}{" "}
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
+                      <GitActionsControl projectPath={projectRoot} />
+                    </div>
+                    <WorkspaceHistoryControl />
+                    {isWorkspaceChat ? (
+                      <WorkspaceContentSwitch
+                        options={
+                          isPreviewableFile
+                            ? workspaceViewOptions.filter(
+                                (option) => option.value !== "split",
+                              )
+                            : []
+                        }
+                        selected={workspaceChatRightPanelMode}
+                        onChange={updateWorkspaceContentMode}
+                      />
+                    ) : isPreviewableFile ? (
+                      <WorkspaceContentSwitch
+                        options={workspaceViewOptions}
+                        selected={viewMode}
+                        onChange={changeViewMode}
+                        workspaceView={{
+                          assistantMode: workspaceMode,
+                          chatLayout,
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                }
+              />
+            </WorkspaceTitlebar>
 
             <div className="mt-0 min-h-0 flex-1">
               <div
@@ -2814,15 +2583,12 @@ function ProjectWorkspaceLayout() {
                           current: currentAgentPane,
                           incoming: incomingAgentPane,
                         }) => (
-                          <PanelGroup
+                          <WorkspacePanelGroup
                             ref={contentGroupRef}
                             data-agent-file-review={
                               agentFileChange ? "true" : undefined
                             }
-                            data-workspace-layout-animating={String(
-                              isColumnLayoutAnimating,
-                            )}
-                            direction="horizontal"
+                            animating={isColumnLayoutAnimating}
                             className="relative h-full min-h-0"
                             onLayout={handleWorkspacePanelsLayout}
                           >
@@ -3251,7 +3017,7 @@ function ProjectWorkspaceLayout() {
                                 </div>
                               </WorkspacePanel>
                             </Panel>
-                          </PanelGroup>
+                          </WorkspacePanelGroup>
                         )}
                       </AgentFileReview>
                     )}

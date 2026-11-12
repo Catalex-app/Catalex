@@ -8,12 +8,6 @@ import {
   SessionSelector,
   type SessionNavigationController,
 } from "./agent-chat/session-selector";
-import {
-  runWorkspaceChatTransfer,
-  type ComposerTransferPhase,
-  COMPOSER_TRANSFER_TARGET_ENTER_MS,
-} from "./workspace/workspace-chat-transfer";
-import { ChatWorkspacePaneSurface } from "./agent-chat/chat-workspace-pane";
 import type {
   ChatDisplayMode,
   ChatDrawerController,
@@ -34,13 +28,7 @@ import {
   ChatDisplayControl,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Trash2Icon,
@@ -113,7 +101,7 @@ const fail = (
   void action().catch((error) => controller.setError(String(error)));
 };
 
-export function reviewerSessionNavigation(
+function reviewerSessionNavigation(
   controller: ReviewerWorkflowController,
 ): SessionNavigationController {
   return {
@@ -461,11 +449,20 @@ export function ReviewerWorkflowPanel({
   reviewEvidence,
   onShowEvidence,
   headerHost,
-  fullChatHost,
-  onChatModeChange,
+  chatDisplay,
+  renderWorkspace,
 }: {
-  fullChatHost?: HTMLElement | null;
-  onChatModeChange?: (mode: ChatDisplayMode) => void;
+  renderWorkspace?: (
+    writing: ReactNode,
+    chat: ChatDrawerController | undefined,
+    onOccupiedHeightChange: (height: number) => void,
+    header: ReactNode,
+  ) => ReactNode;
+  chatDisplay?: {
+    mode: ChatDisplayMode;
+    height?: number;
+    onChange: (mode: ChatDisplayMode, height?: number) => void;
+  };
   headerHost?: HTMLElement | null;
   controller: ReviewerWorkflowController;
   evidence?: (ids: string[], pointId: string) => ReactNode;
@@ -506,22 +503,26 @@ export function ReviewerWorkflowPanel({
   }, [workflow?.viewingStep]);
   const [replaceDialog, setReplaceDialog] = useState(false);
   const nano =
+    !renderWorkspace &&
+    (!chatDisplay || chatDisplay.mode === "mini") &&
     workflow?.viewingStep === "summary" &&
     controller.conversations.length === 0;
-  const [drawerMode, setDrawerMode] = useState<ChatDisplayMode>("mini");
+  const [localDrawerMode, setDrawerMode] = useState<ChatDisplayMode>("mini");
+  const drawerMode = chatDisplay?.mode ?? localDrawerMode;
   const assessmentOnly = workflow?.viewingStep === "assessment";
   const fullChat =
-    !assessmentOnly && !nano && drawerMode === "full" && !!onChatModeChange;
+    (!assessmentOnly || !!renderWorkspace) &&
+    !nano &&
+    drawerMode === "full" &&
+    !!chatDisplay;
   const drawerOpen = !nano && drawerMode !== "mini" && !fullChat;
-  useLayoutEffect(
-    () => onChatModeChange?.(nano || assessmentOnly ? "mini" : drawerMode),
-    [nano, assessmentOnly, drawerMode, onChatModeChange],
-  );
-  const [drawerHeight, setDrawerHeight] = useState<number>();
+  const [localDrawerHeight, setDrawerHeight] = useState<number>();
+  const drawerHeight = chatDisplay ? chatDisplay.height : localDrawerHeight;
   const [drawerInset, setDrawerInset] = useState(180);
-  const preferenceKey = workflow
-    ? `catalex-reviewer-drawer:${workflow.reviewId}`
-    : null;
+  const preferenceKey =
+    !chatDisplay && workflow
+      ? `catalex-reviewer-drawer:${workflow.reviewId}`
+      : null;
   useEffect(() => {
     if (!preferenceKey) return;
     try {
@@ -553,68 +554,15 @@ export function ReviewerWorkflowPanel({
   }, [nano, preferenceKey, drawerHeight]);
   const saveDrawer = (mode: ChatDisplayMode, height = drawerHeight) => {
     if (nano) return;
+    if (chatDisplay) {
+      chatDisplay.onChange(mode, height);
+      return;
+    }
     setDrawerMode(mode);
     setDrawerHeight(height);
     if (preferenceKey)
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
-  const [transferPhase, setTransferPhase] =
-    useState<ComposerTransferPhase>("idle");
-  const [hidePanelComposer, setHidePanelComposer] = useState(false);
-  const transferToken = useRef(0);
-  const transferTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  useEffect(() => {
-    setTransferPhase("idle");
-    setHidePanelComposer(false);
-    return () => {
-      transferToken.current++;
-      for (const timer of transferTimers.current) clearTimeout(timer);
-      transferTimers.current = [];
-    };
-  }, [preferenceKey, nano]);
-  const changeChatMode = (mode: ChatDisplayMode) => {
-    if (nano || transferPhase !== "idle") return;
-    if (!onChatModeChange || (mode === "full") === fullChat) {
-      saveDrawer(mode);
-      return;
-    }
-    const token = ++transferToken.current;
-    for (const timer of transferTimers.current) clearTimeout(timer);
-    transferTimers.current = [];
-    const delay = (callback: () => void, milliseconds: number) => {
-      transferTimers.current.push(setTimeout(callback, milliseconds));
-    };
-    runWorkspaceChatTransfer({
-      toWorkspace: mode === "full",
-      current: () => token === transferToken.current,
-      delay,
-      phase: setTransferPhase,
-      hidePanel: setHidePanelComposer,
-      commit: () => saveDrawer(mode),
-      // The reviewer drawer is anchored inside its panel, so it needs no
-      // floating-host geometry stabilization as the author drawer does.
-      enterDrawer: () => {
-        setTransferPhase("drawer_enter");
-        delay(() => {
-          if (token !== transferToken.current) return;
-          setTransferPhase("idle");
-          setHidePanelComposer(false);
-        }, COMPOSER_TRANSFER_TARGET_ENTER_MS + 140);
-      },
-    });
-  };
-  const drawerTransferPhase =
-    transferPhase === "drawer_exit" ||
-    transferPhase === "drawer_enter_prep" ||
-    transferPhase === "drawer_enter"
-      ? transferPhase
-      : "idle";
-  const panelTransferPhase =
-    transferPhase === "panel_exit" ||
-    transferPhase === "panel_enter_prep" ||
-    transferPhase === "panel_enter"
-      ? transferPhase
-      : "idle";
   const busy = !!running || controller.acting;
   const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
   const data = workflow?.steps.find((item) => item.id === workflow.viewingStep);
@@ -1072,8 +1020,8 @@ export function ReviewerWorkflowPanel({
   const displayControl = nano ? undefined : (
     <ChatDisplayControl
       mode={fullChat ? "full" : drawerOpen ? "half" : "mini"}
-      modes={onChatModeChange ? undefined : ["mini", "half"]}
-      onChange={changeChatMode}
+      modes={["mini", "half"]}
+      onChange={(mode) => saveDrawer(mode)}
     />
   );
   const sessions = reviewerSessionNavigation(controller);
@@ -1358,94 +1306,79 @@ export function ReviewerWorkflowPanel({
       )}
     </div>
   );
-  return (
-    <>
-      <div
-        className="flex h-full min-h-0 flex-col"
-        data-review-step={workflow?.viewingStep}
-        data-reviewer-editor-workspace="true"
-        data-reviewer-chat-mode={nano ? "nano" : drawerMode}
-      >
-        {headerHost === undefined ? (
-          hasEditorToolbar ? (
-            <div className="flex h-12 shrink-0 items-center px-2">{header}</div>
+  const writing = (
+    <div
+      className="flex h-full min-h-0 flex-col"
+      data-review-step={workflow?.viewingStep}
+      data-reviewer-editor-workspace="true"
+      data-reviewer-chat-mode={nano ? "nano" : drawerMode}
+    >
+      {renderWorkspace ? null : headerHost === undefined ? (
+        hasEditorToolbar ? (
+          <div className="flex h-12 shrink-0 items-center px-2">{header}</div>
+        ) : (
+          <WorkspacePanelHeader actionsLabel="Review">
+            {header}
+          </WorkspacePanelHeader>
+        )
+      ) : headerHost ? (
+        createPortal(
+          hasEditorToolbar || fullChat ? (
+            header
           ) : (
-            <WorkspacePanelHeader actionsLabel="Review">
+            <WorkspacePanelHeader
+              actionsLabel="Review"
+              className="h-full w-full border-b-0 bg-transparent px-0"
+            >
               {header}
             </WorkspacePanelHeader>
-          )
-        ) : headerHost ? (
-          createPortal(
-            hasEditorToolbar || fullChat ? (
-              header
-            ) : (
-              <WorkspacePanelHeader
-                actionsLabel="Review"
-                className="h-full w-full border-b-0 bg-transparent px-0"
-              >
-                {header}
-              </WorkspacePanelHeader>
-            ),
-            headerHost,
-          )
-        ) : null}
-        {fullChat && !hasEditorToolbar && (
-          <WorkspacePanelHeader actionsLabel="Review">
-            {documentTitle}
-          </WorkspacePanelHeader>
-        )}
-        {error && (
-          <div
-            role="alert"
-            className="flex shrink-0 items-start gap-2 border-b p-3 text-destructive text-xs"
+          ),
+          headerHost,
+        )
+      ) : null}
+      {fullChat && !hasEditorToolbar && (
+        <WorkspacePanelHeader actionsLabel="Review">
+          {documentTitle}
+        </WorkspacePanelHeader>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-start gap-2 border-b p-3 text-destructive text-xs"
+        >
+          <span className="min-w-0 flex-1 break-words">{error}</span>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Dismiss review error"
+            onClick={() => controller.setError(null)}
           >
-            <span className="min-w-0 flex-1 break-words">{error}</span>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Dismiss review error"
-              onClick={() => controller.setError(null)}
-            >
-              <XIcon className="size-3.5" />
-            </Button>
-          </div>
-        )}
-        <div className="relative min-h-0 flex-1">
-          {editorContent}
-          {fullChat &&
-            fullChatHost &&
-            chatController &&
-            createPortal(
-              <ChatWorkspacePaneSurface
-                embedded
-                composerTransferPhase={panelTransferPhase}
-                forceHideComposer={hidePanelComposer}
-                header={null}
-                messages={chatController.messages}
-                composer={chatController.composer({
-                  open: true,
-                  showMessages: true,
-                  sessionsInHeader: false,
-                })}
-                displayControl={displayControl}
-              />,
-              fullChatHost,
-            )}
-          {showDrawer && workflow && !fullChat && (
-            <AgentChatDrawer
-              nano={nano}
-              composerTransferPhase={drawerTransferPhase}
-              open={drawerOpen}
-              onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
-              preferredHeight={drawerHeight}
-              onHeightChange={(height) => saveDrawer(drawerMode, height)}
-              onOccupiedHeightChange={setDrawerInset}
-              displayControl={displayControl}
-              controller={chatController!}
-            />
-          )}
+            <XIcon className="size-3.5" />
+          </Button>
         </div>
+      )}
+      <div className="relative min-h-0 flex-1">
+        {editorContent}
+        {!renderWorkspace && showDrawer && workflow && !fullChat && (
+          <AgentChatDrawer
+            nano={nano}
+            open={drawerOpen}
+            onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
+            preferredHeight={drawerHeight}
+            onHeightChange={(height) => saveDrawer(drawerMode, height)}
+            onOccupiedHeightChange={setDrawerInset}
+            displayControl={displayControl}
+            controller={chatController!}
+          />
+        )}
       </div>
+    </div>
+  );
+  return (
+    <>
+      {renderWorkspace
+        ? renderWorkspace(writing, chatController, setDrawerInset, header)
+        : writing}
       <Dialog open={replaceDialog} onOpenChange={setReplaceDialog}>
         <DialogContent>
           <DialogHeader>

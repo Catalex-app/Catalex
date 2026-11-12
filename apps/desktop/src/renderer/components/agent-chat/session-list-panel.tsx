@@ -153,6 +153,7 @@ export function SessionListPanel({
   );
   const resumeSession = useAgentChatStore((s) => s.resumeSession);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const isReviewer = useDocumentStore((s) => s.projectRole === "reviewer");
   const activeSharedSessionId = controller
     ? controller.selectedId
     : (tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null);
@@ -548,17 +549,19 @@ export function SessionListPanel({
                           />
                         </div>
                       </ContextMenuTrigger>
-                      <ContextMenuContent aria-label="Chat session actions">
-                        <ContextMenuItem
-                          disabled={isResolvingSession}
-                          onSelect={() =>
-                            void handleSelectSession(session, true)
-                          }
-                        >
-                          <AppWindowIcon className="mr-2 size-4" />
-                          Open in pop-out
-                        </ContextMenuItem>
-                      </ContextMenuContent>
+                      {!isReviewer && (
+                        <ContextMenuContent aria-label="Chat session actions">
+                          <ContextMenuItem
+                            disabled={isResolvingSession}
+                            onSelect={() =>
+                              void handleSelectSession(session, true)
+                            }
+                          >
+                            <AppWindowIcon className="mr-2 size-4" />
+                            Open in pop-out
+                          </ContextMenuItem>
+                        </ContextMenuContent>
+                      )}
                     </ContextMenu>
                   );
                 })}

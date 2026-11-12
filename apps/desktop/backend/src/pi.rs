@@ -846,7 +846,10 @@ pub async fn start_pi_turn(
         return Err("Invalid Pi thinking level".into());
     }
     let mut cmd = config.command()?;
-    let sessions = window.service.data_dir.join("pi-sessions");
+    let reviewer = window.service.reviewer_chat_storage.as_ref();
+    let sessions = reviewer
+        .map(|(_, _, sessions)| sessions.join("pi"))
+        .unwrap_or_else(|| window.service.data_dir.join("pi-sessions"));
     std::fs::create_dir_all(&sessions).map_err(|error| error.to_string())?;
     let session_file = session_path(&sessions, session_id.as_deref())?;
     let key = format!("{}:{}", window.label(), tab_id);
@@ -901,21 +904,25 @@ pub async fn start_pi_turn(
     // discovery still reads AGENTS.md from the draft and its ancestors.
     cmd.args(["--mode", "rpc", "--no-approve", "--offline", "--session"])
         .arg(&session_file)
-        .arg("--extension")
-        .arg(extension)
-        .current_dir(&working_directory)
-        .env(
+        .current_dir(&working_directory);
+    if reviewer.is_some() {
+        cmd.args(["--tools", "read,grep,find,ls", "--no-extensions",
+            "--no-skills", "--no-context-files", "--no-prompt-templates"]);
+    } else {
+        cmd.arg("--extension").arg(extension).env(
             "CATALEX_PI_MCP",
             serde_json::to_string(&mcp.settings).map_err(|error| error.to_string())?,
         );
+    }
     if let Some((provider, id)) = selected {
         cmd.arg("--provider").arg(provider).arg("--model").arg(id);
     }
     if let Some(level) = reasoning_effort {
         cmd.arg("--thinking").arg(level);
     }
-    cmd.arg("--skill")
-        .arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
+    if reviewer.is_none() {
+        cmd.arg("--skill").arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
+    }
     cmd.arg("--append-system-prompt").arg(format!(
         "{}\n\nUse the Catalex MCP tools for document compilation, preview inspection, comments, and questions. Use ask_user when you need the user's input.\n\nYour current working directory is {}. Make project edits in this draft for the user to review; do not modify the original project at {} directly. Previous draft paths in the conversation are historical; use the current working directory.",
         crate::workspace_mcp::comment_guidance(),
@@ -1519,6 +1526,7 @@ mod tests {
         WindowContext {
             id: "pi-test".into(),
             service: Arc::new(crate::host::ServiceState {
+                reviewer_chat_storage: None,
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 resource_dir: temp.path().join("resources"),

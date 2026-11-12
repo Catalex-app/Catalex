@@ -223,6 +223,17 @@ export function CollapsibleSectionBody({
   );
 }
 
+export const SIDEBAR_SECTION_HEADER_HEIGHT = 32;
+
+export function sidebarSectionBaseHeight(
+  collapsed: boolean,
+  primary: boolean,
+  bodyHeight = 0,
+) {
+  if (collapsed) return SIDEBAR_SECTION_HEADER_HEIGHT;
+  return primary ? 0 : bodyHeight + SIDEBAR_SECTION_HEADER_HEIGHT;
+}
+
 /** The first open section takes the space left by the lower sections. */
 export function allocateSidebarSectionHeights(
   stackHeight: number,
@@ -286,6 +297,7 @@ export function SidebarSectionFrame({
   transitionDuration = "180ms",
   className,
   onResize,
+  inert,
   children,
 }: {
   section: string;
@@ -293,11 +305,13 @@ export function SidebarSectionFrame({
   transitionDuration?: string;
   className?: string;
   onResize?: ComponentProps<"div">["onPointerDown"];
+  inert?: boolean;
   children: ReactNode;
 }) {
   return (
     <div
       data-sidebar-section={section}
+      inert={inert}
       className={cn(
         "relative flex min-h-0 shrink-0 flex-col transition-[height] ease-out",
         className,

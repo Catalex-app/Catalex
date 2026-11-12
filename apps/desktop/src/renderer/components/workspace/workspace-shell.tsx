@@ -1,0 +1,281 @@
+import type { ComponentPropsWithRef, ComponentType, ReactNode } from "react";
+import {
+  CodeXmlIcon,
+  FileCodeIcon,
+  FileIcon,
+  ImageIcon,
+  FileSpreadsheetIcon,
+  FileTextIcon,
+  MessagesSquareIcon,
+  SplitSquareHorizontalIcon,
+} from "lucide-react";
+import type { FileListEntry } from "@/lib/file-selectors";
+import { isMarkdownFile } from "@/lib/markdown";
+import { Hint } from "@/components/ui/tooltip";
+import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
+import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "./editor/editor-toolbar";
+import { PanelGroup } from "react-resizable-panels";
+import { cn } from "@/lib/utils";
+import type { ChatProvider } from "@/stores/agent-chat-store";
+
+export function WorkspaceTitlebar({
+  className,
+  workspaceChat,
+  ...props
+}: ComponentPropsWithRef<"div"> & { workspaceChat: boolean }) {
+  return (
+    <div
+      {...props}
+      data-workspace-titlebar=""
+      data-window-drag-region={workspaceChat ? "" : undefined}
+      className={cn(
+        "relative flex h-10 shrink-0 items-center gap-2 overflow-hidden",
+        className,
+      )}
+    />
+  );
+}
+
+export function WorkspaceHeaderColumns({
+  document,
+  chat,
+  chatSide,
+  chatWidth,
+  documentWidth,
+  chatInset,
+}: {
+  document: ReactNode;
+  chat?: ReactNode;
+  chatSide: "left" | "right";
+  chatWidth?: number;
+  documentWidth?: number;
+  chatInset?: number;
+}) {
+  const chatVisible = chatWidth !== undefined;
+  const chatColumn = (
+    <div
+      className="flex h-full min-w-0 items-center overflow-hidden"
+      inert={!chatVisible}
+      style={{ paddingLeft: chatInset }}
+    >
+      {chat}
+    </div>
+  );
+  const chatTrack = chatVisible ? `${chatWidth}fr` : "0fr";
+  const documentTrack = chatVisible
+    ? `${documentWidth ?? 100 - chatWidth}fr`
+    : "1fr";
+  return (
+    <div
+      data-workspace-header="true"
+      className="grid h-full min-w-0 flex-1 items-center overflow-hidden"
+      style={{
+        gridTemplateColumns:
+          chatSide === "left"
+            ? `${chatTrack} ${documentTrack}`
+            : `${documentTrack} ${chatTrack}`,
+        columnGap: chatVisible ? 8 : 0,
+      }}
+    >
+      {chatSide === "left" && chatColumn}
+      {document}
+      {chatSide === "right" && chatColumn}
+    </div>
+  );
+}
+
+export function WorkspaceChatTitle({
+  title,
+  provider,
+}: {
+  title: string;
+  provider?: ChatProvider | null;
+}) {
+  return (
+    <span
+      data-workspace-chat-title=""
+      className="flex min-w-0 items-center gap-2 px-2 font-medium text-sm"
+      title={title}
+    >
+      <MessagesSquareIcon
+        aria-hidden="true"
+        className={cn(
+          "size-3.5 shrink-0",
+          provider === "codex"
+            ? "text-blue-500"
+            : provider === "claude"
+              ? "text-amber-500"
+              : provider === "pi"
+                ? "text-emerald-500"
+                : "text-muted-foreground",
+        )}
+      />
+      <span className="truncate">
+        {title.charAt(0).toUpperCase() + title.slice(1)}
+      </span>
+    </span>
+  );
+}
+
+export function WorkspacePanelGroup({
+  animating,
+  ...props
+}: Omit<React.ComponentPropsWithRef<typeof PanelGroup>, "direction"> & {
+  animating: boolean;
+}) {
+  return (
+    <PanelGroup
+      {...props}
+      direction="horizontal"
+      data-workspace-layout-animating={String(animating)}
+    />
+  );
+}
+
+function getWorkspaceChatFileIcon(file: FileListEntry) {
+  if (file.type === "image") return <ImageIcon className="size-4 shrink-0" />;
+  if (file.type === "csv")
+    return <FileSpreadsheetIcon className="size-4 shrink-0" />;
+  if (file.type === "pdf")
+    return <FileSpreadsheetIcon className="size-4 shrink-0" />;
+  if (file.type === "style")
+    return <FileCodeIcon className="size-4 shrink-0" />;
+  if (isMarkdownFile(file)) return <FileTextIcon className="size-4 shrink-0" />;
+  if (file.type === "other") return <FileIcon className="size-4 shrink-0" />;
+  return <FileTextIcon className="size-4 shrink-0" />;
+}
+
+export function WorkspaceFileSwitcher({
+  fileId,
+  files,
+  label,
+  onSelect,
+}: {
+  fileId?: string;
+  files: readonly FileListEntry[];
+  label?: string;
+  onSelect: (fileId: string) => void;
+}) {
+  return (
+    <Select value={fileId || undefined} onValueChange={onSelect}>
+      <SelectTrigger
+        size="sm"
+        aria-label={label}
+        disabled={!!label && files.length === 0}
+        className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
+      >
+        <SelectValue className="truncate" placeholder="Choose file" />
+      </SelectTrigger>
+      <SelectContent position="popper" align="start" sideOffset={1}>
+        {files.map((file) => (
+          <SelectItem key={file.id} value={file.id}>
+            <div className="flex min-w-0 items-center gap-2">
+              {getWorkspaceChatFileIcon(file)}
+              <span className="truncate">{file.relativePath}</span>
+            </div>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+export function getWorkspaceViewOptions({
+  isMarkdownDocument,
+  isCsvDocument,
+}: {
+  isMarkdownDocument: boolean;
+  isCsvDocument: boolean;
+}) {
+  return [
+    {
+      value: "editor",
+      label: isCsvDocument ? "Raw" : "Editor",
+      icon: CodeXmlIcon,
+    },
+    { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
+    {
+      value: "pdf",
+      label: isCsvDocument ? "Table" : isMarkdownDocument ? "Preview" : "PDF",
+      icon: isCsvDocument
+        ? FileSpreadsheetIcon
+        : isMarkdownDocument
+          ? FileTextIcon
+          : PdfFileIcon,
+    },
+  ] as const;
+}
+
+export function WorkspaceContentSwitch<View extends string>({
+  options,
+  selected,
+  onChange,
+  workspaceView,
+  label = workspaceView ? "Workspace view mode" : "Chat workspace content",
+}: {
+  options: readonly {
+    value: View;
+    label: string;
+    icon: ComponentType<{ className?: string }>;
+  }[];
+  selected: View;
+  label?: string;
+  onChange: (view: View) => void;
+  workspaceView?: { assistantMode: string; chatLayout: string };
+}) {
+  const tabs = options.map(({ value, label, icon: Icon }) => (
+    <Hint content={label} key={value}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={selected === value}
+        aria-label={label}
+        className={cn(
+          "flex h-6 w-7 items-center justify-center rounded-md transition-colors",
+          workspaceView && "workspace-view-mode-tab",
+          selected === value
+            ? "bg-background text-foreground shadow-sm"
+            : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+        )}
+        onClick={() => onChange(value)}
+      >
+        <Icon className="size-4" />
+        <span className="sr-only">{label}</span>
+      </button>
+    </Hint>
+  ));
+
+  return (
+    <ButtonGroup
+      role={workspaceView ? "tablist" : "group"}
+      aria-label={label}
+      data-comment-layout-control
+      data-assistant-mode={workspaceView?.assistantMode}
+      data-chat-layout={workspaceView?.chatLayout}
+      className={cn(
+        "flex h-8 shrink-0 items-center",
+        workspaceView ? "workspace-view-mode-switch" : "p-0",
+      )}
+    >
+      {workspaceView
+        ? tabs
+        : options.length > 0 && (
+            <div
+              role="tablist"
+              aria-label={label}
+              className="flex items-center p-1"
+            >
+              {tabs}
+            </div>
+          )}
+    </ButtonGroup>
+  );
+}

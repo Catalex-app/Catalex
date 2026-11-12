@@ -11,6 +11,8 @@ import {
   SidebarSectionFrame,
   allocateSidebarSectionHeights,
   CollapsibleSectionBody,
+  sidebarSectionBaseHeight,
+  SIDEBAR_SECTION_HEADER_HEIGHT,
 } from "./sidebar-layout";
 export { CollapsibleSectionBody } from "./sidebar-layout";
 import {
@@ -159,7 +161,6 @@ import { ExternalAppSelector } from "./external-app-selector";
 const log = createLogger("sidebar");
 const MIN_BOTTOM_SECTION_HEIGHT = 56;
 const MAX_BOTTOM_SECTION_HEIGHT = 720;
-const SIDEBAR_SECTION_HEADER_HEIGHT = 32;
 const MIN_PRIMARY_SECTION_HEIGHT = 64;
 const DEFAULT_SYSTEM_PROMPTS_BODY_HEIGHT = 72;
 const SIDEBAR_SECTION_TRANSITION_MS = 180;
@@ -1902,16 +1903,14 @@ function SidebarDefault({
     const stackHeight = getFilesModeStackHeight();
     const visibleSessions = showSessionsMode && isSessionsModeActive;
 
-    const sessionsBaseHeight = !visibleSessions
-      ? 0
-      : isSessionsCollapsed
-        ? SIDEBAR_SECTION_HEADER_HEIGHT
-        : 0;
-    const filesBaseHeight = isFilesCollapsed
-      ? SIDEBAR_SECTION_HEADER_HEIGHT
-      : isFilesPrimary
-        ? 0
-        : filesHeight + SIDEBAR_SECTION_HEADER_HEIGHT;
+    const sessionsBaseHeight = visibleSessions
+      ? sidebarSectionBaseHeight(isSessionsCollapsed, true)
+      : 0;
+    const filesBaseHeight = sidebarSectionBaseHeight(
+      isFilesCollapsed,
+      isFilesPrimary,
+      filesHeight,
+    );
     const outlineBaseHeight = isOutlineCollapsed
       ? SIDEBAR_SECTION_HEADER_HEIGHT
       : isOutlinePrimary
@@ -2480,14 +2479,12 @@ function SidebarDefault({
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           {showSessionsMode ? (
-            <div
-              data-sidebar-section="sessions"
+            <SidebarSectionFrame
+              section="sessions"
               inert={suppressSessionsSection}
-              className="relative shrink-0 overflow-hidden border-sidebar-border transition-[height] ease-out"
-              style={{
-                height: `${sectionHeights.sessions}px`,
-                transitionDuration: sectionTransitionDuration,
-              }}
+              className="overflow-hidden border-sidebar-border"
+              height={sectionHeights.sessions}
+              transitionDuration={sectionTransitionDuration}
             >
               <SessionListPanel
                 className="h-full min-h-0 overflow-hidden"
@@ -2496,7 +2493,7 @@ function SidebarDefault({
                 onToggleCollapse={toggleSessionsPanel}
                 active={isSessionsModeActive}
               />
-            </div>
+            </SidebarSectionFrame>
           ) : null}
 
           <div

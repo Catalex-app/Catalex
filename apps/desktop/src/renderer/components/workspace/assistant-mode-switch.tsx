@@ -6,12 +6,16 @@ import type { WorkspaceMode } from "@/lib/workspace-mode";
 
 export type WorkspaceAssistantMode = WorkspaceMode;
 
-export function AssistantModeSwitch({
+export function AssistantModeSwitch<
+  Mode extends string = WorkspaceAssistantMode,
+>({
   assistantMode,
   onAssistantModeChange,
+  options,
 }: {
-  assistantMode: WorkspaceAssistantMode;
-  onAssistantModeChange?: (mode: WorkspaceAssistantMode) => void;
+  assistantMode: Mode;
+  onAssistantModeChange?: (mode: Mode) => void;
+  options?: readonly { id: Mode; label: string }[];
 }) {
   return (
     <ButtonGroup
@@ -20,7 +24,7 @@ export function AssistantModeSwitch({
       data-active-mode={assistantMode}
       className="assistant-mode-switch grid w-full grid-cols-2"
     >
-      {WORKSPACE_MODES.map((option) => {
+      {(options ?? WORKSPACE_MODES).map((option) => {
         const isActive = assistantMode === option.id;
 
         return (
@@ -36,7 +40,7 @@ export function AssistantModeSwitch({
                 ? `assistant-mode-tab--${option.id} bg-background text-foreground shadow-sm`
                 : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
             )}
-            onClick={() => onAssistantModeChange?.(option.id)}
+            onClick={() => onAssistantModeChange?.(option.id as Mode)}
           >
             <span>{option.label}</span>
           </button>

@@ -9,6 +9,7 @@ pub struct ServiceState {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub resource_dir: PathBuf,
+    pub reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
     pub claude: crate::claude::ClaudeProcessState,
     pub reviewer_agent: crate::reviewer_agent::ReviewerAgentState,
     pub codex: crate::codex::CodexProcessState,
@@ -41,10 +42,20 @@ impl ServiceState {
         cache_dir: PathBuf,
         resource_dir: PathBuf,
     ) -> ServiceContext {
+        Self::with_reviewer_chat_storage(data_dir, cache_dir, resource_dir, None)
+    }
+
+    pub(crate) fn with_reviewer_chat_storage(
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        resource_dir: PathBuf,
+        reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
+    ) -> ServiceContext {
         Arc::new(Self {
             data_dir,
             cache_dir,
             resource_dir,
+            reviewer_chat_storage,
             claude: Default::default(),
             reviewer_agent: Default::default(),
             codex: Default::default(),

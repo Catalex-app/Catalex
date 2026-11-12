@@ -30,6 +30,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 interface StartTurnCommand {
   type: "start_turn";
   policy?: "reviewer";
+  reviewerFreeform?: boolean;
   requestId: string;
   conversationKey: string;
   prompt: string;
@@ -59,6 +60,7 @@ type SidecarCommand = StartTurnCommand | CancelTurnCommand | DisposeCommand;
 
 interface QueryConfiguration {
   policy?: "reviewer";
+  reviewerFreeform?: boolean;
   mcpUrl: string;
   conversationKey: string;
   cwd: string;
@@ -224,6 +226,7 @@ function restartRequired(
     current.conversationKey !== next.conversationKey ||
     current.cwd !== next.cwd ||
     current.sourceRoot !== next.sourceRoot ||
+    current.reviewerFreeform !== next.reviewerFreeform ||
     current.pluginRoot !== next.pluginRoot ||
     current.claudeCliPath !== next.claudeCliPath ||
     current.systemPrompt !== next.systemPrompt
@@ -258,6 +261,27 @@ function buildOptions(command: StartTurnCommand): Options {
         ...process.env,
         CLAUDE_AGENT_SDK_CLIENT_APP: `catalex-desktop/${command.clientVersion}`,
       },
+    };
+  }
+  if (command.reviewerFreeform) {
+    const readTools = ["Read", "Glob", "Grep"];
+    return {
+      ...reviewerOptions(command),
+      cwd: command.cwd,
+      persistSession: true,
+      resume: command.resumeSessionId,
+      continue: command.continueSession,
+      tools: readTools,
+      allowedTools: readTools,
+      canUseTool: async (tool) =>
+        readTools.includes(tool)
+          ? { behavior: "allow" }
+          : {
+              behavior: "deny",
+              message: "Reviewer chats can only read files.",
+            },
+      maxTurns: undefined,
+      abortController: activeAbortController ?? undefined,
     };
   }
   return {
@@ -408,6 +432,7 @@ async function consume(query: Query): Promise<void> {
 async function ensureQuery(command: StartTurnCommand): Promise<void> {
   const configuration: QueryConfiguration = {
     policy: command.policy,
+    reviewerFreeform: command.reviewerFreeform,
     mcpUrl: command.policy === "reviewer" ? "" : command.mcp.url,
     conversationKey: command.conversationKey,
     cwd: command.cwd,

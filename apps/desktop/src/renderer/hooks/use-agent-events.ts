@@ -603,6 +603,20 @@ export function useAgentEvents() {
           return;
         }
 
+        if (useDocumentStore.getState().projectRole === "reviewer") {
+          try {
+            await retireAgentDraft(workspace);
+          } catch (error) {
+            chatStore._setError(
+              tabId,
+              `Could not clean up the chat workspace: ${String(error)}`,
+            );
+          }
+          await chatStore._syncSharedSession(tabId);
+          chatStore._setPendingFileBaseline(tabId, null);
+          return;
+        }
+
         const outcome = success
           ? "success"
           : wasCancelled

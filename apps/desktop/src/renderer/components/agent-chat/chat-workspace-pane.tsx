@@ -6,6 +6,7 @@ import {
 } from "../workspace/workspace-panel";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { AgentDraftNotice } from "./agent-question-prompt";
+import type { ChatDrawerController } from "./agent-chat-drawer";
 import { ChatComposer } from "./chat-composer";
 import { ChatMessages } from "./chat-messages";
 import { PromptSuggestions } from "./prompt-suggestions";
@@ -23,6 +24,7 @@ import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 
 type ChatWorkspacePaneProps = {
+  controller?: ChatDrawerController;
   expansion?: WorkspacePanelExpansion;
   displayControl?: ReactNode;
   header?: ReactNode;
@@ -51,6 +53,7 @@ export function ChatWorkspacePane({
   composerTransferPhase = "idle",
   forceHideComposer = false,
   acceptPendingAttachments = true,
+  controller,
 }: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
@@ -225,16 +228,25 @@ export function ChatWorkspacePane({
           </div>
         </WorkspacePanelHeader>
       )),
-    messages: messages ?? <ChatMessages reservePromptSpace />,
-    composer: composer ?? (
-      <ChatComposer
-        isOpen
-        isExpanded
-        acceptPendingAttachments={acceptPendingAttachments}
-      />
-    ),
-    notice: <AgentDraftNotice />,
-    foldedPromptToggle: promptsFolded ? <PromptSuggestions /> : undefined,
+    messages: controller
+      ? controller.messages
+      : (messages ?? <ChatMessages reservePromptSpace />),
+    composer: controller
+      ? controller.composer({
+          open: true,
+          showMessages: true,
+          sessionsInHeader: false,
+        })
+      : (composer ?? (
+          <ChatComposer
+            isOpen
+            isExpanded
+            acceptPendingAttachments={acceptPendingAttachments}
+          />
+        )),
+    notice: controller ? controller.notice : <AgentDraftNotice />,
+    foldedPromptToggle:
+      !controller && promptsFolded ? <PromptSuggestions /> : undefined,
     composerTransferPhase,
     forceHideComposer,
   });

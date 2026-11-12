@@ -860,6 +860,7 @@ mod tests {
     async fn compile_reports_actual_engine_and_preserves_it_in_diagnostics() {
         let dir = TempDir::new().unwrap();
         let service = std::sync::Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
             data_dir: dir.path().join("data"),
             cache_dir: dir.path().join("cache"),
             resource_dir: dir.path().join("resources"),

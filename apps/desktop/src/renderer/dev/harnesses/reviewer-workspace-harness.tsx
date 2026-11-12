@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import type { ReviewEvidence } from "@/components/reviewer-annotations";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
@@ -128,19 +129,30 @@ export function ReviewerWorkspaceHarness() {
     };
     useDocumentStore.setState({
       projectRoot: PROJECT_ROOT,
-      files: ["paper.pdf", "supplement.pdf"].map((name) => ({
-        id: name,
-        name,
-        relativePath: name,
-        absolutePath: `${PROJECT_ROOT}/${name}`,
-        type: "pdf",
-        isDirty: false,
-      })),
+      projectRole: "reviewer",
+      files: ["paper.pdf", "supplement.pdf", "notes.md", "appendix.md"].map(
+        (name) => ({
+          id: name,
+          name,
+          relativePath: name,
+          absolutePath: `${PROJECT_ROOT}/${name}`,
+          type: name.endsWith(".pdf") ? "pdf" : "other",
+          ...(name === "notes.md"
+            ? { content: "# Supporting notes\n\nA document with a preview." }
+            : name === "appendix.md"
+              ? { content: "# Appendix\n\nA second document with a preview." }
+              : {}),
+          isDirty: false,
+        }),
+      ),
       folders: [],
       activeFileId: "paper.pdf",
       openFileIds: ["paper.pdf"],
       initialized: true,
     });
+    useAgentChatStore
+      .getState()
+      .restoreProjectTabs(PROJECT_ROOT, undefined, undefined, "reviewer");
     setReady(true);
     return () => {
       harness.invoke = previousInvoke;

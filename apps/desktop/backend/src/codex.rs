@@ -601,7 +601,7 @@ async fn ensure_codex_app_server(
     runtime_root: &str,
     tab_id: &str,
 ) -> Result<Arc<CodexAppServerHandle>, String> {
-    ensure_codex_app_server_with_policy(window, runtime_root, tab_id, false).await
+    ensure_codex_app_server_with_policy(window, runtime_root, tab_id, window.service.reviewer_chat_storage.is_some(), window.service.reviewer_chat_storage.is_some()).await
 }
 
 async fn ensure_codex_app_server_with_policy(
@@ -609,6 +609,7 @@ async fn ensure_codex_app_server_with_policy(
     runtime_root: &str,
     tab_id: &str,
     reviewer: bool,
+    freeform: bool,
 ) -> Result<Arc<CodexAppServerHandle>, String> {
     let window_label = window.label().to_string();
     let process_key = format!("{}:{}", window_label, tab_id);
@@ -638,7 +639,11 @@ async fn ensure_codex_app_server_with_policy(
     if reviewer {
         // Retain user connection/auth/model configuration. Capability overrides
         // apply before startup, including disabling user hooks and notifications.
-        for (key, value) in reviewer_config(&json!({})).as_object().unwrap() {
+        let mut config = reviewer_config(&json!({}));
+        if freeform {
+            config["features.shell_tool"] = json!(true);
+        }
+        for (key, value) in config.as_object().unwrap() {
             args.extend(["-c".into(), format!("{key}={value}")]);
         }
     }
@@ -802,7 +807,7 @@ pub(crate) async fn run_reviewer_turn(
     };
     let run = async {
         let handle =
-            ensure_codex_app_server_with_policy(window, &cwd.to_string_lossy(), &tab, true).await?;
+            ensure_codex_app_server_with_policy(window, &cwd.to_string_lossy(), &tab, true, false).await?;
         let _process_tree = crate::reviewer_agent::ReviewProcessTree::new(
             handle
                 .child
@@ -1493,10 +1498,28 @@ async fn ensure_codex_thread(
     let settings = handle.mcp.lock().await.as_ref()
         .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?
         .settings.clone();
+    let reviewer = handle.catalex_skills_root.as_os_str().is_empty();
+    let mut config = if reviewer {
+        let effective = app_server_request(
+            handle, "config/read", json!({"includeLayers":false,"cwd":project_path}),
+            Duration::from_secs(30),
+        ).await?;
+        let mut config = reviewer_config(&effective["config"]);
+        config["features.shell_tool"] = json!(true);
+        config
+    } else {
+        json!({})
+    };
+    let mut servers = config["mcp_servers"].as_object().cloned().unwrap_or_default();
+    servers.extend(codex_mcp_config(&settings).as_object().cloned().unwrap_or_default());
+    config["mcp_servers"] = json!(servers);
     let configure = |mut params: Value| {
-        params["config"]["mcp_servers"] = codex_mcp_config(&settings);
+        if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
+            existing.extend(overrides.clone());
+        }
         params
     };
+    let sandbox = if reviewer { "read-only" } else { "workspace-write" };
     let result = if let Some(thread_id) = requested_thread_id {
         app_server_request(
             handle,
@@ -1506,7 +1529,7 @@ async fn ensure_codex_thread(
                 project_path,
                 model,
                 reasoning_effort,
-                "workspace-write",
+                sandbox,
             )),
             Duration::from_secs(30),
         )
@@ -1516,7 +1539,7 @@ async fn ensure_codex_thread(
             handle,
             "thread/start",
             configure(codex_thread_start_params(
-                project_path, model, reasoning_effort, "workspace-write",
+                project_path, model, reasoning_effort, sandbox,
             )),
             Duration::from_secs(30),
         )
@@ -1560,15 +1583,15 @@ async fn start_loaded_codex_turn(
     reasoning_effort: &str,
     fast_mode: bool,
 ) -> Result<String, String> {
-    let result = app_server_request(
-        handle, "turn/start",
-        codex_turn_start_params(
-            thread_id, project_path, prompt, model, reasoning_effort,
-            fast_mode,
-            Some(handle.catalex_skills_root.as_path()),
-        ),
-        Duration::from_secs(30),
-    ).await?;
+    let reviewer = handle.catalex_skills_root.as_os_str().is_empty();
+    let mut params = codex_turn_start_params(
+        thread_id, project_path, prompt, model, reasoning_effort, fast_mode,
+        (!reviewer).then_some(handle.catalex_skills_root.as_path()),
+    );
+    if reviewer {
+        params["sandboxPolicy"] = json!({"type":"readOnly", "networkAccess":false});
+    }
+    let result = app_server_request(handle, "turn/start", params, Duration::from_secs(30)).await?;
     let id = turn_id_from_result(&result).ok_or("Codex app-server did not return a turn id.")?;
     *handle.active_turn_id.lock().await = Some(id.clone());
     Ok(id)
@@ -2624,6 +2647,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_str().unwrap().to_string();
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2695,6 +2719,7 @@ mod tests {
     async fn takeover_requires_exact_owner_and_preserves_unrelated_processes() {
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2767,6 +2792,7 @@ mod tests {
     async fn subscription_usage_reads_account_without_starting_a_turn() {
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
