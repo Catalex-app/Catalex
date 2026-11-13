@@ -150,6 +150,14 @@ and its session controls live in the drawer. The Guided sidebar contains
 review navigation and files. Editor and Preview remain available for files with
 both views.
 
+Both Reviewer modes show an Outline below Files for the open PDF. It reuses the
+Author outline tree, folding, and resizable section presentation, reading PDF
+bookmarks through the existing MuPDF worker/cache. Selecting a bookmark moves
+to its page and destination; the highlighted heading follows the reading
+position. Supporting PDFs have their own outlines without changing the main
+paper or review progress. PDFs without bookmarks show an empty state; broken
+or external destinations remain visible without navigation.
+
 Freeform uses Author’s Editor, Split, and Preview layouts for the selected file.
 Split puts preview on the left and read-only source on the right. Mini and Half
 use the same title-bar file tabs for PDFs and split files. Full puts chat on the

@@ -81,3 +81,11 @@ export type WorkerResponse =
   | ["RESULT", number, unknown]
   | ["ERROR", number, { name: string; message: string }]
   | ["INIT", number, string[]];
+
+/** Flattened PDF bookmarks. Pages are one-based; grouping/external items have no page. */
+export interface PdfOutlineItem {
+  title: string;
+  level: number;
+  page: number | null;
+  y?: number;
+}

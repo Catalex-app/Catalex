@@ -1,3 +1,4 @@
+import { SidebarOutline } from "./sidebar-outline";
 import { useUpdater } from "@/hooks/use-updater";
 import { PRODUCT_NAME } from "../../../branding";
 import { CommentDeleteButtons } from "./editor/comment-delete-buttons";
@@ -20,10 +21,7 @@ import {
   SidebarSectionHeader,
   SidebarRow,
   SidebarRowIcon,
-  SidebarFittedMarker,
   SidebarTreeGuide,
-  SIDEBAR_GUIDE_CHILD_TOP,
-  SIDEBAR_GUIDE_BOTTOM,
 } from "./sidebar-layout";
 import {
   buildFileTree,
@@ -63,7 +61,6 @@ import {
   MoonIcon,
   MonitorIcon,
   PaletteIcon,
-  ListIcon,
   ChevronRightIcon,
   ChevronDownIcon,
   ActivityIcon,
@@ -1799,51 +1796,9 @@ function SidebarDefault({
       ),
     [activeFileContent, activeOutlineIsMarkdown],
   );
-  const [collapsedOutlineHeadings, setCollapsedOutlineHeadings] = useState<
-    Set<string>
-  >(new Set());
-  useEffect(() => {
-    setCollapsedOutlineHeadings(new Set());
-  }, [activeFileId]);
-  const outlineRows = useMemo(() => {
-    const rows: Array<
-      (typeof toc)[number] & {
-        hasChildren: boolean;
-        isCollapsed: boolean;
-        ancestorLevels: number[];
-      }
-    > = [];
-    const ancestorLevels: number[] = [];
-    let hiddenDescendantLevel: number | null = null;
-    toc.forEach((item, index) => {
-      if (hiddenDescendantLevel !== null) {
-        if (item.level > hiddenDescendantLevel) return;
-        hiddenDescendantLevel = null;
-      }
-
-      const key = `${item.line}:${item.level}:${item.title}`;
-      const hasChildren = (toc[index + 1]?.level ?? 0) > item.level;
-      const isCollapsed = hasChildren && collapsedOutlineHeadings.has(key);
-      while (
-        ancestorLevels.length &&
-        ancestorLevels[ancestorLevels.length - 1] >= item.level
-      ) {
-        ancestorLevels.pop();
-      }
-      rows.push({
-        ...item,
-        hasChildren,
-        isCollapsed,
-        ancestorLevels: [...ancestorLevels],
-      });
-      if (hasChildren && !isCollapsed) ancestorLevels.push(item.level);
-      if (isCollapsed) hiddenDescendantLevel = item.level;
-    });
-    return rows;
-  }, [collapsedOutlineHeadings, toc]);
   const outlinePositionIndex = useMemo(
-    () => indexOutlinePositions(activeFileContent, outlineRows),
-    [activeFileContent, outlineRows],
+    () => indexOutlinePositions(activeFileContent, toc),
+    [activeFileContent, toc],
   );
   // Subscribe to the derived heading, not the cursor, so movement within a section does not rerender the sidebar.
   const currentOutlineLine = useDocumentStore(
@@ -1858,17 +1813,6 @@ function SidebarDefault({
       [activeFileId, outlinePositionIndex],
     ),
   );
-  const outlineBaseLevel = activeOutlineIsMarkdown
-    ? 1
-    : Math.min(...toc.map((item) => item.level), 2);
-  const toggleOutlineHeading = useCallback((key: string) => {
-    setCollapsedOutlineHeadings((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
   const handleTocClick = useCallback(
     (line: number) => {
       const lines = activeFileContent.split("\n");
@@ -2540,137 +2484,15 @@ function SidebarDefault({
                 : undefined
             }
           >
-            <SidebarSectionHeader
-              section="outline"
-              title="Outline"
-              icon={<ListIcon className="size-3.5" />}
+            <SidebarOutline
+              items={toc}
+              documentKey={activeFileId}
+              markdown={activeOutlineIsMarkdown}
+              currentLine={currentOutlineLine}
               collapsed={isOutlineCollapsed}
               onToggle={toggleOutlinePanel}
+              onNavigate={handleTocClick}
             />
-            <CollapsibleSectionBody
-              expanded={!isOutlineCollapsed}
-              className="min-h-0 flex-1"
-            >
-              <div className="h-full min-h-0">
-                <SidebarSectionBody className="app-scrollbar h-full overflow-y-auto">
-                  {toc.length > 0 ? (
-                    outlineRows.map((item, index) => {
-                      const key = `${item.line}:${item.level}:${item.title}`;
-                      const marker = activeOutlineIsMarkdown
-                        ? `H${item.level}`
-                        : item.number;
-                      const markerContent = (
-                        <SidebarFittedMarker
-                          text={marker}
-                          width={activeOutlineIsMarkdown ? 16 : 20}
-                        />
-                      );
-                      return (
-                        <SidebarRow
-                          asChild
-                          depth={item.level - outlineBaseLevel}
-                          key={key}
-                          className="gap-0 py-0 pr-0 hover:bg-transparent"
-                        >
-                          <div className="group relative">
-                            <span
-                              aria-hidden="true"
-                              className="pointer-events-none absolute inset-0"
-                            >
-                              {item.ancestorLevels.map((level) => (
-                                <SidebarTreeGuide
-                                  key={level}
-                                  data-outline-guide={level}
-                                  depth={level - outlineBaseLevel}
-                                  top={
-                                    outlineRows[index - 1]?.level === level
-                                      ? SIDEBAR_GUIDE_CHILD_TOP
-                                      : 0
-                                  }
-                                  bottom={
-                                    (outlineRows[index + 1]?.level ?? 0) <=
-                                    level
-                                      ? SIDEBAR_GUIDE_BOTTOM
-                                      : 0
-                                  }
-                                />
-                              ))}
-                              {item.hasChildren && !item.isCollapsed && (
-                                <SidebarTreeGuide
-                                  data-outline-guide-start={item.level}
-                                  depth={item.level - outlineBaseLevel}
-                                  top="100%"
-                                  bottom={0}
-                                />
-                              )}
-                            </span>
-                            <span className="-ml-1 flex w-6 shrink-0 items-center font-mono text-[10px] text-muted-foreground">
-                              {item.hasChildren ? (
-                                <Hint
-                                  content={`${marker} — ${item.isCollapsed ? "Expand" : "Collapse"} ${item.title}`}
-                                >
-                                  <button
-                                    type="button"
-                                    className="flex h-5 w-6 items-center rounded transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-[expanded=false]:bg-sidebar-accent aria-[expanded=false]:font-semibold aria-[expanded=false]:text-foreground"
-                                    style={{
-                                      paddingInline: activeOutlineIsMarkdown
-                                        ? 4
-                                        : 2,
-                                    }}
-                                    aria-label={`${item.isCollapsed ? "Expand" : "Collapse"} ${item.title}`}
-                                    aria-expanded={!item.isCollapsed}
-                                    onClick={() => toggleOutlineHeading(key)}
-                                  >
-                                    {markerContent}
-                                  </button>
-                                </Hint>
-                              ) : (
-                                <Hint content={marker}>
-                                  <span
-                                    style={{
-                                      paddingInline: activeOutlineIsMarkdown
-                                        ? 4
-                                        : 2,
-                                    }}
-                                  >
-                                    {markerContent}
-                                  </span>
-                                </Hint>
-                              )}
-                            </span>
-                            <button
-                              type="button"
-                              data-outline-level={item.level}
-                              data-outline-line={item.line}
-                              aria-current={
-                                item.line === currentOutlineLine
-                                  ? "location"
-                                  : undefined
-                              }
-                              className={cn(
-                                "min-w-0 flex-1 truncate rounded-md py-1.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-                                activeOutlineIsMarkdown
-                                  ? "pl-2"
-                                  : "ml-0.5 pl-1.5",
-                                item.line === currentOutlineLine &&
-                                  "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
-                              )}
-                              onClick={() => handleTocClick(item.line)}
-                            >
-                              {item.title}
-                            </button>
-                          </div>
-                        </SidebarRow>
-                      );
-                    })
-                  ) : (
-                    <div className="px-2 py-1 text-muted-foreground text-xs">
-                      No sections found
-                    </div>
-                  )}
-                </SidebarSectionBody>
-              </div>
-            </CollapsibleSectionBody>
           </SidebarSectionFrame>
 
           <div

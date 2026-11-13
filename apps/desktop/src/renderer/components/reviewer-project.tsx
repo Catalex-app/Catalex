@@ -1,3 +1,8 @@
+import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
+import { SidebarOutline } from "./workspace/sidebar-outline";
+import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
+import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
+import type { PdfOutlineItem } from "@/lib/mupdf/types";
 import {
   COMPOSER_TRANSFER_TARGET_ENTER_MS,
   runWorkspaceChatTransfer,
@@ -164,6 +169,22 @@ export function ReviewerProjectScreen({
   const [attempt, setAttempt] = useState(0);
   const [pdfRefresh, setPdfRefresh] = useState(0);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
+  const [outlineCollapsed, setOutlineCollapsed] = useState(false);
+  const [outlineState, setOutlineState] = useState<{
+    source: PdfSource;
+    items: PdfOutlineItem[];
+    error?: string;
+  } | null>(null);
+  const outlinePosition = useRef({ page: 1, pdfY: 0 });
+  const [currentOutlineLine, setCurrentOutlineLine] = useState<number | null>(
+    null,
+  );
+  const [outlineNavigation, setOutlineNavigation] = useState<{
+    source: PdfSource;
+    id: number;
+    page: number;
+    y?: number;
+  }>();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitRatio = useRef(55);
@@ -284,12 +305,63 @@ export function ReviewerProjectScreen({
   const [resizing, setResizing] = useState(false);
   const guidedFilesSize = useBottomSectionResize(160, undefined, setResizing);
   const freeformFilesSize = useBottomSectionResize(220, undefined, setResizing);
+  const outlineSize = useBottomSectionResize(180, undefined, setResizing);
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
   const files = useDocumentStore(useMemo(createFileListSelector, []));
   const documentFileId = useDocumentStore((state) => state.activeFileId);
   const viewing =
     files.find((file) => file.id === documentFileId)?.relativePath ?? "";
   const pdf = loadedPdf?.file === viewing ? loadedPdf.source : null;
+  const pdfOutline = useMemo(
+    () => (outlineState?.source === pdf ? outlineState.items : []),
+    [outlineState, pdf],
+  );
+  const outlineItems = useMemo(
+    () =>
+      pdfOutline.map((item, index) => ({
+        title: item.title,
+        level: item.level,
+        line: index + 1,
+        number: item.page === null ? "" : String(item.page),
+        disabled: item.page === null,
+      })),
+    [pdfOutline],
+  );
+  // Source identity prevents a late bookmark load or navigation from crossing files/revisions.
+  useEffect(() => {
+    let cancelled = false;
+    outlinePosition.current = { page: 1, pdfY: 0 };
+    setCurrentOutlineLine(null);
+    setOutlineState(null);
+    if (pdf)
+      void getOrOpenDocument(pdf)
+        .then(({ docId }) => getMupdfClient().getOutline(docId))
+        .then((items) => {
+          if (!cancelled) setOutlineState({ source: pdf, items });
+        })
+        .catch(() => {
+          if (!cancelled)
+            setOutlineState({
+              source: pdf,
+              items: [],
+              error: "Could not load outline",
+            });
+        });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf]);
+  const handleOutlinePosition = useCallback(
+    (position: { page: number; pdfY: number }) => {
+      outlinePosition.current = position;
+      // Only crossing a bookmark rerenders the workspace, rather than every scroll frame.
+      setCurrentOutlineLine(findCurrentPdfOutlineLine(pdfOutline, position));
+    },
+    [pdfOutline],
+  );
+  useEffect(() => {
+    handleOutlinePosition(outlinePosition.current);
+  }, [handleOutlinePosition]);
   const viewFile = useCallback(
     (path: string) => {
       const file = files.find((item) => item.relativePath === path);
@@ -439,6 +511,11 @@ export function ReviewerProjectScreen({
       sessions: sidebarSessionsActive
         ? sidebarSectionBaseHeight(sessionsCollapsed, true)
         : 0,
+      outline: sidebarSectionBaseHeight(
+        outlineCollapsed,
+        false,
+        outlineSize.height,
+      ),
       files: sidebarSectionBaseHeight(
         sidebarFilesCollapsed,
         primarySidebarSection === "files",
@@ -810,6 +887,12 @@ export function ReviewerProjectScreen({
               standaloneRootFileId={viewing}
               isolatedSnapshot
               pdfAnnotations={annotations.pdfAnnotations}
+              pageNavigation={
+                outlineNavigation?.source === pdf
+                  ? outlineNavigation
+                  : undefined
+              }
+              onReadingPositionChange={handleOutlinePosition}
             />
           ) : (
             !error && (
@@ -1388,6 +1471,46 @@ export function ReviewerProjectScreen({
                         </Badge>
                       ) : null
                     }
+                  />
+                </SidebarSectionFrame>
+                <SidebarSectionFrame
+                  section="outline"
+                  height={sectionHeights.outline}
+                  transitionDuration={resizing ? "0ms" : undefined}
+                  className="overflow-hidden border-sidebar-border border-t"
+                  onResize={
+                    !outlineCollapsed ? outlineSize.startResize : undefined
+                  }
+                >
+                  <SidebarOutline
+                    items={outlineItems}
+                    documentKey={pdf}
+                    currentLine={currentOutlineLine}
+                    collapsed={outlineCollapsed}
+                    onToggle={() => setOutlineCollapsed((value) => !value)}
+                    emptyState={
+                      !viewing.toLowerCase().endsWith(".pdf")
+                        ? "Open a PDF to view its outline"
+                        : outlineState?.source === pdf
+                          ? (outlineState?.error ?? "No bookmarks found")
+                          : error
+                            ? "Could not load outline"
+                            : "Loading outline…"
+                    }
+                    onNavigate={(line) => {
+                      const item = pdfOutline[line - 1];
+                      if (
+                        pdf &&
+                        item?.page !== null &&
+                        item?.page !== undefined
+                      )
+                        setOutlineNavigation({
+                          source: pdf,
+                          id: Date.now(),
+                          page: item.page,
+                          y: item.y,
+                        });
+                    }}
                   />
                 </SidebarSectionFrame>
               </div>

@@ -5,6 +5,7 @@ import type {
   StructuredTextData,
   LinkData,
   PageSize,
+  PdfOutlineItem,
   PageRasterRegion,
   WorkerResponse,
 } from "./types";
@@ -21,6 +22,7 @@ export interface MupdfClient {
   countPages(docId: number): Promise<number>;
   getPageSize(docId: number, pageIndex: number): Promise<PageSize>;
   getAllPageSizes(docId: number): Promise<PageSize[]>;
+  getOutline(docId: number): Promise<PdfOutlineItem[]>;
   drawPage(
     docId: number,
     pageIndex: number,
@@ -246,6 +248,7 @@ function createClient(): MupdfClient {
     countPages: (docId) => call("countPages", docId),
     getPageSize: (docId, pageIndex) => call("getPageSize", docId, pageIndex),
     getAllPageSizes: (docId) => call("getAllPageSizes", docId),
+    getOutline: (docId) => call("getOutline", docId),
     drawPage: (docId, pageIndex, dpi, signal) =>
       callWithSignal(signal, "drawPage", docId, pageIndex, dpi),
     drawPageRegion: (docId, pageIndex, region, signal) =>

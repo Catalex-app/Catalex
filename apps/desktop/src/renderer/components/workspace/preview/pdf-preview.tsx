@@ -187,8 +187,12 @@ export function PdfPreview({
   onScrollSyncToEditor,
   onRevealSource,
   pdfAnnotations,
+  pageNavigation,
+  onReadingPositionChange,
 }: {
   aiEnabled?: boolean;
+  pageNavigation?: { id: number; page: number; y?: number };
+  onReadingPositionChange?: (position: PdfScrollPosition) => void;
   pdfAnnotations?: PdfAnnotationAdapter;
   onRevealSource?: () => void;
   editorVisible?: boolean;
@@ -282,6 +286,13 @@ export function PdfPreview({
     );
     return () => cancelAnimationFrame(frame);
   }, [pdfAnnotations?.navigation, numPages, standalonePdfData]);
+  useEffect(() => {
+    if (!pageNavigation || !numPages) return;
+    const frame = requestAnimationFrame(() =>
+      scrollToPageRef.current?.(pageNavigation.page, pageNavigation.y),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [pageNavigation, numPages, standalonePdfData]);
   const [scale, setScale] = useState<number>(1.0);
   const [toolbarCompactLevel, setToolbarCompactLevel] = useState(0);
   // Shrink Recompile first, then overflow page navigation, fits, and export.
@@ -2499,8 +2510,12 @@ export function PdfPreview({
                         : undefined
                     }
                     onScrollPositionChange={
-                      isActive && !isolatedSnapshot
-                        ? handlePdfScrollPositionChange
+                      isActive
+                        ? (position) => {
+                            onReadingPositionChange?.(position);
+                            if (!isolatedSnapshot)
+                              handlePdfScrollPositionChange(position);
+                          }
                         : undefined
                     }
                     readingAnchorRef={isActive ? readingAnchorRef : undefined}
