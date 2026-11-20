@@ -66,15 +66,53 @@ describe("useProjectStore", () => {
   beforeEach(() => {
     // Reset the store between tests
     useProjectStore.setState({
+      latexOptionsByProject: {},
       recentProjects: [],
+      recentFilesByProject: {},
       sidebarWidthsByProject: {},
       lastProjectFolder: null,
     });
   });
 
+  it("keeps five stable recent-file rows and evicts by usage rather than row position", () => {
+    const select = useProjectStore.getState().recordRecentFileSelection;
+    const files = ["A", "B", "C", "D", "E", "F", "G"];
+    for (const id of ["A", "B", "C", "D", "E", "A", "C", "F"])
+      select("/a", id, files);
+    expect(useProjectStore.getState().recentFilesByProject["/a"]).toEqual({
+      recent: ["F", "C", "A", "E", "D"],
+      order: ["A", "C", "D", "E", "F"],
+    });
+    select("/a", "C", files);
+    expect(useProjectStore.getState().recentFilesByProject["/a"].order).toEqual(
+      ["A", "C", "D", "E", "F"],
+    );
+    select("/a", "G", files);
+    expect(useProjectStore.getState().recentFilesByProject["/a"].order).toEqual(
+      ["A", "C", "E", "F", "G"],
+    );
+  });
+
+  it("isolates project histories, drops missing files, and rehydrates both orders", async () => {
+    const select = useProjectStore.getState().recordRecentFileSelection;
+    for (const id of ["A", "B", "C", "D", "E"])
+      select("/a", id, ["A", "B", "C", "D", "E"]);
+    select("/b", "A", ["A"]);
+    select("/a", "F", ["A", "B", "C", "D", "F"]);
+    select("/a", "missing", ["A", "B", "C", "D", "F"]);
+    const histories = useProjectStore.getState().recentFilesByProject;
+    expect(histories["/a"].order).toEqual(["A", "B", "C", "D", "F"]);
+    expect(histories["/b"].order).toEqual(["A"]);
+    const saved = localStorage.getItem("catalex-projects")!;
+    useProjectStore.setState({ recentFilesByProject: {} });
+    localStorage.setItem("catalex-projects", saved);
+    await useProjectStore.persist.rehydrate();
+    expect(useProjectStore.getState().recentFilesByProject).toEqual(histories);
+  });
+
   it("persists sidebar widths per project and resets only the requested project", async () => {
     const store = useProjectStore.getState();
-    store.setProjectSidebarWidth("/a", 330);
+    store.setProjectSidebarWidth("/a", 210);
     store.setProjectSidebarWidth("/b", 380);
     const saved = localStorage.getItem("catalex-projects")!;
     useProjectStore.setState({ sidebarWidthsByProject: {} }, false);
@@ -82,7 +120,7 @@ describe("useProjectStore", () => {
     localStorage.setItem("catalex-projects", saved);
     await useProjectStore.persist.rehydrate();
     expect(useProjectStore.getState().sidebarWidthsByProject).toEqual({
-      "/a": 330,
+      "/a": 210,
       "/b": 380,
     });
     store.setProjectSidebarWidth("/a", null);
@@ -93,6 +131,8 @@ describe("useProjectStore", () => {
     expect(useProjectStore.getState().sidebarWidthsByProject["/b"]).toBe(380);
     store.setProjectSidebarWidth("/b", 1000);
     expect(useProjectStore.getState().sidebarWidthsByProject["/b"]).toBe(420);
+    store.setProjectSidebarWidth("/b", 100);
+    expect(useProjectStore.getState().sidebarWidthsByProject["/b"]).toBe(200);
   });
 
   describe("addRecentProject", () => {
@@ -176,4 +216,26 @@ describe("useProjectStore", () => {
       expect(b?.lastActiveFile).toBe("notes.tex");
     });
   });
+});
+
+it("saves independent LaTeX choices across rehydration and rejects paths outside the project", async () => {
+  const set = useProjectStore.getState().setLatexProjectOptions;
+  set("/a", { rootFolder: "paper", mainFile: "paper/article.tex" });
+  set("/b", { rootFolder: "", mainFile: null });
+  const choices = useProjectStore.getState().latexOptionsByProject;
+  for (const rootFolder of [
+    "../outside",
+    "/tmp",
+    "paper/../other",
+    ".hidden",
+    "paper//other",
+  ]) {
+    set("/a", { rootFolder, mainFile: null });
+    expect(useProjectStore.getState().latexOptionsByProject).toEqual(choices);
+  }
+  const saved = localStorage.getItem("catalex-projects")!;
+  useProjectStore.setState({ latexOptionsByProject: {} });
+  localStorage.setItem("catalex-projects", saved);
+  await useProjectStore.persist.rehydrate();
+  expect(useProjectStore.getState().latexOptionsByProject).toEqual(choices);
 });

@@ -3,7 +3,10 @@ import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import { useDocumentStore } from "@/stores/document-store";
+import {
+  getLatexProjectOptions,
+  useDocumentStore,
+} from "@/stores/document-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -35,6 +38,8 @@ vi.mock("@/stores/document-store", () => ({
     if (activeFileId) return activeFileId;
     return files.find((file) => file.type === "tex")?.id ?? "";
   }),
+  getLatexProjectOptions: vi.fn(() => ({ rootFolder: "", mainFile: null })),
+  resolveProjectTexRoot: vi.fn(() => undefined),
   useDocumentStore: {
     getState: vi.fn(() => ({
       projectRoot: "/project",
@@ -84,6 +89,10 @@ function resetStores() {
       tabId: workspaceArgs?.tabId ?? "tab-default",
       mode: workspaceArgs?.mode === "edit" ? "edit" : "ask",
     } as any;
+  });
+  vi.mocked(getLatexProjectOptions).mockReturnValue({
+    rootFolder: "",
+    mainFile: null,
   });
   vi.mocked(readTexFileContent).mockReset();
   vi.mocked(readTexFileContent).mockResolvedValue("");
@@ -889,21 +898,65 @@ describe("Multi-tab merge triggers", () => {
   });
 
   describe("Codex app-server thread routing", () => {
+    it.each([
+      { mainFile: "paper/missing.tex", targetPath: "paper/missing.tex" },
+      { mainFile: null, targetPath: "" },
+    ])("keeps compile settings when the selected target is missing ($mainFile)", async ({
+      mainFile,
+      targetPath,
+    }) => {
+      vi.mocked(getLatexProjectOptions).mockReturnValue({
+        rootFolder: "paper",
+        mainFile,
+      });
+      useSettingsStore.setState({
+        compilerBackend: "latexmk",
+        compilerEngine: "auto",
+        compilerChoicesByRoot: {},
+      });
+      useAgentChatStore.setState((state) => ({
+        selectedProvider: "codex",
+        tabs: state.tabs.map((tab) => ({ ...tab, provider: "codex" })),
+      }));
+
+      await useAgentChatStore.getState().sendPrompt("Why won't this compile?");
+
+      expect(invoke).toHaveBeenCalledWith(
+        "execute_codex_code",
+        expect.objectContaining({
+          compileContext: {
+            rootId: "",
+            targetPath,
+            rootFolder: "paper",
+            mainFileChosen: Boolean(mainFile),
+            backend: "latexmk",
+            engine: "pdflatex",
+            autoEngine: undefined,
+          },
+        }),
+      );
+      expect(useSettingsStore.getState().compilerChoicesByRoot).toEqual({});
+    });
+
     it("passes the resolved root and active compiler choice to Codex", async () => {
+      vi.mocked(getLatexProjectOptions).mockReturnValue({
+        rootFolder: "paper",
+        mainFile: "paper/main.tex",
+      });
       vi.mocked(useDocumentStore.getState).mockReturnValue({
         projectRoot: "/project",
         files: [
           {
-            id: "main.tex",
-            name: "main.tex",
+            id: "paper/main.tex",
+            name: "paper/main.tex",
             type: "tex",
-            relativePath: "main.tex",
-            absolutePath: "/project/main.tex",
+            relativePath: "paper/main.tex",
+            absolutePath: "/project/paper/main.tex",
             content: "% !TEX program = lualatex\n\\documentclass{article}",
             isDirty: false,
           },
         ],
-        activeFileId: "main.tex",
+        activeFileId: "paper/main.tex",
         selectionRange: null,
         reloadFile: vi.fn(),
         refreshFiles: vi.fn(() => Promise.resolve()),
@@ -932,8 +985,10 @@ describe("Multi-tab merge triggers", () => {
           runtimeSessionKey:
             useAgentChatStore.getState().tabs[0].runtimeSessionKey,
           compileContext: {
-            rootId: "main.tex",
-            targetPath: "main.tex",
+            rootId: "paper/main.tex",
+            targetPath: "paper/main.tex",
+            rootFolder: "paper",
+            mainFileChosen: true,
             backend: "latexmk",
             engine: "lualatex",
             autoEngine: undefined,
@@ -1039,6 +1094,8 @@ describe("Multi-tab merge triggers", () => {
           compileContext: {
             rootId: "paper.tex",
             targetPath: "paper.tex",
+            rootFolder: "",
+            mainFileChosen: false,
             backend: "latexmk",
             engine: "xelatex",
             autoEngine: undefined,

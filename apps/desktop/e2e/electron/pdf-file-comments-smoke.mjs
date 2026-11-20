@@ -26,7 +26,7 @@ await fs.mkdir(artifacts, { recursive: true });
 const vite = await createServer({
   root: desktopRoot,
   configFile: path.join(desktopRoot, "vite.config.ts"),
-  server: { host: "127.0.0.1", port: 0 },
+  server: { host: "127.0.0.1", port: 0, hmr: false },
 });
 await vite.listen();
 const env = {
@@ -65,7 +65,9 @@ async function launch() {
     await useDocumentStore.getState().openProject(project);
     useDocumentStore.getState().setActiveFile("a/paper.pdf");
   }, project);
-  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible({
+    timeout: 15_000,
+  });
   return page;
 }
 async function stored(page) {
@@ -77,12 +79,13 @@ async function stored(page) {
     });
   }, project);
 }
-async function addComment(page, text) {
+async function selectPdfText(page) {
   const line = page
     .locator(".mupdf-text-layer text")
     .filter({ hasText: "Your abstract here." })
     .first();
   await line.scrollIntoViewIfNeeded();
+  await page.getByTestId("pdf-scroll-container").focus();
   await line.evaluate((el) => {
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -91,6 +94,9 @@ async function addComment(page, text) {
     selection.addRange(range);
     el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
   });
+}
+async function addComment(page, text) {
+  await selectPdfText(page);
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   const card = page.getByRole("dialog", { name: "PDF comment", exact: true });
   await card
@@ -102,14 +108,74 @@ async function addComment(page, text) {
 }
 try {
   let main = await launch();
+  await main.getByRole("button", { name: "Fit height", exact: true }).click();
   await addComment(main, "Native PDF comment");
   await expect
     .poll(async () => (await stored(main)).files["a/paper.pdf"]?.[0]?.text)
     .toBe("Native PDF comment");
-  const first = (await stored(main)).files["a/paper.pdf"][0];
+  let first = (await stored(main)).files["a/paper.pdf"][0];
   assert.match(first.pdf.fingerprint, /^[0-9a-f]{40}$/);
   assert.equal(first.pdf.text, "Your abstract here.");
   assert.equal(first.pdf.regions[0].page, 1);
+  assert.deepEqual(Object.keys(first.pdf).sort(), [
+    "fingerprint",
+    "regions",
+    "text",
+  ]);
+  const drawer = main.locator('[data-chat-drawer-panel="true"]');
+  const excerpt = drawer.locator('[data-selection-chip="true"]');
+  const commentBadge = drawer.locator('[data-comment-chip="true"]');
+  const scroller = main.getByTestId("pdf-scroll-container");
+  const startHandle = main.getByRole("button", {
+    name: "Resize comment start",
+  });
+  await expect(startHandle).toBeVisible();
+  await startHandle.hover();
+  const handleBox = await startHandle.boundingBox();
+  const destination = await main
+    .locator(".mupdf-text-layer text")
+    .filter({ hasText: "Your abstract here." })
+    .first()
+    .evaluate((text) => {
+      const x = text.getStartPositionOfChar(5).x;
+      const glyph = text.getExtentOfChar(5);
+      const point = new DOMPoint(x, glyph.y + glyph.height / 2).matrixTransform(
+        text.getScreenCTM(),
+      );
+      return { x: point.x, y: point.y };
+    });
+  await main.mouse.move(
+    handleBox.x + handleBox.width / 2,
+    handleBox.y + handleBox.height / 2,
+  );
+  await main.mouse.down();
+  await main.mouse.move(destination.x, destination.y, { steps: 8 });
+  await expect
+    .poll(async () => (await startHandle.boundingBox()).x)
+    .toBeGreaterThan(handleBox.x + 2);
+  await main.mouse.up();
+  const readFirst = async () => (await stored(main)).files["a/paper.pdf"][0];
+  await expect
+    .poll(async () => (await readFirst()).pdf.text)
+    .toBe("abstract here.");
+  const resized = await readFirst();
+  assert.equal(resized.id, first.id);
+  assert.equal(resized.text, first.text);
+  await scroller.press("ControlOrMeta+z");
+  await expect.poll(async () => (await readFirst()).pdf).toEqual(first.pdf);
+  await scroller.press("ControlOrMeta+Shift+z");
+  await expect.poll(async () => (await readFirst()).pdf).toEqual(resized.pdf);
+  first = resized;
+  await scroller.click({ position: { x: 10, y: 10 } });
+  await selectPdfText(main);
+  await expect(excerpt).toContainText("a/paper.pdf");
+  await expect(commentBadge).toContainText("a/paper.pdf");
+  await main.screenshot({
+    path: path.join(artifacts, "native-pdf-selection-badges.png"),
+  });
+  await scroller.press("Escape");
+  await expect(excerpt).toHaveCount(0);
+  await expect(commentBadge).toHaveCount(0);
   const opened = app.waitForEvent("window");
   await main.evaluate(async () => {
     const { openPanelWindow } = await import(
@@ -165,6 +231,9 @@ try {
   await expect(
     main.getByText("Native PDF comment", { exact: true }),
   ).toHaveCount(0);
+  await selectPdfText(main);
+  await expect(excerpt).toContainText("b/paper.pdf");
+  await expect(commentBadge).toHaveCount(0);
   await addComment(main, "Other same-named PDF");
   await expect
     .poll(async () => (await stored(main)).files["b/paper.pdf"]?.[0]?.text)
@@ -213,9 +282,135 @@ try {
   await expect(
     main.getByRole("dialog", { name: "PDF comment", exact: true }),
   ).toHaveCount(0);
+  // Relinking. An identical copy elsewhere in the project is found by content.
+  const manager = main.getByRole("dialog", {
+    name: "Manage comments",
+    exact: true,
+  });
+  const openManager = async () => {
+    await main.evaluate(async () => {
+      const { OPEN_COMMENT_MANAGER_EVENT } = await import(
+        "/src/renderer/lib/workspace-events.ts"
+      );
+      const { useDocumentStore } = await import(
+        "/src/renderer/stores/document-store.ts"
+      );
+      window.dispatchEvent(
+        new CustomEvent(OPEN_COMMENT_MANAGER_EVENT, {
+          detail: { projectRoot: useDocumentStore.getState().projectRoot },
+        }),
+      );
+    });
+    await expect(manager).toBeVisible();
+  };
+  const selectGroup = (file) =>
+    manager
+      .getByRole("checkbox", {
+        name: `Select disconnected file ${file}`,
+        exact: true,
+      })
+      .check();
+  const before = snapshot.disconnected["a/paper.pdf"];
+  await fs.mkdir(path.join(project, "c"));
+  await fs.writeFile(path.join(project, "c/moved.pdf"), bytes);
+  await openManager();
+  const autoRelink = async (message) => {
+    await selectGroup("a/paper.pdf");
+    await manager.getByText("Auto-relink selected", { exact: true }).click();
+    await manager
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(manager.getByText(message)).toBeVisible();
+  };
+  // b/paper.pdf has the same bytes, so the match is not unique yet.
+  await autoRelink("0 comments relinked. 2 remain disconnected.");
+  await fs.rm(path.join(project, "b/paper.pdf"));
+  await expect
+    .poll(
+      async () => (await stored(main)).disconnected?.["b/paper.pdf"]?.length,
+    )
+    .toBe(1);
+  await autoRelink("2 comments relinked. 0 remain disconnected.");
+  snapshot = await stored(main);
+  assert.deepEqual(snapshot.files["c/moved.pdf"], before);
+  assert.equal(snapshot.disconnected["a/paper.pdf"], undefined);
+
+  // A revised file has other bytes: comments return where their text is found.
+  const revised = Buffer.concat([bytes, Buffer.from("\n% revised\n")]);
+  await fs.writeFile(path.join(project, "c/moved.pdf"), revised);
+  await expect
+    .poll(
+      async () => (await stored(main)).disconnected?.["c/moved.pdf"]?.length,
+    )
+    .toBe(2);
+  await selectGroup("c/moved.pdf");
+  await manager
+    .getByText("Reconnect comments to file", { exact: true })
+    .click();
+  const target = manager.getByRole("combobox", {
+    name: "Target file",
+    exact: true,
+  });
+  await target.fill("c/moved.pdf");
+  await main.getByRole("option", { name: "c/moved.pdf", exact: true }).click();
+  await expect(manager.getByText("Ready to relink.")).toBeVisible();
+  await main.screenshot({
+    path: path.join(artifacts, "native-pdf-comment-relink.png"),
+  });
+  await manager.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    manager.getByText("Comments linked to c/moved.pdf."),
+  ).toBeVisible();
+  snapshot = await stored(main);
+  assert.equal(snapshot.disconnected["c/moved.pdf"], undefined);
+  const relinked = snapshot.files["c/moved.pdf"];
+  assert.deepEqual(
+    relinked.map((comment) => [comment.id, comment.text, comment.pdf.text]),
+    before.map((comment) => [comment.id, comment.text, comment.pdf.text]),
+  );
+  for (const [index, comment] of relinked.entries()) {
+    assert.notEqual(comment.pdf.fingerprint, first.pdf.fingerprint);
+    assert.equal(comment.pdf.regions[0].page, 1);
+    assert.ok(
+      Math.abs(comment.pdf.regions[0].x - before[index].pdf.regions[0].x) < 1,
+    );
+  }
+  // A text file is refused, and the PDF shows its comments again.
+  await fs.writeFile(path.join(project, "notes.txt"), "Plain text\n");
+  await assert.rejects(
+    main.evaluate(
+      async ({ projectRoot, ids }) => {
+        const { invoke } = await import("/src/renderer/lib/desktop/core.ts");
+        return invoke("manage_comment_files", {
+          projectRoot,
+          selection: [{ path: "c/moved.pdf", disconnected: false, ids }],
+          author: "all",
+          action: "relink",
+          target: "notes.txt",
+          preview: true,
+        });
+      },
+      { projectRoot: project, ids: relinked.map((comment) => comment.id) },
+    ),
+    /PDF comments can only be reconnected to a PDF/,
+  );
+  await manager.getByRole("button", { name: "Close", exact: true }).click();
+  await main.evaluate(async () => {
+    const { useDocumentStore } = await import(
+      "/src/renderer/stores/document-store.ts"
+    );
+    await useDocumentStore.getState().refreshFiles?.();
+    useDocumentStore.getState().setActiveFile("c/moved.pdf");
+  });
+  await expect(
+    main.locator("[data-pdf-comment-highlight]").first(),
+  ).toBeVisible();
+  await main.screenshot({
+    path: path.join(artifacts, "native-pdf-comment-relinked.png"),
+  });
   assert.deepEqual(errors, []);
   console.log(
-    "Native PDF comments, same-name isolation, immutable files, pop-out sharing, restart persistence and replacement disconnection passed.",
+    "Native PDF comments, resize undo/redo, selection badges, same-name isolation, immutable files, pop-out sharing, restart persistence, replacement disconnection, and relinking to a moved or revised PDF passed.",
   );
 } catch (error) {
   if (app)

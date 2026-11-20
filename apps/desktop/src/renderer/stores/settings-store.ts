@@ -29,6 +29,7 @@ import {
   type LibraryPrompt,
 } from "@/lib/prompt-library";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
+import { RETIRED_AGENT_MD } from "@/lib/retired-agent-md";
 import {
   DEFAULT_REVIEWER_AGENT_PROMPT,
   PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
@@ -57,6 +58,7 @@ import {
   normalizeKeyboardShortcutOverrides,
 } from "@/lib/keyboard-shortcuts";
 
+export type MarkdownMathEngine = "katex" | "mathjax";
 export type CompilerBackend = "tectonic" | "latexmk";
 export type EditorCommentFilter = "all" | "human" | "agent";
 export type ConcreteCompilerEngine = "pdflatex" | "xelatex" | "lualatex";
@@ -165,6 +167,7 @@ export interface SettingsState {
   setSpellCheck: (enabled: boolean) => void;
   setSpellingLanguage: (language: SpellingLanguage) => void;
   learnSpellingWord: (word: string) => void;
+  removeSpellingWord: (word: string) => void;
   showEditorMinimap: boolean;
   setShowEditorMinimap: (visible: boolean) => void;
   editorMinimapLayers: MinimapLayers;
@@ -179,6 +182,11 @@ export interface SettingsState {
   editorCommentsPanelOpenByProject: Record<string, boolean>;
   editorCommentFilterByProject: Record<string, EditorCommentFilter>;
   markdownLoadTyporaThemes: boolean;
+  defaultMarkdownMathEngine: MarkdownMathEngine;
+  markdownMathEnginesByFile: Record<string, MarkdownMathEngine>;
+  recentMarkdownThemePaths: string[]; // Most recent first, used for eviction.
+  recentMarkdownThemeOrder: string[]; // Stable display order.
+  recordRecentMarkdownTheme: (path: string) => void;
   markdownThemeDirectory: string | null;
   markdownSeparateLightDarkThemes: boolean;
   markdownPreviewTheme: string;
@@ -233,11 +241,25 @@ export interface SettingsState {
   setEditorFontSize: (fontSize: number) => void;
   setEditorProblemsPanelOpen: (projectKey: string, open: boolean) => void;
   setEditorCommentsPanelOpen: (projectKey: string, open: boolean) => void;
+  setEditorInfoBar: (
+    projectKey: string,
+    bar: "problems" | "comments" | null,
+  ) => void;
   setEditorCommentFilter: (
     projectKey: string,
     filter: EditorCommentFilter,
   ) => void;
   setMarkdownLoadTyporaThemes: (enabled: boolean) => void;
+  setDefaultMarkdownMathEngine: (engine: MarkdownMathEngine) => void;
+  getMarkdownMathEngineForFile: (
+    projectRoot: string | null,
+    fileId: string | null,
+  ) => MarkdownMathEngine;
+  setMarkdownMathEngineForFile: (
+    projectRoot: string,
+    fileId: string,
+    engine: MarkdownMathEngine,
+  ) => void;
   setMarkdownThemeDirectory: (directory: string | null) => void;
   setMarkdownSeparateLightDarkThemes: (enabled: boolean) => void;
   setMarkdownPreviewTheme: (theme: string) => void;
@@ -290,7 +312,7 @@ function normalizeCompilerEngine(value: unknown): CompilerEngine {
   return "xelatex";
 }
 
-function getCompilerChoiceKey(projectRoot: string, rootFileId: string): string {
+function getProjectFileKey(projectRoot: string, rootFileId: string): string {
   return JSON.stringify([projectRoot, rootFileId]);
 }
 
@@ -320,6 +342,39 @@ function normalizeCompilerChoicesByRoot(
   return result;
 }
 
+function normalizeRecentMarkdownThemes(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.filter(
+        (path): path is string => typeof path === "string" && path.length > 0,
+      ),
+    ),
+  ].slice(0, 5);
+}
+
+function normalizeRecentMarkdownThemeOrder(
+  order: unknown,
+  recent: unknown,
+): string[] {
+  const paths = normalizeRecentMarkdownThemes(recent);
+  const kept = normalizeRecentMarkdownThemes(order).filter((path) =>
+    paths.includes(path),
+  );
+  return [...kept, ...paths.filter((path) => !kept.includes(path))];
+}
+
+function normalizeMarkdownMathEngines(
+  value: unknown,
+): Record<string, MarkdownMathEngine> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([, engine]) => engine === "katex" || engine === "mathjax",
+    ),
+  );
+}
+
 function normalizeBooleanMap(value: unknown): Record<string, boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(
@@ -339,7 +394,7 @@ function normalizeScrollSyncByProject(
   );
 }
 
-function buildInitialCompilerChoice(
+export function buildInitialCompilerChoice(
   backend: CompilerBackend,
   engine: CompilerEngine,
   detectedEngine?: ConcreteCompilerEngine | null,
@@ -391,8 +446,12 @@ function normalizeAgentExecutionMode(
   return fallback;
 }
 
+// Only instructions the user wrote are saved. Nothing saved, or a saved copy
+// of an earlier default, means the current default.
 function normalizeGlobalAgentPrompt(value: unknown): string {
-  return typeof value === "string" ? value : DEFAULT_AGENT_MD;
+  return typeof value === "string" && !RETIRED_AGENT_MD.includes(value)
+    ? value
+    : DEFAULT_AGENT_MD;
 }
 
 function normalizeReviewerAgentPrompt(value: unknown): string {
@@ -531,6 +590,10 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
         editorCommentsPanelOpenByProject?: Record<string, boolean>;
         editorCommentFilterByProject?: Record<string, EditorCommentFilter>;
         markdownLoadTyporaThemes?: boolean;
+        defaultMarkdownMathEngine?: unknown;
+        markdownMathEnginesByFile?: unknown;
+        recentMarkdownThemePaths?: unknown;
+        recentMarkdownThemeOrder?: unknown;
         markdownThemeDirectory?: string | null;
         markdownPreviewThemePath?: string | null;
         markdownSeparateLightDarkThemes?: boolean;
@@ -681,6 +744,18 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
     markdownLoadTyporaThemes: normalizeBoolean(
       persisted?.markdownLoadTyporaThemes,
       true,
+    ),
+    recentMarkdownThemePaths: normalizeRecentMarkdownThemes(
+      persisted?.recentMarkdownThemePaths,
+    ),
+    recentMarkdownThemeOrder: normalizeRecentMarkdownThemeOrder(
+      persisted?.recentMarkdownThemeOrder,
+      persisted?.recentMarkdownThemePaths,
+    ),
+    defaultMarkdownMathEngine:
+      persisted?.defaultMarkdownMathEngine === "mathjax" ? "mathjax" : "katex",
+    markdownMathEnginesByFile: normalizeMarkdownMathEngines(
+      persisted?.markdownMathEnginesByFile,
     ),
     markdownThemeDirectory: normalizeOptionalPath(
       persisted?.markdownThemeDirectory,
@@ -847,6 +922,10 @@ export const useSettingsStore = create<SettingsState>()(
         set((state) => ({
           spellingWords: normalizeSpellingWords([...state.spellingWords, word]),
         })),
+      removeSpellingWord: (word) =>
+        set((state) => ({
+          spellingWords: state.spellingWords.filter((entry) => entry !== word),
+        })),
       showEditorMinimap: true,
       setShowEditorMinimap: (visible) => set({ showEditorMinimap: visible }),
       editorMinimapLayers: DEFAULT_MINIMAP_LAYERS,
@@ -868,6 +947,26 @@ export const useSettingsStore = create<SettingsState>()(
       editorCommentsPanelOpenByProject: {},
       editorCommentFilterByProject: {},
       markdownLoadTyporaThemes: true,
+      defaultMarkdownMathEngine: "katex",
+      markdownMathEnginesByFile: {},
+      recentMarkdownThemePaths: [],
+      recentMarkdownThemeOrder: [],
+      recordRecentMarkdownTheme: (path) => {
+        if (!path || get().recentMarkdownThemePaths[0] === path) return;
+        set((state) => {
+          const recentMarkdownThemePaths = normalizeRecentMarkdownThemes([
+            path,
+            ...state.recentMarkdownThemePaths,
+          ]);
+          return {
+            recentMarkdownThemePaths,
+            recentMarkdownThemeOrder: normalizeRecentMarkdownThemeOrder(
+              state.recentMarkdownThemeOrder,
+              recentMarkdownThemePaths,
+            ),
+          };
+        });
+      },
       markdownThemeDirectory: null,
       markdownSeparateLightDarkThemes: true,
       markdownPreviewTheme: GITHUB_LIGHT_MARKDOWN_THEME_ID,
@@ -890,15 +989,13 @@ export const useSettingsStore = create<SettingsState>()(
       setCompilerEngine: (engine) =>
         set({ compilerEngine: normalizeCompilerEngine(engine) }),
       getCompilerChoiceForRoot: (projectRoot, rootFileId) =>
-        get().compilerChoicesByRoot[
-          getCompilerChoiceKey(projectRoot, rootFileId)
-        ],
+        get().compilerChoicesByRoot[getProjectFileKey(projectRoot, rootFileId)],
       initializeCompilerChoiceForRoot: (
         projectRoot,
         rootFileId,
         detectedEngine,
       ) => {
-        const key = getCompilerChoiceKey(projectRoot, rootFileId);
+        const key = getProjectFileKey(projectRoot, rootFileId);
         const existing = get().compilerChoicesByRoot[key];
         if (existing) return existing;
 
@@ -917,7 +1014,7 @@ export const useSettingsStore = create<SettingsState>()(
         return choice;
       },
       setCompilerChoiceForRoot: (projectRoot, rootFileId, choice) => {
-        const key = getCompilerChoiceKey(projectRoot, rootFileId);
+        const key = getProjectFileKey(projectRoot, rootFileId);
         const normalized = normalizeRootCompilerChoice(choice);
         if (!normalized) return;
         set((current) => ({
@@ -1054,6 +1151,17 @@ export const useSettingsStore = create<SettingsState>()(
             [projectKey]: open,
           },
         })),
+      setEditorInfoBar: (projectKey, bar) =>
+        set((state) => ({
+          editorProblemsPanelOpenByProject: {
+            ...state.editorProblemsPanelOpenByProject,
+            [projectKey]: bar === "problems",
+          },
+          editorCommentsPanelOpenByProject: {
+            ...state.editorCommentsPanelOpenByProject,
+            [projectKey]: bar === "comments",
+          },
+        })),
       setEditorCommentFilter: (projectKey, filter) =>
         set((state) => ({
           editorCommentFilterByProject: {
@@ -1063,6 +1171,26 @@ export const useSettingsStore = create<SettingsState>()(
         })),
       setMarkdownLoadTyporaThemes: (enabled) =>
         set({ markdownLoadTyporaThemes: Boolean(enabled) }),
+      setDefaultMarkdownMathEngine: (engine) =>
+        set({
+          defaultMarkdownMathEngine: engine === "mathjax" ? "mathjax" : "katex",
+        }),
+      getMarkdownMathEngineForFile: (projectRoot, fileId) =>
+        projectRoot && fileId
+          ? (get().markdownMathEnginesByFile[
+              getProjectFileKey(projectRoot, fileId)
+            ] ?? get().defaultMarkdownMathEngine)
+          : get().defaultMarkdownMathEngine,
+      setMarkdownMathEngineForFile: (projectRoot, fileId, engine) => {
+        if (!projectRoot || !fileId) return;
+        set((current) => ({
+          markdownMathEnginesByFile: {
+            ...current.markdownMathEnginesByFile,
+            [getProjectFileKey(projectRoot, fileId)]:
+              engine === "mathjax" ? "mathjax" : "katex",
+          },
+        }));
+      },
       setMarkdownThemeDirectory: (directory) =>
         set({ markdownThemeDirectory: normalizeOptionalPath(directory) }),
       setMarkdownSeparateLightDarkThemes: (enabled) =>
@@ -1132,6 +1260,11 @@ export const useSettingsStore = create<SettingsState>()(
       name: "catalex-settings",
       version: 27,
       migrate: migrateSettingsState,
+      partialize: (state) => {
+        if (state.globalAgentPrompt !== DEFAULT_AGENT_MD) return state;
+        const { globalAgentPrompt: _default, ...saved } = state;
+        return saved as typeof state;
+      },
       merge: (persisted, current) => {
         const saved = persisted as
           | (Partial<SettingsState> & { skippedUpdateVersion?: unknown })
@@ -1144,6 +1277,23 @@ export const useSettingsStore = create<SettingsState>()(
           ...saved,
           reviewerAgentPrompt: normalizeReviewerAgentPrompt(
             saved?.reviewerAgentPrompt,
+          ),
+          recentMarkdownThemePaths: normalizeRecentMarkdownThemes(
+            saved?.recentMarkdownThemePaths,
+          ),
+          recentMarkdownThemeOrder: normalizeRecentMarkdownThemeOrder(
+            saved?.recentMarkdownThemeOrder,
+            saved?.recentMarkdownThemePaths,
+          ),
+          defaultMarkdownMathEngine:
+            saved?.defaultMarkdownMathEngine === "mathjax"
+              ? "mathjax"
+              : "katex",
+          markdownMathEnginesByFile: normalizeMarkdownMathEngines(
+            saved?.markdownMathEnginesByFile,
+          ),
+          globalAgentPrompt: normalizeGlobalAgentPrompt(
+            saved?.globalAgentPrompt,
           ),
           promptLibrary: normalizePromptLibrary(saved?.promptLibrary),
           keepMiniPromptsOpen: normalizeBoolean(

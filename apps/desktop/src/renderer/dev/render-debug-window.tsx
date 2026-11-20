@@ -12,6 +12,15 @@ export async function renderDebugWindow(
     root.render(<ReviewerWorkspaceHarness />);
     return;
   }
+  if (debugMode === "project-navigation") {
+    const { initializeProjectNavigationHarness } = await import(
+      "./harnesses/project-navigation-harness"
+    );
+    initializeProjectNavigationHarness();
+    const { App } = await import("../App");
+    root.render(<App />);
+    return;
+  }
   if (debugMode === "updater") {
     const { UpdaterHarness } = await import("./harnesses/updater-harness");
     root.render(<UpdaterHarness />);

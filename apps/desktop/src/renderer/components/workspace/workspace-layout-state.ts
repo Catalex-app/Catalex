@@ -60,6 +60,20 @@ export function resolveFileWorkspacePanes({
   return [view];
 }
 
+export const WORKSPACE_SPLIT_HANDLE_WIDTH = 8;
+export const WORKSPACE_PANEL_MIN_WIDTH = 280;
+
+/** Minimum split pane size, in percent of the available width. */
+export function getSplitMinSize(availableWidth: number) {
+  // Share the available space equally if the viewport temporarily falls
+  // below the space required by the two panes.
+  return (
+    (WORKSPACE_PANEL_MIN_WIDTH /
+      Math.max(availableWidth, 2 * WORKSPACE_PANEL_MIN_WIDTH)) *
+    100
+  );
+}
+
 /** The caller supplies physical column order and its saved split ratio. */
 export function layoutWorkspaceColumns(
   visible: readonly boolean[],

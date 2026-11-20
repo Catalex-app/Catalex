@@ -10,6 +10,8 @@ vi.mock("@/components/ui/tooltip", () => ({
 vi.mock("@/stores/project-store", async () => {
   const { create } = await import("zustand");
   return {
+    MIN_PROJECT_SIDEBAR_WIDTH: 200,
+    MAX_PROJECT_SIDEBAR_WIDTH: 420,
     useProjectStore: create((set) => ({
       sidebarWidthsByProject: {},
       setProjectSidebarWidth: (path: string, width: number | null) =>
@@ -57,10 +59,11 @@ it.each([
     key(side === "right" ? "ArrowRight" : "ArrowLeft");
     expect(panel.style.width).toBe("240px");
     key(side === "right" ? "ArrowRight" : "ArrowLeft");
-    expect(panel.style.width).toBe("240px");
+    expect(panel.style.width).toBe("230px");
     key("End");
     expect(panel.style.width).toBe("420px");
     key("Home");
+    expect(panel.style.width).toBe("200px");
     separator.setPointerCapture = vi.fn();
     separator.releasePointerCapture = vi.fn();
     const pointer = (type: string, clientX: number) =>
@@ -71,10 +74,10 @@ it.each([
       );
     pointer("pointerdown", 500);
     pointer("pointermove", side === "right" ? 440 : 560);
-    expect(panel.style.width).toBe("300px");
+    expect(panel.style.width).toBe("260px");
     pointer("pointerup", side === "right" ? 440 : 560);
     expect(useProjectStore.getState().sidebarWidthsByProject["/paper"]).toBe(
-      300,
+      260,
     );
     key("Enter");
     expect(toggle).toHaveBeenCalledOnce();

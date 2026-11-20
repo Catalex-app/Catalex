@@ -1,12 +1,17 @@
+import {
+  beginProjectOpen,
+  updateProjectScreen,
+} from "@/lib/project-navigation";
 import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 import { rebaseDocumentEdit } from "@/lib/rebase-document-edit";
 import { connectPanelDocumentView } from "@/lib/panel-document-view";
 import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 import type { PdfSource } from "@/lib/mupdf/pdf-source";
 import { normalizeDocumentText, encodeDocumentText } from "@/lib/document-text";
-import type { ChatContextBadge } from "@/lib/chat-context";
+import type { ChatContextBadge, PdfSelectionAnchor } from "@/lib/chat-context";
 import type { PromptDiagnosticSnapshot } from "@/lib/prompt-library";
 import type { CompileDiagnostic } from "@/lib/latex-compiler";
+import { texIncludeClosure } from "@/lib/latex-includes";
 import { create } from "zustand";
 import { useSettingsStore } from "@/stores/settings-store";
 import { toast } from "sonner";
@@ -33,7 +38,11 @@ import {
 } from "@/lib/project-files";
 import { useHistoryStore } from "@/stores/history-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import { useProjectStore } from "@/stores/project-store";
+import {
+  DEFAULT_LATEX_PROJECT_OPTIONS,
+  type LatexProjectOptions,
+  useProjectStore,
+} from "@/stores/project-store";
 import {
   clearDocCache,
   prepareForNewPdfRevision,
@@ -159,9 +168,13 @@ export interface DocumentState {
   promptDiagnostics: PromptDiagnosticSnapshot | null;
   commentSelectionContext: ChatContextBadge | null;
   setCommentSelectionContext: (context: ChatContextBadge | null) => void;
+  markdownSelectionContext: ChatContextBadge | null;
+  setMarkdownSelectionContext: (context: ChatContextBadge | null) => void;
   pdfSelectionContext: ChatContextBadge | null;
+  pdfSelectionAnchor: PdfSelectionAnchor | null;
   setPdfSelectionContext: (
     context: DocumentState["pdfSelectionContext"],
+    anchor?: PdfSelectionAnchor,
   ) => void;
   selectionPreviewRange: {
     fileId: string;
@@ -169,6 +182,7 @@ export interface DocumentState {
     end: number;
   } | null;
   jumpToPosition: number | null;
+  jumpToPositionHighlight: boolean;
   jumpToSelectionRange: { start: number; end: number } | null;
   isThreadOpen: boolean;
   /** Bumped whenever PDF bytes change — triggers re-render without storing bytes in state. */
@@ -205,7 +219,7 @@ export interface DocumentState {
   setSelectionPreviewRange: (
     range: { fileId: string; start: number; end: number } | null,
   ) => void;
-  requestJumpToPosition: (position: number) => void;
+  requestJumpToPosition: (position: number, highlight?: boolean) => void;
   requestJumpToSelectionRange: (range: { start: number; end: number }) => void;
   clearJumpRequest: () => void;
   setThreadOpen: (open: boolean) => void;
@@ -296,6 +310,9 @@ export interface DocumentState {
       pendingReviewPaths?: readonly string[];
     },
   ) => Promise<void>;
+  /** Bring the saved source view up to date after a review decision wrote
+   * these source files while the draft stays open. */
+  refreshSourceViewSnapshot: (changedPaths: readonly string[]) => Promise<void>;
   /** Load content for a file that was skipped during project open (large file). */
   loadFileContent: (id: string) => Promise<void>;
 
@@ -419,16 +436,93 @@ function getTexRootMetadata(file: ProjectFile) {
 }
 
 /**
+ * Choose the project's compilable root: a visible .tex file with
+ * `\documentclass`. With several roots, prefer one that includes
+ * `includedFile`, then `main.tex` or `document.tex`, then the first.
+ */
+export function resolveProjectTexRoot(
+  files: ProjectFile[],
+  includedFile?: ProjectFile,
+): ProjectFile | undefined {
+  const roots = files.filter(
+    (f) =>
+      f.type === "tex" &&
+      !hasHiddenDirectory(f.relativePath) &&
+      !!f.content &&
+      getTexRootMetadata(f).hasDocumentClass,
+  );
+  if (roots.length <= 1) return roots[0];
+  const preferred = (candidates: ProjectFile[]) =>
+    candidates.find(
+      (f) => f.name === "main.tex" || f.name === "document.tex",
+    ) ?? candidates[0];
+  if (includedFile) {
+    // Only projects with several roots pay for walking their include graphs.
+    const including = roots.filter((root) =>
+      texIncludeClosure(root, files).has(includedFile.id),
+    );
+    if (including.length > 0) return preferred(including);
+  }
+  return preferred(roots);
+}
+
+export function getLatexProjectOptions(): LatexProjectOptions {
+  const root = (
+    storeRef?.getState() ?? getPanelWindowSession()?.document.getState()
+  )?.projectRoot;
+  return (
+    (root && useProjectStore.getState().latexOptionsByProject[root]) ||
+    DEFAULT_LATEX_PROJECT_OPTIONS
+  );
+}
+
+/** An explicit project main file wins; otherwise detect within its compilation folder. */
+export function resolveTexRoot(fileId: string, files: ProjectFile[]): string {
+  const options = getLatexProjectOptions();
+  if (options.mainFile) return options.mainFile;
+  return resolveAutomaticTexRoot(fileId, files, options.rootFolder);
+}
+
+export function resolveAutomaticTexRoot(
+  fileId: string,
+  files: ProjectFile[],
+  rootFolder = "",
+): string {
+  if (rootFolder)
+    files = files.filter((file) =>
+      file.relativePath.startsWith(`${rootFolder}/`),
+    );
+  const resolved = resolveDetectedTexRoot(fileId, files);
+  if (
+    files.some(
+      (file) =>
+        file.id === resolved &&
+        file.type === "tex" &&
+        !hasHiddenDirectory(file.relativePath),
+    )
+  )
+    return resolved;
+  return (
+    resolveProjectTexRoot(files)?.id ??
+    files.find(
+      (file) => file.type === "tex" && !hasHiddenDirectory(file.relativePath),
+    )?.id ??
+    ""
+  );
+}
+
+/**
  * Resolve the root .tex file for compilation.
  *
  * Priority order:
  * 1. `% !TEX root = <file>` magic comment in the first 20 lines of the active file
  * 2. The file itself, if it contains `\documentclass`
- * 3. `main.tex` or `document.tex` that contains `\documentclass`
- * 4. Any other .tex file in the project that contains `\documentclass`
- * 5. Fallback: the active file itself
+ * 3. A root that includes the file, preferring `main.tex` or `document.tex`
+ * 4. `main.tex` or `document.tex` that contains `\documentclass`
+ * 5. Any other .tex file in the project that contains `\documentclass`
+ * 6. Fallback: the active file itself
  */
-export function resolveTexRoot(fileId: string, files: ProjectFile[]): string {
+function resolveDetectedTexRoot(fileId: string, files: ProjectFile[]): string {
   const file = files.find((f) => f.id === fileId);
   if (!file || file.type !== "tex" || !file.content) return fileId;
 
@@ -455,30 +549,8 @@ export function resolveTexRoot(fileId: string, files: ProjectFile[]): string {
     return fileId;
   }
 
-  // 3. Look for main.tex or document.tex with \documentclass
-  const wellKnown = files.find(
-    (f) =>
-      (f.name === "main.tex" || f.name === "document.tex") &&
-      f.type === "tex" &&
-      !hasHiddenDirectory(f.relativePath) &&
-      f.content &&
-      getTexRootMetadata(f).hasDocumentClass,
-  );
-  if (wellKnown) return wellKnown.id;
-
-  // 4. Any .tex file with \documentclass
-  const anyRoot = files.find(
-    (f) =>
-      f.type === "tex" &&
-      f.id !== fileId &&
-      !hasHiddenDirectory(f.relativePath) &&
-      f.content &&
-      getTexRootMetadata(f).hasDocumentClass,
-  );
-  if (anyRoot) return anyRoot.id;
-
-  // 5. Fallback: the active file itself
-  return fileId;
+  // 3-6. Another root in the project, else the active file itself
+  return resolveProjectTexRoot(files, file)?.id ?? fileId;
 }
 
 /** Re-key the external PDF bytes cache when a file is renamed/moved. */
@@ -741,6 +813,17 @@ async function moveDocumentPath(
       compileDiagnosticsCache: remapCache(state.compileDiagnosticsCache),
       lastCompiledGenerations: remapCache(state.lastCompiledGenerations),
     }));
+    const options = useProjectStore.getState().latexOptionsByProject[root];
+    if (options) {
+      const rootFolder = folder
+        ? remap(options.rootFolder)
+        : options.rootFolder;
+      const mainFile = options.mainFile ? remap(options.mainFile) : null;
+      useProjectStore.getState().setLatexProjectOptions(root, {
+        rootFolder,
+        mainFile,
+      });
+    }
     const recent = useProjectStore
       .getState()
       .recentProjects.find((project) => project.path === root);
@@ -930,10 +1013,13 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   outlineScrollPosition: null,
   selectionRange: null,
   promptDiagnostics: null,
+  markdownSelectionContext: null,
   pdfSelectionContext: null,
+  pdfSelectionAnchor: null,
   commentSelectionContext: null,
   selectionPreviewRange: null,
   jumpToPosition: null,
+  jumpToPositionHighlight: false,
   jumpToSelectionRange: null,
   isThreadOpen: false,
   pdfRevision: 0,
@@ -960,7 +1046,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     openingProject = true;
     let pendingLease: string | null = null;
     let reviewerOpened = false;
+    let finishOpening = () => {};
+    const rowPath = rootPath;
     try {
+      finishOpening = beginProjectOpen(rowPath, role);
       log.info(`Opening ${role} project: ${rootPath}`);
       if (get().projectRoot && !(await get().closeProject()))
         throw new Error("The current project could not be paused and saved.");
@@ -1012,36 +1101,46 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
 
       await restoreProjectChats(rootPath, role);
       clearPdfBytesCache();
-      set({
-        projectRoot: rootPath,
-        projectRole: role,
-        agentWorkspaceSessionId: null,
-        agentWorkspaceRoot: null,
-        isAgentWorkspaceReadOnly: false,
-        sourceViewSnapshot: null,
-        files: projectFiles,
-        folders: fsFolders,
-        activeFileId: initialFile?.id || projectFiles[0]?.id || "",
-        openFileIds: initialFile?.id
-          ? [initialFile.id]
-          : projectFiles[0]?.id
-            ? [projectFiles[0].id]
-            : [],
-        pdfRevision: 0,
-        compileError: null,
-        compileErrorCache: new Map(),
-        compileDiagnosticsCache: new Map(),
-        lastCompiledGenerations: new Map(),
-        initialized: true,
-        cursorPosition: 0,
-        outlineScrollPosition: null,
-        selectionRange: null,
-        pdfSelectionContext: null,
-        commentSelectionContext: null,
-        selectionPreviewRange: null,
-        jumpToPosition: null,
-        jumpToSelectionRange: null,
-      });
+      await updateProjectScreen(
+        "open",
+        () => {
+          set({
+            projectRoot: rootPath,
+            projectRole: role,
+            agentWorkspaceSessionId: null,
+            agentWorkspaceRoot: null,
+            isAgentWorkspaceReadOnly: false,
+            sourceViewSnapshot: null,
+            files: projectFiles,
+            folders: fsFolders,
+            activeFileId: initialFile?.id || projectFiles[0]?.id || "",
+            openFileIds: initialFile?.id
+              ? [initialFile.id]
+              : projectFiles[0]?.id
+                ? [projectFiles[0].id]
+                : [],
+            pdfRevision: 0,
+            compileError: null,
+            compileErrorCache: new Map(),
+            compileDiagnosticsCache: new Map(),
+            lastCompiledGenerations: new Map(),
+            initialized: true,
+            cursorPosition: 0,
+            outlineScrollPosition: null,
+            selectionRange: null,
+            markdownSelectionContext: null,
+            pdfSelectionContext: null,
+            pdfSelectionAnchor: null,
+            commentSelectionContext: null,
+            selectionPreviewRange: null,
+            jumpToPosition: null,
+            jumpToPositionHighlight: false,
+            jumpToSelectionRange: null,
+          });
+        },
+        rowPath,
+        role,
+      );
 
       // Initialize history system early so snapshots work before the panel is opened
       const historyStore = useHistoryStore.getState();
@@ -1061,6 +1160,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       activeProjectLease = pendingLease;
       pendingLease = null;
     } finally {
+      finishOpening();
       openingProject = false;
       if (pendingLease)
         await invoke("desktop:project:release", { token: pendingLease });
@@ -1088,8 +1188,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       await invoke("desktop:project:release", { token: activeProjectLease });
       activeProjectLease = null;
     }
-    if (get().projectRole === "reviewer")
-      await invoke("desktop:reviewer:leave");
+    const closingRole = get().projectRole;
+    if (closingRole === "reviewer") await invoke("desktop:reviewer:leave");
     cancelAutoSave();
     clearDocCache();
     clearScrollPositionCache();
@@ -1097,32 +1197,42 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     clearEditorStateCache();
     clearCommentDocumentModels();
     clearPdfBytesCache();
-    set({
-      projectRoot: null,
-      projectRole: "author",
-      agentWorkspaceSessionId: null,
-      agentWorkspaceRoot: null,
-      isAgentWorkspaceReadOnly: false,
-      sourceViewSnapshot: null,
-      files: [],
-      folders: [],
-      activeFileId: "",
-      openFileIds: [],
-      pdfRevision: 0,
-      compileError: null,
-      compileErrorCache: new Map(),
-      compileDiagnosticsCache: new Map(),
-      lastCompiledGenerations: new Map(),
-      cursorPosition: 0,
-      outlineScrollPosition: null,
-      selectionRange: null,
-      pdfSelectionContext: null,
-      commentSelectionContext: null,
-      selectionPreviewRange: null,
-      jumpToPosition: null,
-      jumpToSelectionRange: null,
-      initialized: false,
-    });
+    await updateProjectScreen(
+      "close",
+      () => {
+        set({
+          projectRoot: null,
+          projectRole: "author",
+          agentWorkspaceSessionId: null,
+          agentWorkspaceRoot: null,
+          isAgentWorkspaceReadOnly: false,
+          sourceViewSnapshot: null,
+          files: [],
+          folders: [],
+          activeFileId: "",
+          openFileIds: [],
+          pdfRevision: 0,
+          compileError: null,
+          compileErrorCache: new Map(),
+          compileDiagnosticsCache: new Map(),
+          lastCompiledGenerations: new Map(),
+          cursorPosition: 0,
+          outlineScrollPosition: null,
+          selectionRange: null,
+          markdownSelectionContext: null,
+          pdfSelectionContext: null,
+          pdfSelectionAnchor: null,
+          commentSelectionContext: null,
+          selectionPreviewRange: null,
+          jumpToPosition: null,
+          jumpToPositionHighlight: false,
+          jumpToSelectionRange: null,
+          initialized: false,
+        });
+      },
+      projectRoot,
+      closingRole,
+    );
     // All tabs have been saved under the old project before clearing the workspace.
     useAgentChatStore.getState().restoreProjectTabs(null);
     return true;
@@ -1153,7 +1263,9 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         ? s.openFileIds
         : [...s.openFileIds, id],
       selectionRange: null,
+      markdownSelectionContext: null,
       pdfSelectionContext: null,
+      pdfSelectionAnchor: null,
       commentSelectionContext: null,
       selectionPreviewRange: null,
       ...(pdfRootChanged ? { pdfRevision: s.pdfRevision + 1 } : {}),
@@ -1166,6 +1278,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           state.projectRoot,
           id,
           state.projectRole,
+        );
+      if (selected)
+        useProjectStore.getState().recordRecentFileSelection(
+          state.projectRoot,
+          id,
+          state.files.map((file) => file.id),
         );
     }
   },
@@ -1218,29 +1336,53 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   setSelectionRange: (range) =>
     set({
       selectionRange: range,
+      markdownSelectionContext: null,
       pdfSelectionContext: null,
+      pdfSelectionAnchor: null,
       commentSelectionContext: null,
     }),
-  setPdfSelectionContext: (pdfSelectionContext) =>
+  setMarkdownSelectionContext: (markdownSelectionContext) =>
+    set({
+      markdownSelectionContext,
+      ...(markdownSelectionContext
+        ? {
+            selectionRange: null,
+            pdfSelectionContext: null,
+            pdfSelectionAnchor: null,
+            commentSelectionContext: null,
+          }
+        : {}),
+    }),
+  setPdfSelectionContext: (pdfSelectionContext, anchor) =>
     set({
       pdfSelectionContext,
-      ...(pdfSelectionContext ? { commentSelectionContext: null } : {}),
+      pdfSelectionAnchor: pdfSelectionContext ? (anchor ?? null) : null,
+      ...(pdfSelectionContext
+        ? { markdownSelectionContext: null, commentSelectionContext: null }
+        : {}),
     }),
   setCommentSelectionContext: (commentSelectionContext) =>
     set({
       commentSelectionContext,
       selectionRange: null,
+      markdownSelectionContext: null,
       pdfSelectionContext: null,
+      pdfSelectionAnchor: null,
     }),
 
   setSelectionPreviewRange: (range) => set({ selectionPreviewRange: range }),
 
-  requestJumpToPosition: (position) => set({ jumpToPosition: position }),
+  requestJumpToPosition: (position, highlight = false) =>
+    set({ jumpToPosition: position, jumpToPositionHighlight: highlight }),
 
   requestJumpToSelectionRange: (range) => set({ jumpToSelectionRange: range }),
 
   clearJumpRequest: () =>
-    set({ jumpToPosition: null, jumpToSelectionRange: null }),
+    set({
+      jumpToPosition: null,
+      jumpToPositionHighlight: false,
+      jumpToSelectionRange: null,
+    }),
 
   addFile: (file) => {
     const id = file.relativePath;
@@ -2725,6 +2867,64 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     }
   },
 
+  refreshSourceViewSnapshot: async (changedPaths) => {
+    const { projectRoot, agentWorkspaceRoot, sourceViewSnapshot } = get();
+    if (!projectRoot || !agentWorkspaceRoot || !sourceViewSnapshot)
+      throw new Error("The source view is not saved.");
+    if (changedPaths.length === 0) return;
+    const changed = new Set(
+      changedPaths.map((path) => path.replace(/\\/g, "/")),
+    );
+    const { files, folders } = await loadProjectTree(projectRoot);
+    const current = get();
+    const snapshot = current.sourceViewSnapshot;
+    if (
+      current.projectRoot !== projectRoot ||
+      current.agentWorkspaceRoot !== agentWorkspaceRoot ||
+      !snapshot
+    )
+      throw new Error("The workspace changed while the source view refreshed.");
+    // Written paths take their state on disk, including additions and
+    // deletions. Every other file keeps its entry untouched.
+    const known = new Map(
+      snapshot.files.map((file) => [file.relativePath, file]),
+    );
+    const onDisk = new Set(files.map((file) => file.relativePath));
+    const merged = [
+      ...files.map((file) =>
+        changed.has(file.relativePath)
+          ? file
+          : (known.get(file.relativePath) ?? file),
+      ),
+      ...snapshot.files.filter(
+        (file) =>
+          !onDisk.has(file.relativePath) && !changed.has(file.relativePath),
+      ),
+    ];
+    const ids = new Set(merged.map((file) => file.id));
+    set({
+      sourceViewSnapshot: {
+        ...snapshot,
+        files: merged,
+        folders: [
+          ...new Set([
+            ...folders,
+            ...merged.flatMap((file) => {
+              const parts = file.relativePath.split("/");
+              return parts
+                .slice(0, -1)
+                .map((_, index) => parts.slice(0, index + 1).join("/"));
+            }),
+          ]),
+        ],
+        activeFileId: ids.has(snapshot.activeFileId)
+          ? snapshot.activeFileId
+          : (merged[0]?.id ?? ""),
+        openFileIds: snapshot.openFileIds.filter((id) => ids.has(id)),
+      },
+    });
+  },
+
   loadFileContent: async (id) => {
     const state = get();
     const file = state.files.find((f) => f.id === id);
@@ -2835,4 +3035,39 @@ useDocumentStore.subscribe((state, previous) => {
     workspaceGeneration += 1;
     cancelAutoSave();
   }
+});
+
+// Compilation choices synchronize through the existing persisted project store.
+// Invalidate cached results and pending publication when another window changes them.
+useProjectStore.subscribe((state, previous) => {
+  if (getPanelWindowSession()) return;
+  const document = useDocumentStore.getState();
+  const root = document.projectRoot;
+  if (
+    !root ||
+    JSON.stringify(state.latexOptionsByProject[root]) ===
+      JSON.stringify(previous.latexOptionsByProject[root])
+  )
+    return;
+  clearPdfBytesCache();
+  useDocumentStore.setState({
+    files: [...document.files],
+    compileError: null,
+    compileErrorCache: new Map(),
+    compileDiagnosticsCache: new Map(),
+    lastCompiledGenerations: new Map(),
+    contentGeneration: document.contentGeneration + 1,
+    pdfRevision: document.pdfRevision + 1,
+    sourceViewSnapshot: document.sourceViewSnapshot
+      ? {
+          ...document.sourceViewSnapshot,
+          pdfBytesCache: new Map(),
+          currentPdfRootId: null,
+          compileError: null,
+          compileErrorCache: new Map(),
+          compileDiagnosticsCache: new Map(),
+          lastCompiledGenerations: new Map(),
+        }
+      : null,
+  });
 });

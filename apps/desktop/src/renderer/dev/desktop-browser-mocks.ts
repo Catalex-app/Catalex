@@ -1,3 +1,4 @@
+import { collectChatMatches } from "../../chat-message-search";
 import {
   remapCommentFiles,
   type CommentPathChange,
@@ -111,6 +112,19 @@ function chatCheckpointCommand(cmd: string, args: Record<string, any>) {
     )
       tab.messages.push(structuredClone(args.message));
     return tab.messages.length;
+  }
+  if (cmd === "desktop:chat:search") {
+    const messages =
+      previous?.tabs.find((tab: any) => tab.id === args.tabId)?.messages ?? [];
+    const results = collectChatMatches(args.query);
+    const complete = messages.every((message: any, index: number) =>
+      results.add(message, index),
+    );
+    return {
+      matches: results.matches,
+      total: messages.length,
+      truncated: !complete,
+    };
   }
   if (cmd === "desktop:chat:messages") {
     const tab = previous?.tabs.find((tab: any) => tab.id === args.tabId);
@@ -247,6 +261,8 @@ export function ensureDesktopBrowserMocks() {
         return { success: true, message: "Demo changes committed" };
       }
     }
+    if (cmd === "agent_app_instructions")
+      return `Demo app instructions for ${String(args?.provider)}.\nThe desktop app shows the text each provider gets.`;
     if (cmd === "check_codex_status" || cmd === "check_claude_status") {
       return {
         installed: true,
@@ -342,8 +358,8 @@ export function ensureDesktopBrowserMocks() {
           .files.find((file) => file.relativePath === newPath);
         if (!file)
           throw new Error("Choose an existing file inside this project.");
-        if (!/\.(tex|md|markdown|txt|bib|sty|cls|ltx|rnw|rmd)$/i.test(newPath))
-          throw new Error("Choose a supported text document.");
+        if (file.type === "image")
+          throw new Error("Choose a text document or a PDF.");
         if (files[newPath]?.length)
           throw new Error(
             "This file already has comments. Choose a file without comments.",
@@ -527,7 +543,9 @@ export function ensureDesktopBrowserMocks() {
           patch.before &&
           patch.after &&
           (patch.before.from !== patch.after.from ||
-            patch.before.to !== patch.after.to);
+            patch.before.to !== patch.after.to ||
+            JSON.stringify(patch.before.pdf) !==
+              JSON.stringify(patch.after.pdf));
         if (current && !rangeChange)
           for (const value of [patch.before, patch.after]) {
             if (value)
@@ -954,6 +972,7 @@ Making some problems
           "desktop:chat:checkpoint-load",
           "desktop:chat:checkpoint-save",
           "desktop:chat:messages",
+          "desktop:chat:search",
           "desktop:chat:append-review",
           "desktop:chat:fork",
           "desktop:chat:cancel-fork",

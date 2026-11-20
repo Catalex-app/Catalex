@@ -1,13 +1,26 @@
 import { pdfFileCommentRegions } from "./pdf-file-comments";
 import { canHandleEscape, consumeKey } from "@/lib/keyboard-events";
-import { COMMENT_SEARCH_NAVIGATE_EVENT } from "@/lib/workspace-events";
+import {
+  COMMENT_SEARCH_NAVIGATE_EVENT,
+  type CommentSearchNavigation,
+} from "@/lib/workspace-events";
 import {
   getActiveComment,
   setActiveComment,
   subscribeActiveComment,
 } from "../editor/active-comment";
 import { CommentRangeHandle } from "./comment-range-handle";
-import { pdfCommentEndpoint, pdfOffsetAtPoint } from "./pdf-comment-resize";
+import {
+  pdfCommentEndpoint,
+  pdfOffsetAtPoint,
+  pdfPageOffsetAtPoint,
+} from "./pdf-comment-resize";
+import type { PdfSource } from "@/lib/mupdf/pdf-source";
+import type { PdfTextPoint } from "@/lib/mupdf/pdf-comment-passage";
+import {
+  usePdfFileCommentResize,
+  type ResizePdfComment,
+} from "./use-pdf-file-comment-resize";
 import {
   resizeCommentRange,
   type CommentRange,
@@ -19,6 +32,7 @@ import {
   PDF_TEXT_GAP,
   pdfCommentVisibleText,
   normalizePdfCommentText as normalized,
+  sourceLineLookup,
 } from "./pdf-comment-text";
 import {
   PDF_COMMENT_LAYOUT_EVENT,
@@ -66,28 +80,6 @@ export interface PdfCommentTarget {
   pdfAnchor?: {
     page: number;
     rects: { x: number; y: number; width: number; height: number }[];
-  };
-}
-
-// Newline offsets are shared by all targets in this file for this calculation.
-function sourceLineLookup(content: string) {
-  const newlines: number[] = [];
-  for (
-    let at = content.indexOf("\n");
-    at !== -1;
-    at = content.indexOf("\n", at + 1)
-  ) {
-    newlines.push(at);
-  }
-  return (offset: number) => {
-    let low = 0;
-    let high = newlines.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (newlines[middle] < offset) low = middle + 1;
-      else high = middle;
-    }
-    return low + 1;
   };
 }
 
@@ -283,7 +275,7 @@ type PointMapper = (
   target: PdfCommentTarget,
   x: number,
   y: number,
-) => number | null;
+) => PdfTextPoint | null;
 const FocusContext = createContext<{
   preview: RangePreview;
   setPreview: (preview: RangePreview) => void;
@@ -294,7 +286,14 @@ const FocusContext = createContext<{
   isSelected?: (target: PdfCommentTarget) => boolean;
   select: (target: PdfCommentTarget, anchor: HTMLElement) => void;
   resize?: (target: PdfCommentTarget, range: CommentRange) => void;
+  fileResize: ReturnType<typeof usePdfFileCommentResize>;
 } | null>(null);
+
+const PdfCommentResizePageContext = createContext<number | null>(null);
+
+export function usePdfCommentResizePage() {
+  return useContext(PdfCommentResizePageContext);
+}
 
 export function useRevealPdfComment() {
   return useContext(FocusContext)?.reveal;
@@ -308,7 +307,11 @@ export function PdfCommentInteraction({
   requestedCommentId: externalRequestedId,
   requestRevision: externalRevision = 0,
   centerRequested: externalCenter = false,
+  onSearchNavigate,
+  searchActive = true,
   actionsFor,
+  pdfSource = null,
+  onResizePdf,
   fullWidth = false,
   onToggleFullWidth,
   children,
@@ -320,7 +323,11 @@ export function PdfCommentInteraction({
   requestedCommentId?: string | null;
   requestRevision?: number;
   centerRequested?: boolean;
+  onSearchNavigate?: (commentId: string | null, filePath: string) => void;
+  searchActive?: boolean;
   actionsFor: (target: PdfCommentTarget) => InlineCommentActions;
+  pdfSource?: PdfSource | null;
+  onResizePdf?: ResizePdfComment;
   fullWidth?: boolean;
   onToggleFullWidth?: () => void;
   children: ReactNode;
@@ -350,33 +357,41 @@ export function PdfCommentInteraction({
     return null;
   }, []);
   const surface = useRef<HTMLDivElement>(null);
+  const commentRequestRevision = useRef(0);
   const [searchRequest, setSearchRequest] = useState<{
     id: string;
+    filePath: string;
     revision: number;
+    fromSearch?: boolean;
   } | null>(null);
   useEffect(() => {
+    if (!searchActive) return;
     const navigate = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ filePath: string; commentId: string }>
-      ).detail;
-      if (
-        !surface.current?.parentElement?.getClientRects().length ||
-        !context?.targets.some(
-          (target) =>
-            target.filePath === detail.filePath &&
-            target.comment.id === detail.commentId,
+      const detail = (event as CustomEvent<CommentSearchNavigation>).detail;
+      if (!surface.current || !detail.pane?.contains(surface.current)) return;
+      if (detail.dismiss) {
+        if (
+          !searchRequest?.fromSearch ||
+          searchRequest.id !== detail.commentId ||
+          searchRequest.filePath !== detail.filePath
         )
-      )
+          return;
+        onSearchNavigate?.(null, detail.filePath);
+        setSearchRequest(null);
+        if (getActiveComment() === detail.commentId) setActiveComment(null);
         return;
-      setSearchRequest((previous) => ({
+      }
+      setSearchRequest({
         id: detail.commentId,
-        revision: (previous?.revision ?? 0) + 1,
-      }));
+        filePath: detail.filePath,
+        revision: ++commentRequestRevision.current,
+        fromSearch: true,
+      });
     };
     window.addEventListener(COMMENT_SEARCH_NAVIGATE_EVENT, navigate);
     return () =>
       window.removeEventListener(COMMENT_SEARCH_NAVIGATE_EVENT, navigate);
-  }, [context]);
+  }, [onSearchNavigate, searchActive, searchRequest]);
   useEffect(
     () => setSearchRequest(null),
     [externalRequestedId, externalRevision],
@@ -386,16 +401,20 @@ export function PdfCommentInteraction({
     ? `search:${searchRequest.revision}`
     : externalRevision;
   const centerRequested = Boolean(searchRequest) || externalCenter;
+  const showInEditor = editorVisible && !searchRequest?.fromSearch;
 
   const handledRequest = useRef<string | null>(null);
+  const locatedSearchRequest = useRef<string | null>(null);
   useEffect(() => {
     const requestKey = `${requestedCommentId}:${requestRevision}`;
     if (!requestedCommentId || handledRequest.current === requestKey) return;
     const target = context?.targets.find(
-      (target) => target.comment.id === requestedCommentId,
+      (target) =>
+        target.comment.id === requestedCommentId &&
+        (!searchRequest || target.filePath === searchRequest.filePath),
     );
     if (!target) return;
-    if (editorVisible) {
+    if (showInEditor) {
       handledRequest.current = requestKey;
       setActiveComment(requestedCommentId);
       context?.navigate(target);
@@ -428,6 +447,19 @@ export function PdfCommentInteraction({
         attributes: true,
         attributeFilter: ["data-pdf-comment-id"],
       });
+    if (
+      searchRequest?.fromSearch &&
+      onSearchNavigate &&
+      locatedSearchRequest.current !== requestKey &&
+      !Array.from(
+        surface.current?.querySelectorAll<HTMLElement>(
+          "[data-pdf-comment-id]",
+        ) ?? [],
+      ).some((anchor) => anchor.dataset.pdfCommentId === requestedCommentId)
+    ) {
+      locatedSearchRequest.current = requestKey;
+      onSearchNavigate(requestedCommentId, searchRequest.filePath);
+    }
     focusDraft();
     return () => observer.disconnect();
   }, [
@@ -435,6 +467,9 @@ export function PdfCommentInteraction({
     requestRevision,
     centerRequested,
     editorVisible,
+    searchRequest,
+    onSearchNavigate,
+    showInEditor,
     context,
   ]);
   const [layoutRequest, setLayoutRequest] = useState<{
@@ -443,6 +478,7 @@ export function PdfCommentInteraction({
   const selected =
     context?.targets.find((target) => target.comment.id === activeCommentId) ??
     null;
+  const fileResize = usePdfFileCommentResize(pdfSource, selected, onResizePdf);
   useEffect(() => {
     if (!selected) {
       setFocus(null);
@@ -566,7 +602,7 @@ export function PdfCommentInteraction({
           frame = requestAnimationFrame(scroll);
           return;
         }
-        if (editorVisible) context?.navigate(selected);
+        if (showInEditor) context?.navigate(selected);
         setLayoutRequest(null);
       };
       frame = requestAnimationFrame(scroll);
@@ -577,6 +613,7 @@ export function PdfCommentInteraction({
     layoutRequest,
     layoutAnimating,
     editorVisible,
+    showInEditor,
     selected,
     focus,
     context,
@@ -593,6 +630,7 @@ export function PdfCommentInteraction({
       if (canHandleEscape(event) && (selected || focus)) {
         consumeKey(event);
         setFocus(null);
+        setSearchRequest(null);
         setActiveComment(null);
         context?.clearSelection?.();
       }
@@ -628,24 +666,26 @@ export function PdfCommentInteraction({
     surface.current?.querySelector<HTMLElement>("[data-pdf-scroll-content]") ??
     surface.current;
   useLayoutEffect(() => {
-    if (!focus || editorVisible || !host) return;
+    if (!focus || showInEditor || !host) return;
     let frame = 0;
     const measure = () => {
-      const block = surface.current?.querySelector<HTMLElement>(
-        `[data-pdf-comment-page="${focus.page}"] [data-testid="pdf-comment-focus-box"]`,
+      const id = focus.target.comment.id;
+      const layer = surface.current?.querySelector<HTMLElement>(
+        `[data-pdf-comment-page="${focus.page}"]`,
       );
+      const block = Array.from(
+        layer?.querySelectorAll<HTMLElement>(
+          '[data-testid="pdf-comment-focus-box"]',
+        ) ?? [],
+      ).find((element) => element.dataset.commentId === id);
+      const findHighlight = (root: HTMLElement | null | undefined) =>
+        Array.from(
+          root?.querySelectorAll<HTMLElement>("[data-pdf-comment-id]") ?? [],
+        ).find((element) => element.dataset.pdfCommentId === id);
       const anchor =
         block ??
-        [
-          ...(surface.current?.querySelectorAll<HTMLElement>(
-            "[data-pdf-comment-id]",
-          ) ?? []),
-        ].find(
-          (element) =>
-            element.dataset.pdfCommentId === focus.target.comment.id &&
-            element.closest<HTMLElement>("[data-pdf-comment-page]")?.dataset
-              .pdfCommentPage === focus.page,
-        ) ??
+        findHighlight(layer) ??
+        (focus.target.comment.pdf ? findHighlight(surface.current) : null) ??
         focus.anchor;
       const page = anchor.closest<HTMLElement>("[data-page-number]");
       const viewport = surface.current?.querySelector<HTMLElement>(
@@ -694,17 +734,18 @@ export function PdfCommentInteraction({
     };
     measure();
     return () => cancelAnimationFrame(frame);
-  }, [focus, editorVisible, host, fullWidth, onToggleFullWidth]);
+  }, [focus, showInEditor, host, fullWidth, onToggleFullWidth]);
   return (
     <PdfCommentsContext.Provider value={context}>
       <FocusContext.Provider
         value={{
           selected,
           reveal: (target) => {
-            setSearchRequest((previous) => ({
+            setSearchRequest({
               id: target.comment.id,
-              revision: (previous?.revision ?? 0) + 1,
-            }));
+              filePath: target.filePath,
+              revision: ++commentRequestRevision.current,
+            });
             if (!target.comment.isEditing)
               actionsFor(target).onAttach?.(target.comment);
           },
@@ -714,6 +755,7 @@ export function PdfCommentInteraction({
           mapPoint,
           resize: (target, range) =>
             actionsFor(target).onResize?.(target.comment.id, range),
+          fileResize,
           isSelected: context?.selectionEnabled
             ? (target) =>
                 Boolean(
@@ -740,20 +782,29 @@ export function PdfCommentInteraction({
         <div
           className="contents"
           ref={surface}
-          onClick={() => {
+          onClick={(event) => {
+            if (
+              (event.target as Element).closest(
+                '[data-testid="preview-search-panel"], [data-comment-range-handle]',
+              )
+            )
+              return;
             setActiveComment(null);
             setFocus(null);
+            setSearchRequest(null);
             context?.clearSelection?.();
           }}
           data-pdf-comment-surface="true"
         >
-          {children}
+          <PdfCommentResizePageContext.Provider value={fileResize.dragPage}>
+            {children}
+          </PdfCommentResizePageContext.Provider>
         </div>
         {host &&
           createPortal(
             <PdfCommentPopup
               target={
-                editorVisible || layoutRequest || layoutAnimating
+                showInEditor || layoutRequest || layoutAnimating
                   ? null
                   : selected
               }
@@ -831,6 +882,7 @@ export function PdfCommentLayer({
   const context = useContext(PdfCommentsContext);
   const interaction = useContext(FocusContext);
   const preview = interaction?.preview;
+  const filePreview = interaction?.fileResize.preview;
   const lines = useMemo(
     () => textData.blocks.flatMap((block) => block.lines),
     [textData],
@@ -859,7 +911,7 @@ export function PdfCommentLayer({
     )
       return [];
     if (context.targets.some((target) => target.comment.pdf))
-      return pdfFileCommentRegions(context.targets, pageNumber);
+      return pdfFileCommentRegions(context.targets, pageNumber, filePreview);
     const displayTargets = context.targets.map((target) => {
       if (
         !preview ||
@@ -959,6 +1011,7 @@ export function PdfCommentLayer({
     textData,
     lines,
     preview,
+    filePreview,
     pageNumber,
     pageWidth,
     pageHeight,
@@ -980,9 +1033,11 @@ export function PdfCommentLayer({
       links={links}
       offsetAtPoint={(target, clientX, clientY) => {
         const page = pageElement.current?.getBoundingClientRect();
-        if (!page || !target.sourceContent) return null;
+        if (!page) return null;
         const x = ((clientX - page.left) * pageWidth) / page.width;
         const y = ((clientY - page.top) * pageHeight) / page.height;
+        if (target.comment.pdf) return pdfPageOffsetAtPoint(lines, x, y);
+        if (!target.sourceContent) return null;
         const line = lines.find(
           (line) =>
             y >= line.bbox.y - 2 &&
@@ -1063,7 +1118,8 @@ export function PreviewCommentLayer({
         y > bounds.bottom
       )
         return null;
-      return offsetAtPoint(target, x, y);
+      const offset = offsetAtPoint(target, x, y);
+      return offset === null ? null : { page: pageNumber, offset };
     });
   }, [registerMapper, pageNumber, pageElement, offsetAtPoint]);
   const draggingEdge = useRef<CommentRangeEdge | null>(null);
@@ -1086,9 +1142,13 @@ export function PreviewCommentLayer({
     x: number,
     y: number,
   ) => {
+    const point = focus?.mapPoint(target, x, y);
+    if (target.comment.pdf) {
+      if (point) focus?.fileResize.move(point);
+      return;
+    }
     const source = target.sourceContent;
-    const offset =
-      focus?.mapPoint(target, x, y) ?? offsetAtPoint?.(target, x, y);
+    const offset = point?.offset ?? offsetAtPoint?.(target, x, y);
     const range =
       source && offset != null
         ? resizeCommentRange(source, target.comment, edge, offset)
@@ -1200,6 +1260,7 @@ export function PreviewCommentLayer({
               target.filePath === focus.selected.filePath,
           );
           if (!target) return null;
+          if (target.comment.pdf && !focus.fileResize.ready) return null;
           const matches = regions.flatMap(({ bounds, ranges }) =>
             ranges
               .filter((range) => range.target.comment.id === target.comment.id)
@@ -1230,8 +1291,21 @@ export function PreviewCommentLayer({
                 }
                 y={(match.bounds.y / pageHeight) * 100}
                 height={(match.bounds.h / pageHeight) * 100}
+                onStart={
+                  target.comment.pdf
+                    ? () => {
+                        draggingEdge.current = edge;
+                        focus.fileResize.start(target, edge, pageNumber);
+                      }
+                    : undefined
+                }
                 onMove={(x, y) => move(target, edge, x, y)}
-                onFinish={finish}
+                onFinish={(commit) => {
+                  if (target.comment.pdf) {
+                    draggingEdge.current = null;
+                    focus.fileResize.finish(commit);
+                  } else finish(commit);
+                }}
               />
             );
           });

@@ -55,6 +55,7 @@ async fn compile_pdf(window: WindowContext, args: &Value, snapshot: bool) -> Res
         argument(args, "installation")?,
         if snapshot { Some(argument(args, "snapshotPath")?) } else { None },
         argument(args, "compilationId")?,
+        argument(args, "rootFolder")?,
     )
     .await
     .map_err(|error| serde_json::to_value(error).unwrap_or_else(|error| json!(error.to_string())))
@@ -109,6 +110,9 @@ async fn dispatch(
         "slash_command_get" => {
             result(slash_commands::slash_command_get(argument(&args, "commandId")?).await)
         }
+        "agent_app_instructions" => result(agent_prompt::app_instructions(
+            &argument::<String>(&args, "provider")?,
+        )),
         "list_claude_models" => result(claude::list_claude_models(window).await),
         "read_claude_subscription_usage" => {
             result(claude::read_claude_subscription_usage(window).await)
@@ -794,6 +798,7 @@ async fn dispatch(
                 argument(&args, "author")?,
                 argument(&args, "action")?,
                 argument(&args, "target")?,
+                argument::<Option<_>>(&args, "pdfAnchors")?.unwrap_or_default(),
                 argument(&args, "preview")?,
             )
             .await,

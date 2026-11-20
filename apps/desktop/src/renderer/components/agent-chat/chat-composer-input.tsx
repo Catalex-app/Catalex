@@ -6,41 +6,62 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
-import { ArrowUpIcon, SquareIcon } from "lucide-react";
+import { ArrowUpIcon, MinusIcon, PlusIcon, SquareIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { cn } from "@/lib/utils";
 import { isComposingKey, consumeKey } from "@/lib/keyboard-events";
+
+const MINI_INPUT_TEXT = "app-scrollbar-rail pr-2 pl-1.5 text-sm leading-[18px]";
+
+function updateMiniTextFade(textarea: HTMLTextAreaElement) {
+  textarea.toggleAttribute(
+    "data-mini-text-fade",
+    !!textarea.value &&
+      textarea.clientHeight > 0 &&
+      textarea.scrollHeight - textarea.scrollTop - textarea.clientHeight > 1,
+  );
+}
 
 /** Autosize content after width changes, including drawer/workspace transfers. */
 export function useChatTextareaAutosize(
   ref: RefObject<HTMLTextAreaElement | null>,
   value: string,
   maxHeight: number,
+  { minHeight = 0, mini = false }: { minHeight?: number; mini?: boolean } = {},
 ) {
   const resize = useCallback(
     (element: HTMLTextAreaElement | null = ref.current) => {
       if (!element) return;
       element.style.height = "auto";
       // Placeholder wrapping during the zero-width transfer must not size an empty input.
-      if (element.value)
-        element.style.height = `${Math.min(element.scrollHeight, maxHeight)}px`;
+      const content = element.value || mini ? element.scrollHeight : 0;
+      const height = `${Math.min(Math.max(minHeight, content), maxHeight)}px`;
+      element.style.height = height;
+      if (mini) {
+        element.parentElement?.style.setProperty("--mini-input-height", height);
+        updateMiniTextFade(element);
+      }
     },
-    [ref, maxHeight],
+    [ref, minHeight, maxHeight, mini],
   );
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     resize(element);
-    let width = element.clientWidth;
+    let width = element.offsetWidth;
     const observer = new ResizeObserver(() => {
-      if (element.clientWidth === width) return;
-      width = element.clientWidth;
+      if (element.offsetWidth === width) {
+        if (mini) updateMiniTextFade(element);
+        return;
+      }
+      width = element.offsetWidth;
       resize(element);
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [ref, value, resize]);
+  }, [ref, value, resize, mini]);
   return resize;
 }
 
@@ -97,67 +118,267 @@ export function ChatComposerSurface({
     />
   );
 }
+/** Full composer input. Leading shortcuts fold behind a toggle when space runs out. */
 export function ChatComposerInput({
   textareaRef,
-  toolbarRef,
   leading,
   controls,
   submit,
+  className,
   ...props
 }: ComponentProps<"textarea"> & {
   textareaRef?: Ref<HTMLTextAreaElement>;
-  toolbarRef?: Ref<HTMLDivElement>;
   leading?: ReactNode;
   controls?: ReactNode;
   submit: ReactNode;
 }) {
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [compact, setCompact] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const showShortcuts = !compact || shortcutsOpen;
+  const hasLeading = leading != null && leading !== false;
+
+  useLayoutEffect(() => {
+    if (!toolbar) {
+      setShortcutsOpen(false);
+      return;
+    }
+    const shortcuts = toolbar.querySelector<HTMLElement>(
+      "[data-composer-shortcuts]",
+    );
+    const controls = toolbar.querySelector<HTMLElement>(
+      "[data-composer-controls]",
+    );
+    const submit = toolbar.querySelector<HTMLElement>("[data-composer-submit]");
+    if (!shortcuts || !controls || !submit) return;
+    const measure = () => {
+      const style = getComputedStyle(toolbar);
+      const available =
+        toolbar.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      const shortcutsWidth = shortcuts.offsetWidth;
+      const controlsWidth = controls.offsetWidth;
+      toolbar.style.setProperty(
+        "--composer-shortcuts-width",
+        `${shortcutsWidth}px`,
+      );
+      toolbar.style.setProperty(
+        "--composer-controls-width",
+        `${controlsWidth}px`,
+      );
+      toolbar.style.setProperty(
+        "--composer-submit-width",
+        `${submit.offsetWidth}px`,
+      );
+      const next =
+        shortcutsWidth > 0 && shortcutsWidth + controlsWidth + 8 > available;
+      setCompact(next);
+      if (!next) setShortcutsOpen(false);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of [toolbar, shortcuts, controls, submit])
+      observer.observe(element);
+    return () => observer.disconnect();
+  }, [toolbar]);
+
   return (
     <>
       <textarea
         {...props}
         ref={textareaRef}
         data-chat-composer-input="true"
-        className="scrollbar-none max-h-40 min-h-10 w-full shrink-0 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-4 py-2 text-sm outline-none placeholder:text-muted-foreground"
+        className={cn(
+          "app-scrollbar app-scrollbar-rail max-h-40 min-h-0 resize-none overflow-x-hidden bg-transparent pt-[13px] pr-2 pb-[3px] pl-3 text-sm outline-none placeholder:text-muted-foreground",
+          props.value ? "overflow-y-auto" : "overflow-y-hidden",
+          className,
+        )}
         rows={1}
       />
       <div
-        ref={toolbarRef}
+        ref={setToolbar}
         data-chat-composer-toolbar
-        className="flex shrink-0 items-center justify-between gap-2 px-2 pb-2"
+        className="relative flex shrink-0 items-center justify-end px-2 pb-2 [--composer-collapse-ease:cubic-bezier(0.8,0,0.6,1)]"
+        onBlur={(event) => {
+          if (
+            shortcutsOpen &&
+            !event.currentTarget.contains(event.relatedTarget)
+          )
+            setShortcutsOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (!shortcutsOpen || event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setShortcutsOpen(false);
+          toggleRef.current?.focus({ preventScroll: true });
+        }}
       >
-        <div className="min-w-0">{leading}</div>
+        <div className="flex min-h-7 min-w-6 flex-1 items-center overflow-x-clip">
+          {hasLeading && (
+            <div
+              data-composer-shortcuts-track
+              className={cn(
+                "relative flex h-7 shrink-0 items-center overflow-hidden transition-[width] duration-200 motion-reduce:transition-none",
+                showShortcuts
+                  ? "w-(--composer-shortcuts-width) ease-in-out"
+                  : "w-6 ease-(--composer-collapse-ease)",
+                shortcutsOpen &&
+                  "w-[calc(var(--composer-shortcuts-width)+1.5rem)]",
+              )}
+            >
+              <button
+                ref={toggleRef}
+                type="button"
+                aria-label={
+                  shortcutsOpen
+                    ? "Hide composer shortcuts"
+                    : "Show composer shortcuts"
+                }
+                aria-expanded={shortcutsOpen}
+                aria-hidden={!compact || undefined}
+                inert={!compact}
+                onClick={() => setShortcutsOpen((open) => !open)}
+                className={cn(
+                  "absolute left-0 z-10 flex h-7 w-6 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-100 hover:bg-muted hover:text-foreground motion-reduce:transition-none",
+                  compact
+                    ? "delay-100 ease-(--composer-collapse-ease)"
+                    : "opacity-0",
+                )}
+              >
+                {shortcutsOpen ? (
+                  <MinusIcon className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <PlusIcon className="size-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <div
+                data-composer-shortcuts
+                aria-hidden={!showShortcuts || undefined}
+                inert={!showShortcuts}
+                // A chosen shortcut opens its own picker, so fold the row again.
+                onClickCapture={() => setShortcutsOpen(false)}
+                className={cn(
+                  "flex w-max shrink-0 items-center whitespace-nowrap transition-[opacity,translate] duration-100 motion-reduce:transition-none",
+                  compact && "translate-x-6",
+                  showShortcuts
+                    ? "delay-75"
+                    : "opacity-0 delay-25 ease-(--composer-collapse-ease)",
+                )}
+              >
+                {leading}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Reserve space for Send even while the agent controls fade. */}
+        <div
+          aria-hidden="true"
+          className={cn(
+            "shrink-0 transition-[width] duration-200 motion-reduce:transition-none",
+            shortcutsOpen
+              ? "w-(--composer-submit-width) ease-in-out"
+              : "w-(--composer-controls-width) ease-(--composer-collapse-ease)",
+          )}
+        />
         <div
           data-composer-controls
-          className="flex min-w-0 shrink-0 items-center gap-2"
+          className={cn(
+            "absolute right-2 flex min-w-0 max-w-[calc(100%-2.5rem)] items-center gap-1",
+            // Let clicks pass through the space behind the fading controls.
+            shortcutsOpen &&
+              "pointer-events-none [&>[data-composer-submit]]:pointer-events-auto",
+          )}
         >
-          {controls}
+          <div
+            data-composer-agent-controls
+            aria-hidden={shortcutsOpen || undefined}
+            inert={shortcutsOpen}
+            className={cn(
+              "min-w-0 transition-opacity duration-200 motion-reduce:transition-none",
+              shortcutsOpen
+                ? "opacity-0 ease-in-out"
+                : "ease-(--composer-collapse-ease)",
+            )}
+          >
+            {controls}
+          </div>
           {submit}
         </div>
       </div>
     </>
   );
 }
+
+/** Mini composer input. Controls move below once the draft needs the width. */
 export function ChatComposerMiniInput({
   textareaRef,
   controls,
+  className,
+  onScroll,
   ...props
 }: ComponentProps<"textarea"> & {
   textareaRef?: Ref<HTMLTextAreaElement>;
   controls: ReactNode;
 }) {
+  const measureRef = useRef<HTMLSpanElement>(null);
+  const [controlsBelow, setControlsBelow] = useState(false);
+  const value = typeof props.value === "string" ? props.value : "";
+  useLayoutEffect(() => {
+    const measure = measureRef.current;
+    if (!measure) return;
+    const update = () =>
+      setControlsBelow(
+        value.includes("\n") || measure.scrollWidth > measure.clientWidth,
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(measure);
+    return () => observer.disconnect();
+  }, [value]);
   return (
     <div
       data-chat-composer-mini
-      className="flex shrink-0 items-end gap-1 px-2 py-2"
+      className={cn(
+        "@container/mini-composer grid shrink-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[var(--mini-input-height,1.75rem)_var(--mini-controls-space,0px)] items-end gap-x-1 py-2 pe-(--mini-controls-inset) pl-1.5 transition-[grid-template-rows] duration-150 ease-out [--mini-controls-inset:0.5rem] motion-reduce:transition-none",
+        controlsBelow && "[--mini-controls-space:2rem]",
+      )}
     >
+      {/* Keep measuring the inline width after the draft grows wider. */}
+      <span
+        ref={measureRef}
+        aria-hidden="true"
+        className={cn(
+          "invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-pre",
+          MINI_INPUT_TEXT,
+        )}
+      >
+        {value.split("\n", 1)[0]}
+      </span>
       <textarea
         {...props}
         ref={textareaRef}
         data-chat-composer-input="true"
-        className="scrollbar-none max-h-12 min-h-8 flex-1 resize-none overflow-y-auto overflow-x-hidden bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
+        onScroll={(event) => {
+          updateMiniTextFade(event.currentTarget);
+          onScroll?.(event);
+        }}
+        className={cn(
+          "app-scrollbar col-start-1 row-start-1 max-h-full min-w-0 resize-none self-start justify-self-stretch overflow-x-hidden bg-transparent py-[5px] outline-none [--scrollbar-rail-inset:4px] placeholder:truncate placeholder:text-muted-foreground",
+          MINI_INPUT_TEXT,
+          value ? "overflow-y-auto" : "overflow-y-hidden",
+          controlsBelow &&
+            "col-end-3 [--scrollbar-rail-extension:var(--mini-controls-inset)]",
+          className,
+        )}
         rows={1}
       />
-      <div className="flex shrink-0 items-center gap-2">{controls}</div>
+      <div className="col-start-2 row-span-2 row-start-1 flex items-center gap-1">
+        {controls}
+      </div>
     </div>
   );
 }
@@ -199,12 +420,16 @@ export function ControlledChatComposer({
   mini = false,
 }: ControlledChatComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
-  useChatTextareaAutosize(textarea, value, mini ? 48 : 160);
+  useChatTextareaAutosize(textarea, value, mini ? 48 : 160, {
+    minHeight: mini ? 0 : 40,
+    mini,
+  });
   useLayoutEffect(() => {
     if (focusKey) textarea.current?.focus();
   }, [focusKey]);
   const submit = (
     <TooltipIconButton
+      data-composer-submit
       tooltip={busy ? "Stop" : "Send"}
       aria-label={busy ? "Stop" : "Send"}
       side="top"

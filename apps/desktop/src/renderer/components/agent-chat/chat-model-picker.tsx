@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  BotIcon,
+  BotMessageSquareIcon,
   CheckIcon,
   ChevronDownIcon,
   Settings2Icon,
@@ -19,6 +19,7 @@ import { Progress } from "@/components/ui/progress";
 import { SettingsSwitch } from "@/components/settings/settings-switch";
 import { invoke } from "@/lib/desktop/core";
 import { cn } from "@/lib/utils";
+import { consumeKey } from "@/lib/keyboard-events";
 import { codexEffortLabel } from "@/lib/codex-models";
 import {
   readSubscriptionUsage,
@@ -52,6 +53,11 @@ export interface ChatModelPickerProps {
   onEffortChange: (effort: string) => void;
   onFastModeChange: (value: boolean) => void;
   onRefresh: () => void;
+  /** Mini composer: show only an icon until its container is wide enough. */
+  compact?: boolean;
+  /** Optional controlled state, so callers can keep one composer popup open. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   className?: string;
 }
 export function effortShortLabel(level: string) {
@@ -94,6 +100,9 @@ export function ChatModelPicker({
   onEffortChange,
   onFastModeChange,
   onRefresh,
+  compact = false,
+  open,
+  onOpenChange,
   className,
 }: ChatModelPickerProps) {
   const selectedEffort = requestedEffort || effortOptions[0] || "medium";
@@ -101,7 +110,13 @@ export function ChatModelPicker({
   const multipleProvidersEnabled =
     Object.values(enabledProviders).filter(Boolean).length > 1;
   const showEffort = !modelSelectionBlocked && effortOptions.length > 0;
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const modelPickerOpen = open ?? localOpen;
+  const setModelPickerOpen = (next: boolean) => {
+    setLocalOpen(next);
+    onOpenChange?.(next);
+  };
+  const modelPickerId = useId();
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const [pickerPos, setPickerPos] = useState({ left: 0, bottom: 0 });
@@ -132,13 +147,30 @@ export function ChatModelPicker({
       cancelled = true;
     };
   }, [modelPickerOpen, selectedProvider, usageRefresh]);
+  // Keep the popup anchored while the window is resized.
   useLayoutEffect(() => {
-    if (!modelPickerOpen || !modelButtonRef.current) return;
-    const rect = modelButtonRef.current.getBoundingClientRect();
-    setPickerPos({
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - 296)),
-      bottom: window.innerHeight - rect.top + 4,
-    });
+    if (!modelPickerOpen) return;
+    const positionPicker = () => {
+      const rect = modelButtonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = modelPickerRef.current?.offsetWidth ?? 288;
+      setPickerPos({
+        left: Math.max(
+          8,
+          Math.min(
+            rect.left + (rect.width - width) / 2,
+            window.innerWidth - width - 8,
+          ),
+        ),
+        bottom: window.innerHeight - rect.top + 4,
+      });
+    };
+    positionPicker();
+    window.addEventListener("resize", positionPicker);
+    return () => window.removeEventListener("resize", positionPicker);
+  }, [modelPickerOpen]);
+  useLayoutEffect(() => {
+    if (modelPickerOpen) modelPickerRef.current?.focus({ preventScroll: true });
   }, [modelPickerOpen]);
   useEffect(() => {
     if (!modelPickerOpen) return;
@@ -149,55 +181,84 @@ export function ChatModelPicker({
       )
         setModelPickerOpen(false);
     };
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModelPickerOpen(false);
-    };
     document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [modelPickerOpen]);
+    return () => document.removeEventListener("mousedown", close);
+  });
   return (
     <>
       <Hint
         content={
-          showEffort
-            ? `${tooltipLabel} · Thinking effort: ${claudeEffortLabel(selectedEffort)}`
-            : tooltipLabel
+          modelPickerOpen
+            ? undefined
+            : showEffort
+              ? `${tooltipLabel} · Thinking effort: ${claudeEffortLabel(selectedEffort)}`
+              : tooltipLabel
         }
       >
         <button
           ref={modelButtonRef}
-          aria-label={tooltipLabel}
+          aria-label={
+            compact ? "Model settings" : `${tooltipLabel} · Model settings`
+          }
+          aria-haspopup="dialog"
+          aria-expanded={modelPickerOpen}
+          aria-controls={modelPickerOpen ? modelPickerId : undefined}
           type="button"
-          onClick={() => setModelPickerOpen((v) => !v)}
+          onClick={() => setModelPickerOpen(!modelPickerOpen)}
           className={cn(
-            "flex min-w-0 items-center gap-1 rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground",
+            "flex h-7 min-w-6 items-center justify-center gap-1 rounded-md px-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground",
             className,
           )}
         >
-          {selectedProvider === "codex" && fastMode && (
-            <ZapIcon
-              aria-label="Fast mode enabled"
-              fill="currentColor"
-              className="size-3 shrink-0"
+          {compact && (
+            <BotMessageSquareIcon
+              className="@min-[360px]/mini-composer:hidden size-3.5 shrink-0"
+              aria-hidden="true"
             />
           )}
-          <span className="truncate">{pickerLabel}</span>
-          {showEffort && (
-            <span className="text-muted-foreground/60">
-              {effortShortLabel(selectedEffort)}
-            </span>
-          )}
-          <ChevronDownIcon className="size-3 shrink-0" />
+          <span
+            className={cn(
+              "min-w-0 items-center gap-1",
+              compact ? "@min-[360px]/mini-composer:flex hidden" : "flex",
+            )}
+          >
+            {selectedProvider === "codex" && fastMode && (
+              <ZapIcon
+                aria-label="Fast mode enabled"
+                fill="currentColor"
+                className="size-3 shrink-0"
+              />
+            )}
+            <span className="max-w-[120px] truncate">{pickerLabel}</span>
+            {showEffort && (
+              <span className="shrink-0 text-muted-foreground/60">
+                {effortShortLabel(selectedEffort)}
+              </span>
+            )}
+          </span>
+          <ChevronDownIcon
+            className={cn(
+              "size-3 shrink-0",
+              compact && "@min-[360px]/mini-composer:block hidden",
+            )}
+            aria-hidden="true"
+          />
         </button>
       </Hint>
       {modelPickerOpen &&
         createPortal(
           <PopupSurface
             ref={modelPickerRef}
+            id={modelPickerId}
+            role="dialog"
+            aria-label="Model settings"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              consumeKey(event);
+              setModelPickerOpen(false);
+              modelButtonRef.current?.focus();
+            }}
             className="fixed flex w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden"
             style={{
               left: pickerPos.left,
@@ -240,19 +301,11 @@ export function ChatModelPicker({
                 </Hint>
               }
             >
-              <BotIcon
+              <BotMessageSquareIcon
                 className="size-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
-              <span>
-                {multipleProvidersEnabled
-                  ? "Model selection"
-                  : enabledProviders.claude
-                    ? "Claude Models"
-                    : enabledProviders.pi
-                      ? "Pi Models"
-                      : "Codex Models"}
-              </span>
+              <h2>Model</h2>
             </PopupHeader>
             <PopupSeparator />
             {multipleProvidersEnabled ? (
@@ -376,7 +429,7 @@ export function ChatModelPicker({
                 className="app-scrollbar min-h-0 overflow-y-auto"
               >
                 <div className="flex items-center justify-between px-2 py-1 font-medium text-muted-foreground text-xs">
-                  <span>Model</span>
+                  <span>Available models</span>
                   <button
                     type="button"
                     disabled={modelsStatus === "loading"}

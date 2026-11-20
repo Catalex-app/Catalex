@@ -34,6 +34,11 @@ export {
 import { LatexInstallationControl } from "@/components/latex-installation";
 import { StorageSettings } from "./storage-settings";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
+import { MarkdownThemeSwatch } from "@/components/workspace/preview/markdown-theme-swatch";
+import {
+  GITHUB_LIGHT_MARKDOWN_THEME_COLORS,
+  GITHUB_DARK_MARKDOWN_THEME_COLORS,
+} from "@/lib/markdown-theme-colors";
 import { useAppZoomShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import {
   DEFAULT_APP_ZOOM,
@@ -51,14 +56,14 @@ import { listen } from "@/lib/desktop/event";
 import { CustomModelSettings } from "./custom-model-settings";
 import { useClaudeModels, useCodexModels } from "@/lib/use-agent-models";
 import { formatCodexModelName, codexEffortLabel } from "@/lib/codex-models";
+import { AGENT_EXECUTION_MODES } from "@/lib/agent-execution-mode";
 import {
-  BotIcon,
+  BotMessageSquareIcon,
   CatIcon,
   CheckIcon,
   ChevronDownIcon,
   CircleHelpIcon,
   CodeXmlIcon,
-  FileCodeIcon,
   ExternalLinkIcon,
   FolderOpenIcon,
   CircleArrowUpIcon,
@@ -69,16 +74,16 @@ import {
   PlusIcon,
   MonitorIcon,
   MoonIcon,
-  PencilLineIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
   SettingsIcon,
-  ShieldCheckIcon,
+  SpellCheckIcon,
   SunIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { open } from "@/lib/desktop/dialog";
-import { useTheme } from "next-themes";
+import { useAppTheme } from "@/lib/app-theme";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -89,6 +94,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { invoke } from "@/lib/desktop/core";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
@@ -131,11 +137,11 @@ import {
   type CatStaticDisplay,
   type CompilerBackend,
   type CompilerEngine,
-  type AgentExecutionMode,
   type CodexModelId,
   type CodexReasoningEffort,
   type DefaultAgent,
   type EditorColorScheme,
+  type MarkdownMathEngine,
   type SolarModeLevel,
   useSettingsStore,
 } from "@/stores/settings-store";
@@ -152,6 +158,7 @@ type SettingsSection =
   | "cat"
   | "agent"
   | "keyboard"
+  | "spelling"
   | "rendering"
   | "storage"
   | "about";
@@ -174,8 +181,9 @@ const SECTIONS: Array<{
 }> = [
   { id: "appearance", label: "Appearance", icon: SunIcon },
   { id: "cat", label: "Cat", icon: CatIcon },
-  { id: "agent", label: "Agent", icon: BotIcon },
+  { id: "agent", label: "Agent", icon: BotMessageSquareIcon },
   { id: "keyboard", label: "Keyboard", icon: KeyboardIcon },
+  { id: "spelling", label: "Spell Check", icon: SpellCheckIcon },
   { id: "rendering", label: "Rendering", icon: CodeXmlIcon },
   { id: "storage", label: "Storage", icon: HardDriveIcon },
   { id: "about", label: "About", icon: SettingsIcon },
@@ -199,18 +207,31 @@ const UI_THEME_OPTIONS = UI_THEMES.map(({ id, label }) => ({
 const BUILT_IN_MARKDOWN_THEME_OPTIONS: Array<{
   value: string;
   label: string;
-  icon: LucideIcon;
 }> = [
   {
     value: GITHUB_LIGHT_MARKDOWN_THEME_ID,
     label: "GitHub Light",
-    icon: SunIcon,
   },
   {
     value: GITHUB_DARK_MARKDOWN_THEME_ID,
     label: "GitHub Dark",
-    icon: MoonIcon,
   },
+];
+
+function renderMarkdownThemeIcon(value: string) {
+  if (value === GITHUB_LIGHT_MARKDOWN_THEME_ID)
+    return <MarkdownThemeSwatch palette={GITHUB_LIGHT_MARKDOWN_THEME_COLORS} />;
+  if (value === GITHUB_DARK_MARKDOWN_THEME_ID)
+    return <MarkdownThemeSwatch palette={GITHUB_DARK_MARKDOWN_THEME_COLORS} />;
+  return <MarkdownThemeSwatch key={value} path={value} />;
+}
+
+const MARKDOWN_MATH_ENGINE_OPTIONS: Array<{
+  value: MarkdownMathEngine;
+  label: string;
+}> = [
+  { value: "katex", label: "KaTeX (fast)" },
+  { value: "mathjax", label: "MathJax (OpenReview)" },
 ];
 
 export const COMPILER_OPTIONS: Array<{
@@ -266,24 +287,7 @@ export const FALLBACK_CODEX_REASONING_OPTIONS: Array<{
   { value: "xhigh", label: codexEffortLabel("xhigh") },
 ];
 
-const AGENT_MODE_OPTIONS: Array<{
-  value: AgentExecutionMode;
-  label: string;
-  icon?: LucideIcon;
-  labelClassName?: string;
-}> = [
-  {
-    value: "default",
-    label: "Manual approval",
-    icon: ShieldCheckIcon,
-  },
-  {
-    value: "edit",
-    label: "Automatic approval",
-    icon: PencilLineIcon,
-    labelClassName: "text-purple-700 dark:text-purple-300",
-  },
-];
+const AGENT_MODE_OPTIONS = Object.values(AGENT_EXECUTION_MODES);
 
 export const CAT_MODE_OPTIONS: Array<{
   value: CatDisplayMode;
@@ -821,7 +825,7 @@ export function SettingsWindow() {
   }, []);
   const [version, setVersion] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme } = useAppTheme();
   const modeThemes = useSettingsStore((s) => s.modeThemes);
   const setModeTheme = useSettingsStore((s) => s.setModeTheme);
   const defaultAutoCompile = useSettingsStore((s) => s.defaultAutoCompile);
@@ -1001,16 +1005,45 @@ export function SettingsWindow() {
     null,
   );
   const globalPromptInput = useRef<HTMLTextAreaElement>(null);
+  // What the app itself tells every chat, read-only. Loaded only when shown.
+  const [appInstructionsOpen, setAppInstructionsOpen] = useState(false);
+  const [appInstructions, setAppInstructions] = useState<{
+    provider: DefaultAgent;
+    text: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!appInstructionsOpen) return;
+    let current = true;
+    invoke<string>("agent_app_instructions", { provider: agentProvider })
+      .catch(() => "The app instructions could not be loaded.")
+      .then((text) => {
+        if (current) setAppInstructions({ provider: agentProvider, text });
+      });
+    return () => {
+      current = false;
+    };
+  }, [appInstructionsOpen, agentProvider]);
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const setEditorColorScheme = useSettingsStore((s) => s.setEditorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
   const spellCheck = useSettingsStore((s) => s.spellCheck);
   const spellingLanguage = useSettingsStore((s) => s.spellingLanguage);
+  const spellingWords = useSettingsStore((s) => s.spellingWords);
+  const sortedSpellingWords = useMemo(
+    () => [...spellingWords].sort((left, right) => left.localeCompare(right)),
+    [spellingWords],
+  );
   const showEditorMinimap = useSettingsStore((s) => s.showEditorMinimap);
   const setShowEditorMinimap = useSettingsStore((s) => s.setShowEditorMinimap);
   const setEditorFontSize = useSettingsStore((s) => s.setEditorFontSize);
   const markdownLoadTyporaThemes = useSettingsStore(
     (s) => s.markdownLoadTyporaThemes,
+  );
+  const defaultMarkdownMathEngine = useSettingsStore(
+    (s) => s.defaultMarkdownMathEngine,
+  );
+  const setDefaultMarkdownMathEngine = useSettingsStore(
+    (s) => s.setDefaultMarkdownMathEngine,
   );
   const setMarkdownLoadTyporaThemes = useSettingsStore(
     (s) => s.setMarkdownLoadTyporaThemes,
@@ -1206,13 +1239,11 @@ export function SettingsWindow() {
     const options: Array<{
       value: string;
       label: string;
-      icon?: LucideIcon;
     }> = [
       ...BUILT_IN_MARKDOWN_THEME_OPTIONS,
       ...installedMarkdownThemes.map((theme) => ({
         value: theme.path,
         label: theme.label,
-        icon: FileCodeIcon,
       })),
     ];
     const configuredThemes = markdownLoadTyporaThemes
@@ -1232,7 +1263,6 @@ export function SettingsWindow() {
       options.push({
         value: configuredTheme,
         label: `${markdownThemeLabel(markdownThemeFileName(configuredTheme))} (unavailable)`,
-        icon: FileCodeIcon,
       });
     }
     return options;
@@ -1339,15 +1369,15 @@ export function SettingsWindow() {
         searchOptions: getSearchOptions(EDITOR_COLOR_SCHEME_OPTIONS),
       },
       {
-        id: "appearance-editor-spellcheck",
-        section: "appearance",
+        id: "spelling-enabled",
+        section: "spelling",
         label: "Spell Check",
         valueLabel: spellCheck ? "On" : "Off",
         searchText: ["Spell Check", "Spelling", "Dictionary"],
       },
       {
-        id: "appearance-editor-spelling-language",
-        section: "appearance",
+        id: "spelling-language",
+        section: "spelling",
         label: "Spelling Language",
         valueLabel: getOptionLabel(SPELLING_LANGUAGES, spellingLanguage),
         searchText: [
@@ -1356,6 +1386,12 @@ export function SettingsWindow() {
           ...getOptionSearchText(SPELLING_LANGUAGES),
         ],
         searchOptions: getSearchOptions(SPELLING_LANGUAGES),
+      },
+      {
+        id: "personal-dictionary",
+        section: "spelling",
+        label: "Personal Dictionary",
+        searchText: ["Personal Dictionary", "Spelling", "Added words"],
       },
       {
         id: "appearance-editor-minimap",
@@ -1379,6 +1415,20 @@ export function SettingsWindow() {
           ...getOptionSearchText(EDITOR_FONT_SIZE_OPTIONS),
         ],
         searchOptions: getSearchOptions(EDITOR_FONT_SIZE_OPTIONS),
+      },
+      {
+        id: "rendering-markdown-math-engine",
+        section: "rendering",
+        label: "Default math engine",
+        valueLabel: getOptionLabel(
+          MARKDOWN_MATH_ENGINE_OPTIONS,
+          defaultMarkdownMathEngine,
+        ),
+        searchText: [
+          "Markdown LaTeX default math engine",
+          ...getOptionSearchText(MARKDOWN_MATH_ENGINE_OPTIONS),
+        ],
+        searchOptions: getSearchOptions(MARKDOWN_MATH_ENGINE_OPTIONS),
       },
       {
         id: "rendering-markdown-load-typora-themes",
@@ -1608,10 +1658,18 @@ export function SettingsWindow() {
         ),
         searchText: [
           "Default",
+          "Approval mode",
           getOptionLabel(AGENT_MODE_OPTIONS, defaultAgentExecutionMode),
           ...getOptionSearchText(AGENT_MODE_OPTIONS),
         ],
         searchOptions: getSearchOptions(AGENT_MODE_OPTIONS),
+      },
+      {
+        id: "agent-app-instructions",
+        section: "agent",
+        label: "App instructions",
+        valueLabel: "View",
+        searchText: ["App instructions", "System Prompt", "Agent Prompt"],
       },
       {
         id: "agent-global-instructions",
@@ -1842,6 +1900,7 @@ export function SettingsWindow() {
     markdownDarkThemeValueLabel,
     markdownLightThemeValueLabel,
     markdownLoadTyporaThemes,
+    defaultMarkdownMathEngine,
     markdownSeparateLightDarkThemes,
     markdownThemeDirectory,
     markdownThemeOptions,
@@ -1909,7 +1968,8 @@ export function SettingsWindow() {
       row?.scrollIntoView({
         block:
           pendingScrollRowId === "agent-custom-models" ||
-          pendingScrollRowId === "agent-provider-tabs"
+          pendingScrollRowId === "agent-provider-tabs" ||
+          pendingScrollRowId === "personal-dictionary"
             ? "start"
             : "center",
       });
@@ -2086,7 +2146,12 @@ export function SettingsWindow() {
                     active={activeSection === section.id}
                     searchQuery={normalizedSearchQuery}
                     matches={matches}
-                    onClick={() => setActiveSection(section.id)}
+                    onClick={() => {
+                      setActiveSection(section.id);
+                      if (section.id === "spelling") {
+                        contentScrollRef.current?.scrollTo({ top: 0 });
+                      }
+                    }}
                     onMatchClick={(id) => {
                       const setting = matches.find((match) => match.id === id);
                       if (setting) handleSearchMatchClick(setting);
@@ -2151,39 +2216,6 @@ export function SettingsWindow() {
                         </SettingsRow>
                       </SettingsGroup>
                       <SettingsGroup title="Editor">
-                        <SettingsRow
-                          id="appearance-editor-spellcheck"
-                          title="Spell Check"
-                        >
-                          <SettingsSwitch
-                            checked={spellCheck}
-                            label="Spell Check"
-                            onCheckedChange={(enabled) => {
-                              useSettingsStore
-                                .getState()
-                                .setSpellCheck(enabled);
-                              broadcastSettingsChanged();
-                            }}
-                          />
-                        </SettingsRow>
-                        <SettingsRow
-                          id="appearance-editor-spelling-language"
-                          title="Spelling Language"
-                        >
-                          <SettingsDropdown
-                            ariaLabel="Spelling language"
-                            value={spellingLanguage}
-                            options={SPELLING_LANGUAGES}
-                            onChange={(value) => {
-                              useSettingsStore
-                                .getState()
-                                .setSpellingLanguage(
-                                  normalizeSpellingLanguage(value),
-                                );
-                              broadcastSettingsChanged();
-                            }}
-                          />
-                        </SettingsRow>
                         <SettingsRow
                           id="appearance-editor-minimap"
                           title="Show Minimap"
@@ -2268,6 +2300,82 @@ export function SettingsWindow() {
                             />
                           </div>
                         </SettingsRow>
+                      </SettingsGroup>
+                    </div>
+                  </section>
+                )}
+
+                {activeSection === "spelling" && (
+                  <section aria-label="Spell Check settings">
+                    <SettingsRow id="spelling-enabled" title="Spell Check">
+                      <SettingsSwitch
+                        checked={spellCheck}
+                        label="Spell Check"
+                        onCheckedChange={(enabled) => {
+                          useSettingsStore.getState().setSpellCheck(enabled);
+                          broadcastSettingsChanged();
+                        }}
+                      />
+                    </SettingsRow>
+                    <SettingsRow
+                      id="spelling-language"
+                      title="Spelling Language"
+                    >
+                      <SettingsDropdown
+                        ariaLabel="Spelling language"
+                        value={spellingLanguage}
+                        options={SPELLING_LANGUAGES}
+                        onChange={(value) => {
+                          useSettingsStore
+                            .getState()
+                            .setSpellingLanguage(
+                              normalizeSpellingLanguage(value),
+                            );
+                          broadcastSettingsChanged();
+                        }}
+                      />
+                    </SettingsRow>
+                    <div
+                      data-settings-row-id="personal-dictionary"
+                      className="scroll-mt-4"
+                    >
+                      <SettingsGroup title="Personal Dictionary">
+                        {sortedSpellingWords.length ? (
+                          <ul
+                            aria-label="Added words"
+                            className="divide-y divide-border/45"
+                          >
+                            {sortedSpellingWords.map((word) => (
+                              <li
+                                key={word}
+                                className="flex min-h-9 items-center justify-between gap-3 py-1.5 text-sm"
+                              >
+                                <span className="wrap-anywhere min-w-0">
+                                  {word}
+                                </span>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  className="text-muted-foreground hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring"
+                                  aria-label={`Remove ${word}`}
+                                  onClick={() => {
+                                    useSettingsStore
+                                      .getState()
+                                      .removeSpellingWord(word);
+                                    broadcastSettingsChanged();
+                                  }}
+                                >
+                                  <Trash2Icon />
+                                </Button>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="py-3 text-muted-foreground text-sm">
+                            No added words
+                          </p>
+                        )}
                       </SettingsGroup>
                     </div>
                   </section>
@@ -2680,17 +2788,70 @@ export function SettingsWindow() {
                               title="Default"
                             >
                               <SettingsDropdown
+                                ariaLabel="Default approval mode"
                                 value={defaultAgentExecutionMode}
                                 options={AGENT_MODE_OPTIONS}
                                 onChange={setDefaultAgentExecutionMode}
                               />
                             </SettingsRow>
                           </SettingsGroup>
+                          <div
+                            data-settings-row-id="agent-app-instructions"
+                            className="scroll-mt-4"
+                          >
+                            <SettingsGroup
+                              title="App instructions"
+                              titleAction={
+                                <div className="flex flex-1 items-center gap-1.5 pl-1.5">
+                                  <Hint content="Sent by the app to every chat. Not editable.">
+                                    <Button
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      className="size-5 rounded-full text-muted-foreground"
+                                      aria-label="About app instructions"
+                                    >
+                                      <CircleHelpIcon className="size-3.5" />
+                                    </Button>
+                                  </Hint>
+                                  <div className="ml-auto flex items-center gap-2">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-xs"
+                                      aria-expanded={appInstructionsOpen}
+                                      aria-label={`${appInstructionsOpen ? "Hide" : "Show"} app instructions`}
+                                      onClick={() =>
+                                        setAppInstructionsOpen((open) => !open)
+                                      }
+                                    >
+                                      {appInstructionsOpen ? "Hide" : "Show"}
+                                    </Button>
+                                  </div>
+                                </div>
+                              }
+                            >
+                              {appInstructionsOpen ? (
+                                <div className="pt-2">
+                                  <Textarea
+                                    aria-label="App instructions"
+                                    className="max-h-96 min-h-36 resize-y border-border/45 bg-transparent font-mono text-xs shadow-none focus-visible:border-border/45 focus-visible:ring-0 dark:bg-transparent"
+                                    readOnly
+                                    value={
+                                      appInstructions?.provider ===
+                                      agentProvider
+                                        ? appInstructions.text
+                                        : ""
+                                    }
+                                  />
+                                </div>
+                              ) : null}
+                            </SettingsGroup>
+                          </div>
                           <SettingsGroup
                             title="Global Instructions"
                             titleAction={
                               <div className="flex flex-1 items-center gap-1.5 pl-1.5">
-                                <Hint content="Applied when a new chat starts.">
+                                <Hint content="Added after the app instructions.">
                                   <Button
                                     variant="ghost"
                                     size="icon-xs"
@@ -2894,6 +3055,20 @@ export function SettingsWindow() {
                       </SettingsGroup>
                       <SettingsGroup title="Markdown">
                         <SettingsRow
+                          id="rendering-markdown-math-engine"
+                          title="Default math engine"
+                        >
+                          <SettingsDropdown
+                            ariaLabel="Default Markdown math engine"
+                            value={defaultMarkdownMathEngine}
+                            options={MARKDOWN_MATH_ENGINE_OPTIONS}
+                            onChange={(engine) => {
+                              setDefaultMarkdownMathEngine(engine);
+                              broadcastSettingsChanged();
+                            }}
+                          />
+                        </SettingsRow>
+                        <SettingsRow
                           id="rendering-markdown-load-typora-themes"
                           title="Load Typora Themes"
                         >
@@ -3000,6 +3175,7 @@ export function SettingsWindow() {
                               <SettingsDropdown
                                 value={effectiveMarkdownPreviewLightTheme}
                                 options={markdownThemeOptions}
+                                renderIcon={renderMarkdownThemeIcon}
                                 onChange={(value) => {
                                   setMarkdownPreviewLightTheme(value);
                                   broadcastSettingsChanged();
@@ -3013,6 +3189,7 @@ export function SettingsWindow() {
                               <SettingsDropdown
                                 value={effectiveMarkdownPreviewDarkTheme}
                                 options={markdownThemeOptions}
+                                renderIcon={renderMarkdownThemeIcon}
                                 onChange={(value) => {
                                   setMarkdownPreviewDarkTheme(value);
                                   broadcastSettingsChanged();
@@ -3028,6 +3205,7 @@ export function SettingsWindow() {
                             <SettingsDropdown
                               value={effectiveMarkdownPreviewTheme}
                               options={markdownThemeOptions}
+                              renderIcon={renderMarkdownThemeIcon}
                               onChange={(value) => {
                                 setMarkdownPreviewTheme(value);
                                 broadcastSettingsChanged();

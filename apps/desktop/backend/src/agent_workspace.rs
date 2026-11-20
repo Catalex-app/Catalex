@@ -229,6 +229,11 @@ fn source_revision(source_root: &Path, records: &[ChangeRecord]) -> Result<Strin
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// Builds the review of a draft against the project as it is now. Every file
+/// is the three-way merge of the project when the draft started, the project
+/// now, and the draft. For a file the agent changed that is the merge below.
+/// For a file it did not change the agent's side adds nothing, so the result
+/// is the project's current version, and the draft takes it here first.
 pub fn preview_agent_workspace(
     app: ServiceContext,
     project_root: String,
@@ -241,7 +246,18 @@ pub fn preview_agent_workspace(
     let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_project_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
-    let session = load_project_session(&session_dir, &project_root, &storage)?;
+    let mut session = load_project_session(&session_dir, &project_root, &storage)?;
+    // Never while the agent is writing its draft. The review still opens if
+    // this fails; those files then show the version the draft has.
+    if session.status != "active" {
+        if let Err(error) =
+            git_storage::follow_project_in_untouched_files(&session_dir, &mut session)
+        {
+            session.warnings.push(format!(
+                "Files the agent did not change may show an older version: {error}"
+            ));
+        }
+    }
     preview_workspace(&session_dir, session, &decisions.unwrap_or_default())
 }
 
@@ -701,8 +717,8 @@ pub fn reconcile_agent_workspace(
     session.updated_at = now_millis();
     save_session(&session_dir, &session)?;
     let records = reconcile_records(&session_dir)?;
-    let source_snapshot =
-        git_storage::snapshot_records(&session_dir, &session.source_commit, &records)?;
+    snapshot_pending_resolutions(&session_dir, &records)?;
+    let source_snapshot = git_storage::snapshot_records(&session_dir, &session.source_commit, &records)?;
     let changes = records
         .iter()
         .map(|record| {
@@ -710,6 +726,70 @@ pub fn reconcile_agent_workspace(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(AgentWorkspaceReconciliation { session, changes })
+}
+
+fn record_for<'a>(records: &'a [ChangeRecord], path: &str) -> Option<&'a ChangeRecord> {
+    records
+        .iter()
+        .find(|record| record.old_path.as_deref() == Some(path) || record.new_path.as_deref() == Some(path))
+}
+
+fn candidate_digest(session_dir: &Path, path: &str) -> Result<String, String> {
+    let file = session_dir.join(CANDIDATE_DIR_NAME).join(safe_relative_path(path)?);
+    Ok(match file_bytes(&file)? {
+        Some(bytes) => hex_digest(&bytes),
+        None => "absent".into(),
+    })
+}
+
+// The agent's turn has ended. Remember the version of each file it proposed, so
+// a later rejected or rewritten edit can be told apart from a full acceptance.
+fn snapshot_pending_resolutions(session_dir: &Path, records: &[ChangeRecord]) -> Result<(), String> {
+    let pending = crate::comments::pending::read(session_dir);
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut kept = Vec::new();
+    for mut item in pending {
+        let path = record_for(records, &item.file_path)
+            .map(|record| record.new_path.clone().unwrap_or_else(|| item.file_path.clone()));
+        let proposal = match &path {
+            Some(path) => Some(candidate_digest(session_dir, path)?),
+            None => None,
+        };
+        // A file that changed after an earlier turn may hold a rejected edit.
+        // The request ends there; the agent can make it again for its new text.
+        if item.proposal.is_some() && item.proposal != proposal {
+            continue;
+        }
+        item.candidate_path = path;
+        item.proposal = proposal;
+        kept.push(item);
+    }
+    crate::comments::pending::write(session_dir, &kept)
+}
+
+// Accepting an edit leaves the draft's file as the agent wrote it; rejecting or
+// rewriting one changes it. A request survives only while the file is intact and
+// no decision turned its change down.
+fn open_pending_resolutions(
+    session_dir: &Path,
+    records: &[ChangeRecord],
+    decisions: &HashMap<String, AgentWorkspaceDecision>,
+) -> Vec<crate::comments::pending::PendingResolution> {
+    let mut pending = crate::comments::pending::read(session_dir);
+    pending.retain(|item| {
+        let (Some(path), Some(proposal)) = (&item.candidate_path, &item.proposal) else {
+            return true;
+        };
+        if candidate_digest(session_dir, path).ok().as_ref() != Some(proposal) {
+            return false;
+        }
+        record_for(records, &item.file_path)
+            .and_then(|record| decisions.get(&record.id))
+            .is_none_or(|decision| decision.accept && (decision.partial || !decision.resolved_conflict))
+    });
+    pending
 }
 
 pub fn apply_agent_workspace(
@@ -845,6 +925,34 @@ fn apply_workspace(
     )
 }
 
+fn decided_files_match_draft(
+    session_dir: &Path,
+    records: &[ChangeRecord],
+    decisions: &HashMap<String, AgentWorkspaceDecision>,
+) -> Result<bool, String> {
+    let candidate = session_dir.join(CANDIDATE_DIR_NAME);
+    for record in records.iter().filter(|record| decisions.contains_key(&record.id)) {
+        for path in record.old_path.iter().chain(record.new_path.iter()) {
+            let expected = record
+                .candidate
+                .as_ref()
+                .filter(|_| record.new_path.as_ref() == Some(path))
+                .map(|file| file.bytes.as_slice());
+            let file = candidate.join(safe_relative_path(path)?);
+            // Scans list regular files only; anything else counts as absent.
+            let actual = if fs::symlink_metadata(&file).is_ok_and(|metadata| metadata.is_file()) {
+                file_bytes(&file)?
+            } else {
+                None
+            };
+            if actual.as_deref() != expected {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn apply_workspace_with_comments(
     comment_storage: Option<&Path>,
     session_dir: &Path,
@@ -854,12 +962,29 @@ fn apply_workspace_with_comments(
 ) -> Result<AgentWorkspaceApplyResult, String> {
     let mut session = load_session(&session_dir)?;
     ensure_session_project(&session, &project_root)?;
-    let records = reconcile_records(&session_dir)?;
+    let mut records = reconcile_records(&session_dir)?;
     let decisions_by_id: HashMap<_, _> = decisions
         .into_iter()
         .map(|decision| (decision.change_id.clone(), decision))
         .collect();
+    // Draft scans skip files whose metadata is unchanged. Compare every decided
+    // file with the draft on disk before writing; on a difference read the whole
+    // draft again, so the revision checks below judge its real content.
+    if !decided_files_match_draft(session_dir, &records, &decisions_by_id)? {
+        git_storage::forget_scan(session_dir);
+        records = reconcile_records(&session_dir)?;
+    }
 
+    let mut pending = open_pending_resolutions(session_dir, &records, &decisions_by_id);
+    // Changes whose accepted text is not the whole proposal: an edit was
+    // reverted or rewritten in the review editor before the file was accepted.
+    let mut rewritten = BTreeSet::new();
+    let same_text = |bytes: Option<&[u8]>, content: &str| {
+        bytes.and_then(text_content).is_some_and(|text| {
+            catalex_document_core::normalize_document_text(&text)
+                == catalex_document_core::normalize_document_text(content)
+        })
+    };
     let source_root = PathBuf::from(&session.project_root);
     let source_snapshot =
         git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
@@ -1001,6 +1126,16 @@ fn apply_workspace_with_comments(
             session_dir,
         ) {
             Ok(mut operation) => {
+                if let Some(content) = &decision.content {
+                    let proposed = if expected_source_revision.is_some() {
+                        operation.write_bytes.as_deref()
+                    } else {
+                        record.candidate.as_ref().map(|file| file.bytes.as_slice())
+                    };
+                    if !same_text(proposed, content) {
+                        rewritten.insert(record.id.clone());
+                    }
+                }
                 if expected_source_revision.is_some() && operation.write_path.is_some() {
                     if let Some(content) = &decision.content {
                         operation.write_bytes = Some(encode_review_content(record, content));
@@ -1078,14 +1213,23 @@ fn apply_workspace_with_comments(
     )?;
     let changed_paths = git_storage::apply_settlement_files(&session_dir)?;
     let comment_warning = git_storage::recover_settlement(session_dir, &mut session)?;
-    let comment_patches = before_comments
-        .zip(comment_storage)
-        .and_then(|(before, storage)| {
-            crate::comments::stored_document_comments(storage, &comment_paths)
-                .ok()
-                .map(|after| crate::comments::document_comment_notifications(before, after))
-        })
-        .unwrap_or_default();
+    let mut comment_patches = before_comments.zip(comment_storage).and_then(|(before, storage)| {
+        crate::comments::stored_document_comments(storage, &comment_paths).ok().map(|after| crate::comments::document_comment_notifications(before, after))
+    }).unwrap_or_default();
+    pending.retain(|item| record_for(&records, &item.file_path).is_none_or(|record| !rewritten.contains(&record.id)));
+    if !pending.is_empty() || !crate::comments::pending::read(session_dir).is_empty() {
+        // A file with no change left to review had every proposed edit accepted.
+        let remaining = if session.status == "settled" { Vec::new() } else { reconcile_records(session_dir)? };
+        let (ready, waiting): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .filter(|item| item.proposal.is_some() || session.status != "settled")
+            .partition(|item| item.proposal.is_some() && record_for(&remaining, &item.file_path).is_none());
+        if let Some(storage) = comment_storage {
+            let root = fs::canonicalize(&source_root).unwrap_or_else(|_| source_root.clone());
+            comment_patches.extend(crate::comments::pending::resolve(&root, storage, &ready));
+        }
+        crate::comments::pending::write(session_dir, &waiting)?;
+    }
     let remaining_preview = if session.status == "settled" {
         None
     } else {
@@ -1559,6 +1703,27 @@ fn visit_inventory(
     current: &Path,
     visit: &mut impl FnMut(String, FileEntry) -> Result<(), String>,
 ) -> Result<(), String> {
+    visit_inventory_paths(root, current, &mut |relative, path| {
+        let bytes = fs::read(path)
+            .map_err(|error| format!("Failed to read {}: {error}", path.display()))?;
+        let digest = hex_digest(&bytes);
+        visit(
+            relative,
+            FileEntry {
+                mode: file_mode(path)?,
+                bytes,
+                digest,
+            },
+        )
+    })
+}
+
+/// Lists inventory files without reading them, so a caller can skip unchanged content.
+fn visit_inventory_paths(
+    root: &Path,
+    current: &Path,
+    visit: &mut impl FnMut(String, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     if !current.exists() {
         return Ok(());
     }
@@ -1584,7 +1749,7 @@ fn visit_inventory(
             if excluded_directory(&entry.file_name().to_string_lossy()) {
                 continue;
             }
-            visit_inventory(root, &entry.path(), visit)?;
+            visit_inventory_paths(root, &entry.path(), visit)?;
             continue;
         }
         if !file_type.is_file() {
@@ -1596,17 +1761,7 @@ fn visit_inventory(
             .map_err(|error| format!("Failed to make workspace path relative: {error}"))?
             .to_string_lossy()
             .replace('\\', "/");
-        let bytes = fs::read(entry.path())
-            .map_err(|error| format!("Failed to read {}: {error}", entry.path().display()))?;
-        let digest = hex_digest(&bytes);
-        visit(
-            relative,
-            FileEntry {
-                mode: file_mode(&entry.path())?,
-                bytes,
-                digest,
-            },
-        )?;
+        visit(relative, &entry.path())?;
     }
     Ok(())
 }
@@ -2459,6 +2614,118 @@ mod tests {
             assert_eq!(saved["files"]["main.tex"][0]["resolved"], true);
             assert_eq!(saved["revisions"]["main.tex"].as_array().unwrap().len(), 1);
         }
+    }
+
+    // Two files, each with one open human comment the agent asked to resolve
+    // once its change is accepted. The agent's turn has ended.
+    fn pending_fixture() -> (TempDir, TempDir, TempDir, AgentWorkspaceSession, PathBuf) {
+        let project = TempDir::new().unwrap();
+        let workspaces = TempDir::new().unwrap();
+        let comments = TempDir::new().unwrap();
+        let comment = |id: &str, number: u64| serde_json::json!({"id":id,"number":number,"from":4,"to":7,"line":2,"text":"Fix this","anchorRevision":"a"});
+        for file in ["main.tex", "other.tex"] {
+            fs::write(project.path().join(file), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        }
+        crate::comments::test_write(comments.path().join("human.json"), serde_json::json!({"version":1,"counter":2,
+            "files":{"main.tex":[comment("H-1", 1)],"other.tex":[comment("H-2", 2)]},"sources":{"a":"one\ntwo\nthree\nfour\nfive\n"}}).to_string()).unwrap();
+        crate::comments::refresh_revisions(project.path(), comments.path(), &["main.tex".into(), "other.tex".into()]).unwrap();
+        let session = prepare(&project, &workspaces, Vec::new());
+        let dir = workspaces.path().join(&session.session_id);
+        for (file, id) in [("main.tex", "H-1"), ("other.tex", "H-2")] {
+            fs::write(Path::new(&session.candidate_root).join(file), "one\nTWO\nthree\nfour\nfive\n").unwrap();
+            crate::comments::pending::set(&dir, file, id, Some("Fix this")).unwrap();
+        }
+        snapshot_pending_resolutions(&dir, &reconcile_records(&dir).unwrap()).unwrap();
+        (project, workspaces, comments, session, dir)
+    }
+    fn decide(comments: &TempDir, session: &AgentWorkspaceSession, dir: &Path, choices: &[(&str, bool)]) -> AgentWorkspaceApplyResult {
+        let decisions = reconcile_records(dir)
+            .unwrap()
+            .iter()
+            .filter_map(|record| {
+                let accept = choices.iter().find(|(file, _)| display_path(record) == *file)?.1;
+                Some(AgentWorkspaceDecision { change_id: record.id.clone(), accept, ..Default::default() })
+            })
+            .collect();
+        apply_workspace_with_comments(Some(comments.path()), dir, &session.project_root, decisions, None).unwrap()
+    }
+    fn resolved(comments: &TempDir, file: &str) -> bool {
+        let saved: serde_json::Value =
+            serde_json::from_slice(&crate::comments::test_read(comments.path().join("human.json")).unwrap()).unwrap();
+        saved["files"][file][0]["resolved"] == true
+    }
+    fn waiting(dir: &Path) -> Vec<String> {
+        crate::comments::pending::read(dir).into_iter().map(|item| item.id).collect()
+    }
+
+    #[test]
+    fn accepting_a_file_resolves_its_requested_comment_and_rejecting_keeps_it_open() {
+        let (project, _workspaces, comments, session, dir) = pending_fixture();
+        // The user keeps writing elsewhere in the file while the draft waits.
+        fs::write(project.path().join("main.tex"), "one\ntwo\nthree\nfour\nFIVE\n").unwrap();
+        let result = decide(&comments, &session, &dir, &[("main.tex", true)]);
+        assert!(result.applied, "{:?}", result.conflicts);
+        assert_eq!(fs::read_to_string(project.path().join("main.tex")).unwrap(), "one\nTWO\nthree\nfour\nFIVE\n");
+        assert!(resolved(&comments, "main.tex"));
+        let patch = result.comment_patches.iter().find(|patch| patch.id == "H-1" && patch.after.as_ref().is_some_and(|c| c.resolved)).unwrap();
+        assert_eq!(patch.file_path, "main.tex");
+        // The other file is still under review, so its comment waits.
+        assert!(!resolved(&comments, "other.tex"));
+        assert_eq!(waiting(&dir), ["H-2"]);
+        decide(&comments, &session, &dir, &[("other.tex", false)]);
+        assert!(!resolved(&comments, "other.tex"));
+        assert!(waiting(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_rejected_or_rewritten_edit_keeps_the_comment_open_after_acceptance() {
+        let (_project, _workspaces, comments, session, dir) = pending_fixture();
+        // Rejecting one edit in review rewrites the draft's file.
+        fs::write(Path::new(&session.candidate_root).join("main.tex"), "one\nTWO\nthree\nfour\nfive\nsix\n").unwrap();
+        // The user rewrote the other comment after the agent's request.
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&crate::comments::test_read(comments.path().join("human.json")).unwrap()).unwrap();
+        saved["files"]["other.tex"][0]["text"] = "Fix this differently".into();
+        crate::comments::test_write(comments.path().join("human.json"), saved.to_string()).unwrap();
+        let result = decide(&comments, &session, &dir, &[("main.tex", true), ("other.tex", true)]);
+        assert!(result.applied);
+        assert!(!resolved(&comments, "main.tex"));
+        assert!(!resolved(&comments, "other.tex"));
+        assert!(waiting(&dir).is_empty());
+    }
+
+    #[test]
+    fn accepting_reviewed_text_resolves_only_when_it_is_the_whole_proposal() {
+        for (content, expected) in [("one\nTWO\nthree\nfour\nfive\n", true), ("one\nTWO\nthree\nfour\nfive\nmine\n", false)] {
+            let (_project, _workspaces, comments, session, dir) = pending_fixture();
+            let record = reconcile_records(&dir).unwrap().into_iter().find(|record| display_path(record) == "main.tex").unwrap();
+            let decision = AgentWorkspaceDecision { change_id: record.id.clone(), accept: true, content: Some(content.into()), ..Default::default() };
+            let revision = preview_workspace(&dir, session.clone(), &[]).unwrap().source_revision;
+            let result = apply_workspace_with_comments(Some(comments.path()), &dir, &session.project_root, vec![decision], Some(revision)).unwrap();
+            assert!(result.applied, "{:?}", result.conflicts);
+            assert_eq!(resolved(&comments, "main.tex"), expected);
+            assert_eq!(waiting(&dir), ["H-2"]);
+        }
+    }
+
+    #[test]
+    fn requests_follow_a_rename_and_end_with_a_later_change_to_the_draft() {
+        let (_project, _workspaces, comments, session, dir) = pending_fixture();
+        let candidate = Path::new(&session.candidate_root);
+        // A later turn changes one file again and renames the other.
+        fs::write(candidate.join("main.tex"), "one\nTWO\nTHREE\nfour\nfive\n").unwrap();
+        fs::rename(candidate.join("other.tex"), candidate.join("moved.tex")).unwrap();
+        snapshot_pending_resolutions(&dir, &reconcile_records(&dir).unwrap()).unwrap();
+        assert_eq!(waiting(&dir), ["H-2"]);
+        // The agent asks again for its new text; a request for an untouched file never fires.
+        crate::comments::pending::set(&dir, "main.tex", "H-1", Some("Fix this")).unwrap();
+        crate::comments::pending::set(&dir, "absent.tex", "H-9", Some("Unknown")).unwrap();
+        snapshot_pending_resolutions(&dir, &reconcile_records(&dir).unwrap()).unwrap();
+        let result = decide(&comments, &session, &dir, &[("main.tex", true), ("moved.tex", true)]);
+        assert!(result.applied);
+        assert!(resolved(&comments, "main.tex"));
+        assert!(resolved(&comments, "moved.tex"));
+        assert!(waiting(&dir).is_empty());
     }
 
     #[test]

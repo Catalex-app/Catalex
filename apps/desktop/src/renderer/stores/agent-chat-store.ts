@@ -23,6 +23,7 @@ import {
 } from "../../chat-transcript";
 import {
   chatContextItems,
+  isSelectionRangeContextLabel,
   type ChatContextBadge,
   type ChatPromptContext,
 } from "@/lib/chat-context";
@@ -40,14 +41,13 @@ import {
   type AgentContextUsage,
 } from "@/lib/agent-context-usage";
 import { invoke } from "@/lib/desktop/core";
-import { useDocumentStore } from "./document-store";
+import { getLatexProjectOptions, useDocumentStore } from "./document-store";
 import type { AgentQuestion, SavedAgentQuestion } from "./agent-question-store";
 import {
+  buildInitialCompilerChoice,
   type ChatProvider,
   type ClaudeEffortLevel,
   type ClaudeModelId,
-  type CompilerBackend,
-  type ConcreteCompilerEngine,
   type AgentExecutionMode,
   type CodexModelId,
   type CodexReasoningEffort,
@@ -249,6 +249,8 @@ function getCurrentSelectionDraftContext():
   | TabDraft["pinnedContexts"][number]
   | null {
   const docState = useDocumentStore.getState();
+  if (docState.markdownSelectionContext)
+    return docState.markdownSelectionContext;
   if (docState.pdfSelectionContext) return docState.pdfSelectionContext;
   const selectionRange = docState.selectionRange;
   if (!selectionRange) return null;
@@ -281,12 +283,8 @@ function getPinnedSelectionContext(
   contexts: TabDraft["pinnedContexts"],
 ): TabDraft["pinnedContexts"][number] | null {
   return (
-    contexts.find(
-      (context) =>
-        /^(?:PDF p\.\d+ · )?@.+:\d+:\d+-\d+:\d+(?: · PDF p\.\d+)?$/.test(
-          context.label,
-        ) || /^PDF (?:p\.\d+ · “.*”|· p\. \d+)$/.test(context.label),
-    ) ?? null
+    contexts.find((context) => isSelectionRangeContextLabel(context.label)) ??
+    null
   );
 }
 
@@ -359,13 +357,6 @@ export interface TabState {
   pausedRequest?: {
     prompt: string;
     context?: ChatPromptContext;
-  } | null;
-  agentVerificationContext?: {
-    rootId: string;
-    targetPath: string;
-    backend: CompilerBackend;
-    engine: ConcreteCompilerEngine;
-    autoEngine?: boolean;
   } | null;
 }
 
@@ -472,7 +463,6 @@ function makeDefaultTab(
     pendingClaudeExecutionMode: null,
     agentWorkspace: null,
     cancelledByUser: false,
-    agentVerificationContext: null,
   };
 }
 
@@ -664,6 +654,21 @@ function extractImageFileUrls(text: string): string[] {
     .filter((url, index, urls) => urls.indexOf(url) === index);
   IMAGE_FILE_URL_PATTERN.lastIndex = 0;
   return imageUrls;
+}
+
+export async function readChatHistoryWindow(
+  projectRoot: string,
+  tabId: string,
+  start: number,
+  limit: number,
+) {
+  const messages = await invoke<AgentStreamMessage[]>("desktop:chat:messages", {
+    projectRoot,
+    tabId,
+    start,
+    limit,
+  });
+  return rehydrateGeneratedImageMessages(messages);
 }
 
 function rehydrateGeneratedImageMessages(
@@ -2434,7 +2439,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             turnPhase: null,
             pausedRequest: null,
             pendingClaudeExecutionMode: null,
-            agentVerificationContext: null,
             cancelledByUser: false,
           }),
         );
@@ -2455,7 +2459,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             turnPhase: null,
             pausedRequest: null,
             pendingClaudeExecutionMode: null,
-            agentVerificationContext: null,
             cancelledByUser: false,
           }),
         );
@@ -2476,7 +2479,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           pauseState: activeTab.pauseState === "paused" ? "paused" : null,
           error: `Could not create an isolated agent workspace: ${String(error)}`,
           pendingClaudeExecutionMode: null,
-          agentVerificationContext: null,
           cancelledByUser: false,
         }),
       );
@@ -2598,36 +2600,41 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     }
     if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
     const verificationContext = (() => {
+      const { rootFolder, mainFile } = getLatexProjectOptions();
       const resolved = resolveCompileTarget(
         docState.activeFileId,
         docState.files,
       );
-      if (!resolved) return null;
+      if (!resolved && !rootFolder && !mainFile) return null;
       const rootFile = docState.files.find(
-        (file) => file.id === resolved.rootId,
+        (file) => file.id === resolved?.rootId,
       );
       const detectedEngine = rootFile?.content
         ? detectTexEngineFromContent(rootFile.content)
         : null;
-      const { backend, engine, autoEngine } =
-        settings.initializeCompilerChoiceForRoot(
-          projectPath,
-          resolved.rootId,
-          detectedEngine,
-        );
+      const { backend, engine, autoEngine } = resolved
+        ? settings.initializeCompilerChoiceForRoot(
+            projectPath,
+            resolved.rootId,
+            detectedEngine,
+          )
+        : (mainFile &&
+            settings.getCompilerChoiceForRoot(projectPath, mainFile)) ||
+          buildInitialCompilerChoice(
+            settings.compilerBackend,
+            settings.compilerEngine,
+          );
       return {
-        rootId: resolved.rootId,
-        targetPath: resolved.targetPath,
+        // Keep the settings for diagnostics even when no file can be compiled.
+        rootId: resolved?.rootId ?? "",
+        targetPath: resolved?.targetPath ?? mainFile ?? "",
+        rootFolder,
+        mainFileChosen: Boolean(mainFile),
         backend,
         engine,
         autoEngine,
       };
     })();
-    set((current) =>
-      applyTabUpdate(current, activeTabId, {
-        agentVerificationContext: verificationContext,
-      }),
-    );
     const invocationMode =
       selectedProvider === "codex"
         ? codexThreadId
@@ -2758,7 +2765,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           error: err?.message || String(err),
           pendingFileBaseline: null,
           pendingClaudeExecutionMode: null,
-          agentVerificationContext: null,
           cancelledByUser: false,
         }),
       );
@@ -3218,14 +3224,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       if (start >= tab.history.start) return;
       // Writable suffixes must start on a persisted chunk boundary.
       start = Math.floor(start / 100) * 100;
-      const older = await invoke<AgentStreamMessage[]>(
-        "desktop:chat:messages",
-        {
-          projectRoot: state.chatProjectRoot,
-          tabId,
-          start,
-          limit: tab.history.start - start,
-        },
+      const older = await readChatHistoryWindow(
+        state.chatProjectRoot,
+        tabId,
+        start,
+        tab.history.start - start,
       );
       const current = get().tabs.find((item) => item.id === tabId);
       if (
@@ -3238,10 +3241,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       const currentHistory = current.history;
       set((value) =>
         applyTabUpdate(value, tabId, {
-          messages: [
-            ...rehydrateGeneratedImageMessages(older),
-            ...current.messages,
-          ],
+          messages: [...older, ...current.messages],
           history: {
             ...currentHistory,
             start,
@@ -3252,14 +3252,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       );
       return;
     }
-    const messages = await invoke<AgentStreamMessage[]>(
-      "desktop:chat:messages",
-      {
-        projectRoot: state.chatProjectRoot,
-        tabId,
-        start,
-        limit: limit ?? tab.history.total,
-      },
+    const messages = await readChatHistoryWindow(
+      state.chatProjectRoot,
+      tabId,
+      start,
+      limit ?? tab.history.total,
     );
     const current = get().tabs.find((item) => item.id === tabId);
     if (get().chatProjectRoot !== state.chatProjectRoot || !current)
@@ -3275,7 +3272,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       applyTabUpdate(value, tabId, {
         lastCommunicationProvider: lastCommunicationProvider(current),
         lastCommunication: lastCommunicationDetails(current),
-        messages: rehydrateGeneratedImageMessages(messages),
+        messages,
         history:
           start === 0 && messages.length === tab.history!.total
             ? undefined
@@ -4002,7 +3999,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           : {
               pendingClaudeExecutionMode: null,
               cancelledByUser: false,
-              agentVerificationContext: null,
               ...(tab?.cancelledByUser && !tab.pauseState
                 ? { pendingQuestion: null, retryRequest: null }
                 : {}),
@@ -4128,7 +4124,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pendingFileBaseline: null,
         pendingClaudeExecutionMode: null,
         retryRequest: null,
-        agentVerificationContext: null,
         pendingQuestion: null,
         pendingReviewDecisions: [],
         isStreaming: false,
@@ -4165,7 +4160,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
               agentWorkspace: null,
               isStreaming: false,
               pendingClaudeExecutionMode: null,
-              agentVerificationContext: null,
               cancelledByUser: false,
             }
           : tab,

@@ -4,7 +4,14 @@ import {
   WorkspacePanelHeader,
   type WorkspacePanelExpansion,
 } from "../workspace/workspace-panel";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { usePreviewSearch } from "../workspace/preview/preview-search-panel";
 import { AgentDraftNotice } from "./agent-question-prompt";
 import type { ChatDrawerController } from "./agent-chat-drawer";
 import { ChatComposer } from "./chat-composer";
@@ -40,6 +47,8 @@ type ChatWorkspacePaneProps = {
     | "panel_enter";
   forceHideComposer?: boolean;
   acceptPendingAttachments?: boolean;
+  /** Saved author chat history only; controlled reviewer messages are not searched. */
+  searchAvailable?: boolean;
 };
 
 export function ChatWorkspacePane({
@@ -53,10 +62,22 @@ export function ChatWorkspacePane({
   composerTransferPhase = "idle",
   forceHideComposer = false,
   acceptPendingAttachments = true,
+  searchAvailable = true,
   controller,
 }: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
+  );
+  const projectRoot = useAgentChatStore((s) => s.chatProjectRoot);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [searchHost, setSearchHost] = useState<HTMLDivElement | null>(null);
+  const search = usePreviewSearch(
+    panelRef,
+    JSON.stringify([projectRoot, activeTab?.id]),
+    {
+      active: searchAvailable && !controller && !messages,
+      panelTestId: "chat-search-panel",
+    },
   );
   const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
   const promptsFolded = !useLibraryPromptsExpanded(activeTab, promptsPinned);
@@ -193,14 +214,23 @@ export function ChatWorkspacePane({
     };
   }, [outgoingTitle]);
 
+  const chatSearchAvailable = searchAvailable && !controller && !messages;
   return ChatWorkspacePaneSurface({
+    panelRef,
+    searchSlot: chatSearchAvailable ? (
+      <div ref={setSearchHost} className="shrink-0" />
+    ) : undefined,
     expansion,
     embedded,
     displayControl,
     header:
       header ??
       (showTabBar && (
-        <WorkspacePanelHeader actionsLabel="Chat">
+        <WorkspacePanelHeader
+          actionsLabel="Chat"
+          findAction={chatSearchAvailable ? search.show : undefined}
+          findOpen={search.open}
+        >
           <div
             data-chat-panel-title
             className="flex min-w-0 flex-1 items-center px-1 font-medium text-sm"
@@ -230,7 +260,13 @@ export function ChatWorkspacePane({
       )),
     messages: controller
       ? controller.messages
-      : (messages ?? <ChatMessages reservePromptSpace />),
+      : (messages ?? (
+          <ChatMessages
+            reservePromptSpace
+            search={search}
+            searchHost={searchHost}
+          />
+        )),
     composer: controller
       ? controller.composer({
           open: true,
@@ -253,6 +289,8 @@ export function ChatWorkspacePane({
 }
 
 export function ChatWorkspacePaneSurface({
+  panelRef,
+  searchSlot,
   expansion,
   embedded,
   displayControl,
@@ -264,11 +302,14 @@ export function ChatWorkspacePaneSurface({
   composerTransferPhase = "idle",
   forceHideComposer = false,
 }: ChatWorkspacePaneProps & {
+  panelRef?: Ref<HTMLDivElement>;
+  searchSlot?: ReactNode;
   notice?: ReactNode;
   foldedPromptToggle?: ReactNode;
 }) {
   return (
     <WorkspacePanel
+      ref={panelRef}
       expansion={expansion}
       data-workspace-panel-screen="true"
       className={
@@ -278,6 +319,7 @@ export function ChatWorkspacePaneSurface({
       }
     >
       {header}
+      {searchSlot}
       <div
         data-chat-messages
         className="chat-conversation-fade relative min-h-0 flex-1 overflow-hidden"
@@ -304,7 +346,7 @@ export function ChatWorkspacePaneSurface({
       <div
         data-chat-composer-shell="true"
         data-composer-transfer-phase={composerTransferPhase}
-        className="shrink-0"
+        className="flex min-h-0 flex-col"
         style={{
           opacity: forceHideComposer
             ? 0

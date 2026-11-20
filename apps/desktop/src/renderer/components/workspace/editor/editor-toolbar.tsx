@@ -41,8 +41,9 @@ export const EditorToolbar = memo(function EditorToolbar() {
 });
 
 /** Shared appearance for the author Full-chat and reviewer file switchers. */
+/** Place inside an `@container/file-switcher` so narrow switchers drop the file icon. */
 export const WORKSPACE_FILE_SWITCHER_CLASS_NAME =
-  "h-8 w-fit min-w-0 max-w-[280px] justify-start gap-2 overflow-hidden rounded-md px-2 py-0 font-normal text-sm leading-none shadow-none";
+  "h-8 min-w-0 max-w-full @max-[106px]/file-switcher:gap-1 gap-2 overflow-hidden rounded-md @max-[106px]/file-switcher:px-1.5 px-2 py-0 font-normal text-sm leading-none shadow-none *:data-[slot=select-value]:min-w-0 @max-[106px]/file-switcher:[&_[data-slot=select-value]_svg]:hidden";
 
 /** Author file tabs, with state supplied by the workspace. */
 export function WorkspaceFileTabs({

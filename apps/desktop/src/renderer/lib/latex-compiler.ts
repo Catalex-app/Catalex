@@ -7,6 +7,7 @@ import {
 import { useSettingsStore } from "@/stores/settings-store";
 import { Channel, invoke } from "@/lib/desktop/core";
 import {
+  getLatexProjectOptions,
   resolveTexRoot,
   getCurrentPdfBytes,
   type ProjectFile,
@@ -63,13 +64,19 @@ function hasHiddenDirectory(relativePath: string): boolean {
 }
 
 /** Resolve which file to compile and the root ID for caching.
- *  resolveTexRoot now handles \documentclass detection and main.tex fallback,
- *  so the only remaining fallback here is for projects with no .tex files.
+ *  A .tex file resolves through resolveTexRoot. Any other active file (or
+ *  none) uses the project's root, so a fragment that merely sorts first is
+ *  never compiled while a real root exists.
  *  Returns `null` when the project has no compilable .tex file. */
 export function resolveCompileTarget(
   activeFileId: string,
   files: ProjectFile[],
 ): { rootId: string; targetPath: string } | null {
+  const options = getLatexProjectOptions();
+  if (options.rootFolder)
+    files = files.filter((file) =>
+      file.relativePath.startsWith(`${options.rootFolder}/`),
+    );
   const rootId = resolveTexRoot(activeFileId, files);
   const rootEntry = files.find((f) => f.id === rootId);
   if (
@@ -77,13 +84,6 @@ export function resolveCompileTarget(
     !hasHiddenDirectory(rootEntry.relativePath)
   ) {
     return { rootId, targetPath: rootEntry.relativePath };
-  }
-  // No .tex file exists — cannot compile
-  const anyTex = files.find(
-    (f) => f.type === "tex" && !hasHiddenDirectory(f.relativePath),
-  );
-  if (anyTex) {
-    return { rootId: anyTex.id, targetPath: anyTex.relativePath };
   }
   return null;
 }
@@ -149,6 +149,7 @@ export async function compileLatex(
   engine: ConcreteCompilerEngine = "pdflatex",
   autoEngine = false,
   compilationId?: string,
+  rootFolder?: string,
 ): Promise<CompileResult> {
   log.info(`Compiling ${mainFile} (backend: ${backend}, engine: ${engine})`);
   const start = performance.now();
@@ -164,6 +165,7 @@ export async function compileLatex(
     >(window.catalex ? "compile_latex_snapshot" : "compile_latex", {
       projectDir,
       mainFile,
+      rootFolder,
       compilationId,
       backend,
       engine: autoEngine ? null : engine,

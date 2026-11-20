@@ -758,12 +758,11 @@ try {
     0,
   );
   await reviewer
-    .getByRole("button", { name: "paper.pdf Main", exact: true })
+    .getByRole("complementary", { name: "Review sidebar" })
+    .getByRole("button", { name: "paper.pdf", exact: true })
     .click();
   const freeformDraft = "Keep this reviewer chat draft across restart";
-  await reviewer
-    .getByRole("textbox", { name: "Write with Catalex…" })
-    .fill(freeformDraft);
+  await reviewer.getByRole("textbox", { name: "Message…" }).fill(freeformDraft);
   await reviewer.waitForFunction(
     async ({ source, draft }) => {
       const reply = await window.catalex.invoke(
@@ -817,9 +816,7 @@ try {
     .waitFor();
   await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
   assert.match(
-    await reviewer
-      .getByRole("textbox", { name: "Write with Catalex…" })
-      .inputValue(),
+    await reviewer.getByRole("textbox", { name: "Message…" }).inputValue(),
     /Keep this reviewer chat draft across restart/,
   );
   await fs.access(path.join(freeformSessions, "checkpoints", "manifest.json"));

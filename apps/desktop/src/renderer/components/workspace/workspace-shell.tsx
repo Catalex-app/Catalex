@@ -17,7 +17,9 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -153,36 +155,63 @@ function getWorkspaceChatFileIcon(file: FileListEntry) {
   return <FileTextIcon className="size-4 shrink-0" />;
 }
 
+export interface WorkspaceFileGroup {
+  label: string;
+  files: readonly FileListEntry[];
+}
+
+function WorkspaceFileOption({ file }: { file: FileListEntry }) {
+  return (
+    <SelectItem value={file.id}>
+      <div className="flex min-w-0 items-center gap-2">
+        {getWorkspaceChatFileIcon(file)}
+        <span className="truncate">{file.relativePath}</span>
+      </div>
+    </SelectItem>
+  );
+}
+
 export function WorkspaceFileSwitcher({
   fileId,
   files,
+  groups,
   label,
   onSelect,
 }: {
   fileId?: string;
   files: readonly FileListEntry[];
+  /** Labelled sections, such as recent files above the remaining files. */
+  groups?: readonly WorkspaceFileGroup[];
   label?: string;
   onSelect: (fileId: string) => void;
 }) {
+  const selectedPath = files.find((file) => file.id === fileId)?.relativePath;
   return (
     <Select value={fileId || undefined} onValueChange={onSelect}>
-      <SelectTrigger
-        size="sm"
-        aria-label={label}
-        disabled={!!label && files.length === 0}
-        className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
-      >
-        <SelectValue className="truncate" placeholder="Choose file" />
-      </SelectTrigger>
+      <Hint content={selectedPath}>
+        {/* 106px leaves 40px for text beside both icons and their spacing. */}
+        <SelectTrigger
+          size="sm"
+          aria-label={label ?? "Choose file"}
+          disabled={!!label && files.length === 0}
+          className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
+        >
+          <SelectValue placeholder="Choose file" />
+        </SelectTrigger>
+      </Hint>
       <SelectContent position="popper" align="start" sideOffset={1}>
-        {files.map((file) => (
-          <SelectItem key={file.id} value={file.id}>
-            <div className="flex min-w-0 items-center gap-2">
-              {getWorkspaceChatFileIcon(file)}
-              <span className="truncate">{file.relativePath}</span>
-            </div>
-          </SelectItem>
-        ))}
+        {groups
+          ? groups.map((group, index) => (
+              <SelectGroup key={group.label} aria-label={group.label}>
+                {index > 0 && <SelectSeparator />}
+                {group.files.map((file) => (
+                  <WorkspaceFileOption key={file.id} file={file} />
+                ))}
+              </SelectGroup>
+            ))
+          : files.map((file) => (
+              <WorkspaceFileOption key={file.id} file={file} />
+            ))}
       </SelectContent>
     </Select>
   );

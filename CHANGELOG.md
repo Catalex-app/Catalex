@@ -7,6 +7,76 @@
 - Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Recent Projects.
 - Move Role before Title in Recent Projects and distinguish Author and Reviewer with light gray and black badges.
 
+## [0.3.1]
+
+### TL;DR
+
+Just went through the ICLR rebuttal, and it's time to bring some upgrades!
+
+- Set the LaTeX root folder and main file for each project, from the dropdown next to the Recompile button.
+- Greatly speed up applying approved agent changes in large projects.
+- Several performance improvements around comments.
+- Redesigned built-in guidance for agents, cutting the prompt text the app adds by up to 25%.
+
+One step closer to the one tool you need for writing your paper and your rebuttal!
+
+### Full Changelog
+
+- Agent guide: Agents now have a built-in guide to the app, with this user guide and a list of the settings only you can change, such as the LaTeX root folder and main file. Compile results name both and say whether you chose them. All three providers start from the same short instructions. Global Instructions are now empty by default, because the app already tells agents how it works; a default saved by an earlier release is cleared, and instructions you edited are kept. **Settings → Agent → App instructions** shows, read-only, what the app sends each provider.
+- LaTeX root and main file: Choose the folder the compiler runs in and the document that is compiled in **Compilation options**, next to **Recompile**. The choice is saved per project, shared by the preview, other windows, and agent drafts, and follows renames. A missing folder or file is reported instead of compiling a different document.
+- LaTeX root: A section file compiles with the root that includes it, and a non-LaTeX active file uses the project root instead of the first `.tex` file in the list.
+- Agent drafts: No longer compile every finished draft before review or automatic apply. Compile errors appear in the preview as usual, and a failed compile no longer replaces the chat input. The agent can still compile with its own tool.
+- Agent reviews: Applying a review decision no longer re-reads the whole project, so it stays fast in large projects. The draft view stays open between per-file decisions. Text you type in a draft file outside the agent's proposal is saved instead of discarded, and no longer makes a revision fail. A review shows the project's current version of files the agent did not change, including edits made while the agent worked.
+- Agent comments: An agent can ask for a comment to be resolved once you accept the text it proposes for that file, instead of leaving it open after the review. It can also list the comments of the whole project in one call.
+- Reconnecting comments: Comments on a PDF that was moved or renamed outside the app are found again by its content and keep their exact position. For a replaced PDF, each comment's quoted text is searched for again, and the dialog says how many could not be placed. Any readable text document can now be a reconnection target.
+- Long papers: Comment highlights on the PDF and comment handles in the editor no longer stall the window on a long paper. One change to comments no longer makes every open view read the project's comments again.
+- Memory: PDF comment selection and resize data are released when the interaction ends.
+- Automatic history: A project that contains a nested Git repository now gets history snapshots, so agent runs can start and accepted changes get an undo point. History maintenance no longer runs after every snapshot once history is over its storage limit.
+- Menus: A menu that loses its dialog releases keyboard and mouse input.
+- File selection: Keep five recent files in stable rows above the remaining alphabetical list, with project-specific history preserved across windows and restarts.
+- Markdown selections: Show preview text in the existing chat context badge, update and clear live selections, and retain pinned passages with their source file.
+
+## [0.3.0]
+
+### TL;DR
+
+- Work much more comfortably in narrow window, with lots of components polished and redesigned.
+- Search bar completely redesigned, and now supporting search in chat history.
+- Expose essential controls to MacOS native menu.
+- Various UI detail and animation refinements.
+
+### Full Changelog
+
+- Native menus: Access New File, recent projects, Save, PDF export, Find and Replace, formatting, comments, workspace views, panel expansion, pop-outs, and interface zoom. Menu state follows the focused panel, document type, and customized shortcuts across windows and restarts.
+- About and updates: Show the app name and version in the native About dialog. Check for Updates opens Settings → About and shares the existing update check, including its busy state.
+- Workspace sizing: Preserve usable pane widths and each project's preferred sidebar width as the window shrinks. Keep resize handles clear of source/preview navigation controls and fit header actions, comments, and minimaps into narrow panes.
+- Chat sizing: Adapt composer controls to the available width while keeping typed slash commands and mentions available. Stabilize draft and question heights, scrolling, focus, and Mini/Half/Full transitions. Restore missing Half-mode chat history and preserve the preferred drawer height after temporary viewport limits.
+- Chat actions and context: Open saved chats in pop-outs from shared context menus, and confirm before archiving. Attach selected document context to custom answers while an agent question is pending.
+- Find: Use consistent info bars to search text and comments in the editor, Markdown, and PDFs, and search saved chat history. Preserve queries and options, route Find to the active pane, and keep PDF search through recompilation. Close search explicitly with its close control.
+- Context menus: Keep keyboard and mouse input with the open menu, consume outside clicks when dismissing, and restore normal input afterward. Preserve the source row's highlight while its menu is open.
+- Comments: Fit comment cards and navigation controls into narrow panes. Support Command+Enter for a new line and copy comment content. Keep Markdown comment creation in selection controls and the native Edit menu.
+- PDF comments: Drag either endpoint to resize a standalone PDF highlight, with text snapping, live preview, undo/redo, and persistence across pop-outs and restarts. Include overlapping comments when sending selected PDF text to chat.
+- Spell Check settings: Group spell-check controls in a dedicated tab. View and remove personal dictionary words, with changes synchronized across windows and saved after restart.
+- Appearance: Apply Light, Dark, and System preferences to Electron's native interface. Match window backgrounds to the app theme during resizing and across windows.
+- Navigation: Briefly highlight the destination after locating an editor or preview position. Restore pointer access to expanded panels during project transitions.
+- Sidebar: Show unresolved human and agent comments alongside warnings and errors. Switch multiple indicators between stacked and separate layouts, with a saved app-wide preference and reduced-motion support.
+- Project transitions: Animate opening and closing projects with staggered horizontal movement, revealing the returning project's row first. Respect reduced motion and recover from interrupted or failed navigation.
+
+## [0.2.1]
+
+### TL;DR
+
+Better markdown preview support, for MathJax, richer HTML, and easier navigation.
+
+### Full Changelog
+
+- Markdown navigation: Follow links to headings, HTML anchors, and source lines. Use Jump back to return, dismiss it manually, or clear it by scrolling past the return position.
+- File drag and drop: Insert relative file links into Markdown, with a caret showing where they will land. Renamed the sidebar action to “New File.”
+- Richer rendering: Support sanitized HTML formatting and colors, plus language-aware code highlighting, including LaTeX. Fixed checklist markers in GitHub Light.
+- Math engines: Choose KaTeX or MathJax per file and configure the default in Rendering settings. Preferences persist across windows and restarts. Wide MathJax equations scroll horizontally, and inline equations remain inline in PDF exports.
+- Preview settings: Keep the menu open while making selections, with content-sized layouts and animated transitions. Show up to five recent Typora themes without reordering existing rows, and open the full theme list at the current selection.
+- Theme previews: Show three outlined color squares for GitHub and Typora themes in both preview and settings menus, with neutral fallback colors.
+
 ## [0.2.0]
 
 ### TL;DR

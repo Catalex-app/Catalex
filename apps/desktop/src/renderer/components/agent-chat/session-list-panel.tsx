@@ -1,7 +1,4 @@
-import {
-  SidebarRowConfirmation,
-  SIDEBAR_CONFIRM_SHIFT as SESSION_CONFIRM_SHIFT,
-} from "../workspace/sidebar-row-confirmation";
+import { SIDEBAR_CONFIRM_SHIFT as SESSION_CONFIRM_SHIFT } from "../workspace/sidebar-row-confirmation";
 import type { SessionNavigationController } from "./session-selector";
 import { toast } from "sonner";
 import { Hint } from "@/components/ui/tooltip";
@@ -12,6 +9,7 @@ import {
   ContextMenuTrigger,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuConfirmItem,
 } from "@/components/ui/context-menu";
 import { openPanelWindow } from "@/lib/panel-windows";
 import { browserHarness } from "@/lib/desktop/bridge";
@@ -464,37 +462,20 @@ export function SessionListPanel({
                   const status = getStatus(liveTab);
                   const isCurrentSession =
                     session.shared_session_id === activeSharedSessionId;
-                  const isArchiveConfirmOpen =
-                    archiveChoice?.sharedSessionId ===
-                      session.shared_session_id && archiveChoice.nextArchived;
                   return (
                     <ContextMenu key={session.shared_session_id}>
-                      <ContextMenuTrigger
-                        asChild
-                        disabled={
-                          !!controller ||
-                          !(
-                            window.catalex ||
-                            (import.meta.env.DEV && browserHarness())
-                          )
-                        }
-                      >
+                      <ContextMenuTrigger asChild disabled={!!controller}>
                         <div
                           className={cn(
                             "group relative overflow-hidden rounded-lg transition-colors",
                             isCurrentSession
                               ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                              : "bg-transparent text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
+                              : "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
                           )}
                         >
                           <button
                             type="button"
-                            className="flex w-full min-w-0 items-center gap-2 py-2 pr-10 pl-2 text-left transition-transform duration-200"
-                            style={{
-                              transform: isArchiveConfirmOpen
-                                ? `translateX(-${SESSION_CONFIRM_SHIFT}px)`
-                                : undefined,
-                            }}
+                            className="flex w-full min-w-0 items-center gap-2 px-2 py-2 text-left transition-transform duration-200"
                             onClick={() => void handleSelectSession(session)}
                             disabled={isResolvingSession}
                           >
@@ -530,29 +511,18 @@ export function SessionListPanel({
                               {formatRelativeTime(session.last_modified)}
                             </span>
                           </button>
-                          <SidebarRowConfirmation
-                            open={isArchiveConfirmOpen}
-                            hidden={!!controller}
-                            label="Archive chat"
-                            question="Archive?"
-                            confirmLabel="Confirm archive"
-                            cancelLabel="Cancel archive"
-                            icon={<ArchiveIcon className="size-3.5" />}
-                            onReveal={() =>
-                              setArchiveChoice({
-                                sharedSessionId: session.shared_session_id,
-                                nextArchived: true,
-                              })
-                            }
-                            onConfirm={() => void confirmArchiveToggle()}
-                            onCancel={() => setArchiveChoice(null)}
-                          />
                         </div>
                       </ContextMenuTrigger>
                       {!isReviewer && (
                         <ContextMenuContent aria-label="Chat session actions">
                           <ContextMenuItem
-                            disabled={isResolvingSession}
+                            disabled={
+                              isResolvingSession ||
+                              !(
+                                window.catalex ||
+                                (import.meta.env.DEV && browserHarness())
+                              )
+                            }
                             onSelect={() =>
                               void handleSelectSession(session, true)
                             }
@@ -560,6 +530,15 @@ export function SessionListPanel({
                             <AppWindowIcon className="mr-2 size-4" />
                             Open in pop-out
                           </ContextMenuItem>
+                          <ContextMenuConfirmItem
+                            label="Archive chat"
+                            icon={ArchiveIcon}
+                            tone="neutral"
+                            disabled={isResolvingSession}
+                            onConfirm={() =>
+                              void handleArchiveToggle(session, true)
+                            }
+                          />
                         </ContextMenuContent>
                       )}
                     </ContextMenu>

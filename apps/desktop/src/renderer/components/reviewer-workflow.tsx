@@ -1206,7 +1206,7 @@ export function ReviewerWorkflowPanel({
                       resolved ||
                       draft.dirty)),
                 focusKey,
-                controls: <ChatModelPicker {...agent.picker} />,
+                controls: <ChatModelPicker {...agent.picker} compact={!open} />,
                 notice: !agent.ready ? (
                   <div className="mb-2 text-muted-foreground text-xs">
                     {agent.checking ? (
@@ -1292,7 +1292,10 @@ export function ReviewerWorkflowPanel({
           onBlur={() => fail(controller, controller.flush)}
         />
       ) : workflow.viewingStep === "assessment" ? (
-        <ReviewerAssessment controller={controller} />
+        <ReviewerAssessment
+          controller={controller}
+          overlayInset={renderWorkspace && !fullChat ? drawerInset : 0}
+        />
       ) : (
         <ReviewerOutputs
           controller={controller}
@@ -1411,8 +1414,10 @@ export function ReviewerWorkflowPanel({
 
 function ReviewerAssessment({
   controller,
+  overlayInset,
 }: {
   controller: ReviewerWorkflowController;
+  overlayInset: number;
 }) {
   const workflow = controller.workflow!;
   const [dimensions, setDimensions] = useState<ReviewDimension[]>(() =>
@@ -1428,7 +1433,11 @@ function ReviewerAssessment({
       (item) => item.id === controller.assessmentSection,
     );
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-review-assessment>
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      data-review-assessment
+      style={{ paddingBottom: overlayInset }}
+    >
       <WorkspacePanelHeader
         actionsLabel="Assessment"
         overflowContent={

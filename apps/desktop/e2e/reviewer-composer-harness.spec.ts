@@ -66,7 +66,7 @@ test("Guided composer sizes content after drawer and width changes", async ({
     for (const mode of ["half", "mini"] as const) {
       await change(mode);
       await expect(input).toHaveValue("");
-      await expect.poll(height).toBe(mode === "mini" ? 32 : 40);
+      await expect.poll(height).toBe(mode === "mini" ? 28 : 40);
     }
   }
   const sizingError = () =>
@@ -440,9 +440,7 @@ test("Freeform Full animates pane geometry and keeps PDF fit during file switche
     "false",
   );
   const replacement = recordPaneMotion(layout);
-  await files
-    .getByRole("button", { name: "paper.pdf Main", exact: true })
-    .click();
+  await files.getByRole("button", { name: "paper.pdf", exact: true }).click();
   const replaced = await replacement;
   expect(replaced.some((frame) => frame.moving)).toBe(true);
   expect(new Set(replaced.map((frame) => frame.chatWidth)).size).toBe(1);

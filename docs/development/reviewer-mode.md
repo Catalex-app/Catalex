@@ -261,6 +261,15 @@ roles, including providers, model defaults, Pi paths and appearance. Reviewer
 composer choices stay local to the current review UI; author execution state and
 conversations are never restored into the reviewer workflow.
 
+Reviewer chat reuses the shared composer input, model picker, drawer sizing and
+display control. Narrow composers fold `/`/`@` shortcuts, Mini moves controls
+below long drafts, and the model popup stays anchored and is dismissed with
+Escape. Workspace splits keep 280 px panes, and comment bars use the compact
+filters. The native Add Comment menu item adds a reviewer note. Writing
+permission controls stay hidden. Chat Find uses saved session history in Author and Reviewer Freeform;
+Guided workflow exchanges do not show it. Resizing a standalone PDF highlight
+edits author project comments, so reviewer notes cannot be resized yet.
+
 The sequence is Summary, Strong Points, Weak Points, Questions, Feedback,
 Assessment and Review. Summary/Feedback each have one point; strengths,
 weaknesses and questions have independent points. Current progress is separate
@@ -357,3 +366,28 @@ even when no points are returned. The shared chat renders these records by stage
 keeps request-based message IDs through streaming completion, and exposes the
 request snapshot under Sent context. Proposal application still uses the existing
 citation, revision, verdict and human-decision checks.
+
+## Shared main-to-HAD integration
+
+Reviewer uses the shared PDF preview, editor toolbars, comment cards, workspace
+panels, drawer, composer inputs and sidebar outline. Keep shared interaction
+fixes in those components; Reviewer supplies its workflow and evidence adapters.
+Freeform chat uses review-owned saved sessions, so shared history, Find, session
+menus and pop-outs operate inside that review's storage context. Guided chat
+renders workflow exchanges instead of saved author sessions; saved-session Find,
+archive and pop-out actions do not apply to those controlled exchanges.
+
+Standalone PDF selection badges and selection positioning are shared. Reviewer
+evidence retains its quoted passage, page and PDF revision as a citation record.
+The evidence API supports note editing, resolution, deletion and locating an
+existing quote, but not replacing its quoted range. Consequently the shared PDF
+highlight resize handles remain disabled for the Reviewer evidence adapter;
+resizing Author standalone-PDF comments still uses the shared implementation.
+Do not route evidence edits through the Author comment store to enable handles.
+
+Application spell-check preferences, personal dictionaries, appearance and native
+menus remain shared. Source editing and formatting follow the mounted editor's
+read-only state; Reviewer source files retain their host-enforced write boundary.
+Review output documents remain editable through their existing review storage.
+The right sidebar keeps the shared outline folding/navigation and resize behavior,
+with the drag direction reversed for its right-side placement.

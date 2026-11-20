@@ -52,12 +52,25 @@ import {
   isEarlierDraftContext,
   isSelectionRangeContextLabel,
   isSameSelectionContext,
+  type PdfSelectionAnchor,
 } from "@/lib/chat-context";
 export { isSelectionRangeContextLabel } from "@/lib/chat-context";
 import { useProjectComments } from "@/components/workspace/editor/use-project-comments";
-import { commentsInSelection } from "@/lib/comment-chat-context";
+import {
+  commentsInPdfSelection,
+  commentsInSelection,
+  createPdfSelectionCommentRecovery,
+  type PdfSelectionCommentRanges,
+} from "@/lib/comment-chat-context";
 import { ContextBadgeList, type ChatContextBadge } from "./context-badge-list";
 import { Hint } from "@/components/ui/tooltip";
+import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
+import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { toast } from "sonner";
 import {
   useClaudeModels,
@@ -65,6 +78,7 @@ import {
   usePiModels,
 } from "@/lib/use-agent-models";
 import { formatCodexModelName, codexEffortLabel } from "@/lib/codex-models";
+import { AGENT_EXECUTION_MODES } from "@/lib/agent-execution-mode";
 import {
   type FC,
   useCallback,
@@ -92,7 +106,6 @@ import {
   PaperclipIcon,
   PinIcon,
   ChevronDownIcon,
-  PencilLineIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import { getCurrentWebview } from "@/lib/desktop/webview";
@@ -295,13 +308,13 @@ function llmConfigLabel(
   if (provider === "claude" && effortLevel) {
     const effort = `${base} • ${claudeEffortLabel(effortLevel)} effort`;
     return executionMode && executionMode !== "default"
-      ? `${effort} • ${executionModeLabel(executionMode)}`
+      ? `${effort} • ${AGENT_EXECUTION_MODES[executionMode].label}`
       : effort;
   }
   if (provider === "codex" && codexReasoningEffort) {
     const effort = `${base} • ${codexEffortLabel(codexReasoningEffort)} effort`;
     return executionMode && executionMode !== "default"
-      ? `${effort} • ${executionModeLabel(executionMode)}`
+      ? `${effort} • ${AGENT_EXECUTION_MODES[executionMode].label}`
       : effort;
   }
   return base;
@@ -316,16 +329,6 @@ function claudeEffortLabel(level: string): string {
     .split(/[-_]/)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
-}
-
-function executionModeLabel(mode: AgentExecutionMode): string {
-  if (mode === "edit") return "Auto";
-  return "Manual";
-}
-
-function executionModeIcon(mode: AgentExecutionMode) {
-  if (mode === "edit") return PencilLineIcon;
-  return ShieldCheckIcon;
 }
 
 function nextExecutionMode(mode: AgentExecutionMode): AgentExecutionMode {
@@ -417,6 +420,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   isExpanded,
   acceptPendingAttachments = true,
 }) => {
+  const isCollapsed = !isOpen && !isExpanded;
   const renderErrorPreview = useContext(ComposerErrorPreviewContext);
   const composerError = useAgentChatStore((s) => s.error);
   const { question: activeQuestion } = useActiveAgentQuestion();
@@ -687,44 +691,18 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       : selectedProvider === "claude"
         ? claudeEffortOptions
         : codexEffortOptions;
+  const showEffort = !modelSelectionBlocked && effortOptions.length > 0;
   const modelTooltipLabel =
     selectedProvider === "claude"
       ? `${claudePickerLabel} · ${selectedClaudeModelInfo?.resolvedModel || selectedClaudeModel}`
       : pickerLabel;
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [toolbarElement, setToolbarElement] = useState<HTMLDivElement | null>(
+  // Model picker state
+  const [openPicker, setOpenPicker] = useState<"model" | "permission" | null>(
     null,
   );
-  const [hideToolbarShortcuts, setHideToolbarShortcuts] = useState(false);
-
-  useLayoutEffect(() => {
-    if (!toolbarElement) return;
-    const shortcuts = toolbarElement.querySelector<HTMLElement>(
-      "[data-composer-shortcuts]",
-    );
-    const controls = toolbarElement.querySelector<HTMLElement>(
-      "[data-composer-controls]",
-    );
-    if (!shortcuts || !controls) return;
-    const measure = () => {
-      const style = getComputedStyle(toolbarElement);
-      const available =
-        toolbarElement.clientWidth -
-        Number.parseFloat(style.paddingLeft) -
-        Number.parseFloat(style.paddingRight);
-      setHideToolbarShortcuts(
-        shortcuts.offsetWidth + controls.offsetWidth + 8 > available,
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    for (const element of [toolbarElement, shortcuts, controls])
-      observer.observe(element);
-    return () => observer.disconnect();
-  }, [toolbarElement]);
-
-  // Model picker state
+  const permissionPickerRef = useRef<HTMLDivElement>(null);
   const contextUsage = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.contextUsage?.[
@@ -891,7 +869,11 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
   // Watch the live document selection independently of explicitly pinned excerpts
   const selectionRange = useDocumentStore((s) => s.selectionRange);
+  const markdownSelectionContext = useDocumentStore(
+    (s) => s.markdownSelectionContext,
+  );
   const pdfSelectionContext = useDocumentStore((s) => s.pdfSelectionContext);
+  const pdfSelectionAnchor = useDocumentStore((s) => s.pdfSelectionAnchor);
   const commentSelectionContext = useDocumentStore(
     (s) => s.commentSelectionContext,
   );
@@ -918,6 +900,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     isOpen ||
     isExpanded ||
     !!selectionRange ||
+    !!markdownSelectionContext ||
     !!pdfSelectionContext ||
     !!commentSelectionContext ||
     hasSavedCommentContexts ||
@@ -925,23 +908,62 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const [commentsByFile, , , commentsLoaded] = useProjectComments(
     needsComments ? projectRoot : null,
   );
+  const pdfComments = pdfSelectionContext
+    ? commentsByFile[pdfSelectionContext.filePath]
+    : undefined;
+  const [pdfCommentRecovery] = useState(createPdfSelectionCommentRecovery);
+  useEffect(() => () => pdfCommentRecovery.clear(), [pdfCommentRecovery]);
+  const [recoveredPdfComments, setRecoveredPdfComments] = useState<{
+    source: PdfSelectionAnchor["source"];
+    ranges: PdfSelectionCommentRanges;
+  } | null>(null);
+  useEffect(() => {
+    if (
+      !acceptPendingAttachments ||
+      !pdfSelectionAnchor ||
+      !pdfComments?.length
+    ) {
+      pdfCommentRecovery.clear();
+      setRecoveredPdfComments(null);
+      return;
+    }
+    let cancelled = false;
+    void pdfCommentRecovery
+      .recover(pdfComments, pdfSelectionAnchor)
+      .then((ranges) => {
+        if (!cancelled)
+          setRecoveredPdfComments({
+            source: pdfSelectionAnchor.source,
+            ranges,
+          });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    acceptPendingAttachments,
+    pdfComments,
+    pdfSelectionAnchor,
+    pdfCommentRecovery,
+  ]);
 
   // Consume pending attachments from external sources (e.g. PDF capture)
   const pendingAttachments = useAgentChatStore((s) => s.pendingAttachments);
   const consumePendingAttachments = useAgentChatStore(
     (s) => s.consumePendingAttachments,
   );
-  const isCollapsed = !isOpen && !isExpanded;
   const isVisible = !!(isOpen || isExpanded);
   const queueMode = isExpanded ? "full" : isOpen ? "half" : "mini";
   const queueFolded = useAgentChatStore((s) => s.promptQueueFolded[queueMode]);
   const toggleQueueFolded = useAgentChatStore((s) => s.togglePromptQueueFolded);
   const queueListId = useId();
+  const textareaMinHeight = isCollapsed ? 0 : 40;
   const textareaMaxHeight = isCollapsed ? 48 : 160;
   const resizeTextarea = useChatTextareaAutosize(
     textareaRef,
     input,
     textareaMaxHeight,
+    { minHeight: textareaMinHeight, mini: isCollapsed },
   );
   const currentLlmLabel = llmConfigLabel(
     selectedProvider,
@@ -969,86 +991,206 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         pendingResumeChoice.sessionPiModel,
       )
     : null;
-  const isReviewer = useDocumentStore(
-    (state) => state.projectRole === "reviewer",
-  );
   const selectedExecutionMode =
     selectedProvider === "claude"
       ? selectedClaudeExecutionMode
       : selectedProvider === "pi"
         ? selectedPiExecutionMode
         : selectedCodexExecutionMode;
+  const setExecutionMode =
+    selectedProvider === "claude"
+      ? setSelectedClaudeExecutionMode
+      : selectedProvider === "pi"
+        ? setSelectedPiExecutionMode
+        : setSelectedCodexExecutionMode;
+  const isReviewer = useDocumentStore(
+    (state) => state.projectRole === "reviewer",
+  );
   const cycleExecutionMode = useCallback(() => {
     if (isReviewer) return;
-    if (selectedProvider === "claude") {
-      setSelectedClaudeExecutionMode(
-        nextExecutionMode(selectedClaudeExecutionMode),
-      );
-      return;
-    }
-    if (selectedProvider === "pi")
-      setSelectedPiExecutionMode(nextExecutionMode(selectedPiExecutionMode));
-    else
-      setSelectedCodexExecutionMode(
-        nextExecutionMode(selectedCodexExecutionMode),
-      );
-  }, [
-    isReviewer,
-    selectedProvider,
-    selectedClaudeExecutionMode,
-    selectedCodexExecutionMode,
-    setSelectedClaudeExecutionMode,
-    setSelectedCodexExecutionMode,
-    selectedPiExecutionMode,
-    setSelectedPiExecutionMode,
-  ]);
-  const ExecutionModeIcon = executionModeIcon(selectedExecutionMode);
-  const executionModeButton =
-    !isReviewer &&
-    (selectedProvider === "claude" ||
-      selectedProvider === "codex" ||
-      selectedProvider === "pi") ? (
+    setExecutionMode(nextExecutionMode(selectedExecutionMode));
+  }, [isReviewer, selectedExecutionMode, setExecutionMode]);
+  const {
+    icon: ExecutionModeIcon,
+    label: executionModeLabel,
+    labelClassName: executionModeColor,
+  } = AGENT_EXECUTION_MODES[selectedExecutionMode];
+  const modelButton = (
+    <ChatModelPicker
+      compact={isCollapsed}
+      open={openPicker === "model"}
+      onOpenChange={(open) =>
+        setOpenPicker((current) =>
+          open ? "model" : current === "model" ? null : current,
+        )
+      }
+      provider={selectedProvider}
+      enabledProviders={enabledProviders}
+      ready={{ claude: claudeReady, codex: codexReady, pi: piReady }}
+      model={
+        selectedProvider === "claude"
+          ? (selectedClaudeModelInfo?.value ?? null)
+          : selectedProvider === "pi"
+            ? selectedPiModel
+            : selectedCodexModel
+      }
+      models={
+        selectedProvider === "claude"
+          ? claudeModelOptions
+          : selectedProvider === "pi"
+            ? piModelOptions
+            : codexModelOptions
+      }
+      modelsStatus={
+        selectedProvider === "claude"
+          ? claudeModelsStatus
+          : selectedProvider === "pi"
+            ? pi.modelsStatus
+            : codexModelsStatus
+      }
+      label={pickerLabel}
+      tooltipLabel={modelTooltipLabel}
+      blocked={modelSelectionBlocked}
+      effort={selectedEffort}
+      efforts={effortOptions}
+      fastMode={selectedCodexFastMode}
+      onProviderChange={setProvider}
+      onModelChange={(value) =>
+        selectedProvider === "claude"
+          ? setSelectedClaudeModel(value as ClaudeModelId)
+          : selectedProvider === "pi"
+            ? setSelectedPiModel(value)
+            : setSelectedCodexModel(value as CodexModelId)
+      }
+      onEffortChange={(value) =>
+        selectedProvider === "claude"
+          ? setEffortLevel(value as ClaudeEffortLevel)
+          : selectedProvider === "pi"
+            ? setSelectedPiReasoningEffort(value)
+            : setSelectedCodexReasoningEffort(value)
+      }
+      onFastModeChange={setSelectedCodexFastMode}
+      onRefresh={() =>
+        void (selectedProvider === "claude"
+          ? refreshClaudeModels()
+          : selectedProvider === "pi"
+            ? pi.refreshModels()
+            : refreshCodexModels())
+      }
+    />
+  );
+
+  const permissionButton = (
+    <Popover
+      open={openPicker === "permission"}
+      onOpenChange={(open) =>
+        setOpenPicker((current) =>
+          open ? "permission" : current === "permission" ? null : current,
+        )
+      }
+    >
       <Hint
         content={
-          selectedExecutionMode === "edit"
-            ? "Auto: apply clean changes; pause on conflicts or errors."
-            : "Manual: review changes before applying."
+          openPicker === "permission"
+            ? undefined
+            : `Writing permission · ${executionModeLabel}`
         }
       >
-        <button
-          type="button"
-          disabled={isStreaming}
-          onClick={cycleExecutionMode}
-          aria-label={
-            selectedExecutionMode === "edit"
-              ? "Auto: apply clean changes; pause on conflicts or errors."
-              : "Manual: review changes before applying."
-          }
-          className={cn(
-            "inline-flex w-[68px] shrink-0 items-center justify-center gap-1 rounded-md bg-transparent px-1 py-0.5 font-medium font-mono text-xs leading-5 transition-colors hover:bg-muted",
-            selectedExecutionMode === "edit" &&
-              "text-purple-700 dark:text-purple-300",
-            selectedExecutionMode === "default" && "text-muted-foreground",
-            isStreaming && "cursor-not-allowed opacity-60",
-          )}
-        >
-          <ExecutionModeIcon
-            className="relative -top-[0.5px] size-2.5 shrink-0 self-center"
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label="Writing permission"
+            aria-description={executionModeLabel}
+            className={cn(
+              "flex h-7 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted data-[state=open]:bg-muted",
+              executionModeColor ??
+                "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <ExecutionModeIcon className="size-3.5" aria-hidden="true" />
+          </button>
+        </PopoverTrigger>
+      </Hint>
+      <PopoverContent
+        ref={permissionPickerRef}
+        side="top"
+        align="center"
+        collisionPadding={8}
+        aria-label="Writing permission"
+        tabIndex={-1}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          permissionPickerRef.current?.focus({ preventScroll: true });
+        }}
+        className="z-[9999] w-64 max-w-[calc(100vw-1rem)] p-1"
+      >
+        <PopupHeader>
+          <ShieldCheckIcon
+            className="size-3.5 text-muted-foreground"
             aria-hidden="true"
           />
-          <span>{executionModeLabel(selectedExecutionMode)}</span>
-        </button>
-      </Hint>
-    ) : null;
+          <h2>Permission</h2>
+        </PopupHeader>
+        <PopupSeparator />
+        <div className="shrink-0 px-2 py-1.5">
+          <div className="mb-1.5 font-medium text-muted-foreground text-xs">
+            Writing permission
+          </div>
+          <ButtonGroup aria-label="Writing permission" className="flex gap-1">
+            {Object.values(AGENT_EXECUTION_MODES).map((option) => {
+              const {
+                value: mode,
+                label,
+                description,
+                icon: Icon,
+                labelClassName,
+              } = option;
+              return (
+                <Hint key={mode} content={description}>
+                  <button
+                    type="button"
+                    aria-pressed={selectedExecutionMode === mode}
+                    disabled={isStreaming}
+                    className={cn(
+                      "flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1.5 font-medium text-xs transition-colors motion-reduce:transition-none",
+                      isStreaming && "cursor-not-allowed opacity-50",
+                      selectedExecutionMode === mode
+                        ? [
+                            "bg-background shadow-sm",
+                            labelClassName ?? "text-foreground",
+                          ]
+                        : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                    )}
+                    onClick={() => setExecutionMode(mode)}
+                  >
+                    <Icon className="size-3 shrink-0" aria-hidden="true" />
+                    {label}
+                  </button>
+                </Hint>
+              );
+            })}
+          </ButtonGroup>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+  const agentControls = (
+    <div data-chat-agent-controls className="flex min-w-0 items-center">
+      {contextIndicator}
+      {!isReviewer && permissionButton}
+      {modelButton}
+    </div>
+  );
 
   useLayoutEffect(() => {
     resizeTextarea();
-  }, [input, textareaMaxHeight, isCollapsed, isVisible, resizeTextarea]);
+  }, [input, isVisible, resizeTextarea]);
 
   const composerFocusRequestNonce = useAgentChatStore(
     (s) => s.composerFocusRequestNonce,
   );
-  const previousFocusRequest = useRef(0);
+  // A composer mounted during a mode switch should only handle new requests.
+  const previousFocusRequest = useRef(composerFocusRequestNonce);
   useEffect(() => {
     if (previousFocusRequest.current === composerFocusRequestNonce) return;
     previousFocusRequest.current = composerFocusRequestNonce;
@@ -1060,15 +1202,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     );
     return () => cancelAnimationFrame(frame);
   }, [composerFocusRequestNonce, acceptPendingAttachments]);
-
-  // Keep focus without moving the drawer during its entry animation.
-  const prevOpenRef = useRef(false);
-  useEffect(() => {
-    if (isVisible && !prevOpenRef.current) {
-      setTimeout(() => textareaRef.current?.focus({ preventScroll: true }), 0);
-    }
-    prevOpenRef.current = isVisible;
-  }, [isVisible]);
 
   useEffect(() => {
     checkClaudeStatus().catch(() => {});
@@ -1160,14 +1293,24 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     setTimeout(() => textareaRef.current?.focus(), 0);
   }, [acceptPendingAttachments, pendingAttachments, consumePendingAttachments]);
 
-  const currentContextLabel = useMemo(() => {
+  const editorSelection = useMemo(() => {
     if (!selectionRange) return null;
     const file = files.find((f) => f.id === activeFileId);
     if (!file?.content) return null;
     const start = offsetToLineCol(file.content, selectionRange.start);
     const end = offsetToLineCol(file.content, selectionRange.end);
-    return `@${file.relativePath}:${start.line}:${start.col}-${end.line}:${end.col}`;
-  }, [selectionRange, activeFileId, files]);
+    return {
+      proposedDraft: captureProposedDraft(draftSessionId, file.content),
+      label: `@${file.relativePath}:${start.line}:${start.col}-${end.line}:${end.col}`,
+      filePath: file.relativePath,
+      selectedText: file.content.slice(
+        selectionRange.start,
+        selectionRange.end,
+      ),
+    };
+  }, [draftSessionId, selectionRange, activeFileId, files]);
+  const liveTextSelection =
+    markdownSelectionContext ?? pdfSelectionContext ?? editorSelection;
 
   const handlePinnedContextMouseEnter = useCallback(
     (context: PinnedContext) => {
@@ -1202,9 +1345,9 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         context &&
         isSelectionRangeContextLabel(context.label) &&
         (!context.selectionPinned ||
-          context.label === currentContextLabel ||
-          (pdfSelectionContext &&
-            isSameSelectionContext(context, pdfSelectionContext)))
+          context.label === editorSelection?.label ||
+          (liveTextSelection &&
+            isSameSelectionContext(context, liveTextSelection)))
       ) {
         setSelectionRange(null);
         window.dispatchEvent(
@@ -1217,8 +1360,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     },
     [
       pinnedContexts,
-      currentContextLabel,
-      pdfSelectionContext,
+      editorSelection?.label,
+      liveTextSelection,
       commentSelectionContext,
       setSelectionRange,
       setSelectionPreviewRange,
@@ -1279,7 +1422,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   // Text and comments share one live selection lifecycle; grouping is visual only.
   useEffect(() => {
     if (!acceptPendingAttachments) return;
-    const file = files.find((f) => f.id === activeFileId);
     const keepContext = (context: PinnedContext) => {
       if (!context.comment || !commentsLoaded) return true;
       return Boolean(
@@ -1301,20 +1443,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         }
       }
     }
-    const liveContext: PinnedContext | null =
-      commentSelectionContext ??
-      pdfSelectionContext ??
-      (selectionRange && currentContextLabel && file?.content
-        ? {
-            proposedDraft: captureProposedDraft(draftSessionId, file.content),
-            label: currentContextLabel,
-            filePath: file.relativePath,
-            selectedText: file.content.slice(
-              selectionRange.start,
-              selectionRange.end,
-            ),
-          }
-        : null);
+    const liveContext = commentSelectionContext ?? liveTextSelection;
     setPinnedContexts((prev) => {
       const retained = prev.filter(
         (context) =>
@@ -1337,7 +1466,20 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
             target.start,
             target.end,
           )
-        : [];
+        : liveContext &&
+            liveContext === pdfSelectionContext &&
+            pdfSelectionAnchor
+          ? commentsInPdfSelection(
+              liveContext.filePath,
+              pdfComments ?? [],
+              pdfSelectionAnchor,
+              // A recovered range belongs to the saved highlight and can be
+              // compared with the new selection while other ranges load.
+              recoveredPdfComments?.source === pdfSelectionAnchor.source
+                ? recoveredPdfComments.ranges
+                : undefined,
+            )
+          : [];
       const next = [
         ...retained,
         ...(liveContext && keepContext(liveContext) && !alreadyPinned
@@ -1353,12 +1495,12 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       return pinnedContextsEqual(prev, next) ? prev : next;
     });
   }, [
-    draftSessionId,
+    liveTextSelection,
     pdfSelectionContext,
+    pdfSelectionAnchor,
+    pdfComments,
+    recoveredPdfComments,
     commentSelectionContext,
-    selectionRange,
-    currentContextLabel,
-    activeFileId,
     files,
     commentsByFile,
     commentsLoaded,
@@ -1913,6 +2055,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const showStop = isStreaming && !hasMessageInput;
   const submitControl = (
     <TooltipIconButton
+      data-composer-submit
       tooltip={
         showStop
           ? isStopping
@@ -1956,6 +2099,204 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         <ArrowUpIcon className="size-3.5" />
       )}
     </TooltipIconButton>
+  );
+
+  const answerContexts = useMemo(
+    () =>
+      activeQuestion
+        ? pinnedContexts.filter(
+            (context) => context.comment || isPromptSelection(context),
+          )
+        : null,
+    [activeQuestion, pinnedContexts],
+  );
+  const contextBadges = (
+    <ContextBadgeList
+      contexts={answerContexts ?? pinnedContexts}
+      compact={!!answerContexts}
+      maxRows={activeQuestion ? undefined : isExpanded ? 3 : 2}
+      className={!isExpanded && !activeQuestion ? "shrink" : undefined}
+      isLive={(context) =>
+        !context.selectionPinned &&
+        (Boolean(context.comment) ||
+          isSelectionRangeContextLabel(context.label))
+      }
+      renderContext={(ctx) => {
+        const i = pinnedContexts.indexOf(ctx);
+        const earlierDraft = isEarlierDraftContext(
+          ctx,
+          draftSessionId,
+          files.find((file) => file.relativePath === ctx.filePath)?.content,
+        );
+        const draftLabel = ctx.proposedDraft
+          ? earlierDraft
+            ? "Agent proposed · Earlier draft"
+            : "Agent proposed"
+          : null;
+        const badge = ctx.imageDataUrl ? (
+          <span
+            className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border bg-transparent py-0.5 pr-0.5 pl-1 font-mono text-muted-foreground text-xs transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground"
+            data-attachment-chip="true"
+          >
+            <ChatImagePreview
+              src={ctx.imageDataUrl}
+              sourcePath={ctx.filePath}
+              alt={ctx.label}
+              label={ctx.label}
+              tooltip={ctx.attachment ? ctx.filePath : undefined}
+              thumbnailClassName="size-4 shrink-0 rounded-sm border-0 object-cover"
+            />
+            <button
+              type="button"
+              aria-label="Remove attachment"
+              onMouseDown={handleContextRemoveMouseDown}
+              onClick={() => handlePinnedContextRemove(i)}
+              className="shrink-0 rounded-sm p-0.5 hover:bg-muted-foreground/20"
+            >
+              <XIcon className="size-3" />
+            </button>
+          </span>
+        ) : (
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label={`Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`}
+            data-attachment-chip={ctx.attachment ? "true" : undefined}
+            data-selection-chip={
+              ctx.comment || ctx.attachment ? undefined : "true"
+            }
+            data-comment-chip={ctx.comment ? "true" : undefined}
+            data-selection-pinned={Boolean(ctx.selectionPinned)}
+            onMouseDown={(event) => {
+              if (ctx.comment) event.preventDefault();
+            }}
+            onClick={() => handlePinnedContextActivate(ctx)}
+            onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              handlePinnedContextActivate(ctx);
+            }}
+            onMouseEnter={() => handlePinnedContextMouseEnter(ctx)}
+            onMouseLeave={handlePinnedContextMouseLeave}
+            onFocus={() => handlePinnedContextMouseEnter(ctx)}
+            onBlur={handlePinnedContextMouseLeave}
+            className={cn(
+              "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm py-0.5 pr-0.5 pl-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2",
+              ctx.attachment
+                ? "border border-border bg-transparent text-muted-foreground hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground focus-visible:ring-ring/50"
+                : "focus-visible:ring-blue-500/50",
+              ctx.attachment
+                ? ""
+                : ctx.comment
+                  ? ctx.comment.agent
+                    ? "bg-[#7252b5] text-white hover:bg-[#62439e]"
+                    : "bg-[#eab308] text-white hover:bg-[#d6a207]"
+                  : "bg-muted text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/40 dark:hover:text-blue-300",
+            )}
+            title={
+              ctx.comment?.text ??
+              (ctx.pdf
+                ? `${ctx.pdf.documentPath} · PDF p.${ctx.pdf.page}\n${ctx.selectedText}`
+                : undefined) ??
+              (ctx.proposedDraft ? ctx.selectedText : undefined)
+            }
+          >
+            {ctx.attachment && (
+              <FileIcon aria-hidden="true" className="size-3 shrink-0" />
+            )}
+            {draftLabel && (
+              <span
+                className="shrink-0 font-sans"
+                data-proposed-draft-context="true"
+              >
+                {draftLabel} ·
+              </span>
+            )}
+            <span data-context-label="true" className="min-w-0 truncate">
+              {ctx.comment ? `@${ctx.label}` : ctx.label}
+              <span data-context-glow="true" aria-hidden="true">
+                {ctx.comment ? `@${ctx.label}` : ctx.label}
+              </span>
+            </span>
+            {(ctx.comment || isSelectionRangeContextLabel(ctx.label)) && (
+              <span className="relative size-4 shrink-0">
+                <PinIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute inset-0.5 size-3 transition-opacity duration-150 motion-reduce:duration-75",
+                    ctx.selectionPinned ? "opacity-0" : "opacity-100",
+                  )}
+                />
+                <PinIcon
+                  aria-label={
+                    ctx.selectionPinned
+                      ? ctx.comment
+                        ? "Pinned comment"
+                        : "Pinned selection"
+                      : undefined
+                  }
+                  aria-hidden={!ctx.selectionPinned || undefined}
+                  className={cn(
+                    "absolute inset-0.5 size-3 fill-current transition-opacity duration-150 motion-reduce:duration-75",
+                    ctx.selectionPinned ? "opacity-100" : "opacity-0",
+                  )}
+                />
+                {!ctx.selectionPinned && (
+                  <Hint
+                    content={
+                      ctx.comment
+                        ? "Keep this comment while selecting others"
+                        : "Keep this selection while selecting more text"
+                    }
+                  >
+                    <button
+                      type="button"
+                      aria-label={ctx.comment ? "Pin comment" : "Pin selection"}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      }}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPinnedContexts((prev) =>
+                          prev.map((context, index) =>
+                            index === i
+                              ? { ...context, selectionPinned: true }
+                              : context,
+                          ),
+                        );
+                      }}
+                      className="absolute inset-0 rounded-sm transition-colors hover:bg-muted-foreground/20"
+                    />
+                  </Hint>
+                )}
+              </span>
+            )}
+            <button
+              type="button"
+              aria-label="Remove context"
+              onClick={(event) => {
+                event.stopPropagation();
+                handlePinnedContextRemove(i);
+              }}
+              onMouseDown={(event) => {
+                if (ctx.comment) event.preventDefault();
+                handleContextRemoveMouseDown(event);
+              }}
+              className="rounded-sm p-0.5 transition-colors hover:bg-muted-foreground/20"
+            >
+              <XIcon className="size-3" />
+            </button>
+          </span>
+        );
+        return ctx.attachment && !ctx.imageDataUrl ? (
+          <Hint content={ctx.filePath}>{badge}</Hint>
+        ) : (
+          badge
+        );
+      }}
+    />
   );
 
   return (
@@ -2044,7 +2385,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
               : "focus-within:border-ring focus-within:bg-background"),
           !showErrorPanel && isDragOver && "border-ring bg-accent/20",
         )}
-        data-chat-composer-surface="true"
       >
         {hasQueuedPrompts && (
           <section
@@ -2300,215 +2640,18 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                   : formatCodexModelName(selectedCodexModel)
             }
             effort={effortShortLabel(selectedEffort)}
-            canFix={
-              !!projectRoot &&
-              !isStreaming &&
-              !modelSelectionBlocked &&
-              !sendBlockedReason &&
-              !pendingResumeChoice &&
-              (selectedProvider === "pi"
-                ? piReady
-                : selectedProvider === "claude"
-                  ? claudeReady
-                  : codexReady)
-            }
           />
         ) : (
           <>
             <div data-chat-feedback-slot="inside" />
-            <AgentQuestionPrompt />
-            {/* Pinned context chips */}
-            <ContextBadgeList
-              contexts={pinnedContexts}
-              isLive={(context) =>
-                !context.selectionPinned &&
-                (Boolean(context.comment) ||
-                  isSelectionRangeContextLabel(context.label))
+            <AgentQuestionPrompt
+              customAnswerContext={
+                answerContexts
+                  ? { contexts: answerContexts, badges: contextBadges }
+                  : undefined
               }
-              renderContext={(ctx) => {
-                const i = pinnedContexts.indexOf(ctx);
-                const earlierDraft = isEarlierDraftContext(
-                  ctx,
-                  draftSessionId,
-                  files.find((file) => file.relativePath === ctx.filePath)
-                    ?.content,
-                );
-                const draftLabel = ctx.proposedDraft
-                  ? earlierDraft
-                    ? "Agent proposed · Earlier draft"
-                    : "Agent proposed"
-                  : null;
-                const badge = ctx.imageDataUrl ? (
-                  <span
-                    className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border bg-transparent py-0.5 pr-0.5 pl-1 font-mono text-muted-foreground text-xs transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground"
-                    data-attachment-chip="true"
-                  >
-                    <ChatImagePreview
-                      src={ctx.imageDataUrl}
-                      sourcePath={ctx.filePath}
-                      alt={ctx.label}
-                      label={ctx.label}
-                      tooltip={ctx.attachment ? ctx.filePath : undefined}
-                      thumbnailClassName="size-4 shrink-0 rounded-sm border-0 object-cover"
-                    />
-                    <button
-                      type="button"
-                      aria-label="Remove attachment"
-                      onMouseDown={handleContextRemoveMouseDown}
-                      onClick={() => handlePinnedContextRemove(i)}
-                      className="shrink-0 rounded-sm p-0.5 hover:bg-muted-foreground/20"
-                    >
-                      <XIcon className="size-3" />
-                    </button>
-                  </span>
-                ) : (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`}
-                    data-attachment-chip={ctx.attachment ? "true" : undefined}
-                    data-selection-chip={
-                      ctx.comment || ctx.attachment ? undefined : "true"
-                    }
-                    data-comment-chip={ctx.comment ? "true" : undefined}
-                    data-selection-pinned={Boolean(ctx.selectionPinned)}
-                    onMouseDown={(event) => {
-                      if (ctx.comment) event.preventDefault();
-                    }}
-                    onClick={() => handlePinnedContextActivate(ctx)}
-                    onKeyDown={(event) => {
-                      if (event.target !== event.currentTarget) return;
-                      if (event.key !== "Enter" && event.key !== " ") return;
-                      event.preventDefault();
-                      handlePinnedContextActivate(ctx);
-                    }}
-                    onMouseEnter={() => handlePinnedContextMouseEnter(ctx)}
-                    onMouseLeave={handlePinnedContextMouseLeave}
-                    onFocus={() => handlePinnedContextMouseEnter(ctx)}
-                    onBlur={handlePinnedContextMouseLeave}
-                    className={cn(
-                      "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm py-0.5 pr-0.5 pl-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2",
-                      ctx.attachment
-                        ? "border border-border bg-transparent text-muted-foreground hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground focus-visible:ring-ring/50"
-                        : "focus-visible:ring-blue-500/50",
-                      ctx.attachment
-                        ? ""
-                        : ctx.comment
-                          ? ctx.comment.agent
-                            ? "bg-[#7252b5] text-white hover:bg-[#62439e]"
-                            : "bg-[#eab308] text-white hover:bg-[#d6a207]"
-                          : "bg-muted text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/40 dark:hover:text-blue-300",
-                    )}
-                    title={
-                      ctx.comment?.text ??
-                      (ctx.pdf
-                        ? `${ctx.pdf.documentPath} · PDF p.${ctx.pdf.page}\n${ctx.selectedText}`
-                        : undefined) ??
-                      (ctx.proposedDraft ? ctx.selectedText : undefined)
-                    }
-                  >
-                    {ctx.attachment && (
-                      <FileIcon
-                        aria-hidden="true"
-                        className="size-3 shrink-0"
-                      />
-                    )}
-                    {draftLabel && (
-                      <span
-                        className="shrink-0 font-sans"
-                        data-proposed-draft-context="true"
-                      >
-                        {draftLabel} ·
-                      </span>
-                    )}
-                    <span
-                      data-context-label="true"
-                      className="min-w-0 truncate"
-                    >
-                      {ctx.comment ? `@${ctx.label}` : ctx.label}
-                      <span data-context-glow="true" aria-hidden="true">
-                        {ctx.comment ? `@${ctx.label}` : ctx.label}
-                      </span>
-                    </span>
-                    {(ctx.comment ||
-                      isSelectionRangeContextLabel(ctx.label)) && (
-                      <span className="relative size-4 shrink-0">
-                        <PinIcon
-                          aria-hidden="true"
-                          className={cn(
-                            "absolute inset-0.5 size-3 transition-opacity duration-150 motion-reduce:duration-75",
-                            ctx.selectionPinned ? "opacity-0" : "opacity-100",
-                          )}
-                        />
-                        <PinIcon
-                          aria-label={
-                            ctx.selectionPinned
-                              ? ctx.comment
-                                ? "Pinned comment"
-                                : "Pinned selection"
-                              : undefined
-                          }
-                          aria-hidden={!ctx.selectionPinned || undefined}
-                          className={cn(
-                            "absolute inset-0.5 size-3 fill-current transition-opacity duration-150 motion-reduce:duration-75",
-                            ctx.selectionPinned ? "opacity-100" : "opacity-0",
-                          )}
-                        />
-                        {!ctx.selectionPinned && (
-                          <Hint
-                            content={
-                              ctx.comment
-                                ? "Keep this comment while selecting others"
-                                : "Keep this selection while selecting more text"
-                            }
-                          >
-                            <button
-                              aria-label={
-                                ctx.comment ? "Pin comment" : "Pin selection"
-                              }
-                              onMouseDown={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                              }}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setPinnedContexts((prev) =>
-                                  prev.map((context, index) =>
-                                    index === i
-                                      ? { ...context, selectionPinned: true }
-                                      : context,
-                                  ),
-                                );
-                              }}
-                              className="absolute inset-0 rounded-sm transition-colors hover:bg-muted-foreground/20"
-                            />
-                          </Hint>
-                        )}
-                      </span>
-                    )}
-                    <button
-                      aria-label="Remove context"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handlePinnedContextRemove(i);
-                      }}
-                      onMouseDown={(event) => {
-                        if (ctx.comment) event.preventDefault();
-                        handleContextRemoveMouseDown(event);
-                      }}
-                      className="rounded-sm p-0.5 transition-colors hover:bg-muted-foreground/20"
-                    >
-                      <XIcon className="size-3" />
-                    </button>
-                  </span>
-                );
-                return ctx.attachment && !ctx.imageDataUrl ? (
-                  <Hint content={ctx.filePath}>{badge}</Hint>
-                ) : (
-                  badge
-                );
-              }}
             />
+            {!activeQuestion && contextBadges}
 
             {isDragOver ? (
               <div className="flex min-h-10 shrink-0 items-center justify-center px-4 py-3 text-muted-foreground text-sm">
@@ -2587,82 +2730,17 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                 placeholder={
                   pinnedContexts.some(isPromptSelection)
                     ? "Ask about this selection…"
-                    : `Write with ${PRODUCT_NAME}…`
+                    : "Message…"
                 }
                 controls={
                   <>
-                    <div className="flex items-center gap-0">
-                      {contextIndicator}
-                      <ChatModelPicker
-                        provider={selectedProvider}
-                        enabledProviders={enabledProviders}
-                        ready={{
-                          claude: claudeReady,
-                          codex: codexReady,
-                          pi: piReady,
-                        }}
-                        model={
-                          selectedProvider === "claude"
-                            ? (selectedClaudeModelInfo?.value ?? null)
-                            : selectedProvider === "pi"
-                              ? selectedPiModel
-                              : selectedCodexModel
-                        }
-                        models={
-                          selectedProvider === "claude"
-                            ? claudeModelOptions
-                            : selectedProvider === "pi"
-                              ? piModelOptions
-                              : codexModelOptions
-                        }
-                        modelsStatus={
-                          selectedProvider === "claude"
-                            ? claudeModelsStatus
-                            : selectedProvider === "pi"
-                              ? pi.modelsStatus
-                              : codexModelsStatus
-                        }
-                        label={pickerLabel}
-                        tooltipLabel={modelTooltipLabel}
-                        blocked={modelSelectionBlocked}
-                        effort={selectedEffort}
-                        efforts={effortOptions}
-                        fastMode={selectedCodexFastMode}
-                        onProviderChange={setProvider}
-                        onModelChange={(value) =>
-                          selectedProvider === "claude"
-                            ? setSelectedClaudeModel(value)
-                            : selectedProvider === "pi"
-                              ? setSelectedPiModel(value)
-                              : setSelectedCodexModel(value)
-                        }
-                        onEffortChange={(value) =>
-                          selectedProvider === "claude"
-                            ? setEffortLevel(value as ClaudeEffortLevel)
-                            : selectedProvider === "pi"
-                              ? setSelectedPiReasoningEffort(value)
-                              : setSelectedCodexReasoningEffort(value)
-                        }
-                        onFastModeChange={setSelectedCodexFastMode}
-                        onRefresh={() =>
-                          void (selectedProvider === "claude"
-                            ? refreshClaudeModels()
-                            : selectedProvider === "pi"
-                              ? pi.refreshModels()
-                              : refreshCodexModels())
-                        }
-                      />
-
-                      {executionModeButton}
-                    </div>
-
+                    {agentControls}
                     {submitControl}
                   </>
                 }
               />
             ) : (
               <ChatComposerInput
-                toolbarRef={setToolbarElement}
                 textareaRef={textareaRef}
                 value={input}
                 onChange={handleInput}
@@ -2674,102 +2752,24 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                     : `Write with ${PRODUCT_NAME}…`
                 }
                 leading={
-                  <div
-                    data-composer-shortcuts
-                    className={cn(
-                      "flex w-max shrink-0 items-center gap-0 whitespace-nowrap",
-                      hideToolbarShortcuts && "invisible absolute left-2",
-                    )}
-                  >
+                  <>
                     <button
                       type="button"
                       onClick={openSlashTrigger}
                       className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
                     >
-                      / for commands
+                      / commands
                     </button>
                     <button
                       type="button"
                       onClick={openMentionTrigger}
                       className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
                     >
-                      @ for mention
+                      @ mention
                     </button>
-                  </div>
-                }
-                controls={
-                  <>
-                    {" "}
-                    {/* Model & settings selector */}
-                    <div
-                      data-chat-agent-controls
-                      className="flex items-center gap-0"
-                    >
-                      {contextIndicator}
-                      <ChatModelPicker
-                        provider={selectedProvider}
-                        enabledProviders={enabledProviders}
-                        ready={{
-                          claude: claudeReady,
-                          codex: codexReady,
-                          pi: piReady,
-                        }}
-                        model={
-                          selectedProvider === "claude"
-                            ? (selectedClaudeModelInfo?.value ?? null)
-                            : selectedProvider === "pi"
-                              ? selectedPiModel
-                              : selectedCodexModel
-                        }
-                        models={
-                          selectedProvider === "claude"
-                            ? claudeModelOptions
-                            : selectedProvider === "pi"
-                              ? piModelOptions
-                              : codexModelOptions
-                        }
-                        modelsStatus={
-                          selectedProvider === "claude"
-                            ? claudeModelsStatus
-                            : selectedProvider === "pi"
-                              ? pi.modelsStatus
-                              : codexModelsStatus
-                        }
-                        label={pickerLabel}
-                        tooltipLabel={modelTooltipLabel}
-                        blocked={modelSelectionBlocked}
-                        effort={selectedEffort}
-                        efforts={effortOptions}
-                        fastMode={selectedCodexFastMode}
-                        onProviderChange={setProvider}
-                        onModelChange={(value) =>
-                          selectedProvider === "claude"
-                            ? setSelectedClaudeModel(value)
-                            : selectedProvider === "pi"
-                              ? setSelectedPiModel(value)
-                              : setSelectedCodexModel(value)
-                        }
-                        onEffortChange={(value) =>
-                          selectedProvider === "claude"
-                            ? setEffortLevel(value as ClaudeEffortLevel)
-                            : selectedProvider === "pi"
-                              ? setSelectedPiReasoningEffort(value)
-                              : setSelectedCodexReasoningEffort(value)
-                        }
-                        onFastModeChange={setSelectedCodexFastMode}
-                        onRefresh={() =>
-                          void (selectedProvider === "claude"
-                            ? refreshClaudeModels()
-                            : selectedProvider === "pi"
-                              ? pi.refreshModels()
-                              : refreshCodexModels())
-                        }
-                      />
-
-                      {executionModeButton}
-                    </div>
                   </>
                 }
+                controls={agentControls}
                 submit={submitControl}
               />
             )}

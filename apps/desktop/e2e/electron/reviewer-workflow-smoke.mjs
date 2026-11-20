@@ -538,8 +538,8 @@ try {
       await reviewer
         .locator("[data-chat-drawer-panel]")
         .getAttribute("data-chat-drawer-mode"),
-      "mini",
-      "Entering discussion automatically selects Mini",
+      "half",
+      "Requesting critique opens the shared drawer",
     );
     const titlebar = reviewer.locator("[data-workspace-titlebar]");
     assert.equal(
@@ -599,7 +599,10 @@ try {
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
       .fill("Draft for the first conversation");
-    await button("New chat").click();
+    await reviewer
+      .locator("[data-chat-drawer-panel]")
+      .getByRole("button", { name: "New chat", exact: true })
+      .click();
     await waitFor(
       async () => (await state()).steps[0].conversations.length === 2,
       "second Summary conversation",
@@ -715,11 +718,12 @@ try {
     assert.equal(summaryEvidence.kind, "assistant");
     assert.ok(summaryEvidence.quote.length >= 20);
     await reviewer
+      .locator("[data-chat-messages]")
       .getByRole("button", {
         name: `p.${summaryEvidence.page}`,
         exact: true,
       })
-      .first()
+      .last()
       .click();
     await waitFor(
       async () =>
@@ -1088,7 +1092,8 @@ try {
       await reviewer
         .getByRole("textbox", { name: "Review message", exact: true })
         .count(),
-      0,
+      1,
+      "The shared Guided chat remains available alongside human assessment",
     );
     await reviewer.screenshot({
       path: path.join(output, "assessment-sheet.png"),

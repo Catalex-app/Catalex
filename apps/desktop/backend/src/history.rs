@@ -3,7 +3,8 @@ use git2::{
     StatusOptions,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -223,6 +224,16 @@ fn open_repo_at(project_root: &str, paths: &ProjectStoragePaths) -> Result<Repos
         .map_err(|e| format!("Failed to open history repo: {}", e))?;
     repo.set_workdir(Path::new(project_root), false)
         .map_err(|e| format!("Failed to bind history repo to project: {}", e))?;
+    // Record names exactly as they are on disk. With case folding, an index
+    // updated in place would keep the old name after a case-only rename.
+    let mut config = repo
+        .config()
+        .map_err(|e| format!("Failed to read history configuration: {}", e))?;
+    if config.get_bool("core.ignorecase").unwrap_or(false) {
+        config
+            .set_bool("core.ignorecase", false)
+            .map_err(|e| format!("Failed to update history configuration: {}", e))?;
+    }
     Ok(repo)
 }
 
@@ -566,22 +577,167 @@ fn history_tracks_assets(repo: &Repository, tree: &git2::Tree<'_>) -> bool {
         .is_some_and(|blob| blob.content() == HISTORY_COVERAGE)
 }
 
-fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Result<Oid, String> {
-    let workdir = repo.workdir().ok_or("No automatic history workdir")?;
+fn index_entry_path(entry: &git2::IndexEntry) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(&entry.path)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(&entry.path).ok().map(PathBuf::from)
+    }
+}
+
+/// History repositories whose index was built from every file by this process.
+fn verified_history_indexes() -> &'static Mutex<HashSet<PathBuf>> {
+    static VERIFIED: std::sync::OnceLock<Mutex<HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    VERIFIED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn history_index_verified(repo: &Repository) -> bool {
+    verified_history_indexes()
+        .lock()
+        .is_ok_and(|verified| verified.contains(repo.path()))
+}
+
+/// Reads every project file into the history index once per app session, so a
+/// change that kept its file metadata cannot stay unrecorded across sessions.
+/// Called when a project opens; a failure leaves the check to the next snapshot.
+fn verify_history_index_once(project_root: &str, paths: &ProjectStoragePaths) {
+    let result = open_repo_at(project_root, paths).and_then(|repo| {
+        if history_index_verified(&repo) {
+            return Ok(());
+        }
+        ensure_excludes(paths, &repo)?;
+        let workdir = repo.workdir().ok_or("No automatic history workdir")?;
+        update_history_index(&repo, workdir, true).map(|_| ())
+    });
+    if let Err(error) = result {
+        eprintln!("[history] Full history index check deferred: {error}");
+    }
+}
+
+/// Reads and adds every selected file under `folder`. Used for folders the
+/// index update cannot enter; their files are read on every update.
+fn add_folder_files(
+    repo: &Repository,
+    index: &mut git2::Index,
+    workdir: &Path,
+    folder: &Path,
+    included: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let failed = |path: &Path, error: std::io::Error| {
+        format!("Failed to add {} to automatic history: {error}", path.display())
+    };
+    let entries = match fs::read_dir(workdir.join(folder)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed(folder, error)),
+    };
+    for entry in entries {
+        let relative_path = folder.join(entry.map_err(|error| failed(folder, error))?.file_name());
+        if !included(&relative_path) {
+            continue;
+        }
+        let full_path = workdir.join(&relative_path);
+        let metadata = match fs::symlink_metadata(&full_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(&relative_path, error)),
+        };
+        if metadata.is_dir() {
+            add_folder_files(repo, index, workdir, &relative_path, included)?;
+            continue;
+        }
+        let bytes = match fs::read(&full_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(&relative_path, error)),
+        };
+        #[cfg(unix)]
+        let (path, mode) = {
+            use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+            (
+                relative_path.as_os_str().as_bytes().to_vec(),
+                if metadata.permissions().mode() & 0o111 != 0 { 0o100755 } else { 0o100644 },
+            )
+        };
+        #[cfg(not(unix))]
+        let (path, mode) = (
+            relative_path
+                .to_str()
+                .ok_or("History cannot record a file name that is not Unicode")?
+                .replace('\\', "/")
+                .into_bytes(),
+            0o100644,
+        );
+        let id = repo.blob(&bytes).map_err(|error| error.to_string())?;
+        index
+            .add(&git2::IndexEntry {
+                ctime: git2::IndexTime::new(0, 0),
+                mtime: git2::IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode,
+                uid: 0,
+                gid: 0,
+                file_size: bytes.len().min(u32::MAX as usize) as u32,
+                id,
+                flags: 0,
+                flags_extended: 0,
+                path,
+            })
+            .map_err(|error| format!("Failed to add {} to automatic history: {error}", relative_path.display()))?;
+    }
+    Ok(())
+}
+
+/// Brings the history index up to date with the project files. Entries whose
+/// file metadata is unchanged keep their stored content without being read;
+/// `rebuild` starts from an empty index and reads every file.
+fn update_history_index(repo: &Repository, workdir: &Path, rebuild: bool) -> Result<Oid, String> {
     let mut index = repo
         .index()
         .map_err(|error| format!("Failed to get automatic history index: {error}"))?;
-    index
-        .clear()
-        .map_err(|error| format!("Failed to reset automatic history index: {error}"))?;
-    let mut include_project_files = |relative_path: &Path, _pathspec: &[u8]| {
-        let full_path = workdir.join(relative_path);
-        if !crate::private_files::excluded(workdir, relative_path)
-            && fs::symlink_metadata(&full_path).is_ok_and(|metadata| {
+    if rebuild {
+        index
+            .clear()
+            .map_err(|error| format!("Failed to reset automatic history index: {error}"))?;
+    }
+    let included = |relative_path: &Path| {
+        !crate::private_files::excluded(workdir, relative_path)
+            && fs::symlink_metadata(workdir.join(relative_path)).is_ok_and(|metadata| {
                 !metadata.file_type().is_symlink() && (metadata.is_file() || metadata.is_dir())
             })
-
-        {
+    };
+    // The index update treats a folder with its own Git data as one opaque
+    // item and cannot add it. Skip such folders there and add their files
+    // below, so they are recorded like any other project file.
+    let checked: RefCell<HashMap<PathBuf, bool>> = RefCell::new(HashMap::new());
+    let nested: RefCell<BTreeSet<PathBuf>> = RefCell::new(BTreeSet::new());
+    let nested_repository = |relative_path: &Path, include_self: bool| -> Option<PathBuf> {
+        let count = relative_path.components().count();
+        let mut folder = PathBuf::new();
+        for (position, part) in relative_path.components().enumerate() {
+            if position + 1 == count && !include_self {
+                break;
+            }
+            folder.push(part);
+            let found = *checked.borrow_mut().entry(folder.clone()).or_insert_with(|| {
+                fs::symlink_metadata(workdir.join(&folder).join(".git")).is_ok()
+            });
+            if found {
+                return Some(folder);
+            }
+        }
+        None
+    };
+    let mut include_project_files = |relative_path: &Path, _pathspec: &[u8]| {
+        if let Some(folder) = nested_repository(relative_path, true) {
+            nested.borrow_mut().insert(folder);
+            1
+        } else if included(relative_path) {
             0
         } else {
             1
@@ -594,12 +750,63 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
             Some(&mut include_project_files),
         )
         .map_err(|error| format!("Failed to add project files to automatic history: {error}"))?;
+    if !rebuild {
+        // Skipped paths keep their old entries: remove deleted files and files
+        // the selection now excludes. Stored content must still exist.
+        let odb = repo.odb().map_err(|error| error.to_string())?;
+        let mut stale = Vec::new();
+        for entry in index.iter() {
+            let path = index_entry_path(&entry).ok_or("History index contains an invalid path")?;
+            if let Some(folder) = nested_repository(&path, false) {
+                nested.borrow_mut().insert(folder);
+            }
+            if !included(&path) {
+                stale.push(path);
+            } else if !odb.exists(entry.id) {
+                return Err(format!("History is missing stored content for {}", path.display()));
+            }
+        }
+        for path in stale {
+            index
+                .remove_path(&path)
+                .map_err(|error| format!("Failed to update automatic history index: {error}"))?;
+        }
+    }
+    for folder in nested.into_inner() {
+        if included(&folder) {
+            add_folder_files(repo, &mut index, workdir, &folder, &included)?;
+        }
+    }
     index
         .write()
         .map_err(|error| format!("Failed to write automatic history index: {error}"))?;
-    let tree_oid = index
+    let tree = index
         .write_tree()
         .map_err(|error| format!("Failed to write automatic history tree: {error}"))?;
+    if rebuild {
+        if let Ok(mut verified) = verified_history_indexes().lock() {
+            verified.insert(repo.path().to_path_buf());
+        }
+    }
+    Ok(tree)
+}
+
+fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Result<Oid, String> {
+    let workdir = repo.workdir().ok_or("No automatic history workdir")?;
+    // The first update of an app session, and an index that cannot be updated
+    // in place, read every file.
+    let updated = if history_index_verified(repo) {
+        update_history_index(repo, workdir, false)
+    } else {
+        Err("not yet checked in this session".to_string())
+    };
+    let tree_oid = match updated {
+        Ok(oid) => oid,
+        Err(error) => {
+            eprintln!("[history] Rebuilding the history index: {error}");
+            update_history_index(repo, workdir, true)?
+        }
+    };
     let tree = repo
         .find_tree(tree_oid)
         .map_err(|error| error.to_string())?;
@@ -1170,6 +1377,43 @@ where
     Ok(outcome)
 }
 
+/// Result of the last maintenance run that ended over the storage limit, per
+/// history repository, for this process only.
+#[derive(Clone, Copy)]
+struct SettledHistory {
+    storage_limit_bytes: u64,
+    recent_snapshot_floor: usize,
+    usage_bytes: u64,
+}
+
+fn settled_histories() -> &'static Mutex<HashMap<PathBuf, SettledHistory>> {
+    static SETTLED: std::sync::OnceLock<Mutex<HashMap<PathBuf, SettledHistory>>> =
+        std::sync::OnceLock::new();
+    SETTLED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Remembers whether maintenance left history over its limit, so the next run
+/// can tell if enough was added to make another attempt worthwhile.
+fn record_maintained_history(paths: &ProjectStoragePaths, policy: HistoryMaintenancePolicy) {
+    let Ok(usage_bytes) = directory_size(&paths.history_dir) else {
+        return;
+    };
+    if let Ok(mut settled) = settled_histories().lock() {
+        if usage_bytes > policy.storage_limit_bytes {
+            settled.insert(
+                paths.history_dir.clone(),
+                SettledHistory {
+                    storage_limit_bytes: policy.storage_limit_bytes,
+                    recent_snapshot_floor: policy.recent_snapshot_floor,
+                    usage_bytes,
+                },
+            );
+        } else {
+            settled.remove(&paths.history_dir);
+        }
+    }
+}
+
 fn maintain_history_with_policy<F>(
     project_root: &str,
     paths: &ProjectStoragePaths,
@@ -1191,12 +1435,32 @@ where
         return Ok(HistoryMaintenanceOutcome::default());
     }
 
+    // The last run under the same rules already packed history and dropped
+    // every snapshot it may drop, and still ended over the limit. Repeating it
+    // changes nothing until a tenth of the limit has been added, or enough
+    // unpacked objects have accumulated to be worth packing.
+    let settled = settled_histories()
+        .lock()
+        .ok()
+        .and_then(|settled| settled.get(&paths.history_dir).copied());
+    if !policy.force_compaction
+        && loose_objects < policy.loose_object_threshold
+        && settled.is_some_and(|last| {
+            last.storage_limit_bytes == policy.storage_limit_bytes
+                && last.recent_snapshot_floor == policy.recent_snapshot_floor
+                && usage_bytes < last.usage_bytes.saturating_add(policy.storage_limit_bytes / 10)
+        })
+    {
+        return Ok(HistoryMaintenanceOutcome::default());
+    }
+
     // Git performs the pack replacement atomically. Running it before any
     // ancestry rewrite gives size enforcement an accurate delta-compressed
     // baseline and keeps routine loose-object maintenance inexpensive.
     run_history_git_gc(project_root, paths)?;
     let packed_usage_bytes = directory_size(&paths.history_dir)?;
     if !policy.force_compaction && packed_usage_bytes <= policy.storage_limit_bytes {
+        record_maintained_history(paths, policy);
         return Ok(HistoryMaintenanceOutcome::default());
     }
 
@@ -1212,6 +1476,7 @@ where
         history_tag_targets(&repository)?;
     }
 
+    record_maintained_history(paths, policy);
     Ok(outcome)
 }
 
@@ -2055,16 +2320,27 @@ pub fn git_overleaf_clone(
 }
 
 pub fn history_init(app: crate::host::ServiceContext, project_root: String) -> Result<(), String> {
-    let _comment_guard = app.comments.lock_project_blocking(&project_root)?;
-    let paths = resolve_project_storage(&app, &project_root)?;
-    history_init_at(&project_root, &paths)
+    let paths = {
+        let _comment_guard = app.comments.lock_project_blocking(&project_root)?;
+        let paths = resolve_project_storage(&app, &project_root)?;
+        let _history_guard = lock_history_operations();
+        history_init_unlocked_at(&project_root, &paths)?;
+        paths
+    };
+    // Reading every file can take seconds on a large project. It touches only
+    // the history index, so comments stay available meanwhile.
+    let _history_guard = lock_history_operations();
+    verify_history_index_once(&project_root, &paths);
+    Ok(())
 }
 
 // Acquires the shared repository lock internally. Call before acquiring a
 // mutation guard through lock_history_operations, never while holding one.
 pub(crate) fn history_init_at(project_root: &str, paths: &ProjectStoragePaths) -> Result<(), String> {
     let _history_guard = lock_history_operations();
-    history_init_unlocked_at(project_root, paths)
+    history_init_unlocked_at(project_root, paths)?;
+    verify_history_index_once(project_root, paths);
+    Ok(())
 }
 
 fn history_init_unlocked_at(project_root: &str, paths: &ProjectStoragePaths) -> Result<(), String> {
@@ -5942,6 +6218,274 @@ mod tests {
     }
 
     #[test]
+    fn incremental_index_matches_a_full_rebuild() {
+        let dir = setup_project(&[
+            ("main.tex", "v1"),
+            ("sub/a.tex", "a"),
+            ("fig.pdf", "asset"),
+            ("keep.tex", "keep"),
+        ]);
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let repo = open_repo_at(&r, &test_paths(&r)).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let compare = || {
+            let incremental = update_history_index(&repo, &workdir, false).unwrap();
+            assert_eq!(update_history_index(&repo, &workdir, true).unwrap(), incremental);
+            repo.find_tree(incremental).unwrap()
+        };
+
+        // A same-size edit in the same instant, a deletion, an addition, and
+        // a file that became generated output.
+        fs::write(dir.path().join("main.tex"), "v2").unwrap();
+        fs::remove_file(dir.path().join("sub/a.tex")).unwrap();
+        fs::write(dir.path().join("new.tex"), "new").unwrap();
+        fs::write(dir.path().join("fig.fls"), "OUTPUT fig.pdf\n").unwrap();
+        let tree = compare();
+        for path in ["main.tex", "new.tex", "keep.tex"] {
+            assert!(tree.get_path(Path::new(path)).is_ok(), "{path}");
+        }
+        for path in ["sub/a.tex", "fig.pdf", "fig.fls"] {
+            assert!(tree.get_path(Path::new(path)).is_err(), "{path}");
+        }
+        let main = tree.get_path(Path::new("main.tex")).unwrap();
+        assert_eq!(repo.find_blob(main.id()).unwrap().content(), b"v2");
+
+        // The file is selected again once it is no longer recorded as output.
+        fs::remove_file(dir.path().join("fig.fls")).unwrap();
+        assert!(compare().get_path(Path::new("fig.pdf")).is_ok());
+    }
+
+    #[test]
+    fn incremental_index_follows_renames_and_file_type_changes() {
+        let dir = setup_project(&[
+            ("main.tex", "v1"),
+            ("keep.tex", "keep"),
+            ("sub/a.tex", "a"),
+            ("x.tex", "x"),
+            ("Dir/b.tex", "b"),
+        ]);
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let repo = open_repo_at(&r, &test_paths(&r)).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let files = |label: &str| {
+            let incremental = update_history_index(&repo, &workdir, false).unwrap();
+            assert_eq!(
+                update_history_index(&repo, &workdir, true).unwrap(),
+                incremental,
+                "{label}"
+            );
+            let mut names = Vec::new();
+            repo.find_tree(incremental)
+                .unwrap()
+                .walk(git2::TreeWalkMode::PreOrder, |parent, entry| {
+                    if entry.kind() == Some(ObjectType::Blob) {
+                        names.push(format!("{parent}{}", entry.name().unwrap()));
+                    }
+                    git2::TreeWalkResult::Ok
+                })
+                .unwrap();
+            names
+        };
+        let path = |name: &str| dir.path().join(name);
+
+        // A case-only rename records the new name, also on case-insensitive disks.
+        fs::rename(path("keep.tex"), path("Keep.tex")).unwrap();
+        fs::rename(path("Dir"), path("dir")).unwrap();
+        let names = files("case-only renames");
+        assert!(names.contains(&"Keep.tex".to_string()) && !names.contains(&"keep.tex".to_string()));
+        assert!(names.contains(&"dir/b.tex".to_string()) && !names.contains(&"Dir/b.tex".to_string()));
+
+        fs::remove_file(path("x.tex")).unwrap();
+        fs::create_dir(path("x.tex")).unwrap();
+        fs::write(path("x.tex/inner.tex"), "inner").unwrap();
+        assert!(files("file became a folder").contains(&"x.tex/inner.tex".to_string()));
+
+        fs::remove_dir_all(path("sub")).unwrap();
+        fs::write(path("sub"), "now a file").unwrap();
+        let names = files("folder became a file");
+        assert!(names.contains(&"sub".to_string()) && !names.contains(&"sub/a.tex".to_string()));
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(path("main.tex")).unwrap();
+            std::os::unix::fs::symlink(path("Keep.tex"), path("main.tex")).unwrap();
+            assert!(!files("file became a link").contains(&"main.tex".to_string()));
+            fs::remove_file(path("main.tex")).unwrap();
+            fs::write(path("main.tex"), "v3").unwrap();
+            assert!(files("link became a file").contains(&"main.tex".to_string()));
+        }
+
+        fs::rename(path("Keep.tex"), path("moved.tex")).unwrap();
+        let names = files("rename");
+        assert!(names.contains(&"moved.tex".to_string()) && !names.contains(&"Keep.tex".to_string()));
+    }
+
+    #[test]
+    fn nested_git_repositories_are_recorded_as_ordinary_files() {
+        let dir = setup_project(&[("main.tex", "v1"), ("sub/a.tex", "a1")]);
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let path = |name: &str| dir.path().join(name);
+        fs::create_dir_all(path("nested/deep")).unwrap();
+        let nested = Repository::init(path("nested")).unwrap();
+        Repository::init(path("nested/deep")).unwrap();
+        fs::write(path("nested/in.tex"), "one").unwrap();
+        fs::write(path("nested/deep/d.tex"), "deep").unwrap();
+
+        // An empty nested repository, and one inside it.
+        let first = history_snapshot(r.clone(), "nested added".into()).unwrap().unwrap();
+        let mut changed = first.changed_files.clone();
+        changed.sort();
+        assert_eq!(changed, ["nested/deep/d.tex", "nested/in.tex"]);
+
+        // The nested repository has its own commit.
+        let mut index = nested.index().unwrap();
+        index.add_path(Path::new("in.tex")).unwrap();
+        index.write().unwrap();
+        let tree = nested.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.invalid").unwrap();
+        nested.commit(Some("HEAD"), &sig, &sig, "nested", &tree, &[]).unwrap();
+        assert!(history_snapshot(r.clone(), "nothing changed".into()).unwrap().is_none());
+
+        let repo = open_repo_at(&r, &test_paths(&r)).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let files = |label: &str| {
+            let incremental = update_history_index(&repo, &workdir, false).unwrap();
+            assert_eq!(update_history_index(&repo, &workdir, true).unwrap(), incremental, "{label}");
+            let mut files = HashMap::new();
+            repo.find_tree(incremental)
+                .unwrap()
+                .walk(git2::TreeWalkMode::PreOrder, |parent, entry| {
+                    if entry.kind() == Some(ObjectType::Blob) {
+                        let content = repo.find_blob(entry.id()).unwrap().content().to_vec();
+                        files.insert(format!("{parent}{}", entry.name().unwrap()), content);
+                    }
+                    git2::TreeWalkResult::Ok
+                })
+                .unwrap();
+            assert!(files.keys().all(|name| !name.contains(".git")), "{label}");
+            files
+        };
+
+        fs::write(path("nested/in.tex"), "two").unwrap();
+        fs::write(path("nested/new.tex"), "new").unwrap();
+        fs::remove_file(path("nested/deep/d.tex")).unwrap();
+        let recorded = files("edit, add and delete inside");
+        assert_eq!(recorded["nested/in.tex"], b"two");
+        assert_eq!(recorded["nested/new.tex"], b"new");
+        assert!(!recorded.contains_key("nested/deep/d.tex"));
+
+        // An ordinary folder becomes a repository, and a repository an ordinary folder.
+        Repository::init(path("sub")).unwrap();
+        fs::write(path("sub/a.tex"), "a2").unwrap();
+        fs::remove_dir_all(path("nested/.git")).unwrap();
+        fs::write(path("nested/in.tex"), "three").unwrap();
+        let recorded = files("repository status changed");
+        assert_eq!(recorded["sub/a.tex"], b"a2");
+        assert_eq!(recorded["nested/in.tex"], b"three");
+
+        fs::remove_dir_all(path("sub")).unwrap();
+        let recorded = files("repository removed");
+        assert!(recorded.keys().all(|name| !name.starts_with("sub/")));
+        drop(repo);
+
+        // Restoring brings back the files and leaves the nested Git data alone.
+        Repository::init(path("nested")).unwrap();
+        history_snapshot(r.clone(), "before restore".into()).unwrap();
+        history_restore(r, first.id).unwrap();
+        assert_eq!(fs::read_to_string(path("nested/in.tex")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(path("nested/deep/d.tex")).unwrap(), "deep");
+        assert!(path("nested/.git").exists());
+    }
+
+    #[test]
+    fn opening_a_project_in_a_new_session_reads_every_file_once() {
+        let dir = setup_project(&[("main.tex", "real content")]);
+        fs::File::options()
+            .write(true)
+            .open(dir.path().join("main.tex"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let paths = test_paths(&r);
+        let stored = |repo: &Repository| {
+            let index = repo.index().unwrap();
+            let id = index.get_path(Path::new("main.tex"), 0).unwrap().id;
+            repo.find_blob(id).unwrap().content().to_vec()
+        };
+
+        // A change the metadata check cannot see: the index holds other
+        // content for a file whose size and times still match.
+        let repo = open_repo_at(&r, &paths).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let mut index = repo.index().unwrap();
+        let mut entry = index.get_path(Path::new("main.tex"), 0).unwrap();
+        entry.id = repo.blob(b"stale content").unwrap();
+        index.add(&entry).unwrap();
+        index.write().unwrap();
+        update_history_index(&repo, &workdir, false).unwrap();
+        assert_eq!(stored(&repo), b"stale content");
+        let key = repo.path().to_path_buf();
+        drop(index);
+        drop(repo);
+
+        // Later in the same session the project opens again: no full read.
+        history_init(r.clone()).unwrap();
+        assert_eq!(stored(&open_repo_at(&r, &paths).unwrap()), b"stale content");
+
+        // A new app session opens the project.
+        verified_history_indexes().lock().unwrap().remove(&key);
+        history_init(r.clone()).unwrap();
+        assert_eq!(stored(&open_repo_at(&r, &paths).unwrap()), b"real content");
+        assert!(history_snapshot(r, "nothing was lost".into()).unwrap().is_none());
+    }
+
+    #[test]
+    fn unchanged_files_reuse_stored_content_and_missing_content_is_rebuilt() {
+        let dir = setup_project(&[("main.tex", "v1"), ("asset.bin", "unchanged asset")]);
+        // An old file cannot be mistaken for one edited during the snapshot.
+        fs::File::options()
+            .write(true)
+            .open(dir.path().join("asset.bin"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let paths = test_paths(&r);
+        let repo = open_repo_at(&r, &paths).unwrap();
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let asset = repo
+            .head()
+            .unwrap()
+            .peel_to_tree()
+            .unwrap()
+            .get_path(Path::new("asset.bin"))
+            .unwrap()
+            .id();
+        let hex = asset.to_string();
+        let object = repo.path().join("objects").join(&hex[..2]).join(&hex[2..]);
+        fs::remove_file(&object).unwrap();
+        drop(repo);
+
+        // The unchanged file is not read, so its content is not stored again.
+        let repo = open_repo_at(&r, &paths).unwrap();
+        assert!(update_history_index(&repo, &workdir, false).is_err());
+        assert!(!object.exists());
+        drop(repo);
+
+        fs::write(dir.path().join("main.tex"), "v2").unwrap();
+        let snapshot = history_snapshot(r.clone(), "edited".into()).unwrap().unwrap();
+        assert_eq!(snapshot.changed_files, vec!["main.tex".to_string()]);
+        let repo = open_repo_at(&r, &paths).unwrap();
+        assert_eq!(repo.find_blob(asset).unwrap().content(), b"unchanged asset");
+    }
+
+    #[test]
     fn test_history_snapshot_records_media_only_changes() {
         let dir = setup_project(&[("main.tex", "same"), ("figure.svg", "<svg>old</svg>")]);
         fs::write(dir.path().join("figure.png"), [0, 1, 2, 3]).unwrap();
@@ -6842,6 +7386,71 @@ mod tests {
         assert_eq!(retained.len(), 2);
         assert_eq!(retained[0].message, "edit 5");
         assert_eq!(retained[1].message, "edit 4");
+    }
+
+    #[test]
+    fn maintenance_over_the_limit_waits_for_meaningful_growth() {
+        let project = setup_project(&[("main.tex", "initial")]);
+        let project_root = root(&project);
+        let paths = test_paths(&project_root);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut noise = |length: usize| -> Vec<u8> {
+            (0..length)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    seed as u8
+                })
+                .collect()
+        };
+        fs::write(project.path().join("figure.bin"), noise(256 * 1024)).unwrap();
+        history_init(project_root.clone()).unwrap();
+        // History holds about 256 KB that cannot shrink: always over this limit.
+        let policy = HistoryMaintenancePolicy {
+            storage_limit_bytes: 100 * 1024,
+            recent_snapshot_floor: HISTORY_RECENT_SNAPSHOT_FLOOR,
+            loose_object_threshold: 256,
+            force_compaction: false,
+        };
+        let loose = || {
+            loose_history_object_count(&open_repo_at(&project_root, &paths).unwrap()).unwrap()
+        };
+        let maintain = |policy| {
+            maintain_history_with_policy(&project_root, &paths, policy, |_| Ok(())).unwrap();
+        };
+
+        assert!(loose() > 0);
+        maintain(policy);
+        assert_eq!(loose(), 0, "the first run packs history");
+        assert!(directory_size(&paths.history_dir).unwrap() > policy.storage_limit_bytes);
+
+        // A small edit adds far less than a tenth of the limit: no new run.
+        fs::write(project.path().join("main.tex"), "edited").unwrap();
+        history_snapshot(project_root.clone(), "small edit".into()).unwrap().unwrap();
+        let added = loose();
+        assert!(added > 0);
+        maintain(policy);
+        assert_eq!(loose(), added, "little was added since the last run");
+
+        // Different rules can have a different result, so they run.
+        maintain(HistoryMaintenancePolicy { recent_snapshot_floor: 1, ..policy });
+        assert_eq!(loose(), 0, "a changed rule runs maintenance");
+        assert_eq!(history_list(project_root.clone(), 10, 0).unwrap().len(), 1);
+        maintain(policy);
+
+        // One large file is meaningful growth even as a few objects.
+        fs::write(project.path().join("second.bin"), noise(64 * 1024)).unwrap();
+        history_snapshot(project_root.clone(), "large addition".into()).unwrap().unwrap();
+        assert!(loose() > 0 && loose() < 256);
+        maintain(policy);
+        assert_eq!(loose(), 0, "meaningful growth runs maintenance");
+
+        // Enough unpacked objects are packed regardless of size.
+        fs::write(project.path().join("main.tex"), "edited again").unwrap();
+        history_snapshot(project_root.clone(), "another small edit".into()).unwrap().unwrap();
+        maintain(HistoryMaintenancePolicy { loose_object_threshold: 1, ..policy });
+        assert_eq!(loose(), 0, "the object threshold still packs");
     }
 
     #[test]

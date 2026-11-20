@@ -7,12 +7,12 @@ import {
   TextSelectIcon,
   ExternalLinkIcon,
   LinkIcon,
-  MessageSquarePlusIcon,
   type LucideIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
+import { getContextMenuCoordinator } from "@/lib/context-menu-coordinator";
 import {
   CONTEXT_MENU_EVENT,
   CONTEXT_MENU_DISMISS_EVENT,
@@ -36,7 +36,6 @@ const actionIcons: Record<string, LucideIcon> = {
   "Select All": TextSelectIcon,
   "Open Link": ExternalLinkIcon,
   "Copy Link": LinkIcon,
-  "Add Comment": MessageSquarePlusIcon,
 };
 
 function ActionIcon({ label }: { label: string }) {
@@ -54,9 +53,32 @@ export function AppContextMenu() {
   const [revision, setRevision] = useState(0);
   const activeRequest = useRef<ContextMenuRequest | null>(null);
   const trigger = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const dismiss = useCallback(() => {
+    activeRequest.current = null;
+    setOpen(false);
+    setRequest(null);
+    setRevision((value) => value + 1);
+  }, []);
+  const host = request?.portalContainer;
+  useEffect(() => {
+    if (!open || !host) return;
+    // Dialogs can unmount independently of this window-level menu.
+    if (!host.isConnected) {
+      dismiss();
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (!host.isConnected) dismiss();
+    });
+    observer.observe(host.ownerDocument, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [open, host, dismiss]);
   useEffect(() => {
     const remove = installContextMenus(document);
     const show = (event: Event) => {
+      // Iframe requests follow the same rule as document right-clicks.
+      if (!getContextMenuCoordinator(document).canOpen()) return;
       const next = (event as CustomEvent<ContextMenuRequest>).detail;
       activeRequest.current = next;
       flushSync(() => {
@@ -92,10 +114,6 @@ export function AppContextMenu() {
           });
       }
     };
-    const dismiss = () => {
-      activeRequest.current = null;
-      setRevision((value) => value + 1);
-    };
     window.addEventListener(CONTEXT_MENU_EVENT, show);
     window.addEventListener(CONTEXT_MENU_DISMISS_EVENT, dismiss);
     return () => {
@@ -104,13 +122,14 @@ export function AppContextMenu() {
       window.removeEventListener(CONTEXT_MENU_EVENT, show);
       window.removeEventListener(CONTEXT_MENU_DISMISS_EVENT, dismiss);
     };
-  }, []);
+  }, [dismiss]);
   return (
     <ContextMenu
       key={revision}
       modal={false}
-      onOpenChange={(open) => {
-        if (!open) activeRequest.current = null;
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen) activeRequest.current = null;
       }}
     >
       <ContextMenuTrigger asChild>
@@ -134,13 +153,17 @@ export function AppContextMenu() {
             <ContextMenuItem
               disabled={action.disabled}
               onSelect={() => {
-                Promise.resolve()
-                  .then(action.run)
-                  .catch((error: unknown) => {
-                    toast.error(`${action.label} failed`, {
-                      description: String(error),
+                // Native editing commands need the source to be focusable
+                // after Radix closes and the coordinator restores the background.
+                setTimeout(() => {
+                  Promise.resolve()
+                    .then(action.run)
+                    .catch((error: unknown) => {
+                      toast.error(`${action.label} failed`, {
+                        description: String(error),
+                      });
                     });
-                  });
+                }, 0);
               }}
             >
               <ActionIcon label={action.label} />

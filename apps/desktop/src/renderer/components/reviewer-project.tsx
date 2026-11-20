@@ -19,6 +19,8 @@ import {
 } from "./workspace/workspace-shell";
 import {
   layoutWorkspaceColumns,
+  getSplitMinSize,
+  WORKSPACE_SPLIT_HANDLE_WIDTH,
   resolveFileWorkspacePanes,
   resolveWorkspacePanes,
   type WorkspaceContentMode,
@@ -822,7 +824,9 @@ export function ReviewerProjectScreen({
     appliedLayout.current === layoutTarget &&
     visibleColumns[index] &&
     visibleColumns.filter(Boolean).length > 1
-      ? 25
+      ? headerSize.body
+        ? getSplitMinSize(headerSize.body - WORKSPACE_SPLIT_HANDLE_WIDTH)
+        : 25
       : 0;
   const [reviewHeaderWidth, chatHeaderWidth] = headerLayout;
   const rightHeaderShare = reviewHeaderWidth + chatHeaderWidth;
@@ -1013,12 +1017,14 @@ export function ReviewerProjectScreen({
                         <EditorToolbar />
                       </div>
                     ) : (
-                      <WorkspaceFileSwitcher
-                        fileId={activeFile?.id}
-                        files={files}
-                        label="Viewed file"
-                        onSelect={selectFile}
-                      />
+                      <div className="@container/file-switcher w-[280px] min-w-0 shrink overflow-hidden">
+                        <WorkspaceFileSwitcher
+                          fileId={activeFile?.id}
+                          files={files}
+                          label="Viewed file"
+                          onSelect={selectFile}
+                        />
+                      </div>
                     )}
                   </div>
                 </TrafficLightSafeHeader>

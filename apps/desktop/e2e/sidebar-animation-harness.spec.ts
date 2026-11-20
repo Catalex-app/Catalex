@@ -350,7 +350,11 @@ test("sidebar animation harness passes overlap and motion checks", async ({
     waitUntil: "domcontentloaded",
   });
 
-  await page.waitForTimeout(1500);
+  await page
+    .waitForFunction(
+      () => typeof window.__runSidebarAnimationHarness === "function",
+    )
+    .catch(() => {});
   const hasHarnessFn = await page.evaluate(
     () => typeof window.__runSidebarAnimationHarness === "function",
   );
@@ -440,7 +444,9 @@ test("sidebar sections align their rows and keep header actions separate", async
   ).toBeVisible();
   await expect(filesToggle).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await filesToggle.focus();
+  await expect(filesToggle).toBeFocused();
   await page.keyboard.press("Space");
   await expect(filesToggle).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Enter");

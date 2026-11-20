@@ -94,14 +94,15 @@ export function commentPatches(
       const oldComment = previous.get(id);
       const newComment = next.get(id);
       if (oldComment === newComment) continue;
-      // History tracks message/status actions, not per-keystroke anchor moves.
+      // History tracks deliberate PDF anchor changes and message/status actions.
       // Check these cheap fields before allocating or serializing full records.
       if (
         contentOnly &&
         oldComment &&
         newComment &&
         oldComment.text === newComment.text &&
-        Boolean(oldComment.resolved) === Boolean(newComment.resolved)
+        Boolean(oldComment.resolved) === Boolean(newComment.resolved) &&
+        equal(oldComment.pdf, newComment.pdf)
       )
         continue;
       const oldValue = oldComment ? stored(oldComment) : null;
@@ -162,12 +163,14 @@ export function applyCommentPatch(
   if (
     current.from === patch.before.from &&
     current.to === patch.before.to &&
-    current.line === patch.before.line
+    current.line === patch.before.line &&
+    equal(current.pdf, patch.before.pdf)
   ) {
     Object.assign(merged, {
       from: patch.after.from,
       to: patch.after.to,
       line: patch.after.line,
+      pdf: patch.after.pdf,
       anchorRevision: patch.after.anchorRevision,
       positionReset: patch.after.positionReset,
       removedAnchor: patch.after.removedAnchor,
@@ -254,6 +257,26 @@ const snapshotReads = new Map<
   string,
   Map<boolean, Promise<ProjectCommentSnapshot>>
 >();
+// Listeners for the same change can run after the first read has settled.
+const refreshReads = new WeakMap<
+  object,
+  {
+    root: string;
+    revision: number;
+    reads: Map<boolean, Promise<ProjectCommentSnapshot>>;
+  }
+>();
+
+export function beginProjectCommentRefresh(root: string, change: object) {
+  if (refreshReads.has(change)) return;
+  invalidateProjectCommentSnapshot(root);
+  refreshReads.set(change, {
+    root,
+    revision: snapshotRevisions.get(root)!,
+    reads: new Map(),
+  });
+}
+
 export function invalidateProjectCommentSnapshot(projectRoot: string) {
   snapshotReads.delete(projectRoot);
   // Removing sharing alone cannot revoke a response already in flight. The
@@ -273,7 +296,19 @@ export async function loadProjectInlineComments(
 export function loadProjectCommentSnapshot(
   projectRoot: string,
   includeDisconnected = false,
+  change?: object,
 ): Promise<ProjectCommentSnapshot> {
+  const refresh = change && refreshReads.get(change);
+  if (
+    refresh?.root === projectRoot &&
+    refresh.revision === snapshotRevisions.get(projectRoot)
+  ) {
+    const shared = refresh.reads.get(includeDisconnected);
+    if (shared) return shared;
+    const read = loadProjectCommentSnapshot(projectRoot, includeDisconnected);
+    refresh.reads.set(includeDisconnected, read);
+    return read;
+  }
   const reads = snapshotReads.get(projectRoot) ?? new Map();
   const existing = reads.get(includeDisconnected);
   if (existing) return existing;
@@ -491,7 +526,7 @@ function rebaseComment(
     }
     if (
       !patch.before ||
-      ["from", "to", "line", "positionReset", "removedAnchor"].some(
+      ["from", "to", "line", "pdf", "positionReset", "removedAnchor"].some(
         (key) =>
           !equal(
             patch.before![key as keyof InlineEditorComment],
@@ -503,6 +538,7 @@ function rebaseComment(
         "from",
         "to",
         "line",
+        "pdf",
         "anchorRevision",
         "positionReset",
         "removedAnchor",
@@ -1259,12 +1295,12 @@ async function anchorRevision(text: string): Promise<string> {
 export async function synchronizeProjectCommentAnchors(
   projectRoot: string,
 ): Promise<void> {
-  await loadProjectInlineComments(projectRoot);
-  window.dispatchEvent(
-    new CustomEvent("catalex:project-comments-refresh", {
-      detail: { projectRoot },
-    }),
-  );
+  const change = new CustomEvent(PROJECT_COMMENTS_REFRESH_EVENT, {
+    detail: { projectRoot },
+  });
+  beginProjectCommentRefresh(projectRoot, change);
+  window.dispatchEvent(change);
+  await loadProjectCommentSnapshot(projectRoot, false, change);
 }
 
 export function receiveCommentsCleared(projectRoot: string, agent: boolean) {
