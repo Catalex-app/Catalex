@@ -304,7 +304,9 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await expect(role).toContainText("Author");
   await role.click();
   await page.getByRole("option", { name: "Reviewer", exact: true }).click();
-  await expect(text).toHaveValue(/^Demo Reviewer app instructions for claude\./);
+  await expect(text).toHaveValue(
+    /^Demo Reviewer app instructions for claude\./,
+  );
   await page.screenshot({
     path: "test-results/app-instructions-reviewer.png",
   });
