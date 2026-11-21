@@ -23,13 +23,9 @@ import {
   ChatMessages,
   type ControlledChatMessage,
 } from "@/components/agent-chat/chat-messages";
-import {
-  AgentChatDrawer,
-  ChatDisplayControl,
-} from "@/components/agent-chat/agent-chat-drawer";
+import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import {
   Trash2Icon,
   CheckIcon,
@@ -75,8 +71,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  WorkspacePanel,
   WorkspacePanelHeader,
   WORKSPACE_TITLE_CLASS_NAME,
+  type WorkspacePanelExpansion,
 } from "@/components/workspace/workspace-panel";
 import { Hint } from "@/components/ui/tooltip";
 import {
@@ -448,22 +446,25 @@ export function ReviewerWorkflowPanel({
   evidence: renderEvidence,
   reviewEvidence,
   onShowEvidence,
-  headerHost,
   chatDisplay,
+  chatHidden,
+  expansion,
+  setup,
   renderWorkspace,
 }: {
-  renderWorkspace?: (
-    writing: ReactNode,
-    chat: ChatDrawerController | undefined,
-    onOccupiedHeightChange: (height: number) => void,
-    header: ReactNode,
-  ) => ReactNode;
+  /** Places the card stack and the stage header inside the project workspace. */
+  renderWorkspace?: (cards: ReactNode, header: ReactNode) => ReactNode;
+  /** Unmounts the chat card while another workspace mode owns the chat. */
+  chatHidden?: boolean;
+  /** Expand and pop-out controls for the main card of the current stage. */
+  expansion?: WorkspacePanelExpansion;
+  /** Replaces the stage cards until the review can start. */
+  setup?: ReactNode;
   chatDisplay?: {
     mode: ChatDisplayMode;
     height?: number;
     onChange: (mode: ChatDisplayMode, height?: number) => void;
   };
-  headerHost?: HTMLElement | null;
   controller: ReviewerWorkflowController;
   evidence?: (ids: string[], pointId: string) => ReactNode;
   reviewEvidence?: ReviewEvidence[];
@@ -503,22 +504,18 @@ export function ReviewerWorkflowPanel({
   }, [workflow?.viewingStep]);
   const [replaceDialog, setReplaceDialog] = useState(false);
   const nano =
-    !renderWorkspace &&
     (!chatDisplay || chatDisplay.mode === "mini") &&
     workflow?.viewingStep === "summary" &&
     controller.conversations.length === 0;
   const [localDrawerMode, setDrawerMode] = useState<ChatDisplayMode>("mini");
   const drawerMode = chatDisplay?.mode ?? localDrawerMode;
+  // A drag that opens the chat reports its height through an earlier render.
+  const drawerModeRef = useRef(drawerMode);
+  drawerModeRef.current = drawerMode;
   const assessmentOnly = workflow?.viewingStep === "assessment";
-  const fullChat =
-    (!assessmentOnly || !!renderWorkspace) &&
-    !nano &&
-    drawerMode === "full" &&
-    !!chatDisplay;
-  const drawerOpen = !nano && drawerMode !== "mini" && !fullChat;
+  const drawerOpen = !nano && drawerMode !== "mini";
   const [localDrawerHeight, setDrawerHeight] = useState<number>();
   const drawerHeight = chatDisplay ? chatDisplay.height : localDrawerHeight;
-  const [drawerInset, setDrawerInset] = useState(180);
   const preferenceKey =
     !chatDisplay && workflow
       ? `catalex-reviewer-drawer:${workflow.reviewId}`
@@ -553,11 +550,11 @@ export function ReviewerWorkflowPanel({
     wasNano.current = nano;
   }, [nano, preferenceKey, drawerHeight]);
   const saveDrawer = (mode: ChatDisplayMode, height = drawerHeight) => {
-    if (nano) return;
     if (chatDisplay) {
       chatDisplay.onChange(mode, height);
       return;
     }
+    if (nano) return;
     setDrawerMode(mode);
     setDrawerHeight(height);
     if (preferenceKey)
@@ -570,7 +567,6 @@ export function ReviewerWorkflowPanel({
   const isSummary = step?.id === "summary";
   const summaryStarted = isSummary && workflow?.summary.phase !== "writing";
   const summaryDiscussion = isSummary;
-  const showDrawer = !!workflow && !assessmentOnly;
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
   const documentText = draft.dirty
@@ -581,11 +577,11 @@ export function ReviewerWorkflowPanel({
         ? (point.proposedText ?? draft.text)
         : draft.text;
   const ask = (operation: "critique" | "discuss" | "suggest" | "split") => {
-    if (operation !== "discuss") saveDrawer(fullChat ? "full" : "half");
+    if (operation !== "discuss") saveDrawer("half");
     fail(controller, () => controller.startAgent(operation, agent.selection));
   };
   const discuss = () => {
-    saveDrawer(fullChat ? "full" : "half");
+    saveDrawer("half");
     setFocusKey(crypto.randomUUID());
   };
   const resolvePoint = (
@@ -926,7 +922,7 @@ export function ReviewerWorkflowPanel({
       prompt.action === "retry" ||
       (prompt.action === "check-summary" && summaryDiscussion && needsRetry)
     ) {
-      saveDrawer(fullChat ? "full" : "half");
+      saveDrawer("half");
       fail(controller, () => controller.retryResponse(agent.selection));
     } else if (
       prompt.action === "check-summary" ||
@@ -1009,21 +1005,7 @@ export function ReviewerWorkflowPanel({
       </div>
     </>
   );
-  const documentTitle =
-    step?.id === "review" && controller.outputKind === "trace"
-      ? "Deliberation trace"
-      : (step?.label ?? "Review");
-  const hasEditorToolbar =
-    isTextStep ||
-    step?.id === "assessment" ||
-    (step?.id === "review" && !!controller.outputs);
-  const displayControl = nano ? undefined : (
-    <ChatDisplayControl
-      mode={fullChat ? "full" : drawerOpen ? "half" : "mini"}
-      modes={["mini", "half"]}
-      onChange={(mode) => saveDrawer(mode)}
-    />
-  );
+
   const sessions = reviewerSessionNavigation(controller);
   const newChatButton = (
     <Button
@@ -1037,7 +1019,7 @@ export function ReviewerWorkflowPanel({
       <PlusIcon className="size-3.5" />
     </Button>
   );
-  const chatController: ChatDrawerController | undefined = workflow
+  const chatController: ChatDrawerController = workflow
     ? {
         contentKey:
           controller.activeConversation?.id ??
@@ -1085,7 +1067,7 @@ export function ReviewerWorkflowPanel({
           ),
         messages: (
           <ChatMessages
-            reservePromptSpace={!fullChat && !promptsPinned && !promptsExpanded}
+            reservePromptSpace={!promptsPinned && !promptsExpanded}
             items={items}
             sessionKey={
               controller.activeConversation?.id ??
@@ -1161,10 +1143,10 @@ export function ReviewerWorkflowPanel({
                   open && prompts.length ? (
                     <ChatPromptShelf
                       expanded={promptsPinned || promptsExpanded}
-                      full={fullChat}
+                      full={false}
                     >
                       <PromptSuggestions
-                        foldedPlacement={fullChat ? undefined : "half"}
+                        foldedPlacement="half"
                         compactExpanded={promptsPinned || promptsExpanded}
                         controller={{
                           prompts,
@@ -1208,7 +1190,7 @@ export function ReviewerWorkflowPanel({
                 focusKey,
                 controls: <ChatModelPicker {...agent.picker} compact={!open} />,
                 notice: !agent.ready ? (
-                  <div className="mb-2 text-muted-foreground text-xs">
+                  <div className="px-2 pt-2 text-muted-foreground text-xs">
                     {agent.checking ? (
                       "Loading assistant…"
                     ) : (
@@ -1236,118 +1218,97 @@ export function ReviewerWorkflowPanel({
             />
           ),
       }
-    : undefined;
-  const editorContent = (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      style={{
-        paddingBottom:
-          isTextStep || step?.id === "review" || fullChat || !showDrawer
-            ? 0
-            : drawerInset,
-      }}
+    : {
+        header: () => null,
+        composer: () => (
+          <p className="p-2 text-muted-foreground text-sm">
+            Choose the main paper to start a review chat.
+          </p>
+        ),
+        messages: null,
+      };
+  const card = "flex min-h-0 flex-1 flex-col";
+  const stageCards = !workflow ? (
+    <WorkspacePanel className={card}>
+      <div className="m-auto p-5 text-muted-foreground text-sm">
+        {controller.loading ? (
+          "Loading review…"
+        ) : (
+          <Button
+            variant="outline"
+            onClick={() => fail(controller, controller.reload)}
+          >
+            Retry
+          </Button>
+        )}
+      </div>
+    </WorkspacePanel>
+  ) : isTextStep ? (
+    <WorkspacePanel
+      expansion={expansion}
+      className={card}
+      data-review-card="editor"
     >
-      {!workflow ? (
-        <div className="m-auto p-5 text-muted-foreground text-sm">
-          {controller.loading ? (
-            "Loading review…"
-          ) : (
-            <Button
-              variant="outline"
-              onClick={() => fail(controller, controller.reload)}
-            >
-              Retry
-            </Button>
-          )}
-        </div>
-      ) : isTextStep ? (
-        <MarkdownEditor
-          key={controller.documentKey}
-          workspace
-          ariaLabel="Review point"
-          placeholder={step?.prompt}
-          value={documentText}
-          onChange={controller.setPointText}
-          disabled={busy}
-          overlayInset={showDrawer && !fullChat ? drawerInset : 0}
-          review={
-            point?.proposedText && !resolved
-              ? {
-                  id: `${point.id}:${point.revision}`,
-                  filename: `${step?.id ?? "review"}.md`,
-                  original: point.originalText,
-                  proposed: point.proposedText,
-                  disabled: busy,
-                  onAccept: () => resolvePoint("accepted"),
-                  onReject: () =>
-                    resolvePoint(
-                      point.proposedBy === "assistant"
-                        ? "skipped"
-                        : "keptOriginal",
-                    ),
-                }
-              : undefined
-          }
-          onSave={() => fail(controller, controller.flush)}
-          onBlur={() => fail(controller, controller.flush)}
-        />
-      ) : workflow.viewingStep === "assessment" ? (
-        <ReviewerAssessment
-          controller={controller}
-          overlayInset={renderWorkspace && !fullChat ? drawerInset : 0}
-        />
-      ) : (
-        <ReviewerOutputs
-          controller={controller}
-          overlayInset={showDrawer && !fullChat ? drawerInset : 0}
-          onRegenerate={() =>
-            workflow.outputs?.edited || controller.outputDirty
-              ? setReplaceDialog(true)
-              : fail(controller, () => controller.generate())
-          }
-        />
-      )}
-    </div>
+      <MarkdownEditor
+        key={controller.documentKey}
+        workspace
+        ariaLabel="Review point"
+        placeholder={step?.prompt}
+        value={documentText}
+        onChange={controller.setPointText}
+        disabled={busy}
+        review={
+          point?.proposedText && !resolved
+            ? {
+                id: `${point.id}:${point.revision}`,
+                filename: `${step?.id ?? "review"}.md`,
+                original: point.originalText,
+                proposed: point.proposedText,
+                disabled: busy,
+                onAccept: () => resolvePoint("accepted"),
+                onReject: () =>
+                  resolvePoint(
+                    point.proposedBy === "assistant"
+                      ? "skipped"
+                      : "keptOriginal",
+                  ),
+              }
+            : undefined
+        }
+        onSave={() => fail(controller, controller.flush)}
+        onBlur={() => fail(controller, controller.flush)}
+      />
+    </WorkspacePanel>
+  ) : assessmentOnly ? (
+    <ReviewerAssessment controller={controller} expansion={expansion} />
+  ) : (
+    <WorkspacePanel
+      expansion={expansion}
+      className={card}
+      data-review-card="output"
+    >
+      <ReviewerOutputs
+        controller={controller}
+        onRegenerate={() =>
+          workflow.outputs?.edited || controller.outputDirty
+            ? setReplaceDialog(true)
+            : fail(controller, () => controller.generate())
+        }
+      />
+    </WorkspacePanel>
   );
-  const writing = (
+  // Each stage stacks its own cards; the chat always sits in the bottom one.
+  const cards = (
     <div
-      className="flex h-full min-h-0 flex-col"
+      className="flex h-full min-h-0 flex-col gap-2"
       data-review-step={workflow?.viewingStep}
       data-reviewer-editor-workspace="true"
       data-reviewer-chat-mode={nano ? "nano" : drawerMode}
     >
-      {renderWorkspace ? null : headerHost === undefined ? (
-        hasEditorToolbar ? (
-          <div className="flex h-12 shrink-0 items-center px-2">{header}</div>
-        ) : (
-          <WorkspacePanelHeader actionsLabel="Review">
-            {header}
-          </WorkspacePanelHeader>
-        )
-      ) : headerHost ? (
-        createPortal(
-          hasEditorToolbar || fullChat ? (
-            header
-          ) : (
-            <WorkspacePanelHeader
-              actionsLabel="Review"
-              className="h-full w-full border-b-0 bg-transparent px-0"
-            >
-              {header}
-            </WorkspacePanelHeader>
-          ),
-          headerHost,
-        )
-      ) : null}
-      {fullChat && !hasEditorToolbar && (
-        <WorkspacePanelHeader actionsLabel="Review">
-          {documentTitle}
-        </WorkspacePanelHeader>
-      )}
       {error && (
-        <div
+        <WorkspacePanel
           role="alert"
-          className="flex shrink-0 items-start gap-2 border-b p-3 text-destructive text-xs"
+          className="flex shrink-0 items-start gap-2 p-3 text-destructive text-xs"
         >
           <span className="min-w-0 flex-1 break-words">{error}</span>
           <Button
@@ -1358,30 +1319,25 @@ export function ReviewerWorkflowPanel({
           >
             <XIcon className="size-3.5" />
           </Button>
-        </div>
+        </WorkspacePanel>
       )}
-      <div className="relative min-h-0 flex-1">
-        {editorContent}
-        {!renderWorkspace && showDrawer && workflow && !fullChat && (
-          <AgentChatDrawer
-            nano={nano}
-            open={drawerOpen}
-            onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
-            preferredHeight={drawerHeight}
-            onHeightChange={(height) => saveDrawer(drawerMode, height)}
-            onOccupiedHeightChange={setDrawerInset}
-            displayControl={displayControl}
-            controller={chatController!}
-          />
-        )}
-      </div>
+      {setup ?? stageCards}
+      {!chatHidden && (
+        <AgentChatDrawer
+          docked
+          nano={nano}
+          open={drawerOpen}
+          onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
+          preferredHeight={drawerHeight}
+          onHeightChange={(height) => saveDrawer(drawerModeRef.current, height)}
+          controller={chatController}
+        />
+      )}
     </div>
   );
   return (
     <>
-      {renderWorkspace
-        ? renderWorkspace(writing, chatController, setDrawerInset, header)
-        : writing}
+      {renderWorkspace ? renderWorkspace(cards, header) : cards}
       <Dialog open={replaceDialog} onOpenChange={setReplaceDialog}>
         <DialogContent>
           <DialogHeader>
@@ -1414,10 +1370,10 @@ export function ReviewerWorkflowPanel({
 
 function ReviewerAssessment({
   controller,
-  overlayInset,
+  expansion,
 }: {
   controller: ReviewerWorkflowController;
-  overlayInset: number;
+  expansion?: WorkspacePanelExpansion;
 }) {
   const workflow = controller.workflow!;
   const [dimensions, setDimensions] = useState<ReviewDimension[]>(() =>
@@ -1432,303 +1388,287 @@ function ReviewerAssessment({
     !workflow.dimensions.some(
       (item) => item.id === controller.assessmentSection,
     );
+  const configure = (
+    <DropdownMenuItem
+      onSelect={() =>
+        fail(controller, () => controller.selectAssessmentSection("scales"))
+      }
+    >
+      <Settings2Icon className="size-4" />
+      Configure assessment
+    </DropdownMenuItem>
+  );
+  const dimension = setup
+    ? undefined
+    : workflow.dimensions.find(
+        (item) => item.id === controller.assessmentSection,
+      );
+  if (dimension) {
+    const score = controller.scores.find(
+      (item) => item.dimensionId === dimension.id,
+    );
+    const values = Array.from(
+      { length: dimension.max - dimension.min + 1 },
+      (_, index) => index + dimension.min,
+    );
+    const setScore = (value: number | null, rationale: string) =>
+      controller.setScores([
+        ...controller.scores.filter(
+          (item) => item.dimensionId !== dimension.id,
+        ),
+        { dimensionId: dimension.id, value, rationale },
+      ]);
+    const selectScore = (value: string) =>
+      setScore(
+        value === "clear" ? null : Number(value),
+        score?.rationale ?? "",
+      );
+    return (
+      <>
+        <WorkspacePanel
+          className="flex shrink-0 flex-col"
+          data-review-assessment
+          data-review-card="rating"
+          aria-label={dimension.label}
+        >
+          <WorkspacePanelHeader
+            actionsLabel="Assessment"
+            overflowContent={configure}
+          >
+            <span className={WORKSPACE_TITLE_CLASS_NAME}>
+              {dimension.label}
+            </span>
+          </WorkspacePanelHeader>
+          <div className="space-y-3 p-4">
+            <p className="text-muted-foreground text-sm">
+              {dimension.description ||
+                `Score: ${dimension.min}–${dimension.max}`}
+            </p>
+            <div className="flex items-center gap-2">
+              {values.length <= 11 ? (
+                <div
+                  role="group"
+                  aria-label={`${dimension.label} score`}
+                  className="flex min-w-0 flex-1 flex-wrap overflow-hidden rounded-md border"
+                >
+                  {values.map((value) => (
+                    <Button
+                      key={value}
+                      variant="ghost"
+                      size="sm"
+                      aria-pressed={score?.value === value}
+                      className={cn(
+                        "h-9 min-w-8 flex-1 rounded-none border-r px-2 last:border-r-0",
+                        score?.value === value &&
+                          "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground",
+                      )}
+                      onClick={() => selectScore(String(value))}
+                    >
+                      {value}
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                <Select
+                  value={score?.value != null ? String(score.value) : ""}
+                  onValueChange={selectScore}
+                >
+                  <SelectTrigger
+                    aria-label={`${dimension.label} score`}
+                    className="h-9 w-28"
+                  >
+                    <SelectValue placeholder="Choose" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {values.map((value) => (
+                      <SelectItem key={value} value={String(value)}>
+                        {value}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {score?.value != null && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Clear ${dimension.label} score`}
+                  onClick={() => selectScore("clear")}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              )}
+            </div>
+          </div>
+        </WorkspacePanel>
+        <WorkspacePanel
+          expansion={expansion}
+          className="flex min-h-0 flex-1 flex-col"
+          data-review-card="rationale"
+        >
+          <MarkdownEditor
+            key={dimension.id}
+            workspace
+            ariaLabel={`${dimension.label} rationale`}
+            placeholder="Your rationale…"
+            value={score?.rationale ?? ""}
+            onChange={(rationale) => setScore(score?.value ?? null, rationale)}
+            onBlur={() => fail(controller, controller.flush)}
+            onSave={() => fail(controller, controller.flush)}
+          />
+        </WorkspacePanel>
+      </>
+    );
+  }
   return (
-    <div
+    <WorkspacePanel
+      expansion={expansion}
       className="flex min-h-0 flex-1 flex-col"
       data-review-assessment
-      style={{ paddingBottom: overlayInset }}
     >
       <WorkspacePanelHeader
         actionsLabel="Assessment"
-        overflowContent={
-          <DropdownMenuItem
-            onSelect={() =>
-              fail(controller, () =>
-                controller.selectAssessmentSection("scales"),
-              )
-            }
-          >
-            <Settings2Icon className="size-4" />
-            Configure assessment
-          </DropdownMenuItem>
-        }
+        overflowContent={configure}
       >
-        <span className={WORKSPACE_TITLE_CLASS_NAME}>
-          {setup
-            ? "Set scales"
-            : workflow.dimensions.find(
-                (item) => item.id === controller.assessmentSection,
-              )?.label}
-        </span>
+        <span className={WORKSPACE_TITLE_CLASS_NAME}>Set scales</span>
       </WorkspacePanelHeader>
-      {!setup && (
-        <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto px-5 py-6">
-          <div className="mx-auto h-full max-w-3xl">
-            {workflow.dimensions
-              .filter((item) => item.id === controller.assessmentSection)
-              .map((dimension) => {
-                const score = controller.scores.find(
-                  (item) => item.dimensionId === dimension.id,
-                );
-                const values = Array.from(
-                  { length: dimension.max - dimension.min + 1 },
-                  (_, index) => index + dimension.min,
-                );
-                const selectScore = (value: string) =>
-                  controller.setScores([
-                    ...controller.scores.filter(
-                      (item) => item.dimensionId !== dimension.id,
-                    ),
-                    {
-                      dimensionId: dimension.id,
-                      value: value === "clear" ? null : Number(value),
-                      rationale: score?.rationale ?? "",
-                    },
-                  ]);
-                return (
-                  <section
-                    key={dimension.id}
-                    className="flex h-full min-h-[360px] flex-col gap-4"
-                    aria-label={dimension.label}
-                  >
-                    <div className="space-y-1">
-                      <h3 className="font-semibold text-base">
-                        {dimension.label}
-                      </h3>
-                      <p className="text-muted-foreground text-sm">
-                        {dimension.description ||
-                          `Score: ${dimension.min}–${dimension.max}`}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {values.length <= 11 ? (
-                        <div
-                          role="group"
-                          aria-label={`${dimension.label} score`}
-                          className="flex min-w-0 flex-wrap overflow-hidden rounded-md border"
-                        >
-                          {values.map((value) => (
-                            <Button
-                              key={value}
-                              variant="ghost"
-                              size="sm"
-                              aria-pressed={score?.value === value}
-                              className={cn(
-                                "h-9 min-w-8 flex-1 rounded-none border-r px-2 last:border-r-0",
-                                score?.value === value &&
-                                  "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground",
-                              )}
-                              onClick={() => selectScore(String(value))}
-                            >
-                              {value}
-                            </Button>
-                          ))}
-                        </div>
-                      ) : (
-                        <Select
-                          value={
-                            score?.value != null ? String(score.value) : ""
-                          }
-                          onValueChange={selectScore}
-                        >
-                          <SelectTrigger
-                            aria-label={`${dimension.label} score`}
-                            className="h-9 w-28"
-                          >
-                            <SelectValue placeholder="Choose" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {values.map((value) => (
-                              <SelectItem key={value} value={String(value)}>
-                                {value}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                      {score?.value != null && (
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={`Clear ${dimension.label} score`}
-                          onClick={() => selectScore("clear")}
-                        >
-                          <XIcon className="size-3.5" />
-                        </Button>
-                      )}
-                    </div>
-                    <div className="flex min-h-0 flex-1 flex-col gap-2">
-                      <p className="font-medium text-sm">Rationale</p>
-                      <div className="min-h-[220px] flex-1 overflow-hidden rounded-lg border">
-                        <MarkdownEditor
-                          workspace
-                          ariaLabel={`${dimension.label} rationale`}
-                          placeholder="Your rationale…"
-                          value={score?.rationale ?? ""}
-                          onChange={(rationale) =>
-                            controller.setScores([
-                              ...controller.scores.filter(
-                                (item) => item.dimensionId !== dimension.id,
-                              ),
-                              {
-                                dimensionId: dimension.id,
-                                value: score?.value ?? null,
-                                rationale,
-                              },
-                            ])
-                          }
-                          onBlur={() => fail(controller, controller.flush)}
-                          onSave={() => fail(controller, controller.flush)}
-                        />
-                      </div>
-                    </div>
-                  </section>
-                );
-              })}
-          </div>
-        </div>
-      )}
-      {setup && (
-        <div className="app-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-          <p className="text-muted-foreground text-sm">
-            Set the score ranges and meanings for this review.
-          </p>
-          <div className="app-scrollbar max-h-[55vh] space-y-4 overflow-y-auto">
-            {dimensions?.map((dimension, index) => (
-              <div className="space-y-2" key={dimension.id}>
-                <div className="flex items-center gap-2">
-                  <Input
-                    aria-label={`Dimension ${index + 1} name`}
-                    value={dimension.label}
-                    onChange={(event) =>
-                      setDimensions(
-                        dimensions.map((item) =>
-                          item.id === dimension.id
-                            ? { ...item, label: event.target.value }
-                            : item,
-                        ),
-                      )
-                    }
-                  />
-                  <Input
-                    type="number"
-                    aria-label={`${dimension.label} minimum`}
-                    className="w-20"
-                    value={dimension.min}
-                    onChange={(event) =>
-                      setDimensions(
-                        dimensions.map((item) =>
-                          item.id === dimension.id
-                            ? { ...item, min: Number(event.target.value) }
-                            : item,
-                        ),
-                      )
-                    }
-                  />
-                  <span>–</span>
-                  <Input
-                    type="number"
-                    aria-label={`${dimension.label} maximum`}
-                    className="w-20"
-                    value={dimension.max}
-                    onChange={(event) =>
-                      setDimensions(
-                        dimensions.map((item) =>
-                          item.id === dimension.id
-                            ? { ...item, max: Number(event.target.value) }
-                            : item,
-                        ),
-                      )
-                    }
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Remove ${dimension.label}`}
-                    onClick={() =>
-                      setDimensions(
-                        dimensions.filter((item) => item.id !== dimension.id),
-                      )
-                    }
-                  >
-                    <XIcon className="size-3.5" />
-                  </Button>
-                </div>
+      <div className="app-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+        <p className="text-muted-foreground text-sm">
+          Set the score ranges and meanings for this review.
+        </p>
+        <div className="app-scrollbar max-h-[55vh] space-y-4 overflow-y-auto">
+          {dimensions?.map((dimension, index) => (
+            <div className="space-y-2" key={dimension.id}>
+              <div className="flex items-center gap-2">
                 <Input
-                  aria-label={`${dimension.label} description`}
-                  placeholder="Description (optional)"
-                  value={dimension.description}
+                  aria-label={`Dimension ${index + 1} name`}
+                  value={dimension.label}
                   onChange={(event) =>
                     setDimensions(
                       dimensions.map((item) =>
                         item.id === dimension.id
-                          ? { ...item, description: event.target.value }
+                          ? { ...item, label: event.target.value }
                           : item,
                       ),
                     )
                   }
                 />
+                <Input
+                  type="number"
+                  aria-label={`${dimension.label} minimum`}
+                  className="w-20"
+                  value={dimension.min}
+                  onChange={(event) =>
+                    setDimensions(
+                      dimensions.map((item) =>
+                        item.id === dimension.id
+                          ? { ...item, min: Number(event.target.value) }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+                <span>–</span>
+                <Input
+                  type="number"
+                  aria-label={`${dimension.label} maximum`}
+                  className="w-20"
+                  value={dimension.max}
+                  onChange={(event) =>
+                    setDimensions(
+                      dimensions.map((item) =>
+                        item.id === dimension.id
+                          ? { ...item, max: Number(event.target.value) }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Remove ${dimension.label}`}
+                  onClick={() =>
+                    setDimensions(
+                      dimensions.filter((item) => item.id !== dimension.id),
+                    )
+                  }
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
               </div>
-            ))}
-          </div>
+              <Input
+                aria-label={`${dimension.label} description`}
+                placeholder="Description (optional)"
+                value={dimension.description}
+                onChange={(event) =>
+                  setDimensions(
+                    dimensions.map((item) =>
+                      item.id === dimension.id
+                        ? { ...item, description: event.target.value }
+                        : item,
+                    ),
+                  )
+                }
+              />
+            </div>
+          ))}
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            setDimensions([
+              ...(dimensions ?? []),
+              {
+                id: `dimension-${crypto.randomUUID()}`,
+                label: "New dimension",
+                min: 1,
+                max: 5,
+                description: "",
+              },
+            ])
+          }
+        >
+          <PlusIcon className="size-3.5" />
+          Add dimension
+        </Button>
+        <div className="flex justify-end">
           <Button
-            variant="ghost"
-            size="sm"
             onClick={() =>
-              setDimensions([
-                ...(dimensions ?? []),
-                {
-                  id: `dimension-${crypto.randomUUID()}`,
-                  label: "New dimension",
-                  min: 1,
-                  max: 5,
-                  description: "",
-                },
-              ])
+              fail(controller, async () => {
+                await controller.configure(dimensions);
+                if (dimensions[0])
+                  await controller.selectAssessmentSection(dimensions[0].id);
+              })
             }
           >
-            <PlusIcon className="size-3.5" />
-            Add dimension
+            Apply scales
           </Button>
-          <div className="flex justify-end">
-            <Button
-              onClick={() =>
-                fail(controller, async () => {
-                  await controller.configure(dimensions);
-                  if (dimensions[0])
-                    await controller.selectAssessmentSection(dimensions[0].id);
-                })
-              }
-            >
-              Apply scales
-            </Button>
-          </div>
-          {controller.error && (
-            <p role="alert" className="text-destructive text-xs">
-              {controller.error}
-            </p>
-          )}
         </div>
-      )}
-    </div>
+        {controller.error && (
+          <p role="alert" className="text-destructive text-xs">
+            {controller.error}
+          </p>
+        )}
+      </div>
+    </WorkspacePanel>
   );
 }
 
 function ReviewerOutputs({
   controller,
   onRegenerate,
-  overlayInset,
 }: {
   controller: ReviewerWorkflowController;
   onRegenerate: () => void;
-  overlayInset: number;
 }) {
   const kind = controller.outputKind;
   const output = controller.outputs;
   const stale = controller.workflow?.outputs?.stale;
   if (!output)
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 p-5">
         <p className="text-muted-foreground text-sm">
           Build your review from the points you resolved and your assessment.
         </p>
@@ -1750,7 +1690,6 @@ function ReviewerOutputs({
       <MarkdownEditor
         key={kind}
         workspace
-        overlayInset={overlayInset}
         trailingContent={
           <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
             <Hint

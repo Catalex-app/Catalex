@@ -36,6 +36,24 @@ const DISPLAY_CONTROL_EXTRA_HEIGHT = 24;
 const HANDLE_HOVER_SHOW_MS = 50;
 const HANDLE_HOVER_HIDE_MS = 150;
 const DRAWER_CORNER_RADIUS = 16;
+// A docked chat is a workspace card. Rows use the 8px inset of panel headers.
+// The input has no box of its own: like a comment card in edit mode, its area
+// runs edge to edge and is told apart by a fill alone. The card's outline is
+// an inset shadow under the content with 1px of padding in its place, so the
+// fill can cover it: around the input the fill itself is the card's edge.
+// The prompt box keeps the drawer's own styling.
+const DOCKED_CARD_CLASS_NAME = [
+  "border-0! p-px shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--border)_70%,transparent)]",
+  "[&_[data-mini-chat-bar]]:p-2",
+  "[&_[data-chat-tab-row]]:px-2 [&_[data-chat-tab-row]]:pt-1 [&_[data-chat-tab-row]]:pb-1 [&_[data-chat-tab-row]]:before:inset-x-2",
+  "[&_[data-review-message]]:px-2 [&_[data-chat-messages-footer]]:px-2",
+  "[&_[data-chat-composer-frame]]:p-0",
+  "[&_[data-chat-composer-surface]]:rounded-none [&_[data-chat-composer-surface]]:border-0 [&_[data-chat-composer-surface]]:bg-muted/55!",
+  // Reach over the card's outline while keeping the content where it was.
+  "[&_[data-chat-composer-surface]]:-mx-px [&_[data-chat-composer-surface]]:-mb-px [&_[data-chat-composer-surface]]:w-[calc(100%+2px)] [&_[data-chat-composer-surface]]:px-px [&_[data-chat-composer-surface]]:pb-px",
+  "[&_[data-chat-composer-mini]]:py-1.5",
+  "[&_[data-prompt-shelf]]:mx-2 [&_[data-prompt-shelf=expanded]]:mt-2",
+].join(" ");
 
 export type ChatDisplayMode = "mini" | "half" | "full";
 
@@ -57,7 +75,6 @@ export function ChatDisplayControl({
     >
       {modes.map((option) => {
         const selected = mode === option;
-        const fillTop = option === "mini" ? 16 : option === "half" ? 11 : 5.5;
         return (
           <Button
             key={option}
@@ -86,31 +103,38 @@ export function ChatDisplayControl({
             }}
             onClick={() => onChange(option)}
           >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect x="3" y="3" width="18" height="18" rx="3" />
-              <rect
-                x="5.5"
-                y={fillTop}
-                width="13"
-                height={18.5 - fillTop}
-                rx="1"
-                fill="currentColor"
-                stroke="none"
-              />
-            </svg>
+            <ChatDisplayIcon mode={option} />
             {{ mini: "Mini", half: "Half", full: "Full" }[option]}
           </Button>
         );
       })}
     </ButtonGroup>
+  );
+}
+
+function ChatDisplayIcon({ mode }: { mode: ChatDisplayMode }) {
+  const fillTop = mode === "mini" ? 16 : mode === "half" ? 11 : 5.5;
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <rect
+        x="5.5"
+        y={fillTop}
+        width="13"
+        height={18.5 - fillTop}
+        rx="1"
+        fill="currentColor"
+        stroke="none"
+      />
+    </svg>
   );
 }
 
@@ -138,6 +162,8 @@ export interface ChatDrawerController {
 interface AgentChatDrawerProps {
   /** Workflow-only presentation; never exposed in the manual mode switch. */
   nano?: boolean;
+  /** Lays the chat out as the bottom card of a column instead of floating over it. */
+  docked?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   preferredHeight?: number;
@@ -227,6 +253,7 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
 
 function ChatDrawerSurface({
   nano = false,
+  docked = false,
   open,
   onOpenChange,
   preferredHeight,
@@ -267,14 +294,17 @@ function ChatDrawerSurface({
     }
   }, []);
   useEffect(() => clearHandleHoverTimer, [clearHandleHoverTimer]);
+  // Docked has no size switch: its handle is dragged or clicked directly, and
+  // morphs into a Mini label while releasing the drag would collapse the chat.
   const showDisplayControl =
     !nano &&
+    !docked &&
     Boolean(displayControl) &&
     !transitionMorphActive &&
     (isOpen || isHandleHovered || isHandleFocused || isDragging);
-  const displayControlExtraHeight = showDisplayControl
-    ? DISPLAY_CONTROL_EXTRA_HEIGHT
-    : 0;
+  const snapToMini = docked && isDragging && isCollapsePreview;
+  const displayControlExtraHeight =
+    showDisplayControl && !docked ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0;
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -365,7 +395,8 @@ function ChatDrawerSurface({
               Math.max(minOpenHeight, visibleHeight - historyHeight),
             )
           : minOpenHeight;
-      const dragExtraHeight = displayControl ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0;
+      const dragExtraHeight =
+        displayControl && !docked ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0;
       let openedFromCollapsedDrag = false;
       let collapseOnRelease = false;
 
@@ -459,6 +490,7 @@ function ChatDrawerSurface({
       transitionMorphActive,
       onHeightChange,
       displayControl,
+      docked,
     ],
   );
 
@@ -473,19 +505,22 @@ function ChatDrawerSurface({
     if (!isOpen) {
       // Let flex layout shrink the options, not a measured height feeding back
       // into itself whenever the composer is constrained.
-      return {
-        maxHeight: `calc(${heightRatio * 100}% + ${displayControlExtraHeight}px)`,
-        maxWidth: DRAWER_MAX_WIDTH,
-        borderRadius: DRAWER_CORNER_RADIUS,
-      };
+      return docked
+        ? { maxHeight: maxOpenHeight + displayControlExtraHeight }
+        : {
+            maxHeight: `calc(${heightRatio * 100}% + ${displayControlExtraHeight}px)`,
+            maxWidth: DRAWER_MAX_WIDTH,
+            borderRadius: DRAWER_CORNER_RADIUS,
+          };
     }
     const requestedHeight = isDragging
       ? "var(--drawer-drag-height)"
       : `${restingHeight + displayControlExtraHeight}px`;
     return {
       height: `calc-size(auto, min(max(size, ${requestedHeight}), ${maxOpenHeight + displayControlExtraHeight}px))`,
-      maxWidth: DRAWER_MAX_WIDTH,
-      borderRadius: DRAWER_CORNER_RADIUS,
+      ...(docked
+        ? {}
+        : { maxWidth: DRAWER_MAX_WIDTH, borderRadius: DRAWER_CORNER_RADIUS }),
     };
   };
 
@@ -510,7 +545,7 @@ function ChatDrawerSurface({
   }, [drawerOpenRequested, setDrawerOpen, controller.onOpenRequestHandled]);
 
   const showFullChatContent = !nano && (isOpen || transitionMorphActive);
-  const sessionsInHeader = isOpen && !transitionMorphActive;
+  const sessionsInHeader = isOpen && !transitionMorphActive && !docked;
   const presentation = {
     open: isOpen,
     showMessages: showFullChatContent,
@@ -529,12 +564,150 @@ function ChatDrawerSurface({
     setIsHandleHovered(false);
   }, [transitionMorphActive, clearHandleHoverTimer]);
 
+  const handle = (
+    <div
+      className={cn(
+        "mx-auto flex w-64 max-w-full items-center justify-center",
+        docked
+          ? // Fills the 16px gap above the chat card.
+            "pointer-events-auto absolute inset-x-0 -top-4 z-20 h-4"
+          : "relative transition-[height] ease-out",
+        sessionsInHeader &&
+          "col-start-2 w-auto @max-[280px]/chat-drawer:[&_[data-chat-display]_svg]:hidden",
+      )}
+      style={
+        docked
+          ? undefined
+          : {
+              height: 16 + displayControlExtraHeight,
+              transitionDuration: `${panelTransitionMs}ms`,
+            }
+      }
+      onMouseEnter={() => {
+        clearHandleHoverTimer();
+        handleHoverTimerRef.current = setTimeout(() => {
+          handleHoverTimerRef.current = null;
+          setPanelTransitionMs(COLLAPSE_OPEN_TRANSITION_MS);
+          setIsHandleHovered(true);
+        }, HANDLE_HOVER_SHOW_MS);
+      }}
+      onMouseLeave={() => {
+        clearHandleHoverTimer();
+        handleHoverTimerRef.current = setTimeout(() => {
+          handleHoverTimerRef.current = null;
+          setIsHandleHovered(false);
+        }, HANDLE_HOVER_HIDE_MS);
+      }}
+      onFocus={(event) => {
+        if (event.target.matches(":focus-visible")) setIsHandleFocused(true);
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setIsHandleFocused(false);
+      }}
+      onMouseDownCapture={(event) => {
+        if (event.button === 0) hasDraggedRef.current = false;
+        if (
+          (event.target as HTMLElement).closest(
+            '[data-chat-display="Expanded"]',
+          )
+        ) {
+          handleMouseDown(event);
+        }
+      }}
+      onClickCapture={(event) => {
+        if (!hasDraggedRef.current) return;
+        hasDraggedRef.current = false;
+        if (event.detail > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
+      <button
+        type="button"
+        aria-label="Toggle drawer"
+        onMouseDown={handleMouseDown}
+        onClick={handleHeaderBarClick}
+        disabled={transitionMorphActive}
+        tabIndex={showDisplayControl ? -1 : 0}
+        className={cn(
+          "absolute inset-0 flex items-center justify-center",
+          docked && "cursor-row-resize",
+          showDisplayControl && "pointer-events-none",
+        )}
+      >
+        {docked ? (
+          // The handle itself grows into the outline of the Mini label.
+          <span
+            data-drag-snap-target={snapToMini ? "mini" : undefined}
+            className={cn(
+              // One inset stroke at every size: it fills the 3px pill and
+              // thins to half that width as the label's outline, so nothing
+              // swaps mid-morph. The pill's stroke overlaps itself so it stays
+              // solid on 1x displays. The radius stays a real length; "full"
+              // would not interpolate.
+              "flex shrink-0 items-center justify-center overflow-hidden bg-background text-foreground ring-muted-foreground/30 ring-inset transition-[width,height,border-radius,box-shadow] duration-200 ease-out motion-reduce:transition-none",
+              snapToMini
+                ? "h-7 w-[68px] rounded-lg ring-[1.5px]"
+                : "h-[3px] w-10 rounded-[1.5px] ring-2",
+            )}
+          >
+            <span
+              aria-hidden={!snapToMini}
+              className={cn(
+                "flex items-center gap-1 whitespace-nowrap font-medium text-xs transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none [&_svg]:size-3",
+                snapToMini
+                  ? "scale-100 opacity-100 delay-75"
+                  : "scale-50 opacity-0",
+              )}
+            >
+              <ChatDisplayIcon mode="mini" />
+              Mini
+            </span>
+          </span>
+        ) : (
+          <span
+            className="h-[3px] w-10 rounded-full bg-muted-foreground/30 transition-opacity duration-150 motion-reduce:transition-none"
+            style={{
+              opacity: showDisplayControl ? 0 : 1,
+            }}
+          />
+        )}
+      </button>
+      {!docked && (
+        <div
+          inert={!showDisplayControl}
+          data-drag-snap-target={
+            isDragging && isCollapsePreview ? "mini" : undefined
+          }
+          className={cn(
+            "relative transition-opacity duration-150 motion-reduce:transition-none",
+            showDisplayControl
+              ? "opacity-100"
+              : "pointer-events-none opacity-0",
+            "[&_[data-chat-display=Expanded]]:cursor-row-resize",
+            isDragging &&
+              isCollapsePreview &&
+              "[&_[data-chat-display=Collapsed]]:bg-primary/5 [&_[data-chat-display=Collapsed]]:text-primary [&_[data-chat-display=Collapsed]]:ring-1 [&_[data-chat-display=Collapsed]]:ring-primary/40 [&_[data-chat-display=Collapsed]]:ring-inset dark:[&_[data-chat-display=Collapsed]]:bg-primary/10",
+          )}
+        >
+          {displayControl}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
       className={cn(
-        "pointer-events-none absolute inset-0 z-10 flex items-end justify-center transition-[padding] duration-300 ease-out",
-        transitionMorphActive ? "items-stretch justify-stretch p-0" : "p-4",
+        "pointer-events-none flex items-end justify-center transition-[padding] duration-300 ease-out",
+        // Docked, the margin widens the card gap to 16px for the handle.
+        docked ? "relative mt-2 shrink-0" : "absolute inset-0 z-10",
+        transitionMorphActive
+          ? "items-stretch justify-stretch p-0"
+          : !docked && "p-4",
       )}
       style={{
         transitionDuration: `${transitionMorphActive || isComposerTransferActive ? MORPH_TRANSITION_MS : panelTransitionMs}ms`,
@@ -550,7 +723,9 @@ function ChatDrawerSurface({
           transitionMorphActive ? "pointer-events-none" : "pointer-events-auto",
           transitionMorphActive
             ? "border-border/70 bg-card shadow-none"
-            : "border-border shadow-2xl",
+            : docked
+              ? cn("rounded-panel border-border/70", DOCKED_CARD_CLASS_NAME)
+              : "border-border shadow-2xl",
           "scale-100 opacity-100",
           isDragging && "!transition-none",
         )}
@@ -589,96 +764,7 @@ function ChatDrawerSurface({
                   "grid grid-cols-[minmax(2.75rem,1fr)_auto_minmax(2.75rem,1fr)]",
               )}
             >
-              <div
-                className={cn(
-                  "relative mx-auto flex w-64 max-w-full items-center justify-center transition-[height] ease-out",
-                  sessionsInHeader &&
-                    "col-start-2 w-auto @max-[280px]/chat-drawer:[&_[data-chat-display]_svg]:hidden",
-                )}
-                style={{
-                  height: 16 + displayControlExtraHeight,
-                  transitionDuration: `${panelTransitionMs}ms`,
-                }}
-                onMouseEnter={() => {
-                  clearHandleHoverTimer();
-                  handleHoverTimerRef.current = setTimeout(() => {
-                    handleHoverTimerRef.current = null;
-                    setPanelTransitionMs(COLLAPSE_OPEN_TRANSITION_MS);
-                    setIsHandleHovered(true);
-                  }, HANDLE_HOVER_SHOW_MS);
-                }}
-                onMouseLeave={() => {
-                  clearHandleHoverTimer();
-                  handleHoverTimerRef.current = setTimeout(() => {
-                    handleHoverTimerRef.current = null;
-                    setIsHandleHovered(false);
-                  }, HANDLE_HOVER_HIDE_MS);
-                }}
-                onFocus={(event) => {
-                  if (event.target.matches(":focus-visible"))
-                    setIsHandleFocused(true);
-                }}
-                onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget))
-                    setIsHandleFocused(false);
-                }}
-                onMouseDownCapture={(event) => {
-                  if (event.button === 0) hasDraggedRef.current = false;
-                  if (
-                    (event.target as HTMLElement).closest(
-                      '[data-chat-display="Expanded"]',
-                    )
-                  ) {
-                    handleMouseDown(event);
-                  }
-                }}
-                onClickCapture={(event) => {
-                  if (!hasDraggedRef.current) return;
-                  hasDraggedRef.current = false;
-                  if (event.detail > 0) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  aria-label="Toggle drawer"
-                  onMouseDown={handleMouseDown}
-                  onClick={handleHeaderBarClick}
-                  disabled={transitionMorphActive}
-                  tabIndex={showDisplayControl ? -1 : 0}
-                  className={cn(
-                    "absolute inset-0 flex items-center justify-center",
-                    showDisplayControl && "pointer-events-none",
-                  )}
-                >
-                  <span
-                    className="h-[3px] w-10 rounded-full bg-muted-foreground/30 transition-opacity duration-150 motion-reduce:transition-none"
-                    style={{
-                      opacity: showDisplayControl ? 0 : 1,
-                    }}
-                  />
-                </button>
-                <div
-                  inert={!showDisplayControl}
-                  data-drag-snap-target={
-                    isDragging && isCollapsePreview ? "mini" : undefined
-                  }
-                  className={cn(
-                    "relative transition-opacity duration-150 motion-reduce:transition-none",
-                    showDisplayControl
-                      ? "opacity-100"
-                      : "pointer-events-none opacity-0",
-                    "[&_[data-chat-display=Expanded]]:cursor-row-resize",
-                    isDragging &&
-                      isCollapsePreview &&
-                      "[&_[data-chat-display=Collapsed]]:bg-primary/5 [&_[data-chat-display=Collapsed]]:text-primary [&_[data-chat-display=Collapsed]]:ring-1 [&_[data-chat-display=Collapsed]]:ring-primary/40 [&_[data-chat-display=Collapsed]]:ring-inset dark:[&_[data-chat-display=Collapsed]]:bg-primary/10",
-                  )}
-                >
-                  {displayControl}
-                </div>
-              </div>
+              {!docked && handle}
               {sessionsInHeader && (
                 <>
                   <div className="absolute inset-y-0 left-2 flex items-center">
@@ -743,6 +829,7 @@ function ChatDrawerSurface({
           {controller.composer(presentation)}
         </div>
       </div>
+      {docked && !nano && handle}
     </div>
   );
 }

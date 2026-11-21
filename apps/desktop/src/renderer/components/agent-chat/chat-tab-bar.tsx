@@ -359,6 +359,7 @@ export function ChatTabBar({
 
   return (
     <div
+      data-chat-tab-row={chrome === "panel" ? "" : undefined}
       className={cn(
         "flex items-center",
         chrome === "panel"
@@ -472,7 +473,8 @@ export function ChatTabBar({
               "rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
               "flex size-7 shrink-0 items-center justify-center",
             )}
-            aria-label="New tab"
+            // Reviewer conversations are chats, not author tabs.
+            aria-label={controller ? "New chat" : "New tab"}
           >
             <PlusIcon className="size-3.5" />
           </button>

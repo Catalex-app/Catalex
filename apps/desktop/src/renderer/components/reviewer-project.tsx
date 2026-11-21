@@ -39,7 +39,6 @@ import {
   AgentChatDrawer,
   ChatDisplayControl,
   type ChatDisplayMode,
-  type ChatDrawerController,
 } from "./agent-chat/agent-chat-drawer";
 import { LatexEditor } from "./workspace/editor/latex-editor";
 import { EditorToolbar } from "./workspace/editor/editor-toolbar";
@@ -933,29 +932,10 @@ export function ReviewerProjectScreen({
       onChange={selectChatDisplay}
     />
   );
-  const waitingForReview: ChatDrawerController = {
-    header: () => null,
-    composer: () => (
-      <p className="px-3 py-2 text-muted-foreground text-sm">
-        Choose the main paper to start a review chat.
-      </p>
-    ),
-    messages: null,
-  };
-  const renderWorkspace = (
-    writing: ReactNode,
-    guidedChat: ChatDrawerController | undefined,
-    onOccupiedHeightChange: (height: number) => void,
-    reviewHeader: ReactNode,
-  ) => {
-    const chatController = freeform
-      ? undefined
-      : (guidedChat ?? waitingForReview);
-    const drawer = !fullChat && (
+  const renderWorkspace = (cards: ReactNode, reviewHeader: ReactNode) => {
+    // Guided docks its chat under the review cards; Freeform floats the drawer.
+    const drawer = freeform && !fullChat && (
       <AgentChatDrawer
-        key={workspaceMode}
-        controller={chatController}
-        onOccupiedHeightChange={showReview ? onOccupiedHeightChange : undefined}
         displayControl={chatDisplayControls}
         composerTransferPhase={
           transferPhase === "drawer_exit" ||
@@ -1235,88 +1215,11 @@ export function ReviewerProjectScreen({
                     className="relative h-full min-h-0"
                     hidden={!showReview && !layoutMotion.isAnimating}
                     inert={!showReview}
+                    data-reviewer-workspace={
+                      showReview ? "discussion" : undefined
+                    }
                   >
-                    <WorkspacePanel
-                      expansion={panelExpansion("reviewer-review", "Review")}
-                      className="flex h-full flex-col"
-                      data-reviewer-workspace={
-                        showReview ? "discussion" : undefined
-                      }
-                    >
-                      {discussion ??
-                        (context && !context.project.review.mainPdf ? (
-                          <section className="m-auto flex max-w-sm flex-col items-start gap-4 p-6">
-                            <h1 className="font-medium">
-                              Choose the main paper
-                            </h1>
-                            <p className="text-muted-foreground text-sm">
-                              Other files remain supporting material.
-                            </p>
-                            {pdfs.length ? (
-                              <Select
-                                value={selection}
-                                onValueChange={setSelection}
-                                disabled={busy}
-                              >
-                                <SelectTrigger
-                                  aria-label="Main PDF"
-                                  className="w-64"
-                                >
-                                  <SelectValue placeholder="Main PDF" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {pdfs.map((file) => (
-                                    <SelectItem
-                                      key={file.id}
-                                      value={file.relativePath}
-                                    >
-                                      {file.relativePath}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            ) : (
-                              <p className="text-muted-foreground text-sm">
-                                No PDF files in this project.
-                              </p>
-                            )}
-                            <Button
-                              disabled={!selection || busy}
-                              onClick={async () => {
-                                setBusy(true);
-                                setError(null);
-                                try {
-                                  const review = await selectReviewMainPdf(
-                                    context.projectRoot,
-                                    context.project.review,
-                                    selection,
-                                  );
-                                  setContext({
-                                    ...context,
-                                    project: { ...context.project, review },
-                                  });
-                                  const mainFile = pdfs.find(
-                                    (file) =>
-                                      file.relativePath === review.mainPdf,
-                                  );
-                                  if (mainFile)
-                                    useDocumentStore
-                                      .getState()
-                                      .setActiveFile(mainFile.id);
-                                } catch (error) {
-                                  setError(String(error));
-                                } finally {
-                                  setBusy(false);
-                                }
-                              }}
-                            >
-                              {busy ? "Opening…" : "Open paper"}
-                            </Button>
-                          </section>
-                        ) : (
-                          writing
-                        ))}
-                    </WorkspacePanel>
+                    {cards}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle
@@ -1357,7 +1260,7 @@ export function ReviewerProjectScreen({
                   </div>
                 </Panel>
               </WorkspacePanelGroup>
-              {!fullChat && (
+              {drawer && (
                 <div
                   className="pointer-events-none absolute inset-y-0 z-20"
                   style={drawerBounds ?? { left: 0, width: "100%" }}
@@ -1544,6 +1447,67 @@ export function ReviewerProjectScreen({
       </main>
     );
   };
+  const choosePaper = context && !context.project.review.mainPdf && (
+    <WorkspacePanel className="flex min-h-0 flex-1 flex-col">
+      <section className="m-auto flex max-w-sm flex-col items-start gap-4 p-6">
+        <h1 className="font-medium">Choose the main paper</h1>
+        <p className="text-muted-foreground text-sm">
+          Other files remain supporting material.
+        </p>
+        {pdfs.length ? (
+          <Select
+            value={selection}
+            onValueChange={setSelection}
+            disabled={busy}
+          >
+            <SelectTrigger aria-label="Main PDF" className="w-64">
+              <SelectValue placeholder="Main PDF" />
+            </SelectTrigger>
+            <SelectContent>
+              {pdfs.map((file) => (
+                <SelectItem key={file.id} value={file.relativePath}>
+                  {file.relativePath}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <p className="text-muted-foreground text-sm">
+            No PDF files in this project.
+          </p>
+        )}
+        <Button
+          disabled={!selection || busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            try {
+              const review = await selectReviewMainPdf(
+                context.projectRoot,
+                context.project.review,
+                selection,
+              );
+              setContext({
+                ...context,
+                project: { ...context.project, review },
+              });
+              const mainFile = pdfs.find(
+                (file) => file.relativePath === review.mainPdf,
+              );
+              if (mainFile)
+                useDocumentStore.getState().setActiveFile(mainFile.id);
+            } catch (error) {
+              setError(String(error));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Opening…" : "Open paper"}
+        </Button>
+      </section>
+    </WorkspacePanel>
+  );
   return (
     <ReviewerWorkflowPanel
       controller={workflow}
@@ -1552,6 +1516,9 @@ export function ReviewerProjectScreen({
         height: drawerHeight,
         onChange: changeChatDisplay,
       }}
+      chatHidden={freeform}
+      expansion={panelExpansion("reviewer-review", "Review")}
+      setup={discussion ?? (choosePaper || undefined)}
       reviewEvidence={annotations.evidence}
       onShowEvidence={annotations.showEvidence}
       renderWorkspace={renderWorkspace}

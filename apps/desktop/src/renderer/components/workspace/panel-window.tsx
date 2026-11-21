@@ -206,23 +206,27 @@ function PanelContent() {
       </TrafficLightSafeHeader>
       <div className="min-h-0 flex-1 px-2 pb-2">
         {session.reviewer ? (
-          <WorkspacePanel className="h-full" data-workspace-panel-screen="true">
-            {session.kind === "reviewer-review" && reviewer ? (
-              <ReviewerWorkflowPanel
-                headerHost={null}
-                controller={reviewer.workflow}
-                reviewEvidence={reviewer.evidence}
-                onShowEvidence={reviewer.showEvidence}
-              />
-            ) : reviewer?.paper ? (
-              <PdfPreview
-                standalonePdfData={reviewer.paper.source}
-                standaloneRootFileId={reviewer.paper.filePath}
-                isolatedSnapshot
-                pdfAnnotations={reviewer.paper.annotations}
-              />
-            ) : null}
-          </WorkspacePanel>
+          session.kind === "reviewer-review" && reviewer ? (
+            <ReviewerWorkflowPanel
+              controller={reviewer.workflow}
+              reviewEvidence={reviewer.evidence}
+              onShowEvidence={reviewer.showEvidence}
+            />
+          ) : (
+            <WorkspacePanel
+              className="h-full"
+              data-workspace-panel-screen="true"
+            >
+              {reviewer?.paper ? (
+                <PdfPreview
+                  standalonePdfData={reviewer.paper.source}
+                  standaloneRootFileId={reviewer.paper.filePath}
+                  isolatedSnapshot
+                  pdfAnnotations={reviewer.paper.annotations}
+                />
+              ) : null}
+            </WorkspacePanel>
+          )
         ) : session.kind === "editor" ? (
           <AgentFileReview file={file ?? null} change={wholeFileChange}>
             {({ current }) => (

@@ -143,11 +143,28 @@ is still protected from full author cleanup.
 
 ## Workspace and deliberation
 
-Guided shows the selected file on the left and review writing on the right.
-The title bar above the writing pane shows the active review stage and its
-navigation controls. The review chat uses the Mini or Half drawer in that pane,
-and its session controls live in the drawer. The Guided sidebar contains
-review navigation and files. Editor and Preview remain available for files with
+Guided shows the selected file on the left and a stack of review cards on the
+right. The title bar above the stack shows the active review stage and its
+navigation controls. Each stage supplies its own cards: text stages and the
+generated outputs use one editor card, an assessment dimension uses a rating
+card above its rationale editor card, and Set scales and main-paper selection
+use one card each. The last stage card fills the remaining height. The review
+chat is always the bottom card, in its Nano, Mini or Half size, and its session
+controls live in that card. Cards share the workspace panel surface and the
+8 px pane gap; the chat card reuses the shared drawer with its docked layout,
+so it resizes the cards above instead of covering them. Its drag handle sits in
+the gap above the chat card, which is 16 px to give the handle room; Guided has no Mini/Half switch. Clicking the
+handle toggles the two sizes and dragging it opens or resizes the chat. While a
+drag from Half is close enough to collapse, the handle becomes a Mini indicator
+so releasing there is predictable. The session selector and New chat stay in
+the chat's tab row. As a card, the docked chat insets its rows by
+the 8 px used by workspace panel headers. Its input has no box of its own: like a
+comment card in edit mode, the input area runs edge to edge across the bottom
+of the card and is told apart by its faint fill alone, with no divider. The
+card's outline is drawn under the content and stops where that fill begins, so
+the fill itself is the card's edge there, as it already appears in dark mode. The
+prompt box keeps the drawer's styling. The floating Freeform and Author drawers keep their outlined input. The Guided sidebar
+contains review navigation and files. Editor and Preview remain available for files with
 both views.
 
 Both Reviewer modes show an Outline below Files for the open PDF. It reuses the
@@ -184,10 +201,11 @@ score/rationale form. The editor selects a point's text within its stage Markdow
 file; it does not edit source manuscript buffers or expose the internal file
 structure. Point/review identity and revisions select their durable content.
 
-Switching modes mounts a fresh drawer for the Guided workflow controller or
-the Freeform project sessions. The Guided writing pane reserves space for
-the measured drawer height and keeps its stage controls in the title bar.
-Standalone review pop-outs retain their local Mini and Half drawer controls.
+Switching modes mounts a fresh chat for the Guided workflow controller (the
+docked card) or the Freeform project sessions (the floating drawer). Guided
+keeps its stage controls in the title bar. Expand and Pop out belong to the
+stage's main card. Standalone review pop-outs show the same card stack and
+retain their local Nano, Mini and Half chat sizes.
 Previous/Next navigate reached stages; Next
 advances the current stage only when its HAD requirements are met. Skip appears
 for the current empty optional stage. The initial Check summary and retry actions
@@ -217,10 +235,10 @@ phase and view live in workflow.json; there is no separate browser progress or
 Summary-view preference. Pre-change development workflows require a fresh review;
 this change adds no migration or automatic deletion.
 
-Summary begins with just the editor and a top-right Check summary action. Checking
-submits the draft, starts the reviewer agent with the internal summary prompt and
-opens the floating drawer in Half mode. Mini uses the same single-row composer
-as author mode. The editor remains full height underneath the drawer. Proposed
+Summary begins with the editor card above a Nano chat card, which offers only
+Check summary and the model picker. Checking submits the draft, starts the
+reviewer agent with the internal summary prompt and opens the chat card in Half
+size. Mini uses the same single-row composer as author mode. Proposed
 wording appears in the shared editor diff and Accept All / Reject All controls;
 the saved summary is updated only by a human decision. After either decision,
 the reviewer can edit and continue the conversation, or advance to Strong Points

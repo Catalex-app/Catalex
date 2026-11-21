@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Lay out the Guided reviewer workspace as stacked cards: each stage shows its own cards, such as the editor or an assessment rating above its rationale, and the review chat is the bottom card in Nano, Mini or Half size instead of a drawer floating over the writing. Drag or click the handle above the chat card to resize it; it turns into a Mini label when releasing would collapse the chat. The chat input fills the bottom of its card instead of sitting in a box.
 - Refine reviewer stages with separate conversations per stage, shared author chat layouts and workspace transitions, autosaving point and feedback editors, sidebar point creation and deletion, and separate assessment steps. Split review and deliberation-trace views and highlight regeneration when the output is out of date.
 - Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and editable review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
 - Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Recent Projects.

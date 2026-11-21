@@ -71,6 +71,7 @@ export function ChatComposerContainer({
 }: ComponentProps<"div">) {
   return (
     <div
+      data-chat-composer-frame=""
       {...props}
       className={cn("relative flex min-h-0 flex-col p-3", className)}
     />
@@ -89,7 +90,7 @@ export function ChatPromptShelf({
 }) {
   return (
     <div
-      data-prompt-shelf=""
+      data-prompt-shelf={expanded ? "expanded" : "folded"}
       aria-hidden={full && !expanded ? true : undefined}
       inert={full && !expanded}
       className={cn(

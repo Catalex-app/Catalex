@@ -161,11 +161,11 @@ async function displayChat(value) {
   const expected = value === "Expanded" ? "half" : "mini";
   const drawer = reviewer.locator("[data-chat-drawer-panel]");
   const current = await drawer.getAttribute("data-chat-drawer-mode");
-  if (current === "mini" && expected === "half") {
-    await drawer.getByRole("button", { name: "Toggle drawer" }).press("Space");
-  } else if (current !== expected) {
-    await drawer.locator(`[data-chat-display="${value}"]`).click();
-  }
+  // The docked handle sits in the gap above the chat card and toggles its size.
+  if (current !== expected)
+    await reviewer
+      .getByRole("button", { name: "Toggle drawer" })
+      .press("Space");
   await waitFor(
     async () =>
       (await reviewer
@@ -243,11 +243,11 @@ async function checkPointStageControls(stage, label) {
         return (
           !!editor &&
           !!drawer &&
-          editor.getBoundingClientRect().bottom >=
-            drawer.getBoundingClientRect().bottom
+          editor.getBoundingClientRect().bottom <=
+            drawer.getBoundingClientRect().top
         );
       }),
-    `${stage}: editor background extends behind drawer`,
+    `${stage}: editor card sits above the chat card`,
   );
   await reviewer.screenshot({
     path: path.join(output, `${stage}-controls.png`),
@@ -355,7 +355,7 @@ try {
       1,
     );
     assert.equal(await button("Check summary").isDisabled(), true);
-    await reviewer.locator('[data-chat-drawer-mode="mini"]').waitFor();
+    await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
     await reviewer.evaluate(
       (reviewId) =>
         localStorage.setItem(
@@ -366,7 +366,7 @@ try {
     );
     await reviewer.reload();
     await stepVisible("summary");
-    await reviewer.locator('[data-chat-drawer-mode="mini"]').waitFor();
+    await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
     await reviewer.screenshot({
       path: path.join(output, "summary-prompt-bar.png"),
     });
@@ -755,9 +755,9 @@ try {
           const input = document
             .querySelector("[data-chat-composer-surface]")
             .getBoundingClientRect();
-          return Math.abs(input.top - row.bottom - 12) < 1;
+          return Math.abs(input.top - row.bottom) < 1;
         }),
-      "settled Mini composer gap matches Author (12px)",
+      "settled Mini composer sits directly under the session row",
     );
     await reviewer.screenshot({
       path: path.join(output, "summary-mini-sessions.png"),
@@ -1078,7 +1078,7 @@ try {
     }
     assert.equal(await button("Save assessment").count(), 0);
     await reviewer
-      .locator("[data-review-assessment]")
+      .locator('[data-review-card="rationale"]')
       .getByRole("textbox")
       .blur();
     await waitFor(

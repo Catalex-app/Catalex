@@ -217,7 +217,11 @@ function ControlledChatMessages({
       components={{
         Footer: () => (
           <>
-            {footer && <div className="px-4 pb-2">{footer}</div>}
+            {footer && (
+              <div className="px-4 pb-2" data-chat-messages-footer="">
+                {footer}
+              </div>
+            )}
             {reservePromptSpace && (
               <div
                 data-prompt-scroll-clearance
