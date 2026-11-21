@@ -928,10 +928,20 @@ test("configures a project: name, role, folder and stored data", async ({
   await expect(name).toHaveValue("iclr-2027");
   // Role and folder are shown, not edited; storage is this role's project.
   await expect(details.getByText("Author", { exact: true })).toBeVisible();
+  // Name and Folder are the two things Save changes; the rest is shown.
+  const folderField = dialog.getByLabel("Folder", { exact: true });
+  await expect(folderField).toHaveValue("/tmp/papers/iclr-2027");
+  await expect(folderField).not.toBeEditable();
   await expect(details.getByRole("textbox")).toHaveCount(0);
-  await expect(details).toContainText("/tmp/papers/iclr-2027");
+  await expect(dialog.getByText("Details", { exact: true })).toBeVisible();
   await expect(details).toContainText("5.0 MB");
-  await details.getByRole("button", { name: "Manage" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Manage", exact: true }),
+  ).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Change" })).toHaveCount(0);
+  await details
+    .getByRole("button", { name: "Manage storage in Settings" })
+    .click();
   expect(
     await page.evaluate(
       () =>
@@ -990,8 +1000,8 @@ test("configures a project: name, role, folder and stored data", async ({
     .getByRole("button", { name: "Configure Rebuttal Draft" })
     .click();
   await pickFolder("/tmp/papers/taken");
-  await details.getByRole("button", { name: "Change" }).click();
-  await expect(details).toContainText("/tmp/papers/taken");
+  await dialog.getByRole("button", { name: "Choose" }).click();
+  await expect(folderField).toHaveValue("/tmp/papers/taken");
   expect(await relocations()).toEqual([]);
   await dialog.getByRole("button", { name: "Save" }).click();
   // A refused move keeps the popup open and the project where it was.
@@ -1000,7 +1010,7 @@ test("configures a project: name, role, folder and stored data", async ({
   );
   await expect(authorRow).toContainText("/tmp/papers/iclr-2027");
   await pickFolder("/tmp/papers/iclr-2027-renamed");
-  await details.getByRole("button", { name: "Change" }).click();
+  await dialog.getByRole("button", { name: "Choose" }).click();
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await page.waitForTimeout(250);
   await page.screenshot({
@@ -1044,6 +1054,22 @@ test("configures a project: name, role, folder and stored data", async ({
   await name.fill("Discarded");
   await page.keyboard.press("Escape");
   await expect(authorRow).toContainText("Rebuttal Draft");
+  // Cancel discards a new name and a newly chosen folder alike.
+  await authorRow
+    .getByRole("button", { name: "Configure Rebuttal Draft" })
+    .click();
+  await name.fill("Also discarded");
+  await pickFolder("/tmp/papers/elsewhere");
+  await dialog.getByRole("button", { name: "Choose" }).click();
+  await expect(folderField).toHaveValue("/tmp/papers/elsewhere");
+  const footer = dialog
+    .locator('[data-slot="dialog-footer"]')
+    .getByRole("button");
+  await expect(footer).toHaveText(["Cancel", "Save"]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(authorRow).toContainText("Rebuttal Draft");
+  await expect(authorRow).toContainText("/tmp/papers/iclr-2027-renamed");
   await authorRow
     .getByRole("button", { name: "Configure Rebuttal Draft" })
     .click();

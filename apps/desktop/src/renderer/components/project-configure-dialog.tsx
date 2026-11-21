@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Settings2Icon } from "lucide-react";
+import { ArrowUpRightIcon, FolderOpenIcon, Settings2Icon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Hint } from "@/components/ui/tooltip";
 import { formatStorageBytes } from "@/components/settings/storage-settings";
 import { invoke } from "@/lib/desktop/core";
 import { open } from "@/lib/desktop/dialog";
@@ -22,6 +23,7 @@ import { projectRole, type ProjectRole } from "../../project-role";
 type StoredData =
   | { state: "loading" }
   | { state: "none" }
+  | { state: "unavailable" }
   | { state: "found"; id: string; bytes: number };
 
 /** A project's name, role, folder and stored data. Name and folder can change. */
@@ -72,7 +74,8 @@ export function ProjectConfigureDialog({
         );
       })
       .catch(() => {
-        if (!cancelled) setStored({ state: "none" });
+        // A failed listing is not the same as an empty one.
+        if (!cancelled) setStored({ state: "unavailable" });
       });
     return () => {
       cancelled = true;
@@ -108,6 +111,9 @@ export function ProjectConfigureDialog({
     }
   };
 
+  const labelClass = "font-semibold text-foreground text-sm";
+  const fieldClass =
+    "rounded-lg bg-background shadow-none focus-visible:border-ring focus-visible:shadow-none focus-visible:ring-0 dark:bg-muted";
   const rowClass =
     "flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-sm";
 
@@ -133,10 +139,7 @@ export function ProjectConfigureDialog({
         </DialogHeader>
 
         <div className="space-y-2">
-          <label
-            htmlFor="project-configure-name"
-            className="font-semibold text-foreground text-sm"
-          >
+          <label htmlFor="project-configure-name" className={labelClass}>
             Name
           </label>
           <Input
@@ -151,75 +154,92 @@ export function ProjectConfigureDialog({
             }}
             // An empty name goes back to the folder's own name.
             placeholder={folder ? folderName(folder) : undefined}
-            className="rounded-lg bg-background shadow-none focus-visible:border-ring focus-visible:shadow-none focus-visible:ring-0 dark:bg-muted"
+            className={fieldClass}
             autoFocus
           />
         </div>
 
-        <dl
-          className="overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted"
-          data-testid="project-configure-details"
-        >
-          <div className={`${rowClass} border-sidebar-border border-b`}>
-            <dt className="shrink-0 text-muted-foreground">Role</dt>
-            <dd>
-              <Badge
-                variant="outline"
-                className={
-                  role === "reviewer"
-                    ? "border-neutral-600 bg-black text-white"
-                    : "border-transparent bg-neutral-200 text-neutral-900"
-                }
-              >
-                {role === "reviewer" ? "Reviewer" : "Author"}
-              </Badge>
-            </dd>
+        <div className="space-y-2">
+          <label htmlFor="project-configure-folder" className={labelClass}>
+            Folder
+          </label>
+          <div className="flex gap-2">
+            <Input
+              id="project-configure-folder"
+              value={folder}
+              readOnly
+              className={`${fieldClass} min-w-0 flex-1 font-mono text-xs`}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              className="shrink-0 gap-1.5 rounded-lg bg-background shadow-none dark:bg-muted"
+              disabled={busy || project?.occupied}
+              onClick={() => void chooseFolder()}
+            >
+              <FolderOpenIcon className="size-3.5" />
+              Choose
+            </Button>
           </div>
-          <div className={`${rowClass} border-sidebar-border border-b`}>
-            <dt className="shrink-0 text-muted-foreground">Folder</dt>
-            <dd className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 break-all text-right font-mono text-foreground/80 text-xs">
-                {folder}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 shrink-0 rounded-lg shadow-none"
-                disabled={busy || project?.occupied}
-                onClick={() => void chooseFolder()}
-              >
-                Change
-              </Button>
-            </dd>
+        </div>
+
+        <div className="space-y-2">
+          <div id="project-configure-details-title" className={labelClass}>
+            Details
           </div>
-          <div className={rowClass}>
-            <dt className="shrink-0 text-muted-foreground">Storage</dt>
-            <dd className="flex min-w-0 items-center gap-2">
-              <span className="tabular-nums">
-                {stored.state === "loading"
-                  ? "Calculating…"
-                  : stored.state === "found"
-                    ? formatStorageBytes(stored.bytes)
-                    : "Nothing stored"}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 rounded-lg shadow-none"
-                onClick={() =>
-                  void invoke("open_settings_window", {
-                    section: "storage",
-                    ...(stored.state === "found" ? { project: stored.id } : {}),
-                  }).catch(() => {})
-                }
-              >
-                Manage
-              </Button>
-            </dd>
-          </div>
-        </dl>
+          <dl
+            aria-labelledby="project-configure-details-title"
+            className="overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted"
+            data-testid="project-configure-details"
+          >
+            <div className={`${rowClass} border-sidebar-border border-b`}>
+              <dt className="shrink-0 text-muted-foreground">Role</dt>
+              <dd>
+                <Badge
+                  variant="outline"
+                  className={
+                    role === "reviewer"
+                      ? "border-neutral-600 bg-black text-white"
+                      : "border-transparent bg-neutral-200 text-neutral-900"
+                  }
+                >
+                  {role === "reviewer" ? "Reviewer" : "Author"}
+                </Badge>
+              </dd>
+            </div>
+            <div className={rowClass}>
+              <dt className="shrink-0 text-muted-foreground">Storage</dt>
+              <dd>
+                <Hint content="Manage in Settings">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label="Manage storage in Settings"
+                    className="-mr-2 h-7 gap-1.5 rounded-lg px-2 font-normal tabular-nums"
+                    onClick={() =>
+                      void invoke("open_settings_window", {
+                        section: "storage",
+                        ...(stored.state === "found"
+                          ? { project: stored.id }
+                          : {}),
+                      }).catch(() => {})
+                    }
+                  >
+                    {stored.state === "loading"
+                      ? "Calculating…"
+                      : stored.state === "found"
+                        ? formatStorageBytes(stored.bytes)
+                        : stored.state === "none"
+                          ? "Nothing stored"
+                          : "Unavailable"}
+                    <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
+                  </Button>
+                </Hint>
+              </dd>
+            </div>
+          </dl>
+        </div>
 
         {error ? (
           <p className="text-destructive text-xs" role="alert">
@@ -228,6 +248,15 @@ export function ProjectConfigureDialog({
         ) : null}
 
         <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="rounded-lg bg-background shadow-none dark:bg-muted"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
           <Button
             type="button"
             className="rounded-lg"

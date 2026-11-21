@@ -104,8 +104,8 @@ try {
   await row.getByRole("button", { name: "Configure Old paper" }).click();
   const dialog = page.getByRole("dialog", { name: "Configure Project" });
   await pickFolder(renamed);
-  await dialog.getByRole("button", { name: "Change" }).click();
-  await expect(dialog.getByTestId("project-configure-details")).toContainText(
+  await dialog.getByRole("button", { name: "Choose" }).click();
+  await expect(dialog.getByLabel("Folder", { exact: true })).toHaveValue(
     renamed,
   );
   await dialog.getByRole("button", { name: "Save" }).click();
