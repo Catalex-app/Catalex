@@ -391,3 +391,17 @@ read-only state; Reviewer source files retain their host-enforced write boundary
 Review output documents remain editable through their existing review storage.
 The right sidebar keeps the shared outline folding/navigation and resize behavior,
 with the drag direction reversed for its right-side placement.
+
+The shared file picker shows main's Recent files and Other files groups in both
+roles through `useWorkspaceFileGroups`. Recent history uses the role-scoped
+project key, so Author and Reviewer on one folder keep separate histories.
+Freeform sidebar sections follow Author's collapse rule: every section has its
+arrow, the first open section fills the stack, and the last open section stays
+open.
+
+Reviewer chats are offered only the tools whose `ToolDef` sets `reviewer`
+(`read_pdf`, `ask_user`, `list_comments`). The MCP catalog, dispatch guard and
+the Claude and Codex permission lists all derive from that flag. Settings →
+Agent → App instructions has an Author/Reviewer picker; Reviewer shows the
+session text Freeform chats receive and the response format Guided requests
+append after the Reviewer instructions.

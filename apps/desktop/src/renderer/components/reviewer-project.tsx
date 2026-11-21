@@ -13,6 +13,7 @@ import {
   WorkspaceChatTitle,
   WorkspaceContentSwitch,
   WorkspaceFileSwitcher,
+  useWorkspaceFileGroups,
   WorkspaceHeaderColumns,
   WorkspacePanelGroup,
   WorkspaceTitlebar,
@@ -310,6 +311,7 @@ export function ReviewerProjectScreen({
   const outlineSize = useBottomSectionResize(180, undefined, setResizing);
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
   const files = useDocumentStore(useMemo(createFileListSelector, []));
+  const fileGroups = useWorkspaceFileGroups(files);
   const documentFileId = useDocumentStore((state) => state.activeFileId);
   const viewing =
     files.find((file) => file.id === documentFileId)?.relativePath ?? "";
@@ -487,13 +489,26 @@ export function ReviewerProjectScreen({
     freeform &&
     (transferPhase === "drawer_exit" ||
       (fullChat && transferPhase !== "panel_exit"));
+  const sessionsOpen = sidebarSessionsActive && !sessionsCollapsed;
+  // Files reopens if leaving Full chat would otherwise close every section.
   const sidebarFilesCollapsed =
-    filesCollapsed && (!freeform || sidebarSessionsActive);
+    filesCollapsed && (!freeform || sessionsOpen || !outlineCollapsed);
+  // Like Author, the first open section fills the stack and the last open
+  // section cannot collapse. Guided always keeps Review open.
   const primarySidebarSection = !freeform
     ? "review"
-    : sidebarSessionsActive && !sessionsCollapsed
+    : sessionsOpen
       ? "sessions"
-      : "files";
+      : !sidebarFilesCollapsed
+        ? "files"
+        : "outline";
+  const openSidebarSections =
+    (freeform ? 0 : 1) +
+    (sessionsOpen ? 1 : 0) +
+    (sidebarFilesCollapsed ? 0 : 1) +
+    (outlineCollapsed ? 0 : 1);
+  const canCollapseSidebarSection = (collapsed: boolean) =>
+    collapsed || openSidebarSections > 1;
   const filesSize = freeform ? freeformFilesSize : guidedFilesSize;
   const activeChatTitle = useAgentChatStore(
     (state) =>
@@ -515,7 +530,7 @@ export function ReviewerProjectScreen({
         : 0,
       outline: sidebarSectionBaseHeight(
         outlineCollapsed,
-        false,
+        primarySidebarSection === "outline",
         outlineSize.height,
       ),
       files: sidebarSectionBaseHeight(
@@ -1021,6 +1036,7 @@ export function ReviewerProjectScreen({
                         <WorkspaceFileSwitcher
                           fileId={activeFile?.id}
                           files={files}
+                          groups={fileGroups}
                           label="Viewed file"
                           onSelect={selectFile}
                         />
@@ -1431,7 +1447,7 @@ export function ReviewerProjectScreen({
                     active={sidebarSessionsActive}
                     onToggleCollapse={() =>
                       setSessionsCollapsed((value) =>
-                        value || !sidebarFilesCollapsed ? !value : value,
+                        canCollapseSidebarSection(value) ? !value : value,
                       )
                     }
                   />
@@ -1457,15 +1473,10 @@ export function ReviewerProjectScreen({
                         : "bg-background"
                     }
                     collapsed={sidebarFilesCollapsed}
-                    onToggle={
-                      !freeform || sidebarSessionsActive
-                        ? () =>
-                            setFilesCollapsed((value) =>
-                              value || !freeform || !sessionsCollapsed
-                                ? !value
-                                : value,
-                            )
-                        : undefined
+                    onToggle={() =>
+                      setFilesCollapsed((value) =>
+                        canCollapseSidebarSection(value) ? !value : value,
+                      )
                     }
                     renderFileBadge={(file) =>
                       file.relativePath === context?.project.review.mainPdf ? (
@@ -1485,7 +1496,9 @@ export function ReviewerProjectScreen({
                   transitionDuration={resizing ? "0ms" : undefined}
                   className="overflow-hidden border-sidebar-border border-t"
                   onResize={
-                    !outlineCollapsed ? outlineSize.startResize : undefined
+                    !outlineCollapsed && primarySidebarSection !== "outline"
+                      ? outlineSize.startResize
+                      : undefined
                   }
                 >
                   <SidebarOutline
@@ -1493,7 +1506,11 @@ export function ReviewerProjectScreen({
                     documentKey={pdf}
                     currentLine={currentOutlineLine}
                     collapsed={outlineCollapsed}
-                    onToggle={() => setOutlineCollapsed((value) => !value)}
+                    onToggle={() =>
+                      setOutlineCollapsed((value) =>
+                        canCollapseSidebarSection(value) ? !value : value,
+                      )
+                    }
                     emptyState={
                       !viewing.toLowerCase().endsWith(".pdf")
                         ? "Open a PDF to view its outline"

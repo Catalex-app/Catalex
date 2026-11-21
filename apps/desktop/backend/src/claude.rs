@@ -1045,7 +1045,7 @@ async fn send_claude_agent_turn(
         model,
         effort,
         system_prompt: claude_system_prompt(),
-        tools: crate::workspace_mcp::tool_names(),
+        tools: crate::workspace_mcp::tool_names_for(window.service.reviewer_chat_storage.is_some()),
         resume_session_id,
         continue_session,
     };

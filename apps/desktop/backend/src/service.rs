@@ -112,6 +112,7 @@ async fn dispatch(
         }
         "agent_app_instructions" => result(agent_prompt::app_instructions(
             &argument::<String>(&args, "provider")?,
+            args.get("role").and_then(|role| role.as_str()),
         )),
         "list_claude_models" => result(claude::list_claude_models(window).await),
         "read_claude_subscription_usage" => {

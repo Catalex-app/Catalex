@@ -953,6 +953,7 @@ pub(crate) const TOOLS: &[ToolDef] = &[
         description: "Compile this draft's LaTeX main file with the app's compiler settings. Returns the status, diagnostics, the main file and root folder that were used and whether the user chose them, the configured engine, and actualEngine (the engine that ran, or null if none ran).",
         input: no_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_build_tool,
     },
     ToolDef {
@@ -960,6 +961,7 @@ pub(crate) const TOOLS: &[ToolDef] = &[
         description: "Read the diagnostics and actualEngine of this draft's latest compile.",
         input: no_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_build_tool,
     },
     ToolDef {
@@ -967,6 +969,7 @@ pub(crate) const TOOLS: &[ToolDef] = &[
         description: "Read this draft's LaTeX main file and root folder (relative to projectPath; an empty folder is projectPath), whether the user chose them, the compiler settings, and the latest compile status.",
         input: no_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_build_tool,
     },
     ToolDef {
@@ -974,6 +977,7 @@ pub(crate) const TOOLS: &[ToolDef] = &[
         description: "Render one to three pages of this draft's latest compiled PDF as PNG images. Compile first if the document changed.",
         input: render_page_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_build_tool,
     },
 ];

@@ -287,6 +287,7 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[crate::workspace_mc
     description: "Ask the user one question with 2–4 choices in the app's UI; a custom answer is also allowed. Keep the question and choices simple, precise, and compact. Waits up to 10 minutes for the answer. Cancellation or expiry is not approval, and an answer does not bypass any tool's validation.",
     input: ask_user_input,
     waits_on_app: true,
+    reviewer: true,
     run: run_ask_user,
 }];
 #[cfg(test)]

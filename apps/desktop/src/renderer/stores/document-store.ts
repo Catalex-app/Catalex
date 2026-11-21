@@ -1281,7 +1281,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         );
       if (selected)
         useProjectStore.getState().recordRecentFileSelection(
-          state.projectRoot,
+          projectKey(state.projectRoot, state.projectRole),
           id,
           state.files.map((file) => file.id),
         );

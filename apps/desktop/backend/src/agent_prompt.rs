@@ -62,12 +62,22 @@ pub(crate) fn system_prompt(provider: Provider) -> &'static str {
 
 /// The session text for a provider named by the renderer, shown read-only in
 /// Settings so the user sees what every chat already gets.
-pub(crate) fn app_instructions(provider: &str) -> Result<&'static str, String> {
-    match provider {
-        "claude" => Ok(system_prompt(Provider::Claude)),
-        "codex" => Ok(system_prompt(Provider::Codex)),
-        "pi" => Ok(system_prompt(Provider::Pi)),
-        other => Err(format!("Unknown agent provider: {other}")),
+pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<String, String> {
+    let text = match provider {
+        "claude" => system_prompt(Provider::Claude),
+        "codex" => system_prompt(Provider::Codex),
+        "pi" => system_prompt(Provider::Pi),
+        other => return Err(format!("Unknown agent provider: {other}")),
+    };
+    match role.unwrap_or("author") {
+        "author" => Ok(text.to_string()),
+        // Freeform chats start from the same session text with read-only tools;
+        // Guided requests append this response format to the Reviewer instructions.
+        "reviewer" => Ok(format!(
+            "Freeform chats (read-only tools):\n\n{text}\n\nGuided requests, after your Reviewer instructions:\n\n{}",
+            crate::reviewer_agent::RESPONSE_PROTOCOL
+        )),
+        other => Err(format!("Unknown project role: {other}")),
     }
 }
 
@@ -93,9 +103,13 @@ mod tests {
 
     #[test]
     fn settings_show_the_text_each_provider_gets() {
-        assert_eq!(app_instructions("claude").unwrap(), system_prompt(Provider::Claude));
-        assert_eq!(app_instructions("codex").unwrap(), system_prompt(Provider::Codex));
-        assert_eq!(app_instructions("pi").unwrap(), system_prompt(Provider::Pi));
-        assert!(app_instructions("other").is_err());
+        assert_eq!(app_instructions("claude", None).unwrap(), system_prompt(Provider::Claude));
+        assert_eq!(app_instructions("codex", Some("author")).unwrap(), system_prompt(Provider::Codex));
+        assert_eq!(app_instructions("pi", None).unwrap(), system_prompt(Provider::Pi));
+        assert!(app_instructions("other", None).is_err());
+        let reviewer = app_instructions("claude", Some("reviewer")).unwrap();
+        assert!(reviewer.contains(system_prompt(Provider::Claude)));
+        assert!(reviewer.contains(crate::reviewer_agent::RESPONSE_PROTOCOL));
+        assert!(app_instructions("claude", Some("editor")).is_err());
     }
 }

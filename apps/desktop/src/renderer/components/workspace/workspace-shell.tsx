@@ -1,4 +1,9 @@
-import type { ComponentPropsWithRef, ComponentType, ReactNode } from "react";
+import {
+  useMemo,
+  type ComponentPropsWithRef,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import {
   CodeXmlIcon,
   FileCodeIcon,
@@ -26,6 +31,9 @@ import {
 import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "./editor/editor-toolbar";
 import { PanelGroup } from "react-resizable-panels";
 import { cn } from "@/lib/utils";
+import { useDocumentStore } from "@/stores/document-store";
+import { useProjectStore } from "@/stores/project-store";
+import { projectKey } from "../../../project-role";
 import type { ChatProvider } from "@/stores/agent-chat-store";
 
 export function WorkspaceTitlebar({
@@ -158,6 +166,36 @@ function getWorkspaceChatFileIcon(file: FileListEntry) {
 export interface WorkspaceFileGroup {
   label: string;
   files: readonly FileListEntry[];
+}
+
+/**
+ * Recent files above the remaining files sorted by path. History is kept per
+ * project and role, so Author and Reviewer on one folder stay independent.
+ */
+export function useWorkspaceFileGroups(
+  files: readonly FileListEntry[],
+): WorkspaceFileGroup[] {
+  const key = useDocumentStore((s) =>
+    s.projectRoot ? projectKey(s.projectRoot, s.projectRole) : null,
+  );
+  const recentFiles = useProjectStore((s) =>
+    key ? s.recentFilesByProject[key] : undefined,
+  );
+  return useMemo(() => {
+    const byId = new Map(files.map((file) => [file.id, file]));
+    const recent = (recentFiles?.order ?? []).flatMap((id) => {
+      const file = byId.get(id);
+      return file ? [file] : [];
+    });
+    const recentIds = new Set(recent.map((file) => file.id));
+    const remaining = files
+      .filter((file) => !recentIds.has(file.id))
+      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+    return [
+      { label: "Recent files", files: recent },
+      { label: "Other files", files: remaining },
+    ].filter((group) => group.files.length > 0);
+  }, [files, recentFiles]);
 }
 
 function WorkspaceFileOption({ file }: { file: FileListEntry }) {

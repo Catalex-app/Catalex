@@ -1815,6 +1815,7 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
         description: "List human and agent comments, including resolved ones, with the ID and revision each change needs. With filePath: one document. Without it: every commented document in the project; in a large project some files report only a count, so list those by filePath. resolvesOnAcceptance marks a comment you asked to resolve on acceptance.",
         input: list_comments_input,
         waits_on_app: false,
+        reviewer: true,
         run: run_manage_comment,
     },
     crate::workspace_mcp::ToolDef {
@@ -1822,6 +1823,7 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
         description: "Change the text of a comment. Keeps its anchor and author. Needs the comment's current revision from list_comments.",
         input: edit_comment_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_manage_comment,
     },
     crate::workspace_mcp::ToolDef {
@@ -1829,6 +1831,7 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
         description: "Resolve or reopen a comment; resolved defaults to true. when \"now\" applies directly. when \"accepted\" keeps the comment open until the user accepts every edit this draft proposes in that file; a rejected or rewritten edit, or a comment the user changes first, leaves it open, and resolved false withdraws the request. Needs the comment's current revision from list_comments.",
         input: resolve_comment_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_manage_comment,
     },
     crate::workspace_mcp::ToolDef {
@@ -1836,6 +1839,7 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
         description: "Delete a comment. Needs the comment's current revision from list_comments.",
         input: delete_comment_input,
         waits_on_app: false,
+        reviewer: false,
         run: run_manage_comment,
     },
     crate::workspace_mcp::ToolDef {
@@ -1843,6 +1847,7 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
         description: "Add an agent comment on an exact passage. It is saved at once, independently of the draft review. Text files: lineHint is the passage's 1-based start line in the draft; if the draft differs from the user's file, the passage's whole paragraph must still be exact and unique there. A missing or conflicting anchor opens the app's own choice for the user and waits; a review_decision reply means nothing was saved, and the review-document skill says how to continue. Standalone PDFs: pass pdf with the page and fingerprint from read_pdf.",
         input: create_comment_input,
         waits_on_app: true,
+        reviewer: false,
         run: run_create_comment,
     },
 ];

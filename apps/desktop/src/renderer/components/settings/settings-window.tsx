@@ -1,3 +1,4 @@
+import type { ProjectRole } from "../../../project-role";
 import { PromptLibrarySettings } from "./prompt-library-settings";
 import { Kbd } from "@/components/ui/kbd";
 import { useUpdater } from "@/hooks/use-updater";
@@ -288,6 +289,14 @@ export const FALLBACK_CODEX_REASONING_OPTIONS: Array<{
 ];
 
 const AGENT_MODE_OPTIONS = Object.values(AGENT_EXECUTION_MODES);
+
+const APP_INSTRUCTION_ROLE_OPTIONS: Array<{
+  value: ProjectRole;
+  label: string;
+}> = [
+  { value: "author", label: "Author" },
+  { value: "reviewer", label: "Reviewer" },
+];
 
 export const CAT_MODE_OPTIONS: Array<{
   value: CatDisplayMode;
@@ -1007,22 +1016,27 @@ export function SettingsWindow() {
   const globalPromptInput = useRef<HTMLTextAreaElement>(null);
   // What the app itself tells every chat, read-only. Loaded only when shown.
   const [appInstructionsOpen, setAppInstructionsOpen] = useState(false);
+  const [appInstructionsRole, setAppInstructionsRole] =
+    useState<ProjectRole>("author");
   const [appInstructions, setAppInstructions] = useState<{
     provider: DefaultAgent;
+    role: ProjectRole;
     text: string;
   } | null>(null);
   useEffect(() => {
     if (!appInstructionsOpen) return;
     let current = true;
-    invoke<string>("agent_app_instructions", { provider: agentProvider })
+    const role = appInstructionsRole;
+    invoke<string>("agent_app_instructions", { provider: agentProvider, role })
       .catch(() => "The app instructions could not be loaded.")
       .then((text) => {
-        if (current) setAppInstructions({ provider: agentProvider, text });
+        if (current)
+          setAppInstructions({ provider: agentProvider, role, text });
       });
     return () => {
       current = false;
     };
-  }, [appInstructionsOpen, agentProvider]);
+  }, [appInstructionsOpen, agentProvider, appInstructionsRole]);
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const setEditorColorScheme = useSettingsStore((s) => s.setEditorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
@@ -2814,6 +2828,14 @@ export function SettingsWindow() {
                                     </Button>
                                   </Hint>
                                   <div className="ml-auto flex items-center gap-2">
+                                    {appInstructionsOpen ? (
+                                      <SettingsDropdown
+                                        ariaLabel="App instructions role"
+                                        value={appInstructionsRole}
+                                        options={APP_INSTRUCTION_ROLE_OPTIONS}
+                                        onChange={setAppInstructionsRole}
+                                      />
+                                    ) : null}
                                     <Button
                                       size="sm"
                                       variant="outline"
@@ -2838,7 +2860,9 @@ export function SettingsWindow() {
                                     readOnly
                                     value={
                                       appInstructions?.provider ===
-                                      agentProvider
+                                        agentProvider &&
+                                      appInstructions.role ===
+                                        appInstructionsRole
                                         ? appInstructions.text
                                         : ""
                                     }

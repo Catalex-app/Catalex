@@ -80,6 +80,8 @@ pub(crate) struct ToolDef {
     /// Waits on the app's UI, so it ends when the client gives up. Other tools
     /// run to completion: a compile keeps its lock until the compiler exits.
     pub(crate) waits_on_app: bool,
+    /// Offered to Reviewer chats, which may only read project content.
+    pub(crate) reviewer: bool,
     pub(crate) run: fn(ToolCall) -> ToolFuture,
 }
 
@@ -96,6 +98,15 @@ pub(crate) fn tools() -> impl Iterator<Item = &'static ToolDef> {
 
 pub(crate) fn tool_names() -> Vec<&'static str> {
     tools().map(|tool| tool.name).collect()
+}
+
+/// The tools a chat may see and call: Reviewer chats get the read-only subset.
+pub(crate) fn tools_for(reviewer: bool) -> impl Iterator<Item = &'static ToolDef> {
+    tools().filter(move |tool| !reviewer || tool.reviewer)
+}
+
+pub(crate) fn tool_names_for(reviewer: bool) -> Vec<&'static str> {
+    tools_for(reviewer).map(|tool| tool.name).collect()
 }
 
 pub(crate) fn no_input() -> Value {
@@ -137,6 +148,7 @@ impl WorkspaceMcp {
         source_root: String,
         origin: crate::comments::AgentOrigin,
     ) -> Result<Arc<Self>, String> {
+        let reviewer = window.service.reviewer_chat_storage.is_some();
         let execute: Executor = Arc::new(move |scope, tool, arguments| {
             let Some(def) = tools().find(|def| def.name == tool) else {
                 return Box::pin(async move {
@@ -146,9 +158,7 @@ impl WorkspaceMcp {
             let mut origin = origin.clone();
             origin.model = scope.model.clone();
             origin.thinking_effort = scope.thinking_effort.clone();
-            if window.service.reviewer_chat_storage.is_some()
-                && !matches!(def.name, "read_pdf" | "ask_user" | "list_comments")
-            {
+            if reviewer && !def.reviewer {
                 return Box::pin(async move {
                     tool_result(Err("Reviewer chats can only read project content".to_string()))
                 });
@@ -163,10 +173,14 @@ impl WorkspaceMcp {
                 arguments,
             })
         });
-        Self::serve(execute).await
+        Self::serve_with(execute, reviewer).await
     }
 
     async fn serve(execute: Executor) -> Result<Arc<Self>, String> {
+        Self::serve_with(execute, false).await
+    }
+
+    async fn serve_with(execute: Executor, reviewer: bool) -> Result<Arc<Self>, String> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .map_err(|error| format!("Could not start {PRODUCT_NAME} MCP: {error}"))?;
@@ -176,6 +190,7 @@ impl WorkspaceMcp {
         let bearer = format!("Bearer {}", uuid::Uuid::new_v4());
         let handler = WorkspaceHandler {
             execute,
+            reviewer,
             pending: Arc::new(tokio::sync::Semaphore::new(8)),
         };
         let config = StreamableHttpServerConfig::default()
@@ -285,11 +300,16 @@ async fn authenticate(
 #[derive(Clone)]
 struct WorkspaceHandler {
     execute: Executor,
+    reviewer: bool,
     pending: Arc<tokio::sync::Semaphore>,
 }
 
 fn tool_catalog() -> Vec<Tool> {
-    tools()
+    tool_catalog_for(false)
+}
+
+fn tool_catalog_for(reviewer: bool) -> Vec<Tool> {
+    tools_for(reviewer)
         .map(|tool| Tool::new(tool.name, tool.description, (tool.input)().as_object().unwrap().clone()))
         .collect()
 }
@@ -324,7 +344,7 @@ impl ServerHandler for WorkspaceHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut result = ListToolsResult::default();
-        result.tools = tool_catalog();
+        result.tools = tool_catalog_for(self.reviewer);
         // New-protocol clients validate these required cache fields. Leave the
         // legacy response unchanged, including for Codex's 2025-06-18 client.
         if context
@@ -410,6 +430,19 @@ pub(crate) mod tests {
             assert!(tool.description.len() < 600, "{}: {}", tool.name, tool.description.len());
         }
         eprintln!("catalog bytes: {}; session text bytes: {:?}", catalog.len(), [crate::agent_prompt::Provider::Claude, crate::agent_prompt::Provider::Codex, crate::agent_prompt::Provider::Pi].map(|p| crate::agent_prompt::system_prompt(p).len()));
+    }
+
+    #[test]
+    fn reviewer_chats_are_offered_only_read_only_tools() {
+        assert_eq!(tool_names_for(true), ["read_pdf", "ask_user", "list_comments"]);
+        assert_eq!(tool_names_for(false), tool_names());
+        let catalog: Vec<_> = tool_catalog_for(true).into_iter().map(|tool| tool.name.to_string()).collect();
+        assert_eq!(catalog, ["read_pdf", "ask_user", "list_comments"]);
+        let settings = ConnectionSettings { url: "http://127.0.0.1:1/mcp".into(), headers: Default::default() };
+        let config = crate::codex::codex_mcp_config(&settings, true);
+        let approved: Vec<_> = config["catalex"]["tools"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(approved.len(), 3);
+        assert!(!approved.contains(&"edit_comment".to_string()));
     }
 
     #[tokio::test]
@@ -945,7 +978,7 @@ pub(crate) mod tests {
             .write_all(
                 &serde_json::to_vec(&json!({
                     "connection": connection.settings,
-                    "codexConfig": crate::codex::codex_mcp_config(&connection.settings),
+                    "codexConfig": crate::codex::codex_mcp_config(&connection.settings, false),
                     "pluginRoot": crate::builtin_skills::resolve_root_from_resource_dir(
                         std::env::current_exe().unwrap().parent().unwrap()
                     ).unwrap()

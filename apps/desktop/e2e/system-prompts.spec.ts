@@ -300,6 +300,18 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await text.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/app-instructions-open.png" });
 
+  const role = row.getByRole("combobox", { name: "App instructions role" });
+  await expect(role).toContainText("Author");
+  await role.click();
+  await page.getByRole("option", { name: "Reviewer", exact: true }).click();
+  await expect(text).toHaveValue(/^Demo Reviewer app instructions for claude\./);
+  await page.screenshot({
+    path: "test-results/app-instructions-reviewer.png",
+  });
+  await role.click();
+  await page.getByRole("option", { name: "Author", exact: true }).click();
+  await expect(text).toHaveValue(/^Demo app instructions for claude\./);
+
   await row
     .getByRole("button", { name: "Hide app instructions", exact: true })
     .click();

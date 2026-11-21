@@ -1283,7 +1283,7 @@ fn retired_dynamic_tool_response() -> Value {
     })
 }
 
-pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
+pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings, reviewer: bool) -> Value {
     json!({
         "catalex": {
             "url": settings.url,
@@ -1292,7 +1292,7 @@ pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettin
             "required": true,
             // Only the app's existing draft-scoped operations are pre-authorized.
             // Do not change the global approval policy or trust future tools implicitly.
-            "tools": crate::workspace_mcp::tool_names()
+            "tools": crate::workspace_mcp::tool_names_for(reviewer)
                 .into_iter()
                 .map(|name| (name.to_string(), json!({ "approval_mode": "approve" })))
                 .collect::<serde_json::Map<_, _>>()
@@ -1478,7 +1478,7 @@ async fn ensure_codex_thread(
         json!({})
     };
     let mut servers = config["mcp_servers"].as_object().cloned().unwrap_or_default();
-    servers.extend(codex_mcp_config(&settings).as_object().cloned().unwrap_or_default());
+    servers.extend(codex_mcp_config(&settings, reviewer).as_object().cloned().unwrap_or_default());
     config["mcp_servers"] = json!(servers);
     let configure = |mut params: Value| {
         if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
@@ -3219,7 +3219,7 @@ mod tests {
             url: "http://127.0.0.1:1234/mcp".into(),
             headers: std::collections::HashMap::from([("Authorization".into(), "Bearer scope".into())]),
         };
-        let config = codex_mcp_config(&settings);
+        let config = codex_mcp_config(&settings, false);
         assert_eq!(config["catalex"]["url"], settings.url);
         assert_eq!(config["catalex"]["http_headers"]["Authorization"], "Bearer scope");
         assert_eq!(config["catalex"]["required"], true);

@@ -173,7 +173,7 @@ pub(crate) struct TurnResult {
     pub workflow: Option<Workflow>,
 }
 
-const RESPONSE_PROTOCOL: &str = r#"Return exactly one JSON object with required keys and no other keys:
+pub(crate) const RESPONSE_PROTOCOL: &str = r#"Return exactly one JSON object with required keys and no other keys:
 {"response":"concise feedback","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[],"evidence":[{"page":1,"quote":"exact complete sentence from that page"}]}"#;
 
 fn system_prompt(request: &Request) -> String {

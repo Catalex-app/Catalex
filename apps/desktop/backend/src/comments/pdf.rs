@@ -352,5 +352,6 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[crate::workspace_mc
     description: "Read selectable text from one to three pages of a standalone project PDF. Returns pageCount and the PDF's fingerprint for create_comment's pdf field. The draft's copy of the PDF must be identical to the user's file. Scanned pages may have no text; there is no OCR. This does not read the compiled LaTeX preview.",
     input: read_pdf_input,
     waits_on_app: true,
+    reviewer: true,
     run: run_read_pdf,
 }];

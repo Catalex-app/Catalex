@@ -3,6 +3,7 @@ import {
   WorkspaceChatTitle,
   WorkspaceContentSwitch,
   WorkspaceFileSwitcher,
+  useWorkspaceFileGroups,
   WorkspaceHeaderColumns,
   WorkspacePanelGroup,
   WorkspaceTitlebar,
@@ -46,7 +47,6 @@ import {
 import {
   MAX_PROJECT_SIDEBAR_WIDTH,
   MIN_PROJECT_SIDEBAR_WIDTH,
-  useProjectStore,
 } from "@/stores/project-store";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
 import { WorkspaceHistoryControl } from "./workspace-history-control";
@@ -268,26 +268,9 @@ function ProjectWorkspaceLayout() {
   const activeFileRelativePath = useDocumentStore(
     (s) => s.files.find((f) => f.id === s.activeFileId)?.relativePath ?? null,
   );
-  const recentFiles = useProjectStore((s) =>
-    projectRoot ? s.recentFilesByProject[projectRoot] : undefined,
+  const workspaceChatFileGroups = useWorkspaceFileGroups(
+    workspaceChatFileOptions,
   );
-  const workspaceChatFileGroups = useMemo(() => {
-    const byId = new Map(
-      workspaceChatFileOptions.map((file) => [file.id, file]),
-    );
-    const recent = (recentFiles?.order ?? []).flatMap((id) => {
-      const file = byId.get(id);
-      return file ? [file] : [];
-    });
-    const recentIds = new Set(recent.map((file) => file.id));
-    const remaining = workspaceChatFileOptions
-      .filter((file) => !recentIds.has(file.id))
-      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-    return [
-      { label: "Recent files", files: recent },
-      { label: "Other files", files: remaining },
-    ].filter((group) => group.files.length > 0);
-  }, [workspaceChatFileOptions, recentFiles]);
   const [fileConflictState, setFileConflictState] = useState<{
     root: string;
     files: ConflictFile[];
