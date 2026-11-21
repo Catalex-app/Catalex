@@ -505,6 +505,13 @@ async fn dispatch(
                 argument(&args, "token")?,
             ))
         }),
+        "git_clone" => git_task(&window, || {
+            result(history::git_clone(
+                argument(&args, "repository")?,
+                argument(&args, "localName")?,
+                argument(&args, "localPath")?,
+            ))
+        }),
         "git_overleaf_token_detect" => {
             tokio::task::block_in_place(|| result(history::git_overleaf_token_detect()))
         }

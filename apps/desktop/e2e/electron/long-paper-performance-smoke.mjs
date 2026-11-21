@@ -349,9 +349,16 @@ try {
           filePaths: [project],
         });
       }, project);
-      await page.getByTestId("welcome-new-project-menu-trigger").click();
+      await page.getByTestId("welcome-new-project-trigger").click();
+      await page
+        .getByTestId("new-project-folder-box")
+        .getByRole("button", { name: "Add Folder", exact: true })
+        .click();
       await phase("open-project", async () => {
-        await page.getByRole("menuitem", { name: "Open Folder" }).click();
+        await page
+          .getByRole("dialog", { name: "New Project" })
+          .getByRole("button", { name: "Open Project", exact: true })
+          .click();
         await page.locator(".cm-content").first().waitFor();
       });
       await page.waitForTimeout(1500);
@@ -568,7 +575,7 @@ try {
         .getByRole("button", { name: "Close project", exact: true })
         .first()
         .click();
-      await page.getByTestId("welcome-new-project-menu-trigger").waitFor();
+      await page.getByTestId("welcome-new-project-trigger").waitFor();
       await page.waitForTimeout(2000);
       await sample("closed-project", true);
       assert.equal(

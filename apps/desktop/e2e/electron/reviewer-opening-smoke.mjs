@@ -128,7 +128,7 @@ try {
   await main.reload();
   await ready(main);
   await main
-    .getByTestId("welcome-new-project-menu-trigger")
+    .getByTestId("welcome-new-project-trigger")
     .waitFor({ state: "visible" });
   await app.evaluate(({ dialog }, source) => {
     dialog.showOpenDialog = async () => ({
@@ -136,12 +136,16 @@ try {
       filePaths: [source],
     });
   }, source);
-  await main.getByTestId("welcome-new-project-menu-trigger").click();
-  await main.getByRole("menuitem", { name: "Open Folder" }).click();
+  await main.getByTestId("welcome-new-project-trigger").click();
   await main
-    .getByRole("dialog", { name: "Open project as" })
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
     .waitFor({ state: "visible" });
-  await main.screenshot({ path: path.join(output, "role-dialog.png") });
+  await main.screenshot({ path: path.join(output, "new-project-dialog.png") });
   // Seed a valid, empty author draft queue through its real persisted store.
   // Its CAS revision belongs to this application renderer across both roles.
   await main.evaluate(async () => {
@@ -172,7 +176,15 @@ try {
   );
   const initialWindows = await nativeWindows();
   const initialRenderer = await rendererIdentity(main);
-  await main.getByRole("button", { name: "Reviewer", exact: true }).click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("group", { name: "Role" })
+    .getByRole("button", { name: /^Reviewer/ })
+    .click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   let reviewer = main;
   await reviewer.getByTestId("reviewer-project").waitFor({ state: "visible" });
   assert.equal(await rendererIdentity(reviewer), initialRenderer);
@@ -589,9 +601,20 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .boundingBox();
   main = await newAuthorWindow(reviewer);
-  await main.getByTestId("welcome-new-project-menu-trigger").click();
-  await main.getByRole("menuitem", { name: "Open Folder" }).click();
-  await main.getByRole("button", { name: "Author", exact: true }).click();
+  await main.getByTestId("welcome-new-project-trigger").click();
+  await main
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("group", { name: "Role" })
+    .getByRole("button", { name: /^Author/ })
+    .click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   const authorHomeControl = main.getByRole("button", {
     name: "Close project",
     exact: true,
@@ -600,7 +623,7 @@ try {
   assert.deepEqual(await authorHomeControl.boundingBox(), reviewerHome);
   await authorHomeControl.click();
   await main
-    .getByTestId("welcome-new-project-menu-trigger")
+    .getByTestId("welcome-new-project-trigger")
     .waitFor({ state: "visible" });
   // Rendering and opening use the same missing-role fallback for old recents.
   await main.evaluate(async () => {
@@ -844,7 +867,7 @@ try {
   assert.deepEqual(await nativeWindows(), beforeHome);
   assert.equal(await rendererIdentity(reviewer), initialRenderer);
   await welcome
-    .getByTestId("welcome-new-project-menu-trigger")
+    .getByTestId("welcome-new-project-trigger")
     .waitFor({ state: "visible" });
   assert.deepEqual(
     await rpc(welcome, "desktop:workspace-state:read", { key: recoveryKey }),
@@ -865,10 +888,21 @@ try {
   await reviewer
     .getByRole("button", { name: "Close project", exact: true })
     .click();
-  await welcome.getByTestId("welcome-new-project-menu-trigger").waitFor();
-  await welcome.getByTestId("welcome-new-project-menu-trigger").click();
-  await welcome.getByRole("menuitem", { name: "Open Folder" }).click();
-  await welcome.getByRole("button", { name: "Author", exact: true }).click();
+  await welcome.getByTestId("welcome-new-project-trigger").waitFor();
+  await welcome.getByTestId("welcome-new-project-trigger").click();
+  await welcome
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await welcome
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("group", { name: "Role" })
+    .getByRole("button", { name: /^Author/ })
+    .click();
+  await welcome
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   await welcome
     .getByRole("button", { name: "Close project", exact: true })
     .waitFor();
@@ -882,7 +916,7 @@ try {
   await welcome
     .getByRole("button", { name: "Close project", exact: true })
     .click();
-  await welcome.getByTestId("welcome-new-project-menu-trigger").waitFor();
+  await welcome.getByTestId("welcome-new-project-trigger").waitFor();
   await app.close();
   main = await launch();
   welcome = main;

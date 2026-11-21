@@ -7,7 +7,6 @@
     "dev": "vite",
     "build": "node ../../scripts/build-document-core.mjs && tsc -b && vite build",
     "preview": "vite preview",
-    "generate-previews": "tsx scripts/generate-previews.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:sidebar-harness": "playwright test -c playwright.config.ts e2e/sidebar-animation-harness.spec.ts",

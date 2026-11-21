@@ -79,9 +79,14 @@ try {
       filePaths: [projectPath],
     });
   }, project);
-  await page.getByTestId("welcome-new-project-menu-trigger").click();
+  await page.getByTestId("welcome-new-project-trigger").click();
   await page
-    .getByRole("menuitem", { name: "Open Folder", exact: true })
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
     .click();
   const editor = page.locator(".cm-content").first();
   await expect(editor).toContainText("Original document.");

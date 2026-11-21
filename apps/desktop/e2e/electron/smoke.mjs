@@ -109,11 +109,14 @@ try {
       filePaths: [projectPath],
     });
   }, project);
-  await page.getByTestId("welcome-new-project-menu-trigger").click();
-  await page.getByRole("menuitem", { name: "Open Folder" }).click();
+  await page.getByTestId("welcome-new-project-trigger").click();
   await page
-    .getByRole("dialog", { name: "Open project as" })
-    .getByRole("button", { name: "Author", exact: true })
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
     .click();
   await page.locator(".cm-content").first().waitFor();
   await page.screenshot({ path: path.join(artifacts, "workspace.png") });

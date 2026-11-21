@@ -86,11 +86,21 @@ async function settings(page) {
   });
 }
 async function openReviewer(main, beforeOpen) {
-  await main.getByTestId("welcome-new-project-menu-trigger").click();
-  await main.getByRole("menuitem", { name: "Open Folder" }).click();
-  await main.getByRole("dialog", { name: "Open project as" }).waitFor();
+  await main.getByTestId("welcome-new-project-trigger").click();
+  await main
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
   if (beforeOpen) await beforeOpen();
-  await main.getByRole("button", { name: "Reviewer", exact: true }).click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("group", { name: "Role" })
+    .getByRole("button", { name: /^Reviewer/ })
+    .click();
+  await main
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   await main.getByTestId("reviewer-project").waitFor();
   return main;
 }

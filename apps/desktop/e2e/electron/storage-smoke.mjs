@@ -54,8 +54,15 @@ try {
     });
   }, project);
   async function openProject() {
-    await main.getByTestId("welcome-new-project-menu-trigger").click();
-    await main.getByRole("menuitem", { name: "Open Folder" }).click();
+    await main.getByTestId("welcome-new-project-trigger").click();
+    await main
+      .getByTestId("new-project-folder-box")
+      .getByRole("button", { name: "Add Folder", exact: true })
+      .click();
+    await main
+      .getByRole("dialog", { name: "New Project" })
+      .getByRole("button", { name: "Open Project", exact: true })
+      .click();
     await main.locator(".cm-content").first().waitFor();
   }
   await openProject();
@@ -88,9 +95,7 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .first()
     .click();
-  await expect(
-    main.getByTestId("welcome-new-project-menu-trigger"),
-  ).toBeVisible();
+  await expect(main.getByTestId("welcome-new-project-trigger")).toBeVisible();
   await main
     .getByRole("button", { name: "Remove Retained paper", exact: true })
     .click();
@@ -116,9 +121,7 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .first()
     .click();
-  await expect(
-    main.getByTestId("welcome-new-project-menu-trigger"),
-  ).toBeVisible();
+  await expect(main.getByTestId("welcome-new-project-trigger")).toBeVisible();
   const cacheFile = path.join(stored.cachePath, "test-cache.tmp");
   const commentFiles = ["human.json"].map((name) =>
     path.join(stored.dataPath, "comments", name),

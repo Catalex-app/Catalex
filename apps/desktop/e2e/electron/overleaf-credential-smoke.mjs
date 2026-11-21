@@ -73,6 +73,16 @@ try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(15000);
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
+  // A fresh profile starts in first-run onboarding; this smoke covers the
+  // returning-user New Project popup.
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "catalex-onboarding",
+      JSON.stringify({ state: { completed: true, step: 3 }, version: 0 }),
+    ),
+  );
+  await page.reload();
+  await page.locator("#loading-screen").waitFor({ state: "hidden" });
   async function cloneThroughDialog(name) {
     await page.evaluate(async () => {
       const { useCodexSetupStore } = await import(
@@ -80,16 +90,19 @@ try {
       );
       useCodexSetupStore.setState({ status: "ready" });
     });
-    await page.getByTestId("welcome-new-project-menu-trigger").click();
-    await page.getByRole("menuitem", { name: "Import from Overleaf" }).click();
-    const dialog = page.getByRole("dialog", { name: "Import from Overleaf" });
+    await page.getByTestId("welcome-new-project-trigger").click();
+    const dialog = page.getByRole("dialog", { name: "New Project" });
+    await dialog
+      .getByRole("group", { name: "Project source" })
+      .getByRole("button", { name: "Import from Overleaf", exact: true })
+      .click();
     await dialog
       .getByLabel("Git Clone Command")
       .fill("git clone https://git@git.overleaf.com/123456789012345678901234");
     await dialog
       .getByLabel("Access Token", { exact: true })
       .fill("fake-test-token");
-    await dialog.getByLabel("Local Name", { exact: true }).fill(name);
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
     await dialog.getByLabel("Local Path", { exact: true }).fill(clones);
     await dialog
       .getByRole("button", { name: "Clone Project", exact: true })

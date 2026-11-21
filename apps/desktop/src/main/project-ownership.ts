@@ -55,7 +55,7 @@ export class ProjectOwnership {
     );
     if (owner && owner.windowId !== windowId)
       throw new Error(
-        "This project is open in another window. Use Go to window in Recent Projects.",
+        "This project is open in another window. Use Go to window in Projects.",
       );
     // No await between checking ownership and reserving it. Separate leases let
     // a window reload its own project without exposing an ownership gap.

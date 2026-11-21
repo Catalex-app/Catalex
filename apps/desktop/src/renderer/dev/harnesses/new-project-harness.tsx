@@ -1,3 +1,4 @@
+import { NewProjectDialog } from "@/components/new-project-dialog";
 import { ProjectPicker } from "@/components/project-picker";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
@@ -53,5 +54,10 @@ function ensureNewProjectHarnessMocks() {
 
 export function NewProjectHarness() {
   ensureNewProjectHarnessMocks();
-  return <ProjectPicker />;
+  return (
+    <>
+      <ProjectPicker />
+      <NewProjectDialog />
+    </>
+  );
 }

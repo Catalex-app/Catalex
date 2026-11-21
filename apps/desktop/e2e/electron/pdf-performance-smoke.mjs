@@ -210,8 +210,15 @@ for (const name of cases) {
         filePaths: [project],
       });
     }, project);
-    await page.getByTestId("welcome-new-project-menu-trigger").click();
-    await page.getByRole("menuitem", { name: "Open Folder" }).click();
+    await page.getByTestId("welcome-new-project-trigger").click();
+    await page
+      .getByTestId("new-project-folder-box")
+      .getByRole("button", { name: "Add Folder", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "New Project" })
+      .getByRole("button", { name: "Open Project", exact: true })
+      .click();
     await page.locator(".cm-content").first().waitFor();
     // The welcome window can finish restoring maximization after firstWindow.
     // Set benchmark geometry only after the workspace is ready.

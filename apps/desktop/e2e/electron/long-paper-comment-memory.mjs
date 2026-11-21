@@ -410,9 +410,14 @@ try {
           filePaths: [project],
         });
       }, project);
-      await page.getByTestId("welcome-new-project-menu-trigger").click();
+      await page.getByTestId("welcome-new-project-trigger").click();
       await page
-        .getByRole("menuitem", { name: "Open Folder", exact: true })
+        .getByTestId("new-project-folder-box")
+        .getByRole("button", { name: "Add Folder", exact: true })
+        .click();
+      await page
+        .getByRole("dialog", { name: "New Project" })
+        .getByRole("button", { name: "Open Project", exact: true })
         .click();
       await page.locator(".cm-content").first().waitFor();
       await sample("source-opened");
@@ -668,7 +673,7 @@ try {
         .getByRole("button", { name: "Close project", exact: true })
         .first()
         .click();
-      await page.getByTestId("welcome-new-project-menu-trigger").waitFor();
+      await page.getByTestId("welcome-new-project-trigger").waitFor();
       await page.waitForTimeout(2000);
       await sample("closed-project");
       assert.equal(
@@ -699,7 +704,7 @@ try {
         window.show();
         window.focus();
       });
-      await page.getByTestId("welcome-new-project-menu-trigger").waitFor();
+      await page.getByTestId("welcome-new-project-trigger").waitFor();
       cdp = await page.context().newCDPSession(page);
       await sample("restarted-welcome");
       result.passed = true;

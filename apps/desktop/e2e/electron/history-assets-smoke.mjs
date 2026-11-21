@@ -67,14 +67,30 @@ try {
       !!window.catalex && document.querySelector("#root")?.children.length > 0,
   );
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
+  // A fresh profile starts in first-run onboarding; open through Welcome.
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "catalex-onboarding",
+      JSON.stringify({ state: { completed: true, step: 3 }, version: 0 }),
+    ),
+  );
+  await page.reload();
+  await page.locator("#loading-screen").waitFor({ state: "hidden" });
   await app.evaluate(({ dialog }, projectPath) => {
     dialog.showOpenDialog = async () => ({
       canceled: false,
       filePaths: [projectPath],
     });
   }, project);
-  await page.getByTestId("welcome-new-project-menu-trigger").click();
-  await page.getByRole("menuitem", { name: "Open Folder" }).click();
+  await page.getByTestId("welcome-new-project-trigger").click();
+  await page
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   await page.locator(".cm-content").first().waitFor();
   const invoke = (command, args = {}) =>
     page.evaluate(

@@ -2,11 +2,15 @@
 
 ## [Unreleased]
 
+- Rename Recent Projects on Welcome to **Projects** and keep every project there until you remove it, instead of only the last ten. **File → Open Recent Projects** still shows the ten opened most recently.
+- Replace the New Project menu with one popup: name the project, pick Folder, Overleaf, Git or Blank, and choose Author or Reviewer before it opens. A folder dropped on Welcome opens the popup with that folder selected instead of asking for the role afterwards, and the name you give an opened folder is the one shown in Projects. **File → New Project…** and **File → Open Project…** open the same popup.
+- Clone a repository from any Git host with the new **Git** source. It uses the access Git already has, and asks for a username and token only when an HTTPS host rejects it.
+- Remove the template library, its previews and the AI project brief. New projects start from a folder, Overleaf, a Git repository or a blank document.
 - Lay out the Guided reviewer workspace as stacked cards: each stage shows its own cards, such as the editor or an assessment rating above its rationale, and the review chat is the bottom card in Nano, Mini or Half size instead of a drawer floating over the writing. Drag or click the handle above the chat card to resize it; it turns into a Mini label when releasing would collapse the chat. The chat input fills the bottom of its card instead of sitting in a box.
 - Refine reviewer stages with separate conversations per stage, shared author chat layouts and workspace transitions, autosaving point and feedback editors, sidebar point creation and deletion, and separate assessment steps. Split review and deliberation-trace views and highlight regeneration when the output is out of date.
 - Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and editable review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
-- Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Recent Projects.
-- Move Role before Title in Recent Projects and distinguish Author and Reviewer with light gray and black badges.
+- Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Projects.
+- Move Role before Title in Projects and distinguish Author and Reviewer with light gray and black badges.
 
 ## [0.3.1]
 

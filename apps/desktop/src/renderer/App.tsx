@@ -28,6 +28,7 @@ import {
   useProposedChangesStore,
 } from "@/stores/proposed-changes-store";
 import { ProjectPicker } from "@/components/project-picker";
+import { NewProjectDialog } from "@/components/new-project-dialog";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { HistoryWorkspace } from "@/components/workspace/history-workspace";
 import { WorkspaceLayout } from "@/components/workspace/workspace-layout";
@@ -275,6 +276,7 @@ export function App({ onReady }: { onReady?: () => void }) {
               </div>
             </div>
           )}
+          {onboardingCompleted && <NewProjectDialog />}
           <GitCredentialRecovery />
           <Toaster />
         </TooltipProvider>

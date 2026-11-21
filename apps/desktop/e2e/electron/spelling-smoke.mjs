@@ -91,8 +91,15 @@ try {
       filePaths: [project],
     });
   }, project);
-  await page.getByTestId("welcome-new-project-menu-trigger").click();
-  await page.getByRole("menuitem", { name: "Open Folder" }).click();
+  await page.getByTestId("welcome-new-project-trigger").click();
+  await page
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   await expect(spelling(page).filter({ hasText: /^speling$/ })).toBeVisible({
     timeout: 20000,
   });

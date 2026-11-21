@@ -33,7 +33,8 @@ interface ProjectState {
   sidebarWidthsByProject: Record<string, number>;
   setProjectSidebarWidth: (path: string, width: number | null) => void;
   lastProjectFolder: string | null;
-  addRecentProject: (path: string, role?: ProjectRole) => void;
+  /** A given name is kept as the display name; otherwise the saved one stays. */
+  addRecentProject: (path: string, role?: ProjectRole, name?: string) => void;
   removeRecentProject: (path: string, role?: ProjectRole) => void;
   setRecentProjectLastActiveFile: (
     path: string,
@@ -43,7 +44,6 @@ interface ProjectState {
   setLastProjectFolder: (path: string) => void;
 }
 
-const MAX_RECENT = 10;
 export const MIN_PROJECT_SIDEBAR_WIDTH = 200;
 export const MAX_PROJECT_SIDEBAR_WIDTH = 420;
 
@@ -111,9 +111,8 @@ export const useProjectStore = createPanelStore("projects")<ProjectState>()(
 
       setLastProjectFolder: (path) => set({ lastProjectFolder: path }),
 
-      addRecentProject: (path, role = "author") => {
+      addRecentProject: (path, role = "author", name) => {
         role = projectRole(role);
-        const name = path.split(/[/\\]/).pop() || path;
         set((state) => {
           const key = projectKey(path, role);
           const existing = state.recentProjects.find(
@@ -127,12 +126,16 @@ export const useProjectStore = createPanelStore("projects")<ProjectState>()(
               {
                 path,
                 role,
-                name,
+                name:
+                  name?.trim() ||
+                  existing?.name ||
+                  path.split(/[/\\]/).pop() ||
+                  path,
                 lastOpened: Date.now(),
                 lastActiveFile: existing?.lastActiveFile,
               },
               ...filtered,
-            ].slice(0, MAX_RECENT),
+            ],
           };
         });
       },

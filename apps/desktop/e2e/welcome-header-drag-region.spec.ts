@@ -10,7 +10,7 @@ test("welcome screen exposes draggable header region", async ({ page }) => {
     waitUntil: "domcontentloaded",
   });
 
-  await expect(page.getByText("Recent Projects")).toBeVisible();
+  await expect(page.getByText("Projects", { exact: true })).toBeVisible();
   const dragRegion = page.locator('[data-welcome-header-drag-region="true"]');
   await expect(dragRegion).toBeVisible();
   await expect(dragRegion).toHaveAttribute("data-tauri-drag-region", "true");

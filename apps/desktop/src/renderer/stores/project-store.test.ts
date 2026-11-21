@@ -144,6 +144,23 @@ describe("useProjectStore", () => {
       expect(recentProjects[0].name).toBe("my-thesis");
     });
 
+    it("keeps a chosen display name until another one is given", () => {
+      const store = useProjectStore.getState();
+      store.addRecentProject("/Users/dev/my-thesis", "author", " Thesis ");
+      store.addRecentProject("/Users/dev/my-thesis", "reviewer");
+      store.addRecentProject("/Users/dev/my-thesis");
+      const names = () =>
+        useProjectStore
+          .getState()
+          .recentProjects.map((project) => [project.role, project.name]);
+      expect(names()).toEqual([
+        ["author", "Thesis"],
+        ["reviewer", "my-thesis"],
+      ]);
+      store.addRecentProject("/Users/dev/my-thesis", "author", "Final");
+      expect(names()[0]).toEqual(["author", "Final"]);
+    });
+
     it("moves duplicate to front and deduplicates", () => {
       const store = useProjectStore.getState();
       store.addRecentProject("/a");
@@ -165,13 +182,13 @@ describe("useProjectStore", () => {
       );
     });
 
-    it("limits to MAX_RECENT (10) entries", () => {
+    it("keeps every project until it is removed", () => {
       const store = useProjectStore.getState();
       for (let i = 0; i < 12; i++) {
         store.addRecentProject(`/project-${i}`);
       }
       const { recentProjects } = useProjectStore.getState();
-      expect(recentProjects).toHaveLength(10);
+      expect(recentProjects).toHaveLength(12);
       // Most recent should be first
       expect(recentProjects[0].path).toBe("/project-11");
     });

@@ -20,7 +20,11 @@ Download the latest release for Apple Silicon Macs from [GitHub Releases](https:
 
 Version 0.1.0 is signed with Developer ID and notarized by Apple; no Gatekeeper bypass is required. You can also [build Catalex from source](development/setup.md).
 
-Choose **Open Folder** for an existing project, start a blank document, or choose a template. **Import from Overleaf** brings in a project through its [Git connection](sync-and-recovery.md#overleaf).
+**New Project** on Welcome opens one popup: name the project, choose its source, and choose whether to open it as **Author** or **Reviewer**. **Folder** opens an existing project, **Overleaf** imports one through its [Git connection](sync-and-recovery.md#overleaf), **Git** clones a repository from GitHub or any other Git host, and **Blank** starts an empty document. Dropping a folder on Welcome opens the same popup with that folder selected. **File → New Project…** and **File → Open Project…** open it from any window.
+
+For a folder you open, the name is only how the project is listed under **Projects** on Welcome. That list keeps every project until you remove it; **File → Open Recent Projects** shows the ten opened most recently. For a project Catalex creates, it is also the name of the new folder.
+
+**Git** uses the access Git already has on this computer, such as saved credentials or SSH keys. If an HTTPS host rejects it, Catalex asks for a username and access token and saves them with your Git credential helper.
 
 Your project remains a folder of ordinary files. Keep its source, bibliography, images, and included files together; you can continue using other editors with the same folder. New projects use `~/Documents/Catalex` when no earlier project location is available.
 
