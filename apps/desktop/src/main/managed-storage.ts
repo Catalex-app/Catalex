@@ -19,6 +19,8 @@ export interface StoredProject {
   sourceAvailable: boolean;
   isOpen: boolean;
   isRecent: boolean;
+  /** A later project stored for the same folder and role; it is never opened. */
+  duplicate: boolean;
   historyBytes: number;
   agentBytes: number;
   otherBytes: number;
@@ -214,17 +216,18 @@ export class ManagedStorage {
       }
     }
     const projects: StoredProject[] = [];
+    const claimed = new Set<string>();
     for (const [id, registered] of entries) {
       const dataPath = await this.projectDirectory(this.dataPath, id);
       const cachePath = await this.projectDirectory(this.cachePath, id);
       if (!(await stat(dataPath)) && !(await stat(cachePath))) continue;
       const metadata = await readJson(path.join(dataPath, "project.json"));
+      // A build without roles drops them from the registry. The project's own
+      // metadata keeps its role, so it decides; an unknown role still fails.
       const role =
         metadata?.role === undefined
           ? registered.role
           : projectRole(metadata.role);
-      if (registered.paths.length && registered.role !== role)
-        throw new Error("Project role does not match its storage registry.");
       const paths = [...registered.paths];
       if (
         typeof metadata?.currentPath === "string" &&
@@ -254,15 +257,22 @@ export class ManagedStorage {
           fs.realpath(source).catch(() => path.resolve(source)),
         ),
       );
+      // The first project registered for a folder and role is the one that
+      // opens. Later ones remain listed so their data can be removed.
+      const claims = resolvedPaths.map((source) => `${role}:${source}`);
+      const duplicate = claims.some((claim) => claimed.has(claim));
+      for (const claim of claims) claimed.add(claim);
       projects.push({
         id,
         role,
+        duplicate,
         paths,
         name: paths[0]
           ? path.basename(paths[0])
           : `Stored project ${id.slice(0, 8)}`,
         sourceAvailable,
-        isRecent: resolvedPaths.some((source) => recent.has(source)),
+        isRecent:
+          !duplicate && resolvedPaths.some((source) => recent.has(source)),
         isOpen: this.ownership.hasOpenPaths(
           await Promise.all(
             paths.map((source) =>

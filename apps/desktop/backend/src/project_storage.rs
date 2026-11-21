@@ -153,6 +153,7 @@ fn relocate_project_in_roots(
     if registry.version != STORAGE_SCHEMA_VERSION {
         return Err("Unsupported project registry version".into());
     }
+    let repaired = repair_roles_for_paths(app_data_dir, &mut registry, &[&source, &target])?;
     if registry
         .projects
         .iter()
@@ -173,6 +174,9 @@ fn relocate_project_in_roots(
         }
     }
     if moved.is_empty() {
+        if repaired {
+            write_json(&registry_path, &registry)?;
+        }
         return Ok(false);
     }
     write_json(&registry_path, &registry)?;
@@ -384,6 +388,10 @@ fn resolve_role_storage_in_roots(
             "Unsupported {PRODUCT_NAME} project registry version: {}",
             registry.version
         ));
+    }
+
+    if repair_roles_for_paths(app_data_dir, &mut registry, &[&canonical_path_string])? {
+        write_json(&registry_path, &registry)?;
     }
 
     let index = match registry.projects.iter().position(|entry| {
@@ -648,6 +656,48 @@ fn canonical_project_path(project_root: &str) -> Result<PathBuf, String> {
         .map_err(|error| format!("Failed to resolve project path {}: {error}", path.display()))
 }
 
+/// Builds without roles drop them when they rewrite the registry, so a Reviewer
+/// project would then read as Author. Each project's own metadata keeps its
+/// role; entries registered for these folders are corrected from it before
+/// they are matched. An unknown role in the metadata is an error.
+fn repair_roles_for_paths(
+    app_data_dir: &Path,
+    registry: &mut ProjectRegistry,
+    folders: &[&str],
+) -> Result<bool, String> {
+    let mut repaired = false;
+    for entry in &mut registry.projects {
+        if uuid::Uuid::parse_str(&entry.id).is_err()
+            || !entry
+                .paths
+                .iter()
+                .any(|path| folders.contains(&path.as_str()))
+        {
+            continue;
+        }
+        let metadata_path = app_data_dir
+            .join(PROJECTS_DIR_NAME)
+            .join(&entry.id)
+            .join(PROJECT_METADATA_FILE_NAME);
+        let Some(metadata) = fs::read(&metadata_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        let Some(saved) = metadata.get("role") else {
+            continue;
+        };
+        let role: ProjectRole = serde_json::from_value(saved.clone())
+            .map_err(|_| format!("Project {} has an unknown role", entry.id))?;
+        if entry.role != role {
+            entry.role = role;
+            repaired = true;
+        }
+    }
+    Ok(repaired)
+}
+
 fn load_registry(path: &Path) -> Result<ProjectRegistry, String> {
     if !path.exists() {
         return Ok(ProjectRegistry::default());
@@ -683,6 +733,63 @@ mod tests {
     use super::*;
     use git2::{Repository, RepositoryInitOptions, Signature};
     use tempfile::TempDir;
+
+    #[test]
+    fn roles_dropped_from_the_registry_are_restored_from_project_metadata() {
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let cache = temp.path().join("cache");
+        let source = temp.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        let folder = source.to_str().unwrap();
+        let author = resolve_project_storage_in_roots(&data, &cache, folder).unwrap();
+        let reviewer =
+            resolve_role_storage_in_roots(&data, &cache, folder, ProjectRole::Reviewer).unwrap();
+        fs::write(reviewer.data_dir.join("keep"), b"saved review").unwrap();
+
+        // A build without roles rewrites the registry with only IDs and paths.
+        let registry_path = data.join(REGISTRY_FILE_NAME);
+        let strip_roles = || {
+            let mut registry: serde_json::Value =
+                serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+            for entry in registry["projects"].as_array_mut().unwrap() {
+                entry.as_object_mut().unwrap().remove("role");
+            }
+            fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+        };
+        strip_roles();
+
+        // Opening as Author first must not adopt or relabel the Reviewer project.
+        let author_again = resolve_project_storage_in_roots(&data, &cache, folder).unwrap();
+        assert_eq!(author_again.project_id, author.project_id);
+        let reviewer_again =
+            resolve_role_storage_in_roots(&data, &cache, folder, ProjectRole::Reviewer).unwrap();
+        assert_eq!(reviewer_again.project_id, reviewer.project_id);
+        assert_eq!(fs::read(reviewer_again.data_dir.join("keep")).unwrap(), b"saved review");
+        let registry = load_registry(&registry_path).unwrap();
+        assert_eq!(registry.projects.len(), 2);
+        let role_of = |id: &str| {
+            registry
+                .projects
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .role
+        };
+        assert_eq!(role_of(&author.project_id), ProjectRole::Author);
+        assert_eq!(role_of(&reviewer.project_id), ProjectRole::Reviewer);
+
+        // An unknown role in the metadata stops the lookup instead of guessing.
+        strip_roles();
+        fs::write(
+            reviewer.data_dir.join(PROJECT_METADATA_FILE_NAME),
+            br#"{"version":1,"role":"editor"}"#,
+        )
+        .unwrap();
+        assert!(resolve_project_storage_in_roots(&data, &cache, folder)
+            .unwrap_err()
+            .contains("unknown role"));
+    }
 
     #[test]
     fn relocating_keeps_one_role_storage_and_refuses_taken_folders() {

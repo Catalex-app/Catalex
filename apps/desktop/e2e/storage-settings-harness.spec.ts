@@ -11,6 +11,17 @@ for (const theme of ["light", "dark"]) {
     const author = page.getByTestId("stored-project-paper");
     await expect(reviewer.getByText("Reviewer", { exact: true })).toBeVisible();
     await expect(author.getByText("Author", { exact: true })).toBeVisible();
+    // Only the extra Reviewer project for the folder is marked, and it can be removed.
+    const extra = page.getByTestId("stored-project-reviewer-extra");
+    await expect(extra.getByText("Duplicate", { exact: true })).toBeVisible();
+    await expect(page.getByText("Duplicate", { exact: true })).toHaveCount(1);
+    await expect(
+      extra.getByRole("button", { name: "Remove stored data…", exact: true }),
+    ).toBeEnabled();
+    await page.screenshot({
+      path: `test-results/storage-duplicate-reviewer-${theme}.png`,
+      animations: "disabled",
+    });
     await reviewer
       .getByRole("button", { name: "Remove stored data…", exact: true })
       .click();

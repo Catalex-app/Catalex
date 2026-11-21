@@ -159,6 +159,57 @@ describe("managed project storage", () => {
     ).toBe("reviewer");
   });
 
+  it("takes each project's role from its own metadata when another build dropped it from the registry", async () => {
+    const second = "33333333-3333-4333-8333-333333333333";
+    // A build without roles rewrote the registry, so every entry reads as Author.
+    await write(
+      path.join(data, "project-registry.json"),
+      JSON.stringify({
+        version: 1,
+        projects: [
+          { id, paths: [source] },
+          { id: orphanId, paths: [source], role: "author" },
+          { id: second, paths: [source] },
+        ],
+      }),
+    );
+    for (const reviewer of [orphanId, second]) {
+      await write(
+        path.join(data, "projects", reviewer, "project.json"),
+        JSON.stringify({ currentPath: source, role: "reviewer" }),
+      );
+      await write(
+        path.join(data, "projects", reviewer, "reviews/review/workflow.json"),
+        "saved deliberation",
+      );
+    }
+    const projects = (await storage.list([source])).projects;
+    const summary = (project: string) => {
+      const found = projects.find((item) => item.id === project)!;
+      return [found.role, found.duplicate, found.isRecent];
+    };
+    expect(summary(id)).toEqual(["author", false, true]);
+    // The first Reviewer project registered for the folder is the one that opens.
+    expect(summary(orphanId)).toEqual(["reviewer", false, true]);
+    expect(summary(second)).toEqual(["reviewer", true, false]);
+
+    // Clearing a Reviewer project's agent data never touches the Author project.
+    let recoveryCleared = false;
+    await storage.clear(second, "agent", async () => {
+      recoveryCleared = true;
+    });
+    expect(recoveryCleared).toBe(false);
+    expect(
+      await fs.readFile(path.join(entry, "sessions/chat.json"), "utf8"),
+    ).toBe("saved session");
+
+    await write(
+      path.join(data, "projects", second, "project.json"),
+      JSON.stringify({ currentPath: source, role: "editor" }),
+    );
+    await expect(storage.list()).rejects.toThrow("Unknown project role");
+  });
+
   it("rejects unknown registry roles rather than treating them as author", async () => {
     await write(
       path.join(data, "project-registry.json"),

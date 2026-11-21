@@ -501,6 +501,10 @@ export function StorageSettings() {
                       <Badge variant="secondary">Open</Badge>
                     ) : !project.sourceAvailable ? (
                       <Badge variant="outline">Folder unavailable</Badge>
+                    ) : project.duplicate ? (
+                      <Hint content="An earlier project for this folder and role is the one that opens.">
+                        <Badge variant="outline">Duplicate</Badge>
+                      </Hint>
                     ) : null}
                   </div>
                   <Hint content={project.paths[0]}>
