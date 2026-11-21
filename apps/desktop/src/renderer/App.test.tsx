@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   subscribe: vi.fn(() => () => {}),
   setChatState: vi.fn(),
   toast: vi.fn(),
+  project: { projectRoot: null as string | null, projectRole: "author" },
   handler: null as
     | null
     | ((event: { preventDefault: () => void }) => Promise<void>),
@@ -31,8 +32,11 @@ vi.mock("@/lib/project-chat-lifecycle", () => ({
   CommentSaveExitError: class extends Error {},
 }));
 vi.mock("@/stores/document-store", () => ({
-  useDocumentStore: (select: (state: { projectRoot: null }) => unknown) =>
-    select({ projectRoot: null }),
+  useDocumentStore: (select: (state: typeof mocks.project) => unknown) =>
+    select(mocks.project),
+}));
+vi.mock("@/components/reviewer-project", () => ({
+  ReviewerProjectScreen: () => <div data-testid="reviewer-project" />,
 }));
 vi.mock("@/stores/agent-chat-store", () => ({
   useAgentChatStore: { setState: mocks.setChatState },
@@ -78,6 +82,28 @@ vi.mock("sonner", () => ({ toast: { error: mocks.toast } }));
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe("project screen", () => {
+  afterEach(() => {
+    mocks.project = { projectRoot: null, projectRole: "author" };
+  });
+
+  it("shows a Reviewer project inside the shared, animated project screen", async () => {
+    mocks.project = { projectRoot: "/paper", projectRole: "reviewer" };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<App />));
+    // Leaving a project animates only from inside [data-project-screen].
+    expect(
+      container.querySelector(
+        '[data-project-screen] [data-testid="reviewer-project"]',
+      ),
+    ).not.toBeNull();
+    act(() => root.unmount());
+    container.remove();
+  });
+});
 
 describe("window close after a save failure", () => {
   let root: Root;

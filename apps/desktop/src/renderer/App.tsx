@@ -22,6 +22,7 @@ import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useProjectFileWatch } from "@/hooks/use-project-file-watch";
 
 import { useDocumentStore } from "@/stores/document-store";
+import { useProjectName } from "@/stores/project-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import {
   getProposedChangesProjectKey,
@@ -49,6 +50,7 @@ function WorkspaceWithAgent() {
   useAgentEvents();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const initialized = useDocumentStore((s) => s.initialized);
+  const projectName = useProjectName(projectRoot);
   const activeProposalProjectRoot = useProposedChangesStore(
     (state) => state.activeProjectRoot,
   );
@@ -69,10 +71,11 @@ function WorkspaceWithAgent() {
   // Update window title
   useEffect(() => {
     if (projectRoot && !navigator.userAgent.includes("Macintosh")) {
-      const name = projectRoot.split(/[/\\]/).pop() || PRODUCT_NAME;
-      getCurrentWindow().setTitle(`${name} - ${PRODUCT_NAME}`);
+      getCurrentWindow().setTitle(
+        `${projectName || PRODUCT_NAME} - ${PRODUCT_NAME}`,
+      );
     }
-  }, [projectRoot]);
+  }, [projectRoot, projectName]);
 
   // Consume pending initial prompt from project wizard
   useEffect(() => {
@@ -100,6 +103,7 @@ export function App({ onReady }: { onReady?: () => void }) {
   useProjectFileWatch();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const projectRole = useDocumentStore((s) => s.projectRole);
+  const reviewing = !!projectRoot && projectRole === "reviewer";
   const [showDebug, setShowDebug] = useState(false);
   const [closeFailure, setCloseFailure] = useState<{
     waiting?: boolean;
@@ -237,13 +241,19 @@ export function App({ onReady }: { onReady?: () => void }) {
             onRetry={() => closeFailure?.retry()}
             onDiscard={() => closeFailure?.discard()}
           />
-          {projectRoot && projectRole === "reviewer" ? (
-            <ReviewerProjectScreen />
-          ) : !onboardingCompleted ? (
+          {!onboardingCompleted && !reviewing ? (
             <Onboarding />
           ) : (
+            // Both roles share this screen, so opening and leaving either one
+            // uses the same transition to and from Welcome.
             <div className="h-full bg-background" data-project-screen>
-              {projectRoot ? <WorkspaceWithAgent /> : <ProjectPicker />}
+              {reviewing ? (
+                <ReviewerProjectScreen />
+              ) : projectRoot ? (
+                <WorkspaceWithAgent />
+              ) : (
+                <ProjectPicker />
+              )}
             </div>
           )}
           {showDebug && (

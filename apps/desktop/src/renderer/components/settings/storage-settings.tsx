@@ -119,7 +119,29 @@ export function StorageSettings() {
     activeCategory && activeCategory !== part.label
       ? "color-mix(in oklab, var(--muted-foreground) 40%, var(--background))"
       : part.color;
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("project"),
+  );
+  // A project opened from elsewhere is shown expanded and scrolled into view.
+  const [focusProject, setFocusProject] = useState(expanded);
+  useEffect(() => {
+    const stop = listen<string>("settings-storage-project", ({ payload }) => {
+      setFilter("All");
+      setQuery("");
+      setExpanded(payload);
+      setFocusProject(payload);
+    });
+    return () => void stop.then((unlisten) => unlisten());
+  }, []);
+  useEffect(() => {
+    if (!focusProject || !inventory) return;
+    document
+      .querySelector(
+        `[data-testid="stored-project-${CSS.escape(focusProject)}"]`,
+      )
+      ?.scrollIntoView({ block: "nearest" });
+    setFocusProject(null);
+  }, [focusProject, inventory]);
   const [confirmation, setConfirmation] = useState<{
     project?: StoredProject;
     action: StorageAction | "browser";
@@ -175,19 +197,29 @@ export function StorageSettings() {
     }
   }
   const projects =
-    inventory?.projects.filter((project) => {
-      const category = !project.sourceAvailable
-        ? "Unavailable"
-        : project.isRecent
-          ? "Active"
-          : "Inactive";
-      return (
-        (filter === "All" || filter === category) &&
-        `${project.name} ${project.paths.join(" ")}`
-          .toLowerCase()
-          .includes(query.toLowerCase())
-      );
-    }) ?? [];
+    inventory?.projects
+      // Show each project under the name it has on Welcome.
+      .map((project) => {
+        const listed = recentProjects.find(
+          (recent) =>
+            (recent.role ?? "author") === project.role &&
+            project.paths.includes(recent.path),
+        );
+        return listed ? { ...project, name: listed.name } : project;
+      })
+      .filter((project) => {
+        const category = !project.sourceAvailable
+          ? "Unavailable"
+          : project.isRecent
+            ? "Active"
+            : "Inactive";
+        return (
+          (filter === "All" || filter === category) &&
+          `${project.name} ${project.paths.join(" ")}`
+            .toLowerCase()
+            .includes(query.toLowerCase())
+        );
+      }) ?? [];
   const composition = inventory
     ? [
         {

@@ -13,6 +13,7 @@ import {
   ArrowDownIcon,
   PlusIcon,
   XIcon,
+  Settings2Icon,
   Trash2Icon,
   CheckCircle2Icon,
   CircleIcon,
@@ -27,6 +28,7 @@ import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ProjectConfigureDialog } from "./project-configure-dialog";
 import { ProjectTrashDialog } from "./project-trash-dialog";
 import { ClaudeSetup } from "./claude-setup";
 import { CodexSetup } from "./codex-setup";
@@ -38,7 +40,7 @@ import {
 import { cn } from "@/lib/utils";
 import { getElementFromNativeDropPosition } from "@/lib/desktop/native-drop";
 import { detectTexlive, type TexliveStatus } from "@/lib/latex-compiler";
-import { projectKey, projectRole } from "../../project-role";
+import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 
 function formatRecentProjectTimestamp(lastOpened: number) {
   const date = new Date(lastOpened);
@@ -134,6 +136,12 @@ export function ProjectPicker() {
   const [trashProject, setTrashProject] = useState<{
     name: string;
     path: string;
+  } | null>(null);
+  const [configureProject, setConfigureProject] = useState<{
+    name: string;
+    path: string;
+    role?: ProjectRole;
+    occupied?: boolean;
   } | null>(null);
   const newProjectOpen = useNewProjectDialogStore((s) => s.open);
   const showNewProject = useNewProjectDialogStore((s) => s.show);
@@ -612,6 +620,22 @@ export function ProjectPicker() {
                               )}
                             </td>
                             <td className="whitespace-nowrap rounded-r-xl border border-transparent border-l-0 bg-background px-5 py-3 text-center transition-colors group-hover:border-border/60 group-hover:border-l-0">
+                              <Hint content="Configure project">
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label={`Configure ${project.name}`}
+                                  className="text-muted-foreground"
+                                  onClick={() =>
+                                    setConfigureProject({
+                                      ...project,
+                                      occupied,
+                                    })
+                                  }
+                                >
+                                  <Settings2Icon className="size-4" />
+                                </Button>
+                              </Hint>
                               <Hint content="Remove from projects">
                                 <Button
                                   variant="ghost"
@@ -655,6 +679,10 @@ export function ProjectPicker() {
         </div>
       </section>
 
+      <ProjectConfigureDialog
+        project={configureProject}
+        onClose={() => setConfigureProject(null)}
+      />
       <ProjectTrashDialog
         project={trashProject}
         onClose={() => setTrashProject(null)}

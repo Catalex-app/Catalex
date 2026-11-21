@@ -786,6 +786,28 @@ for (const role of ["Author", "Reviewer"] as const) {
     expect(flow.madeDirectories).toEqual([]);
     expect(flow.writtenFiles).toEqual([]);
     expect(flow.gitRoots).toEqual([]);
+
+    // Returning to Welcome uses the same close transition in both roles.
+    await page.evaluate(() => {
+      const start = document.startViewTransition.bind(document);
+      const directions: string[] = [];
+      Object.assign(window, { __closeDirections: directions });
+      document.startViewTransition = (update) => {
+        directions.push(
+          document.documentElement.dataset.projectNavigation ?? "",
+        );
+        return start(update);
+      };
+    });
+    await page.getByRole("button", { name: "Close project" }).click();
+    await expect(page.getByTestId("welcome-layout")).toBeVisible();
+    expect(
+      await page.evaluate(
+        () =>
+          (window as Window & { __closeDirections?: string[] })
+            .__closeDirections,
+      ),
+    ).toEqual(["close"]);
   });
 }
 
@@ -824,6 +846,215 @@ test("marks the role a folder is already listed under", async ({ page }) => {
   await page.waitForTimeout(250);
   await page.screenshot({
     path: "test-results/new-project-role-added.png",
+    fullPage: true,
+  });
+});
+
+test("configures a project: name, role, folder and stored data", async ({
+  page,
+}) => {
+  await openWelcome(page);
+  await page.evaluate(async () => {
+    const { ensureDesktopBrowserMocks } = await import(
+      "/src/renderer/dev/desktop-browser-mocks.ts"
+    );
+    ensureDesktopBrowserMocks();
+    type Internals = {
+      invoke: (command: string, args?: unknown, options?: unknown) => unknown;
+    };
+    const internals = (window as Window & { __TAURI_INTERNALS__: Internals })
+      .__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    const requests: unknown[] = [];
+    Object.assign(window, { __configureRequests: requests });
+    internals.invoke = async (command, args, options) => {
+      if (command === "desktop:storage:list") {
+        requests.push({ command, args });
+        // Both roles of the folder are stored; only the Author one has data here.
+        const stored = (id: string, role: string, totalBytes: number) => ({
+          id,
+          role,
+          name: "iclr-2027",
+          paths: ["/private/tmp/papers/iclr-2027"],
+          sourceAvailable: true,
+          isOpen: false,
+          isRecent: true,
+          totalBytes,
+        });
+        return {
+          projects: [
+            stored("11111111-1111-4111-8111-111111111111", "reviewer", 2048),
+            stored(
+              "22222222-2222-4222-8222-222222222222",
+              "author",
+              5 * 1024 ** 2,
+            ),
+          ],
+        };
+      }
+      if (
+        command === "open_settings_window" ||
+        command === "desktop:project:relocate"
+      ) {
+        requests.push({ command, args });
+        const target = (args as { to?: string } | undefined)?.to;
+        if (target === "/tmp/papers/taken")
+          throw new Error("That folder is already a project in this role");
+        return command === "open_settings_window" ? null : { moved: true };
+      }
+      if (command === "plugin:dialog|open")
+        return (window as Window & { __nextFolder?: string }).__nextFolder;
+      return original(command, args, options);
+    };
+    const { useProjectStore } = await import(
+      "/src/renderer/stores/project-store.ts"
+    );
+    const store = useProjectStore.getState();
+    store.addRecentProject("/tmp/papers/iclr-2027", "reviewer");
+    store.addRecentProject("/tmp/papers/iclr-2027", "author");
+  });
+  let authorRow = page.locator(
+    '[data-project-path="/tmp/papers/iclr-2027"][data-project-role="author"]',
+  );
+  const reviewerRow = page.locator(
+    '[data-project-path="/tmp/papers/iclr-2027"][data-project-role="reviewer"]',
+  );
+
+  await authorRow.getByRole("button", { name: "Configure iclr-2027" }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure Project" });
+  const name = dialog.getByLabel("Name", { exact: true });
+  const details = dialog.getByTestId("project-configure-details");
+  await expect(dialog).toHaveCSS("border-radius", "20px");
+  await expect(name).toHaveValue("iclr-2027");
+  // Role and folder are shown, not edited; storage is this role's project.
+  await expect(details.getByText("Author", { exact: true })).toBeVisible();
+  await expect(details.getByRole("textbox")).toHaveCount(0);
+  await expect(details).toContainText("/tmp/papers/iclr-2027");
+  await expect(details).toContainText("5.0 MB");
+  await details.getByRole("button", { name: "Manage" }).click();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as Window & { __configureRequests?: unknown[] })
+          .__configureRequests,
+    ),
+  ).toEqual([
+    {
+      command: "desktop:storage:list",
+      args: { recentPaths: ["/tmp/papers/iclr-2027"] },
+    },
+    {
+      command: "open_settings_window",
+      args: {
+        section: "storage",
+        project: "22222222-2222-4222-8222-222222222222",
+      },
+    },
+  ]);
+  await name.fill("Rebuttal Draft");
+  await page.waitForTimeout(250);
+  await page.screenshot({
+    path: "test-results/project-configure-dialog.png",
+    fullPage: true,
+  });
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+
+  // Only the Author project is renamed; both keep the same folder.
+  await expect(authorRow).toContainText("Rebuttal Draft");
+  await expect(authorRow).toContainText("/tmp/papers/iclr-2027");
+  await expect(reviewerRow).toContainText("iclr-2027");
+  await expect(reviewerRow).not.toContainText("Rebuttal Draft");
+  expect(await recentProjects(page)).toEqual([
+    { path: "/tmp/papers/iclr-2027", role: "author", name: "Rebuttal Draft" },
+    { path: "/tmp/papers/iclr-2027", role: "reviewer", name: "iclr-2027" },
+  ]);
+
+  // Changing the folder is applied on Save and moves the stored data with it.
+  const pickFolder = (folder: string) =>
+    page.evaluate((next) => {
+      Object.assign(window, { __nextFolder: next });
+    }, folder);
+  const relocations = () =>
+    page.evaluate(() =>
+      (
+        (window as Window & { __configureRequests?: unknown[] })
+          .__configureRequests ?? []
+      ).filter(
+        (request) =>
+          (request as { command: string }).command ===
+          "desktop:project:relocate",
+      ),
+    );
+  await authorRow
+    .getByRole("button", { name: "Configure Rebuttal Draft" })
+    .click();
+  await pickFolder("/tmp/papers/taken");
+  await details.getByRole("button", { name: "Change" }).click();
+  await expect(details).toContainText("/tmp/papers/taken");
+  expect(await relocations()).toEqual([]);
+  await dialog.getByRole("button", { name: "Save" }).click();
+  // A refused move keeps the popup open and the project where it was.
+  await expect(dialog.getByRole("alert")).toContainText(
+    "already a project in this role",
+  );
+  await expect(authorRow).toContainText("/tmp/papers/iclr-2027");
+  await pickFolder("/tmp/papers/iclr-2027-renamed");
+  await details.getByRole("button", { name: "Change" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await page.waitForTimeout(250);
+  await page.screenshot({
+    path: "test-results/project-configure-folder.png",
+    fullPage: true,
+  });
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  expect((await relocations()).at(-1)).toEqual({
+    command: "desktop:project:relocate",
+    args: {
+      from: "/tmp/papers/iclr-2027",
+      to: "/tmp/papers/iclr-2027-renamed",
+      role: "author",
+    },
+  });
+  // Only the Author project moved; the Reviewer project keeps the old folder.
+  expect(await recentProjects(page)).toEqual([
+    {
+      path: "/tmp/papers/iclr-2027-renamed",
+      role: "author",
+      name: "Rebuttal Draft",
+    },
+    { path: "/tmp/papers/iclr-2027", role: "reviewer", name: "iclr-2027" },
+  ]);
+  authorRow = page.locator(
+    '[data-project-path="/tmp/papers/iclr-2027-renamed"][data-project-role="author"]',
+  );
+
+  await reviewerRow
+    .getByRole("button", { name: "Configure iclr-2027" })
+    .click();
+  await expect(details.getByText("Reviewer", { exact: true })).toBeVisible();
+  await expect(details).toContainText("2.0 KB");
+  await page.keyboard.press("Escape");
+
+  // Escape leaves the name alone; an empty name goes back to the folder name.
+  await authorRow
+    .getByRole("button", { name: "Configure Rebuttal Draft" })
+    .click();
+  await name.fill("Discarded");
+  await page.keyboard.press("Escape");
+  await expect(authorRow).toContainText("Rebuttal Draft");
+  await authorRow
+    .getByRole("button", { name: "Configure Rebuttal Draft" })
+    .click();
+  await expect(name).toHaveValue("Rebuttal Draft");
+  await name.fill("");
+  await expect(name).toHaveAttribute("placeholder", "iclr-2027-renamed");
+  await name.press("Enter");
+  await expect(dialog).toBeHidden();
+  expect((await recentProjects(page))[0].name).toBe("iclr-2027-renamed");
+  await page.screenshot({
+    path: "test-results/projects-configure-action.png",
     fullPage: true,
   });
 });

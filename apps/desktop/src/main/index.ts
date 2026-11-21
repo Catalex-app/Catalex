@@ -1071,6 +1071,34 @@ async function hostCommand(
       await shell.trashItem(await files.check(args.path));
       return { result: null };
     }
+    case "desktop:project:relocate": {
+      // Stored data follows the project's storage ID to its new folder.
+      if (reviewer)
+        throw new Error("Change a project's folder from the project picker.");
+      const from = args.from;
+      if (
+        typeof from !== "string" ||
+        !path.isAbsolute(from) ||
+        from.includes("\0")
+      )
+        throw new Error("An absolute project folder is required.");
+      const to = await fs.realpath(await files.check(args.to));
+      if (!(await fs.stat(to)).isDirectory())
+        throw new Error("The new project folder is not a directory.");
+      // The old folder may be gone, so it is compared as written too.
+      const previous = await fs.realpath(from).catch(() => path.resolve(from));
+      if (projectOwnership.hasOpenPaths([from, previous, to]))
+        throw new Error(
+          "Close this project in every window before changing its folder.",
+        );
+      const moved = await service.request(senderId, "__relocate_project", {
+        from: previous,
+        to,
+        role: projectRole(args.role),
+      });
+      if ("error" in moved) throw new Error(String(moved.error));
+      return { result: { moved: moved.result === true } };
+    }
     case "desktop:project:trash": {
       const projectPath = await files.check(args.path);
       const canonical = await fs.realpath(projectPath);
@@ -1297,12 +1325,22 @@ async function hostCommand(
         ? args.section
         : null;
       const query = new URLSearchParams({ settings: "1" });
+      // Storage can open on one stored project, named by its storage ID.
+      const storedProject =
+        section === "storage" &&
+        typeof args.project === "string" &&
+        /^[0-9a-f-]{36}$/i.test(args.project)
+          ? args.project
+          : null;
       if (section) {
         query.set("section", section);
         if (section === "agent" && provider) query.set("provider", provider);
+        if (storedProject) query.set("project", storedProject);
       }
       const existing = windows.has("settings");
       const settings = await createWindow("settings", `?${query}`);
+      if (existing && storedProject)
+        send(settings, "settings-storage-project", storedProject);
       if (existing && section)
         send(
           settings,

@@ -112,6 +112,88 @@ pub fn prepare_project_storage(
     Ok(paths.project_id)
 }
 
+/// Point a project's stored data at another folder, keeping its storage ID.
+/// Returns false when nothing is stored for the old folder in this role.
+pub fn relocate_project(
+    app: &ServiceContext,
+    from: &str,
+    to: &str,
+    role: ProjectRole,
+) -> Result<bool, String> {
+    relocate_project_in_roots(&app.data_dir, from, to, role)
+}
+
+fn relocate_project_in_roots(
+    app_data_dir: &Path,
+    from: &str,
+    to: &str,
+    role: ProjectRole,
+) -> Result<bool, String> {
+    let _guard = REGISTRY_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| {
+            concat!(env!("APP_BRAND_NAME"), " project registry lock is poisoned").to_string()
+        })?;
+    let target = canonical_project_path(to)?;
+    if !target.is_dir() {
+        return Err("The new project folder is not a directory".into());
+    }
+    let target = target.to_string_lossy().to_string();
+    // The old folder may already be gone; the registry holds its canonical path.
+    let source = fs::canonicalize(from)
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| from.trim_end_matches(['/', '\\']).to_string());
+    if source == target {
+        return Err("Choose a different folder".into());
+    }
+
+    let registry_path = app_data_dir.join(REGISTRY_FILE_NAME);
+    let mut registry = load_registry(&registry_path)?;
+    if registry.version != STORAGE_SCHEMA_VERSION {
+        return Err("Unsupported project registry version".into());
+    }
+    if registry
+        .projects
+        .iter()
+        .any(|entry| entry.role == role && entry.paths.contains(&target))
+    {
+        return Err("That folder is already a project in this role".into());
+    }
+    let mut moved = Vec::new();
+    for entry in &mut registry.projects {
+        if entry.role != role {
+            continue;
+        }
+        for path in &mut entry.paths {
+            if *path == source {
+                *path = target.clone();
+                moved.push(entry.id.clone());
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Ok(false);
+    }
+    write_json(&registry_path, &registry)?;
+    // Opening the project rewrites this too; doing it now keeps Storage from
+    // listing the old folder as a second location.
+    for id in moved {
+        let data_dir = app_data_dir.join(PROJECTS_DIR_NAME).join(&id);
+        if uuid::Uuid::parse_str(&id).is_err() || !data_dir.is_dir() {
+            continue;
+        }
+        let metadata = ProjectMetadata {
+            version: STORAGE_SCHEMA_VERSION,
+            project_id: &id,
+            current_path: &target,
+            role,
+        };
+        write_json(&data_dir.join(PROJECT_METADATA_FILE_NAME), &metadata)?;
+    }
+    Ok(true)
+}
+
 /// Best effort only: cache cleanup must not fail project opening or acceptance.
 /// Retained session directories (including recovery journals) are never touched.
 pub(crate) fn cleanup_missing_draft_storage(app: &ServiceContext, owner: &ProjectStoragePaths) {
@@ -601,6 +683,68 @@ mod tests {
     use super::*;
     use git2::{Repository, RepositoryInitOptions, Signature};
     use tempfile::TempDir;
+
+    #[test]
+    fn relocating_keeps_one_role_storage_and_refuses_taken_folders() {
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let cache = temp.path().join("cache");
+        let old = temp.path().join("old");
+        let new = temp.path().join("new");
+        let taken = temp.path().join("taken");
+        for folder in [&old, &new, &taken] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let path = |folder: &Path| folder.to_str().unwrap().to_string();
+        let author = resolve_project_storage_in_roots(&data, &cache, &path(&old)).unwrap();
+        let reviewer =
+            resolve_role_storage_in_roots(&data, &cache, &path(&old), ProjectRole::Reviewer)
+                .unwrap();
+        resolve_project_storage_in_roots(&data, &cache, &path(&taken)).unwrap();
+        fs::write(author.data_dir.join("keep"), b"author history").unwrap();
+
+        let relocate = |from: &Path, to: &Path, role| {
+            relocate_project_in_roots(&data, &path(from), &path(to), role)
+        };
+        assert!(relocate(&old, &taken, ProjectRole::Author)
+            .unwrap_err()
+            .contains("already a project"));
+        assert!(relocate(&old, &old, ProjectRole::Author)
+            .unwrap_err()
+            .contains("different folder"));
+        assert!(relocate(&old, &temp.path().join("missing"), ProjectRole::Author).is_err());
+        // Nothing is stored for a folder that was never opened.
+        assert!(!relocate(&temp.path().join("never"), &new, ProjectRole::Author).unwrap());
+
+        // The folder was renamed outside the app, so the old path is gone.
+        fs::remove_dir(&new).unwrap();
+        let old_canonical = fs::canonicalize(&old).unwrap();
+        fs::rename(&old, &new).unwrap();
+        assert!(
+            relocate_project_in_roots(&data, old_canonical.to_str().unwrap(), &path(&new), ProjectRole::Author)
+                .unwrap()
+        );
+        let moved = resolve_project_storage_in_roots(&data, &cache, &path(&new)).unwrap();
+        assert_eq!(moved.project_id, author.project_id);
+        assert_eq!(fs::read(moved.data_dir.join("keep")).unwrap(), b"author history");
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &fs::read(moved.data_dir.join(PROJECT_METADATA_FILE_NAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            metadata["currentPath"],
+            fs::canonicalize(&new).unwrap().to_str().unwrap()
+        );
+
+        // The Reviewer project for the old folder is a separate project and stays.
+        let registry = load_registry(&data.join(REGISTRY_FILE_NAME)).unwrap();
+        let reviewer_entry = registry
+            .projects
+            .iter()
+            .find(|entry| entry.id == reviewer.project_id)
+            .unwrap();
+        assert_eq!(reviewer_entry.paths, vec![old_canonical.to_str().unwrap()]);
+    }
 
     #[test]
     fn legacy_author_identity_and_data_survive_role_registration() {

@@ -85,6 +85,14 @@ async fn dispatch(
     } else { None };
     let mut outcome = match command {
         "__ping" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
+        "__relocate_project" => tokio::task::block_in_place(|| {
+            result(crate::project_storage::relocate_project(
+                &service,
+                &argument::<String>(&args, "from")?,
+                &argument::<String>(&args, "to")?,
+                argument(&args, "role")?,
+            ))
+        }),
         "__close_window" => {
             service.close_window(window.label()).await;
             Ok(Value::Null)
