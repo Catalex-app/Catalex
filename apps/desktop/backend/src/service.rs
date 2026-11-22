@@ -91,6 +91,7 @@ async fn dispatch(
                 &argument::<String>(&args, "from")?,
                 &argument::<String>(&args, "to")?,
                 argument(&args, "role")?,
+                argument(&args, "force")?,
             ))
         }),
         "__close_window" => {

@@ -1091,13 +1091,16 @@ async function hostCommand(
         throw new Error(
           "Close this project in every window before changing its folder.",
         );
+      // Unless forced, a folder with none of the project's files is reported
+      // back as a mismatch and nothing is changed.
       const moved = await service.request(senderId, "__relocate_project", {
         from: previous,
         to,
         role: projectRole(args.role),
+        force: args.force === true,
       });
       if ("error" in moved) throw new Error(String(moved.error));
-      return { result: { moved: moved.result === true } };
+      return { result: { status: String(moved.result) } };
     }
     case "desktop:project:trash": {
       const projectPath = await files.check(args.path);
@@ -1117,17 +1120,41 @@ async function hostCommand(
     case "desktop:project:release":
       projectOwnership.release(String(args.token), senderId);
       return { result: null };
+    case "desktop:project:missing": {
+      // Welcome marks projects whose folder is gone. Only existence is
+      // checked, so this needs no file access grant.
+      if (
+        !Array.isArray(args.paths) ||
+        args.paths.length > 1000 ||
+        !args.paths.every(
+          (p: unknown) =>
+            typeof p === "string" && path.isAbsolute(p) && !p.includes("\0"),
+        )
+      )
+        throw new Error("Project paths are required.");
+      const missing = await Promise.all(
+        args.paths.map(async (folder: string) =>
+          (await fs
+            .stat(folder)
+            .then((info) => info.isDirectory())
+            .catch(() => false))
+            ? null
+            : folder,
+        ),
+      );
+      return { result: missing.filter((folder) => folder !== null) };
+    }
     case "desktop:project:owners": {
       if (
         !Array.isArray(args.paths) ||
-        args.paths.length > 100 ||
+        args.paths.length > 1000 ||
         !args.paths.every((p: unknown) => typeof p === "string")
       )
         throw new Error("Project paths are required.");
       if (
         args.projects !== undefined &&
         (!Array.isArray(args.projects) ||
-          args.projects.length > 100 ||
+          args.projects.length > 1000 ||
           !args.projects.every(
             (entry: any) => entry && typeof entry.path === "string",
           ))

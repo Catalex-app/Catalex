@@ -24,7 +24,9 @@ Version 0.1.0 is signed with Developer ID and notarized by Apple; no Gatekeeper 
 
 For a folder you open, the name is only how the project is listed under **Projects** on Welcome. That list keeps every project until you remove it; **File → Open Recent Projects** shows the ten opened most recently. For a project Catalex creates, it is also the name of the new folder. To change the name later, use **Configure project** in the project's **Actions**. This changes only how the project is shown in Catalex; the folder keeps its name and place. The same popup shows the project's role, folder and stored data, with a link that opens it in **Settings → Storage**.
 
-If you rename or move a project's folder outside Catalex, open **Configure project**, use **Choose** next to the folder, pick its new location and save. The project keeps its history, chats, comments and reviews. Close the project in every window first; a folder that is already a project in the same role cannot be chosen. A chat started before the move may need a new agent session.
+If you rename or move a project's folder outside Catalex, Welcome shows **Folder not found** for it. Select the project, or open **Configure project**, use **Choose** next to the folder, pick its new location and save. The project keeps its history, chats, comments and reviews. Close the project in every window first; a folder that is already a project in the same role cannot be chosen. A chat started before the move may need a new agent session.
+
+If the folder you choose has none of the files the project had, Catalex asks before using it, because the project's history, chats and comments would then apply to different files. Rewind records each folder change as its own entry, without changing any files.
 
 **Git** uses the access Git already has on this computer, such as saved credentials or SSH keys. If an HTTPS host rejects it, Catalex asks for a username and access token and saves them with your Git credential helper.
 

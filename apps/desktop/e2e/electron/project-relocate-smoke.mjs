@@ -98,11 +98,36 @@ try {
 
   await page.getByRole("button", { name: "Close project" }).click();
   await page.getByTestId("welcome-layout").waitFor();
-  await fs.rename(project, renamed);
-
   const row = page.locator('[data-project-role="author"]');
-  await row.getByRole("button", { name: "Configure Old paper" }).click();
+  await expect(row).not.toContainText("Folder not found");
+  await fs.rename(project, renamed);
+  const unrelated = path.join(profile, "Unrelated");
+  await fs.mkdir(unrelated);
+  await fs.writeFile(path.join(unrelated, "thesis.tex"), "Another project.\n");
+
+  // Welcome notices the missing folder when the window regains focus, and
+  // the project's title opens Configure Project instead of failing to open.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(row).toContainText("Folder not found");
+  await row.getByRole("button", { name: "Old paper" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Configure Project" });
+  await expect(dialog.getByLabel("Folder", { exact: true })).toHaveCSS(
+    "text-decoration-line",
+    "line-through",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
+
+  // A folder with none of the project's files is not accepted without asking.
+  await pickFolder(unrelated);
+  await dialog.getByRole("button", { name: "Choose" }).click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "This folder has none of the files this project previously had.",
+  );
+  await expect(row).toContainText(project);
+
   await pickFolder(renamed);
   await dialog.getByRole("button", { name: "Choose" }).click();
   await expect(dialog.getByLabel("Folder", { exact: true })).toHaveValue(
@@ -126,10 +151,17 @@ try {
     offset: 0,
   });
   assert.ok(history.some((entry) => entry.message === "Before the move"));
+  // Rewind gained one entry for the folder change and kept every earlier one.
+  assert.equal(
+    history[0].message,
+    `[folder] Folder changed from ${project} to ${renamed}`,
+  );
+  assert.deepEqual(history[0].changed_files, []);
   assert.deepEqual(
-    history.map((entry) => entry.id),
+    history.slice(1).map((entry) => entry.id),
     historyBefore.map((entry) => entry.id),
   );
+  await expect(row).toHaveCount(0);
   const inventory = await invoke("desktop:storage:list", {
     recentPaths: [renamed],
   });
@@ -139,7 +171,7 @@ try {
     [[storageId, [renamed]]],
   );
   console.log(
-    "Project relocation: open project refused; renamed folder located; storage ID and history kept.",
+    "Project relocation: open project refused; missing folder marked; unrelated folder questioned; renamed folder located; storage ID and history kept; folder change recorded.",
   );
 } finally {
   await app.close();

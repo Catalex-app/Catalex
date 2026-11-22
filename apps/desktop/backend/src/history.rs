@@ -455,6 +455,52 @@ fn default_signature() -> Result<Signature<'static>, String> {
         .map_err(|e| format!("Failed to create signature: {}", e))
 }
 
+/// Files recorded in a project's latest snapshot, read without its folder.
+/// Empty when there is no history to compare a folder with.
+pub(crate) fn latest_snapshot_paths(history_dir: &Path) -> Vec<PathBuf> {
+    let _history_guard = lock_history_operations();
+    let Ok(repo) = Repository::open(history_dir) else {
+        return Vec::new();
+    };
+    let Some(tree) = repo
+        .head()
+        .ok()
+        .and_then(|head| head.peel_to_commit().ok())
+        .and_then(|commit| commit.tree().ok())
+    else {
+        return Vec::new();
+    };
+    tree_history_files(&repo, &tree, history_tracks_assets(&repo, &tree))
+        .map(|files| files.into_keys().collect())
+        .unwrap_or_default()
+}
+
+/// Note in the history that the project now lives in another folder. The
+/// entry repeats the latest snapshot's files, so neither folder is read.
+pub(crate) fn record_folder_change(history_dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    let _history_guard = lock_history_operations();
+    if !history_dir.is_dir() {
+        return Ok(());
+    }
+    let repo = Repository::open(history_dir)
+        .map_err(|e| format!("Failed to open history repo: {}", e))?;
+    let Some(parent) = repo.head().ok().and_then(|head| head.peel_to_commit().ok()) else {
+        return Ok(());
+    };
+    let tree = parent.tree().map_err(|e| format!("Tree error: {}", e))?;
+    let sig = default_signature()?;
+    repo.commit(
+        Some("HEAD"),
+        &sig,
+        &sig,
+        &format!("[folder] Folder changed from {from} to {to}"),
+        &tree,
+        &[&parent],
+    )
+    .map_err(|e| format!("Failed to record the folder change: {}", e))?;
+    Ok(())
+}
+
 const LABEL_PREFIX: &str = "catalex-labels-v1/";
 
 fn display_label(name: &str) -> Option<String> {

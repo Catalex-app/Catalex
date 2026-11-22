@@ -2,6 +2,7 @@ import { openRecentProject } from "@/hooks/use-project-actions";
 import { Hint } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { invoke } from "@/lib/desktop/core";
+import { useMissingProjectFolders } from "@/hooks/use-missing-project-folders";
 import { useProjectOwnership } from "@/hooks/use-project-ownership";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isDesktop } from "@/lib/desktop/bridge";
@@ -142,11 +143,13 @@ export function ProjectPicker() {
     path: string;
     role?: ProjectRole;
     occupied?: boolean;
+    missing?: boolean;
   } | null>(null);
   const newProjectOpen = useNewProjectDialogStore((s) => s.open);
   const showNewProject = useNewProjectDialogStore((s) => s.show);
 
   const projectOwners = useProjectOwnership();
+  const missingFolders = useMissingProjectFolders();
   const recentProjects = useProjectStore((s) => s.recentProjects);
   const [projectSort, setProjectSort] = useState<{
     column: "name" | "lastOpened";
@@ -533,6 +536,7 @@ export function ProjectPicker() {
                     <tbody className="contents">
                       {sortedProjects.map((project) => {
                         const role = projectRole(project.role);
+                        const missing = missingFolders.has(project.path);
                         const occupied =
                           !!projectOwners[
                             projectKey(project.path, project.role)
@@ -547,6 +551,7 @@ export function ProjectPicker() {
                             data-project-path={project.path}
                             data-project-role={role}
                             data-occupied={occupied}
+                            data-missing={missing}
                           >
                             <td className="flex items-center rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 transition-colors group-hover:border-border/60 group-hover:border-r-0">
                               <Badge
@@ -570,6 +575,16 @@ export function ProjectPicker() {
                                     occupied ? "Go to window" : undefined
                                   }
                                   onClick={() => {
+                                    // A project whose folder is gone cannot
+                                    // open; it is located again instead.
+                                    if (missing) {
+                                      setConfigureProject({
+                                        ...project,
+                                        occupied,
+                                        missing,
+                                      });
+                                      return;
+                                    }
                                     if (!occupied) {
                                       void handleOpenRecent(project.path, role);
                                       return;
@@ -606,6 +621,10 @@ export function ProjectPicker() {
                                 <span className="text-orange-600 dark:text-orange-400">
                                   Currently open
                                 </span>
+                              ) : missing ? (
+                                <span className="text-orange-600 dark:text-orange-400">
+                                  Folder not found
+                                </span>
                               ) : (
                                 <>
                                   <span data-project-opened-at>
@@ -620,7 +639,13 @@ export function ProjectPicker() {
                               )}
                             </td>
                             <td className="whitespace-nowrap rounded-r-xl border border-transparent border-l-0 bg-background px-5 py-3 text-center transition-colors group-hover:border-border/60 group-hover:border-l-0">
-                              <Hint content="Configure project">
+                              <Hint
+                                content={
+                                  missing
+                                    ? "Locate project folder"
+                                    : "Configure project"
+                                }
+                              >
                                 <Button
                                   variant="ghost"
                                   size="icon-sm"
@@ -630,6 +655,7 @@ export function ProjectPicker() {
                                     setConfigureProject({
                                       ...project,
                                       occupied,
+                                      missing,
                                     })
                                   }
                                 >

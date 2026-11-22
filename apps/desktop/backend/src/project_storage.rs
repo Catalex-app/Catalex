@@ -112,15 +112,67 @@ pub fn prepare_project_storage(
     Ok(paths.project_id)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Relocation {
+    Moved,
+    /// Nothing is stored for the old folder in this role.
+    NothingStored,
+    /// The new folder has none of the project's files; nothing was changed.
+    Mismatch,
+}
+
 /// Point a project's stored data at another folder, keeping its storage ID.
-/// Returns false when nothing is stored for the old folder in this role.
+/// Unless forced, a folder with none of the project's files is not accepted.
 pub fn relocate_project(
     app: &ServiceContext,
     from: &str,
     to: &str,
     role: ProjectRole,
-) -> Result<bool, String> {
-    relocate_project_in_roots(&app.data_dir, from, to, role)
+    force: bool,
+) -> Result<Relocation, String> {
+    relocate_and_record_in_roots(&app.data_dir, from, to, role, force)
+}
+
+fn relocate_and_record_in_roots(
+    app_data_dir: &Path,
+    from: &str,
+    to: &str,
+    role: ProjectRole,
+    force: bool,
+) -> Result<Relocation, String> {
+    let (outcome, moved, source, target) =
+        relocate_project_in_roots(app_data_dir, from, to, role, force)?;
+    // The move is done; a history that cannot take the note must not undo it.
+    if outcome == Relocation::Moved && role == ProjectRole::Author {
+        for id in moved {
+            let history = app_data_dir
+                .join(PROJECTS_DIR_NAME)
+                .join(id)
+                .join("history.git");
+            if let Err(error) = crate::history::record_folder_change(&history, &source, &target) {
+                eprintln!("[history] Folder change was not recorded: {error}");
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Files the project is known to contain: its latest snapshot as Author, or
+/// the papers its reviews use as Reviewer.
+fn known_project_files(data_dir: &Path, role: ProjectRole) -> Vec<PathBuf> {
+    if role == ProjectRole::Author {
+        return crate::history::latest_snapshot_paths(&data_dir.join("history.git"));
+    }
+    let Ok(reviews) = fs::read_dir(data_dir.join("reviews")) else {
+        return Vec::new();
+    };
+    reviews
+        .flatten()
+        .filter_map(|review| fs::read(review.path().join("review.json")).ok())
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter_map(|review| review["mainPdf"].as_str().map(PathBuf::from))
+        .collect()
 }
 
 fn relocate_project_in_roots(
@@ -128,7 +180,8 @@ fn relocate_project_in_roots(
     from: &str,
     to: &str,
     role: ProjectRole,
-) -> Result<bool, String> {
+    force: bool,
+) -> Result<(Relocation, Vec<String>, String, String), String> {
     let _guard = REGISTRY_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
@@ -161,41 +214,61 @@ fn relocate_project_in_roots(
     {
         return Err("That folder is already a project in this role".into());
     }
-    let mut moved = Vec::new();
-    for entry in &mut registry.projects {
-        if entry.role != role {
-            continue;
-        }
-        for path in &mut entry.paths {
-            if *path == source {
-                *path = target.clone();
-                moved.push(entry.id.clone());
-            }
-        }
-    }
-    if moved.is_empty() {
+    let moved = registry
+        .projects
+        .iter()
+        .filter(|entry| entry.role == role && entry.paths.contains(&source))
+        .map(|entry| entry.id.clone())
+        .collect::<Vec<_>>();
+    // A renamed or moved folder still has some of the project's files. One with
+    // none of them is probably another project, so it needs a deliberate choice.
+    let known = moved
+        .iter()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .flat_map(|id| known_project_files(&app_data_dir.join(PROJECTS_DIR_NAME).join(id), role))
+        .collect::<Vec<_>>();
+    let mismatch = !force
+        && !known.is_empty()
+        && !known
+            .iter()
+            .any(|file| Path::new(&target).join(file).exists());
+    if moved.is_empty() || mismatch {
         if repaired {
             write_json(&registry_path, &registry)?;
         }
-        return Ok(false);
+        let outcome = if mismatch {
+            Relocation::Mismatch
+        } else {
+            Relocation::NothingStored
+        };
+        return Ok((outcome, Vec::new(), source, target));
+    }
+    for entry in &mut registry.projects {
+        if entry.role == role {
+            for path in &mut entry.paths {
+                if *path == source {
+                    *path = target.clone();
+                }
+            }
+        }
     }
     write_json(&registry_path, &registry)?;
     // Opening the project rewrites this too; doing it now keeps Storage from
     // listing the old folder as a second location.
-    for id in moved {
-        let data_dir = app_data_dir.join(PROJECTS_DIR_NAME).join(&id);
-        if uuid::Uuid::parse_str(&id).is_err() || !data_dir.is_dir() {
+    for id in &moved {
+        let data_dir = app_data_dir.join(PROJECTS_DIR_NAME).join(id);
+        if uuid::Uuid::parse_str(id).is_err() || !data_dir.is_dir() {
             continue;
         }
         let metadata = ProjectMetadata {
             version: STORAGE_SCHEMA_VERSION,
-            project_id: &id,
+            project_id: id,
             current_path: &target,
             role,
         };
         write_json(&data_dir.join(PROJECT_METADATA_FILE_NAME), &metadata)?;
     }
-    Ok(true)
+    Ok((Relocation::Moved, moved, source, target))
 }
 
 /// Best effort only: cache cleanup must not fail project opening or acceptance.
@@ -792,6 +865,125 @@ mod tests {
     }
 
     #[test]
+    fn relocating_to_a_folder_without_the_project_files_needs_force_and_is_recorded() {
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let cache = temp.path().join("cache");
+        let old = temp.path().join("old");
+        let renamed = temp.path().join("renamed");
+        let other = temp.path().join("other");
+        for folder in [&old, &renamed, &other] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let path = |folder: &Path| folder.to_str().unwrap().to_string();
+        fs::write(old.join("main.tex"), "paper").unwrap();
+        fs::write(renamed.join("main.tex"), "paper, edited elsewhere").unwrap();
+        fs::write(other.join("thesis.tex"), "another project").unwrap();
+        let author = resolve_project_storage_in_roots(&data, &cache, &path(&old)).unwrap();
+
+        // The project's latest snapshot records main.tex.
+        let repo = Repository::init_bare(&author.history_dir).unwrap();
+        let blob = repo.blob(b"paper").unwrap();
+        let mut builder = repo.treebuilder(None).unwrap();
+        builder.insert("main.tex", blob, 0o100644).unwrap();
+        let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+        let signature = Signature::now("Catalex", "test@catalex.local").unwrap();
+        repo.commit(Some("HEAD"), &signature, &signature, "[manual] Saved", &tree, &[])
+            .unwrap();
+        let messages = || {
+            let mut walk = repo.revwalk().unwrap();
+            walk.push_head().unwrap();
+            walk.map(|oid| {
+                repo.find_commit(oid.unwrap())
+                    .unwrap()
+                    .message()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+        };
+        let relocate = |to: &Path, force| {
+            relocate_and_record_in_roots(&data, &path(&old), &path(to), ProjectRole::Author, force)
+        };
+
+        // A folder with none of its files is left alone until it is confirmed.
+        assert_eq!(relocate(&other, false).unwrap(), Relocation::Mismatch);
+        assert_eq!(
+            resolve_project_storage_in_roots(&data, &cache, &path(&old))
+                .unwrap()
+                .project_id,
+            author.project_id
+        );
+        assert_eq!(messages(), vec!["[manual] Saved"]);
+
+        // A renamed folder still has main.tex and is accepted without asking.
+        assert_eq!(relocate(&renamed, false).unwrap(), Relocation::Moved);
+        let history = messages();
+        assert_eq!(history.len(), 2);
+        assert!(history[0].starts_with("[folder] Folder changed from "));
+        assert!(history[0].ends_with(&format!(
+            " to {}",
+            fs::canonicalize(&renamed).unwrap().to_str().unwrap()
+        )));
+        // The note changes no files.
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.tree_id(), tree.id());
+
+        // Forcing accepts the unrelated folder.
+        assert_eq!(
+            relocate_and_record_in_roots(
+                &data,
+                &path(&renamed),
+                &path(&other),
+                ProjectRole::Author,
+                true
+            )
+            .unwrap(),
+            Relocation::Moved
+        );
+        assert_eq!(
+            resolve_project_storage_in_roots(&data, &cache, &path(&other))
+                .unwrap()
+                .project_id,
+            author.project_id
+        );
+    }
+
+    #[test]
+    fn relocating_a_reviewer_project_compares_the_papers_its_reviews_use() {
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let cache = temp.path().join("cache");
+        let old = temp.path().join("old");
+        let renamed = temp.path().join("renamed");
+        let other = temp.path().join("other");
+        for folder in [&old, &renamed, &other] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let path = |folder: &Path| folder.to_str().unwrap().to_string();
+        fs::write(renamed.join("paper.pdf"), "the reviewed paper").unwrap();
+        fs::write(other.join("thesis.pdf"), "another paper").unwrap();
+        let reviewer =
+            resolve_role_storage_in_roots(&data, &cache, &path(&old), ProjectRole::Reviewer)
+                .unwrap();
+        let review = reviewer.data_dir.join("reviews").join("first");
+        fs::create_dir_all(&review).unwrap();
+        fs::write(review.join("review.json"), br#"{"mainPdf":"paper.pdf"}"#).unwrap();
+
+        let relocate = |to: &Path| {
+            relocate_and_record_in_roots(&data, &path(&old), &path(to), ProjectRole::Reviewer, false)
+        };
+        assert_eq!(relocate(&other).unwrap(), Relocation::Mismatch);
+        assert_eq!(relocate(&renamed).unwrap(), Relocation::Moved);
+        assert_eq!(
+            resolve_role_storage_in_roots(&data, &cache, &path(&renamed), ProjectRole::Reviewer)
+                .unwrap()
+                .project_id,
+            reviewer.project_id
+        );
+    }
+
+    #[test]
     fn relocating_keeps_one_role_storage_and_refuses_taken_folders() {
         let temp = TempDir::new().unwrap();
         let data = temp.path().join("data");
@@ -811,7 +1003,7 @@ mod tests {
         fs::write(author.data_dir.join("keep"), b"author history").unwrap();
 
         let relocate = |from: &Path, to: &Path, role| {
-            relocate_project_in_roots(&data, &path(from), &path(to), role)
+            relocate_and_record_in_roots(&data, &path(from), &path(to), role, false)
         };
         assert!(relocate(&old, &taken, ProjectRole::Author)
             .unwrap_err()
@@ -821,15 +1013,25 @@ mod tests {
             .contains("different folder"));
         assert!(relocate(&old, &temp.path().join("missing"), ProjectRole::Author).is_err());
         // Nothing is stored for a folder that was never opened.
-        assert!(!relocate(&temp.path().join("never"), &new, ProjectRole::Author).unwrap());
+        assert_eq!(
+            relocate(&temp.path().join("never"), &new, ProjectRole::Author).unwrap(),
+            Relocation::NothingStored
+        );
 
         // The folder was renamed outside the app, so the old path is gone.
         fs::remove_dir(&new).unwrap();
         let old_canonical = fs::canonicalize(&old).unwrap();
         fs::rename(&old, &new).unwrap();
-        assert!(
-            relocate_project_in_roots(&data, old_canonical.to_str().unwrap(), &path(&new), ProjectRole::Author)
-                .unwrap()
+        assert_eq!(
+            relocate_and_record_in_roots(
+                &data,
+                old_canonical.to_str().unwrap(),
+                &path(&new),
+                ProjectRole::Author,
+                false
+            )
+            .unwrap(),
+            Relocation::Moved
         );
         let moved = resolve_project_storage_in_roots(&data, &cache, &path(&new)).unwrap();
         assert_eq!(moved.project_id, author.project_id);

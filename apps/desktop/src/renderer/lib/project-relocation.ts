@@ -12,8 +12,15 @@ export async function relocateProject(
   from: string,
   role: ProjectRole,
   to: string,
-) {
-  await invoke("desktop:project:relocate", { from, to, role });
+  /** Accept a folder that has none of the project's files. */
+  force = false,
+): Promise<"moved" | "mismatch"> {
+  const { status } = await invoke<{ status: string }>(
+    "desktop:project:relocate",
+    { from, to, role, force },
+  );
+  // Nothing was changed; the caller asks before trying again with force.
+  if (status === "mismatch") return "mismatch";
   useSettingsStore.setState((state) => ({
     workspacePreferencesByProject: copyProjectEntry(
       state.workspacePreferencesByProject,
@@ -46,4 +53,5 @@ export async function relocateProject(
     syncedCollections: copyProjectEntry(state.syncedCollections, from, to),
   }));
   useProjectStore.getState().relocateRecentProject(from, role, to);
+  return "moved";
 }

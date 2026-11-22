@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Show **Folder not found** in Projects for a project whose folder was renamed, moved or deleted outside the app, checked when Welcome appears and when the window regains focus. Selecting it opens **Configure Project** to choose where the folder is now, instead of failing to open.
+- Ask before pointing a project at a folder that has none of its files, and record each folder change as an entry in Rewind.
 - Keep Reviewer projects recognised after another Catalex version has rewritten the project registry without roles. Each project's own saved role now decides, so the earlier reviews for a folder open again instead of a new empty Reviewer project being created, and **Settings → Storage** lists every project instead of stopping at "Project role does not match its storage registry". Extra Reviewer projects already created for one folder are marked **Duplicate** there.
 - Leaving a Reviewer project now returns to Welcome with the same transition as an Author project, and opening one hands off from its row in the same way.
 - Configure a project from **Actions** in Projects: change its name or its folder, and see its role and stored data, with a link that opens that project in **Settings → Storage**. Changing the folder keeps the project's history, chats, comments and reviews, for a folder renamed or moved outside the app. The name is an alias: the folder is not renamed, and the Author and Reviewer projects for one folder have separate names. The window title and **Settings → Storage** show the same name.

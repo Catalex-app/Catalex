@@ -37,6 +37,8 @@ export function ProjectConfigureDialog({
     role?: ProjectRole;
     /** Open in a window; its folder cannot change until it is closed. */
     occupied?: boolean;
+    /** Its folder no longer exists, for example after being renamed. */
+    missing?: boolean;
   } | null;
   onClose: () => void;
 }) {
@@ -47,6 +49,8 @@ export function ProjectConfigureDialog({
   const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The chosen folder has none of the project's files; Save asks once more.
+  const [mismatch, setMismatch] = useState(false);
   const [stored, setStored] = useState<StoredData>({ state: "loading" });
   const role = projectRole(project?.role);
 
@@ -55,6 +59,7 @@ export function ProjectConfigureDialog({
     setName(project.name);
     setFolder(project.path);
     setError(null);
+    setMismatch(false);
     setStored({ state: "loading" });
     let cancelled = false;
     // Listing with only this folder marks its stored projects as recent, which
@@ -82,6 +87,8 @@ export function ProjectConfigureDialog({
     };
   }, [project]);
 
+  const folderMissing = !!project?.missing && folder === project.path;
+
   const chooseFolder = async () => {
     const selected = await open({
       directory: true,
@@ -91,17 +98,25 @@ export function ProjectConfigureDialog({
     if (typeof selected === "string") {
       setFolder(selected);
       setError(null);
+      setMismatch(false);
     }
   };
 
   const save = async () => {
-    if (!project || busy) return;
+    // Nothing can be saved against a folder that is gone.
+    if (!project || busy || folderMissing) return;
     setBusy(true);
     setError(null);
     try {
       // Stored data moves with the project before its entry is updated.
-      if (folder !== project.path)
-        await relocateProject(project.path, role, folder);
+      if (
+        folder !== project.path &&
+        (await relocateProject(project.path, role, folder, mismatch)) ===
+          "mismatch"
+      ) {
+        setMismatch(true);
+        return;
+      }
       renameRecentProject(folder, project.role, name);
       onClose();
     } catch (failure) {
@@ -168,7 +183,10 @@ export function ProjectConfigureDialog({
               id="project-configure-folder"
               value={folder}
               readOnly
-              className={`${fieldClass} min-w-0 flex-1 font-mono text-xs`}
+              // Struck through while it still names the folder that is gone.
+              className={`${fieldClass} min-w-0 flex-1 font-mono text-xs ${
+                folderMissing ? "text-muted-foreground line-through" : ""
+              }`}
             />
             <Button
               type="button"
@@ -181,6 +199,15 @@ export function ProjectConfigureDialog({
               Choose
             </Button>
           </div>
+          {mismatch ? (
+            <p
+              className="text-orange-600 text-xs dark:text-orange-400"
+              role="alert"
+            >
+              Notice: This folder has none of the files this project previously
+              had.
+            </p>
+          ) : null}
         </div>
 
         <div className="space-y-2">
@@ -260,10 +287,10 @@ export function ProjectConfigureDialog({
           <Button
             type="button"
             className="rounded-lg"
-            disabled={busy}
+            disabled={busy || folderMissing}
             onClick={() => void save()}
           >
-            {busy ? "Saving..." : "Save"}
+            {busy ? "Saving..." : mismatch ? "Save Anyway" : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -900,7 +900,21 @@ test("configures a project: name, role, folder and stored data", async ({
         const target = (args as { to?: string } | undefined)?.to;
         if (target === "/tmp/papers/taken")
           throw new Error("That folder is already a project in this role");
-        return command === "open_settings_window" ? null : { moved: true };
+        if (command === "open_settings_window") return null;
+        // An unrelated folder is reported back until the move is forced.
+        const forced = (args as { force?: boolean }).force === true;
+        return {
+          status:
+            target === "/tmp/papers/unrelated" && !forced
+              ? "mismatch"
+              : "moved",
+        };
+      }
+      if (command === "desktop:project:missing") {
+        const paths = (args as { paths: string[] }).paths;
+        const gone = (window as Window & { __missingFolders?: string[] })
+          .__missingFolders;
+        return paths.filter((folder) => gone?.includes(folder));
       }
       if (command === "plugin:dialog|open")
         return (window as Window & { __nextFolder?: string }).__nextFolder;
@@ -1009,9 +1023,38 @@ test("configures a project: name, role, folder and stored data", async ({
     "already a project in this role",
   );
   await expect(authorRow).toContainText("/tmp/papers/iclr-2027");
+
+  // A folder with none of the project's files asks once more before moving.
+  await pickFolder("/tmp/papers/unrelated");
+  await dialog.getByRole("button", { name: "Choose" }).click();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "This folder has none of the files this project previously had.",
+  );
+  await expect(
+    dialog.getByRole("button", { name: "Save Anyway" }),
+  ).toBeVisible();
+  // The question sits under the folder it is about, above Details.
+  const questionBox = await dialog.getByRole("alert").boundingBox();
+  const folderBox = await folderField.boundingBox();
+  const detailsBox = await details.boundingBox();
+  expect(questionBox!.y).toBeGreaterThan(folderBox!.y + folderBox!.height);
+  expect(questionBox!.y + questionBox!.height).toBeLessThan(detailsBox!.y);
+  await expect(authorRow).toContainText("/tmp/papers/iclr-2027");
+  expect((await relocations()).at(-1)).toMatchObject({
+    args: { to: "/tmp/papers/unrelated", force: false },
+  });
+  await page.waitForTimeout(250);
+  await page.screenshot({
+    path: "test-results/project-configure-mismatch.png",
+    fullPage: true,
+  });
+  // Choosing another folder withdraws the question.
   await pickFolder("/tmp/papers/iclr-2027-renamed");
   await dialog.getByRole("button", { name: "Choose" }).click();
   await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeVisible();
   await page.waitForTimeout(250);
   await page.screenshot({
     path: "test-results/project-configure-folder.png",
@@ -1025,6 +1068,7 @@ test("configures a project: name, role, folder and stored data", async ({
       from: "/tmp/papers/iclr-2027",
       to: "/tmp/papers/iclr-2027-renamed",
       role: "author",
+      force: false,
     },
   });
   // Only the Author project moved; the Reviewer project keeps the old folder.
@@ -1083,6 +1127,119 @@ test("configures a project: name, role, folder and stored data", async ({
     path: "test-results/projects-configure-action.png",
     fullPage: true,
   });
+});
+
+test("marks a project whose folder is gone and locates it from Configure Project", async ({
+  page,
+}) => {
+  await openWelcome(page);
+  await page.evaluate(async () => {
+    const { ensureDesktopBrowserMocks } = await import(
+      "/src/renderer/dev/desktop-browser-mocks.ts"
+    );
+    ensureDesktopBrowserMocks();
+    type Internals = {
+      invoke: (command: string, args?: unknown, options?: unknown) => unknown;
+    };
+    const internals = (window as Window & { __TAURI_INTERNALS__: Internals })
+      .__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    const state = {
+      missing: ["/tmp/papers/renamed-outside"],
+      forced: [] as boolean[],
+    };
+    Object.assign(window, { __folderState: state });
+    internals.invoke = async (command, args, options) => {
+      const record = (args ?? {}) as Record<string, unknown>;
+      if (command === "desktop:project:missing")
+        return (record.paths as string[]).filter((folder) =>
+          state.missing.includes(folder),
+        );
+      if (command === "plugin:dialog|open") return "/tmp/papers/new-place";
+      if (command === "desktop:project:relocate") {
+        state.forced.push(record.force === true);
+        // The second try, after "Save Anyway", is forced and goes through.
+        return { status: record.force === true ? "moved" : "mismatch" };
+      }
+      if (command === "desktop:storage:list") return { projects: [] };
+      return original(command, args, options);
+    };
+    const { useProjectStore } = await import(
+      "/src/renderer/stores/project-store.ts"
+    );
+    const store = useProjectStore.getState();
+    store.addRecentProject("/tmp/papers/still-here");
+    store.addRecentProject("/tmp/papers/renamed-outside", "author", "Thesis");
+  });
+  const gone = page.locator(
+    '[data-project-path="/tmp/papers/renamed-outside"]',
+  );
+  const present = page.locator('[data-project-path="/tmp/papers/still-here"]');
+  await expect(gone).toContainText("Folder not found");
+  await expect(gone).toHaveAttribute("data-missing", "true");
+  await expect(present).not.toContainText("Folder not found");
+  // Only the label is highlighted; the Configure action looks like any other.
+  const configureColor = (row: typeof gone) =>
+    row
+      .getByRole("button", { name: /^Configure / })
+      .evaluate((button) => getComputedStyle(button).color);
+  const notFoundColor = await gone
+    .getByText("Folder not found")
+    .evaluate((text) => getComputedStyle(text).color);
+  expect(await configureColor(gone)).toBe(await configureColor(present));
+  expect(await configureColor(gone)).not.toBe(notFoundColor);
+  await page.screenshot({
+    path: "test-results/projects-folder-not-found.png",
+    fullPage: true,
+  });
+
+  // Its title opens Configure Project instead of failing to open.
+  await gone.getByRole("button", { name: "Thesis" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Configure Project" });
+  // The missing folder is struck through, and Save waits until another folder
+  // is chosen.
+  const missingFolder = dialog.getByLabel("Folder", { exact: true });
+  const choose = dialog.getByRole("button", { name: "Choose" });
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(missingFolder).toHaveValue("/tmp/papers/renamed-outside");
+  await expect(missingFolder).toHaveCSS("text-decoration-line", "line-through");
+  await expect(dialog.getByText(/Folder not found/)).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Name", { exact: true }).press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.waitForTimeout(250);
+  await page.screenshot({
+    path: "test-results/project-configure-missing.png",
+    fullPage: true,
+  });
+  await choose.click();
+  await expect(missingFolder).toHaveValue("/tmp/papers/new-place");
+  await expect(missingFolder).toHaveCSS("text-decoration-line", "none");
+  await expect(save).toBeEnabled();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await dialog.getByRole("button", { name: "Save Anyway" }).click();
+  await expect(dialog).toBeHidden();
+  expect(
+    await page.evaluate(
+      () =>
+        (window as Window & { __folderState?: { forced: boolean[] } })
+          .__folderState?.forced,
+    ),
+  ).toEqual([false, true]);
+
+  // The project keeps its name at the new folder and is no longer marked.
+  const moved = page.locator('[data-project-path="/tmp/papers/new-place"]');
+  await expect(moved).toContainText("Thesis");
+  await expect(moved).not.toContainText("Folder not found");
+
+  // The check runs again when the window regains focus.
+  await page.evaluate(() => {
+    (
+      window as Window & { __folderState?: { missing: string[] } }
+    ).__folderState!.missing.push("/tmp/papers/still-here");
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(present).toContainText("Folder not found");
 });
 
 test("a folder dropped on Welcome opens the popup with that folder", async ({
