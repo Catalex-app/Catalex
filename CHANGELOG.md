@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Review several files in a Reviewer project, such as the paper, its appendix and its supplementary material. A new review opens the **Files to Review** popup to add files with a searchable **Add file** box and drag them into order; the first is the main paper and carries a **Main** tag. In Guided, the file list shows only these files, the main file first, with **Configure files** pinned at the bottom to change or reorder them later, which was not possible for the single main PDF before. Guided assistance still reads the main paper only.
+- Limit the width of the title-bar file list so long paths are cut short, and inset its dividers like those of other menus.
 - Show **Folder not found** in Projects for a project whose folder was renamed, moved or deleted outside the app, checked when Welcome appears and when the window regains focus. Selecting it opens **Configure Project** to choose where the folder is now, instead of failing to open.
 - Ask before pointing a project at a folder that has none of its files, and record each folder change as an entry in Rewind.
 - Keep Reviewer projects recognised after another Catalex version has rewritten the project registry without roles. Each project's own saved role now decides, so the earlier reviews for a folder open again instead of a new empty Reviewer project being created, and **Settings → Storage** lists every project instead of stopping at "Project role does not match its storage registry". Extra Reviewer projects already created for one folder are marked **Duplicate** there.

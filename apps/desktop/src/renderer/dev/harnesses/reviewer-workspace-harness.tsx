@@ -29,6 +29,15 @@ export function ReviewerWorkspaceHarness() {
       demo: new URLSearchParams(window.location.search).get("demo") === "all",
     });
     window.__reviewerHarness = fixture;
+    const query = new URLSearchParams(window.location.search);
+    // `?many` reviews thirty long-named files, to check lists that overflow.
+    const many = query.has("many")
+      ? Array.from(
+          { length: 30 },
+          (_, index) =>
+            `supplementary/extra_ablations_router_sparsity_sweep_and_seed_variance_v${index + 1}.pdf`,
+        )
+      : [];
     const project: ReviewerProject = {
       id: "reviewer-project-fixture",
       role: "reviewer",
@@ -37,9 +46,9 @@ export function ReviewerWorkspaceHarness() {
         version: 1,
         reviewerProjectId: "reviewer-project-fixture",
         revision: 0,
-        mainPdf: new URLSearchParams(window.location.search).has("choose")
-          ? null
-          : "paper.pdf",
+        ...(query.has("choose")
+          ? { mainPdf: null, files: [] }
+          : { mainPdf: "paper.pdf", files: ["paper.pdf", ...many] }),
       },
     };
     let evidenceRevision = 0;
@@ -108,11 +117,12 @@ export function ReviewerWorkspaceHarness() {
         return fixture.export((args as { kind: "review" | "trace" }).kind);
       if (command === "desktop:reviewer:context")
         return { projectRoot: PROJECT_ROOT, project };
-      if (command === "select_review_main_pdf") {
-        const { mainPdf } = args as { mainPdf: string };
+      if (command === "set_review_files") {
+        const { files } = args as { files: string[] };
         project.review = {
           ...project.review,
-          mainPdf,
+          mainPdf: files[0],
+          files,
           revision: project.review.revision + 1,
         };
         return project.review;
@@ -130,21 +140,26 @@ export function ReviewerWorkspaceHarness() {
     useDocumentStore.setState({
       projectRoot: PROJECT_ROOT,
       projectRole: "reviewer",
-      files: ["paper.pdf", "supplement.pdf", "notes.md", "appendix.md"].map(
-        (name) => ({
-          id: name,
-          name,
-          relativePath: name,
-          absolutePath: `${PROJECT_ROOT}/${name}`,
-          type: name.endsWith(".pdf") ? "pdf" : "other",
-          ...(name === "notes.md"
-            ? { content: "# Supporting notes\n\nA document with a preview." }
-            : name === "appendix.md"
-              ? { content: "# Appendix\n\nA second document with a preview." }
-              : {}),
-          isDirty: false,
-        }),
-      ),
+      files: [
+        "paper.pdf",
+        "supplement.pdf",
+        "proofs.pdf",
+        "notes.md",
+        "appendix.md",
+        ...many,
+      ].map((name) => ({
+        id: name,
+        name,
+        relativePath: name,
+        absolutePath: `${PROJECT_ROOT}/${name}`,
+        type: name.endsWith(".pdf") ? "pdf" : "other",
+        ...(name === "notes.md"
+          ? { content: "# Supporting notes\n\nA document with a preview." }
+          : name === "appendix.md"
+            ? { content: "# Appendix\n\nA second document with a preview." }
+            : {}),
+        isDirty: false,
+      })),
       folders: [],
       activeFileId: "paper.pdf",
       openFileIds: ["paper.pdf"],

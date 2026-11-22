@@ -416,7 +416,7 @@ fn storage(app: &ServiceContext) -> Result<(PathBuf, Binding), String> {
     let pdf = binding
         .main_pdf
         .as_deref()
-        .ok_or("Choose the main PDF before starting the review")?;
+        .ok_or("Choose the files to review before starting the review")?;
     let path = std::path::Path::new(pdf);
     if pdf.is_empty()
         || pdf.contains(['\\', ':'])
@@ -439,7 +439,7 @@ pub(crate) fn bound_review(app: &ServiceContext) -> Result<(String, String), Str
         binding.id,
         binding
             .main_pdf
-            .ok_or("Choose the main PDF before starting the review")?,
+            .ok_or("Choose the files to review before starting the review")?,
     ))
 }
 
@@ -502,13 +502,17 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     }
     if workflow.review_id != binding.id
         || workflow.reviewer_project_id != binding.reviewer_project_id
-        || binding.main_pdf.as_deref() != Some(workflow.main_pdf.as_str())
     {
-        return Err("Saved workflow belongs to a different review or main paper".into());
+        return Err("Saved workflow belongs to a different review".into());
     }
+    // The review owns its files. When their order changes the main paper, the
+    // workflow follows; earlier citations keep the file they were made on.
+    let main_pdf = binding.main_pdf.clone().ok_or("Missing main PDF")?;
+    let rebound = workflow.main_pdf != main_pdf;
+    workflow.main_pdf = main_pdf;
     let upgraded = workflow.restore_conversations();
     workflow.validate()?;
-    if upgraded {
+    if upgraded || rebound {
         save(&path, &workflow)?;
     }
     Ok((path, workflow))
@@ -2838,13 +2842,35 @@ mod tests {
         let mut value: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
         value["mainPdf"] = Value::Null;
         fs::write(&binding, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(load(&app).unwrap_err().contains("Choose the main PDF"));
+        assert!(load(&app).unwrap_err().contains("Choose the files to review"));
         assert!(!app
             .data_dir
             .parent()
             .unwrap()
             .join("workflow.json")
             .exists());
+    }
+
+    #[test]
+    fn workflow_follows_the_review_when_its_main_paper_changes() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let point = add(&app, &mut state, Step::Summary, "Saved summary");
+        let root = app.data_dir.parent().unwrap();
+        let binding = root.join("review.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
+        value["mainPdf"] = json!("appendix.pdf");
+        value["files"] = json!(["appendix.pdf", "paper.pdf"]);
+        fs::write(&binding, serde_json::to_vec(&value).unwrap()).unwrap();
+        let reloaded = load(&app).unwrap();
+        assert_eq!(reloaded.main_pdf, "appendix.pdf");
+        // Earlier work is kept, and following the review is not an edit.
+        assert_eq!(reloaded.revision, state.revision);
+        assert_eq!(reloaded.find_point(&point).unwrap().1.id, point);
+        let saved: Value =
+            serde_json::from_slice(&fs::read(root.join("workflow.json")).unwrap()).unwrap();
+        assert_eq!(saved["mainPdf"], "appendix.pdf");
+        assert_eq!(load(&app).unwrap().main_pdf, "appendix.pdf");
     }
 
     #[test]

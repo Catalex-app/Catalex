@@ -217,9 +217,8 @@ fn decode(mut metadata: Value, documents: &BTreeMap<String, String>) -> Result<W
 fn check_binding(workflow: &Workflow, binding: &Binding) -> Result<(), String> {
     if workflow.review_id != binding.id
         || workflow.reviewer_project_id != binding.reviewer_project_id
-        || Some(workflow.main_pdf.as_str()) != binding.main_pdf.as_deref()
     {
-        return Err("Saved workflow belongs to a different review or main paper".into());
+        return Err("Saved workflow belongs to a different review".into());
     }
     Ok(())
 }
@@ -280,7 +279,6 @@ pub(super) fn recover(path: &Path, binding: &Binding) -> Result<(), String> {
         }
         if current["reviewId"].as_str() != Some(binding.id.as_str())
             || current["reviewerProjectId"].as_str() != Some(binding.reviewer_project_id.as_str())
-            || current["mainPdf"].as_str() != binding.main_pdf.as_deref()
         {
             return Err("Pending save does not match the saved review".into());
         }

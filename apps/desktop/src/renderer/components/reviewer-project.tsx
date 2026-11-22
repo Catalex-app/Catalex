@@ -65,7 +65,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ListIcon, PanelRightIcon } from "lucide-react";
+import { ListIcon, PanelRightIcon, Settings2Icon } from "lucide-react";
 import { Panel, type ImperativePanelGroupHandle } from "react-resizable-panels";
 import {
   useWorkspaceLayoutAnimation,
@@ -74,10 +74,8 @@ import {
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
-import {
-  selectReviewMainPdf,
-  type ReviewerProject,
-} from "@/lib/reviewer-project";
+import { setReviewFiles, type ReviewerProject } from "@/lib/reviewer-project";
+import { ReviewFilesDialog } from "@/components/review-files-dialog";
 import { useDocumentStore } from "@/stores/document-store";
 import { createFileListSelector } from "@/lib/file-selectors";
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
@@ -115,13 +113,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Hint } from "@/components/ui/tooltip";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 
 const reviewerWorkspaceModes = [
   { id: "guided", label: "Guided" },
@@ -161,7 +152,7 @@ export function ReviewerProjectScreen({
     Record<string, WorkspaceContentMode>
   >({});
   const [context, setContext] = useState<ReviewerContext | null>(null);
-  const [selection, setSelection] = useState("");
+  const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [loadedPdf, setLoadedPdf] = useState<{
     file: string;
     source: PdfSource;
@@ -583,6 +574,8 @@ export function ReviewerProjectScreen({
         documents.setActiveFile(savedFileId);
       }
       setContext(next);
+      // A new review starts by choosing what to review.
+      setFilesDialogOpen(next.project.review.files.length === 0);
       setWorkspaceMode(
         localStorage.getItem(
           `catalex-reviewer-workspace:${next.project.id}`,
@@ -686,6 +679,50 @@ export function ReviewerProjectScreen({
 
   const activeFile = files.find((file) => file.relativePath === viewing);
   const pdfs = files.filter((file) => file.type === "pdf");
+  const reviewPaths = context?.project.review.files ?? [];
+  // Guided lists the main file, then the other files under review in their
+  // order, then the viewed file when it is supporting material opened from
+  // the sidebar.
+  const reviewFiles = reviewPaths.flatMap((path) => {
+    const file = files.find((item) => item.relativePath === path);
+    return file ? [file] : [];
+  });
+  // A missing main paper leaves its group out instead of promoting another file.
+  const mainPath = context?.project.review.mainPdf;
+  const guidedFileGroups = [
+    {
+      label: "Main file",
+      files: reviewFiles.filter((file) => file.relativePath === mainPath),
+    },
+    {
+      label: "Other files",
+      files: reviewFiles.filter((file) => file.relativePath !== mainPath),
+    },
+    {
+      label: "Viewed file",
+      files:
+        activeFile && !reviewFiles.includes(activeFile) ? [activeFile] : [],
+    },
+  ].filter((group) => group.files.length > 0);
+  const saveReviewFiles = async (paths: string[]) => {
+    if (!context) return;
+    const review = await setReviewFiles(
+      context.projectRoot,
+      context.project.review,
+      paths,
+    );
+    setContext({ ...context, project: { ...context.project, review } });
+    // Show the main paper after the first choice, or when the viewed file
+    // left the review.
+    if (
+      !reviewPaths.length ||
+      (reviewPaths.includes(viewing) && !review.files.includes(viewing))
+    ) {
+      const main = files.find((file) => file.relativePath === review.mainPdf);
+      if (main) useDocumentStore.getState().setActiveFile(main.id);
+    }
+  };
+  const reviewFilesBusy = busy || !!workflow.running || !!workflow.acting;
   const markdownDocument = isMarkdownPath(activeFile?.relativePath ?? "");
   const csvDocument = activeFile?.type === "csv";
   const splitDocument =
@@ -1015,9 +1052,23 @@ export function ReviewerProjectScreen({
                       <div className="@container/file-switcher w-[280px] min-w-0 shrink overflow-hidden">
                         <WorkspaceFileSwitcher
                           fileId={activeFile?.id}
-                          files={files}
-                          groups={fileGroups}
+                          files={
+                            freeform
+                              ? files
+                              : guidedFileGroups.flatMap((group) => group.files)
+                          }
+                          groups={freeform ? fileGroups : guidedFileGroups}
                           label="Viewed file"
+                          action={
+                            freeform
+                              ? undefined
+                              : {
+                                  label: "Configure files",
+                                  icon: Settings2Icon,
+                                  disabled: !context || reviewFilesBusy,
+                                  onSelect: () => setFilesDialogOpen(true),
+                                }
+                          }
                           onSelect={selectFile}
                         />
                       </div>
@@ -1381,16 +1432,18 @@ export function ReviewerProjectScreen({
                         canCollapseSidebarSection(value) ? !value : value,
                       )
                     }
-                    renderFileBadge={(file) =>
-                      file.relativePath === context?.project.review.mainPdf ? (
+                    renderFileBadge={(file) => {
+                      // Files under review show their place in its order.
+                      const order = reviewPaths.indexOf(file.relativePath);
+                      return order < 0 ? null : (
                         <Badge
                           variant="secondary"
-                          className="px-1 py-0 text-[10px]"
+                          className="px-1 py-0 text-[10px] tabular-nums"
                         >
-                          Main
+                          {order === 0 ? "Main" : order + 1}
                         </Badge>
-                      ) : null
-                    }
+                      );
+                    }}
                   />
                 </SidebarSectionFrame>
                 <SidebarSectionFrame
@@ -1450,78 +1503,36 @@ export function ReviewerProjectScreen({
   const choosePaper = context && !context.project.review.mainPdf && (
     <WorkspacePanel className="flex min-h-0 flex-1 flex-col">
       <section className="m-auto flex max-w-sm flex-col items-start gap-4 p-6">
-        <h1 className="font-medium">Choose the main paper</h1>
-        <p className="text-muted-foreground text-sm">
-          Other files remain supporting material.
-        </p>
-        {pdfs.length ? (
-          <Select
-            value={selection}
-            onValueChange={setSelection}
-            disabled={busy}
-          >
-            <SelectTrigger aria-label="Main PDF" className="w-64">
-              <SelectValue placeholder="Main PDF" />
-            </SelectTrigger>
-            <SelectContent>
-              {pdfs.map((file) => (
-                <SelectItem key={file.id} value={file.relativePath}>
-                  {file.relativePath}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : (
-          <p className="text-muted-foreground text-sm">
-            No PDF files in this project.
-          </p>
-        )}
-        <Button
-          disabled={!selection || busy}
-          onClick={async () => {
-            setBusy(true);
-            setError(null);
-            try {
-              const review = await selectReviewMainPdf(
-                context.projectRoot,
-                context.project.review,
-                selection,
-              );
-              setContext({
-                ...context,
-                project: { ...context.project, review },
-              });
-              const mainFile = pdfs.find(
-                (file) => file.relativePath === review.mainPdf,
-              );
-              if (mainFile)
-                useDocumentStore.getState().setActiveFile(mainFile.id);
-            } catch (error) {
-              setError(String(error));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? "Opening…" : "Open paper"}
+        <h1 className="font-medium">Choose the files to review</h1>
+        <Button disabled={busy} onClick={() => setFilesDialogOpen(true)}>
+          Choose files
         </Button>
       </section>
     </WorkspacePanel>
   );
   return (
-    <ReviewerWorkflowPanel
-      controller={workflow}
-      chatDisplay={{
-        mode: chatDisplayMode,
-        height: drawerHeight,
-        onChange: changeChatDisplay,
-      }}
-      chatHidden={freeform}
-      expansion={panelExpansion("reviewer-review", "Review")}
-      setup={discussion ?? (choosePaper || undefined)}
-      reviewEvidence={annotations.evidence}
-      onShowEvidence={annotations.showEvidence}
-      renderWorkspace={renderWorkspace}
-    />
+    <>
+      <ReviewFilesDialog
+        open={filesDialogOpen && !!context}
+        pdfs={pdfs.map((file) => file.relativePath)}
+        selected={reviewPaths}
+        onSave={saveReviewFiles}
+        onClose={() => setFilesDialogOpen(false)}
+      />
+      <ReviewerWorkflowPanel
+        controller={workflow}
+        chatDisplay={{
+          mode: chatDisplayMode,
+          height: drawerHeight,
+          onChange: changeChatDisplay,
+        }}
+        chatHidden={freeform}
+        expansion={panelExpansion("reviewer-review", "Review")}
+        setup={discussion ?? (choosePaper || undefined)}
+        reviewEvidence={annotations.evidence}
+        onShowEvidence={annotations.showEvidence}
+        renderWorkspace={renderWorkspace}
+      />
+    </>
   );
 }

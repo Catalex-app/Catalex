@@ -171,7 +171,18 @@ fn known_project_files(data_dir: &Path, role: ProjectRole) -> Vec<PathBuf> {
         .flatten()
         .filter_map(|review| fs::read(review.path().join("review.json")).ok())
         .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .filter_map(|review| review["mainPdf"].as_str().map(PathBuf::from))
+        .flat_map(|review| {
+            // Reviews saved before several files could be chosen hold only
+            // their main PDF.
+            let files: Vec<PathBuf> = review["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&review["mainPdf"]))
+                .filter_map(|file| file.as_str().map(PathBuf::from))
+                .collect();
+            files
+        })
         .collect()
 }
 

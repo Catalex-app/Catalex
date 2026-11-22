@@ -200,7 +200,8 @@ export function useWorkspaceFileGroups(
 
 function WorkspaceFileOption({ file }: { file: FileListEntry }) {
   return (
-    <SelectItem value={file.id}>
+    // The text may shrink, so a long path is cut short at the list's width.
+    <SelectItem value={file.id} className="*:[span]:last:min-w-0">
       <div className="flex min-w-0 items-center gap-2">
         {getWorkspaceChatFileIcon(file)}
         <span className="truncate">{file.relativePath}</span>
@@ -209,11 +210,15 @@ function WorkspaceFileOption({ file }: { file: FileListEntry }) {
   );
 }
 
+/** Never a file ID: file IDs are project paths or generated identifiers. */
+const FILE_SWITCHER_ACTION = "\0file-switcher-action";
+
 export function WorkspaceFileSwitcher({
   fileId,
   files,
   groups,
   label,
+  action,
   onSelect,
 }: {
   fileId?: string;
@@ -221,23 +226,56 @@ export function WorkspaceFileSwitcher({
   /** Labelled sections, such as recent files above the remaining files. */
   groups?: readonly WorkspaceFileGroup[];
   label?: string;
+  /** A command kept in view below the files, such as configuring the list. */
+  action?: {
+    label: string;
+    icon: ComponentType<{ className?: string }>;
+    disabled?: boolean;
+    onSelect: () => void;
+  };
   onSelect: (fileId: string) => void;
 }) {
   const selectedPath = files.find((file) => file.id === fileId)?.relativePath;
+  const ActionIcon = action?.icon;
   return (
-    <Select value={fileId || undefined} onValueChange={onSelect}>
+    <Select
+      value={fileId || undefined}
+      onValueChange={(value) => {
+        if (value === FILE_SWITCHER_ACTION) action?.onSelect();
+        else onSelect(value);
+      }}
+    >
       <Hint content={selectedPath}>
         {/* 106px leaves 40px for text beside both icons and their spacing. */}
         <SelectTrigger
           size="sm"
           aria-label={label ?? "Choose file"}
-          disabled={!!label && files.length === 0}
+          disabled={!!label && files.length === 0 && !action}
           className={WORKSPACE_FILE_SWITCHER_CLASS_NAME}
         >
           <SelectValue placeholder="Choose file" />
         </SelectTrigger>
       </Hint>
-      <SelectContent position="popper" align="start" sideOffset={1}>
+      <SelectContent
+        position="popper"
+        align="start"
+        sideOffset={1}
+        className="max-w-[min(22.5rem,calc(100vw-1rem))]"
+        footer={
+          action && ActionIcon ? (
+            <SelectItem
+              value={FILE_SWITCHER_ACTION}
+              disabled={action.disabled}
+              data-file-switcher-action
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ActionIcon className="size-4 shrink-0" />
+                <span className="truncate">{action.label}</span>
+              </div>
+            </SelectItem>
+          ) : undefined
+        }
+      >
         {groups
           ? groups.map((group, index) => (
               <SelectGroup key={group.label} aria-label={group.label}>

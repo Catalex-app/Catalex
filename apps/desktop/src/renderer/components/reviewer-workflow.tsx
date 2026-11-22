@@ -140,7 +140,7 @@ export function ReviewerWorkflowNavigation({
       <p className="px-2 text-muted-foreground text-xs">
         {controller.loading
           ? "Loading review…"
-          : "Choose the main paper to begin"}
+          : "Choose the files to review to begin"}
       </p>
     );
   const current = REVIEW_STEPS.findIndex(
@@ -1222,7 +1222,7 @@ export function ReviewerWorkflowPanel({
         header: () => null,
         composer: () => (
           <p className="p-2 text-muted-foreground text-sm">
-            Choose the main paper to start a review chat.
+            Choose the files to review to start a review chat.
           </p>
         ),
         messages: null,

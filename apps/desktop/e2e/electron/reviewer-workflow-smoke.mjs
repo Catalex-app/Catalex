@@ -275,11 +275,9 @@ async function checkPointStageControls(stage, label) {
 }
 
 async function selectMainPaper() {
-  await reviewer.getByRole("combobox", { name: "Main PDF" }).click();
-  await reviewer
-    .getByRole("option", { name: "paper.pdf", exact: true })
-    .click();
-  await button("Open paper").click();
+  const reviewFiles = reviewer.getByRole("dialog", { name: "Files to Review" });
+  // The project's only PDF is already the main paper.
+  await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
   await stepVisible("summary");
 }
 

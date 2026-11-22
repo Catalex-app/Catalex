@@ -5,9 +5,11 @@ Issue: Catalex-app/Catalex-tasks#340. Storage foundation: #341; role isolation:
 
 ## Agreed starting point
 
-A folder opened as a reviewer project has one review and one explicitly selected
-main PDF. Other files are supporting material. Opening a supporting file must not
-switch the review, its discussion, or its progress. Author and reviewer modes
+A folder opened as a reviewer project has one review and an explicitly chosen,
+ordered list of PDFs to review, such as the paper, its appendix and its
+supplementary material (#432). The first file is the main paper. Other files
+are supporting material. Opening a supporting file must not switch the review,
+its discussion, or its progress. Author and reviewer modes
 must keep their chats and annotations separate even for the same source folder.
 
 The review has a UUID independent of both the project and PDF path. Future
@@ -66,12 +68,22 @@ creating a new review. Existing review IDs, workflow, comments and runtime files
 move together; author data stays in place. This is an on-demand compatibility
 path, not a startup rewrite of all projects.
 
-`select_review_main_pdf(projectRoot, reviewId, expectedRevision, mainPdf)` binds
-an existing project-relative PDF. The service checks project ownership and the
-saved revision before updating. A stale save fails rather than overwriting a
-newer selection. Repeating the current selection is idempotent. Binding a
-different PDF is deliberately unsupported until replacement/version rules are
-defined. Reopening retains the selected path even if the file is missing.
+`set_review_files(projectRoot, reviewId, expectedRevision, files)` replaces the
+ordered files under review with existing project-relative PDFs: at least one,
+at most 100, none twice. `review.json` saves them as `files`, and `mainPdf` is
+always the first. A record saved before several files could be chosen has only
+`mainPdf` and is read as that one file; it is rewritten when the list changes.
+The service checks project ownership and the saved revision before updating. A
+stale save fails rather than overwriting a newer selection. Repeating the
+current list is idempotent. Reopening retains the saved paths even if a file is
+missing. A missing file already in the list can be kept, moved or removed, but
+not added back once removed.
+
+Reordering can change the main paper. The workflow's `mainPdf` follows the
+review on its next load without counting as an edit; written points,
+discussions and decisions are kept. Comments and citations keep the file, page
+and PDF revision they were made on. Guided assistance reads the main paper
+only, so later turns use the new first file.
 
 Writes use the existing atomic file replacement helper. One service-wide lock
 serializes reviewer creation and selection across windows. Corrupt, missing,
@@ -136,18 +148,36 @@ roles in both the inventory and confirmation. Remove stored data for a reviewer
 project deletes its entire private data/cache directories, including every review,
 documents, deliberation, scores, comments and agent worktrees. The source folder,
 source Git repository, author project data, application settings and registry
-identity remain. Reopening creates a new default review and asks for a main PDF.
+identity remain. Reopening creates a new default review and asks for its files.
 Storage maintenance requires the project closed in every window and prevents
 opening it during cleanup. Author storage containing old nested reviewer records
 is still protected from full author cleanup.
 
 ## Workspace and deliberation
 
+A review without files opens the **Files to Review** popup. It lists only the
+files under review, in order. The first is the main paper: its row carries a
+Main tag and a line separates it from the rows below. **Add file** searches the
+project's remaining PDFs by name or folder and appends the chosen one, so
+adding never moves another file; a project with a single PDF starts with it as
+the main paper. Each row has a grip to drag it (the arrow keys move it one
+place) and a remove button. Moving a file to the top makes it the main paper.
+Rows show the file name before its folder. Closing the popup without saving leaves a
+**Choose files** card in its place. In Guided, the title-bar file list shows only the files under review: the
+main file, a divider, then the other files in their order. A supporting file
+opened from the sidebar is listed after another divider while it is viewed. The
+list has a width limit, and a **Configure files** row stays in view at its
+bottom while the files scroll; it reopens the popup and is unavailable while
+assistance is running. Saving shows the main
+paper after the first choice, or when the viewed file left the review. The
+sidebar Files section still lists every project file and badges the files under
+review with Main or their position. Freeform keeps the full file list.
+
 Guided shows the selected file on the left and a stack of review cards on the
 right. The title bar above the stack shows the active review stage and its
 navigation controls. Each stage supplies its own cards: text stages and the
 generated outputs use one editor card, an assessment dimension uses a rating
-card above its rationale editor card, and Set scales and main-paper selection
+card above its rationale editor card, and Set scales and choosing files
 use one card each. The last stage card fills the remaining height. The review
 chat is always the bottom card, in its Nano, Mini or Half size, and its session
 controls live in that card. Cards share the workspace panel surface and the

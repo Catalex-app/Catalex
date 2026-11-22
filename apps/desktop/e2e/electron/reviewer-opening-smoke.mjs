@@ -227,19 +227,18 @@ try {
       .count(),
     0,
   );
-  await reviewer
-    .getByRole("heading", { name: "Choose the main paper" })
-    .waitFor({ state: "visible" });
+  // A new review opens the Files to Review popup.
+  const reviewFiles = reviewer.getByRole("dialog", { name: "Files to Review" });
+  await reviewFiles.waitFor({ state: "visible" });
   await reviewer.screenshot({
-    path: path.join(output, "choose-main-paper.png"),
+    path: path.join(output, "choose-review-files.png"),
   });
-  await reviewer.getByRole("combobox", { name: "Main PDF" }).click();
+  await reviewFiles.getByRole("combobox", { name: "Add file" }).click();
   await reviewer
     .getByRole("option", { name: "paper.pdf", exact: true })
     .click();
-  await reviewer
-    .getByRole("button", { name: "Open paper", exact: true })
-    .click();
+  await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
+  await reviewFiles.waitFor({ state: "hidden" });
   await paperVisible(reviewer);
   await reviewer
     .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
@@ -850,15 +849,28 @@ try {
       .title,
     "Review discussion",
   );
+  // Guided lists only the files under review; supporting files open from
+  // the sidebar without joining the review.
   await reviewer
     .getByRole("combobox", { name: "Viewed file", exact: true })
     .click();
   await reviewer
-    .getByRole("option", { name: "supplement.pdf", exact: true })
-    .click();
+    .getByRole("option", { name: "paper.pdf", exact: true })
+    .waitFor({ state: "visible" });
   assert.equal(
-    (await rpc(reviewer, "desktop:reviewer:context")).project.review.mainPdf,
-    "paper.pdf",
+    await reviewer
+      .getByRole("option", { name: "supplement.pdf", exact: true })
+      .count(),
+    0,
+  );
+  await reviewer.keyboard.press("Escape");
+  await reviewer
+    .getByRole("complementary", { name: "Review sidebar" })
+    .getByRole("button", { name: "supplement.pdf", exact: true })
+    .click();
+  assert.deepEqual(
+    (await rpc(reviewer, "desktop:reviewer:context")).project.review.files,
+    ["paper.pdf"],
   );
   const beforeHome = await nativeWindows();
   await reviewer

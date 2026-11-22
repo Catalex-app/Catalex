@@ -2,6 +2,7 @@ import * as React from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 
+import { popupSeparatorClassName } from "./popup-surface";
 import { cn } from "@/lib/utils";
 
 function Select({
@@ -53,14 +54,20 @@ function SelectContent({
   children,
   position = "item-aligned",
   align = "center",
+  footer,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentProps<typeof SelectPrimitive.Content> & {
+  /** Items kept in view below the list while the list scrolls. */
+  footer?: React.ReactNode;
+}) {
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         data-slot="select-content"
         className={cn(
-          "app-scrollbar popup-glass popup-motion relative z-50 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-y-auto overflow-x-hidden rounded-md border border-[color:var(--popup-surface-border,var(--border))] bg-[var(--popup-surface-background,var(--popover))] text-popover-foreground shadow-[0_0_0_transparent,var(--popup-surface-shadow,var(--shadow-md))]",
+          "app-scrollbar popup-glass popup-motion relative z-50 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden rounded-md border border-[color:var(--popup-surface-border,var(--border))] bg-[var(--popup-surface-background,var(--popover))] text-popover-foreground shadow-[0_0_0_transparent,var(--popup-surface-shadow,var(--shadow-md))]",
+          // With a footer the list scrolls inside the popup instead.
+          footer ? "overflow-y-hidden" : "overflow-y-auto",
           position === "popper" &&
             "data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=bottom]:translate-y-1 data-[side=top]:-translate-y-1",
           className,
@@ -80,6 +87,16 @@ function SelectContent({
           {children}
         </SelectPrimitive.Viewport>
         <SelectScrollDownButton />
+        {footer ? (
+          <div data-slot="select-footer" className="shrink-0 px-1 pb-1">
+            {/* The list's own bottom padding is the space above this line. */}
+            <div
+              role="presentation"
+              className={cn(popupSeparatorClassName, "mt-0")}
+            />
+            {footer}
+          </div>
+        ) : null}
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   );
@@ -132,7 +149,8 @@ function SelectSeparator({
   return (
     <SelectPrimitive.Separator
       data-slot="select-separator"
-      className={cn("pointer-events-none -mx-1 my-1 h-px bg-border", className)}
+      // Inset like the dividers of menus and popovers.
+      className={cn("pointer-events-none", popupSeparatorClassName, className)}
       {...props}
     />
   );

@@ -1,13 +1,15 @@
 import { invoke } from "@/lib/desktop/core";
 
-/** Review identity is independent of its source folder and selected PDF. */
+/** Review identity is independent of its source folder and selected files. */
 export interface ReviewRecord {
   version: 1;
   id: string;
   reviewerProjectId: string;
   revision: number;
-  /** Project-relative path; null until the reviewer chooses the paper. */
+  /** The first of `files`; null until the reviewer chooses them. */
   mainPdf: string | null;
+  /** Ordered project-relative PDFs under review. */
+  files: string[];
 }
 
 export interface ReviewerProject {
@@ -20,16 +22,16 @@ export function openReviewerProject(projectRoot: string) {
   return invoke<ReviewerProject>("open_reviewer_project", { projectRoot });
 }
 
-/** Binding is explicit and permanent for this initial single-review workflow. */
-export function selectReviewMainPdf(
+/** Replaces the files under review; the first becomes the main paper. */
+export function setReviewFiles(
   projectRoot: string,
   review: ReviewRecord,
-  mainPdf: string,
+  files: string[],
 ) {
-  return invoke<ReviewRecord>("select_review_main_pdf", {
+  return invoke<ReviewRecord>("set_review_files", {
     projectRoot,
     reviewId: review.id,
     expectedRevision: review.revision,
-    mainPdf,
+    files,
   });
 }

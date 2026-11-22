@@ -25,8 +25,16 @@ pub struct ReviewRecord {
     id: String,
     reviewer_project_id: String,
     revision: u64,
+    /// The main paper: always the first of `files`.
     main_pdf: Option<String>,
+    /// Ordered project-relative PDFs under review. Records saved before
+    /// several files could be chosen hold only `main_pdf`.
+    #[serde(default)]
+    files: Vec<String>,
 }
+
+/// More files than any review needs; bounds the saved record.
+const MAX_REVIEW_FILES: usize = 100;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -125,6 +133,7 @@ impl ReviewerStorage {
                     reviewer_project_id: manifest.id.clone(),
                     revision: 0,
                     main_pdf: None,
+                    files: Vec::new(),
                 };
                 // Publish the pointer last. An interrupted creation may leave
                 // an orphan, but never an acknowledged project missing its review.
@@ -142,18 +151,28 @@ impl ReviewerStorage {
         if manifest.id != self.project_id {
             return Err("Reviewer identity does not match its registered project".into());
         }
-        let review = read_json::<ReviewRecord>(&self.review_path(&manifest.default_review_id)?)?
-            .ok_or("Saved review is missing; refusing to replace it")?;
+        let mut review =
+            read_json::<ReviewRecord>(&self.review_path(&manifest.default_review_id)?)?
+                .ok_or("Saved review is missing; refusing to replace it")?;
         if review.version != VERSION {
             return Err("Unsupported review version".into());
         }
         if review.id != manifest.default_review_id || review.reviewer_project_id != manifest.id {
             return Err("Saved review identity does not match its reviewer project".into());
         }
-        // Do not require the selected PDF to still exist: reopening must retain
+        // Do not require the selected PDFs to still exist: reopening must retain
         // review identity and let the UI report a missing/renamed source file.
-        if let Some(pdf) = &review.main_pdf {
+        if review.files.is_empty() {
+            review.files = review.main_pdf.iter().cloned().collect();
+        }
+        if review.files.first() != review.main_pdf.as_ref() {
+            return Err("Saved review files do not start with its main PDF".into());
+        }
+        for (index, pdf) in review.files.iter().enumerate() {
             validate_relative_pdf(pdf)?;
+            if review.files[..index].contains(pdf) {
+                return Err("Saved review lists a file twice".into());
+            }
         }
         Ok(ReviewerProject {
             id: manifest.id,
@@ -162,11 +181,11 @@ impl ReviewerStorage {
         })
     }
 
-    fn select_pdf(
+    fn set_files(
         &self,
         review_id: &str,
         expected_revision: u64,
-        main_pdf: &str,
+        files: &[String],
     ) -> Result<ReviewRecord, String> {
         let mut review = self.open()?.review;
         if review.id != review_id {
@@ -175,44 +194,67 @@ impl ReviewerStorage {
         if review.revision != expected_revision {
             return Err("Review changed in another window; reopen it before saving".into());
         }
-        validate_relative_pdf(main_pdf)?;
-        let selected = fs::canonicalize(self.source.join(main_pdf))
-            .map_err(|e| format!("Cannot open main PDF: {e}"))?;
-        if !selected.starts_with(&self.source) || !selected.is_file() {
-            return Err("Main PDF must be a file inside the source project".into());
+        if files.is_empty() {
+            return Err("Choose at least one file to review".into());
         }
-        // Store a canonical relative path, so internal symlink aliases cannot
-        // accidentally rebind a review. Never follow a symlink outside the source.
-        let relative = selected
-            .strip_prefix(&self.source)
-            .map_err(|e| e.to_string())?
-            .to_str()
-            .ok_or("Main PDF path is not valid UTF-8")?
-            .replace('\\', "/");
-        validate_relative_pdf(&relative)?;
-        if let Some(existing) = &review.main_pdf {
-            if existing == &relative {
-                return Ok(review);
+        if files.len() > MAX_REVIEW_FILES {
+            return Err(format!(
+                "A review can have at most {MAX_REVIEW_FILES} files"
+            ));
+        }
+        let mut selected: Vec<String> = Vec::with_capacity(files.len());
+        for file in files {
+            validate_relative_pdf(file)?;
+            // A file already under review stays as saved, so the list can be
+            // reordered or trimmed while one of its files is missing.
+            let relative = if review.files.contains(file) {
+                file.clone()
+            } else {
+                self.checked_pdf(file)?
+            };
+            if selected.contains(&relative) {
+                return Err(format!("{relative} is listed twice"));
             }
-            return Err(
-                "This review already has a main PDF; replacing it is not supported yet".into(),
-            );
+            selected.push(relative);
         }
-        let mut header = [0; 5];
-        use std::io::Read;
-        fs::File::open(&selected)
-            .and_then(|mut file| file.read_exact(&mut header))
-            .map_err(|e| format!("Cannot read main PDF: {e}"))?;
-        if &header != b"%PDF-" {
-            return Err("Selected file is not a PDF".into());
+        if selected == review.files {
+            return Ok(review);
         }
-        review.main_pdf = Some(relative);
+        review.main_pdf = selected.first().cloned();
+        review.files = selected;
         review.revision = review
             .revision
             .checked_add(1)
             .ok_or("Review revision overflow")?;
         write_json(&self.review_path(&review.id)?, &review)?;
         Ok(review)
+    }
+
+    /// The canonical project-relative path of an existing PDF in the source.
+    fn checked_pdf(&self, file: &str) -> Result<String, String> {
+        let selected = fs::canonicalize(self.source.join(file))
+            .map_err(|e| format!("Cannot open {file}: {e}"))?;
+        if !selected.starts_with(&self.source) || !selected.is_file() {
+            return Err(format!("{file} must be a file inside the source project"));
+        }
+        // Store a canonical relative path, so internal symlink aliases cannot
+        // list one file twice. Never follow a symlink outside the source.
+        let relative = selected
+            .strip_prefix(&self.source)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("Review file path is not valid UTF-8")?
+            .replace('\\', "/");
+        validate_relative_pdf(&relative)?;
+        let mut header = [0; 5];
+        use std::io::Read;
+        fs::File::open(&selected)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .map_err(|e| format!("Cannot read {file}: {e}"))?;
+        if &header != b"%PDF-" {
+            return Err(format!("{file} is not a PDF"));
+        }
+        Ok(relative)
     }
 }
 
@@ -230,7 +272,7 @@ fn validate_relative_pdf(value: &str) -> Result<(), String> {
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
     {
-        return Err("Main PDF must be a project-relative .pdf path".into());
+        return Err("Review files must be project-relative .pdf paths".into());
     }
     Ok(())
 }
@@ -262,20 +304,21 @@ pub fn open_reviewer_project(
     ReviewerStorage::resolve(&app, &project_root)?.open()
 }
 
-pub fn select_review_main_pdf(
+/// Replaces the ordered files under review; the first is the main paper.
+pub fn set_review_files(
     app: ServiceContext,
     project_root: String,
     review_id: String,
     expected_revision: u64,
-    main_pdf: String,
+    files: Vec<String>,
 ) -> Result<ReviewRecord, String> {
     let _guard = REVIEWER_LOCK
         .lock()
         .map_err(|_| "Reviewer storage lock is poisoned")?;
-    ReviewerStorage::resolve(&app, &project_root)?.select_pdf(
+    ReviewerStorage::resolve(&app, &project_root)?.set_files(
         &review_id,
         expected_revision,
-        &main_pdf,
+        &files,
     )
 }
 
@@ -300,6 +343,16 @@ mod tests {
             questions: Default::default(),
             zotero: Default::default(),
         })
+    }
+
+    fn select(
+        context: ServiceContext,
+        root: String,
+        review_id: String,
+        expected_revision: u64,
+        file: &str,
+    ) -> Result<ReviewRecord, String> {
+        set_review_files(context, root, review_id, expected_revision, vec![file.into()])
     }
 
     fn fixture() -> (tempfile::TempDir, ServiceContext, String) {
@@ -333,7 +386,7 @@ mod tests {
             .iter()
             .any(|entry| entry["id"] == first.id && entry["role"] == "reviewer"));
         assert_eq!(first.review.main_pdf, None);
-        let selected = select_review_main_pdf(
+        let selected = select(
             context,
             root.clone(),
             first.review.id,
@@ -371,6 +424,7 @@ mod tests {
             reviewer_project_id: id.clone(),
             revision: 3,
             main_pdf: Some("paper.pdf".into()),
+            files: vec!["paper.pdf".into()],
         };
         write_json(&review.join("review.json"), &saved).unwrap();
         fs::write(review.join("workflow.json"), b"retained workflow").unwrap();
@@ -404,7 +458,7 @@ mod tests {
     fn stale_window_and_other_project_cannot_change_review() {
         let (temp, context, root) = fixture();
         let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
-        let selected = select_review_main_pdf(
+        let selected = select(
             context.clone(),
             root.clone(),
             first.review.id.clone(),
@@ -412,7 +466,7 @@ mod tests {
             "paper.pdf".into(),
         )
         .unwrap();
-        assert!(select_review_main_pdf(
+        assert!(select(
             context.clone(),
             root.clone(),
             first.review.id.clone(),
@@ -422,7 +476,7 @@ mod tests {
         .unwrap_err()
         .contains("another window"));
         assert_eq!(
-            select_review_main_pdf(
+            select(
                 context.clone(),
                 root.clone(),
                 first.review.id.clone(),
@@ -434,7 +488,7 @@ mod tests {
         );
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
-        assert!(select_review_main_pdf(
+        assert!(select(
             context.clone(),
             other.to_str().unwrap().into(),
             first.review.id.clone(),
@@ -466,7 +520,7 @@ mod tests {
             "nested/../../paper.pdf",
         ] {
             assert!(
-                select_review_main_pdf(
+                select(
                     context.clone(),
                     root.clone(),
                     first.review.id.clone(),
@@ -484,33 +538,118 @@ mod tests {
     }
 
     #[test]
-    fn missing_main_pdf_is_retained_and_never_silently_replaced() {
+    fn missing_review_file_is_retained_until_the_list_drops_it() {
         let (_temp, context, root) = fixture();
+        let source = Path::new(&root);
+        fs::write(source.join("appendix.pdf"), b"%PDF-1.7\nfixture").unwrap();
         let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
-        let selected = select_review_main_pdf(
+        let id = first.review.id.clone();
+        let files = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let selected = set_review_files(
             context.clone(),
             root.clone(),
-            first.review.id.clone(),
+            id.clone(),
             0,
-            "paper.pdf".into(),
+            files(&["paper.pdf", "appendix.pdf"]),
         )
         .unwrap();
-        fs::rename(
-            Path::new(&root).join("paper.pdf"),
-            Path::new(&root).join("renamed.pdf"),
-        )
-        .unwrap();
+        assert_eq!(selected.main_pdf.as_deref(), Some("paper.pdf"));
+        fs::rename(source.join("paper.pdf"), source.join("renamed.pdf")).unwrap();
         assert_eq!(
             open_reviewer_project(context.clone(), root.clone())
                 .unwrap()
                 .review,
             selected
         );
-        assert!(
-            select_review_main_pdf(context, root, first.review.id, 1, "renamed.pdf".into())
-                .unwrap_err()
-                .contains("already has a main PDF")
+        // The missing file may move within the list; the first is the main paper.
+        let reordered = set_review_files(
+            context.clone(),
+            root.clone(),
+            id.clone(),
+            1,
+            files(&["appendix.pdf", "paper.pdf"]),
+        )
+        .unwrap();
+        assert_eq!(reordered.files, ["appendix.pdf", "paper.pdf"]);
+        assert_eq!(reordered.main_pdf.as_deref(), Some("appendix.pdf"));
+        assert_eq!(reordered.revision, 2);
+        let replaced = set_review_files(
+            context.clone(),
+            root.clone(),
+            id.clone(),
+            2,
+            files(&["renamed.pdf", "appendix.pdf"]),
+        )
+        .unwrap();
+        assert_eq!(replaced.files, ["renamed.pdf", "appendix.pdf"]);
+        // Once dropped, a missing file cannot be added again.
+        assert!(set_review_files(
+            context.clone(),
+            root.clone(),
+            id.clone(),
+            3,
+            files(&["renamed.pdf", "paper.pdf"]),
+        )
+        .unwrap_err()
+        .contains("Cannot open paper.pdf"));
+        assert_eq!(
+            open_reviewer_project(context, root).unwrap().review,
+            replaced
         );
+    }
+
+    #[test]
+    fn empty_duplicate_and_oversized_lists_do_not_change_review() {
+        let (_temp, context, root) = fixture();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        let set = |files: Vec<String>| {
+            set_review_files(context.clone(), root.clone(), first.review.id.clone(), 0, files)
+        };
+        assert!(set(vec![]).unwrap_err().contains("at least one"));
+        assert!(set(vec!["paper.pdf".into(), "paper.pdf".into()])
+            .unwrap_err()
+            .contains("listed twice"));
+        assert!(set(vec!["paper.pdf".into(); MAX_REVIEW_FILES + 1])
+            .unwrap_err()
+            .contains("at most"));
+        assert_eq!(
+            open_reviewer_project(context.clone(), root.clone())
+                .unwrap()
+                .review,
+            first.review
+        );
+    }
+
+    #[test]
+    fn review_saved_with_only_a_main_pdf_lists_it_as_its_one_file() {
+        let (_temp, context, root) = fixture();
+        let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        let storage = ReviewerStorage::resolve(&context, &root).unwrap();
+        let record = storage.review_path(&first.review.id).unwrap();
+        write_json(
+            &record,
+            &serde_json::json!({
+                "version": 1, "id": first.review.id, "reviewerProjectId": first.id,
+                "revision": 4, "mainPdf": "paper.pdf"
+            }),
+        )
+        .unwrap();
+        let saved = fs::read(&record).unwrap();
+        let opened = open_reviewer_project(context.clone(), root.clone()).unwrap();
+        assert_eq!(opened.review.files, ["paper.pdf"]);
+        // Opening only reads; the record is rewritten when the list changes.
+        assert_eq!(fs::read(&record).unwrap(), saved);
+        write_json(
+            &record,
+            &serde_json::json!({
+                "version": 1, "id": first.review.id, "reviewerProjectId": first.id,
+                "revision": 4, "mainPdf": "paper.pdf", "files": ["other.pdf", "paper.pdf"]
+            }),
+        )
+        .unwrap();
+        assert!(open_reviewer_project(context, root)
+            .unwrap_err()
+            .contains("main PDF"));
     }
 
     #[test]
@@ -555,7 +694,7 @@ mod tests {
         let outside = temp.path().join("outside.pdf");
         fs::write(&outside, b"%PDF-1.7\nfixture").unwrap();
         symlink(outside, Path::new(&root).join("escape.pdf")).unwrap();
-        assert!(select_review_main_pdf(
+        assert!(select(
             context.clone(),
             root.clone(),
             first.review.id.clone(),
@@ -569,7 +708,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            select_review_main_pdf(context, root, first.review.id, 0, "internal.pdf".into())
+            select(context, root, first.review.id, 0, "internal.pdf".into())
                 .unwrap()
                 .main_pdf
                 .as_deref(),

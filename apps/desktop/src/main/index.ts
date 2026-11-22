@@ -68,6 +68,7 @@ interface ReviewerWindowContext {
       reviewerProjectId: string;
       revision: number;
       mainPdf: string | null;
+      files: string[];
     };
   };
   dataDir: string;

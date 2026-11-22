@@ -1004,13 +1004,13 @@ async fn dispatch(
                 argument(&args, "projectRoot")?,
             ))
         }),
-        "select_review_main_pdf" => tokio::task::block_in_place(|| {
-            result(reviewer_project::select_review_main_pdf(
+        "set_review_files" => tokio::task::block_in_place(|| {
+            result(reviewer_project::set_review_files(
                 service.clone(),
                 argument(&args, "projectRoot")?,
                 argument(&args, "reviewId")?,
                 argument(&args, "expectedRevision")?,
-                argument(&args, "mainPdf")?,
+                argument(&args, "files")?,
             ))
         }),
         "prepare_project_storage" => tokio::task::block_in_place(|| {
@@ -1146,7 +1146,7 @@ pub async fn run() -> Result<(), String> {
                 eprintln!("Service task failed: {error}");
             }
         }
-        let service = if matches!(request.command.as_str(), "open_reviewer_project" | "select_review_main_pdf") {
+        let service = if matches!(request.command.as_str(), "open_reviewer_project" | "set_review_files") {
             service.clone()
         } else {
             reviewer_services.get(&request.window_id).unwrap_or(&service).clone()

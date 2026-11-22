@@ -95,7 +95,7 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
         json!({"projectRoot":source}),
     );
     let review_id = &registered["result"]["project"]["review"]["id"];
-    let bound = service.request(2, "reviewer", "select_review_main_pdf", json!({"projectRoot":source,"reviewId":review_id,"expectedRevision":0,"mainPdf":"paper.pdf"}));
+    let bound = service.request(2, "reviewer", "set_review_files", json!({"projectRoot":source,"reviewId":review_id,"expectedRevision":0,"files":["paper.pdf"]}));
     assert!(bound.get("result").is_some(), "{bound}");
     let denied = service.request(
         3,
@@ -280,10 +280,10 @@ fn review_identity_and_pdf_survive_process_restart_and_window_conflicts() {
     let project = &opened["result"];
     assert!(project["id"].is_string(), "{opened}");
     let review_id = &project["review"]["id"];
-    let binding = json!({"projectRoot": source, "reviewId": review_id, "expectedRevision": 0, "mainPdf": "paper.pdf"});
-    let saved = first.request(2, "reviewer", "select_review_main_pdf", binding.clone());
+    let binding = json!({"projectRoot": source, "reviewId": review_id, "expectedRevision": 0, "files": ["paper.pdf"]});
+    let saved = first.request(2, "reviewer", "set_review_files", binding.clone());
     assert_eq!(saved["result"]["mainPdf"], "paper.pdf", "{saved}");
-    let stale = first.request(3, "other-window", "select_review_main_pdf", binding);
+    let stale = first.request(3, "other-window", "set_review_files", binding);
     assert!(stale["error"].as_str().unwrap().contains("another window"));
     // An abrupt stop after acknowledgement must not lose the saved binding.
     drop(first);
