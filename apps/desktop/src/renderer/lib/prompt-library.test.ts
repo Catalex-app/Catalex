@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_REVIEWER_PROMPTS,
+  resolvePromptCatalog,
+} from "../../prompt-library";
+import {
   DEFAULT_PROMPT_LIBRARY,
   visiblePromptLibrary,
   normalizePromptLibrary,
@@ -390,5 +394,30 @@ describe("release prompt library", () => {
     ]);
     expect(saved).toEqual(before);
     expect(visiblePromptLibrary([])).toEqual(DEFAULT_PROMPT_LIBRARY);
+  });
+
+  it("keeps the Guided prompt order, stage membership, and saved preferences", () => {
+    expect(
+      DEFAULT_REVIEWER_PROMPTS.map(({ id, stages }) => [id, stages]),
+    ).toEqual([
+      ["reviewer.summary.check", ["summary"]],
+      [
+        "reviewer.feedback",
+        ["strongPoints", "weakPoints", "questions", "feedback"],
+      ],
+      ["reviewer.split", ["strongPoints", "weakPoints", "questions"]],
+      ["reviewer.suggest", ["strongPoints", "weakPoints", "questions"]],
+      [
+        "reviewer.retry",
+        ["strongPoints", "weakPoints", "questions", "feedback"],
+      ],
+    ]);
+    const [check, feedback, split, suggest, retry] = DEFAULT_REVIEWER_PROMPTS;
+    expect(
+      resolvePromptCatalog("reviewer", [
+        { id: retry.id, enabled: false },
+        { id: suggest.id, enabled: true },
+      ]),
+    ).toEqual([{ ...retry, enabled: false }, suggest, check, feedback, split]);
   });
 });

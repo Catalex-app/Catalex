@@ -72,9 +72,9 @@ pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<Str
     match role.unwrap_or("author") {
         "author" => Ok(text.to_string()),
         // Freeform chats start from the same session text with read-only tools;
-        // Guided requests append this response format to the Reviewer instructions.
+        // Guided requests append stage guidance and the response format.
         "reviewer" => Ok(format!(
-            "Freeform chats (read-only tools):\n\n{text}\n\nGuided requests, after your Reviewer instructions:\n\n{}",
+            "Freeform chats (read-only tools):\n\n{text}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
             crate::reviewer_agent::RESPONSE_PROTOCOL
         )),
         other => Err(format!("Unknown project role: {other}")),
@@ -102,13 +102,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_show_the_text_each_provider_gets() {
+    fn settings_show_author_and_reviewer_instructions() {
         assert_eq!(app_instructions("claude", None).unwrap(), system_prompt(Provider::Claude));
         assert_eq!(app_instructions("codex", Some("author")).unwrap(), system_prompt(Provider::Codex));
         assert_eq!(app_instructions("pi", None).unwrap(), system_prompt(Provider::Pi));
         assert!(app_instructions("other", None).is_err());
         let reviewer = app_instructions("claude", Some("reviewer")).unwrap();
         assert!(reviewer.contains(system_prompt(Provider::Claude)));
+        assert!(reviewer.contains("instructions for the current stage"));
         assert!(reviewer.contains(crate::reviewer_agent::RESPONSE_PROTOCOL));
         assert!(app_instructions("claude", Some("editor")).is_err());
     }

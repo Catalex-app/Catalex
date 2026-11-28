@@ -1,3 +1,9 @@
+import {
+  REVIEW_GUIDANCE_STAGES,
+  type ReviewerPromptAction,
+  type ReviewStep,
+} from "./reviewer-guidance";
+
 export const PROMPT_ICON_NAMES = [
   "spell-check",
   "pencil",
@@ -278,77 +284,30 @@ export function resolvePromptIcon(
 }
 
 export type PromptMode = "author" | "reviewer";
-export type ReviewPromptStage =
-  | "summary"
-  | "strongPoints"
-  | "weakPoints"
-  | "questions"
-  | "feedback"
-  | "assessment"
-  | "review";
-export type ReviewerPromptAction =
-  | "check-summary"
-  | "feedback"
-  | "split"
-  | "suggest"
-  | "retry";
-const pointStages: ReviewPromptStage[] = [
-  "strongPoints",
-  "weakPoints",
-  "questions",
-  "feedback",
-];
+export type ReviewPromptStage = ReviewStep;
+export type { ReviewerPromptAction } from "./reviewer-guidance";
+
+const reviewerPrompts = new Map<
+  string,
+  LibraryPrompt & { stages: ReviewPromptStage[] }
+>();
+for (const stage of REVIEW_GUIDANCE_STAGES) {
+  for (const prompt of stage.prompts) {
+    const existing = reviewerPrompts.get(prompt.id);
+    if (existing) {
+      existing.stages.push(stage.id);
+    } else {
+      reviewerPrompts.set(prompt.id, {
+        ...prompt,
+        availability: "always",
+        enabled: true,
+        stages: [stage.id],
+      });
+    }
+  }
+}
 export const DEFAULT_REVIEWER_PROMPTS: LibraryPrompt[] = [
-  {
-    id: "reviewer.summary.check",
-    title: "Check summary",
-    prompt: "Check your summary against the paper.",
-    availability: "always",
-    enabled: true,
-    icon: "list-checks",
-    stages: ["summary"],
-    action: "check-summary",
-  },
-  {
-    id: "reviewer.feedback",
-    title: "Get feedback",
-    prompt: "Discuss your draft with the assistant.",
-    availability: "always",
-    enabled: true,
-    icon: "message-circle",
-    stages: pointStages,
-    action: "feedback",
-  },
-  {
-    id: "reviewer.split",
-    title: "Split",
-    prompt: "Separate this draft into individual points.",
-    availability: "always",
-    enabled: true,
-    icon: "list-tree",
-    stages: ["strongPoints", "weakPoints", "questions"],
-    action: "split",
-  },
-  {
-    id: "reviewer.suggest",
-    title: "Find gaps",
-    prompt: "Find additional points to consider.",
-    availability: "always",
-    enabled: true,
-    icon: "search",
-    stages: ["strongPoints", "weakPoints", "questions"],
-    action: "suggest",
-  },
-  {
-    id: "reviewer.retry",
-    title: "Retry response",
-    prompt: "Retry the interrupted response.",
-    availability: "always",
-    enabled: true,
-    icon: "message-circle",
-    stages: pointStages,
-    action: "retry",
-  },
+  ...reviewerPrompts.values(),
 ];
 
 /** Built-in content and action routing stay fixed. Only order and toggles are saved preferences. */

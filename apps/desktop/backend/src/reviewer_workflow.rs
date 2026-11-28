@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 
 mod documents;
+mod guidance;
 
 const VERSION: u32 = 1;
 const MAX_TEXT: usize = 200_000;
@@ -38,22 +39,16 @@ impl Step {
     ];
 
     pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Summary => "Summary",
-            Self::StrongPoints => "Strong Points",
-            Self::WeakPoints => "Weak Points",
-            Self::Questions => "Questions for Authors",
-            Self::Feedback => "Additional Feedback",
-            Self::Assessment => "Assessment",
-            Self::Review => "Review",
-        }
+        // Native workflow text uses the review heading. The renderer uses the sidebar label.
+        &guidance::stage(self).review_heading
     }
 
     fn is_multi(self) -> bool {
-        matches!(
-            self,
-            Self::StrongPoints | Self::WeakPoints | Self::Questions
-        )
+        guidance::stage(self).kind == guidance::Kind::Multi
+    }
+
+    pub(crate) fn instructions(self) -> &'static str {
+        &guidance::stage(self).instructions
     }
 }
 
@@ -1613,7 +1608,7 @@ impl Workflow {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        sections.push(format!("## Assessment\n\n{scores}"));
+        sections.push(format!("## {}\n\n{scores}", Step::Assessment.label()));
         Ok(sections.join("\n\n"))
     }
 

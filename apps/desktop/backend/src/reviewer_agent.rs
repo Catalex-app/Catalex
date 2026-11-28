@@ -176,12 +176,14 @@ pub(crate) struct TurnResult {
 pub(crate) const RESPONSE_PROTOCOL: &str = r#"Return exactly one JSON object with required keys and no other keys:
 {"response":"concise feedback","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[],"evidence":[{"page":1,"quote":"exact complete sentence from that page"}]}"#;
 
-fn system_prompt(request: &Request) -> String {
-    format!(
-        "{}\n\n{}",
-        request.reviewer_prompt.trim(),
-        RESPONSE_PROTOCOL
-    )
+fn system_prompt(request: &Request, step: Step) -> String {
+    let reviewer_prompt = request.reviewer_prompt.trim();
+    let instructions = step.instructions();
+    if instructions.is_empty() {
+        format!("{reviewer_prompt}\n\n{RESPONSE_PROTOCOL}")
+    } else {
+        format!("{reviewer_prompt}\n\n{instructions}\n\n{RESPONSE_PROTOCOL}")
+    }
 }
 
 fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, String> {
@@ -670,6 +672,7 @@ async fn run_claude(
     window: &WindowContext,
     request: &Request,
     prompt: &str,
+    system: &str,
     cwd: &Path,
     cancellation: &CancellationToken,
 ) -> Result<String, String> {
@@ -682,7 +685,7 @@ async fn run_claude(
         "conversationKey":request.request_id, "claudeCliPath":binary,
         "clientVersion":env!("CARGO_PKG_VERSION"), "cwd":cwd,
         "model":request.model, "effort":request.reasoning_effort,
-        "systemPrompt":system_prompt(request), "prompt":prompt
+        "systemPrompt":system, "prompt":prompt
     }))
     .map_err(|e| e.to_string())?;
     input.push(b'\n');
@@ -775,6 +778,7 @@ async fn run_codex(
     window: &WindowContext,
     request: &Request,
     prompt: &str,
+    system: &str,
     cwd: &Path,
     cancellation: &CancellationToken,
 ) -> Result<String, String> {
@@ -784,7 +788,7 @@ async fn run_codex(
         &request.request_id,
         cwd,
         prompt,
-        &system_prompt(request),
+        system,
         request.model.as_deref(),
         request.reasoning_effort.as_deref(),
         request.fast_mode,
@@ -802,6 +806,7 @@ async fn run_pi(
     window: &WindowContext,
     request: &Request,
     prompt: &str,
+    system: &str,
     cwd: &Path,
     cancellation: &CancellationToken,
 ) -> Result<String, String> {
@@ -810,7 +815,7 @@ async fn run_pi(
         request.pi_config.clone().unwrap_or_default(),
         cwd,
         prompt,
-        &system_prompt(request),
+        system,
         request.model.as_deref(),
         request.reasoning_effort.as_deref(),
         cancellation,
@@ -837,7 +842,8 @@ pub(crate) async fn start(
         .begin(&window.id, &request.request_id)?;
     let prompt = build_prompt(&request, &workflow, step)?;
     let task = task_message(&request, &workflow, step)?;
-    let _ = window.emit("reviewer-agent-request", json!({"requestId": request.request_id, "task": task, "system": system_prompt(&request), "context": prompt}));
+    let system = system_prompt(&request, step);
+    let _ = window.emit("reviewer-agent-request", json!({"requestId": request.request_id, "task": task, "system": system, "context": prompt}));
     let runtime = window.service.data_dir.join("review-assistance");
     std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
     let mut draft = if step == Step::Summary {
@@ -868,10 +874,14 @@ pub(crate) async fn start(
         .ok_or("Missing review workspace")?;
     let provider_result = match request.provider {
         Provider::Claude => {
-            run_claude(&window, &request, &prompt, working, &turn.cancellation).await
+            run_claude(&window, &request, &prompt, &system, working, &turn.cancellation).await
         }
-        Provider::Codex => run_codex(&window, &request, &prompt, working, &turn.cancellation).await,
-        Provider::Pi => run_pi(&window, &request, &prompt, working, &turn.cancellation).await,
+        Provider::Codex => {
+            run_codex(&window, &request, &prompt, &system, working, &turn.cancellation).await
+        }
+        Provider::Pi => {
+            run_pi(&window, &request, &prompt, &system, working, &turn.cancellation).await
+        }
     };
     let raw = provider_result.as_deref().unwrap_or("");
     let outcome: Result<(AgentResponse, Vec<String>, Option<Workflow>), String> = (|| {
@@ -909,7 +919,7 @@ pub(crate) async fn start(
             step,
             point_id: request.point_id.clone(),
             detail: json!({"conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
-            "response": text, "error": error, "system": system_prompt(&request), "context": prompt, "evidenceIds": evidence_ids, "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()), "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(), "pointIds": current.steps.iter().flat_map(|data| data.points.iter()).filter(|point| !workflow.steps.iter().flat_map(|data| data.points.iter()).any(|previous| previous.id == point.id)).map(|point| point.id.clone()).collect::<Vec<_>>()}),
+            "response": text, "error": error, "system": system, "context": prompt, "evidenceIds": evidence_ids, "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()), "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(), "pointIds": current.steps.iter().flat_map(|data| data.points.iter()).filter(|point| !workflow.steps.iter().flat_map(|data| data.points.iter()).any(|previous| previous.id == point.id)).map(|point| point.id.clone()).collect::<Vec<_>>()}),
         },
     )?;
     let (response, evidence_ids, _) = outcome?;
@@ -1091,15 +1101,24 @@ mod tests {
     }
 
     #[test]
-    fn saved_reviewer_instructions_are_combined_with_the_native_response_protocol() {
+    fn saved_reviewer_instructions_are_combined_with_the_validated_stage_and_protocol() {
         let (_dir, _window, mut request, workflow) = fixture();
-        request.reviewer_prompt = "Custom reviewer instructions A".into();
-        let prompt = system_prompt(&request);
-        assert!(prompt.starts_with("Custom reviewer instructions A"));
-        assert!(prompt.contains("Return exactly one JSON object"));
-        assert!(prompt.contains("proposedText"));
+        request.reviewer_prompt = " Custom reviewer instructions A ".into();
+        let step = validate_request(&request, &workflow).unwrap();
+        assert_eq!(step, Step::Summary);
+        assert!(!step.instructions().is_empty());
+        assert_eq!(
+            system_prompt(&request, step),
+            format!(
+                "Custom reviewer instructions A\n\n{}\n\n{RESPONSE_PROTOCOL}",
+                step.instructions()
+            )
+        );
         request.reviewer_prompt = "Custom reviewer instructions B".into();
-        assert!(!system_prompt(&request).contains("instructions A"));
+        assert_eq!(
+            system_prompt(&request, Step::Assessment),
+            format!("Custom reviewer instructions B\n\n{RESPONSE_PROTOCOL}")
+        );
         request.reviewer_prompt = "x".repeat(200_001);
         assert!(validate_request(&request, &workflow)
             .unwrap_err()

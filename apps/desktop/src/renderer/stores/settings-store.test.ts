@@ -10,7 +10,7 @@ import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
 import { RETIRED_AGENT_MD } from "@/lib/retired-agent-md";
 import {
   DEFAULT_REVIEWER_AGENT_PROMPT,
-  PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
+  RETIRED_REVIEWER_AGENT_PROMPTS,
 } from "@/lib/default-reviewer-agent-prompt";
 import {
   DEFAULT_PROMPT_LIBRARY,
@@ -479,14 +479,18 @@ describe("settings-store cat display settings", () => {
     useSettingsStore.getState().resetGlobalAgentPrompt();
   });
 
-  it("refreshes the old bundled reviewer prompt while preserving custom instructions", async () => {
+  it.each(
+    RETIRED_REVIEWER_AGENT_PROMPTS.map(
+      (prompt, index) => [index, prompt] as const,
+    ),
+  )("refreshes bundled reviewer prompt %i while preserving custom instructions", async (_index, retiredPrompt) => {
     localStorage.setItem(
       "catalex-settings",
       JSON.stringify({
         version: 26,
         state: {
           globalAgentPrompt: "Keep my author prompt.",
-          reviewerAgentPrompt: PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
+          reviewerAgentPrompt: retiredPrompt,
         },
       }),
     );
@@ -500,7 +504,7 @@ describe("settings-store cat display settings", () => {
     expect(useSettingsStore.getState().globalAgentPrompt).toBe(
       "Keep my author prompt.",
     );
-    const custom = `${PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT}\nMy custom review instruction.`;
+    const custom = `${retiredPrompt}\nMy custom review instruction.`;
     localStorage.setItem(
       "catalex-settings",
       JSON.stringify({ version: 26, state: { reviewerAgentPrompt: custom } }),

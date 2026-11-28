@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "stages": [
+    {
+      "id": "summary",
+      "label": "Summary",
+      "reviewHeading": "Summary",
+      "kind": "single",
+      "placeholder": "Summarize the paper in your own words.",
+      "optional": false,
+      "requires": [],
+      "instructions": "For summary focus on claimed contributions without evaluating quality.",
+      "prompts": [
+        {
+          "id": "reviewer.summary.check",
+          "title": "Check summary",
+          "prompt": "Check your summary against the paper.",
+          "action": "check-summary",
+          "icon": "list-checks"
+        }
+      ]
+    },
+    {
+      "id": "strongPoints",
+      "label": "Strong Points",
+      "reviewHeading": "Strong Points",
+      "kind": "multi",
+      "placeholder": "What does this paper do well?",
+      "optional": true,
+      "requires": ["summary"],
+      "instructions": "For strengths check caveats.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "title": "Get feedback",
+          "prompt": "Discuss your draft with the assistant.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.split",
+          "title": "Split",
+          "prompt": "Separate this draft into individual points.",
+          "action": "split",
+          "icon": "list-tree"
+        },
+        {
+          "id": "reviewer.suggest",
+          "title": "Find gaps",
+          "prompt": "Find additional points to consider.",
+          "action": "suggest",
+          "icon": "search"
+        },
+        {
+          "id": "reviewer.retry",
+          "title": "Retry response",
+          "prompt": "Retry the interrupted response.",
+          "action": "retry",
+          "icon": "message-circle"
+        }
+      ]
+    },
+    {
+      "id": "weakPoints",
+      "label": "Weak Points",
+      "reviewHeading": "Weak Points",
+      "kind": "multi",
+      "placeholder": "What should be improved or clarified?",
+      "optional": true,
+      "requires": ["strongPoints"],
+      "instructions": "For weaknesses check factual support and consequence.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "title": "Get feedback",
+          "prompt": "Discuss your draft with the assistant.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.split",
+          "title": "Split",
+          "prompt": "Separate this draft into individual points.",
+          "action": "split",
+          "icon": "list-tree"
+        },
+        {
+          "id": "reviewer.suggest",
+          "title": "Find gaps",
+          "prompt": "Find additional points to consider.",
+          "action": "suggest",
+          "icon": "search"
+        },
+        {
+          "id": "reviewer.retry",
+          "title": "Retry response",
+          "prompt": "Retry the interrupted response.",
+          "action": "retry",
+          "icon": "message-circle"
+        }
+      ]
+    },
+    {
+      "id": "questions",
+      "label": "Questions",
+      "reviewHeading": "Questions for Authors",
+      "kind": "multi",
+      "placeholder": "What would you ask the authors?",
+      "optional": true,
+      "requires": ["weakPoints"],
+      "instructions": "",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "title": "Get feedback",
+          "prompt": "Discuss your draft with the assistant.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.split",
+          "title": "Split",
+          "prompt": "Separate this draft into individual points.",
+          "action": "split",
+          "icon": "list-tree"
+        },
+        {
+          "id": "reviewer.suggest",
+          "title": "Find gaps",
+          "prompt": "Find additional points to consider.",
+          "action": "suggest",
+          "icon": "search"
+        },
+        {
+          "id": "reviewer.retry",
+          "title": "Retry response",
+          "prompt": "Retry the interrupted response.",
+          "action": "retry",
+          "icon": "message-circle"
+        }
+      ]
+    },
+    {
+      "id": "feedback",
+      "label": "Feedback",
+      "reviewHeading": "Additional Feedback",
+      "kind": "single",
+      "placeholder": "Add any further feedback for the authors.",
+      "optional": true,
+      "requires": ["questions"],
+      "instructions": "For feedback check clarity and constructive wording.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "title": "Get feedback",
+          "prompt": "Discuss your draft with the assistant.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.retry",
+          "title": "Retry response",
+          "prompt": "Retry the interrupted response.",
+          "action": "retry",
+          "icon": "message-circle"
+        }
+      ]
+    },
+    {
+      "id": "assessment",
+      "label": "Assessment",
+      "reviewHeading": "Assessment",
+      "kind": "assessment",
+      "placeholder": "Enter your assessment and confidence.",
+      "optional": false,
+      "requires": ["feedback"],
+      "instructions": "",
+      "prompts": []
+    },
+    {
+      "id": "review",
+      "label": "Review",
+      "reviewHeading": "Review",
+      "kind": "output",
+      "placeholder": "Edit and export your review.",
+      "optional": false,
+      "requires": ["assessment"],
+      "instructions": "",
+      "prompts": []
+    }
+  ]
+}

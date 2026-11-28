@@ -350,6 +350,25 @@ archived citation details. Both outputs are editable; regeneration requires
 explicit replacement of manual edits. Exports use native Save dialogs and
 reject destinations inside the source project, including symlink aliases.
 
+## Guidance file
+
+[reviewer-guidance.json](../../apps/desktop/src/reviewer-guidance.json) bundles
+the same stage definitions for the Rust service and desktop TypeScript code.
+`version` identifies the schema. The `stages` array lists the seven built-in
+stage `id` values in workflow order. Each `label` appears in the sidebar and
+stage title. Each `reviewHeading` supplies the native review and trace headings
+and stage names in agent task text. `kind` distinguishes single-point,
+multi-point, assessment, and output stages. `placeholder` supplies the editor
+hint and `optional` records which stages can be skipped. `requires` lists
+prerequisites for the current linear order. The workflow does not enforce
+`requires` yet.
+
+Guided requests append the current stage's `instructions`, when present, before
+the response protocol. Each stage's `prompts` list contains the built-in prompts
+available there. A prompt's `id` identifies saved preferences, `title` and
+`icon` identify it in the UI, `prompt` supplies its text, and `action` routes
+its behavior. Prompts shared by several stages use the same ID in each stage.
+
 ## PDF evidence and provider boundary
 
 MuPDF extracts page text and glyph geometry from an immutable PDF snapshot.

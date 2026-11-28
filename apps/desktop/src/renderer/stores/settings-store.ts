@@ -32,7 +32,7 @@ import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
 import { RETIRED_AGENT_MD } from "@/lib/retired-agent-md";
 import {
   DEFAULT_REVIEWER_AGENT_PROMPT,
-  PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT,
+  RETIRED_REVIEWER_AGENT_PROMPTS,
 } from "@/lib/default-reviewer-agent-prompt";
 import {
   DEFAULT_MODE_THEMES,
@@ -456,7 +456,7 @@ function normalizeGlobalAgentPrompt(value: unknown): string {
 
 function normalizeReviewerAgentPrompt(value: unknown): string {
   return typeof value === "string" &&
-    value !== PREVIOUS_DEFAULT_REVIEWER_AGENT_PROMPT
+    !RETIRED_REVIEWER_AGENT_PROMPTS.includes(value)
     ? value
     : DEFAULT_REVIEWER_AGENT_PROMPT;
 }

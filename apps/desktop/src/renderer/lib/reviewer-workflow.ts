@@ -1,39 +1,20 @@
 import { invoke } from "@/lib/desktop/core";
+import {
+  REVIEW_GUIDANCE_STAGES,
+  type ReviewStep,
+} from "../../reviewer-guidance";
 
-export const REVIEW_STEPS = [
-  {
-    id: "summary",
-    label: "Summary",
-    prompt: "Summarize the paper in your own words.",
-  },
-  {
-    id: "strongPoints",
-    label: "Strong Points",
-    prompt: "What does this paper do well?",
-  },
-  {
-    id: "weakPoints",
-    label: "Weak Points",
-    prompt: "What should be improved or clarified?",
-  },
-  {
-    id: "questions",
-    label: "Questions",
-    prompt: "What would you ask the authors?",
-  },
-  {
-    id: "feedback",
-    label: "Feedback",
-    prompt: "Add any further feedback for the authors.",
-  },
-  {
-    id: "assessment",
-    label: "Assessment",
-    prompt: "Enter your assessment and confidence.",
-  },
-  { id: "review", label: "Review", prompt: "Edit and export your review." },
-] as const;
-export type ReviewStep = (typeof REVIEW_STEPS)[number]["id"];
+export type { ReviewStep } from "../../reviewer-guidance";
+
+export const REVIEW_STEPS: readonly {
+  readonly id: ReviewStep;
+  readonly label: string;
+  readonly prompt: string;
+}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder }) => ({
+  id,
+  label,
+  prompt: placeholder,
+}));
 export type ReviewResolution =
   | "accepted"
   | "keptOriginal"
