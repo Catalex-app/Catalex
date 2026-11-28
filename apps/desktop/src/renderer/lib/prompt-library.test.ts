@@ -409,18 +409,17 @@ describe("release prompt library", () => {
         "reviewer.feedback",
         ["strongPoints", "weakPoints", "questions", "feedback"],
       ],
-      ["reviewer.split", ["strongPoints", "weakPoints", "questions"]],
       ["reviewer.suggest", ["strongPoints", "weakPoints", "questions"]],
       [
         "reviewer.retry",
         ["strongPoints", "weakPoints", "questions", "feedback"],
       ],
     ]);
-    const [check, rewrite, feedback, split, suggest, retry] =
-      DEFAULT_REVIEWER_PROMPTS;
+    const [check, rewrite, feedback, suggest, retry] = DEFAULT_REVIEWER_PROMPTS;
     expect(
       resolvePromptCatalog("reviewer", [
         { id: retry.id, enabled: false },
+        { id: "reviewer.split", enabled: true },
         { id: suggest.id, enabled: true },
         { id: rewrite.id, enabled: false },
       ]),
@@ -430,7 +429,6 @@ describe("release prompt library", () => {
       { ...rewrite, enabled: false },
       check,
       feedback,
-      split,
     ]);
   });
 });

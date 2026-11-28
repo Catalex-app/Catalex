@@ -16,7 +16,7 @@ import {
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
 
-type Operation = "critique" | "discuss" | "suggest" | "split";
+type Operation = "critique" | "discuss" | "suggest";
 interface PointDraft {
   step: ReviewStep;
   pointId: string | null;
@@ -26,10 +26,6 @@ interface PointDraft {
 }
 interface AgentReply {
   workflow: ReviewWorkflow | null;
-  result: {
-    response: string;
-    points: string[];
-  };
 }
 const emptyDraft: PointDraft = {
   step: "summary",
@@ -100,7 +96,6 @@ export function useReviewerWorkflow(
   const runningWork = useRef<Promise<void> | null>(null);
   const canceledRequests = useRef(new Set<string>());
   const [stream, setStream] = useState("");
-  const [splitPoints, setSplitPoints] = useState<string[] | null>(null);
   const [scores, setScoresState] = useState<ReviewScore[]>([]);
   const scoresRef = useRef<{ value: ReviewScore[]; dirty: boolean }>({
     value: [],
@@ -158,7 +153,6 @@ export function useReviewerWorkflow(
       dirty: false,
     };
     setDiscussionText(text);
-    setSplitPoints(null);
   }, []);
   const selectDraft = useCallback(
     (next: ReviewWorkflow) => {
@@ -239,7 +233,9 @@ export function useReviewerWorkflow(
         if (!snapshot.text.trim()) {
           if (snapshot.pointId)
             throw new Error(
-              "A saved point cannot be empty. Keep its text or discard the point.",
+              snapshot.step === "summary"
+                ? "Your summary cannot be empty."
+                : "Saved text cannot be empty. Enter text or use Discard text.",
             );
           return;
         }
@@ -402,9 +398,9 @@ export function useReviewerWorkflow(
     };
   }, []);
 
-  const navigate = async (step: ReviewStep, pointId?: string) => {
+  const navigate = async (step: ReviewStep) => {
     await flush();
-    selectDraft(await mutate({ type: "view", step, pointId }));
+    selectDraft(await mutate({ type: "view", step }));
   };
   const newConversation = async () => {
     if (runningRef.current)
@@ -435,18 +431,6 @@ export function useReviewerWorkflow(
     const next = await mutate({ type: "viewSummary", view });
     if (!sameStage) selectDraft(next);
   };
-  const newPoint = async () => {
-    await flush();
-    setDocumentKey(crypto.randomUUID());
-    setDraft({
-      step: current.current!.viewingStep,
-      pointId: null,
-      text: "",
-      dirty: false,
-      generation: draftRef.current.generation + 1,
-    });
-    selectConversationDraft(current.current!);
-  };
   const resolve = async (
     resolution: "accepted" | "keptOriginal" | "skipped" | "discarded",
     finalText?: string,
@@ -458,7 +442,7 @@ export function useReviewerWorkflow(
       (resolution === "discarded" || resolution === "skipped");
     if (!discardEmptyDraft) await flushPoint();
     const pointId = draftRef.current.pointId;
-    if (!pointId) throw new Error("Save a point first.");
+    if (!pointId) throw new Error("Save your text first.");
     const saved = current.current?.steps
       .flatMap((s) => s.points)
       .find((p) => p.id === pointId);
@@ -501,7 +485,7 @@ export function useReviewerWorkflow(
     setError(null);
     const work = (async () => {
       try {
-        if (operation !== "split") await flush();
+        await flush();
         let state = current.current!;
         let stage = state.steps.find((step) => step.id === state.viewingStep)!;
         if (!stage.selectedConversationId) {
@@ -512,21 +496,21 @@ export function useReviewerWorkflow(
           stage = state.steps.find((step) => step.id === state.viewingStep)!;
         }
         const conversationId = stage.selectedConversationId!;
-        if (operation === "critique" && draftRef.current.pointId) {
-          if (draftRef.current.step === "summary") {
-            const point = state.steps[0].points.find(
-              (point) => point.id === draftRef.current.pointId,
-            );
-            if (point && isResolvedPoint(point)) {
-              const text = point.finalText ?? point.originalText;
-              state = await mutate({
-                type: "editPoint",
-                pointId: point.id,
-                text,
-              });
-              setDraft({ ...draftRef.current, text, dirty: false });
-            }
+        if (operation === "critique" || promptText !== undefined) {
+          const point = stage.points.find(
+            (point) => point.id === draftRef.current.pointId,
+          );
+          if (point?.finalText != null) {
+            const text = point.finalText;
+            state = await mutate({
+              type: "editPoint",
+              pointId: point.id,
+              text,
+            });
+            setDraft({ ...draftRef.current, text, dirty: false });
           }
+        }
+        if (operation === "critique" && draftRef.current.pointId) {
           state = await mutate({
             type: "submitPoint",
             pointId: draftRef.current.pointId,
@@ -552,7 +536,11 @@ export function useReviewerWorkflow(
         if (sendingMessage && !message.trim())
           throw new Error("Enter a message first.");
         if ((operation === "critique" || retry || promptText) && !pointId)
-          throw new Error("Enter a point first.");
+          throw new Error(
+            state.viewingStep === "summary"
+              ? "Write your summary first."
+              : "Write your text first.",
+          );
         const { prepareReviewFiles } = await import("@/lib/reviewer-evidence");
         const paperFiles = await prepareReviewFiles(
           projectRoot,
@@ -597,13 +585,9 @@ export function useReviewerWorkflow(
           ...(point
             ? { pointId: point.id, pointRevision: point.revision }
             : { step: state.viewingStep }),
-          ...(operation === "split" ? { text: draftRef.current.text } : {}),
           ...(sendingMessage && !point ? { text: message } : {}),
         });
         if (reply.workflow) apply(reply.workflow);
-        if (operation === "suggest" && reply.workflow)
-          selectDraft(reply.workflow);
-        if (operation === "split") setSplitPoints(reply.result.points);
       } catch (error) {
         await reload().catch(() => {});
         setError(String(error));
@@ -616,19 +600,6 @@ export function useReviewerWorkflow(
     runningWork.current = work;
     await work;
     if (runningWork.current === work) runningWork.current = null;
-  };
-  const useSplitPoints = async () => {
-    if (!splitPoints?.length) return;
-    await flushPoint();
-    const pointId = draftRef.current.pointId;
-    if (pointId)
-      await mutate({ type: "resolvePoint", pointId, resolution: "discarded" });
-    const next = await mutate({
-      type: "addPoints",
-      step: draftRef.current.step,
-      texts: splitPoints,
-    });
-    selectDraft(next);
   };
   const generate = async (replaceEdited = false) => {
     await flush();
@@ -682,7 +653,6 @@ export function useReviewerWorkflow(
     acting: acting > 0,
     running,
     stream,
-    splitPoints,
     discussionText,
     setDiscussionText: (text: string) => {
       discussionDraft.current = {
@@ -705,18 +675,6 @@ export function useReviewerWorkflow(
       perform(() => navigateSummary(view)),
     navigate: (...args: Parameters<typeof navigate>) =>
       perform(() => navigate(...args)),
-    deletePoint: (pointId: string) =>
-      perform(async () => {
-        if (runningRef.current)
-          throw new Error(
-            "Wait for the current response before deleting a point.",
-          );
-        await flush();
-        const selected = draftRef.current.pointId === pointId;
-        const next = await mutate({ type: "deletePoint", pointId });
-        if (selected) selectDraft(next);
-      }),
-    newPoint: () => perform(newPoint),
     resolve: (...args: Parameters<typeof resolve>) =>
       perform(() => resolve(...args)),
     startAgent: (...args: Parameters<typeof startAgent>) =>
@@ -766,10 +724,8 @@ export function useReviewerWorkflow(
       }),
     configure: (...args: Parameters<typeof configure>) =>
       perform(() => configure(...args)),
-    useSplitPoints: () => perform(useSplitPoints),
     attachEvidence: (pointId: string, evidenceIds: string[]) =>
       perform(() => mutate({ type: "attachEvidence", pointId, evidenceIds })),
-    dismissSplit: () => setSplitPoints(null),
     setPointText: (text: string) =>
       setDraft({
         ...draftRef.current,

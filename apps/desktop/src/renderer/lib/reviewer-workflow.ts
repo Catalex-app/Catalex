@@ -110,7 +110,6 @@ export interface ReviewWorkflow {
   } | null;
 }
 export type ReviewAction =
-  | { type: "deletePoint"; pointId: string }
   | { type: "newConversation"; step: ReviewStep }
   | { type: "selectConversation"; step: ReviewStep; conversationId: string }
   | {
@@ -123,9 +122,8 @@ export type ReviewAction =
   | { type: "submitPoint"; pointId: string }
   | { type: "setDiscussionDraft"; pointId: string; text: string }
   | { type: "attachEvidence"; pointId: string; evidenceIds: string[] }
-  | { type: "view"; step: ReviewStep; pointId?: string }
+  | { type: "view"; step: ReviewStep }
   | { type: "addPoint"; step: ReviewStep; text: string }
-  | { type: "addPoints"; step: ReviewStep; texts: string[] }
   | { type: "editPoint"; pointId: string; text: string }
   | { type: "discuss"; pointId: string; text: string }
   | {
@@ -180,13 +178,11 @@ export function reviewStageStatus(
       ? "inProgress"
       : "empty";
   }
-  const points = workflow.steps
+  const point = workflow.steps
     .find((data) => data.id === step)!
-    .points.filter(isListedPoint);
-  if (!points.length) return "empty";
-  return step !== "summary" && points.every(isResolvedPoint)
-    ? "done"
-    : "inProgress";
+    .points.find(isListedPoint);
+  if (!point) return "empty";
+  return step !== "summary" && isResolvedPoint(point) ? "done" : "inProgress";
 }
 
 export const REVIEW_STATUS_LABELS: Record<ReviewPointStatus, string> = {

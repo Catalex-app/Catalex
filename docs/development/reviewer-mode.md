@@ -224,37 +224,41 @@ until saved. Deleted comments disappear from cards and the bar but retain their
 archived anchors for HAD citations. PDF fingerprints prevent highlights from
 reattaching silently after the paper changes.
 
-The right workspace panel edits the selected HAD section/point using the shared
+The right workspace panel edits the selected Guided stage using the shared
 controlled Markdown editor, formatting toolbar/commands and word counts. Review
 and Trace are editable documents once generated; assessment retains its human
-score/rationale form. The editor selects a point's text within its stage Markdown
-file; it does not edit source manuscript buffers or expose the internal file
-structure. Point/review identity and revisions select their durable content.
+score/rationale form. Each text stage opens its one saved text or an empty
+editor with a stage-specific hint. The editor uses the stage Markdown file in
+review storage, separate from the source manuscript.
 
 Switching modes mounts a fresh chat for the Guided workflow controller (the
 docked card) or the Freeform project sessions (the floating drawer). Expand and
 Pop out belong to the stage's main card. Standalone review pop-outs show the
 same card stack and retain their local Nano, Mini and Half chat sizes.
 
-The sidebar Review list opens stages, points, assessment dimensions and
-outputs. It uses the shared file tree rows, chevrons, indentation and vertical
-guide. Entering a stage expands its child rows. Its chevron folds or unfolds
-those rows independently. The Review list takes the space left by Files and
+The sidebar Review list opens stages, assessment dimensions and outputs. The
+Assessment and Review stages expand to show their child rows and can be folded
+with their chevrons. Each text stage has a single row. The Review list takes the space left by Files and
 Outline, which can still be collapsed or resized.
 
 Summary opens first. After the first assistant response, the reviewer completes
 Summary by choosing its wording. Accepting a revision or keeping the original
 unlocks every other stage while keeping Summary open. The order of work after
 Summary is up to the reviewer.
-The sidebar shows a lock with its prerequisite, a resolved-point count while
-points are in progress, or a check when a stage is done. Empty stages have no
-trailing indicator. Discarded and skipped points stay in the review history
-and are omitted from the sidebar and its counts.
+The sidebar shows a lock with its prerequisite or a check when the stage is
+done. Empty and in-progress text stages have no trailing indicator. Discarded
+and skipped text stays in the review history.
 
 The unlocked stage IDs and selected stage live in workflow.json. Editing
 Summary reopens it and leaves earlier unlocks in place. Older workflow files
 use their previous current stage to restore access to that stage and every
-preceding one, and the saved stage skip flags are removed on load.
+preceding one, and the saved stage skip flags are removed on load. When an
+older Strong Points, Weak Points or Questions stage contains multiple listed
+points, loading combines them in order as one Markdown bullet list. Each item
+uses the point's final wording when available and its current wording
+otherwise. The merged text is human-authored and counts as **Original kept**
+if every item was resolved. Otherwise it opens as a draft. Discarded and
+skipped entries and recorded events remain in the review history.
 
 An empty conversation in a prompted stage starts in Nano with that stage's
 predefined prompts and the model picker. New chat starts another Nano
@@ -262,7 +266,8 @@ conversation. Using a prompt opens the chat in Half. After the first exchange,
 the composer accepts free messages. Mini uses the same single-row composer as
 author mode. Proposed wording appears in the shared editor diff and Accept
 All / Reject All controls. The chat shows a short notice when a reply includes
-a revision, and Find gaps replies list the suggested points. A failed point
+a revision. **Find gaps** is available even on an empty stage and shows a
+numbered list of suggestions in the chat for the reviewer to consider. A failed point
 turn can be retried without repeating the message.
 
 Reviewer behavioral instructions follow the author's saving format: a bundled
@@ -280,8 +285,10 @@ concerns and evidence in chat. Check replies and their retries discard any
 replacement wording returned by the provider. A `changesSuggested` verdict can
 record a concern without a proposal.
 
-**Suggest wording** is available in Nano and can start a chat on a saved,
-unresolved point. It sends a point discussion message and preserves any unsent
+**Get feedback** and **Suggest wording** reopen finished text with its saved
+final wording before sending the request. The reviewer can mark the text done
+again after the response or resolve a pending wording proposal.
+**Suggest wording** is available in Nano and can start a chat on saved text. It sends a point discussion message and preserves any unsent
 chat draft. The reviewer can also request wording in a typed message. The
 default instructions ask the assistant to keep the reviewer's position and
 voice in the replacement and put its commentary in chat. Sending a message
@@ -289,10 +296,11 @@ with an unresolved point selected saves edits and submits its current human
 wording before continuing the point discussion. With an empty editor or a
 resolved point selected, a typed message belongs to the stage and the reply
 leaves the points and their wording alone.
-Editing and autosaving documents never request assistance. Suggestions remain
-pending until accepted or rejected in the editor. Feedback has a **Discard
-feedback** control in the editor toolbar while its point is unresolved. **Mark
-done** keeps the saved human wording when there is no pending proposal. It
+Editing and autosaving documents never request assistance. Wording proposals
+remain pending until accepted or rejected in the editor. Strong Points, Weak
+Points, Questions and Feedback have a **Discard text** control while their
+text is unresolved. **Mark done** keeps the saved human wording when there is
+no pending proposal. It
 becomes available for Summary after an assistant response. The toolbar shows
 the saved wording decision. Typing in a finished point reopens it for editing.
 
@@ -316,15 +324,15 @@ Guided workflow exchanges do not show it. Resizing a standalone PDF highlight
 edits author project comments, so reviewer notes cannot be resized yet.
 
 The sequence is Summary, Strong Points, Weak Points, Questions, Feedback,
-Assessment and Review. Summary/Feedback each have one point; strengths,
-weaknesses and questions have independent points. The viewed stage is saved independently
-of its completion. Earlier material stays editable, and modifying resolved
+Assessment and Review. Each text stage has one document. The reviewer can
+write multiple strengths, weaknesses or questions as lines or paragraphs within
+the stage's document. The viewed stage is saved independently of its completion. Earlier material stays editable, and modifying resolved
 material makes generated outputs stale without deleting later work or history.
 
 Each point retains the human original, proposed wording, conversation, citation
 IDs and resolution. Accept adopts the proposal, Keep Original preserves the
-human text verbatim, and Discuss continues the saved conversation. AI suggestions
-remain pending until accepted or discarded. The Guided assistant acts as a
+human text verbatim, and Discuss continues the saved conversation. Find gaps
+suggestions stay in their conversation. The Guided assistant acts as a
 second reader and tests the review for omissions, misreadings, overstatements
 and unsupported claims. It leads with its strongest concern and grounds each
 factual challenge in an exact sentence from a file under review with its path
@@ -333,7 +341,6 @@ checked and leaves the point awaiting the reviewer's **Mark done** decision. Pre
 saved `autoApproved` points still count as resolved. Exact copies of earlier
 bundled reviewer prompts refresh to these instructions. Custom reviewer and
 author prompts are preserved.
-Semantic splitting previews candidate points for human confirmation.
 
 Mutations use revision checks and atomic replacement. Stale saves preserve
 local edits for retry. Point revisions prevent an agent response from replacing
@@ -344,8 +351,8 @@ keep the workspace open. Provider cancellation participates in native cleanup.
 Assessment dimensions are configurable; only human actions set scores and
 rationales. Review generation requires a completed Summary, resolved points and
 a human score for every dimension. Empty optional stages are printed as
-“None provided.” Generation assembles resolved wording and omits skipped and
-discarded points. A separate
+“None provided.” Generation includes each resolved stage's text as written and
+omits skipped and discarded text. A separate
 trace records original/proposed/final positions, discussions, decisions and
 archived citation details. New exchanges save the messages and their results.
 The trace omits system instructions and paper context from older exchanges.
@@ -360,8 +367,8 @@ the same stage definitions for the Rust service and desktop TypeScript code.
 `version` identifies the schema. The `stages` array lists the seven built-in
 stage `id` values in workflow order. Each `label` appears in the sidebar and
 stage title. Each `reviewHeading` supplies the native review and trace headings
-and stage names in agent task text. `kind` distinguishes single-point,
-multi-point, assessment, and output stages. `placeholder` supplies the editor
+and stage names in agent task text. `kind` distinguishes single-text,
+assessment, and output stages. `placeholder` supplies the editor
 hint and `optional` identifies stages that may be left empty. `requires` lists
 the stages that must be complete for the initial unlock. Opening, editing and
 requesting assistance require the target stage to be unlocked.
@@ -383,7 +390,7 @@ PDFs preserve historical anchors and surface their status instead of silently
 moving highlights. The existing selection toolbar, highlight layer and comment
 cards display these PDF anchors without requiring SyncTeX or LaTeX files.
 
-An explicit Send/Retry/Find gaps/Split action sends text from the main paper and
+An explicit Send/Retry/Find gaps action sends text from the main paper and
 each available supporting PDF under review, in order, along with relevant saved
 deliberation to the selected installed Claude, Codex or Pi provider. The files
 share a limit of 2,000 pages and 2,000,000 UTF-8 bytes of text. Opening a review,
@@ -438,7 +445,7 @@ deterministic workflow/provider fixtures, including cancellation and failures.
 Reviewer exchanges are retained as `agentExchange` workflow events. Each event
 captures the human task included in the provider request, the complete readable
 reply, proposal and evidence references, and any application failure. Find gaps
-and Split retain their replies even when no points are returned. The shared chat
+retains its reply even when the suggestion list is empty. The shared chat
 renders these records by stage and keeps request-based message IDs through
 streaming completion. The provider receives the review PDFs' text and the
 instructions for the turn. The window receives the task for display while the

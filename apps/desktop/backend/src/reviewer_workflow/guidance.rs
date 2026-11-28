@@ -32,7 +32,6 @@ pub(super) struct Stage {
 #[serde(rename_all = "camelCase")]
 pub(super) enum Kind {
     Single,
-    Multi,
     Assessment,
     Output,
 }
@@ -57,7 +56,6 @@ enum PromptAction {
     CheckSummary,
     Feedback,
     Rewrite,
-    Split,
     Suggest,
     Retry,
 }
@@ -72,6 +70,14 @@ impl Guidance {
             return Err("Guidance stages must match the built-in stage order".into());
         }
         for (index, stage) in guidance.stages.iter().enumerate() {
+            let expected_kind = match stage.id {
+                Step::Assessment => Kind::Assessment,
+                Step::Review => Kind::Output,
+                _ => Kind::Single,
+            };
+            if stage.kind != expected_kind {
+                return Err(format!("Invalid guidance kind for {:?}", stage.id));
+            }
             if stage
                 .requires
                 .iter()

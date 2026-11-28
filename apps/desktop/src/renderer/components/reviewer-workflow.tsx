@@ -1,7 +1,3 @@
-import {
-  SidebarRowConfirmation,
-  SIDEBAR_CONFIRM_SHIFT,
-} from "./workspace/sidebar-row-confirmation";
 import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
 import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
 import {
@@ -92,8 +88,6 @@ const submittedPointText = (point: ReviewPoint) =>
   isResolvedPoint(point)
     ? point.originalText || null
     : null);
-const multiStep = (step: ReviewStep) =>
-  ["strongPoints", "weakPoints", "questions"].includes(step);
 const fail = (
   controller: ReviewerWorkflowController,
   action: () => Promise<unknown>,
@@ -124,9 +118,7 @@ export function ReviewerWorkflowNavigation({
 }: {
   controller: ReviewerWorkflowController;
 }) {
-  const { workflow, point, running } = controller;
-  const [deleteChoice, setDeleteChoice] = useState<string | null>(null);
-  useEffect(() => setDeleteChoice(null), [workflow?.viewingStep, point?.id]);
+  const { workflow, running } = controller;
   const [expanded, setExpanded] = useState<
     Partial<Record<ReviewStep, boolean>>
   >({});
@@ -150,9 +142,6 @@ export function ReviewerWorkflowNavigation({
     <nav aria-label="Review steps" className="min-h-0">
       {REVIEW_STEPS.map((step) => {
         const selected = workflow.viewingStep === step.id;
-        const points = workflow.steps
-          .find((item) => item.id === step.id)!
-          .points.filter(isListedPoint);
         const status = reviewStageStatus(workflow, step.id);
         const locked = status === "locked";
         const lockReason = locked
@@ -161,34 +150,19 @@ export function ReviewerWorkflowNavigation({
               .map((id) => REVIEW_STEPS.find((item) => item.id === id)!.label)
               .join(" and ")} first`
           : undefined;
-        const canAddPoint = multiStep(step.id) && !locked;
-        const pointLabel =
-          step.id === "strongPoints"
-            ? "Strong point"
-            : step.id === "weakPoints"
-              ? "Weak point"
-              : "Question";
-        const newPointSelected =
-          selected &&
-          canAddPoint &&
-          controller.draft.step === step.id &&
-          !controller.draft.pointId;
         const hasChildren =
-          !locked &&
-          (step.id === "assessment" || step.id === "review" || canAddPoint);
+          !locked && (step.id === "assessment" || step.id === "review");
         const isExpanded = expanded[step.id] ?? selected;
         const disabled = locked || busy;
-        const showCount = status === "inProgress" && points.length > 0;
-        const count = points.filter(isResolvedPoint).length;
         const statusDescription =
           lockReason ??
-          (status === "inProgress"
-            ? showCount
-              ? `In progress, ${count} of ${points.length} done`
-              : "In progress"
-            : status === "done"
-              ? "Done"
-              : "Empty");
+          (status === "done"
+            ? "Done"
+            : hasChildren
+              ? status === "inProgress"
+                ? "In progress"
+                : "Empty"
+              : undefined);
         const childrenId = `review-children-${step.id}`;
         return (
           <div key={step.id} className="relative">
@@ -201,7 +175,6 @@ export function ReviewerWorkflowNavigation({
                   className={cn(
                     locked && "pointer-events-none",
                     selected &&
-                      !newPointSelected &&
                       step.id !== "assessment" &&
                       step.id !== "review" &&
                       "bg-sidebar-accent text-sidebar-accent-foreground",
@@ -227,19 +200,15 @@ export function ReviewerWorkflowNavigation({
                     ) : null}
                   </SidebarRowIcon>
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                  {(locked || status === "done" || showCount) && (
+                  {(locked || status === "done") && (
                     <span
                       aria-hidden="true"
                       className="flex shrink-0 items-center justify-end text-muted-foreground"
                     >
                       {locked ? (
                         <LockIcon className="size-3.5" />
-                      ) : status === "done" ? (
-                        <CheckIcon className="size-3.5" />
                       ) : (
-                        <span className="text-[10px] tabular-nums">
-                          {count}/{points.length}
-                        </span>
+                        <CheckIcon className="size-3.5" />
                       )}
                     </span>
                   )}
@@ -345,113 +314,6 @@ export function ReviewerWorkflowNavigation({
                       </span>
                     </SidebarRow>
                   ))}
-                {points.map((item, pointIndex) => (
-                  <div
-                    key={item.id}
-                    className="relative overflow-hidden rounded-lg"
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") setDeleteChoice(null);
-                    }}
-                  >
-                    <SidebarRow
-                      depth={1}
-                      style={{
-                        transform:
-                          deleteChoice === item.id
-                            ? `translateX(-${SIDEBAR_CONFIRM_SHIFT}px)`
-                            : undefined,
-                      }}
-                      aria-label={
-                        item.originalText ||
-                        item.proposedText ||
-                        `Point ${pointIndex + 1}`
-                      }
-                      className={cn(
-                        "transition-transform duration-200",
-                        canAddPoint && "pr-10",
-                        selected &&
-                          point?.id === item.id &&
-                          "bg-sidebar-accent/50",
-                      )}
-                      aria-current={
-                        selected && point?.id === item.id ? "true" : undefined
-                      }
-                      disabled={disabled}
-                      onClick={() =>
-                        fail(controller, () =>
-                          controller.navigate(step.id, item.id),
-                        )
-                      }
-                    >
-                      <SidebarRowIcon>
-                        {isResolvedPoint(item) ? (
-                          <CheckIcon className="size-3" />
-                        ) : (
-                          <span className="text-[11px] tabular-nums">
-                            {pointIndex + 1}
-                          </span>
-                        )}
-                      </SidebarRowIcon>
-                      <span className="min-w-0 truncate">
-                        {item.originalText ||
-                          item.proposedText ||
-                          `Point ${pointIndex + 1}`}
-                      </span>
-                    </SidebarRow>
-                    {canAddPoint && (
-                      <SidebarRowConfirmation
-                        open={deleteChoice === item.id}
-                        disabled={disabled}
-                        label={`Delete ${pointLabel.toLowerCase()}`}
-                        question="Delete?"
-                        destructive
-                        confirmTooltip="Confirm"
-                        cancelTooltip="Cancel"
-                        confirmLabel="Confirm delete"
-                        cancelLabel="Cancel delete"
-                        icon={<Trash2Icon className="size-3.5" />}
-                        onReveal={() => setDeleteChoice(item.id)}
-                        onCancel={() => setDeleteChoice(null)}
-                        onConfirm={() =>
-                          fail(controller, async () => {
-                            await controller.deletePoint(item.id);
-                            setDeleteChoice(null);
-                          })
-                        }
-                      />
-                    )}
-                  </div>
-                ))}
-                {canAddPoint && (
-                  <SidebarRow
-                    depth={1}
-                    className={cn(
-                      newPointSelected
-                        ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                        : "text-muted-foreground",
-                    )}
-                    aria-current={newPointSelected ? "true" : undefined}
-                    disabled={disabled}
-                    onClick={() =>
-                      fail(controller, async () => {
-                        if (!selected) await controller.navigate(step.id);
-                        await controller.newPoint();
-                        requestAnimationFrame(() =>
-                          document
-                            .querySelector<HTMLElement>(
-                              '[aria-label="Review point"]',
-                            )
-                            ?.focus(),
-                        );
-                      })
-                    }
-                  >
-                    <SidebarRowIcon>
-                      <PlusIcon className="size-3" />
-                    </SidebarRowIcon>
-                    <span>New {pointLabel}</span>
-                  </SidebarRow>
-                )}
               </div>
             )}
           </div>
@@ -612,8 +474,8 @@ export function ReviewerWorkflowPanel({
   const isSummary = step?.id === "summary";
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
-  const showMarkDone = point?.originalText.trim() && !point.proposedText;
-  const canDiscardFeedback = step?.id === "feedback" && !!point && !resolved;
+  const showMarkDone = !!point?.originalText.trim();
+  const canDiscardText = isTextStep && !isSummary && !!point && !resolved;
   const documentText = draft.dirty
     ? draft.text
     : resolved
@@ -622,7 +484,7 @@ export function ReviewerWorkflowPanel({
         ? (point.proposedText ?? draft.text)
         : draft.text;
   const ask = (
-    operation: "critique" | "discuss" | "suggest" | "split",
+    operation: "critique" | "discuss" | "suggest",
     promptText?: string,
   ) => {
     if (operation !== "discuss" || nano) saveDrawer("half");
@@ -651,9 +513,10 @@ export function ReviewerWorkflowPanel({
       points?: string[];
       pointIds?: string[];
     };
-    const suggestedPoints = exchange.pointIds?.length
-      ? (exchange.points ?? [])
-      : [];
+    // Earlier exchanges recorded the IDs of added suggestions. Split replies
+    // could also contain points, but only displayed them in the split preview.
+    const suggestedPoints =
+      exchange.pointIds?.length === 0 ? [] : (exchange.points ?? []);
     const text = suggestedPoints.length
       ? `${exchange.response}\n\n${suggestedPoints
           .map(
@@ -797,15 +660,14 @@ export function ReviewerWorkflowPanel({
     if (prompt.action === "suggest") return undefined;
     if (prompt.action === "retry")
       return needsRetry ? undefined : "No response to retry";
-    if (prompt.action === "rewrite" && resolved) return "Edit this point first";
     if (
-      !draft.text.trim() ||
-      (prompt.action === "rewrite" && !point?.originalText.trim())
+      !documentText.trim() ||
+      (point && !isListedPoint(point) && !draft.dirty) ||
+      (proposal && !resolved) ||
+      (prompt.action === "rewrite" &&
+        !(point?.finalText ?? point?.originalText)?.trim())
     )
-      return isSummary ? "Write your summary first" : "Write a point first";
-    if (prompt.action === "check-summary" || prompt.action === "rewrite")
-      return undefined;
-    if (resolved || proposal) return "Edit this point first";
+      return isSummary ? "Write your summary first" : "Write your text first";
     return undefined;
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
@@ -825,7 +687,6 @@ export function ReviewerWorkflowPanel({
     )
       ask("critique");
     else if (prompt.action === "rewrite") ask("discuss", prompt.prompt);
-    else if (prompt.action === "split") ask("split");
     else if (prompt.action === "suggest") ask("suggest");
   };
   const header = (
@@ -913,44 +774,16 @@ export function ReviewerWorkflowPanel({
               `${workflow.reviewId}:${draft.step}`
             }
             footer={
-              <>
-                {running && !controller.stream && (
-                  <div
-                    role="status"
-                    className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
-                  >
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    Reading and discussing…
-                  </div>
-                )}
-                {controller.splitPoints && (
-                  <div className="space-y-3 py-3">
-                    <p className="font-medium text-sm">Review the split</p>
-                    <ol className="list-decimal space-y-2 pl-5 text-sm">
-                      {controller.splitPoints.map((text, index) => (
-                        <li key={`${index}-${text}`}>{text}</li>
-                      ))}
-                    </ol>
-                    <div className="flex gap-2">
-                      <Button
-                        size="xs"
-                        onClick={() =>
-                          fail(controller, controller.useSplitPoints)
-                        }
-                      >
-                        Use these points
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={controller.dismissSplit}
-                      >
-                        Keep as one
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </>
+              running &&
+              !controller.stream && (
+                <div
+                  role="status"
+                  className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
+                >
+                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  Reading and discussing…
+                </div>
+              )
             }
           />
         ),
@@ -1086,14 +919,16 @@ export function ReviewerWorkflowPanel({
                 {REVIEW_STATUS_LABELS[point.status]}
               </span>
             </div>
-          ) : showMarkDone || canDiscardFeedback ? (
+          ) : showMarkDone || canDiscardText ? (
             <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
               {showMarkDone && point && (
                 <Hint
                   content={
-                    isSummary && !hasAssistantCheck(point)
-                      ? "Check your summary first"
-                      : "Keep your wording and finish this point"
+                    point.proposedText
+                      ? "Review the suggested wording first"
+                      : isSummary && !hasAssistantCheck(point)
+                        ? "Check your summary first"
+                        : "Keep your wording and mark it done"
                   }
                 >
                   <Button
@@ -1102,6 +937,7 @@ export function ReviewerWorkflowPanel({
                     disabled={
                       busy ||
                       draft.dirty ||
+                      !!point.proposedText ||
                       (isSummary && !hasAssistantCheck(point))
                     }
                     onClick={() => resolvePoint("keptOriginal")}
@@ -1111,12 +947,12 @@ export function ReviewerWorkflowPanel({
                   </Button>
                 </Hint>
               )}
-              {canDiscardFeedback && (
-                <Hint content="Discard feedback">
+              {canDiscardText && (
+                <Hint content="Discard text">
                   <Button
                     size="icon-sm"
                     variant="ghost"
-                    aria-label="Discard feedback"
+                    aria-label="Discard text"
                     disabled={busy}
                     onClick={() =>
                       resolvePoint(proposal ? "skipped" : "discarded")

@@ -231,7 +231,7 @@ fn decode(
         workflow.finish_summary()?;
         workflow.unlock_steps()?;
     }
-    workflow.validate()?;
+    workflow.validate(true)?;
     Ok((workflow, legacy_step.is_some()))
 }
 
@@ -335,7 +335,7 @@ pub(super) fn read(path: &Path) -> Result<(Workflow, bool), String> {
 }
 
 pub(super) fn save(path: &Path, workflow: &Workflow) -> Result<(), String> {
-    workflow.validate()?;
+    workflow.validate(false)?;
     let root = path.parent().ok_or("Missing review directory")?;
     if root.join(PENDING).exists() {
         return Err("Recover the pending review save before writing".into());
@@ -401,11 +401,9 @@ mod tests {
         state.viewing_step = Step::Review;
         state.viewing_point_id = None;
         for step in &mut state.steps[1..5] {
-            for _ in 0..if step.id.is_multi() { 2 } else { 1 } {
-                let mut point = sample.clone();
-                point.id = uuid::Uuid::new_v4().to_string();
-                step.points.push(point);
-            }
+            let mut point = sample.clone();
+            point.id = uuid::Uuid::new_v4().to_string();
+            step.points.push(point);
         }
         state.assessment.push(Score {
             dimension_id: "overall".into(),
@@ -419,8 +417,86 @@ mod tests {
             stale: false,
             edited: true,
         });
-        state.validate().unwrap();
+        state.validate(false).unwrap();
         (temp, app, state)
+    }
+
+    #[test]
+    fn earlier_weak_points_merge_on_load_with_their_wording_and_resolution() {
+        for done in [false, true] {
+            let (_temp, app, mut state) = populated();
+            let (path, _) = workflow::storage(&app).unwrap();
+            let weak = &mut state.steps[2].points;
+            let first = &mut weak[0];
+            first.original_text.clear();
+            first.proposed_by = workflow::Speaker::Assistant;
+            first.final_text = Some("The adopted wording.".into());
+            let first_id = first.id.clone();
+            let mut second = first.clone();
+            second.id = uuid::Uuid::new_v4().to_string();
+            second.proposed_by = workflow::Speaker::Human;
+            second.status = Status::KeptOriginal;
+            second.original_text = "Second concern.\nMore detail.".into();
+            second.final_text = Some(second.original_text.clone());
+            let mut third = second.clone();
+            third.id = uuid::Uuid::new_v4().to_string();
+            third.original_text = "Third concern.".into();
+            third.status = if done {
+                Status::KeptOriginal
+            } else {
+                Status::Drafting
+            };
+            third.final_text = done.then(|| third.original_text.clone());
+            state.viewing_step = Step::WeakPoints;
+            state.viewing_point_id = Some(third.id.clone());
+            let mut discarded = third.clone();
+            discarded.id = uuid::Uuid::new_v4().to_string();
+            discarded.status = Status::Discarded;
+            discarded.final_text = None;
+            let mut skipped = discarded.clone();
+            skipped.id = uuid::Uuid::new_v4().to_string();
+            skipped.status = Status::Skipped;
+            let excluded = json!([discarded, skipped]);
+            weak.extend([discarded, second, skipped, third]);
+            let event = workflow::Event {
+                id: uuid::Uuid::new_v4().to_string(),
+                at: "2026-01-01T00:00:00Z".into(),
+                actor: workflow::Speaker::Assistant,
+                kind: "pointProposed".into(),
+                step: Some(Step::WeakPoints),
+                point_id: Some(first_id.clone()),
+                detail: json!({"text":"Earlier proposal"}),
+            };
+            state.events.push(event);
+            let (metadata, documents) = encode(&state).unwrap();
+            for (filename, content) in documents {
+                fs::write(path.parent().unwrap().join(filename), content).unwrap();
+            }
+            fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+
+            let loaded = workflow::load(&app).unwrap();
+            let weak = &loaded.steps[2].points;
+            assert_eq!(weak.len(), 3);
+            assert_eq!(json!(&weak[1..]), excluded);
+            let merged = &weak[0];
+            let expected =
+                "- The adopted wording.\n- Second concern.\n  More detail.\n- Third concern.";
+            assert_eq!(merged.id, first_id);
+            assert_eq!(merged.proposed_by, workflow::Speaker::Human);
+            assert_eq!(merged.original_text, expected);
+            assert_eq!(
+                merged.status,
+                if done {
+                    Status::KeptOriginal
+                } else {
+                    Status::Drafting
+                }
+            );
+            assert_eq!(merged.final_text.as_deref(), done.then_some(expected));
+            assert_eq!(loaded.viewing_point_id.as_deref(), Some(first_id.as_str()));
+            assert_eq!(json!(loaded.events), json!(state.events));
+            assert_eq!(json!(workflow::load(&app).unwrap()), json!(loaded));
+        }
     }
 
     #[test]
@@ -531,15 +607,10 @@ mod tests {
             assert!(workflow::load(&app)
                 .unwrap_err()
                 .contains("changed outside"));
-            assert!(workflow::update(
-                &app,
-                state.revision,
-                Action::View {
-                    step: Step::Review,
-                    point_id: None
-                }
-            )
-            .is_err());
+            assert!(
+                workflow::update(&app, state.revision, Action::View { step: Step::Review })
+                    .is_err()
+            );
             assert_eq!(fs::read_to_string(&document).unwrap(), "External edit");
             fs::remove_file(&document).unwrap();
             assert!(workflow::load(&app)

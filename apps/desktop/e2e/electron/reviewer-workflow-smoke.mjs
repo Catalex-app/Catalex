@@ -73,7 +73,11 @@ const rpc = async (page, command, args = {}) => {
 };
 const state = () => rpc(reviewer, "reviewer_workflow_load");
 const point = (workflow, step) =>
-  workflow.steps.find((item) => item.id === step).points[0];
+  workflow.steps
+    .find((item) => item.id === step)
+    .points.find(
+      ({ status }) => status !== "discarded" && status !== "skipped",
+    );
 const button = (name) => reviewer.getByRole("button", { name, exact: true });
 const stepVisible = (step) =>
   reviewer
@@ -205,38 +209,28 @@ async function openStage(step, label) {
 async function checkPointStageControls(stage, label) {
   assert.equal(await button("Edit").count(), 0);
   assert.equal(await button("Save changes").count(), 0);
-  const add = button(`New ${label}`);
-  await add.click();
-  assert.equal(await add.getAttribute("aria-current"), "true");
-  const text = `Disposable ${label.toLowerCase()}`;
-  await reviewer
-    .getByRole("textbox", { name: "Review point", exact: true })
-    .fill(text);
-  await waitFor(
-    async () =>
-      (await state()).steps.find((item) => item.id === stage).points.length ===
-      1,
-    `${stage}: new point autosaved`,
-  );
-  const row = reviewer
-    .getByRole("navigation", { name: "Review steps" })
-    .getByRole("button", { name: text, exact: true });
-  assert.equal(await row.getAttribute("aria-current"), "true");
+  const nav = reviewer.getByRole("navigation", { name: "Review steps" });
   assert.equal(
-    await row.evaluate((element) => getComputedStyle(element).fontSize),
-    await add.evaluate((element) => getComputedStyle(element).fontSize),
+    await nav.getByRole("button", { name: `Expand ${label}` }).count(),
+    0,
   );
-  const container = row.locator("..");
-  await container
-    .getByRole("button", { name: `Delete ${label.toLowerCase()}`, exact: true })
-    .click();
+  assert.equal(
+    await nav.getByRole("button", { name: `Collapse ${label}` }).count(),
+    0,
+  );
+  const editor = reviewer.getByRole("textbox", {
+    name: "Review point",
+    exact: true,
+  });
+  const text = "Disposable draft text";
+  await editor.fill(text);
   await waitFor(
-    async () =>
-      row.evaluate(
-        (element) =>
-          getComputedStyle(element).transform === "matrix(1, 0, 0, 1, -100, 0)",
-      ),
-    `${stage}: confirmation slides`,
+    async () => point(await state(), stage)?.originalText === text,
+    `${stage}: text autosaved`,
+  );
+  assert.equal(
+    await nav.getByRole("button", { name: text, exact: true }).count(),
+    0,
   );
   await waitFor(
     async () =>
@@ -255,26 +249,15 @@ async function checkPointStageControls(stage, label) {
   await reviewer.screenshot({
     path: path.join(output, `${stage}-controls.png`),
   });
-  await container
-    .getByRole("button", { name: "Cancel delete", exact: true })
-    .click();
-  assert.equal(
-    (await state()).steps.find((item) => item.id === stage).points.length,
-    1,
-  );
-  await container
-    .getByRole("button", { name: `Delete ${label.toLowerCase()}`, exact: true })
-    .click();
-  await container
-    .getByRole("button", { name: "Confirm delete", exact: true })
-    .click();
+  await button("Discard text").click();
   await waitFor(
     async () =>
-      (await state()).steps.find((item) => item.id === stage).points.length ===
-      0,
-    `${stage}: deletion saved`,
+      (await state()).steps.find(({ id }) => id === stage).points[0].status ===
+      "discarded",
+    `${stage}: discarded text retained in the review history`,
   );
-  assert.equal(await add.getAttribute("aria-current"), "true");
+  await openStage(stage, label);
+  await editor.locator(".cm-placeholder").waitFor({ state: "visible" });
 }
 
 async function selectMainPaper() {
@@ -867,7 +850,6 @@ try {
     assert.equal(await button("Edit").count(), 0);
     assert.equal(await button("Save changes").count(), 0);
     assert.equal(await button("New point").count(), 0);
-    await button("New Strong point").click();
     await ask("The evaluation is useful.");
     await waitFor(
       async () => point(await state(), "strongPoints").status === "aiResponded",
@@ -907,63 +889,9 @@ try {
     );
     await resolve("Reject All", "strongPoints", "keptOriginal");
     const savedStrength = point(await state(), "strongPoints");
-    await button("New Strong point").click();
-    assert.equal(
-      await reviewer
-        .getByRole("textbox", { name: "Review point", exact: true })
-        .locator(".cm-placeholder")
-        .isVisible(),
-      true,
-    );
-    await reviewer
-      .getByRole("navigation", { name: "Review steps" })
-      .getByRole("button", { name: savedStrength.originalText, exact: true })
-      .click();
-    assert.equal(point(await state(), "strongPoints").status, "keptOriginal");
-    await button("New Strong point").click();
-    await reviewer
-      .getByRole("textbox", { name: "Review point", exact: true })
-      .fill("Disposable strong point");
-    await waitFor(
-      async () => (await state()).steps[1].points.length === 2,
-      "autosaved point to delete",
-    );
-    const deleteRow = reviewer
-      .getByRole("navigation", { name: "Review steps" })
-      .getByRole("button", { name: "Disposable strong point", exact: true })
-      .locator("..");
-    await deleteRow
-      .getByRole("button", { name: "Delete strong point", exact: true })
-      .click();
-    await waitFor(
-      async () =>
-        deleteRow
-          .getByRole("button", { name: "Disposable strong point", exact: true })
-          .evaluate(
-            (el) =>
-              getComputedStyle(el).transform === "matrix(1, 0, 0, 1, -100, 0)",
-          ),
-      "shared delete slide",
-    );
-    await reviewer.screenshot({
-      path: path.join(output, "strong-point-delete-confirmation.png"),
-    });
-    await deleteRow
-      .getByRole("button", { name: "Cancel delete", exact: true })
-      .click();
-    assert.equal((await state()).steps[1].points.length, 2);
-    await deleteRow
-      .getByRole("button", { name: "Delete strong point", exact: true })
-      .click();
-    await deleteRow
-      .getByRole("button", { name: "Confirm delete", exact: true })
-      .click();
-    await waitFor(
-      async () => (await state()).steps[1].points.length === 1,
-      "confirmed point deletion",
-    );
-    assert.equal((await state()).viewingPointId, savedStrength.id);
-    assert.equal(point(await state(), "strongPoints").status, "keptOriginal");
+    await openStage("strongPoints", "Strong Points");
+    assert.equal(await editor.textContent(), savedStrength.originalText);
+    assert.equal(await button("Split").count(), 0);
 
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
@@ -971,12 +899,6 @@ try {
     if (await button("Show prompt cards").isVisible())
       await button("Show prompt cards").click();
     await button("Find gaps").click();
-    await waitFor(
-      async () =>
-        (await state()).steps.find((item) => item.id === "strongPoints").points
-          .length === 2,
-      "gap suggestion",
-    );
     await waitFor(
       async () =>
         (await state()).events.some(
@@ -1004,15 +926,19 @@ try {
     await reviewer
       .getByText(gapExchange.detail.response, { exact: true })
       .waitFor();
-    await button("Reject All").click();
-    await waitFor(
-      async () =>
-        (await state()).steps.find((item) => item.id === "strongPoints")
-          .points[1].status === "skipped",
-      "declined suggestion",
+    await reviewer
+      .locator("[data-chat-drawer-panel] ol li")
+      .filter({
+        hasText: gapExchange.detail.points[0],
+      })
+      .waitFor();
+    assert.deepEqual(
+      (await state()).steps.find(({ id }) => id === "strongPoints").points,
+      [savedStrength],
     );
+    assert.equal(await editor.textContent(), savedStrength.originalText);
     await openStage("weakPoints", "Weak Points");
-    await checkPointStageControls("weakPoints", "Weak point");
+    await checkPointStageControls("weakPoints", "Weak Points");
 
     await ask("[fixture-invalid] Check this weak point.");
     await reviewer
@@ -1047,8 +973,21 @@ try {
       point(await state(), "weakPoints").finalText,
       "The experimental scope is limited.",
     );
+    if (await button("Show prompt cards").isVisible())
+      await button("Show prompt cards").click();
+    await button("Get feedback").click();
+    await waitFor(
+      async () => point(await state(), "weakPoints").status === "aiResponded",
+      "feedback reopens finished Weak Points",
+    );
+    assert.equal(point(await state(), "weakPoints").finalText, null);
+    assert.equal(
+      await editor.textContent(),
+      "The experimental scope is limited.",
+    );
+    await resolve("Mark done", "weakPoints", "keptOriginal");
     await openStage("questions", "Questions");
-    await checkPointStageControls("questions", "Question");
+    await checkPointStageControls("questions", "Questions");
 
     await ask("[fixture-cancel] Can the method generalize?");
     await waitFor(
@@ -1090,7 +1029,13 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "feedback-shared-editor.png"),
     });
-    await resolve("Discard feedback", "feedback", "discarded");
+    await button("Discard text").click();
+    await waitFor(
+      async () =>
+        (await state()).steps.find(({ id }) => id === "feedback").points[0]
+          .status === "discarded",
+      "feedback discarded",
+    );
     await displayChat("Expanded");
     await openStage("assessment", "Assessment");
     assert.equal(

@@ -501,6 +501,12 @@ describe("settings-store cat display settings", () => {
     expect(useSettingsStore.getState().reviewerAgentPrompt).toContain(
       "keep proposedText=null unless the reviewer's message explicitly asks you to reword, rewrite or suggest wording.",
     );
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toContain(
+      "They are suggestions for the reviewer to consider and write in their own words; they are not added to the review.",
+    );
+    expect(useSettingsStore.getState().reviewerAgentPrompt).not.toContain(
+      "For split divide",
+    );
     expect(useSettingsStore.getState().globalAgentPrompt).toBe(
       "Keep my author prompt.",
     );

@@ -95,15 +95,6 @@ function review(params) {
         "Discarded fixture suggestion must not enter the review.",
       ];
       result.evidence = [];
-    } else if (context.operation === "split") {
-      result.response = "Separated the two human points without adding claims.";
-      result.verdict = "answer";
-      result.proposedText = null;
-      result.points = context.humanInputToSplit
-        .split(";")
-        .map((part) => part.trim())
-        .filter(Boolean);
-      result.evidence = [];
     } else if (
       context.operation === "discuss" &&
       context.currentPoint === null

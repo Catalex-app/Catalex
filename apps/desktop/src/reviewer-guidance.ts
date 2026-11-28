@@ -14,7 +14,6 @@ export type ReviewerPromptAction =
   | "check-summary"
   | "feedback"
   | "rewrite"
-  | "split"
   | "suggest"
   | "retry";
 
@@ -22,7 +21,7 @@ interface ReviewStageGuidance {
   id: ReviewStep;
   label: string;
   reviewHeading: string;
-  kind: "single" | "multi" | "assessment" | "output";
+  kind: "single" | "assessment" | "output";
   placeholder: string;
   optional: boolean;
   requires: ReviewStep[];

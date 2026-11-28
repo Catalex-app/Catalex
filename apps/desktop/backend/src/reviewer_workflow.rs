@@ -43,8 +43,11 @@ impl Step {
         &guidance::stage(self).review_heading
     }
 
-    fn is_multi(self) -> bool {
-        guidance::stage(self).kind == guidance::Kind::Multi
+    fn had_separate_points(self) -> bool {
+        matches!(
+            self,
+            Self::StrongPoints | Self::WeakPoints | Self::Questions
+        )
     }
 
     pub(crate) fn instructions(self) -> &'static str {
@@ -316,19 +319,10 @@ pub(crate) enum Action {
     },
     View {
         step: Step,
-        #[serde(default)]
-        point_id: Option<String>,
     },
     AddPoint {
         step: Step,
         text: String,
-    },
-    AddPoints {
-        step: Step,
-        texts: Vec<String>,
-    },
-    DeletePoint {
-        point_id: String,
     },
     EditPoint {
         point_id: String,
@@ -360,10 +354,6 @@ pub(crate) enum Action {
         verdict: Verdict,
         #[serde(default)]
         evidence_ids: Vec<String>,
-    },
-    ProposePoints {
-        step: Step,
-        texts: Vec<String>,
     },
     AttachEvidence {
         point_id: String,
@@ -514,8 +504,9 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     let rebound = workflow.main_pdf != main_pdf;
     workflow.main_pdf = main_pdf;
     let upgraded = workflow.restore_conversations();
-    workflow.validate()?;
-    if upgraded || rebound || legacy_navigation {
+    let merged = workflow.merge_stage_points();
+    workflow.validate(false)?;
+    if upgraded || rebound || legacy_navigation || merged {
         save(&path, &workflow)?;
     }
     Ok((path, workflow))
@@ -606,16 +597,30 @@ pub(crate) fn update(
         .revision
         .checked_add(1)
         .ok_or("Workflow revision overflow")?;
-    workflow.validate()?;
+    workflow.validate(false)?;
     save(&path, &workflow)?;
     Ok(workflow)
 }
 
 pub(crate) fn text(value: &str, allow_empty: bool) -> Result<(), String> {
+    text_with_limit(value, allow_empty, MAX_TEXT)
+}
+
+fn stage_text(step: Step, value: &str, allow_empty: bool) -> Result<(), String> {
+    // A merged Markdown list can contain the text of every formerly listed point.
+    let limit = if step.had_separate_points() {
+        (MAX_TEXT * 3 + 3) * MAX_POINTS
+    } else {
+        MAX_TEXT
+    };
+    text_with_limit(value, allow_empty, limit)
+}
+
+fn text_with_limit(value: &str, allow_empty: bool, limit: usize) -> Result<(), String> {
     if !allow_empty && value.trim().is_empty() {
         return Err("Enter some text first".into());
     }
-    if value.len() > MAX_TEXT {
+    if value.len() > limit {
         return Err("Review text is too long".into());
     }
     if value.contains('\0') {
@@ -625,7 +630,20 @@ pub(crate) fn text(value: &str, allow_empty: bool) -> Result<(), String> {
 }
 
 fn ids(values: &[String]) -> Result<(), String> {
-    if values.len() > 100 || values.iter().any(|v| v.is_empty() || v.len() > 200) {
+    ids_with_limit(values, 100)
+}
+
+fn stage_evidence_ids(step: Step, values: &[String]) -> Result<(), String> {
+    let limit = if step.had_separate_points() {
+        100 * MAX_POINTS
+    } else {
+        100
+    };
+    ids_with_limit(values, limit)
+}
+
+fn ids_with_limit(values: &[String], limit: usize) -> Result<(), String> {
+    if values.len() > limit || values.iter().any(|v| v.is_empty() || v.len() > 200) {
         return Err("Invalid evidence references".into());
     }
     let unique: HashSet<_> = values.iter().collect();
@@ -829,7 +847,84 @@ impl Workflow {
         Ok(())
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn merge_stage_points(&mut self) -> bool {
+        let mut changed = false;
+        for stage in self
+            .steps
+            .iter_mut()
+            .filter(|stage| stage.id.had_separate_points())
+        {
+            let mut listed = stage
+                .points
+                .iter()
+                .enumerate()
+                .filter(|(_, point)| point.status.listed());
+            let Some((first, _)) = listed.next() else {
+                continue;
+            };
+            if listed.next().is_some() {
+                let mut merged = stage.points.remove(first);
+                let mut wording = Vec::new();
+                let mut done = true;
+                let mut include = |point: &Point| {
+                    let value = point.final_text.as_deref().unwrap_or_else(|| {
+                        if point.proposed_by == Speaker::Assistant {
+                            point
+                                .proposed_text
+                                .as_deref()
+                                .unwrap_or(&point.original_text)
+                        } else {
+                            &point.original_text
+                        }
+                    });
+                    wording.push(format!("- {}", value.replace('\n', "\n  ")));
+                    done &= point.status.resolved();
+                };
+                include(&merged);
+                merged.preserve_legacy_submission();
+                let mut evidence = merged.evidence_ids.iter().cloned().collect::<HashSet<_>>();
+                stage.points.retain_mut(|point| {
+                    if !point.status.listed() {
+                        return true;
+                    }
+                    include(point);
+                    point.preserve_legacy_submission();
+                    if merged.submitted_text.is_none() {
+                        merged.submitted_text = point.submitted_text.take();
+                    }
+                    merged.discussion.append(&mut point.discussion);
+                    merged.evidence_ids.extend(
+                        point
+                            .evidence_ids
+                            .drain(..)
+                            .filter(|id| evidence.insert(id.clone())),
+                    );
+                    false
+                });
+                merged.original_text = wording.join("\n");
+                merged.proposed_by = Speaker::Human;
+                merged.proposed_text = None;
+                merged.ai_response.clear();
+                merged.final_text = done.then(|| merged.original_text.clone());
+                merged.status = if done {
+                    Status::KeptOriginal
+                } else {
+                    Status::Drafting
+                };
+                if self.viewing_step == stage.id {
+                    self.viewing_point_id = Some(merged.id.clone());
+                }
+                stage.points.insert(first, merged);
+                if let Some(outputs) = &mut self.outputs {
+                    outputs.stale = true;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn validate(&self, allow_legacy_points: bool) -> Result<(), String> {
         let mut conversation_ids = HashSet::new();
         for data in &self.steps {
             if data.conversations.len() > 200 {
@@ -873,7 +968,7 @@ impl Workflow {
         let mut unique = HashSet::new();
         for step in &self.steps {
             if step.points.len() > MAX_POINTS
-                || (!step.id.is_multi()
+                || (!(allow_legacy_points && step.id.had_separate_points())
                     && step
                         .points
                         .iter()
@@ -891,20 +986,21 @@ impl Workflow {
                 if !unique.insert(&point.id) || point.proposed_by == Speaker::System {
                     return Err("Invalid saved point identity".into());
                 }
-                text(
+                stage_text(
+                    step.id,
                     &point.original_text,
                     point.proposed_by == Speaker::Assistant,
                 )?;
                 text(&point.ai_response, true)?;
                 text(&point.discussion_draft, true)?;
                 if let Some(value) = &point.submitted_text {
-                    text(value, false)?;
+                    stage_text(step.id, value, false)?;
                 }
                 if let Some(value) = &point.proposed_text {
                     text(value, false)?;
                 }
                 if let Some(value) = &point.final_text {
-                    text(value, false)?;
+                    stage_text(step.id, value, false)?;
                 }
                 if point.status.included() != point.final_text.is_some() {
                     return Err("Saved point resolution is missing its final text".into());
@@ -915,9 +1011,9 @@ impl Workflow {
                 {
                     return Err("Saved original resolution does not preserve the human text".into());
                 }
-                ids(&point.evidence_ids)?;
+                stage_evidence_ids(step.id, &point.evidence_ids)?;
                 for message in &point.discussion {
-                    text(&message.text, false)?;
+                    stage_text(step.id, &message.text, false)?;
                     ids(&message.evidence_ids)?;
                     if message.role == Speaker::System {
                         return Err("Invalid discussion speaker".into());
@@ -986,15 +1082,12 @@ impl Workflow {
                     .any(|score| score.dimension_id == dimension.id && score.value.is_some())
             })),
             Step::Review => Ok(self.outputs.as_ref().is_some_and(|outputs| !outputs.stale)),
-            _ => {
-                let mut listed = self
-                    .step(step)?
-                    .points
-                    .iter()
-                    .filter(|point| point.status.listed())
-                    .peekable();
-                Ok(listed.peek().is_some() && listed.all(|point| point.status.resolved()))
-            }
+            _ => Ok(self
+                .step(step)?
+                .points
+                .iter()
+                .find(|point| point.status.listed())
+                .is_some_and(|point| point.status.resolved())),
         }
     }
 
@@ -1019,73 +1112,41 @@ impl Workflow {
         Ok(())
     }
 
-    fn add_points(
-        &mut self,
-        step: Step,
-        texts: Vec<String>,
-        proposed_by: Speaker,
-    ) -> Result<(), String> {
+    fn add_point(&mut self, step: Step, value: String) -> Result<(), String> {
         self.reachable(step)?;
-        if step >= Step::Assessment || (proposed_by == Speaker::Assistant && !step.is_multi()) {
-            return Err("This step does not accept additional points".into());
+        if step >= Step::Assessment {
+            return Err("This step does not accept text".into());
         }
         let data = self.step(step)?;
-        if texts.is_empty()
-            || data.points.len() + texts.len() > MAX_POINTS
-            || (!step.is_multi()
-                && data
-                    .points
-                    .iter()
-                    .filter(|point| point.status.listed())
-                    .count()
-                    + texts.len()
-                    > 1)
+        if data.points.len() >= MAX_POINTS || data.points.iter().any(|point| point.status.listed())
         {
-            return Err("This step cannot accept that many points".into());
+            return Err("This step cannot accept another point".into());
         }
-        for value in &texts {
-            text(value, false)?;
-        }
-        let first = self.step(step)?.points.len();
-        for value in texts {
-            let id = uuid::Uuid::new_v4().to_string();
-            let assistant = proposed_by == Speaker::Assistant;
-            self.step_mut(step)?.points.push(Point {
-                id: id.clone(),
-                revision: 0,
-                original_text: if assistant {
-                    String::new()
-                } else {
-                    value.clone()
-                },
-                submitted_text: None,
-                proposed_by,
-                status: if assistant {
-                    Status::AiProposed
-                } else {
-                    Status::Drafting
-                },
-                ai_response: String::new(),
-                proposed_text: assistant.then(|| value.clone()),
-                final_text: None,
-                discussion: vec![],
-                discussion_draft: String::new(),
-                evidence_ids: vec![],
-            });
-            self.event(
-                proposed_by,
-                if assistant {
-                    "pointProposed"
-                } else {
-                    "pointAdded"
-                },
-                Some(step),
-                Some(id),
-                json!({"text":value}),
-            );
-        }
+        text(&value, false)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        self.step_mut(step)?.points.push(Point {
+            id: id.clone(),
+            revision: 0,
+            original_text: value.clone(),
+            submitted_text: None,
+            proposed_by: Speaker::Human,
+            status: Status::Drafting,
+            ai_response: String::new(),
+            proposed_text: None,
+            final_text: None,
+            discussion: vec![],
+            discussion_draft: String::new(),
+            evidence_ids: vec![],
+        });
+        self.event(
+            Speaker::Human,
+            "pointAdded",
+            Some(step),
+            Some(id.clone()),
+            json!({"text":value}),
+        );
         self.viewing_step = step;
-        self.viewing_point_id = self.step(step)?.points.get(first).map(|p| p.id.clone());
+        self.viewing_point_id = Some(id);
         Ok(())
     }
 
@@ -1102,42 +1163,6 @@ impl Workflow {
                 | Action::EditOutputs { .. }
         );
         match action {
-            Action::DeletePoint { point_id } => {
-                let step = self.find_point(&point_id)?.0;
-                self.reachable(step)?;
-                if !step.is_multi() {
-                    return Err(
-                        "Only strong points, weak points, and questions can be deleted".into(),
-                    );
-                }
-                let data = self.step_mut(step)?;
-                let index = data
-                    .points
-                    .iter()
-                    .position(|point| point.id == point_id)
-                    .unwrap();
-                let removed = data.points.remove(index);
-                let next = data.points[index..]
-                    .iter()
-                    .find(|point| point.status.listed())
-                    .or_else(|| {
-                        data.points[..index]
-                            .iter()
-                            .rev()
-                            .find(|point| point.status.listed())
-                    })
-                    .map(|point| point.id.clone());
-                if self.viewing_point_id.as_deref() == Some(&point_id) {
-                    self.viewing_point_id = next;
-                }
-                self.event(
-                    Speaker::Human,
-                    "pointDeleted",
-                    Some(step),
-                    Some(point_id),
-                    json!({"point": removed}),
-                );
-            }
             Action::NewConversation { step } => self.new_conversation(step)?,
             Action::SelectConversation {
                 step,
@@ -1202,31 +1227,20 @@ impl Workflow {
                     .first()
                     .map(|point| point.id.clone());
             }
-            Action::View { step, point_id } => {
+            Action::View { step } => {
                 self.reachable(step)?;
-                if let Some(id) = &point_id {
-                    if self.find_point(id)?.0 != step {
-                        return Err("Point does not belong to this step".into());
-                    }
-                }
                 if step != Step::Summary && self.step(step)?.conversations.is_empty() {
                     self.new_conversation(step)?;
                 }
                 self.viewing_step = step;
-                self.viewing_point_id = point_id.or_else(|| {
-                    self.step(step)
-                        .ok()?
-                        .points
-                        .iter()
-                        .find(|point| point.status.listed())
-                        .map(|point| point.id.clone())
-                });
+                self.viewing_point_id = self
+                    .step(step)?
+                    .points
+                    .iter()
+                    .find(|point| point.status.listed())
+                    .map(|point| point.id.clone());
             }
-            Action::AddPoint { step, text } => self.add_points(step, vec![text], Speaker::Human)?,
-            Action::AddPoints { step, texts } => self.add_points(step, texts, Speaker::Human)?,
-            Action::ProposePoints { step, texts } => {
-                self.add_points(step, texts, Speaker::Assistant)?
-            }
+            Action::AddPoint { step, text } => self.add_point(step, text)?,
             Action::AttachEvidence {
                 point_id,
                 evidence_ids,
@@ -1239,7 +1253,7 @@ impl Workflow {
                         point.evidence_ids.push(id.clone());
                     }
                 }
-                ids(&point.evidence_ids)?;
+                stage_evidence_ids(step, &point.evidence_ids)?;
                 point.revision = point
                     .revision
                     .checked_add(1)
@@ -1256,8 +1270,8 @@ impl Workflow {
                 point_id,
                 text: value,
             } => {
-                text(&value, false)?;
                 let step = self.find_point(&point_id)?.0;
+                stage_text(step, &value, false)?;
                 if step == Step::Summary && self.summary.phase == SummaryPhase::Completed {
                     self.summary.phase = SummaryPhase::Discussion;
                 }
@@ -1295,7 +1309,7 @@ impl Workflow {
                 if point.proposed_by != Speaker::Human {
                     return Err("Only a human-authored point can be submitted".into());
                 }
-                text(&point.original_text, false)?;
+                stage_text(step, &point.original_text, false)?;
                 point.preserve_legacy_submission();
                 if point.submitted_text.as_deref() == Some(point.original_text.as_str()) {
                     return Ok(());
@@ -1462,7 +1476,7 @@ impl Workflow {
                         point.evidence_ids.push(id.clone());
                     }
                 }
-                ids(&point.evidence_ids)?;
+                stage_evidence_ids(step, &point.evidence_ids)?;
                 point.discussion.push(Message {
                     id: uuid::Uuid::new_v4().to_string(),
                     at: chrono::Utc::now().to_rfc3339(),
@@ -1585,25 +1599,13 @@ impl Workflow {
     fn render_review(&self) -> Result<String, String> {
         let mut sections = Vec::new();
         for step in Step::ALL.into_iter().take_while(|s| *s < Step::Assessment) {
-            let data = self.step(step)?;
-            let included: Vec<_> = data
+            let content = self
+                .step(step)?
                 .points
                 .iter()
-                .filter(|p| p.status.included())
-                .filter_map(|p| p.final_text.as_deref())
-                .collect();
-            let content = if included.is_empty() {
-                "None provided.".into()
-            } else if step.is_multi() {
-                included
-                    .iter()
-                    .enumerate()
-                    .map(|(i, value)| format!("{}. {}", i + 1, value.replace('\n', "\n   ")))
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            } else {
-                included.join("\n\n")
-            };
+                .filter(|point| point.status.included())
+                .find_map(|point| point.final_text.as_deref())
+                .unwrap_or("None provided.");
             sections.push(format!("## {}\n\n{}", step.label(), content));
         }
         let scores = self
@@ -1830,54 +1832,25 @@ mod tests {
     }
 
     #[test]
-    fn deleting_points_preserves_history_and_restores_valid_selection() {
-        for target in [Step::StrongPoints, Step::WeakPoints, Step::Questions] {
-            let (_temp, app) = fixture();
-            let mut state = load(&app).unwrap();
-            let summary = add(&app, &mut state, Step::Summary, "Summary.");
-            keep(&app, &mut state, &summary);
-            let first = add(&app, &mut state, target, "First strength.");
-            let second = add(&app, &mut state, target, "Second strength.");
-            let third = add(&app, &mut state, target, "Third strength.");
-            let chat = state.step(target).unwrap().selected_conversation_id.clone();
-            assert!(update(
-                &app,
-                state.revision,
-                Action::DeletePoint { point_id: summary }
-            )
-            .is_err());
-            apply(
-                &app,
-                &mut state,
-                Action::DeletePoint {
-                    point_id: first.clone(),
-                },
-            );
-            assert_eq!(state.viewing_point_id.as_ref(), Some(&third));
-            apply(&app, &mut state, Action::DeletePoint { point_id: third });
-            assert_eq!(state.viewing_point_id.as_ref(), Some(&second));
-            let reloaded = load(&app).unwrap();
-            assert_eq!(reloaded.step(target).unwrap().points.len(), 1);
-            assert_eq!(
-                reloaded.step(target).unwrap().selected_conversation_id,
-                chat
-            );
-            assert!(reloaded
-                .events
-                .iter()
-                .any(|event| event.kind == "pointDeleted"
-                    && event.detail["point"]["originalText"] == "First strength."));
-            assert!(update(
-                &app,
-                state.revision,
-                Action::DeletePoint { point_id: first }
-            )
-            .is_err());
-            apply(&app, &mut state, Action::DeletePoint { point_id: second });
-            assert!(load(&app).unwrap().viewing_point_id.is_none());
-            assert!(state.step(target).unwrap().points.is_empty());
-            assert_eq!(state.step(target).unwrap().selected_conversation_id, chat);
-        }
+    fn strong_points_accepts_only_one_listed_point() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let summary = add(&app, &mut state, Step::Summary, "Summary.");
+        keep(&app, &mut state, &summary);
+        let first = add(&app, &mut state, Step::StrongPoints, "First strength.");
+        assert!(update(
+            &app,
+            state.revision,
+            Action::AddPoint {
+                step: Step::StrongPoints,
+                text: "Second strength.".into()
+            },
+        )
+        .unwrap_err()
+        .contains("cannot accept another point"));
+        let loaded = load(&app).unwrap();
+        assert_eq!(loaded.step(Step::StrongPoints).unwrap().points.len(), 1);
+        assert_eq!(loaded.viewing_point_id.as_deref(), Some(first.as_str()));
     }
 
     #[test]
@@ -1936,7 +1909,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::StrongPoints,
-                point_id: None,
             },
         );
         let strong = state
@@ -1960,7 +1932,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::Summary,
-                point_id: None,
             },
         );
         assert_eq!(
@@ -2008,15 +1979,7 @@ mod tests {
         assert_eq!(state.summary.phase, SummaryPhase::Writing);
         assert_eq!(state.unlocked_steps, [Step::Summary]);
         for step in Step::ALL.into_iter().skip(1) {
-            assert!(update(
-                &app,
-                state.revision,
-                Action::View {
-                    step,
-                    point_id: None
-                }
-            )
-            .is_err());
+            assert!(update(&app, state.revision, Action::View { step }).is_err());
             assert!(update(
                 &app,
                 state.revision,
@@ -2125,7 +2088,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::WeakPoints,
-                point_id: None,
             },
         );
         assert_eq!(state.viewing_step, Step::WeakPoints);
@@ -2252,7 +2214,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::Assessment,
-                point_id: None,
             },
         );
         state
@@ -2284,14 +2245,7 @@ mod tests {
                 }],
             },
         );
-        apply(
-            app,
-            &mut state,
-            Action::View {
-                step: Step::Review,
-                point_id: None,
-            },
-        );
+        apply(app, &mut state, Action::View { step: Step::Review });
         state
     }
 
@@ -2335,7 +2289,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::WeakPoints,
-                point_id: None,
             },
         );
 
@@ -2412,7 +2365,12 @@ mod tests {
         apply(&app, &mut state, action);
         keep(&app, &mut state, &summary);
 
-        let strength = add(&app, &mut state, Step::StrongPoints, "A useful method.");
+        let strength = add(
+            &app,
+            &mut state,
+            Step::StrongPoints,
+            "- A useful method.\n- Clear presentation.",
+        );
         let action = result_action(
             &state,
             &strength,
@@ -2435,18 +2393,13 @@ mod tests {
             Action::ResolvePoint {
                 point_id: strength,
                 resolution: Resolution::Accepted,
-                final_text: Some("The useful method improves this measured case.".into()),
+                final_text: Some(
+                    "- The useful method improves this measured case.\n- Clear presentation."
+                        .into(),
+                ),
             },
         );
-        apply(
-            &app,
-            &mut state,
-            Action::ProposePoints {
-                step: Step::StrongPoints,
-                texts: vec!["An unaccepted suggestion.".into()],
-            },
-        );
-        let excluded = state.viewing_point_id.clone().unwrap();
+        let excluded = add(&app, &mut state, Step::Questions, "An unaccepted question.");
         apply(
             &app,
             &mut state,
@@ -2502,11 +2455,11 @@ mod tests {
         assert!(output.review.contains("The original summary."));
         assert!(output
             .review
-            .contains("The useful method improves this measured case."));
+            .contains("## Strong Points\n\n- The useful method improves this measured case.\n- Clear presentation.\n\n## Weak Points"));
         assert!(output.review.contains("Confidence: 4"));
         for excluded in [
             "An unwanted claim.",
-            "An unaccepted suggestion.",
+            "An unaccepted question.",
             "A discarded concern.",
         ] {
             assert!(!output.review.contains(excluded));
@@ -2537,7 +2490,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::Summary,
-                point_id: Some(summary.clone()),
             },
         );
         assert_eq!(state.unlocked_steps, Step::ALL);
@@ -2613,8 +2565,7 @@ mod tests {
             &app,
             stale_revision,
             Action::View {
-                step: Step::Summary,
-                point_id: None
+                step: Step::Summary
             }
         )
         .unwrap_err()
@@ -2658,7 +2609,6 @@ mod tests {
             &mut state,
             Action::View {
                 step: Step::Summary,
-                point_id: None,
             },
         );
         apply(&app, &mut state, result);
@@ -2753,8 +2703,7 @@ mod tests {
             &app,
             0,
             Action::View {
-                step: Step::Assessment,
-                point_id: None
+                step: Step::Assessment
             }
         )
         .is_err());
@@ -2788,25 +2737,12 @@ mod tests {
         )
         .is_err());
         keep(&app, &mut state, &id);
-        apply(
+        add(
             &app,
             &mut state,
-            Action::ProposePoints {
-                step: Step::StrongPoints,
-                texts: vec!["Proposed strength".into()],
-            },
+            Step::StrongPoints,
+            "An unfinished strength.",
         );
-        let ai_point = state.viewing_point_id.clone().unwrap();
-        assert!(update(
-            &app,
-            state.revision,
-            Action::ResolvePoint {
-                point_id: ai_point,
-                resolution: Resolution::KeptOriginal,
-                final_text: None
-            }
-        )
-        .is_err());
         assert!(update(
             &app,
             state.revision,

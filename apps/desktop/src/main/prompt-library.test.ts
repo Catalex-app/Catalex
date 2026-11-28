@@ -42,7 +42,7 @@ test("imports author order and toggles once, isolates modes, and retains concurr
   await Promise.all([
     store.request("author", { id: "improve-writing", enabled: false }),
     store.request("author", { id: "fix-issues", enabled: false }),
-    store.request("reviewer", { id: "reviewer.split", enabled: false }),
+    store.request("reviewer", { id: "reviewer.suggest", enabled: false }),
   ]);
   const restarted = new PromptLibraryFiles(
     directory,
@@ -57,7 +57,7 @@ test("imports author order and toggles once, isolates modes, and retains concurr
   ).toEqual(["tighten-layout", "improve-writing", "fix-issues"]);
   const reviewer = await restarted.request("reviewer");
   expect(
-    reviewer.prompts.find((item) => item.id === "reviewer.split")?.enabled,
+    reviewer.prompts.find((item) => item.id === "reviewer.suggest")?.enabled,
   ).toBe(false);
   expect(
     reviewer.prompts.every((item) => item.id.startsWith("reviewer.")),

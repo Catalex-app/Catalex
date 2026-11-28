@@ -20,7 +20,7 @@ export function createReviewerWorkflowFixture({
 }: {
   demo?: boolean;
 } = {}) {
-  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v1` : STORAGE_KEY;
+  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v2` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
     version: 1,
     reviewId: "review-fixture",
@@ -91,44 +91,52 @@ export function createReviewerWorkflowFixture({
         },
       ];
       data.selectedConversationId = conversationId;
-      data.points = (samples[data.id] ?? []).map((text, index) => ({
-        id: `demo-${data.id}-${index}`,
-        revision: 0,
-        originalText: text,
-        submittedText: text,
-        proposedBy: "human",
-        status: "keptOriginal",
-        aiResponse: "This is a useful point to include in your review.",
-        proposedText: null,
-        finalText: text,
-        discussion: [],
-        discussionDraft: "",
-        evidenceIds: [],
-      }));
-      if (data.points.length)
-        initial.events.push({
-          id: `demo-exchange-${data.id}`,
-          at: createdAt,
-          actor: "assistant",
-          kind: "agentExchange",
-          step: data.id,
-          pointId: data.points[0].id,
-          detail: {
-            conversationId,
-            requestId: `demo-turn-${data.id}`,
-            task: `Check my ${label.toLowerCase()} against the paper.`,
-            response: data.points[0].aiResponse,
-            error: null,
-            evidenceIds: [],
-            pointIds: [],
-          },
-        });
+      const lines = samples[data.id];
+      if (!lines) continue;
+      const text =
+        lines.length === 1
+          ? lines[0]
+          : lines.map((line) => `- ${line}`).join("\n");
+      data.points = [
+        {
+          id: `demo-${data.id}`,
+          revision: 0,
+          originalText: text,
+          submittedText: text,
+          proposedBy: "human",
+          status: "keptOriginal",
+          aiResponse: "This is a useful point to include in your review.",
+          proposedText: null,
+          finalText: text,
+          discussion: [],
+          discussionDraft: "",
+          evidenceIds: [],
+        },
+      ];
+      initial.events.push({
+        id: `demo-exchange-${data.id}`,
+        at: createdAt,
+        actor: "assistant",
+        kind: "agentExchange",
+        step: data.id,
+        pointId: data.points[0].id,
+        detail: {
+          conversationId,
+          requestId: `demo-turn-${data.id}`,
+          task: `Check my ${label.toLowerCase()} against the paper.`,
+          response: data.points[0].aiResponse,
+          error: null,
+          evidenceIds: [],
+        },
+      });
     }
-    const revision = initial.steps[2].points[1];
+    const revision = initial.steps[2].points[0];
     revision.status = "aiResponded";
     revision.finalText = null;
-    revision.proposedText =
-      "The paper would benefit from an analysis of runtime and memory usage as document size increases.";
+    revision.proposedText = revision.originalText.replace(
+      "The paper does not fully discuss computational cost at larger scales.",
+      "The paper would benefit from an analysis of runtime and memory usage as document size increases.",
+    );
     initial.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
     initial.summary = { phase: "completed", view: "discussion" };
     initial.viewingPointId = initial.steps[0].points[0].id;
@@ -207,26 +215,23 @@ export function createReviewerWorkflowFixture({
     }
     throw new Error("Point not found");
   };
-  const add = (step: ReviewStep, text: string, assistant = false) => {
+  const add = (step: ReviewStep, text: string) => {
     const point: ReviewPoint = {
       id: crypto.randomUUID(),
       revision: 0,
-      originalText: assistant ? "" : text,
+      originalText: text,
       submittedText: null,
-      proposedBy: assistant ? "assistant" : "human",
-      status: assistant ? "aiProposed" : "drafting",
+      proposedBy: "human",
+      status: "drafting",
       aiResponse: "",
-      proposedText: assistant ? text : null,
+      proposedText: null,
       finalText: null,
       discussion: [],
       discussionDraft: "",
       evidenceIds: [],
     };
     const data = state.steps.find((item) => item.id === step)!;
-    if (
-      (step === "summary" || step === "feedback") &&
-      data.points.some(isListedPoint)
-    )
+    if (data.points.some(isListedPoint))
       throw new Error("This step accepts one point");
     data.points.push(point);
     state.viewingStep = step;
@@ -290,27 +295,6 @@ export function createReviewerWorkflowFixture({
       );
     if ("step" in action) requireUnlocked(action.step);
     switch (action.type) {
-      case "deletePoint": {
-        const data = state.steps.find((step) =>
-          step.points.some((point) => point.id === action.pointId),
-        );
-        if (
-          !data ||
-          !["strongPoints", "weakPoints", "questions"].includes(data.id)
-        )
-          throw new Error("Point cannot be deleted");
-        const index = data.points.findIndex(
-          (point) => point.id === action.pointId,
-        );
-        requireUnlocked(data.id);
-        data.points.splice(index, 1);
-        if (state.viewingPointId === action.pointId)
-          state.viewingPointId =
-            data.points.slice(index).find(isListedPoint)?.id ??
-            data.points.slice(0, index).reverse().find(isListedPoint)?.id ??
-            null;
-        break;
-      }
       case "newConversation":
         newConversation(action.step);
         break;
@@ -363,23 +347,14 @@ export function createReviewerWorkflowFixture({
         state.viewingStep = action.step;
         if (action.step !== "summary") ensureConversation(action.step);
         state.viewingPointId =
-          action.pointId ??
           state.steps
             .find((step) => step.id === action.step)
-            ?.points.find(isListedPoint)?.id ??
-          null;
+            ?.points.find(isListedPoint)?.id ?? null;
         break;
       }
       case "addPoint":
         add(action.step, action.text);
         break;
-      case "addPoints": {
-        const [first, ...rest] = action.texts;
-        const point = add(action.step, first);
-        for (const text of rest) add(action.step, text);
-        state.viewingPointId = point.id;
-        break;
-      }
       case "editPoint": {
         const point = find(action.pointId);
         if (
@@ -490,10 +465,7 @@ export function createReviewerWorkflowFixture({
         const review = state.steps
           .filter((step) => step.id !== "assessment" && step.id !== "review")
           .map((step) => {
-            const text = step.points
-              .filter(isListedPoint)
-              .map((point) => point.finalText)
-              .join("\n\n");
+            const text = step.points.find(isListedPoint)?.finalText;
             return `## ${REVIEW_STEPS.find((item) => item.id === step.id)!.label}\n\n${text || "None provided."}`;
           })
           .join("\n\n");
@@ -608,7 +580,6 @@ export function createReviewerWorkflowFixture({
         }),
       );
     };
-    const suggestedPointIds: string[] = [];
     const record = () =>
       event(
         "agentExchange",
@@ -618,36 +589,25 @@ export function createReviewerWorkflowFixture({
           task:
             args.operation === "suggest"
               ? `Find gaps in my ${stage.label.toLowerCase()} against the paper.`
-              : args.operation === "split"
-                ? `Split this into separate review points:\n\n${args.text}`
-                : args.operation === "discuss"
-                  ? (point?.discussion
-                      .filter((message) => message.role === "human")
-                      .pop()?.text ?? args.text)
-                  : `Check my ${stage.label.toLowerCase()} against the paper:\n\n${point?.originalText}`,
+              : args.operation === "discuss"
+                ? (point?.discussion
+                    .filter((message) => message.role === "human")
+                    .pop()?.text ?? args.text)
+                : `Check my ${stage.label.toLowerCase()} against the paper:\n\n${point?.originalText}`,
           response: result.response,
           proposedText: result.proposedText,
           points: result.points,
           evidenceIds,
-          pointIds: suggestedPointIds,
           error: null,
         },
         args.pointId,
       );
-    if (args.operation === "split") {
-      result.points = String(args.text)
-        .split(/\n+|(?<=\.)\s+/)
-        .map((text) => text.trim())
-        .filter(Boolean);
-    } else if (args.operation === "suggest") {
+    if (args.operation === "suggest") {
       result.response = "Two additional points may be worth considering.";
       result.points = [
         "Consider whether the evaluation supports the central claim.",
         "Consider whether the results hold across all datasets.",
       ];
-      for (const text of result.points)
-        suggestedPointIds.push(add(step, text, true).id);
-      state.viewingPointId = suggestedPointIds[0];
     } else if (stageDiscussion) {
       result.response =
         "The paper compares the method across several datasets.";
@@ -680,6 +640,10 @@ export function createReviewerWorkflowFixture({
           wording
             ?.replace("presents and evaluates", "introduces and evaluates")
             .replace("uses several datasets", "covers multiple datasets")
+            .replace(
+              "The compute costs are unclear.",
+              "The paper leaves compute costs unclear.",
+            )
             .replace(
               "expand the description of the evaluation",
               "describe the evaluation in more detail",

@@ -109,7 +109,6 @@ pub(crate) enum Operation {
     Critique,
     Discuss,
     Suggest,
-    Split,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -237,21 +236,15 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
             }
             step
         }
-        Operation::Suggest | Operation::Split => {
+        Operation::Suggest => {
             let step = request.step.ok_or("Choose a review step")?;
             if !matches!(
                 step,
                 Step::StrongPoints | Step::WeakPoints | Step::Questions
             ) {
-                return Err("Only strengths, weaknesses and questions have subpoints".into());
-            }
-            if request.operation == Operation::Split
-                && request
-                    .text
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty() || s.len() > 200_000)
-            {
-                return Err("Enter the points to split".into());
+                return Err(
+                    "Find gaps is available for Strong Points, Weak Points, and Questions".into(),
+                );
             }
             step
         }
@@ -348,7 +341,6 @@ fn save_response(
     app: &ServiceContext,
     request: &Request,
     response: &AgentResponse,
-    step: Step,
     started_revision: u64,
 ) -> Result<(Option<Workflow>, Vec<String>), String> {
     use crate::reviewer_evidence::{self as evidence, Action as EvidenceAction, AnchorInput, Kind};
@@ -446,16 +438,8 @@ fn save_response(
                 if current.revision != started_revision {
                     return Err("The review changed while checking gaps; retry the check".into());
                 }
-                if response.points.is_empty() {
-                    None
-                } else {
-                    Some(Action::ProposePoints {
-                        step,
-                        texts: response.points.clone(),
-                    })
-                }
+                None
             }
-            Operation::Split => None,
         };
         action
             .map(|action| reviewer_workflow::update(app, current.revision, action))
@@ -505,10 +489,6 @@ fn committed_point_text(point: &crate::reviewer_workflow::Point) -> Option<&str>
 fn task_message(request: &Request, workflow: &Workflow, step: Step) -> Result<String, String> {
     Ok(match request.operation {
         Operation::Suggest => format!("Find gaps in my {} against the paper.", step.label()),
-        Operation::Split => format!(
-            "Split this into separate review points:\n\n{}",
-            request.text.as_deref().unwrap_or("")
-        ),
         Operation::Critique => format!(
             "Check my {} against the paper:\n\n{}",
             step.label(),
@@ -583,7 +563,16 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         .collect::<Vec<_>>();
     let conversation = request.conversation_id.as_deref().into_iter()
         .flat_map(|id| conversation_exchanges(workflow, step, id))
-        .map(|event| json!({"task":event.detail["task"],"response":event.detail["response"],"proposedText":event.detail["proposedText"],"error":event.detail["error"]})).collect::<Vec<_>>();
+        .map(|event| {
+            let detail = &event.detail;
+            let mut turn = json!({"task":detail["task"],"response":detail["response"],"proposedText":detail["proposedText"],"error":detail["error"]});
+            if detail.get("pointIds").is_none()
+                && detail["points"].as_array().is_some_and(|points| !points.is_empty())
+            {
+                turn["points"] = detail["points"].clone();
+            }
+            turn
+        }).collect::<Vec<_>>();
     let accepted_content = workflow
         .steps
         .iter()
@@ -604,7 +593,6 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
     let mut prompt = json!({"conversation": conversation, "acceptedContent": accepted_content, "operation": request.operation, "step": step, "stepLabel": step.label(),
         "task": task_message(request, workflow, step)?,
         "currentPoint": current, "existingPoints": committed,
-        "humanInputToSplit": if request.operation == Operation::Split {request.text.as_deref()} else {None},
         "paperFiles": paper_files});
     if request.operation == Operation::Discuss && point.is_none() {
         prompt["responseInstructions"] = json!("Answer the reviewer at the stage level. Use verdict answer, proposedText null, and an empty points array. Cite the paper when relevant.");
@@ -727,13 +715,6 @@ fn parse_response(text: &str, request: &Request) -> Result<(AgentResponse, usize
         }
         Operation::Critique | Operation::Discuss if !response.points.is_empty() => {
             return Err("Provider returned unrelated points during point deliberation".into())
-        }
-        Operation::Split
-            if response.points.is_empty()
-                || !response.evidence.is_empty()
-                || response.proposed_text.is_some() =>
-        {
-            return Err("Provider did not return the input as separate points".into())
         }
         Operation::Suggest if response.points.len() > 3 || response.proposed_text.is_some() => {
             return Err("Provider returned too many gap suggestions".into())
@@ -986,13 +967,8 @@ pub(crate) async fn start(
         }
         verify_paper(&request)?;
         let (response, dropped_evidence) = parse_response(response, &request)?;
-        let (_, evidence_ids) = save_response(
-            &window.service,
-            &request,
-            &response,
-            step,
-            workflow.revision,
-        )?;
+        let (_, evidence_ids) =
+            save_response(&window.service, &request, &response, workflow.revision)?;
         Ok((response, evidence_ids, dropped_evidence))
     })();
     let current = reviewer_workflow::load(&window.service)?;
@@ -1009,9 +985,6 @@ pub(crate) async fn start(
         "response": text, "error": error, "evidenceIds": evidence_ids,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
         "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(),
-        "pointIds": current.steps.iter().flat_map(|data| data.points.iter())
-            .filter(|point| !workflow.steps.iter().flat_map(|data| data.points.iter()).any(|previous| previous.id == point.id))
-            .map(|point| point.id.clone()).collect::<Vec<_>>(),
     });
     if let Ok((_, _, dropped)) = &outcome {
         if *dropped > 0 {
@@ -1248,7 +1221,7 @@ mod tests {
         let (answer, dropped) = parse_response(&answer.to_string(), &request).unwrap();
         assert_eq!(dropped, 0);
         let (updated, ids) =
-            save_response(&window.service, &request, &answer, step, workflow.revision).unwrap();
+            save_response(&window.service, &request, &answer, workflow.revision).unwrap();
         assert!(updated.is_none());
         assert_eq!(ids.len(), 1);
 
@@ -1275,11 +1248,65 @@ mod tests {
     }
 
     #[test]
+    fn find_gaps_replies_do_not_create_points() {
+        let (_dir, window, mut request, mut workflow) = fixture();
+        let point_id = request.point_id.take().unwrap();
+        for action in [
+            Action::SubmitPoint {
+                point_id: point_id.clone(),
+            },
+            Action::RecordAgentResult {
+                point_revision: 1,
+                point_id: point_id.clone(),
+                response: "The summary is supported.".into(),
+                proposed_text: None,
+                verdict: Verdict::NoChanges,
+                evidence_ids: vec![],
+            },
+            Action::ResolvePoint {
+                point_id,
+                resolution: reviewer_workflow::Resolution::KeptOriginal,
+                final_text: None,
+            },
+            Action::View {
+                step: Step::WeakPoints,
+            },
+        ] {
+            workflow =
+                reviewer_workflow::update(&window.service, workflow.revision, action).unwrap();
+        }
+        request.operation = Operation::Suggest;
+        request.step = Some(Step::WeakPoints);
+        request.point_revision = None;
+        request.conversation_id = workflow.steps[2].selected_conversation_id.clone();
+        let step = validate_request(&request, &workflow).unwrap();
+        let (answer, _) = parse_response(
+            &json!({
+                "response":"Explain the effect of the datasets on generality.",
+                "verdict":"changesSuggested",
+                "proposedText":null,
+                "points":["The evaluation uses only three datasets."],
+                "evidence":[]
+            })
+            .to_string(),
+            &request,
+        )
+        .unwrap();
+        let (saved, _) =
+            save_response(&window.service, &request, &answer, workflow.revision).unwrap();
+        assert!(saved.is_none());
+        let loaded = reviewer_workflow::load(&window.service).unwrap();
+        assert!(loaded.steps[2].points.is_empty());
+        assert_eq!(loaded.viewing_step, step);
+        assert_eq!(loaded.revision, workflow.revision);
+    }
+
+    #[test]
     fn transcript_tasks_match_actual_request() {
         let (_dir, window, mut request, mut workflow) = fixture();
         workflow.steps[0].points[0].submitted_text =
             Some(workflow.steps[0].points[0].original_text.clone());
-        for operation in [Operation::Critique, Operation::Suggest, Operation::Split] {
+        for operation in [Operation::Critique, Operation::Suggest] {
             request.operation = operation;
             request.text = Some("First point. Second point.".into());
             let prompt: Value =
@@ -1406,14 +1433,8 @@ mod tests {
         assert_eq!(parsed.response, mixed["response"]);
         assert!(parsed.proposed_text.is_none());
         assert_eq!(parsed.evidence.len(), 1);
-        let (saved, ids) = save_response(
-            &window.service,
-            &request,
-            &parsed,
-            Step::Summary,
-            workflow.revision,
-        )
-        .unwrap();
+        let (saved, ids) =
+            save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
         assert_eq!(ids.len(), 1);
         assert_eq!(
             saved.unwrap().steps[0].points[0].ai_response,
@@ -1447,14 +1468,8 @@ mod tests {
         reply["evidence"].as_array_mut().unwrap().push(duplicate);
         let (parsed, dropped) = parse_response(&reply.to_string(), &request).unwrap();
         assert_eq!(dropped, 0);
-        let (_, ids) = save_response(
-            &window.service,
-            &request,
-            &parsed,
-            Step::Summary,
-            workflow.revision,
-        )
-        .unwrap();
+        let (_, ids) =
+            save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
         assert_eq!(ids.len(), 1);
         let saved = crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
         let anchor = saved
@@ -1617,14 +1632,8 @@ mod tests {
         let (response, _) = parse_response(&response().to_string(), &request).unwrap();
         assert!(matches!(response.verdict, Verdict::ChangesSuggested));
         assert!(response.proposed_text.is_none());
-        let (saved, ids) = save_response(
-            &window.service,
-            &request,
-            &response,
-            Step::Summary,
-            workflow.revision,
-        )
-        .unwrap();
+        let (saved, ids) =
+            save_response(&window.service, &request, &response, workflow.revision).unwrap();
         assert_eq!(ids.len(), 1);
         let saved = saved.unwrap();
         let point = saved
@@ -1667,17 +1676,14 @@ mod tests {
         .unwrap();
         request.operation = Operation::Discuss;
         request.point_revision = Some(workflow.find_point(&point_id).unwrap().1.revision);
-        assert_eq!(validate_request(&request, &workflow).unwrap(), Step::Summary);
+        assert_eq!(
+            validate_request(&request, &workflow).unwrap(),
+            Step::Summary
+        );
 
         let (response, _) = parse_response(&response().to_string(), &request).unwrap();
-        let (saved, _) = save_response(
-            &window.service,
-            &request,
-            &response,
-            Step::Summary,
-            workflow.revision,
-        )
-        .unwrap();
+        let (saved, _) =
+            save_response(&window.service, &request, &response, workflow.revision).unwrap();
         let saved = saved.unwrap();
         let (_, point) = saved.find_point(&point_id).unwrap();
         assert_eq!(point.original_text, "The paper proposes a method.");
@@ -1690,14 +1696,8 @@ mod tests {
     fn deleted_comment_is_not_reused_for_a_new_assistant_citation() {
         let (_dir, window, mut request, workflow) = fixture();
         let (response, _) = parse_response(&response().to_string(), &request).unwrap();
-        let (saved, ids) = save_response(
-            &window.service,
-            &request,
-            &response,
-            Step::Summary,
-            workflow.revision,
-        )
-        .unwrap();
+        let (saved, ids) =
+            save_response(&window.service, &request, &response, workflow.revision).unwrap();
         let saved = saved.unwrap();
         let evidence =
             crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
@@ -1715,14 +1715,8 @@ mod tests {
                 .1
                 .revision,
         );
-        let (_, new_ids) = save_response(
-            &window.service,
-            &request,
-            &response,
-            Step::Summary,
-            saved.revision,
-        )
-        .unwrap();
+        let (_, new_ids) =
+            save_response(&window.service, &request, &response, saved.revision).unwrap();
         assert_ne!(new_ids, ids);
         let evidence =
             crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
@@ -1736,14 +1730,7 @@ mod tests {
         let (mut response, _) = parse_response(&response().to_string(), &request).unwrap();
         // A failure in final workflow validation rolls back the newly saved quote.
         response.response.clear();
-        assert!(save_response(
-            &window.service,
-            &request,
-            &response,
-            Step::Summary,
-            workflow.revision
-        )
-        .is_err());
+        assert!(save_response(&window.service, &request, &response, workflow.revision).is_err());
         assert!(
             crate::reviewer_evidence::load(&window.service, &request.project_root)
                 .unwrap()
@@ -1760,15 +1747,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(save_response(
-            &window.service,
-            &request,
-            &response,
-            Step::Summary,
-            workflow.revision
-        )
-        .unwrap_err()
-        .contains("point changed"));
+        assert!(
+            save_response(&window.service, &request, &response, workflow.revision)
+                .unwrap_err()
+                .contains("point changed")
+        );
         assert!(
             crate::reviewer_evidence::load(&window.service, &request.project_root)
                 .unwrap()

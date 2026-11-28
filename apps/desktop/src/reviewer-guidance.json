@@ -31,8 +31,8 @@
       "id": "strongPoints",
       "label": "Strong Points",
       "reviewHeading": "Strong Points",
-      "kind": "multi",
-      "placeholder": "What does this paper do well?",
+      "kind": "single",
+      "placeholder": "What does this paper do well? One point per line or paragraph.",
       "optional": true,
       "requires": ["summary"],
       "instructions": "Strong Points stage. Test whether each strength is really supported: does the paper show it, under what conditions, and does the paper contain a caveat or limitation the reviewer should acknowledge? When finding gaps, look for genuine strengths the reviewer missed.",
@@ -50,13 +50,6 @@
           "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
           "action": "rewrite",
           "icon": "pencil"
-        },
-        {
-          "id": "reviewer.split",
-          "title": "Split",
-          "prompt": "Separate this draft into individual points.",
-          "action": "split",
-          "icon": "list-tree"
         },
         {
           "id": "reviewer.suggest",
@@ -78,8 +71,8 @@
       "id": "weakPoints",
       "label": "Weak Points",
       "reviewHeading": "Weak Points",
-      "kind": "multi",
-      "placeholder": "What should be improved or clarified?",
+      "kind": "single",
+      "placeholder": "What should be improved or clarified? One point per line or paragraph.",
       "optional": true,
       "requires": ["summary"],
       "instructions": "Weak Points stage. Test whether each weakness is factually right and whether it matters: does the paper already address it somewhere, is the criticism aimed at something the paper does not claim, and what is its consequence for the conclusions? When finding gaps, look for substantive weaknesses the reviewer missed, especially unsupported claims, missing baselines or controls, and limits on generality.",
@@ -97,13 +90,6 @@
           "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
           "action": "rewrite",
           "icon": "pencil"
-        },
-        {
-          "id": "reviewer.split",
-          "title": "Split",
-          "prompt": "Separate this draft into individual points.",
-          "action": "split",
-          "icon": "list-tree"
         },
         {
           "id": "reviewer.suggest",
@@ -125,8 +111,8 @@
       "id": "questions",
       "label": "Questions",
       "reviewHeading": "Questions for Authors",
-      "kind": "multi",
-      "placeholder": "What would you ask the authors?",
+      "kind": "single",
+      "placeholder": "What would you ask the authors? One question per line or paragraph.",
       "optional": true,
       "requires": ["summary"],
       "instructions": "Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, use noChanges to keep the question and say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
@@ -144,13 +130,6 @@
           "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
           "action": "rewrite",
           "icon": "pencil"
-        },
-        {
-          "id": "reviewer.split",
-          "title": "Split",
-          "prompt": "Separate this draft into individual points.",
-          "action": "split",
-          "icon": "list-tree"
         },
         {
           "id": "reviewer.suggest",
