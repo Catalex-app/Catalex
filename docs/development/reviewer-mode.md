@@ -177,9 +177,10 @@ Guided shows the selected file on the left and a stack of review cards on the
 right. The title bar above the stack shows the active review stage. Each stage supplies its own cards: text stages and the
 generated outputs use one editor card, an assessment dimension uses a rating
 card above its rationale editor card, and Set scales and choosing files
-use one card each. The last stage card fills the remaining height. The review
-chat is always the bottom card, in its Nano, Mini or Half size, and its session
-controls live in that card. Cards share the workspace panel surface and the
+use one card each. The last stage card fills the remaining height. In stages
+with predefined prompts, the review chat docks below the stage cards in
+Nano, Mini or Half. Assessment and Review give their full height to the stage
+cards. Cards share the workspace panel surface and the
 8 px pane gap; the chat card reuses the shared drawer with its docked layout,
 so it resizes the cards above instead of covering them. Its drag handle sits in
 the gap above the chat card, which is 16 px to give the handle room; Guided has no Mini/Half switch. Clicking the
@@ -255,14 +256,14 @@ Summary reopens it and leaves earlier unlocks in place. Older workflow files
 use their previous current stage to restore access to that stage and every
 preceding one, and the saved stage skip flags are removed on load.
 
-Summary begins with the editor card above a Nano chat card, which offers only
-Check summary and the model picker. Checking submits the draft, starts the
-reviewer agent with the internal summary prompt and opens the chat card in Half
-size. Mini uses the same single-row composer as author mode. Proposed
-wording appears in the shared editor diff and Accept All / Reject All controls;
-the saved summary is updated only by a human decision. After either decision,
-the reviewer can edit and continue the conversation, or open another stage
-from the sidebar. A failed turn can be retried without repeating the message.
+An empty conversation in a prompted stage starts in Nano with that stage's
+predefined prompts and the model picker. New chat starts another Nano
+conversation. Using a prompt opens the chat in Half. After the first exchange,
+the composer accepts free messages. Mini uses the same single-row composer as
+author mode. Proposed wording appears in the shared editor diff and Accept
+All / Reject All controls. The chat shows a short notice when a reply includes
+a revision, and Find gaps replies list the suggested points. A failed point
+turn can be retried without repeating the message.
 
 Reviewer behavioral instructions follow the author's saving format: a bundled
 TypeScript default (`default-reviewer-agent-prompt.ts`) and a separate string
@@ -274,19 +275,21 @@ reviewer adapters. Native code adds the fixed JSON response protocol and keeps
 response validation in place. The reviewer prompt has independent set/reset
 operations for future editing, but no new Settings editor is exposed yet.
 
-For Summary turns, the reviewer harness uses the author agent's Git worktree
-storage to create a review-owned, single-document sandbox. Provider tools remain
+For point-scoped Summary turns, the reviewer harness uses the author agent's
+Git worktree storage to create a review-owned, single-document sandbox. Provider tools remain
 disabled; a validated structured proposal is written to the candidate document
 and the HAD decision controls acceptance. The paper and author workspace are not
 part of that worktree. Other review stages retain their existing workflow.
 
-For other stages, Get feedback explicitly submits the editor's wording. Send
-in the drawer submits a discussion message about the selected, submitted point;
-editing/autosaving documents does not request assistance. Summary discussion
-submits new wording automatically when the reviewer sends a message. Elsewhere,
-new wording must be submitted before continuing discussion. Suggestions remain
-pending until accepted or rejected in the editor. Mark done in the editor
-toolbar keeps the saved human wording when there is no pending proposal. It
+Check summary and Get feedback explicitly submit the editor's wording. Sending
+a message with an unresolved point selected saves edits and submits its current
+human wording before continuing the point discussion. With an empty editor or a
+resolved point selected, the message belongs to the stage and can receive an
+answer and evidence. The reply leaves the points and their wording alone.
+Editing and autosaving documents never request assistance. Suggestions remain
+pending until accepted or rejected in the editor. Feedback has a **Discard
+feedback** control in the editor toolbar while its point is unresolved. **Mark
+done** keeps the saved human wording when there is no pending proposal. It
 becomes available for Summary after an assistant response. The toolbar shows
 the saved wording decision and an Edit button that reopens the point.
 
@@ -339,7 +342,9 @@ a human score for every dimension. Empty optional stages are printed as
 “None provided.” Generation assembles resolved wording and omits skipped and
 discarded points. A separate
 trace records original/proposed/final positions, discussions, decisions and
-archived citation details. Both outputs are editable; regeneration requires
+archived citation details. New exchanges save the messages and their results.
+The trace omits system instructions and paper context from older exchanges.
+Both outputs are editable; regeneration requires
 explicit replacement of manual edits. Exports use native Save dialogs and
 reject destinations inside the source project, including symlink aliases.
 
@@ -420,12 +425,13 @@ deterministic workflow/provider fixtures, including cancellation and failures.
 
 Reviewer exchanges are retained as `agentExchange` workflow events. Each event
 captures the human task included in the provider request, the complete readable
-reply, exact reviewer instructions/protocol and paper/history context, proposal
-references and any application failure. Find gaps and Split retain their replies
-even when no points are returned. The shared chat renders these records by stage,
-keeps request-based message IDs through streaming completion, and exposes the
-request snapshot under Sent context. Proposal application still uses the existing
-citation, revision, verdict and human-decision checks.
+reply, proposal and evidence references, and any application failure. Find gaps
+and Split retain their replies even when no points are returned. The shared chat
+renders these records by stage and keeps request-based message IDs through
+streaming completion. The provider receives the paper and instructions for the
+turn. The window receives the task for display while the assistant is responding.
+Proposal application uses the existing citation, revision, verdict and
+human-decision checks.
 
 ## Shared main-to-HAD integration
 

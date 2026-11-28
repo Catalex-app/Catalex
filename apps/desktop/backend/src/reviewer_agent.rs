@@ -233,6 +233,11 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
         return Err("Paper text is empty or exceeds the review context limit".into());
     }
     let step = match request.operation {
+        Operation::Discuss if request.point_id.is_none() => {
+            let message = request.text.as_deref().unwrap_or_default();
+            reviewer_workflow::text(message, false)?;
+            request.step.ok_or("Choose a review step")?
+        }
         Operation::Critique | Operation::Discuss => {
             let (step, point) =
                 workflow.find_point(request.point_id.as_deref().ok_or("Choose a review point")?)?;
@@ -280,6 +285,16 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
     if let Some(id) = &request.conversation_id {
         workflow.conversation(step, id)?;
     }
+    if request.operation == Operation::Discuss && request.point_id.is_none() {
+        let id = request
+            .conversation_id
+            .as_deref()
+            .ok_or("Choose a review chat")?;
+        if conversation_exchanges(workflow, step, id).next().is_none() && !id.starts_with("legacy-")
+        {
+            return Err("Use a preset prompt before sending a message".into());
+        }
+    }
     Ok(step)
 }
 
@@ -305,9 +320,12 @@ fn save_response(
 ) -> Result<(Option<Workflow>, Vec<String>), String> {
     use crate::reviewer_evidence::{self as evidence, Action as EvidenceAction, AnchorInput, Kind};
     let current = reviewer_workflow::load(app)?;
-    if matches!(request.operation, Operation::Critique | Operation::Discuss) {
-        let (_, point) =
-            current.find_point(request.point_id.as_deref().ok_or("Missing review point")?)?;
+    if let Some(point_id) = request
+        .point_id
+        .as_ref()
+        .filter(|_| matches!(request.operation, Operation::Critique | Operation::Discuss))
+    {
+        let (_, point) = current.find_point(point_id)?;
         if Some(point.revision) != request.point_revision {
             return Err(
                 "The point changed during assistance; no response or citations were saved".into(),
@@ -364,16 +382,31 @@ fn save_response(
         }
         let current = reviewer_workflow::load(app)?;
         let action = match request.operation {
-            Operation::Critique | Operation::Discuss => Some(Action::RecordAgentResult {
-                point_id: request.point_id.clone().ok_or("Missing review point")?,
-                point_revision: request
-                    .point_revision
-                    .ok_or("Missing review point revision")?,
-                response: response.response.clone(),
-                proposed_text: response.proposed_text.clone(),
-                verdict: response.verdict,
-                evidence_ids: ids.clone(),
-            }),
+            Operation::Critique | Operation::Discuss => request
+                .point_id
+                .as_ref()
+                .map(|id| {
+                    let (_, point) = current.find_point(id)?;
+                    let mut proposed_text = response.proposed_text.clone();
+                    if proposed_text.is_none()
+                        && request.operation == Operation::Discuss
+                        && matches!(response.verdict, Verdict::Answer)
+                        && point.proposed_by == Speaker::Assistant
+                    {
+                        proposed_text.clone_from(&point.proposed_text);
+                    }
+                    Ok::<_, String>(Action::RecordAgentResult {
+                        point_id: id.clone(),
+                        point_revision: request
+                            .point_revision
+                            .ok_or("Missing review point revision")?,
+                        response: response.response.clone(),
+                        proposed_text,
+                        verdict: response.verdict,
+                        evidence_ids: ids.clone(),
+                    })
+                })
+                .transpose()?,
             Operation::Suggest => {
                 if current.revision != started_revision {
                     return Err("The review changed while checking gaps; retry the check".into());
@@ -416,7 +449,7 @@ fn save_response(
 fn committed_point_text(point: &crate::reviewer_workflow::Point) -> Option<&str> {
     use crate::reviewer_workflow::Status;
     if point.proposed_by != Speaker::Human {
-        return Some(&point.original_text);
+        return point.proposed_text.as_deref();
     }
     point.submitted_text.as_deref().or_else(|| {
         // Older saved reviews predate submittedText. Edits preserve their old
@@ -449,6 +482,9 @@ fn task_message(request: &Request, workflow: &Workflow, step: Step) -> Result<St
                 .1
                 .original_text
         ),
+        Operation::Discuss if request.point_id.is_none() => {
+            request.text.clone().ok_or("Enter a message")?
+        }
         Operation::Discuss => workflow
             .find_point(request.point_id.as_deref().ok_or("Missing review point")?)?
             .1
@@ -458,6 +494,18 @@ fn task_message(request: &Request, workflow: &Workflow, step: Step) -> Result<St
             .find(|message| message.role == Speaker::Human)
             .map(|message| message.text.clone())
             .unwrap_or_default(),
+    })
+}
+
+fn conversation_exchanges<'a>(
+    workflow: &'a Workflow,
+    step: Step,
+    id: &'a str,
+) -> impl Iterator<Item = &'a reviewer_workflow::Event> {
+    workflow.events.iter().filter(move |event| {
+        event.kind == "agentExchange"
+            && event.step == Some(step)
+            && event.detail["conversationId"].as_str() == Some(id)
     })
 }
 
@@ -498,8 +546,8 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         .iter()
         .filter_map(|point| committed_point_text(point).map(|text| point_context(point, text)))
         .collect::<Vec<_>>();
-    let conversation = workflow.events.iter().filter(|event| event.kind == "agentExchange" && event.step == Some(step)
-        && request.conversation_id.as_deref().is_some_and(|id| event.detail["conversationId"].as_str() == Some(id)))
+    let conversation = request.conversation_id.as_deref().into_iter()
+        .flat_map(|id| conversation_exchanges(workflow, step, id))
         .map(|event| json!({"task":event.detail["task"],"response":event.detail["response"],"proposedText":event.detail["proposedText"],"error":event.detail["error"]})).collect::<Vec<_>>();
     let accepted_content = workflow
         .steps
@@ -513,14 +561,15 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
             })
         })
         .collect::<Vec<_>>();
-    serde_json::to_string(
-        &json!({"conversation": conversation, "acceptedContent": accepted_content, "operation": request.operation, "step": step, "stepLabel": step.label(),
+    let mut prompt = json!({"conversation": conversation, "acceptedContent": accepted_content, "operation": request.operation, "step": step, "stepLabel": step.label(),
         "task": task_message(request, workflow, step)?,
         "currentPoint": current, "existingPoints": committed,
         "humanInputToSplit": if request.operation == Operation::Split {request.text.as_deref()} else {None},
-        "paperPages": request.paper.pages}),
-    )
-    .map_err(|e| e.to_string())
+        "paperPages": request.paper.pages});
+    if request.operation == Operation::Discuss && point.is_none() {
+        prompt["responseInstructions"] = json!("Answer the reviewer at the stage level. Use verdict answer, proposedText null, and an empty points array. Cite the paper when relevant.");
+    }
+    serde_json::to_string(&prompt).map_err(|e| e.to_string())
 }
 fn normalized(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -627,6 +676,12 @@ fn parse_response(text: &str, request: &Request) -> Result<AgentResponse, String
         );
     }
     match request.operation {
+        Operation::Discuss
+            if request.point_id.is_none()
+                && (response.proposed_text.is_some() || !response.points.is_empty()) =>
+        {
+            return Err("Provider returned a proposal during stage discussion".into())
+        }
         Operation::Critique | Operation::Discuss if !response.points.is_empty() => {
             return Err("Provider returned unrelated points during point deliberation".into())
         }
@@ -841,12 +896,18 @@ pub(crate) async fn start(
     let prompt = build_prompt(&request, &workflow, step)?;
     let task = task_message(&request, &workflow, step)?;
     let system = system_prompt(&request, step);
-    let _ = window.emit("reviewer-agent-request", json!({"requestId": request.request_id, "task": task, "system": system, "context": prompt}));
+    let _ = window.emit(
+        "reviewer-agent-request",
+        json!({"requestId": request.request_id, "task": task}),
+    );
     let runtime = window.service.data_dir.join("review-assistance");
     std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
-    let mut draft = if step == Step::Summary {
-        let (_, point) =
-            workflow.find_point(request.point_id.as_deref().ok_or("Missing review point")?)?;
+    let mut draft = if let Some(id) = request
+        .point_id
+        .as_deref()
+        .filter(|_| step == Step::Summary)
+    {
+        let (_, point) = workflow.find_point(id)?;
         Some(crate::agent_workspace::ReviewDocumentDraft::create(
             &runtime,
             &request.request_id,
@@ -872,13 +933,37 @@ pub(crate) async fn start(
         .ok_or("Missing review workspace")?;
     let provider_result = match request.provider {
         Provider::Claude => {
-            run_claude(&window, &request, &prompt, &system, working, &turn.cancellation).await
+            run_claude(
+                &window,
+                &request,
+                &prompt,
+                &system,
+                working,
+                &turn.cancellation,
+            )
+            .await
         }
         Provider::Codex => {
-            run_codex(&window, &request, &prompt, &system, working, &turn.cancellation).await
+            run_codex(
+                &window,
+                &request,
+                &prompt,
+                &system,
+                working,
+                &turn.cancellation,
+            )
+            .await
         }
         Provider::Pi => {
-            run_pi(&window, &request, &prompt, &system, working, &turn.cancellation).await
+            run_pi(
+                &window,
+                &request,
+                &prompt,
+                &system,
+                working,
+                &turn.cancellation,
+            )
+            .await
         }
     };
     let raw = provider_result.as_deref().unwrap_or("");
@@ -917,7 +1002,7 @@ pub(crate) async fn start(
             step,
             point_id: request.point_id.clone(),
             detail: json!({"conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
-            "response": text, "error": error, "system": system, "context": prompt, "evidenceIds": evidence_ids, "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()), "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(), "pointIds": current.steps.iter().flat_map(|data| data.points.iter()).filter(|point| !workflow.steps.iter().flat_map(|data| data.points.iter()).any(|previous| previous.id == point.id)).map(|point| point.id.clone()).collect::<Vec<_>>()}),
+            "response": text, "error": error, "evidenceIds": evidence_ids, "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()), "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(), "pointIds": current.steps.iter().flat_map(|data| data.points.iter()).filter(|point| !workflow.steps.iter().flat_map(|data| data.points.iter()).any(|previous| previous.id == point.id)).map(|point| point.id.clone()).collect::<Vec<_>>()}),
         },
     )?;
     let (response, evidence_ids, _) = outcome?;
@@ -1057,6 +1142,93 @@ mod tests {
         assert!(prompt.contains("three independent datasets"));
         request.conversation_id = Some("foreign-stage-chat".into());
         assert!(validate_request(&request, &workflow).is_err());
+    }
+
+    #[test]
+    fn stage_discussion_uses_the_chat_without_changing_a_point() {
+        let (_dir, window, mut request, mut workflow) = fixture();
+        let point_id = request.point_id.take().unwrap();
+        request.point_revision = None;
+        request.operation = Operation::Discuss;
+        request.step = Some(Step::Summary);
+        let message = "Which datasets does the paper use?";
+        request.text = Some(message.into());
+        for action in [
+            Action::SubmitPoint {
+                point_id: point_id.clone(),
+            },
+            Action::NewConversation {
+                step: Step::Summary,
+            },
+        ] {
+            workflow =
+                reviewer_workflow::update(&window.service, workflow.revision, action).unwrap();
+        }
+        request.conversation_id = workflow.steps[0].selected_conversation_id.clone();
+        assert!(validate_request(&request, &workflow)
+            .unwrap_err()
+            .contains("preset prompt"));
+        workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::RecordExchange {
+                step: Step::Summary,
+                point_id: Some(point_id),
+                detail: json!({"task":"Check my summary", "response":"The summary captures the method."}),
+            },
+        )
+        .unwrap();
+
+        let step = validate_request(&request, &workflow).unwrap();
+        let prompt: Value =
+            serde_json::from_str(&build_prompt(&request, &workflow, step).unwrap()).unwrap();
+        assert_eq!(prompt["task"], message);
+        assert_eq!(prompt["step"], "summary");
+        assert!(prompt["currentPoint"].is_null());
+        assert_eq!(
+            prompt["existingPoints"][0]["originalText"],
+            "The paper proposes a method."
+        );
+        assert_eq!(prompt["conversation"][0]["task"], "Check my summary");
+        assert_eq!(prompt["paperPages"][0]["text"], request.paper.pages[0].text);
+
+        let mut answer = response();
+        assert!(parse_response(&answer.to_string(), &request)
+            .unwrap_err()
+            .contains("stage discussion"));
+        answer["proposedText"] = Value::Null;
+        answer["verdict"] = json!("answer");
+        answer["points"] = json!(["A proposed point"]);
+        assert!(parse_response(&answer.to_string(), &request)
+            .unwrap_err()
+            .contains("stage discussion"));
+        answer["points"] = json!([]);
+        let answer = parse_response(&answer.to_string(), &request).unwrap();
+        let (updated, ids) =
+            save_response(&window.service, &request, &answer, step, workflow.revision).unwrap();
+        assert!(updated.is_none());
+        assert_eq!(ids.len(), 1);
+
+        let saved = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::RecordExchange {
+                step,
+                point_id: request.point_id.clone(),
+                detail: json!({"conversationId":request.conversation_id, "task":message,
+                    "response":answer.response, "evidenceIds":ids, "system":"omit", "context":"omit"}),
+            },
+        )
+        .unwrap();
+        let exchange = saved.events.last().unwrap();
+        assert_eq!(exchange.point_id, None);
+        assert_eq!(exchange.detail["task"], message);
+        assert!(exchange.detail.get("system").is_none());
+        assert!(exchange.detail.get("context").is_none());
+        assert_eq!(
+            saved.steps[0].points[0].revision,
+            workflow.steps[0].points[0].revision
+        );
     }
 
     #[test]

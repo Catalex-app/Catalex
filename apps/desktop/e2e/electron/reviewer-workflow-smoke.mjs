@@ -591,7 +591,7 @@ try {
     ]);
     await reviewer.locator('[data-proposed-changes-panel="true"]').waitFor();
     assert.equal((await state()).summary.phase, "discussion");
-    const callsBeforeSessionChange = await fs.readFile(fixtureLog, "utf8");
+    const callsBeforeNewChat = await fs.readFile(fixtureLog, "utf8");
     const initialSummary = (await state()).steps[0];
     const firstChat = initialSummary.conversations.find(
       (chat) => chat.id === initialSummary.selectedConversationId,
@@ -611,20 +611,29 @@ try {
     const secondChat = (await state()).steps[0].conversations[1];
     assert.equal(
       await reviewer
-        .getByRole("textbox", { name: "Review message", exact: true })
-        .inputValue(),
-      "",
+        .locator("[data-chat-drawer-panel]")
+        .getAttribute("data-chat-drawer-mode"),
+      "nano",
     );
-    assert.deepEqual(point(await state(), "summary"), beforeSessionPoint);
     assert.equal(
       await reviewer
-        .locator("[data-chat-messages]")
-        .getByText("The stated contribution can be more precise.", {
-          exact: true,
-        })
+        .getByRole("textbox", { name: "Review message", exact: true })
         .count(),
       0,
     );
+    assert.deepEqual(point(await state(), "summary"), beforeSessionPoint);
+    assert.equal(await fs.readFile(fixtureLog, "utf8"), callsBeforeNewChat);
+    await button("Check summary").click();
+    await waitFor(
+      async () =>
+        (await state()).events.some(
+          (event) =>
+            event.kind === "agentExchange" &&
+            event.detail.conversationId === secondChat.id,
+        ),
+      "preset initializes the second conversation",
+    );
+    const callsBeforeSessionChange = await fs.readFile(fixtureLog, "utf8");
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
       .fill("Draft for the second conversation");
@@ -830,31 +839,30 @@ try {
       );
     }
     await button("Send").click();
-    await waitFor(
-      async () => point(await state(), "summary").status === "aiResponded",
-      "continued summary discussion",
-    );
+    await waitFor(async () => {
+      const exchange = (await state()).events.findLast(
+        (event) => event.kind === "agentExchange",
+      );
+      return (
+        exchange?.detail.task === "Please reconsider this summary." &&
+        exchange.detail.response ===
+          "The paper compares the method across several datasets." &&
+        exchange.pointId === null &&
+        exchange.detail.proposedText === null &&
+        exchange.detail.points.length === 0
+      );
+    }, "stage discussion of a resolved summary");
     assert.equal(await mode(), "half", "Sending preserves Half mode");
-    await displayChat("Collapsed");
-    await editor.waitFor({ state: "visible" });
-    await resolve("Reject All", "summary", "keptOriginal");
+    assert.equal(point(await state(), "summary").status, "accepted");
     assert.equal(
       point(await state(), "summary").finalText,
       "Accepted fixture summary grounded in the paper.",
     );
+    await displayChat("Collapsed");
 
     await openStage("strongPoints", "Strong Points");
     assert.equal((await state()).summary.phase, "completed");
-    await button("Session history").click();
-    assert.equal(
-      await reviewer
-        .getByRole("menuitem")
-        .filter({ hasText: firstChat.title })
-        .count(),
-      0,
-      "Strong Points cannot select Summary conversations",
-    );
-    await reviewer.keyboard.press("Escape");
+    assert.equal(await mode(), "nano");
     assert.equal(
       (await state()).steps.find((stage) => stage.id === "strongPoints")
         .conversations.length,
@@ -872,7 +880,16 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "strong-points-sidebar.png"),
     });
-    await button("Discuss").click();
+    await button("Session history").click();
+    assert.equal(
+      await reviewer
+        .getByRole("menuitem")
+        .filter({ hasText: firstChat.title })
+        .count(),
+      0,
+      "Strong Points cannot select Summary conversations",
+    );
+    await reviewer.keyboard.press("Escape");
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
       .fill("I still consider the dataset coverage a strength.");
@@ -974,12 +991,11 @@ try {
       gapExchange.detail.response,
       "One additional point may be worth considering.",
     );
+    assert.equal("context" in gapExchange.detail, false);
+    assert.equal("system" in gapExchange.detail, false);
     assert.equal(
-      JSON.parse(gapExchange.detail.context).task,
-      gapExchange.detail.task,
-    );
-    assert.ok(
-      gapExchange.detail.system.includes("Return exactly one JSON object"),
+      await reviewer.getByText("Sent context", { exact: true }).count(),
+      0,
     );
     await reviewer
       .getByText(gapExchange.detail.response, { exact: true })
@@ -1051,7 +1067,8 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "feedback-shared-editor.png"),
     });
-    await resolve("Reject All", "feedback", "keptOriginal");
+    await resolve("Discard feedback", "feedback", "discarded");
+    await displayChat("Expanded");
     await openStage("assessment", "Assessment");
     assert.equal(
       (await state()).assessment.length,
@@ -1092,11 +1109,9 @@ try {
         (await state()).assessment.length === (await state()).dimensions.length,
     );
     assert.equal(
-      await reviewer
-        .getByRole("textbox", { name: "Review message", exact: true })
-        .count(),
-      1,
-      "The shared Guided chat remains available alongside human assessment",
+      await reviewer.locator("[data-chat-drawer-panel]").count(),
+      0,
+      "Assessment gives its cards the full pane",
     );
     await reviewer.screenshot({
       path: path.join(output, "assessment-sheet.png"),
@@ -1248,8 +1263,7 @@ try {
       path: path.join(output, "completed-deliberation.png"),
     });
     const beforeRestart = await state();
-    await displayChat("Expanded");
-    const drawerModeBeforeRestart = "half";
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
     evidence = await rpc(reviewer, "reviewer_evidence_load");
     const callsBeforeRestart = await fs.readFile(fixtureLog, "utf8");
     const turns = callsBeforeRestart
@@ -1264,13 +1278,16 @@ try {
     await launch();
     await stepVisible("review");
     const reopened = await state();
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
+    assert.deepEqual(reopened, beforeRestart);
+    await openStage("summary", "Summary");
     assert.equal(
       await reviewer
-        .locator("[data-reviewer-chat-mode]")
-        .getAttribute("data-reviewer-chat-mode"),
-      drawerModeBeforeRestart,
+        .locator("[data-chat-drawer-panel]")
+        .getAttribute("data-chat-drawer-mode"),
+      "half",
+      "The saved drawer size is restored when returning to a prompted stage",
     );
-    assert.deepEqual(reopened, beforeRestart);
     assert.deepEqual(
       (await rpc(reviewer, "reviewer_evidence_load")).anchors,
       evidence.anchors,

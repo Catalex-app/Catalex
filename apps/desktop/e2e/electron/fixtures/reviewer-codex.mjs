@@ -105,6 +105,14 @@ function review(params) {
         .map((part) => part.trim())
         .filter(Boolean);
       result.evidence = [];
+    } else if (
+      context.operation === "discuss" &&
+      context.currentPoint === null
+    ) {
+      result.response =
+        "The paper compares the method across several datasets.";
+      result.verdict = "answer";
+      result.proposedText = null;
     } else if (context.operation === "discuss") {
       result.response =
         "The caveat remains, while your original point is reasonable.";

@@ -543,8 +543,29 @@ export function createReviewerWorkflowFixture({
     return save();
   };
   const agent = async (args: Record<string, any>) => {
-    if (args.step) requireUnlocked(args.step);
-    if (args.pointId) find(args.pointId);
+    const point = args.pointId ? find(args.pointId) : undefined;
+    const step = args.step ?? state.viewingStep;
+    requireUnlocked(step);
+    const stage = REVIEW_STEPS.find((item) => item.id === step)!;
+    if (!stage.hasPrompts)
+      throw new Error(
+        "Assessment and final judgments belong to the human reviewer",
+      );
+    const stageDiscussion = args.operation === "discuss" && !point;
+    if (stageDiscussion) {
+      if (!args.text?.trim()) throw new Error("Enter some text first");
+      if (
+        !state.events.some(
+          (event) =>
+            event.kind === "agentExchange" &&
+            event.step === step &&
+            (event.detail as { conversationId?: string }).conversationId ===
+              args.conversationId,
+        ) &&
+        !args.conversationId?.startsWith("legacy-")
+      )
+        throw new Error("Use a preset prompt before sending a message");
+    }
     requestCount++;
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (canceled.delete(args.requestId))
@@ -557,10 +578,11 @@ export function createReviewerWorkflowFixture({
       response:
         "The point is clear. Consider making the reasoning more specific.",
       verdict: "changesSuggested",
-      proposedText: "",
+      proposedText: null as string | null,
       points: [] as string[],
       evidence: [],
     };
+    const suggestedPointIds: string[] = [];
     const record = () =>
       event(
         "agentExchange",
@@ -569,28 +591,20 @@ export function createReviewerWorkflowFixture({
           conversationId: args.conversationId,
           task:
             args.operation === "suggest"
-              ? "Find gaps in my review against the paper."
+              ? `Find gaps in my ${stage.label.toLowerCase()} against the paper.`
               : args.operation === "split"
                 ? `Split this into separate review points:\n\n${args.text}`
                 : args.operation === "discuss"
-                  ? find(args.pointId)
-                      .discussion.filter((message) => message.role === "human")
-                      .slice(-1)[0]?.text
-                  : `Check my summary against the paper:\n\n${find(args.pointId).originalText}`,
+                  ? (point?.discussion
+                      .filter((message) => message.role === "human")
+                      .pop()?.text ?? args.text)
+                  : `Check my ${stage.label.toLowerCase()} against the paper:\n\n${point?.originalText}`,
           response: result.response,
           proposedText: result.proposedText,
           points: result.points,
           evidenceIds: [],
-          pointIds:
-            args.operation === "suggest"
-              ? state.steps
-                  .find((data) => data.id === args.step)
-                  ?.points.slice(-1)
-                  .map((point) => point.id)
-              : [],
+          pointIds: suggestedPointIds,
           error: null,
-          system: args.reviewerPrompt,
-          context: JSON.stringify({ paperPages: args.paper.pages }),
         },
         args.pointId,
       );
@@ -600,15 +614,24 @@ export function createReviewerWorkflowFixture({
         .map((text) => text.trim())
         .filter(Boolean);
     } else if (args.operation === "suggest") {
+      result.response = "Two additional points may be worth considering.";
       result.points = [
         "Consider whether the evaluation supports the central claim.",
+        "Consider whether the results hold across all datasets.",
       ];
-      add(args.step, result.points[0], true);
-    } else {
-      const point = find(args.pointId);
+      for (const text of result.points)
+        suggestedPointIds.push(add(step, text, true).id);
+      state.viewingPointId = suggestedPointIds[0];
+    } else if (stageDiscussion) {
+      result.response =
+        "The paper compares the method across several datasets.";
+      result.verdict = "answer";
+    } else if (point) {
       if (point.revision !== args.pointRevision)
         throw new Error("This point changed during the turn");
-      result.proposedText = `${point.originalText} The reasoning should be explicit.`;
+      const wording =
+        point.proposedBy === "human" ? point.originalText : point.proposedText;
+      result.proposedText = `${wording} The reasoning should be explicit.`;
       point.aiResponse = result.response;
       point.proposedText = result.proposedText;
       point.status = "aiResponded";
@@ -622,7 +645,7 @@ export function createReviewerWorkflowFixture({
       });
     }
     record();
-    if (args.operation !== "split") event("agentResult", result, args.pointId);
+    if (point) event("agentResult", result, point.id);
     if (state.outputs) state.outputs.stale = true;
     finishSummary();
     unlockSteps();

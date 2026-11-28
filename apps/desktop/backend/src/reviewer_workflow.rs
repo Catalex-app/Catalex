@@ -611,7 +611,7 @@ pub(crate) fn update(
     Ok(workflow)
 }
 
-fn text(value: &str, allow_empty: bool) -> Result<(), String> {
+pub(crate) fn text(value: &str, allow_empty: bool) -> Result<(), String> {
     if !allow_empty && value.trim().is_empty() {
         return Err("Enter some text first".into());
     }
@@ -1178,7 +1178,10 @@ impl Workflow {
                     .or_else(|| self.step(step).ok()?.selected_conversation_id.clone())
                     .ok_or("Missing conversation")?;
                 self.conversation(step, &id)?;
-                detail["conversationId"] = json!(id);
+                let fields = detail.as_object_mut().ok_or("Invalid exchange detail")?;
+                fields.remove("system");
+                fields.remove("context");
+                fields.insert("conversationId".into(), json!(id));
                 self.event(
                     Speaker::Assistant,
                     "agentExchange",
@@ -1693,6 +1696,16 @@ impl Workflow {
         }
         out.push_str("\n## Recorded events\n");
         for event in &self.events {
+            let detail = match event.detail.as_object() {
+                Some(fields) => {
+                    let visible = fields
+                        .iter()
+                        .filter(|(key, _)| !matches!(key.as_str(), "system" | "context"))
+                        .collect::<std::collections::BTreeMap<_, _>>();
+                    serde_json::to_string(&visible).expect("event detail contains JSON values")
+                }
+                None => event.detail.to_string(),
+            };
             out.push_str(&format!(
                 "\n- {} · {:?} · {}{}\n\n{}\n",
                 event.at,
@@ -1703,7 +1716,7 @@ impl Workflow {
                     .as_ref()
                     .map(|id| format!(" · {id}"))
                     .unwrap_or_default(),
-                quote(&event.detail.to_string())
+                quote(&detail)
             ));
         }
         out
@@ -1746,6 +1759,37 @@ mod tests {
 
     fn apply(app: &ServiceContext, state: &mut Workflow, action: Action) {
         *state = update(app, state.revision, action).unwrap();
+    }
+
+    #[test]
+    fn trace_omits_the_saved_system_and_paper_from_legacy_exchanges() {
+        let (_temp, app) = fixture();
+        let (path, mut workflow) = load_saved(&app).unwrap();
+        workflow.event(
+            Speaker::Assistant,
+            "agentExchange",
+            Some(Step::Summary),
+            None,
+            json!({"task":"A recorded question", "response":"A recorded response",
+                "system":"OLD SYSTEM INSTRUCTIONS", "context":{"paperPages":["OLD PAPER COPY"]}}),
+        );
+        save(&path, &workflow).unwrap();
+        let workflow = load(&app).unwrap();
+        let trace = workflow.render_trace();
+        assert!(trace.contains("A recorded question"));
+        assert!(trace.contains("A recorded response"));
+        for private in [
+            "\"system\"",
+            "\"context\"",
+            "OLD SYSTEM INSTRUCTIONS",
+            "OLD PAPER COPY",
+        ] {
+            assert!(!trace.contains(private));
+        }
+        assert_eq!(
+            workflow.events.last().unwrap().detail["context"]["paperPages"][0],
+            "OLD PAPER COPY"
+        );
     }
 
     fn add(app: &ServiceContext, state: &mut Workflow, step: Step, value: &str) -> String {

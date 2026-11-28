@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
 
 for (const theme of ["light", "dark"]) {
@@ -124,6 +125,175 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+for (const theme of ["light", "dark"]) {
+  test(`Guided chat starts with prompts and continues freely in ${theme}`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("theme", value),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const row = (name: string) =>
+      nav.getByRole("button", { name, exact: true });
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const editor = page.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    const input = page.getByRole("textbox", {
+      name: "Review message",
+      exact: true,
+    });
+    const drawer = page.locator("[data-chat-drawer-panel]");
+    const messages = drawer.locator("[data-chat-messages]");
+    const snapshot = async (state: string) => {
+      await page.mouse.move(5, 5);
+      await page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/playwright/471/${theme}-${state}.png`,
+            import.meta.url,
+          ),
+        ),
+        animations: "disabled",
+      });
+    };
+    const inspect = () =>
+      page.evaluate(() => window.__reviewerHarness!.inspect());
+
+    await editor.fill(
+      "The paper presents and evaluates a document analysis method.",
+    );
+    await button("Check summary").click();
+    await button("Accept All").click();
+    await row("Strong Points").click();
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+    for (const prompt of ["Get feedback", "Split", "Find gaps"])
+      await expect(
+        drawer.getByRole("button", { name: prompt, exact: true }),
+      ).toBeVisible();
+    await expect(input).toHaveCount(0);
+    await snapshot("strong-points-nano");
+
+    const strength = "The evaluation uses several datasets.";
+    await editor.fill(strength);
+    await button("Get feedback").click();
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveAttribute(
+      "placeholder",
+      "Message the assistant…",
+    );
+    const revisionNotice = messages.getByText(
+      "Suggested a revision. Review it in the editor.",
+      { exact: true },
+    );
+    await expect(revisionNotice).toBeVisible();
+    await expect(
+      messages.getByText(`${strength} The reasoning should be explicit.`),
+    ).toHaveCount(0);
+    await expect(button("Accept All")).toBeVisible();
+    await snapshot("proposal-reply");
+
+    await row("New Strong point").click();
+    const message = "Which datasets does the paper use?";
+    await input.fill(message);
+    await input.press("Enter");
+    await expect(messages.getByText(message, { exact: true })).toBeVisible();
+    await expect(
+      messages.getByText(
+        "The paper compares the method across several datasets.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(button("Accept All")).toHaveCount(0);
+    await expect(revisionNotice).toHaveCount(1);
+    const afterDiscussion = (await inspect()).workflow;
+    const reply = afterDiscussion.events.findLast(
+      (event) => event.kind === "agentExchange",
+    );
+    expect(reply?.pointId).toBeNull();
+    expect(reply?.detail).toMatchObject({
+      task: message,
+      proposedText: null,
+      points: [],
+    });
+    expect(
+      afterDiscussion.steps.find(({ id }) => id === "strongPoints")?.points,
+    ).toHaveLength(1);
+    await snapshot("stage-reply");
+
+    if (await button("Show prompt cards").isVisible())
+      await button("Show prompt cards").click();
+    await button("Find gaps").click();
+    const suggestions = [
+      "Consider whether the evaluation supports the central claim.",
+      "Consider whether the results hold across all datasets.",
+    ];
+    await expect(messages.locator("ol li")).toHaveText(suggestions);
+    await expect(page.getByText("Sent context", { exact: true })).toHaveCount(
+      0,
+    );
+    await snapshot("find-gaps-reply");
+    await button("Accept All").click();
+    await row(suggestions[1]).click();
+    await button("Reject All").click();
+    await expect(row(suggestions[1])).toHaveCount(0);
+    const strengthRow = row(strength).locator("..");
+    await row(strength).hover();
+    await strengthRow
+      .getByRole("button", { name: "Delete strong point", exact: true })
+      .click();
+    await strengthRow
+      .getByRole("button", { name: "Confirm delete", exact: true })
+      .click();
+    await expect(row(strength)).toHaveCount(0);
+    const decisions = (await inspect()).workflow.steps.find(
+      ({ id }) => id === "strongPoints",
+    )?.points;
+    expect(decisions?.map(({ status }) => status)).toEqual([
+      "accepted",
+      "skipped",
+    ]);
+
+    await drawer.getByRole("button", { name: "New chat", exact: true }).click();
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+    await expect(input).toHaveCount(0);
+
+    await row("Feedback").click();
+    const discard = page
+      .getByTestId("markdown-editor-toolbar")
+      .getByRole("button", { name: "Discard feedback" });
+    await editor.fill("Please expand the description of the evaluation.");
+    await expect(button("Mark done")).toBeEnabled();
+    await expect(discard).toBeVisible();
+    await button("Get feedback").click();
+    await expect(button("Accept All")).toBeVisible();
+    await discard.click();
+    await expect(discard).toHaveCount(0);
+    expect(
+      (await inspect()).workflow.steps.find(({ id }) => id === "feedback")
+        ?.points[0].status,
+    ).toBe("discarded");
+
+    const beforeAssessment = (await inspect()).requestCount;
+    await row("Assessment").click();
+    await expect(drawer).toHaveCount(0);
+    await expect(input).toHaveCount(0);
+    await expect(button("Apply scales")).toBeVisible();
+    await snapshot("assessment");
+    await row("Review").click();
+    await expect(drawer).toHaveCount(0);
+    expect((await inspect()).requestCount).toBe(beforeAssessment);
+  });
+}
+
 test("Guided composer sizes content after drawer and width changes", async ({
   page,
 }) => {
@@ -162,7 +332,15 @@ test("Guided composer sizes content after drawer and width changes", async ({
     name: "Review message",
     exact: true,
   });
-  await expect(input).toBeVisible();
+  await page.getByRole("button", { name: "Get feedback", exact: true }).click();
+  await expect(input).toBeEnabled();
+  await page
+    .getByRole("button", { name: "Toggle drawer", exact: true })
+    .click();
+  await expect(page.locator("[data-reviewer-chat-mode]")).toHaveAttribute(
+    "data-reviewer-chat-mode",
+    "mini",
+  );
   const height = () =>
     input.evaluate((element) => element.getBoundingClientRect().height);
   const change = async (mode: "mini" | "half") => {
@@ -767,7 +945,11 @@ test("Guided stacks stage cards above a docked chat card", async ({ page }) => {
     rationale.getByRole("textbox", { name: "Overall Assessment rationale" }),
   ).toBeVisible();
   await stacked(rating, rationale);
-  await stacked(rationale, chat);
+  await expect(chat).toHaveCount(0);
+  await expect(async () => {
+    const [lower, bounds] = await Promise.all([box(rationale), box(pane)]);
+    expect(lower.y + lower.height).toBeCloseTo(bounds.y + bounds.height, 0);
+  }).toPass({ timeout: 5000 });
 
   await page.getByRole("tab", { name: "Freeform", exact: true }).click();
   await expect(chat).toHaveCount(1);

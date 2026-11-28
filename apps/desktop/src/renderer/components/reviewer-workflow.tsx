@@ -57,7 +57,6 @@ import { invoke } from "@/lib/desktop/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -506,7 +505,12 @@ export function ReviewerWorkflowPanel({
                     size="sm"
                     variant="outline"
                     className="h-6 text-xs"
-                    onClick={() => onShowEvidence({ ...item, pointId })}
+                    onClick={() =>
+                      onShowEvidence({
+                        ...item,
+                        pointId: pointId || item.pointId,
+                      })
+                    }
                   >
                     p.{item.page}
                   </Button>
@@ -517,7 +521,6 @@ export function ReviewerWorkflowPanel({
         )
       : undefined);
   const agent = useReviewerAgentSelection();
-  const [focusKey, setFocusKey] = useState("");
   const library = usePromptLibrary("reviewer");
   const [promptsExpanded, setPromptsExpanded] = useState(true);
   const [promptsPinned, setPromptsPinned] = useState(false);
@@ -525,12 +528,27 @@ export function ReviewerWorkflowPanel({
     setPromptsExpanded(true);
   }, [workflow?.viewingStep]);
   const [replaceDialog, setReplaceDialog] = useState(false);
-  const nano =
-    (!chatDisplay || chatDisplay.mode === "mini") &&
-    workflow?.viewingStep === "summary" &&
-    controller.conversations.length === 0;
+  const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
+  const hasChat = !!step?.hasPrompts;
+  const conversationId = controller.activeConversation?.id;
+  const exchanges = (workflow?.events ?? []).filter(
+    (event) =>
+      event.kind === "agentExchange" &&
+      event.step === workflow?.viewingStep &&
+      (event.detail as { conversationId?: string }).conversationId ===
+        conversationId,
+  );
+  const legacyPoint =
+    hasChat && !exchanges.length && conversationId?.startsWith("legacy-")
+      ? point
+      : undefined;
+  const hasHistory = exchanges.length > 0 || !!legacyPoint;
   const [localDrawerMode, setDrawerMode] = useState<ChatDisplayMode>("mini");
-  const drawerMode = chatDisplay?.mode ?? localDrawerMode;
+  const drawerMode =
+    hasChat && !running && !hasHistory
+      ? "mini"
+      : (chatDisplay?.mode ?? localDrawerMode);
+  const nano = hasChat && drawerMode === "mini" && !running && !hasHistory;
   // A drag that opens the chat reports its height through an earlier render.
   const drawerModeRef = useRef(drawerMode);
   drawerModeRef.current = drawerMode;
@@ -560,36 +578,23 @@ export function ReviewerWorkflowPanel({
       setDrawerMode("mini");
     }
   }, [preferenceKey]);
-  const wasNano = useRef(false);
-  useEffect(() => {
-    if (nano || wasNano.current) {
-      setDrawerMode("mini");
-      if (preferenceKey) {
-        const saved = { mode: "mini", height: drawerHeight };
-        localStorage.setItem(preferenceKey, JSON.stringify(saved));
-      }
-    }
-    wasNano.current = nano;
-  }, [nano, preferenceKey, drawerHeight]);
   const saveDrawer = (mode: ChatDisplayMode, height = drawerHeight) => {
     if (chatDisplay) {
       chatDisplay.onChange(mode, height);
       return;
     }
-    if (nano) return;
     setDrawerMode(mode);
     setDrawerHeight(height);
     if (preferenceKey)
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
   const busy = !!running || controller.acting;
-  const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
-  const data = workflow?.steps.find((item) => item.id === workflow.viewingStep);
   const isTextStep = !!step && step.id !== "assessment" && step.id !== "review";
   const isSummary = step?.id === "summary";
-  const summaryDiscussion = isSummary;
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
+  const showMarkDone = point?.originalText.trim() && !point.proposedText;
+  const canDiscardFeedback = step?.id === "feedback" && !!point && !resolved;
   const documentText = draft.dirty
     ? draft.text
     : resolved
@@ -601,66 +606,13 @@ export function ReviewerWorkflowPanel({
     if (operation !== "discuss") saveDrawer("half");
     fail(controller, () => controller.startAgent(operation, agent.selection));
   };
-  const discuss = () => {
-    saveDrawer("half");
-    setFocusKey(crypto.randomUUID());
-  };
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
   ) => fail(controller, () => controller.resolve(resolution));
-  const actions = (item: ReviewPoint) => (
-    <div className="flex flex-wrap items-center gap-2 pt-2 pb-3">
-      {isResolvedPoint(item) ? (
-        <Badge variant="secondary">{REVIEW_STATUS_LABELS[item.status]}</Badge>
-      ) : (
-        <>
-          {item.proposedText && (
-            <Button
-              size="xs"
-              disabled={busy || draft.dirty}
-              onClick={() => resolvePoint("accepted")}
-            >
-              <CheckIcon />
-              Accept revision
-            </Button>
-          )}
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={
-              busy ||
-              !agent.ready ||
-              !submittedPointText(item) ||
-              draft.text !== submittedPointText(item)
-            }
-            onClick={discuss}
-          >
-            Discuss
-          </Button>
-          {workflow?.viewingStep !== "summary" && (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={busy}
-              onClick={() =>
-                resolvePoint(
-                  item.proposedBy === "assistant" ? "skipped" : "discarded",
-                )
-              }
-            >
-              {item.proposedBy === "assistant" ? "Skip suggestion" : "Discard"}
-            </Button>
-          )}
-        </>
-      )}
-    </div>
-  );
-  const exchanges = (workflow?.events ?? []).filter(
-    (event) =>
-      event.kind === "agentExchange" &&
-      event.step === workflow?.viewingStep &&
-      (event.detail as { conversationId?: string }).conversationId ===
-        controller.activeConversation?.id,
+  const proposalNotice = (
+    <p className="text-muted-foreground text-xs">
+      Suggested a revision. Review it in the editor.
+    </p>
   );
   const items: ControlledChatMessage[] = [];
   for (const event of exchanges) {
@@ -669,35 +621,31 @@ export function ReviewerWorkflowPanel({
       task: string;
       response: string;
       error: string | null;
-      system: string;
-      context: string;
       evidenceIds: string[];
       proposedText?: string | null;
       points?: string[];
       pointIds?: string[];
     };
-    const exchangePoint = data?.points.find(
-      (item) => item.id === event.pointId,
-    );
+    const suggestedPoints = exchange.pointIds?.length
+      ? (exchange.points ?? [])
+      : [];
+    const text = suggestedPoints.length
+      ? `${exchange.response}\n\n${suggestedPoints
+          .map(
+            (point, index) =>
+              `${index + 1}. ${point.trim().replace(/\n/g, "\n    ")}`,
+          )
+          .join("\n")}`
+      : exchange.response;
     items.push({
       id: `task-${exchange.requestId}`,
       role: "human",
       text: exchange.task,
-      after: (
-        <details className="text-muted-foreground text-xs">
-          <summary>Sent context</summary>
-          <pre className="whitespace-pre-wrap">
-            {exchange.system}
-            {"\n\n"}
-            {exchange.context}
-          </pre>
-        </details>
-      ),
     });
     items.push({
       id: `stream-${exchange.requestId}`,
       role: "assistant",
-      text: exchange.response,
+      text,
       after: (
         <>
           {exchange.error && (
@@ -705,40 +653,13 @@ export function ReviewerWorkflowPanel({
           )}
           {!!exchange.evidenceIds.length &&
             evidence?.(exchange.evidenceIds, event.pointId ?? "")}
-          {exchange.proposedText && (
-            <p className="whitespace-pre-wrap">{exchange.proposedText}</p>
-          )}
-          {exchange.points?.map((text, index) => (
-            <p key={`${event.id}-${index}`} className="whitespace-pre-wrap">
-              {text}
-            </p>
-          ))}
-          {exchange.pointIds?.map((id) => {
-            const item = data?.points.find((point) => point.id === id);
-            return item && item.id === point?.id && !running ? (
-              <div key={id}>{actions(item)}</div>
-            ) : null;
-          })}
-          {exchangePoint &&
-            exchangePoint.id === point?.id &&
-            !exchange.error &&
-            !running &&
-            !isSummary &&
-            event ===
-              exchanges
-                .filter((item) => item.pointId === event.pointId)
-                .slice(-1)[0] &&
-            actions(exchangePoint)}
+          {exchange.proposedText && proposalNotice}
         </>
       ),
     });
   }
-  if (
-    isTextStep &&
-    point &&
-    !exchanges.length &&
-    controller.activeConversation?.id.startsWith("legacy-")
-  ) {
+  if (legacyPoint) {
+    const point = legacyPoint;
     const submitted = submittedPointText(point);
     if (
       submitted &&
@@ -759,18 +680,12 @@ export function ReviewerWorkflowPanel({
       items.push({
         id: message.id,
         role: message.role === "human" ? "human" : "assistant",
-        text:
-          message.text +
-          (index === lastAssistant && point.proposedText
-            ? `\n\n**Suggested revision**\n\n${point.proposedText}`
-            : ""),
+        text: message.text,
         after: (
           <>
             {!!message.evidenceIds.length &&
               evidence?.(message.evidenceIds, point.id)}
-            {!isSummary &&
-              index === point.discussion.length - 1 &&
-              actions(point)}
+            {index === lastAssistant && point.proposedText && proposalNotice}
           </>
         ),
       });
@@ -779,18 +694,14 @@ export function ReviewerWorkflowPanel({
       items.push({
         id: `proposal-${point.id}`,
         role: "assistant",
-        text: [point.aiResponse, point.proposedText]
-          .filter(Boolean)
-          .join("\n\n"),
-        after: isSummary ? undefined : actions(point),
+        text: point.aiResponse,
+        after: point.proposedText ? proposalNotice : undefined,
       });
-    if (!isSummary && !point.discussion.length && submitted && items.length > 1)
-      items[items.length - 1].after = actions(point);
     const remaining = point.evidenceIds.filter(
       (id) =>
         !point.discussion.some((message) => message.evidenceIds.includes(id)),
     );
-    if (remaining.length)
+    if (remaining.length && items.length)
       items[items.length - 1].after = (
         <>
           {items[items.length - 1].after}
@@ -809,16 +720,6 @@ export function ReviewerWorkflowPanel({
       id: `task-${running.requestId}`,
       role: "human",
       text: running.task,
-      after: (
-        <details className="text-muted-foreground text-xs">
-          <summary>Sent context</summary>
-          <pre className="whitespace-pre-wrap">
-            {running.system}
-            {"\n\n"}
-            {running.context}
-          </pre>
-        </details>
-      ),
     });
   if (
     running &&
@@ -845,7 +746,7 @@ export function ReviewerWorkflowPanel({
     )
     .filter((prompt) => prompt.action !== "retry" || needsRetry)
     .map((prompt) =>
-      prompt.action === "check-summary" && summaryDiscussion && needsRetry
+      prompt.action === "check-summary" && needsRetry
         ? { ...prompt, title: "Retry check" }
         : prompt,
     );
@@ -866,7 +767,7 @@ export function ReviewerWorkflowPanel({
     if (!nano && !promptsPinned) setPromptsExpanded(false);
     if (
       prompt.action === "retry" ||
-      (prompt.action === "check-summary" && summaryDiscussion && needsRetry)
+      (prompt.action === "check-summary" && needsRetry)
     ) {
       saveDrawer("half");
       fail(controller, () => controller.retryResponse(agent.selection));
@@ -1056,27 +957,10 @@ export function ReviewerWorkflowPanel({
                 onBlur: () => fail(controller, controller.flush),
                 label: "Review message",
                 mini: !open,
-                inputDisabled: !isTextStep || !point,
-                placeholder: isTextStep
-                  ? !point ||
-                    (!isSummary && draft.text !== submittedPointText(point))
-                    ? isSummary
-                      ? "Check your summary first…"
-                      : "Get feedback on your draft first…"
-                    : "Discuss this point…"
-                  : "Select a point to discuss…",
+                inputDisabled: busy || !agent.ready,
+                placeholder: "Message the assistant…",
                 busy: !!running,
-                disabled:
-                  busy ||
-                  !agent.ready ||
-                  !isTextStep ||
-                  !point ||
-                  !submittedPointText(point) ||
-                  (!isSummary &&
-                    (draft.text !== submittedPointText(point) ||
-                      resolved ||
-                      draft.dirty)),
-                focusKey,
+                disabled: busy || !agent.ready,
                 controls: <ChatModelPicker {...agent.picker} compact={!open} />,
                 notice: !agent.ready ? (
                   <div className="px-2 pt-2 text-muted-foreground text-xs">
@@ -1162,29 +1046,46 @@ export function ReviewerWorkflowPanel({
                 Edit
               </Button>
             </div>
-          ) : point?.originalText.trim() && !point.proposedText ? (
+          ) : showMarkDone || canDiscardFeedback ? (
             <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
-              <Hint
-                content={
-                  isSummary && !hasAssistantCheck(point)
-                    ? "Check your summary first"
-                    : "Keep your wording and finish this point"
-                }
-              >
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={
-                    busy ||
-                    draft.dirty ||
-                    (isSummary && !hasAssistantCheck(point))
+              {showMarkDone && point && (
+                <Hint
+                  content={
+                    isSummary && !hasAssistantCheck(point)
+                      ? "Check your summary first"
+                      : "Keep your wording and finish this point"
                   }
-                  onClick={() => resolvePoint("keptOriginal")}
                 >
-                  <CheckIcon className="size-3.5" />
-                  Mark done
-                </Button>
-              </Hint>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={
+                      busy ||
+                      draft.dirty ||
+                      (isSummary && !hasAssistantCheck(point))
+                    }
+                    onClick={() => resolvePoint("keptOriginal")}
+                  >
+                    <CheckIcon className="size-3.5" />
+                    Mark done
+                  </Button>
+                </Hint>
+              )}
+              {canDiscardFeedback && (
+                <Hint content="Discard feedback">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Discard feedback"
+                    disabled={busy}
+                    onClick={() =>
+                      resolvePoint(proposal ? "skipped" : "discarded")
+                    }
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </Hint>
+              )}
             </div>
           ) : undefined
         }
@@ -1228,13 +1129,15 @@ export function ReviewerWorkflowPanel({
       />
     </WorkspacePanel>
   );
-  // Each stage stacks its own cards; the chat always sits in the bottom one.
+  // Prompted stages dock the chat below their stage cards.
   const cards = (
     <div
       className="flex h-full min-h-0 flex-col gap-2"
       data-review-step={workflow?.viewingStep}
       data-reviewer-editor-workspace="true"
-      data-reviewer-chat-mode={nano ? "nano" : drawerMode}
+      data-reviewer-chat-mode={
+        hasChat ? (nano ? "nano" : drawerMode) : undefined
+      }
     >
       {error && (
         <WorkspacePanel
@@ -1253,7 +1156,7 @@ export function ReviewerWorkflowPanel({
         </WorkspacePanel>
       )}
       {setup ?? stageCards}
-      {!chatHidden && (
+      {!chatHidden && hasChat && (
         <AgentChatDrawer
           docked
           nano={nano}

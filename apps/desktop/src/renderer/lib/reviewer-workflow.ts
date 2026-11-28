@@ -11,12 +11,16 @@ export const REVIEW_STEPS: readonly {
   readonly label: string;
   readonly prompt: string;
   readonly requires: readonly ReviewStep[];
-}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder, requires }) => ({
-  id,
-  label,
-  prompt: placeholder,
-  requires,
-}));
+  readonly hasPrompts: boolean;
+}[] = REVIEW_GUIDANCE_STAGES.map(
+  ({ id, label, placeholder, requires, prompts }) => ({
+    id,
+    label,
+    prompt: placeholder,
+    requires,
+    hasPrompts: prompts.length > 0,
+  }),
+);
 export type ReviewResolution =
   | "accepted"
   | "keptOriginal"

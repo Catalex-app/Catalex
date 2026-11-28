@@ -95,8 +95,6 @@ export function useReviewerWorkflow(
     requestId: string;
     operation: Operation;
     task?: string;
-    system?: string;
-    context?: string;
   } | null>(null);
   const runningRef = useRef(running);
   const runningWork = useRef<Promise<void> | null>(null);
@@ -391,8 +389,6 @@ export function useReviewerWorkflow(
     void listen<{
       requestId: string;
       task: string;
-      system: string;
-      context: string;
     }>("reviewer-agent-request", ({ payload }) => {
       if (runningRef.current?.requestId === payload.requestId)
         setRunning((value) => (value ? { ...value, ...payload } : value));
@@ -556,38 +552,38 @@ export function useReviewerWorkflow(
         ) {
           state = await mutate({ type: "viewSummary", view: "discussion" });
         }
-        if (operation === "discuss" && !reuseDiscussion) {
-          const pointId = draftRef.current.pointId;
-          if (!pointId || !discussionText.trim())
-            throw new Error("Enter a message to discuss this point.");
-          if (draftRef.current.step === "summary") {
-            const summary = state.steps[0].points.find(
-              (point) => point.id === pointId,
-            );
-            const text = summary?.finalText ?? summary?.originalText;
-            if (
-              summary &&
-              text &&
-              (summary.finalText || summary.submittedText !== text)
-            ) {
-              state = await mutate({ type: "editPoint", pointId, text });
-              setDraft({ ...draftRef.current, text, dirty: false });
-              state = await mutate({ type: "submitPoint", pointId });
-            }
+        const message = discussionDraft.current.text;
+        const selected = state.steps
+          .find((step) => step.id === state.viewingStep)
+          ?.points.find((point) => point.id === draftRef.current.pointId);
+        const pointId =
+          operation === "critique" ||
+          (operation === "discuss" && selected && !isResolvedPoint(selected))
+            ? selected?.id
+            : undefined;
+        const sendingMessage = operation === "discuss" && !reuseDiscussion;
+        if (sendingMessage && !message.trim())
+          throw new Error("Enter a message first.");
+        if ((operation === "critique" || reuseDiscussion) && !pointId)
+          throw new Error("Enter a point first.");
+        const { prepareReviewPaper } = await import("@/lib/reviewer-evidence");
+        const paper = await prepareReviewPaper(projectRoot, mainPdf);
+        if (canceledRequests.current.has(requestId)) return;
+        if (sendingMessage) {
+          if (pointId) {
+            // An assistant proposal is already in the deliberation history.
+            if (selected?.proposedBy === "human")
+              await mutate({ type: "submitPoint", pointId });
+            state = await mutate({ type: "discuss", pointId, text: message });
           }
-          state = await mutate({
-            type: "discuss",
-            pointId,
-            text: discussionText,
-          });
-          state = await mutate({
+          await mutate({
             type: "setConversationDraft",
             step: state.viewingStep,
             conversationId,
             text: "",
           });
           discussionDraft.current = {
-            pointId,
+            pointId: draftRef.current.pointId,
             conversationId,
             step: state.viewingStep,
             text: "",
@@ -597,11 +593,7 @@ export function useReviewerWorkflow(
         }
         const point = state.steps
           .flatMap((step) => step.points)
-          .find((point) => point.id === draftRef.current.pointId);
-        if ((operation === "critique" || operation === "discuss") && !point)
-          throw new Error("Enter a point first.");
-        const { prepareReviewPaper } = await import("@/lib/reviewer-evidence");
-        const paper = await prepareReviewPaper(projectRoot, mainPdf);
+          .find((point) => point.id === pointId);
         if (canceledRequests.current.has(requestId)) return;
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
           requestId,
@@ -610,10 +602,11 @@ export function useReviewerWorkflow(
           reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
           operation,
           paper,
-          ...(point && operation !== "suggest" && operation !== "split"
+          ...(point
             ? { pointId: point.id, pointRevision: point.revision }
             : { step: state.viewingStep }),
           ...(operation === "split" ? { text: draftRef.current.text } : {}),
+          ...(sendingMessage && !point ? { text: message } : {}),
         });
         if (reply.workflow) apply(reply.workflow);
         if (operation === "suggest" && reply.workflow)
