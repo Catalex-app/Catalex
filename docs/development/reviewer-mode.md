@@ -242,10 +242,10 @@ guide. Entering a stage expands its child rows. Its chevron folds or unfolds
 those rows independently. The Review list takes the space left by Files and
 Outline, which can still be collapsed or resized.
 
-Summary opens first. Its first assistant response and a wording decision
-complete it automatically and unlock every other stage while keeping Summary
-open. Accepting a revision, keeping the original, or an assistant auto-approval
-can complete Summary. The order of work after Summary is up to the reviewer.
+Summary opens first. After the first assistant response, the reviewer completes
+Summary by choosing its wording. Accepting a revision or keeping the original
+unlocks every other stage while keeping Summary open. The order of work after
+Summary is up to the reviewer.
 The sidebar shows a lock with its prerequisite, a resolved-point count while
 points are in progress, or a check when a stage is done. Empty stages have no
 trailing indicator. Discarded and skipped points stay in the review history
@@ -319,15 +319,17 @@ of its completion. Earlier material stays editable, and modifying resolved
 material makes generated outputs stale without deleting later work or history.
 
 Each point retains the human original, proposed wording, conversation, citation
-IDs and resolution. Accept adopts the proposal; Keep Original preserves the
-human text verbatim; Discuss continues the saved conversation. AI suggestions
-remain pending until accepted or discarded. A structured `noChanges` verdict
-with no proposed edit, additional points or citations can auto-approve a human
-point. Its response uses brief natural-language agreement rather than a required
-shorthand or fixed phrase. The prompt permits genuine agreement and discourages
-invented objections and unnecessary stylistic rewrites; substantive concerns
-must use a different verdict. Unmodified copies of the previous bundled reviewer
-prompt refresh to these instructions; custom reviewer and author prompts are preserved.
+IDs and resolution. Accept adopts the proposal, Keep Original preserves the
+human text verbatim, and Discuss continues the saved conversation. AI suggestions
+remain pending until accepted or discarded. The Guided assistant acts as a
+second reader and tests the review for omissions, misreadings, overstatements
+and unsupported claims. It leads with its strongest concern and grounds each
+factual challenge in an exact sentence from the paper with its one-based page
+number. A `noChanges` reply briefly explains what the assistant checked and
+leaves the point awaiting the reviewer's **Mark done** decision. Previously
+saved `autoApproved` points still count as resolved. Exact copies of earlier
+bundled reviewer prompts refresh to these instructions. Custom reviewer and
+author prompts are preserved.
 Semantic splitting previews candidate points for human confirmation.
 
 Mutations use revision checks and atomic replacement. Stale saves preserve

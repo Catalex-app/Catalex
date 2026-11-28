@@ -1450,7 +1450,7 @@ impl Workflow {
                         || current.proposed_by != Speaker::Human)
                 {
                     return Err(
-                        "Auto-approval requires a noChanges result without proposed edits or citations for a human point"
+                        "A noChanges result requires a human point and cannot include proposed edits or citations"
                             .into(),
                     );
                 }
@@ -1473,13 +1473,8 @@ impl Workflow {
                     text: response.clone(),
                     evidence_ids: evidence_ids.clone(),
                 });
-                if matches!(verdict, Verdict::NoChanges) {
-                    point.status = Status::AutoApproved;
-                    point.final_text = Some(point.original_text.clone());
-                } else {
-                    point.status = Status::AiResponded;
-                    point.final_text = None;
-                }
+                point.status = Status::AiResponded;
+                point.final_text = None;
                 point.revision = point
                     .revision
                     .checked_add(1)
@@ -2638,7 +2633,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_during_provider_request_does_not_invalidate_point_result() {
+    fn no_changes_after_navigation_leaves_summary_open_until_the_human_resolves_it() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         let id = add(
@@ -2670,11 +2665,28 @@ mod tests {
             },
         );
         apply(&app, &mut state, result);
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        assert_eq!(state.unlocked_steps, Step::ALL);
+        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        assert!(!state.completed(Step::Summary).unwrap());
+        assert_eq!(state.unlocked_steps, [Step::Summary]);
         assert_eq!(state.viewing_step, Step::Summary);
         let point = state.find_point(&id).unwrap().1;
-        assert_eq!(point.status, Status::AutoApproved);
+        assert_eq!(point.status, Status::AiResponded);
+        assert!(!point.status.resolved());
+        assert!(point.final_text.is_none());
+
+        apply(
+            &app,
+            &mut state,
+            Action::ResolvePoint {
+                point_id: id.clone(),
+                resolution: Resolution::KeptOriginal,
+                final_text: None,
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        assert_eq!(state.unlocked_steps, Step::ALL);
+        let point = state.find_point(&id).unwrap().1;
+        assert_eq!(point.status, Status::KeptOriginal);
         assert_eq!(
             point.final_text.as_deref(),
             Some("Exact original\nwith newlines.")
@@ -2682,15 +2694,52 @@ mod tests {
     }
 
     #[test]
-    fn empty_agreement_or_proposed_edit_cannot_autoapprove() {
+    fn saved_auto_approved_summary_still_loads_as_done() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let id = add(&app, &mut state, Step::Summary, "An earlier summary.");
+        keep(&app, &mut state, &id);
+
+        let (path, _) = storage(&app).unwrap();
+        let mut disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        disk["steps"][0]["points"][0]["status"] = json!("autoApproved");
+        fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
+
+        let restored = load(&app).unwrap();
+        let point = restored.find_point(&id).unwrap().1;
+        assert_eq!(point.status, Status::AutoApproved);
+        assert!(point.status.resolved());
+        assert_eq!(point.final_text.as_deref(), Some("An earlier summary."));
+        assert!(restored.completed(Step::Summary).unwrap());
+        assert_eq!(restored.unlocked_steps, Step::ALL);
+    }
+
+    #[test]
+    fn no_changes_requires_nonempty_response_without_proposed_text_or_citations() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         let id = add(&app, &mut state, Step::Summary, "Original.");
-        for (response, proposal) in [
-            ("", None),
-            ("This looks good to me.", Some("A different claim.")),
+        for (response, proposed_text, evidence_ids) in [
+            ("", None, vec![]),
+            (
+                "The claim holds.",
+                Some("A different claim.".into()),
+                vec![],
+            ),
+            (
+                "The claim holds.",
+                None,
+                vec![uuid::Uuid::new_v4().to_string()],
+            ),
         ] {
-            let action = result_action(&state, &id, response, proposal, Verdict::NoChanges);
+            let action = Action::RecordAgentResult {
+                point_id: id.clone(),
+                point_revision: state.find_point(&id).unwrap().1.revision,
+                response: response.into(),
+                proposed_text,
+                verdict: Verdict::NoChanges,
+                evidence_ids,
+            };
             assert!(update(&app, state.revision, action).is_err());
         }
         assert_eq!(

@@ -631,10 +631,22 @@ export function createReviewerWorkflowFixture({
         throw new Error("This point changed during the turn");
       const wording =
         point.proposedBy === "human" ? point.originalText : point.proposedText;
-      result.proposedText = `${wording} The reasoning should be explicit.`;
+      if (
+        args.operation === "critique" &&
+        step === "summary" &&
+        wording ===
+          "The paper presents a method for evaluating document analysis."
+      ) {
+        result.response =
+          "The paper describes a method for evaluating document analysis. Your summary captures that contribution.";
+        result.verdict = "noChanges";
+      } else {
+        result.proposedText = `${wording} The reasoning should be explicit.`;
+      }
       point.aiResponse = result.response;
       point.proposedText = result.proposedText;
       point.status = "aiResponded";
+      point.finalText = null;
       point.revision++;
       point.discussion.push({
         id: crypto.randomUUID(),

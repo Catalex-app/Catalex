@@ -498,8 +498,8 @@ describe("settings-store cat display settings", () => {
     expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(
       DEFAULT_REVIEWER_AGENT_PROMPT,
     );
-    expect(useSettingsStore.getState().reviewerAgentPrompt).not.toContain(
-      "response=LGTM",
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toContain(
+      "Your agreement does not settle a point; the reviewer decides.",
     );
     expect(useSettingsStore.getState().globalAgentPrompt).toBe(
       "Keep my author prompt.",

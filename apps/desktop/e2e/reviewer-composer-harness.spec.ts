@@ -60,9 +60,17 @@ for (const theme of ["light", "dark"]) {
     );
     await expect(markDone).toBeDisabled();
     await button("Check summary").click();
-    await expect(button("Accept All")).toBeVisible();
+    await expect(markDone).toBeEnabled();
+    await expect(row("Summary")).toHaveAccessibleDescription(
+      "In progress, 0 of 1 done",
+    );
     await expect(row("Weak Points")).toBeDisabled();
-    await button("Accept All").click();
+    await expect(button("Accept All")).toHaveCount(0);
+    await snapshot("summary-awaiting-decision");
+    await markDone.click();
+    await expect(
+      toolbar.getByText("Original kept", { exact: true }),
+    ).toBeVisible();
     await expect(title).toHaveText("Summary");
     await expect(row("Summary")).toHaveAccessibleDescription("Done");
     for (const name of stages.slice(1)) {

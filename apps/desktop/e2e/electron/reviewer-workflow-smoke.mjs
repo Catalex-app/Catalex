@@ -1019,9 +1019,10 @@ try {
     await button("Dismiss review error").click();
     await ask("The experimental scope is limited.");
     await waitFor(
-      async () => point(await state(), "weakPoints").status === "autoApproved",
-      "no-change approval",
+      async () => point(await state(), "weakPoints").status === "aiResponded",
+      "no-change reply awaiting the reviewer",
     );
+    assert.equal(point(await state(), "weakPoints").finalText, null);
     assert.equal(
       point(await state(), "weakPoints").aiResponse,
       "This is a fair limitation supported by the paper; I have no changes to suggest.",
@@ -1032,6 +1033,11 @@ try {
         { exact: true },
       )
       .waitFor();
+    await resolve("Mark done", "weakPoints", "keptOriginal");
+    assert.equal(
+      point(await state(), "weakPoints").finalText,
+      "The experimental scope is limited.",
+    );
     await openStage("questions", "Questions");
     await checkPointStageControls("questions", "Question");
 
