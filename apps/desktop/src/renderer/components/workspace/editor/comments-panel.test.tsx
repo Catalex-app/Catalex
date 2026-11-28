@@ -156,7 +156,7 @@ it("follows shared focus while preserving navigation, filters and the last selec
   }
 });
 
-it("keeps reviewer author counts and navigation while using the shared blue tone", () => {
+it("uses the shared author counts and violet badge for assistant annotations", () => {
   const comments: InlineEditorComment[] = [
     {
       id: "human-review",
@@ -165,7 +165,6 @@ it("keeps reviewer author counts and navigation while using the shared blue tone
       to: 3,
       line: 1,
       text: "Human",
-      tone: "reviewer",
     },
     {
       id: "ai-review",
@@ -174,7 +173,6 @@ it("keeps reviewer author counts and navigation while using the shared blue tone
       to: 7,
       line: 1,
       text: "AI",
-      tone: "reviewer",
       annotationKind: "assistant",
     },
   ];
@@ -197,13 +195,19 @@ it("keeps reviewer author counts and navigation while using the shared blue tone
       ),
     );
     expect(
+      container.querySelector('[data-comment-author="human"]')?.classList,
+    ).toContain("text-[#d49a00]");
+    expect(
+      container.querySelector('[data-comment-author="agent"]')?.classList,
+    ).toContain("text-[#7352b3]");
+    expect(
       container.querySelector('[aria-label="Show comments: 1 human, 1 agent"]'),
     ).not.toBeNull();
     const current = container.querySelector<HTMLButtonElement>(
       '[aria-label="Go to comment A-2"]',
     )!;
     expect(current).not.toBeNull();
-    expect(current.firstElementChild?.className).toContain("bg-[#277DA1]");
+    expect(current.firstElementChild?.className).toContain("bg-[#7352b3]");
     act(() => current.click());
     expect(onNavigate).toHaveBeenCalledWith(comments[1]);
   } finally {
@@ -217,20 +221,18 @@ it("navigates reviewer PDF comments in page order instead of quote length", () =
     {
       id: "page3",
       number: 3,
-      from: 0,
-      to: 2,
+      from: 3,
+      to: 4,
       line: 3,
       text: "Later",
-      tone: "reviewer",
     },
     {
       id: "page1",
       number: 1,
-      from: 0,
-      to: 20,
+      from: 1,
+      to: 2,
       line: 1,
       text: "Earlier",
-      tone: "reviewer",
     },
   ];
   const container = document.createElement("div");

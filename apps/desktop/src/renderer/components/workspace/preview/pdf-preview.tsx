@@ -178,6 +178,7 @@ export interface PdfAnnotationAdapter {
     action: string,
     selection: PdfTextSelection,
   ) => void | "dismiss";
+  onHighlight?: (selection: PdfTextSelection, color: CommentColor) => void;
   navigation?: { id: number; page: number; commentId?: string; y?: number };
   scopeKey?: string;
   comments?: PdfCommentTarget["comment"][];
@@ -1294,7 +1295,16 @@ export function PdfPreview({
   const handleTextSelect = useCallback(
     (selection: PdfTextSelection | null) => {
       if (pdfAnnotations) {
-        setPdfSelection(selection);
+        const annotationSelection = selection && {
+          ...selection,
+          clear: () => {
+            selection.clear();
+            setPdfSelection((active) =>
+              active === annotationSelection ? null : active,
+            );
+          },
+        };
+        setPdfSelection(annotationSelection);
         return;
       }
       if (isolatedSnapshot) return;
@@ -1649,7 +1659,7 @@ export function PdfPreview({
   );
   // Reviewer projects route comments through their own annotation adapter.
   const commentTool = pdfAnnotations
-    ? pdfAnnotations.selectionActions[0]
+    ? pdfAnnotations.selectionActions.find((action) => action.id === "comment")
     : pdfToolbarActions.find((action) => action.id === "comment");
   const addCommentAction = useAppAction(
     {
@@ -3555,7 +3565,11 @@ export function PdfPreview({
           aiEnabled={aiEnabled}
           commentColorsDisabled={commentTool?.disabled}
           onHighlight={
-            !pdfAnnotations && commentTool ? handlePdfToolbarAction : undefined
+            pdfAnnotations?.onHighlight
+              ? (color) => pdfAnnotations.onHighlight?.(pdfSelection, color)
+              : !pdfAnnotations && commentTool
+                ? handlePdfToolbarAction
+                : undefined
           }
           onAction={(id) => {
             if (pdfAnnotations) {

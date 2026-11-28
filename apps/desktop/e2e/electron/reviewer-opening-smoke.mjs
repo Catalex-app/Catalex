@@ -279,9 +279,12 @@ try {
       selection.addRange(range);
       element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
     });
-    await reviewer
-      .getByRole("button", { name: "Add comment", exact: true })
-      .click();
+    const toolbar = reviewer.locator("[data-selection-toolbar]");
+    await toolbar.hover();
+    await toolbar
+      .getByRole("button", { name: "Set color to Green", exact: true })
+      .press("Space");
+    await toolbar.getByRole("button", { name: "Comment", exact: true }).click();
     await commentPopup()
       .getByRole("textbox", { name: "Comment text", exact: true })
       .waitFor();
@@ -302,14 +305,15 @@ try {
     "saved shared PDF comment",
   );
   const mainCommentId = activeAnchors(savedComments)[0].id;
-  const ocean = await commentPopup()
+  assert.equal(activeAnchors(savedComments)[0].color, "green");
+  const cardStyle = await commentPopup()
     .locator(".cm-inlineCommentCard")
     .evaluate((element) => ({
       background: getComputedStyle(element).backgroundColor,
       color: getComputedStyle(element).color,
     }));
-  assert.equal(ocean.background, "rgb(39, 125, 161)");
-  assert.equal(ocean.color, "rgb(255, 255, 255)");
+  assert.equal(cardStyle.background, "rgb(33, 123, 89)");
+  assert.equal(cardStyle.color, "rgb(255, 247, 237)");
   await commentPopup()
     .getByRole("button", { name: "Edit comment", exact: true })
     .click();

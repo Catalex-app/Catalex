@@ -402,7 +402,8 @@ try {
           element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
         });
         await panel
-          .getByRole("button", { name: "Add comment", exact: true })
+          .locator("[data-selection-toolbar]")
+          .getByRole("button", { name: "Comment", exact: true })
           .click();
         await panel
           .getByRole("textbox", { name: "Comment text", exact: true })

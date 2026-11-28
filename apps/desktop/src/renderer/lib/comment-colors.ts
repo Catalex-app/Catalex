@@ -53,17 +53,10 @@ export function storedCommentColor(
   return color === "yellow" ? undefined : color;
 }
 
-export function commentMarkPaint(
-  color?: StoredCommentColor,
-  agent = false,
-  tone?: "reviewer",
-) {
-  const { tint, stroke } =
-    tone === "reviewer"
-      ? { tint: "#277DA1", stroke: "#277DA1" }
-      : agent
-        ? { tint: "#7252b5", stroke: "#7252b5" }
-        : commentColors[color ?? "yellow"];
+export function commentMarkPaint(color?: StoredCommentColor, agent = false) {
+  const { tint, stroke } = agent
+    ? { tint: "#7252b5", stroke: "#7252b5" }
+    : commentColors[color ?? "yellow"];
   return {
     background: `color-mix(in oklab, ${tint} 25%, transparent)`,
     hover: `color-mix(in oklab, ${tint} 45%, transparent)`,

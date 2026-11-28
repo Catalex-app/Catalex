@@ -2,7 +2,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
-import { prepareReviewPaper } from "@/lib/reviewer-evidence";
+import {
+  locateReviewEvidence,
+  prepareReviewPaper,
+} from "@/lib/reviewer-evidence";
 import { flushReviewerWorkflowWrites } from "@/lib/reviewer-workflow";
 import {
   COMMENT_DRAFT_EVENT,
@@ -12,6 +15,8 @@ import {
   useReviewerAnnotations,
   type ReviewEvidence,
 } from "./reviewer-annotations";
+import type { PdfTextSelection } from "./workspace/preview/pdf-viewer";
+import { isCommentHighlight } from "./workspace/editor/inline-comments";
 
 vi.mock("@/lib/reviewer-evidence", () => ({
   prepareReviewPaper: vi.fn(),
@@ -69,6 +74,7 @@ beforeEach(async () => {
     documentRevision: "hash",
     pages: [],
   });
+  vi.mocked(locateReviewEvidence).mockReturnValue(saved.anchors[0].rects);
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "reviewer_evidence_update") {
       if (failSave) throw new Error("Disk unavailable");
@@ -76,15 +82,25 @@ beforeEach(async () => {
         type: string;
         id: string;
         text?: string;
+        anchor: ReviewEvidence;
       };
       saved.revision++;
-      saved.anchors = saved.anchors.map((a) =>
-        a.id !== action.id
-          ? a
-          : action.type === "remove"
-            ? { ...a, deleted: true }
-            : { ...a, text: action.text! },
-      );
+      if (action.type === "add")
+        saved.anchors.push({
+          ...action.anchor,
+          id: "two",
+          number: 2,
+          createdAt: "now",
+          updatedAt: "now",
+        });
+      else
+        saved.anchors = saved.anchors.map((a) =>
+          a.id !== action.id
+            ? a
+            : action.type === "remove"
+              ? { ...a, deleted: true }
+              : { ...a, text: action.text! },
+        );
     }
     return structuredClone(saved);
   });
@@ -98,7 +114,7 @@ afterEach(() => {
 const target = () => controller.pdfAnnotations.context.targets[0];
 const actions = () => controller.pdfAnnotations.actionsFor(target());
 it("keeps reviewer drafts in a separate scope and flushes unsaved text through Home", async () => {
-  expect(target().comment.tone).toBe("reviewer");
+  expect(target().comment.color).toBeUndefined();
   expect(controller.pdfAnnotations.comments).toHaveLength(1);
   await act(async () => actions().onEdit!("one"));
   const historyScope = actions().historyScope!;
@@ -142,6 +158,7 @@ it("preserves an assistant citation when cancelling its comment editor", async (
   await act(async () =>
     controller.showEvidence({ id: "one", page: 1, quote: "Passage" }),
   );
+  expect(actions().onColor).toBeUndefined();
   await act(async () => actions().onEdit!("one"));
   expect(target().comment.draftText).toBe("Passage");
   await act(async () => actions().onCancel!("one"));
@@ -149,15 +166,35 @@ it("preserves an assistant citation when cancelling its comment editor", async (
   expect(saved.anchors[0].deleted).not.toBe(true);
 });
 
-it("presents empty human notes as cancellable drafts until their first save", async () => {
+it("keeps a saved highlight when adding a note is cancelled or flushed", async () => {
   saved.anchors[0].text = "";
   await act(async () =>
     controller.showEvidence({ id: "one", page: 1, quote: "Passage" }),
   );
   await act(async () => actions().onEdit!("one"));
-  expect(target().comment.number).toBeUndefined();
-  expect(target().comment.expectedNumber).toBe(1);
+  expect(target().comment.number).toBe(1);
+  await act(async () => flushReviewerWorkflowWrites());
   await act(async () => actions().onCancel!("one"));
-  expect(controller.pdfAnnotations.comments).toHaveLength(0);
-  expect(saved.anchors[0].deleted).toBe(true);
+  expect(controller.pdfAnnotations.comments).toHaveLength(1);
+  expect(isCommentHighlight(target().comment)).toBe(true);
+  expect(saved.anchors[0].deleted).not.toBe(true);
+});
+
+it("archives a new comment when its initial draft is cancelled", async () => {
+  const selection = {
+    text: "Passage",
+    pageNumber: 1,
+    clear: vi.fn(),
+  } as unknown as PdfTextSelection;
+  await act(async () =>
+    controller.pdfAnnotations.onSelectionAction("comment", selection),
+  );
+  const draft = controller.pdfAnnotations.context.targets[1];
+  expect(draft.comment.isNewDraft).toBe(true);
+  expect(isCommentHighlight(draft.comment)).toBe(false);
+  await act(async () =>
+    controller.pdfAnnotations.actionsFor(draft).onCancel!("two"),
+  );
+  expect(controller.pdfAnnotations.comments).toHaveLength(1);
+  expect(saved.anchors[1].deleted).toBe(true);
 });

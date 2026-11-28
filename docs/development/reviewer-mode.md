@@ -215,10 +215,15 @@ and drawer size. If Freeform was in Full, Guided uses the last drawer size and
 returning to Freeform restores Full. Selecting a file never changes the
 main-paper binding.
 
-Reviewer comments use the author PDF comment cards, selection action, editing,
-save/cancel/delete/resolve controls, summary and navigation bar. Their ocean-blue
-tone (#277DA1) has white text; author yellow/purple styling is unchanged. Comment
-draft/history/save keys and bar preferences use a review-ID scope, separate from
+Guided and Freeform share the Author PDF selection toolbar, highlight layer,
+comment cards, summary, filters and navigation. Choose one of the six colors and
+select **Highlight** to mark a passage or **Comment** to open a note. Click a saved
+highlight or note to recolor it. The highlight toolbar also lets you remove a
+highlight or add a note to it. Highlights count as human comments and appear in
+comment navigation under their human comment number. Human notes without a
+saved color use the same default yellow as Author comments. Assistant citations
+use the shared violet agent styling. Only human annotations can be recolored.
+Comment draft/history/save keys and bar preferences use a review-ID scope, separate from
 the source-project path. Saving failures retain the editable text and block Home
 until saved. Deleted comments disappear from cards and the bar but retain their
 archived anchors for HAD citations. PDF fingerprints prevent highlights from
@@ -399,6 +404,8 @@ glyphs; repeated AI quotes stay unlocated until disambiguated. Changed/missing
 PDFs preserve historical anchors and surface their status instead of silently
 moving highlights. The existing selection toolbar, highlight layer and comment
 cards display these PDF anchors without requiring SyncTeX or LaTeX files.
+Human anchors with empty text are highlights. Highlights without a point
+attachment stay out of the deliberation trace.
 
 An explicit Send/Retry/Find gaps action sends text from the main paper and
 each available supporting PDF under review, in order, along with relevant saved
@@ -511,11 +518,9 @@ cards, stage-specific chat, right sidebar and Files to Review flow keep their
 Reviewer layouts. New Project and Configure Project use the shared dialog
 surface and retain their fields and actions.
 
-The shared PDF viewer renders Reviewer notes and source citations with the
-Reviewer color and review-scoped actions. Guided's Send to chat and the
-assistant's source badges still navigate through the evidence adapter. Reviewer
-notes still require text. The six-color palette and highlights without notes
-require support in Reviewer evidence storage and editing.
+The shared PDF viewer renders Reviewer highlights, notes and source citations
+with review-scoped actions. Guided's Send to chat and the assistant's source
+badges continue to use the evidence adapter.
 
 Author retains Antigravity and the new agent and writing permission controls.
 Reviewer chat keeps its read-only policy. Freeform hides those permission

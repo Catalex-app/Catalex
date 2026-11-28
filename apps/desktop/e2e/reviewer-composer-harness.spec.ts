@@ -215,7 +215,7 @@ for (const theme of ["light", "dark"]) {
     });
     const toolbar = page.locator("[data-selection-toolbar]");
     await expect(
-      toolbar.getByRole("button", { name: "Add comment" }),
+      toolbar.getByRole("button", { name: "Comment", exact: true }),
     ).toBeVisible();
     await toolbar.getByRole("button", { name: "Send to chat" }).click();
     await expect(toolbar).toBeHidden();

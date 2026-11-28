@@ -1,6 +1,6 @@
 //! PDF-native evidence and notes. Anchors remain tied to the exact bytes from
 //! which they were selected; changed/missing papers never silently reattach.
-use crate::{host::ServiceContext, reviewer_workflow};
+use crate::{comments::CommentColor, host::ServiceContext, reviewer_workflow};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::{
@@ -39,6 +39,8 @@ pub(crate) struct Anchor {
     pub quote: String,
     pub kind: Kind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<CommentColor>,
     pub point_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -63,6 +65,16 @@ pub(crate) struct AnchorInput {
     pub text: String,
     #[serde(default)]
     pub point_id: Option<String>,
+}
+
+/// The renderer can supply a color while native citation callers use AnchorInput.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SelectionAnchorInput {
+    #[serde(flatten)]
+    anchor: AnchorInput,
+    #[serde(default)]
+    color: Option<CommentColor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,8 +114,13 @@ pub(crate) struct EvidenceState {
     deny_unknown_fields
 )]
 pub(crate) enum Action {
+    #[serde(skip)]
     Add {
         anchor: AnchorInput,
+    },
+    #[serde(rename = "add")]
+    AddSelection {
+        anchor: SelectionAnchorInput,
     },
     SetResolved {
         id: String,
@@ -112,6 +129,10 @@ pub(crate) enum Action {
     UpdateNote {
         id: String,
         text: String,
+    },
+    SetColor {
+        id: String,
+        color: Option<CommentColor>,
     },
     LocateEvidence {
         id: String,
@@ -177,6 +198,9 @@ pub(crate) fn document_revision(root: &Path, relative: &str) -> Result<String, S
 }
 
 fn validate_anchor(anchor: &Anchor) -> Result<(), String> {
+    if anchor.kind == Kind::Assistant && anchor.color.is_some() {
+        return Err("Assistant evidence cannot be recolored".into());
+    }
     uuid::Uuid::parse_str(&anchor.id).map_err(|_| "Invalid evidence ID")?;
     if let Some(id) = &anchor.point_id {
         uuid::Uuid::parse_str(id).map_err(|_| "Invalid evidence point ID")?;
@@ -341,10 +365,13 @@ pub(crate) fn update(
     let _guard = reviewer_workflow::WORKFLOW_LOCK
         .lock()
         .map_err(|_| "Evidence storage lock is poisoned")?;
-    if let Action::Add { anchor } = &action {
-        if let Some(id) = &anchor.point_id {
-            reviewer_workflow::read_for_evidence(app)?.find_point(id)?;
-        }
+    let (point_id, color) = match &action {
+        Action::Add { anchor } => (anchor.point_id.as_deref(), None),
+        Action::AddSelection { anchor } => (anchor.anchor.point_id.as_deref(), anchor.color),
+        _ => (None, None),
+    };
+    if let Some(id) = point_id {
+        reviewer_workflow::read_for_evidence(app)?.find_point(id)?;
     }
     if let Action::DiscardUnattached { id } = &action {
         let workflow = reviewer_workflow::read_for_evidence(app)?;
@@ -368,7 +395,10 @@ pub(crate) fn update(
         return Err("PDF annotations changed; reload them before saving".into());
     }
     match action {
-        Action::Add { anchor } => {
+        Action::Add { anchor }
+        | Action::AddSelection {
+            anchor: SelectionAnchorInput { anchor, .. },
+        } => {
             if saved.anchors.len() >= 10_000 {
                 return Err("This review has reached its annotation limit".into());
             }
@@ -386,6 +416,7 @@ pub(crate) fn update(
                 quote: anchor.quote,
                 kind: anchor.kind,
                 text: anchor.text,
+                color,
                 point_id: anchor.point_id,
                 created_at: now.clone(),
                 updated_at: now,
@@ -419,6 +450,18 @@ pub(crate) fn update(
             anchor.text = text;
             anchor.updated_at = chrono::Utc::now().to_rfc3339();
             validate_anchor(anchor)?;
+        }
+        Action::SetColor { id, color } => {
+            let anchor = saved
+                .anchors
+                .iter_mut()
+                .find(|a| a.id == id && !a.deleted)
+                .ok_or("PDF annotation was not found")?;
+            if anchor.kind == Kind::Assistant {
+                return Err("Assistant evidence cannot be recolored".into());
+            }
+            anchor.color = color;
+            anchor.updated_at = chrono::Utc::now().to_rfc3339();
         }
         Action::LocateEvidence {
             id,
@@ -605,6 +648,75 @@ mod tests {
     }
 
     #[test]
+    fn colored_human_highlights_and_notes_round_trip() {
+        let (_temp, app, root) = fixture();
+        let input = input(&root);
+        let action = serde_json::from_value(serde_json::json!({
+            "type": "add",
+            "anchor": {
+                "documentRevision": input.document_revision,
+                "filePath": input.file_path,
+                "page": input.page,
+                "rects": input.rects,
+                "quote": input.quote,
+                "kind": "human",
+                "text": "",
+                "color": "pink"
+            }
+        }))
+        .unwrap();
+        let saved = update(&app, &root, 0, action).unwrap();
+        let id = saved.anchors[0].id.clone();
+        let reopened = load(&app, &root).unwrap();
+        assert_eq!(reopened.anchors[0].color, Some(CommentColor::Pink));
+        assert!(reopened.anchors[0].text.is_empty());
+        assert_eq!(reopened.anchors[0].number, Some(1));
+        assert!(!trace_entries(&app, &[]).unwrap().contains(&id));
+
+        let color = serde_json::from_value(serde_json::json!({
+            "type": "setColor", "id": id
+        }))
+        .unwrap();
+        update(&app, &root, 1, color).unwrap();
+        let note = update(
+            &app,
+            &root,
+            2,
+            Action::UpdateNote {
+                id,
+                text: "Review note".into(),
+            },
+        )
+        .unwrap();
+        let reopened = load(&app, &root).unwrap();
+        assert_eq!(reopened.anchors[0].id, note.anchors[0].id);
+        assert_eq!(reopened.anchors[0].text, "Review note");
+        assert_eq!(reopened.anchors[0].color, None);
+    }
+
+    #[test]
+    fn assistant_anchors_cannot_be_recolored() {
+        let (_temp, app, root) = fixture();
+        let mut anchor = input(&root);
+        anchor.kind = Kind::Assistant;
+        let saved = update(&app, &root, 0, Action::Add { anchor }).unwrap();
+        let error = update(
+            &app,
+            &root,
+            1,
+            Action::SetColor {
+                id: saved.anchors[0].id.clone(),
+                color: Some(CommentColor::Green),
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("Assistant evidence cannot be recolored"));
+        let reopened = load(&app, &root).unwrap();
+        assert_eq!(reopened.revision, 1);
+        assert_eq!(reopened.anchors[0].color, None);
+    }
+
+    #[test]
     fn annotations_survive_restart_and_changed_pdf_keeps_original_anchors() {
         let (_temp, app, root) = fixture();
         let expected = input(&root);
@@ -779,6 +891,7 @@ mod tests {
         assert_eq!(imported.revision, 7);
         assert_eq!(imported.anchors[0].id, id);
         assert_eq!(imported.anchors[0].number, Some(1));
+        assert_eq!(imported.anchors[0].color, None);
         update(
             &app,
             &root,

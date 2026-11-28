@@ -1425,7 +1425,6 @@ export function PreviewCommentLayer({
             outlineColor: commentMarkPaint(
               block.target.comment.color,
               isAgentComment(block.target.comment),
-              block.target.comment.tone,
             ).border,
             outlineOffset: "2px",
           }}
@@ -1440,7 +1439,7 @@ export function PreviewCommentLayer({
               ? `Highlight ${commentLabel(comment)}`
               : comment.text;
             const agent = isAgentComment(comment);
-            const paint = commentMarkPaint(comment.color, agent, comment.tone);
+            const paint = commentMarkPaint(comment.color, agent);
             return (
               <Hint content={label} key={`${target.comment.id}:${x}:${width}`}>
                 <button
@@ -1454,7 +1453,7 @@ export function PreviewCommentLayer({
                       : `Show ${agent ? "agent" : "human"} comment: ${comment.text}`
                   }
                   className={`pointer-events-none absolute cursor-pointer rounded-[1px] border-b-2 focus-visible:outline-2 ${
-                    comment.tone || (comment.color && !agent)
+                    comment.color && !agent
                       ? "border-[var(--highlight-border)] bg-[var(--highlight-background)] hover:bg-[var(--highlight-hover)] focus-visible:outline-[var(--highlight-stroke)]"
                       : agent
                         ? "border-[#7252b5]/70 bg-[#7252b5]/25 hover:bg-[#7252b5]/45 focus-visible:outline-[#7252b5]"

@@ -4,6 +4,11 @@ import { MessageSquareTextIcon, MessagesSquareIcon } from "lucide-react";
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import {
+  storedCommentColor,
+  type CommentColor,
+  type StoredCommentColor,
+} from "@/lib/comment-colors";
+import {
   prepareReviewPaper,
   locateReviewEvidence,
   type ReviewRect,
@@ -18,7 +23,9 @@ import {
   COMMENT_DRAFT_EVENT,
   closeCommentDraft,
   getCommentDraft,
+  setCommentDraft,
 } from "@/components/workspace/editor/comment-draft-history";
+import { isCommentHighlight } from "@/components/workspace/editor/inline-comments";
 import { trackCommentSaving } from "@/components/workspace/editor/comment-save-state";
 import { useSettingsStore } from "@/stores/settings-store";
 
@@ -31,6 +38,7 @@ export interface ReviewEvidence {
   quote: string;
   kind: "human" | "assistant";
   text: string;
+  color?: StoredCommentColor;
   pointId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -53,6 +61,34 @@ export interface ReviewCitation {
   quote: string;
   documentRevision?: string;
   pointId?: string | null;
+}
+
+interface EvidenceDraft {
+  id: string;
+  text: string;
+  dirty: boolean;
+  isNewDraft: boolean;
+}
+
+function evidenceComment(
+  anchor: ReviewEvidence,
+  editing?: EvidenceDraft | null,
+): PdfCommentTarget["comment"] {
+  const draft = editing?.id === anchor.id ? editing : undefined;
+  return {
+    id: anchor.id,
+    color: anchor.kind === "human" ? anchor.color : undefined,
+    number: anchor.number,
+    from: anchor.page,
+    to: anchor.page + 1,
+    line: anchor.page,
+    text: anchor.text || (anchor.kind === "assistant" ? anchor.quote : ""),
+    createdAt: anchor.createdAt,
+    annotationKind: anchor.kind,
+    isEditing: !!draft,
+    isNewDraft: draft?.isNewDraft,
+    draftText: draft?.text,
+  };
 }
 
 /** Adapts PDF-native evidence to the shared selection toolbar/comment cards. */
@@ -88,11 +124,7 @@ export function useReviewerAnnotations({
     onViewFile(file);
     setNavigation({ id: ++generation.current, file, page, y });
   };
-  const [editing, setEditing] = useState<{
-    id: string;
-    text: string;
-    dirty: boolean;
-  } | null>(null);
+  const [editing, setEditing] = useState<EvidenceDraft | null>(null);
   const editingRef = useRef(editing);
   const scopeRoot = JSON.stringify(["reviewer", reviewId ?? projectRoot]);
   const fullWidth = useSettingsStore((s) => s.pdfCommentFullWidth);
@@ -190,27 +222,35 @@ export function useReviewerAnnotations({
     const draft = editingRef.current;
     if (!draft) return;
     const anchor = current.current?.anchors.find((a) => a.id === draft.id);
-    const savedText =
-      anchor?.text || (anchor?.kind === "assistant" ? anchor.quote : "");
-    if (!draft.dirty) {
-      if (!draft.text.trim() && !savedText.trim()) {
-        await mutate({ type: "remove", id: draft.id });
-        edit(null);
-      }
+    if (draft.isNewDraft && !draft.text.trim() && !anchor?.text.trim()) {
+      await mutate({ type: "remove", id: draft.id });
+      if (editingRef.current === draft) edit(null);
       return;
     }
-    if (draft.text.trim())
-      await mutate({ type: "updateNote", id: draft.id, text: draft.text });
-    else if (!savedText.trim()) await mutate({ type: "remove", id: draft.id });
-    if (editingRef.current === draft) edit({ ...draft, dirty: false });
+    if (!draft.dirty) return;
+    if (draft.text.trim() || anchor?.kind === "human")
+      await mutate({
+        type: "updateNote",
+        id: draft.id,
+        text: draft.text.trim() ? draft.text : "",
+      });
+    if (editingRef.current === draft)
+      edit({ ...draft, dirty: false, isNewDraft: false });
   }, [edit, mutate]);
   useEffect(() => registerReviewerWorkflowFlush(flush), [flush]);
   useEffect(() => {
     const update = (event: Event) => {
       const { scope, id, draft } = (event as CustomEvent).detail;
-      if (scope.root !== scopeRoot || !draft || editingRef.current?.id !== id)
+      const active = editingRef.current;
+      if (
+        scope.root !== scopeRoot ||
+        !draft ||
+        !active ||
+        active.id !== id ||
+        active.text === draft.text
+      )
         return;
-      edit({ id, text: draft.text, dirty: true });
+      edit({ ...active, text: draft.text, dirty: true });
     };
     window.addEventListener(COMMENT_DRAFT_EVENT, update);
     return () => window.removeEventListener(COMMENT_DRAFT_EVENT, update);
@@ -268,8 +308,12 @@ export function useReviewerAnnotations({
     [flush, reload, mainPdf, projectRoot, mutate, onViewFile],
   );
 
-  const addNote = useCallback(
-    async (selection: PdfTextSelection) => {
+  const addAnnotation = useCallback(
+    async (
+      selection: PdfTextSelection,
+      color: CommentColor,
+      isNote: boolean,
+    ) => {
       try {
         await flush();
         if (!projectRoot || !source) return;
@@ -285,9 +329,6 @@ export function useReviewerAnnotations({
           throw new Error(
             "This selection could not be located in the PDF. Select text on one page and try again.",
           );
-        const before = new Set(
-          current.current?.anchors.map((anchor) => anchor.id),
-        );
         const next = await mutate({
           type: "add",
           anchor: {
@@ -298,14 +339,13 @@ export function useReviewerAnnotations({
             quote: selection.text,
             kind: "human",
             text: "",
+            color: storedCommentColor(color),
           },
         });
-        const anchor = next.anchors.find(
-          (anchor) => !before.has(anchor.id) && anchor.kind === "human",
-        );
-        if (anchor) {
-          edit({ id: anchor.id, text: "", dirty: false });
-          selection.clear();
+        const anchor = next.anchors[next.anchors.length - 1];
+        selection.clear();
+        if (anchor && isNote) {
+          edit({ id: anchor.id, text: "", dirty: false, isNewDraft: true });
           setNavigation({
             id: ++generation.current,
             page: anchor.page,
@@ -339,24 +379,7 @@ export function useReviewerAnnotations({
         )
         .map((anchor) => ({
           filePath: anchor.filePath,
-          comment: {
-            id: anchor.id,
-            tone: "reviewer" as const,
-            number:
-              anchor.kind === "human" && !anchor.text.trim()
-                ? undefined
-                : anchor.number,
-            expectedNumber: anchor.number,
-            from: anchor.page,
-            to: anchor.page + 1,
-            line: anchor.page,
-            text:
-              anchor.text || (anchor.kind === "assistant" ? anchor.quote : ""),
-            isEditing: editing?.id === anchor.id,
-            draftText: editing?.id === anchor.id ? editing.text : undefined,
-            createdAt: anchor.createdAt,
-            annotationKind: anchor.kind,
-          },
+          comment: evidenceComment(anchor, editing),
           firstLine: anchor.page,
           lastLine: anchor.page,
           sourceText: anchor.quote,
@@ -380,6 +403,7 @@ export function useReviewerAnnotations({
       },
       actionsFor: (target) => {
         const id = target.comment.id;
+        const highlight = isCommentHighlight(target.comment);
         const historyScope = { root: scopeRoot, filePath: target.filePath };
         const run = async (action: unknown) => {
           const saving = trackCommentSaving(scopeRoot, id);
@@ -394,17 +418,26 @@ export function useReviewerAnnotations({
           historyScope,
           fullWidth,
           onToggleFullWidth: () => setFullWidth(!fullWidth),
-          onAttach: onAttach
-            ? () => {
-                void flush()
-                  .then(() => onAttach(id))
-                  .catch(() => {});
-              }
-            : undefined,
+          onAttach:
+            onAttach && !highlight
+              ? () => {
+                  void flush()
+                    .then(() => onAttach(id))
+                    .catch(() => {});
+                }
+              : undefined,
           onSave: (_id, text) => {
-            if (!text.trim()) return;
-            edit({ id, text, dirty: true });
-            void run({ type: "updateNote", id, text })
+            const draft = editingRef.current;
+            if (draft?.id !== id) return;
+            const note = text.trim() ? text : "";
+            if (
+              !note &&
+              (draft.isNewDraft ||
+                target.comment.annotationKind === "assistant")
+            )
+              return;
+            edit({ ...draft, text: note, dirty: true });
+            void run({ type: "updateNote", id, text: note })
               .then(() => {
                 closeCommentDraft(historyScope, id);
                 if (editingRef.current?.id === id) edit(null);
@@ -426,18 +459,22 @@ export function useReviewerAnnotations({
                     (anchor.text ||
                       (anchor.kind === "assistant" ? anchor.quote : "")),
                   dirty: !!draft,
+                  isNewDraft: false,
                 });
+                if (highlight && !draft)
+                  setCommentDraft(historyScope, id, {
+                    comment: { ...target.comment, isEditing: true },
+                    text: "",
+                  });
               })
               .catch(() => {});
           },
           onCancel: () => {
             closeCommentDraft(historyScope, id);
-            const anchor = current.current?.anchors.find(
-              (item) => item.id === id,
-            );
+            const isNewDraft =
+              editingRef.current?.id === id && editingRef.current.isNewDraft;
             edit(null);
-            if (anchor && anchor.kind === "human" && !anchor.text.trim())
-              void run({ type: "remove", id }).catch(() => {});
+            if (isNewDraft) void run({ type: "remove", id }).catch(() => {});
           },
           onDelete: () => {
             void run({ type: "remove", id })
@@ -452,13 +489,22 @@ export function useReviewerAnnotations({
               () => {},
             );
           },
+          onColor:
+            target.comment.annotationKind === "human"
+              ? (color) =>
+                  void run({
+                    type: "setColor",
+                    id,
+                    color: storedCommentColor(color),
+                  }).catch(() => {})
+              : undefined,
         };
       },
       selectionActions: [
         {
-          id: "note",
-          label: "Add comment",
-          icon: <MessageSquareTextIcon className="size-3.5" />,
+          id: "comment",
+          label: "Comment",
+          icon: <MessageSquareTextIcon className="size-4" />,
           isAI: false,
         },
         ...(onSendToChat
@@ -472,9 +518,16 @@ export function useReviewerAnnotations({
             ]
           : []),
       ],
+      onHighlight: (selection, color) => {
+        void addAnnotation(selection, color, false);
+      },
       onSelectionAction: (action, selection) => {
-        if (action === "note") {
-          void addNote(selection);
+        if (action === "comment") {
+          void addAnnotation(
+            selection,
+            useSettingsStore.getState().lastCommentColor,
+            true,
+          );
         } else if (action === "send-to-chat" && onSendToChat) {
           onSendToChat(filePath, selection);
           selection.clear();
@@ -488,16 +541,7 @@ export function useReviewerAnnotations({
       scopeKey: scopeRoot,
       comments: (state?.anchors ?? [])
         .filter((a) => a.filePath === filePath && !a.deleted && !a.resolved)
-        .map((a) => ({
-          id: a.id,
-          number: a.number,
-          from: a.page,
-          to: a.page + 1,
-          line: a.page,
-          text: a.text || (a.kind === "assistant" ? a.quote : ""),
-          annotationKind: a.kind,
-          tone: "reviewer" as const,
-        })),
+        .map((anchor) => evidenceComment(anchor, editing)),
       onNavigateComment: (id) => {
         void showEvidence({ id, page: 1, quote: "" });
       },
@@ -506,8 +550,9 @@ export function useReviewerAnnotations({
       targets,
       flush,
       edit,
+      editing,
       mutate,
-      addNote,
+      addAnnotation,
       navigation,
       scopeRoot,
       fullWidth,

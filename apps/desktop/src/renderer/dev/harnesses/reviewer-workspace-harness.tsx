@@ -106,6 +106,7 @@ export function ReviewerWorkspaceHarness() {
               type: string;
               id: string;
               text: string;
+              color: ReviewEvidence["color"];
               resolved: boolean;
               anchor: ReviewEvidence;
               rects: ReviewEvidence["rects"];
@@ -115,6 +116,11 @@ export function ReviewerWorkspaceHarness() {
             throw new Error("Comments changed");
           if (action.type === "add") addEvidence(action.anchor);
           else {
+            if (
+              action.type === "setColor" &&
+              anchors.some((a) => a.id === action.id && a.kind === "assistant")
+            )
+              throw new Error("Assistant evidence cannot be recolored");
             anchors = anchors.map((a) =>
               a.id !== action.id
                 ? a
@@ -124,7 +130,9 @@ export function ReviewerWorkspaceHarness() {
                     ? { ...a, resolved: action.resolved }
                     : action.type === "locateEvidence"
                       ? { ...a, rects: action.rects }
-                      : { ...a, text: action.text },
+                      : action.type === "setColor"
+                        ? { ...a, color: action.color }
+                        : { ...a, text: action.text },
             );
             evidenceRevision++;
           }

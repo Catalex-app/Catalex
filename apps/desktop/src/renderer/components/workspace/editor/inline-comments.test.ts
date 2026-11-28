@@ -37,7 +37,7 @@ function mapInlineCommentsThroughChanges(
 
 let view: EditorView | null = null;
 
-it("updates the reviewer tone independently from authorship when reusing a comment card", async () => {
+it("uses the shared agent card, mark, and superscript for assistant annotations", async () => {
   const { InlineCommentCardWidget } = await import("./inline-comments");
   const comment: InlineEditorComment = {
     id: "shared-card",
@@ -45,20 +45,18 @@ it("updates the reviewer tone independently from authorship when reusing a comme
     to: 4,
     line: 1,
     text: "Review",
-    tone: "reviewer",
     annotationKind: "assistant",
   };
   const editor = createView("text", [comment]);
   const card = document.querySelector<HTMLElement>(".cm-inlineCommentCard")!;
-  expect(card.classList.contains("cm-inlineCommentReviewer")).toBe(true);
   expect(card.classList.contains("cm-inlineCommentAgent")).toBe(true);
   expect(card.querySelector(".cm-inlineCommentBadge")?.textContent).toBe("A-1");
+  expect(document.querySelector(".cm-inlineCommentAgentMark")).not.toBeNull();
   expect(
-    document.querySelector(".cm-inlineCommentReviewerMark"),
+    document.querySelector(".cm-inlineCommentAgentSuperscript"),
   ).not.toBeNull();
   const next = {
     ...comment,
-    tone: undefined,
     annotationKind: "human" as const,
   };
   expect(
@@ -72,7 +70,6 @@ it("updates the reviewer tone independently from authorship when reusing a comme
   const restored = document.querySelector<HTMLElement>(
     ".cm-inlineCommentCard",
   )!;
-  expect(restored.classList.contains("cm-inlineCommentReviewer")).toBe(false);
   expect(restored.classList.contains("cm-inlineCommentAgent")).toBe(false);
   expect(restored.querySelector(".cm-inlineCommentBadge")?.textContent).toBe(
     "H-1",

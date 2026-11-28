@@ -10,7 +10,7 @@ import {
   isCommentHighlight,
   type InlineEditorComment,
 } from "./inline-comments";
-import { commentColors, commentMarkPaint } from "@/lib/comment-colors";
+import { commentColors } from "@/lib/comment-colors";
 import type { EditorCommentFilter } from "@/stores/settings-store";
 import { getActiveComment, subscribeActiveComment } from "./active-comment";
 import {
@@ -21,21 +21,10 @@ import {
 
 export type CommentFilter = EditorCommentFilter;
 
-function AuthorBadge({
-  filter,
-  reviewer = false,
-}: {
-  filter: CommentFilter;
-  reviewer?: boolean;
-}) {
+function AuthorBadge({ filter }: { filter: CommentFilter }) {
   return (
     <MessageSquareTextIcon
       data-comment-author={filter}
-      style={
-        reviewer && filter !== "all"
-          ? { color: commentMarkPaint(undefined, false, "reviewer").stroke }
-          : undefined
-      }
       className={cn(
         "size-3.5 shrink-0",
         filter === "all"
@@ -59,7 +48,6 @@ export function CommentAuthorFilter({
   onFilter: (filter: CommentFilter) => void;
 }) {
   const humans = comments.filter((comment) => !isAgentComment(comment)).length;
-  const reviewer = comments.some((comment) => comment.tone === "reviewer");
   return (
     <ButtonGroup
       aria-label="Comment author"
@@ -79,13 +67,13 @@ export function CommentAuthorFilter({
           {
             value: "human",
             label: "Human comments",
-            icon: <AuthorBadge filter="human" reviewer={reviewer} />,
+            icon: <AuthorBadge filter="human" />,
             count: humans,
           },
           {
             value: "agent",
             label: "Agent comments",
-            icon: <AuthorBadge filter="agent" reviewer={reviewer} />,
+            icon: <AuthorBadge filter="agent" />,
             count: comments.length - humans,
           },
         ],
@@ -103,7 +91,6 @@ export function CommentsSummaryButton({
 }) {
   const humans = comments.filter((comment) => !isAgentComment(comment)).length;
   const agents = comments.length - humans;
-  const reviewer = comments.some((comment) => comment.tone === "reviewer");
   return (
     <Hint content={`Show comments (${humans} human, ${agents} agent)`}>
       <button
@@ -116,11 +103,11 @@ export function CommentsSummaryButton({
           <AuthorBadge filter="all" />
         </span>
         <span data-summary-count="" className="flex items-center gap-1">
-          <AuthorBadge filter="human" reviewer={reviewer} />
+          <AuthorBadge filter="human" />
           {humans}
         </span>
         <span data-summary-count="" className="flex items-center gap-1">
-          <AuthorBadge filter="agent" reviewer={reviewer} />
+          <AuthorBadge filter="agent" />
           {agents}
         </span>
       </button>
@@ -161,11 +148,7 @@ export function CommentsPanel({
         second = b.pdf?.regions[0];
       return first && second
         ? first.page - second.page || first.y - second.y || first.x - second.x
-        : (a.tone === "reviewer" && b.tone === "reviewer"
-            ? a.line - b.line
-            : 0) ||
-            a.from - b.from ||
-            a.to - b.to;
+        : a.from - b.from || a.to - b.to;
     });
   const focusedId = visible.some((comment) => comment.id === activeId)
     ? activeId
@@ -214,11 +197,7 @@ export function CommentsPanel({
             <span
               className={cn(
                 "shrink-0 rounded-full px-1.5 py-0.5 font-semibold text-[10px] text-white",
-                current.tone === "reviewer"
-                  ? "bg-[#277DA1]"
-                  : isAgentComment(current)
-                    ? "bg-[#7352b3]"
-                    : "bg-[#d49a00]",
+                isAgentComment(current) ? "bg-[#7352b3]" : "bg-[#d49a00]",
               )}
               style={
                 current.color
