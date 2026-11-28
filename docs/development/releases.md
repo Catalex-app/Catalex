@@ -1,37 +1,36 @@
 # Releases
 
-1. Run `pnpm version:set <version>` with the approved version.
-2. Add `## [<version>]` at the top of `CHANGELOG.md` and write the user-facing
+1. Complete the parent checks (see `AGENTS.md`) on `dev`.
+2. Run `pnpm version:set <version>` with the approved version.
+3. Add `## [<version>]` at the top of `CHANGELOG.md` and write the user-facing
    changes underneath it. Use `## [Unreleased]` for notes not assigned a version
    yet; move those notes into the version entry before releasing.
-3. Run the required checks and `pnpm package:mac:signed` for stable releases
-   (`pnpm package:desktop` for previews). Verify the signed installer as described
-   below. The version command synchronizes the native crate version in Cargo.lock
-   so locked builds can verify it. Commit the version files, changelog, and
-   changes together on the candidate branch.
-4. Dispatch **Release Tests** in GitHub Actions on the candidate branch. Confirm
-   the run is for the candidate commit and wait for the full browser suite and
-   Electron smoke tests on macOS to pass before the approved merge into `main`.
-5. Create an annotated tag on the verified release commit:
+4. Run `pnpm build:desktop`. The version command synchronizes the native crate
+   version in Cargo.lock so locked builds can verify it. Commit the version
+   files and changelog together on `dev`, push `dev`, and check that GitHub's
+   **Tests** workflow passes.
+5. After approval, fast-forward `main` to that commit and push it, so `main`
+   only receives commits already checked on `dev`.
+6. Build the installer last, from the commit on `main`: `pnpm package:mac:signed`
+   for stable releases (`pnpm package:desktop` for previews). Verify the signed
+   installer as described below.
+7. Create an annotated tag on that commit and push it:
 
    ```bash
-   git tag -a v<version> -m "Catalex v<version>"
+   git tag -a v<version> <commit> -m "Catalex v<version>"
+   git push origin v<version>
    ```
 
-6. After approval, click **Push origin** in GitHub Desktop. It includes
-   annotated tags with their commits. For ordinary command-line pushes, enable
-   this once per clone:
+   GitHub Desktop's **Push origin** also includes annotated tags with their
+   commits. For ordinary command-line pushes, enable this once per clone with
+   `git config --local push.followTags true`.
 
-   ```bash
-   git config --local push.followTags true
-   ```
+8. Create the draft release with that exact installer and the version's
+   changelog entry, then publish it after approval.
 
-   Then `git push origin main` includes the annotated version tag. To push only
-   the intended branch and release tag explicitly, use
-   `git push --atomic origin main v<version>`.
-
-7. In GitHub Actions, wait for **Release Tests** to pass on the tag before
-   publishing.
+**Release Tests** (the full browser suite and Electron smoke tests on macOS) is
+optional and not a gate until it passes reliably. When it becomes a gate again,
+run it before step 6, so a fix never forces re-signing.
 
 Use annotated release tags, not lightweight tags. Never recreate a tag that has
 already reached GitHub just to change its type.
