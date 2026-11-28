@@ -199,6 +199,17 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   await expect(
     page.getByRole("switch", { name: "Fast mode", exact: true }),
   ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const permission = page.getByRole("button", {
+    name: "Writing permission",
+    exact: true,
+  });
+  await expect(permission.locator("svg")).toHaveCount(1);
+  await permission.click();
+  await expect(
+    page.getByRole("group", { name: "Agent permission" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "/ commands", exact: true }).click();
   await expect(page.getByText("/compact", { exact: true })).toBeVisible();
   await page
@@ -212,7 +223,7 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   );
 });
 
-test("Pi settings follow each model's supported thinking levels", async ({
+test("Pi settings follow each model's supported thinking levels @core", async ({
   page,
 }) => {
   await page.goto("/?debug=claude-models&section=agent&provider=pi");

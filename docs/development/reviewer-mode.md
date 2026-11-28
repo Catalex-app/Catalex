@@ -502,3 +502,24 @@ the Claude and Codex permission lists all derive from that flag. Settings →
 Agent → App instructions has an Author/Reviewer picker; Reviewer shows the
 session text Freeform chats receive and the response format Guided requests
 append after the Reviewer instructions.
+
+### Catalex 0.4.0
+
+Guided and Freeform use the shared Modern and Classic workspace surfaces,
+sidebar rows, outline fold controls, menus and dialogs. The stacked Guided
+cards, stage-specific chat, right sidebar and Files to Review flow keep their
+Reviewer layouts. New Project and Configure Project use the shared dialog
+surface and retain their fields and actions.
+
+The shared PDF viewer renders Reviewer notes and source citations with the
+Reviewer color and review-scoped actions. Guided's Send to chat and the
+assistant's source badges still navigate through the evidence adapter. Reviewer
+notes still require text. The six-color palette and highlights without notes
+require support in Reviewer evidence storage and editing.
+
+Author retains Antigravity and the new agent and writing permission controls.
+Reviewer chat keeps its read-only policy. Freeform hides those permission
+controls and enforces read-only operation in the provider transport. Guided
+offers Claude, Codex and Pi, including when Antigravity is the application
+default. Antigravity requires a read-only transport for Freeform and a separate
+Guided runner.

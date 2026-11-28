@@ -52,7 +52,9 @@ export function useReviewerAgentSelection() {
     Partial<Record<ComposerProvider, string>>
   >({});
   const [fastMode, setFastMode] = useState(false);
-  const requestedProvider = providerChoice ?? settings.defaultAgent;
+  const requestedProvider =
+    providerChoice ??
+    (settings.defaultAgent === "antigravity" ? "codex" : settings.defaultAgent);
   const provider = settings.enabledProviders[requestedProvider]
     ? requestedProvider
     : ((["codex", "claude", "pi"] as const).find(

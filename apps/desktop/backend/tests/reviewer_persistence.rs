@@ -129,8 +129,29 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
         json!({"expectedRevision":2,"action":{"type":"submitPoint","pointId":point_id}}),
     );
     assert_eq!(submitted["result"]["summary"]["phase"], "discussion");
-    let kept = service.request(8, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":3,"action":{"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"}}));
-    assert_eq!(kept["result"]["summary"]["phase"], "discussion");
+    let resolve = json!({"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"});
+    let premature = service.request(81, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":3,"action":resolve}));
+    assert_eq!(premature["error"], "Check your summary before choosing its wording");
+    let checked = service.request(
+        82,
+        "reviewer",
+        "reviewer_workflow_update",
+        json!({"expectedRevision":3,"action":{
+            "type":"recordAgentResult",
+            "pointId":point_id,
+            "pointRevision":submitted["result"]["steps"][0]["points"][0]["revision"],
+            "response":"The summary captures the paper's goal.",
+            "verdict":"answer"
+        }}),
+    );
+    assert_eq!(checked["result"]["revision"], 4, "{checked}");
+    let kept = service.request(
+        8,
+        "reviewer",
+        "reviewer_workflow_update",
+        json!({"expectedRevision":4,"action":resolve}),
+    );
+    assert_eq!(kept["result"]["summary"]["phase"], "completed", "{kept}");
     assert_eq!(
         kept["result"]["steps"][0]["points"][0]["finalText"], "My human summary.",
         "{kept}"
@@ -210,6 +231,8 @@ fn registered_reviewers_require_scoped_workspaces_for_agent_execution() {
         ("resume_codex_code", "Missing source project"),
         ("execute_pi_code", "Missing source project"),
         ("resume_pi_code", "Missing source project"),
+        ("execute_antigravity_code", "unavailable in Reviewer chats"),
+        ("resume_antigravity_code", "unavailable in Reviewer chats"),
         ("reconnect_codex_session", "unavailable in Reviewer chats"),
         ("compact_claude_session", "unavailable in Reviewer chats"),
         ("compact_codex_session", "unavailable in Reviewer chats"),

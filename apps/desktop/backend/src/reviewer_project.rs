@@ -327,22 +327,11 @@ mod tests {
     use super::*;
 
     fn app(root: &Path) -> ServiceContext {
-        std::sync::Arc::new(crate::host::ServiceState {
-            reviewer_chat_storage: None,
-            data_dir: root.join("data"),
-            cache_dir: root.join("cache"),
-            resource_dir: root.join("resources"),
-            claude: Default::default(),
-            reviewer_agent: Default::default(),
-            codex: Default::default(),
-            pi: Default::default(),
-            latex: Default::default(),
-            verification: Default::default(),
-            comments: Default::default(),
-            project_files: Default::default(),
-            questions: Default::default(),
-            zotero: Default::default(),
-        })
+        crate::host::ServiceState::with_storage(
+            root.join("data"),
+            root.join("cache"),
+            root.join("resources"),
+        )
     }
 
     fn select(

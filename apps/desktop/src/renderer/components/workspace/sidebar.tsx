@@ -8,12 +8,14 @@ import {
 import { useUpdater } from "@/hooks/use-updater";
 import { PRODUCT_NAME } from "../../../branding";
 import { useProjectComments } from "./editor/use-project-comments";
+import { isNewCommentDraft } from "./editor/inline-comments";
 import { CommentDeleteButtons } from "./editor/comment-delete-buttons";
 import { PROJECT_COMMENTS_REFRESH_EVENT } from "@/lib/workspace-events";
 import { toast } from "sonner";
 import { SidebarFileContextActions } from "./sidebar-file-context-actions";
 import { fileTreeCollisionDetection } from "./sidebar-file-drop";
 import { Hint } from "@/components/ui/tooltip";
+import { OverlappingIcon } from "@/components/ui/overlapping-icon";
 import { SettingsSwitch } from "@/components/settings/settings-switch";
 import {
   SidebarSectionFrame,
@@ -52,7 +54,6 @@ import {
   useRef,
   useEffect,
   useLayoutEffect,
-  useId,
 } from "react";
 import {
   FileTextIcon,
@@ -93,6 +94,7 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { useAppTheme } from "@/lib/app-theme";
+import { WORKSPACE_MODES } from "@/lib/ui-theme";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
@@ -124,6 +126,8 @@ import {
   SettingsDropdown,
   SolarizeDropdown,
   EDITOR_COLOR_SCHEME_OPTIONS,
+  UI_THEME_OPTIONS,
+  setWorkspaceModeTheme,
 } from "@/components/settings/settings-dropdown";
 import {
   Dialog,
@@ -190,7 +194,11 @@ function openSettingsWindow(section?: "about") {
   );
 }
 
-export function SidebarUtilityControls() {
+export function SidebarUtilityControls({
+  mode,
+}: {
+  mode?: WorkspaceAssistantMode;
+}) {
   const { notice: updateStatus } = useUpdater();
   const hasUpdate = updateStatus.state === "available";
   const { theme, setTheme } = useAppTheme();
@@ -199,6 +207,10 @@ export function SidebarUtilityControls() {
   const themeLabel =
     theme === "system" ? "Auto" : theme === "dark" ? "Dark" : "Light";
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const modeTheme = useSettingsStore((state) =>
+    mode ? state.modeThemes[mode] : undefined,
+  );
+  const modeLabel = WORKSPACE_MODES.find(({ id }) => id === mode)?.label;
   const solarModeLevel = useSettingsStore((state) => state.solarModeLevel);
   const setSolarModeLevel = useSettingsStore(
     (state) => state.setSolarModeLevel,
@@ -353,6 +365,17 @@ export function SidebarUtilityControls() {
                 }}
               />
             </div>
+            {mode && modeLabel && modeTheme && (
+              <div className="flex h-8 items-center justify-between gap-4 text-xs">
+                <span>{modeLabel} theme</span>
+                <SettingsDropdown
+                  ariaLabel={`${modeLabel} theme`}
+                  value={modeTheme}
+                  options={UI_THEME_OPTIONS}
+                  onChange={(value) => setWorkspaceModeTheme(mode, value)}
+                />
+              </div>
+            )}
           </div>
         </PopoverContent>
       </Popover>
@@ -509,7 +532,6 @@ function FileStatus({
   commentCounts?: FileCommentCounts;
 }) {
   const diagnostics = useFileCompileDiagnostics(fileId);
-  const maskId = useId();
   const indicators = [
     ...(["human", "agent"] as const).flatMap((author) => {
       const count = commentCounts?.[author] ?? 0;
@@ -593,7 +615,6 @@ function FileStatus({
         const { key, label, className, Icon } =
           indicators.find((item) => item.key === indicator.key) ?? indicator;
         const NextIcon = presence.items[index + 1]?.indicator.Icon;
-        const id = `${maskId}-${key}`;
         return (
           <span
             key={key}
@@ -612,39 +633,11 @@ function FileStatus({
           >
             <span className="file-status-glyph">
               {NextIcon ? (
-                <svg
-                  className="size-3.5 overflow-visible"
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <mask
-                      id={id}
-                      maskUnits="userSpaceOnUse"
-                      x="-4"
-                      y="-4"
-                      width="32"
-                      height="32"
-                      style={{ maskType: "luminance" }}
-                    >
-                      <rect x="-4" y="-4" width="32" height="32" fill="white" />
-                      {/* Six-pixel overlap, with a transparent halo following the next icon's silhouette. */}
-                      <NextIcon
-                        className="size-6"
-                        x={(8 * 24) / 14}
-                        y={0}
-                        width={24}
-                        height={24}
-                        fill="black"
-                        stroke="black"
-                        strokeWidth={5}
-                      />
-                    </mask>
-                  </defs>
-                  <g className="file-status-masked-icon" mask={`url(#${id})`}>
-                    <Icon className="size-6" width={24} height={24} />
-                  </g>
-                </svg>
+                <OverlappingIcon
+                  icon={Icon}
+                  nextIcon={NextIcon}
+                  maskClassName="file-status-masked-icon"
+                />
               ) : (
                 <Icon className="size-3.5" aria-hidden="true" />
               )}
@@ -1047,7 +1040,7 @@ function SidebarDefault({
               path,
               comments.reduce<FileCommentCounts>(
                 (counts, comment) => {
-                  if (!comment.resolved && comment.text.trim()) {
+                  if (!comment.resolved && !isNewCommentDraft(comment)) {
                     counts[comment.origin ? "agent" : "human"] += 1;
                   }
                   return counts;
@@ -1675,11 +1668,8 @@ function SidebarDefault({
     return () => observer.disconnect();
   }, []);
 
-  const {
-    height: filesHeight,
-    startResize: startFilesResize,
-    setHeight: setFilesHeight,
-  } = useBottomSectionResize(220, undefined, setIsSectionResizing);
+  const { height: filesHeight, startResize: startFilesResize } =
+    useBottomSectionResize(220, undefined, setIsSectionResizing);
 
   const filesModePanelOrder = useMemo(
     () => [
@@ -2856,7 +2846,7 @@ function SidebarDefault({
       </div>
 
       {/* Footer */}
-      <SidebarUtilityControls />
+      <SidebarUtilityControls mode={assistantMode} />
 
       {/* File Move Confirmation Dialog */}
       <Dialog
@@ -3123,15 +3113,14 @@ function FileTreeNode({
         <DraggableItem id={node.relativePath} type="folder" name={node.name}>
           <ContextMenu>
             <ContextMenuTrigger asChild>
-              <div
-                className={cn(
-                  "group relative",
-                  folderAddMenuOpen && "bg-sidebar-accent/50",
-                )}
-              >
+              <div className="group relative">
                 <SidebarRow
                   type="button"
-                  className="py-1.5 pr-7"
+                  className={cn(
+                    "py-1.5 pr-7",
+                    folderAddMenuOpen && "bg-sidebar-accent/50",
+                  )}
+                  data-sidebar-folder-add-open={folderAddMenuOpen || undefined}
                   depth={depth}
                   aria-expanded={isExpanded}
                   data-sidebar-folder-id={encodeURIComponent(node.relativePath)}

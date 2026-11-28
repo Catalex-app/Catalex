@@ -115,95 +115,102 @@ export function SidebarOutline({
                   />
                 );
                 return (
-                  <SidebarRow
-                    asChild
-                    depth={item.level - baseLevel}
+                  <div
                     key={key}
-                    className="gap-0 py-0 pr-0 hover:bg-transparent"
+                    className="relative"
+                    style={{ paddingLeft: (item.level - baseLevel) * 16 + 4 }}
                   >
-                    <div className="group relative">
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0"
-                      >
-                        {item.ancestorLevels.map((level) => (
-                          <SidebarTreeGuide
-                            key={level}
-                            data-outline-guide={level}
-                            depth={level - baseLevel}
-                            top={
-                              rows[index - 1]?.level === level
-                                ? SIDEBAR_GUIDE_CHILD_TOP
-                                : 0
-                            }
-                            bottom={
-                              (rows[index + 1]?.level ?? 0) <= level
-                                ? SIDEBAR_GUIDE_BOTTOM
-                                : 0
-                            }
-                          />
-                        ))}
-                        {item.hasChildren && !item.isCollapsed && (
-                          <SidebarTreeGuide
-                            data-outline-guide-start={item.level}
-                            depth={item.level - baseLevel}
-                            top="100%"
-                            bottom={0}
-                          />
-                        )}
-                      </span>
-                      <span className="-ml-1 flex w-6 shrink-0 items-center font-mono text-[10px] text-muted-foreground">
-                        {item.hasChildren ? (
-                          <Hint
-                            content={`${marker} — ${item.isCollapsed ? "Expand" : "Collapse"} ${item.title}`}
-                          >
-                            <button
-                              type="button"
-                              className="flex h-5 w-6 items-center rounded transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-[expanded=false]:bg-sidebar-accent aria-[expanded=false]:font-semibold aria-[expanded=false]:text-foreground"
-                              style={{
-                                paddingInline: markdown ? 4 : 2,
-                              }}
-                              aria-label={`${item.isCollapsed ? "Expand" : "Collapse"} ${item.title}`}
-                              aria-expanded={!item.isCollapsed}
-                              onClick={() => toggleHeading(key)}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                    >
+                      {item.ancestorLevels.map((level) => (
+                        <SidebarTreeGuide
+                          key={level}
+                          data-outline-guide={level}
+                          depth={level - baseLevel}
+                          top={
+                            rows[index - 1]?.level === level
+                              ? SIDEBAR_GUIDE_CHILD_TOP
+                              : 0
+                          }
+                          bottom={
+                            (rows[index + 1]?.level ?? 0) <= level
+                              ? SIDEBAR_GUIDE_BOTTOM
+                              : 0
+                          }
+                        />
+                      ))}
+                      {item.hasChildren && !item.isCollapsed && (
+                        <SidebarTreeGuide
+                          data-outline-guide-start={item.level}
+                          depth={item.level - baseLevel}
+                          top="100%"
+                          bottom={0}
+                        />
+                      )}
+                    </span>
+                    <SidebarRow
+                      asChild
+                      data-sidebar-selected={item.line === visibleCurrentLine}
+                      className="gap-0 py-0 pr-0 hover:bg-transparent"
+                      style={{ paddingLeft: 0 }}
+                    >
+                      <div>
+                        <span className="flex w-6 shrink-0 items-center font-mono text-[10px] text-muted-foreground">
+                          {item.hasChildren ? (
+                            <Hint
+                              content={`${marker} — ${item.isCollapsed ? "Expand" : "Collapse"} ${item.title}`}
                             >
-                              {markerContent}
-                            </button>
-                          </Hint>
-                        ) : (
-                          <Hint content={marker}>
-                            <span
-                              style={{
-                                paddingInline: markdown ? 4 : 2,
-                              }}
-                            >
-                              {markerContent}
-                            </span>
-                          </Hint>
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={item.disabled}
-                        data-outline-level={item.level}
-                        data-outline-line={item.line}
-                        aria-current={
-                          item.line === visibleCurrentLine
-                            ? "location"
-                            : undefined
-                        }
-                        className={cn(
-                          "min-w-0 flex-1 truncate rounded-md py-1.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:opacity-45",
-                          markdown ? "pl-2" : "ml-0.5 pl-1.5",
-                          item.line === visibleCurrentLine &&
-                            "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
-                        )}
-                        onClick={() => onNavigate(item.line)}
-                      >
-                        {item.title}
-                      </button>
-                    </div>
-                  </SidebarRow>
+                              <button
+                                type="button"
+                                className="flex h-5 w-6 items-center rounded transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-[expanded=false]:bg-sidebar-accent aria-[expanded=false]:font-semibold aria-[expanded=false]:text-foreground"
+                                style={{
+                                  paddingInline: markdown ? 4 : 2,
+                                }}
+                                aria-label={`${item.isCollapsed ? "Expand" : "Collapse"} ${item.title}`}
+                                aria-expanded={!item.isCollapsed}
+                                data-outline-disclosure
+                                onClick={() => toggleHeading(key)}
+                              >
+                                {markerContent}
+                              </button>
+                            </Hint>
+                          ) : (
+                            <Hint content={marker}>
+                              <span
+                                style={{
+                                  paddingInline: markdown ? 4 : 2,
+                                }}
+                              >
+                                {markerContent}
+                              </span>
+                            </Hint>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={item.disabled}
+                          data-outline-level={item.level}
+                          data-outline-line={item.line}
+                          aria-current={
+                            item.line === visibleCurrentLine
+                              ? "location"
+                              : undefined
+                          }
+                          className={cn(
+                            "min-w-0 flex-1 truncate rounded-md py-1.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:opacity-45",
+                            markdown ? "pl-2" : "ml-0.5 pl-1.5",
+                            item.line === visibleCurrentLine &&
+                              "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent",
+                          )}
+                          onClick={() => onNavigate(item.line)}
+                        >
+                          {item.title}
+                        </button>
+                      </div>
+                    </SidebarRow>
+                  </div>
                 );
               })
             ) : (

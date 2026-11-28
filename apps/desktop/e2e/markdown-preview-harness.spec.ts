@@ -514,13 +514,18 @@ test("shows five recent Typora themes and opens the full list at the current the
   expect(await recentNames()).toEqual([26, 29, 30, 31].map(themeName));
 });
 
-test("keeps wide MathJax displays scrollable inside the preview and recovers from invalid math", async ({
+test("keeps wide MathJax displays scrollable inside the preview and recovers from invalid math @core", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-preview");
   const preview = page.frameLocator('iframe[title="README.md preview"]');
   const source = `# Wide math\n\nBefore.\n\n$$\n${Array.from({ length: 40 }, (_, i) => `x_{${i}}`).join(" + ")}\n$$\n\nAfter.`;
-  await page.locator(".cm-content").fill(source);
+  const editor = page.locator(".cm-content");
+  const replaceSource = async (value: string) => {
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText(value);
+  };
+  await replaceSource(source);
   await page.getByRole("button", { name: "Markdown preview settings" }).click();
   await page
     .getByRole("menuitemradio", { name: "MathJax (OpenReview)", exact: true })
@@ -547,10 +552,10 @@ test("keeps wide MathJax displays scrollable inside the preview and recovers fro
     path: "../../output/playwright/markdown-mathjax-wide.png",
     animations: "disabled",
   });
-  await page.locator(".cm-content").fill("Before $\\frac{$ after.");
+  await replaceSource("Before $\\frac{$ after.");
   await expect(preview.locator('[data-mml-node="merror"]')).toHaveCount(1);
   await expect(preview.locator("p")).toContainText("Before");
-  await page.locator(".cm-content").fill("Before $\\frac{a}{b}$ after.");
+  await replaceSource("Before $\\frac{a}{b}$ after.");
   await expect(preview.locator('[data-mml-node="merror"]')).toHaveCount(0);
   await expect(preview.locator("mjx-container svg")).toHaveCount(1);
 });
@@ -940,21 +945,28 @@ test("renders the Markdown outline and syncs through the real workspace layout",
       headingToggle.evaluate((el) => getComputedStyle(el).backgroundColor),
     )
     .toBe("rgba(0, 0, 0, 0)");
+  // Modern rows paint their fill on a pseudo-element behind the line.
   expect(
-    await outlineItems
-      .first()
-      .evaluate((el) => getComputedStyle(el).backgroundColor),
+    await outlineItems.first().evaluate((el) => {
+      const own = getComputedStyle(el).backgroundColor;
+      return own !== "rgba(0, 0, 0, 0)"
+        ? own
+        : getComputedStyle(el, "::before").backgroundColor;
+    }),
   ).not.toBe("rgba(0, 0, 0, 0)");
 
   const readingNotesFoldButton = outline.getByRole("button", {
     name: "Collapse Reading notes",
   });
-  const firstRow = outlineItems.first().locator("..");
+  const outlineRows = outline.locator(
+    "div:has(> [data-sidebar-row] [data-outline-line])",
+  );
+  const firstRow = outlineRows.first();
   await expect(firstRow.locator("[data-outline-guide]")).toHaveCount(0);
   await expect(firstRow.locator("[data-outline-guide-start]")).toHaveCount(1);
-  await expect(
-    outlineItems.nth(2).locator("..").locator("[data-outline-guide]"),
-  ).toHaveCount(2);
+  await expect(outlineRows.nth(2).locator("[data-outline-guide]")).toHaveCount(
+    2,
+  );
   const guide = await firstRow
     .locator("[data-outline-guide-start]")
     .boundingBox();
@@ -1051,7 +1063,7 @@ test("formats Markdown from the editor header and reports live text counts", asy
     /^4\/\d[\d,]* chars$/,
   );
 
-  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("ControlOrMeta+z");
   await expect(firstLine).toHaveText("# Markdown Preview");
 
   const paragraph = page
@@ -1077,7 +1089,7 @@ test("formats Markdown from the editor header and reports live text counts", asy
   );
 
   await page.locator(".cm-content").click();
-  await page.keyboard.press("Meta+End");
+  await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.press("Enter");
   const blankLine = page.locator(".cm-line").last();
   const cursorPosition = page.getByTestId("markdown-editor-cursor-position");

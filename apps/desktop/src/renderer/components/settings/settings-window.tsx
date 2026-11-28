@@ -15,7 +15,14 @@ import {
   SPELLING_LANGUAGES,
   normalizeSpellingLanguage,
 } from "@/lib/spelling/types";
-import { ProviderToggle } from "@/components/provider-toggle";
+import {
+  ProviderPermissionSettings,
+  ProviderSettings,
+  ProviderSetupStatus,
+  ProviderToggle,
+} from "@/components/provider-toggle";
+import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
+import { antigravityDropdowns } from "@/lib/antigravity-models";
 import { SettingsSwitch } from "./settings-switch";
 export { SettingsSwitch } from "./settings-switch";
 import { useOnboardingStore } from "@/stores/onboarding-store";
@@ -26,6 +33,8 @@ import {
   EDITOR_COLOR_SCHEME_OPTIONS,
   SOLAR_MODE_LABELS,
   SOLAR_MODE_OPTIONS,
+  UI_THEME_OPTIONS,
+  setWorkspaceModeTheme,
 } from "./settings-dropdown";
 export {
   SettingsDropdown,
@@ -84,6 +93,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { open } from "@/lib/desktop/dialog";
+import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { useAppTheme } from "@/lib/app-theme";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -109,7 +119,7 @@ import { resolveAppVersion } from "@/lib/app-version";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
 import { resolveCcfddlCatLabel } from "@/lib/ccfddl";
 import { cn } from "@/lib/utils";
-import { UI_THEMES, WORKSPACE_MODES } from "@/lib/ui-theme";
+import { WORKSPACE_MODES } from "@/lib/ui-theme";
 import {
   GITHUB_DARK_MARKDOWN_THEME_ID,
   GITHUB_LIGHT_MARKDOWN_THEME_ID,
@@ -200,11 +210,6 @@ export const THEME_OPTIONS: Array<{
   { value: "dark", label: "Dark", icon: MoonIcon },
 ];
 
-const UI_THEME_OPTIONS = UI_THEMES.map(({ id, label }) => ({
-  value: id,
-  label,
-}));
-
 const BUILT_IN_MARKDOWN_THEME_OPTIONS: Array<{
   value: string;
   label: string;
@@ -253,14 +258,10 @@ export const COMPILER_ENGINE_OPTIONS: Array<{
   { value: "lualatex", label: "LuaLaTeX" },
 ];
 
-export const AGENT_OPTIONS: Array<{
-  value: DefaultAgent;
-  label: string;
-}> = [
-  { value: "codex", label: "Codex" },
-  { value: "claude", label: "Claude Code" },
-  { value: "pi", label: "Pi" },
-];
+export const AGENT_OPTIONS = PROVIDER_ORDER.map((value) => ({
+  value,
+  label: HARNESSES[value].label,
+}));
 
 const FALLBACK_CODEX_MODEL_OPTIONS: Array<{
   value: CodexModelId;
@@ -800,7 +801,10 @@ export function SettingsWindow() {
     const provider = new URLSearchParams(window.location.search).get(
       "provider",
     );
-    return provider === "claude" || provider === "codex" || provider === "pi"
+    return provider === "claude" ||
+      provider === "codex" ||
+      provider === "pi" ||
+      provider === "antigravity"
       ? provider
       : useSettingsStore.getState().defaultAgent;
   });
@@ -818,7 +822,8 @@ export function SettingsWindow() {
         payload === "agent" ||
         payload === "claude" ||
         payload === "codex" ||
-        payload === "pi"
+        payload === "pi" ||
+        payload === "antigravity"
       ) {
         if (payload !== "agent") setAgentProvider(payload);
         setActiveSection("agent");
@@ -836,7 +841,6 @@ export function SettingsWindow() {
   const [searchQuery, setSearchQuery] = useState("");
   const { theme, setTheme } = useAppTheme();
   const modeThemes = useSettingsStore((s) => s.modeThemes);
-  const setModeTheme = useSettingsStore((s) => s.setModeTheme);
   const defaultAutoCompile = useSettingsStore((s) => s.defaultAutoCompile);
   const setDefaultAutoCompile = useSettingsStore(
     (s) => s.setDefaultAutoCompile,
@@ -847,7 +851,6 @@ export function SettingsWindow() {
   const setCompilerEngine = useSettingsStore((s) => s.setCompilerEngine);
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
   const defaultAgent = useSettingsStore((s) => s.defaultAgent);
-  const setDefaultAgent = useSettingsStore((s) => s.setDefaultAgent);
   const defaultClaudeModel = useSettingsStore((s) => s.defaultClaudeModel);
   const setDefaultClaudeModel = useSettingsStore(
     (s) => s.setDefaultClaudeModel,
@@ -867,6 +870,20 @@ export function SettingsWindow() {
     (s) => s.setDefaultCodexReasoningEffort,
   );
   const pi = usePiSetupStore();
+  const antigravity = useAntigravitySetupStore();
+  const antigravityModel = useSettingsStore((s) => s.antigravityModel);
+  const agy = antigravityDropdowns(
+    antigravityModel,
+    antigravity.models,
+    (value) => useSettingsStore.setState({ antigravityModel: value }),
+  );
+  const antigravityEnabled = useSettingsStore(
+    (s) => s.enabledProviders.antigravity,
+  );
+  const checkAntigravity = antigravity.checkStatus;
+  useEffect(() => {
+    void checkAntigravity();
+  }, [checkAntigravity, antigravityEnabled]);
   const piPathSettings = usePiPathSettings();
   const piBinaryPath = useSettingsStore((s) => s.piBinaryPath);
   const piConfigDirectory = useSettingsStore((s) => s.piConfigDirectory);
@@ -2274,10 +2291,9 @@ export function SettingsWindow() {
                               ariaLabel={`${label} theme`}
                               value={modeThemes[id]}
                               options={UI_THEME_OPTIONS}
-                              onChange={(value) => {
-                                setModeTheme(id, value);
-                                broadcastSettingsChanged();
-                              }}
+                              onChange={(value) =>
+                                setWorkspaceModeTheme(id, value)
+                              }
                             />
                           </SettingsRow>
                         ))}
@@ -2486,80 +2502,70 @@ export function SettingsWindow() {
                               aria-label="Agent provider"
                               className="flex h-8 w-fit min-w-64 items-center"
                             >
-                              {(["codex", "claude", "pi"] as const).map(
-                                (provider) => (
-                                  <button
-                                    key={provider}
-                                    type="button"
-                                    role="tab"
-                                    id={`agent-tab-${provider}`}
-                                    aria-controls="agent-provider-panel"
-                                    aria-selected={agentProvider === provider}
-                                    tabIndex={
-                                      agentProvider === provider ? 0 : -1
-                                    }
+                              {PROVIDER_ORDER.map((provider) => (
+                                <button
+                                  key={provider}
+                                  type="button"
+                                  role="tab"
+                                  id={`agent-tab-${provider}`}
+                                  aria-controls="agent-provider-panel"
+                                  aria-selected={agentProvider === provider}
+                                  tabIndex={agentProvider === provider ? 0 : -1}
+                                  className={cn(
+                                    "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
+                                    agentProvider === provider
+                                      ? "bg-background text-foreground shadow-sm"
+                                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                                  )}
+                                  onClick={() => selectAgentProvider(provider)}
+                                  onKeyDown={(event) => {
+                                    if (
+                                      ![
+                                        "ArrowLeft",
+                                        "ArrowRight",
+                                        "Home",
+                                        "End",
+                                      ].includes(event.key)
+                                    )
+                                      return;
+                                    event.preventDefault();
+                                    const providers = PROVIDER_ORDER;
+                                    const next =
+                                      event.key === "Home"
+                                        ? providers[0]
+                                        : event.key === "End"
+                                          ? providers[providers.length - 1]
+                                          : providers[
+                                              (providers.indexOf(provider) +
+                                                (event.key === "ArrowLeft"
+                                                  ? providers.length - 1
+                                                  : 1)) %
+                                                providers.length
+                                            ];
+                                    selectAgentProvider(next);
+                                    document
+                                      .getElementById(`agent-tab-${next}`)
+                                      ?.focus();
+                                  }}
+                                >
+                                  <span>
+                                    {getOptionLabel(AGENT_OPTIONS, provider)}
+                                  </span>
+                                  <span
+                                    aria-hidden={enabledProviders[provider]}
                                     className={cn(
-                                      "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
-                                      agentProvider === provider
-                                        ? "bg-background text-foreground shadow-sm"
-                                        : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                                      "inline-flex shrink-0 overflow-hidden transition-[width,opacity] duration-[180ms] ease-out motion-reduce:transition-none",
+                                      enabledProviders[provider]
+                                        ? "w-0 opacity-0"
+                                        : "w-7 opacity-100",
                                     )}
-                                    onClick={() =>
-                                      selectAgentProvider(provider)
-                                    }
-                                    onKeyDown={(event) => {
-                                      if (
-                                        ![
-                                          "ArrowLeft",
-                                          "ArrowRight",
-                                          "Home",
-                                          "End",
-                                        ].includes(event.key)
-                                      )
-                                        return;
-                                      event.preventDefault();
-                                      const providers = [
-                                        "codex",
-                                        "claude",
-                                        "pi",
-                                      ] as const;
-                                      const next =
-                                        event.key === "Home"
-                                          ? providers[0]
-                                          : event.key === "End"
-                                            ? providers[2]
-                                            : providers[
-                                                (providers.indexOf(provider) +
-                                                  (event.key === "ArrowLeft"
-                                                    ? 2
-                                                    : 1)) %
-                                                  providers.length
-                                              ];
-                                      selectAgentProvider(next);
-                                      document
-                                        .getElementById(`agent-tab-${next}`)
-                                        ?.focus();
-                                    }}
                                   >
-                                    <span>
-                                      {getOptionLabel(AGENT_OPTIONS, provider)}
+                                    <span className="ml-1.5 shrink-0 rounded bg-muted px-1 py-0.5 font-medium text-[9px] text-muted-foreground leading-none">
+                                      Off
                                     </span>
-                                    <span
-                                      aria-hidden={enabledProviders[provider]}
-                                      className={cn(
-                                        "inline-flex shrink-0 overflow-hidden transition-[width,opacity] duration-[180ms] ease-out motion-reduce:transition-none",
-                                        enabledProviders[provider]
-                                          ? "w-0 opacity-0"
-                                          : "w-7 opacity-100",
-                                      )}
-                                    >
-                                      <span className="ml-1.5 shrink-0 rounded bg-muted px-1 py-0.5 font-medium text-[9px] text-muted-foreground leading-none">
-                                        Off
-                                      </span>
-                                    </span>
-                                  </button>
-                                ),
-                              )}
+                                  </span>
+                                </button>
+                              ))}
                             </ButtonGroup>
                           </div>
                           <div
@@ -2572,44 +2578,43 @@ export function SettingsWindow() {
                               hidden={!enabledProviders[agentProvider]}
                               className="border-border/45 border-t"
                             >
-                              <SettingsRow
-                                id="agent-default-agent"
-                                title={`Use ${getOptionLabel(AGENT_OPTIONS, agentProvider)} by default`}
-                              >
-                                <SettingsSwitch
-                                  label={`Use ${getOptionLabel(AGENT_OPTIONS, agentProvider)} by default`}
-                                  checked={defaultAgent === agentProvider}
-                                  onCheckedChange={(checked) => {
-                                    setDefaultAgent(
-                                      checked
-                                        ? agentProvider
-                                        : ((
-                                            ["codex", "claude", "pi"] as const
-                                          ).find(
-                                            (provider) =>
-                                              provider !== agentProvider &&
-                                              enabledProviders[provider],
-                                          ) ?? agentProvider),
-                                    );
-                                    broadcastSettingsChanged();
-                                  }}
-                                />
-                              </SettingsRow>
+                              <ProviderSettings
+                                provider={agentProvider}
+                                status={
+                                  agentProvider === "antigravity"
+                                    ? antigravity.status
+                                    : undefined
+                                }
+                                model={
+                                  {
+                                    claude: {
+                                      value: defaultClaudeModel,
+                                      options: claudeModelOptions,
+                                      disabled: !discoveredClaudeModels.length,
+                                      onChange: setDefaultClaudeModel,
+                                    },
+                                    codex: {
+                                      value: defaultCodexModel,
+                                      options: codexModelOptions,
+                                      onChange: setDefaultCodexModel,
+                                    },
+                                    pi: {
+                                      value: defaultPiModel,
+                                      options: piModelOptions,
+                                      disabled: pi.modelsStatus !== "ready",
+                                      onChange: setDefaultPiModel,
+                                    },
+                                    antigravity: agy.model,
+                                  }[agentProvider]
+                                }
+                                effort={
+                                  agentProvider === "antigravity"
+                                    ? agy.effort
+                                    : undefined
+                                }
+                              />
                               {agentProvider === "claude" && (
                                 <>
-                                  <SettingsRow
-                                    id="agent-claude-model"
-                                    title="Default model"
-                                  >
-                                    <SettingsDropdown
-                                      value={defaultClaudeModel}
-                                      options={claudeModelOptions}
-                                      disabled={
-                                        discoveredClaudeModels.length === 0
-                                      }
-                                      onChange={setDefaultClaudeModel}
-                                    />
-                                  </SettingsRow>
                                   {claudeModelsStatus !== "ready" && (
                                     <div
                                       className="px-4 pb-3 text-muted-foreground text-xs"
@@ -2654,16 +2659,6 @@ export function SettingsWindow() {
                               )}
                               {agentProvider === "codex" && (
                                 <>
-                                  <SettingsRow
-                                    id="agent-codex-model"
-                                    title="Default model"
-                                  >
-                                    <SettingsDropdown
-                                      value={defaultCodexModel}
-                                      options={codexModelOptions}
-                                      onChange={setDefaultCodexModel}
-                                    />
-                                  </SettingsRow>
                                   <SettingsRow
                                     id="agent-codex-reasoning"
                                     title="Reasoning"
@@ -2735,17 +2730,6 @@ export function SettingsWindow() {
                                       {pi.error ?? pi.modelsError}
                                     </p>
                                   )}
-                                  <SettingsRow
-                                    id="agent-pi-model"
-                                    title="Default model"
-                                  >
-                                    <SettingsDropdown
-                                      value={defaultPiModel}
-                                      options={piModelOptions}
-                                      onChange={setDefaultPiModel}
-                                      disabled={pi.modelsStatus !== "ready"}
-                                    />
-                                  </SettingsRow>
                                   {piEffortOptions.length > 0 && (
                                     <SettingsRow
                                       id="agent-pi-reasoning"
@@ -2767,7 +2751,11 @@ export function SettingsWindow() {
                                   )}
                                 </>
                               )}
-                              {agentProvider !== "pi" && (
+                              {agentProvider === "antigravity" && (
+                                <ProviderSetupStatus setup={antigravity} />
+                              )}
+                              {(agentProvider === "claude" ||
+                                agentProvider === "codex") && (
                                 <div
                                   data-settings-row-id="agent-custom-models"
                                   className="grid grid-cols-[minmax(6rem,0.36fr)_minmax(0,1fr)] gap-x-4 border-border/45 border-t"
@@ -2781,13 +2769,17 @@ export function SettingsWindow() {
                                   />
                                 </div>
                               )}
+                              <ProviderPermissionSettings
+                                provider={agentProvider}
+                              />
                             </div>
                           </div>
                         </SettingsGroup>
                       </section>
                       {!enabledProviders.claude &&
                       !enabledProviders.codex &&
-                      !enabledProviders.pi ? (
+                      !enabledProviders.pi &&
+                      !enabledProviders.antigravity ? (
                         <p
                           role="status"
                           className="border-border/45 border-t py-6 text-muted-foreground text-sm"
@@ -2805,7 +2797,10 @@ export function SettingsWindow() {
                                 ariaLabel="Default approval mode"
                                 value={defaultAgentExecutionMode}
                                 options={AGENT_MODE_OPTIONS}
-                                onChange={setDefaultAgentExecutionMode}
+                                onChange={(mode) => {
+                                  setDefaultAgentExecutionMode(mode);
+                                  broadcastSettingsChanged();
+                                }}
                               />
                             </SettingsRow>
                           </SettingsGroup>

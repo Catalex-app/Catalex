@@ -1,18 +1,21 @@
 import {
-  useChatTextareaAutosize,
-  ChatPromptShelf,
-  ChatComposerContainer,
-  ChatComposerSurface,
-  ChatComposerInput,
-  ChatComposerMiniInput,
   ControlledChatComposer,
   type ControlledChatComposerProps,
 } from "./chat-composer-input";
-import { ChatModelPicker } from "./chat-model-picker";
+import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
+import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import { PromptSuggestions } from "./prompt-suggestions";
 import { PRODUCT_NAME } from "../../../branding";
 import { isPromptSelection } from "@/lib/prompt-library";
+import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
+import {
+  findAntigravityModel,
+  groupAntigravityModels,
+  pickAntigravityModel,
+  savedAntigravityModelLabel,
+  selectAntigravityModel,
+} from "@/lib/antigravity-models";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   findPiModel,
@@ -39,8 +42,20 @@ import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { QueuedPromptRow } from "./queued-prompt-row";
 import { getAssetUrl } from "@/lib/project-files";
 import { usePopupExit } from "@/components/ui/use-popup-exit";
+import { ModelPickerTransition } from "./model-picker-transition";
+import { ModelDescription } from "./model-description";
+import { Progress } from "@/components/ui/progress";
+import {
+  readSubscriptionUsage,
+  type SubscriptionWindow,
+} from "@/lib/subscription-usage";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
-import { useSettingsStore } from "@/stores/settings-store";
+import {
+  AGENT_CLI_PERMISSION_OPTION,
+  AGENT_PERMISSION_OPTIONS,
+  codexPermissionForThread,
+  useSettingsStore,
+} from "@/stores/settings-store";
 import { ChatErrorPanel } from "./chat-error-panel";
 import { ChatErrorRecovery } from "./chat-error-recovery";
 import { CodexSessionRecovery } from "./codex-session-recovery";
@@ -55,6 +70,7 @@ import {
 } from "@/lib/chat-context";
 export { isSelectionRangeContextLabel } from "@/lib/chat-context";
 import { useProjectComments } from "@/components/workspace/editor/use-project-comments";
+import { commentColors } from "@/lib/comment-colors";
 import {
   commentsInPdfSelection,
   commentsInSelection,
@@ -67,8 +83,14 @@ import {
   type ChatContextBadge,
 } from "./context-badge-list";
 import { Hint } from "@/components/ui/tooltip";
-import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
+import { SettingsSwitch } from "@/components/settings/settings-switch";
+import {
+  PopupSurface,
+  PopupHeader,
+  PopupSeparator,
+} from "@/components/ui/popup-surface";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { OverlappingIcon } from "@/components/ui/overlapping-icon";
 import {
   Popover,
   PopoverContent,
@@ -96,6 +118,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   ArrowUpIcon,
+  ZapIcon,
   LockKeyholeIcon,
   SquareIcon,
   PlayIcon,
@@ -107,8 +130,13 @@ import {
   ImageIcon,
   FileSpreadsheetIcon,
   PaperclipIcon,
+  CheckIcon,
   ChevronDownIcon,
+  MinusIcon,
+  PlusIcon,
   ShieldCheckIcon,
+  Settings2Icon,
+  BotMessageSquareIcon,
 } from "lucide-react";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { invoke } from "@/lib/desktop/core";
@@ -151,6 +179,7 @@ import {
 } from "./agent-question-prompt";
 
 const log = createLogger("chat-composer");
+const MINI_INPUT_TEXT = "app-scrollbar-rail pr-2 pl-1.5 text-sm leading-[18px]";
 
 // Re-export for other modules
 export type { SlashCommand };
@@ -302,6 +331,7 @@ function llmConfigLabel(
   claudeModels: ClaudeModelInfo[] = [],
   piModel?: string | null,
 ): string {
+  if (provider === "antigravity") return "Antigravity";
   if (provider === "pi") return piModelLabel(piModel ?? null);
   const base =
     provider === "claude"
@@ -385,6 +415,7 @@ export function getMentionFileMatches(
 }
 
 function effortShortLabel(level: string): string {
+  if (level === "default") return "Default";
   if (level === "off") return "Off";
   if (level === "low") return "L";
   if (level === "medium") return "M";
@@ -470,12 +501,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const setSelectedClaudeModel = useAgentChatStore(
     (s) => s.setSelectedClaudeModel,
   );
-  const selectedClaudeExecutionMode = useAgentChatStore(
-    (s) => s.selectedClaudeExecutionMode,
-  );
-  const setSelectedClaudeExecutionMode = useAgentChatStore(
-    (s) => s.setSelectedClaudeExecutionMode,
-  );
   const selectedPiModel = useAgentChatStore((s) => s.selectedPiModel);
   const setSelectedPiModel = useAgentChatStore((s) => s.setSelectedPiModel);
   const selectedPiReasoningEffort = useAgentChatStore(
@@ -483,12 +508,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   );
   const setSelectedPiReasoningEffort = useAgentChatStore(
     (s) => s.setSelectedPiReasoningEffort,
-  );
-  const selectedPiExecutionMode = useAgentChatStore(
-    (s) => s.selectedPiExecutionMode,
-  );
-  const setSelectedPiExecutionMode = useAgentChatStore(
-    (s) => s.setSelectedPiExecutionMode,
   );
   const selectedCodexModel = useAgentChatStore((s) => s.selectedCodexModel);
   const selectedCodexFastMode = useAgentChatStore(
@@ -505,12 +524,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   );
   const setSelectedCodexReasoningEffort = useAgentChatStore(
     (s) => s.setSelectedCodexReasoningEffort,
-  );
-  const selectedCodexExecutionMode = useAgentChatStore(
-    (s) => s.selectedCodexExecutionMode,
-  );
-  const setSelectedCodexExecutionMode = useAgentChatStore(
-    (s) => s.setSelectedCodexExecutionMode,
   );
   const pendingResumeChoice = useAgentChatStore(
     (s) =>
@@ -560,6 +573,42 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const claudeSetupStatus = useClaudeSetupStore((s) => s.status);
   const codexSetupStatus = useCodexSetupStore((s) => s.status);
   const pi = usePiSetupStore();
+  const antigravity = useAntigravitySetupStore();
+  const antigravityEnabled = useSettingsStore(
+    (s) => s.enabledProviders.antigravity,
+  );
+  const antigravityBinaryPath = useSettingsStore(
+    (s) => s.antigravityBinaryPath,
+  );
+  const antigravityModel = useSettingsStore((s) => s.antigravityModel);
+  const isAntigravity = selectedProvider === "antigravity";
+  const agyModels = antigravity.options.find(
+    (option) => option.category === "model",
+  );
+  const agyGroups = useMemo(
+    () => groupAntigravityModels(antigravity.models),
+    [antigravity.models],
+  );
+  const { group: agyGroup, effort: agyEffort } = findAntigravityModel(
+    agyGroups,
+    antigravityModel || agyModels?.currentValue || "",
+  );
+  const agyModelOptions = agyGroups.map(({ value, label }) => ({
+    id: value,
+    name: label,
+  }));
+  const agySelectedId = agyGroup?.value ?? antigravityModel;
+  const agySavedLabel =
+    antigravityModel && !agyGroup
+      ? savedAntigravityModelLabel(antigravityModel)
+      : undefined;
+  if (agySavedLabel) {
+    agyModelOptions.unshift({ id: antigravityModel, name: agySavedLabel });
+  }
+  const checkAntigravity = antigravity.checkStatus;
+  useEffect(() => {
+    void checkAntigravity();
+  }, [checkAntigravity, antigravityBinaryPath, antigravityEnabled]);
   const piReady = pi.status === "ready";
   const discoveredPiModels = usePiModels();
   const piModelInfo = findPiModel(discoveredPiModels, selectedPiModel);
@@ -592,39 +641,59 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   };
   const setupError = holdError(
     `${selectedProvider}:setup`,
-    selectedProvider === "pi"
-      ? pi.error
-      : selectedProvider === "claude"
-        ? claudeSetupError
-        : codexSetupError,
-    (selectedProvider === "pi"
-      ? pi.status
-      : selectedProvider === "claude"
-        ? claudeSetupStatus
-        : codexSetupStatus) === "checking",
+    isAntigravity
+      ? antigravity.error
+      : selectedProvider === "pi"
+        ? pi.error
+        : selectedProvider === "claude"
+          ? claudeSetupError
+          : codexSetupError,
+    (isAntigravity
+      ? antigravity.status
+      : selectedProvider === "pi"
+        ? pi.status
+        : selectedProvider === "claude"
+          ? claudeSetupStatus
+          : codexSetupStatus) === "checking",
   );
+  const modelLoading = {
+    antigravity: antigravity.status === "checking",
+    pi: pi.modelsStatus === "loading",
+    claude: claudeModelsStatus === "loading",
+    codex: codexModelsStatus === "loading",
+  }[selectedProvider];
   const modelError = holdError(
     `${selectedProvider}:models`,
-    selectedProvider === "pi"
-      ? pi.modelsError
-      : selectedProvider === "claude"
-        ? claudeModelsError
-        : codexModelsError,
-    (selectedProvider === "pi"
-      ? pi.modelsStatus
-      : selectedProvider === "claude"
-        ? claudeModelsStatus
-        : codexModelsStatus) === "loading",
+    isAntigravity
+      ? null
+      : selectedProvider === "pi"
+        ? pi.modelsError
+        : selectedProvider === "claude"
+          ? claudeModelsError
+          : codexModelsError,
+    modelLoading,
   );
-  const enabledProviders = useSettingsStore((s) => s.enabledProviders);
+  const isReviewer = useDocumentStore((s) => s.projectRole === "reviewer");
+  const configuredProviders = useSettingsStore((s) => s.enabledProviders);
+  const enabledProviders = isReviewer
+    ? { ...configuredProviders, antigravity: false }
+    : configuredProviders;
   const providerDisabled = !enabledProviders[selectedProvider];
-  const noProvidersEnabled =
-    !enabledProviders.claude && !enabledProviders.codex && !enabledProviders.pi;
-  const alternativeProvider = (["codex", "claude", "pi"] as const).find(
+  const noProvidersEnabled = !Object.values(enabledProviders).some(Boolean);
+  const multipleProvidersEnabled =
+    Object.values(enabledProviders).filter(Boolean).length > 1;
+  const providerReady = {
+    codex: codexReady,
+    claude: claudeReady,
+    antigravity: antigravity.status === "ready",
+    pi: piReady,
+  };
+  const alternativeProvider = (Object.keys(HARNESSES) as ChatProvider[]).find(
     (provider) => provider !== selectedProvider && enabledProviders[provider],
   );
-  const providerName =
-    selectedProvider === "pi"
+  const providerName = isAntigravity
+    ? "Antigravity"
+    : selectedProvider === "pi"
       ? "Pi"
       : selectedProvider === "claude"
         ? "Claude"
@@ -652,8 +721,9 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     (model) => model.model === selectedCodexModel,
   );
   const codexModelsReady = !!selectedCodexModelInfo;
-  const modelSelectionBlocked =
-    selectedProvider === "pi"
+  const modelSelectionBlocked = isAntigravity
+    ? antigravity.status !== "ready"
+    : selectedProvider === "pi"
       ? !piModelsReady
       : selectedProvider === "claude"
         ? !claudeModelsReady
@@ -673,20 +743,35 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       ) ?? [],
     [selectedCodexModelInfo],
   );
-  const pickerLabel =
-    selectedProvider === "pi"
+  const pickerLabel = isAntigravity
+    ? (agyGroup?.label ?? agySavedLabel ?? "Antigravity")
+    : selectedProvider === "pi"
       ? piPickerLabel
       : selectedProvider === "claude"
         ? claudePickerLabel
         : codexPickerLabel;
-  const selectedEffort =
-    selectedProvider === "pi"
+  const pickerModels: {
+    id: string;
+    name: string;
+    modelId?: string;
+    desc?: string;
+  }[] = isAntigravity
+    ? agyModelOptions
+    : selectedProvider === "pi"
+      ? piModelOptions
+      : selectedProvider === "claude"
+        ? claudeModelOptions
+        : codexModelOptions;
+  const selectedEffort = isAntigravity
+    ? (agyEffort ?? "")
+    : selectedProvider === "pi"
       ? (piEffort ?? selectedPiReasoningEffort)
       : selectedProvider === "claude"
         ? effortLevel
         : selectedCodexReasoningEffort;
-  const effortOptions =
-    selectedProvider === "pi"
+  const effortOptions = isAntigravity
+    ? (agyGroup?.efforts.map(({ level }) => level) ?? [])
+    : selectedProvider === "pi"
       ? piModelsReady
         ? piEffortOptions
         : []
@@ -694,17 +779,82 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         ? claudeEffortOptions
         : codexEffortOptions;
   const showEffort = !modelSelectionBlocked && effortOptions.length > 0;
+  const compactEffort =
+    isAntigravity && selectedEffort === "default"
+      ? ""
+      : effortShortLabel(selectedEffort);
   const modelTooltipLabel =
     selectedProvider === "claude"
       ? `${claudePickerLabel} · ${selectedClaudeModelInfo?.resolvedModel || selectedClaudeModel}`
       : pickerLabel;
+  const modelTooltipEffort =
+    showEffort && compactEffort ? claudeEffortLabel(selectedEffort) : null;
+  const modelTooltip = modelTooltipEffort
+    ? `${modelTooltipLabel} · Thinking effort: ${modelTooltipEffort}`
+    : modelTooltipLabel;
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const miniInlineMeasureRef = useRef<HTMLSpanElement>(null);
+  const [miniControlsBelow, setMiniControlsBelow] = useState(false);
+  const [toolbarElement, setToolbarElement] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [compactToolbar, setCompactToolbar] = useState(false);
+  const [toolbarShortcutsOpen, setToolbarShortcutsOpen] = useState(false);
+  const toolbarToggleRef = useRef<HTMLButtonElement>(null);
+  const showToolbarShortcuts = !compactToolbar || toolbarShortcutsOpen;
+
+  useLayoutEffect(() => {
+    if (!toolbarElement) {
+      setToolbarShortcutsOpen(false);
+      return;
+    }
+    const shortcuts = toolbarElement.querySelector<HTMLElement>(
+      "[data-composer-shortcuts]",
+    );
+    const controls = toolbarElement.querySelector<HTMLElement>(
+      "[data-composer-controls]",
+    );
+    const submit = toolbarElement.querySelector<HTMLElement>(
+      "[data-composer-submit]",
+    );
+    if (!shortcuts || !controls || !submit) return;
+    const measure = () => {
+      const style = getComputedStyle(toolbarElement);
+      const available =
+        toolbarElement.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      const shortcutsWidth = shortcuts.offsetWidth;
+      const controlsWidth = controls.offsetWidth;
+      toolbarElement.style.setProperty(
+        "--composer-shortcuts-width",
+        `${shortcutsWidth}px`,
+      );
+      toolbarElement.style.setProperty(
+        "--composer-controls-width",
+        `${controlsWidth}px`,
+      );
+      toolbarElement.style.setProperty(
+        "--composer-submit-width",
+        `${submit.offsetWidth}px`,
+      );
+      const compact = shortcutsWidth + controlsWidth + 8 > available;
+      setCompactToolbar(compact);
+      if (!compact) setToolbarShortcutsOpen(false);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of [toolbarElement, shortcuts, controls, submit])
+      observer.observe(element);
+    return () => observer.disconnect();
+  }, [toolbarElement]);
+
   // Model picker state
   const [openPicker, setOpenPicker] = useState<"model" | "permission" | null>(
     null,
   );
-  const permissionPickerRef = useRef<HTMLDivElement>(null);
+  const modelPickerOpen = openPicker === "model";
   const contextUsage = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.contextUsage?.[
@@ -738,6 +888,69 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         </button>
       </Hint>
     ) : null;
+  const [usageRefresh, setUsageRefresh] = useState(0);
+  const [subscriptionUsage, setSubscriptionUsage] = useState<{
+    provider: ChatProvider;
+    windows: SubscriptionWindow[] | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    let cancelled = false;
+    setSubscriptionUsage(null);
+    void (
+      selectedProvider === "pi" || selectedProvider === "antigravity"
+        ? Promise.resolve(null)
+        : readSubscriptionUsage(selectedProvider)
+    ).then(
+      (windows) => {
+        if (!cancelled)
+          setSubscriptionUsage({ provider: selectedProvider, windows });
+      },
+      () => {
+        if (!cancelled)
+          setSubscriptionUsage({ provider: selectedProvider, windows: null });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [modelPickerOpen, selectedProvider, usageRefresh]);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
+  const modelButtonRef = useRef<HTMLButtonElement>(null);
+  const permissionPickerRef = useRef<HTMLDivElement>(null);
+  const modelPickerId = useId();
+  const [pickerPos, setPickerPos] = useState<{ left: number; bottom: number }>({
+    left: 0,
+    bottom: 0,
+  });
+
+  // Keep the popup anchored while the window is resized.
+  useLayoutEffect(() => {
+    if (!modelPickerOpen) return;
+    const positionPicker = () => {
+      const rect = modelButtonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = modelPickerRef.current?.offsetWidth ?? 288;
+      setPickerPos({
+        left: Math.max(
+          8,
+          Math.min(
+            rect.left + (rect.width - width) / 2,
+            window.innerWidth - width - 8,
+          ),
+        ),
+        bottom: window.innerHeight - rect.top + 4,
+      });
+    };
+    positionPicker();
+    window.addEventListener("resize", positionPicker);
+    return () => window.removeEventListener("resize", positionPicker);
+  }, [modelPickerOpen]);
+
+  useLayoutEffect(() => {
+    if (modelPickerOpen) modelPickerRef.current?.focus({ preventScroll: true });
+  }, [modelPickerOpen]);
+
   // Pinned contexts — supports multiple files/selections
   const [pinnedContexts, setPinnedContexts] = useState<PinnedContext[]>([]);
 
@@ -961,11 +1174,73 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const queueListId = useId();
   const textareaMinHeight = isCollapsed ? 0 : 40;
   const textareaMaxHeight = isCollapsed ? 48 : 160;
-  const resizeTextarea = useChatTextareaAutosize(
-    textareaRef,
-    input,
-    textareaMaxHeight,
-    { minHeight: textareaMinHeight, mini: isCollapsed },
+  const updateMiniTextFade = useCallback((textarea: HTMLTextAreaElement) => {
+    textarea.toggleAttribute(
+      "data-mini-text-fade",
+      !!textarea.value &&
+        textarea.clientHeight > 0 &&
+        textarea.scrollHeight - textarea.scrollTop - textarea.clientHeight > 1,
+    );
+  }, []);
+  const resizeTextarea = useCallback(
+    (textarea: HTMLTextAreaElement | null = textareaRef.current) => {
+      if (!textarea) return;
+      textarea.style.height = "auto";
+      const height = `${Math.min(
+        Math.max(textareaMinHeight, textarea.scrollHeight),
+        textareaMaxHeight,
+      )}px`;
+      textarea.style.height = height;
+      if (isCollapsed) {
+        textarea.parentElement?.style.setProperty(
+          "--mini-input-height",
+          height,
+        );
+        updateMiniTextFade(textarea);
+      }
+    },
+    [isCollapsed, textareaMinHeight, textareaMaxHeight, updateMiniTextFade],
+  );
+  const updateMiniControlsLayout = useCallback(() => {
+    const measure = miniInlineMeasureRef.current;
+    const textarea = textareaRef.current;
+    if (!measure || !textarea) return;
+    setMiniControlsBelow(
+      textarea.value.includes("\n") ||
+        measure.scrollWidth > measure.clientWidth,
+    );
+  }, []);
+  const attachTextarea = useCallback(
+    (textarea: HTMLTextAreaElement | null) => {
+      textareaRef.current = textarea;
+      if (!textarea) return;
+      const miniMeasure = miniInlineMeasureRef.current;
+      resizeTextarea(textarea);
+      let width = textarea.offsetWidth;
+      const observer = new ResizeObserver(() => {
+        if (miniMeasure) updateMiniControlsLayout();
+        const nextWidth = textarea.offsetWidth;
+        if (nextWidth === width) {
+          if (miniMeasure) updateMiniTextFade(textarea);
+          return;
+        }
+        width = nextWidth;
+        resizeTextarea(textarea);
+      });
+      observer.observe(textarea);
+      if (miniMeasure) observer.observe(miniMeasure);
+      return () => {
+        observer.disconnect();
+        textareaRef.current = null;
+      };
+    },
+    [resizeTextarea, updateMiniControlsLayout, updateMiniTextFade],
+  );
+  const selectedExecutionMode = useSettingsStore((s) =>
+    isReviewer ? "default" : s.defaultAgentExecutionMode,
+  );
+  const setDefaultExecutionMode = useSettingsStore(
+    (s) => s.setDefaultAgentExecutionMode,
   );
   const currentLlmLabel = llmConfigLabel(
     selectedProvider,
@@ -973,11 +1248,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     selectedCodexModel,
     effortLevel,
     selectedCodexReasoningEffort,
-    selectedProvider === "claude"
-      ? selectedClaudeExecutionMode
-      : selectedProvider === "pi"
-        ? selectedPiExecutionMode
-        : selectedCodexExecutionMode,
+    selectedExecutionMode,
     discoveredClaudeModels,
     selectedPiModel,
   );
@@ -993,20 +1264,12 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         pendingResumeChoice.sessionPiModel,
       )
     : null;
-  const selectedExecutionMode =
-    selectedProvider === "claude"
-      ? selectedClaudeExecutionMode
-      : selectedProvider === "pi"
-        ? selectedPiExecutionMode
-        : selectedCodexExecutionMode;
-  const setExecutionMode =
-    selectedProvider === "claude"
-      ? setSelectedClaudeExecutionMode
-      : selectedProvider === "pi"
-        ? setSelectedPiExecutionMode
-        : setSelectedCodexExecutionMode;
-  const isReviewer = useDocumentStore(
-    (state) => state.projectRole === "reviewer",
+  const setExecutionMode = useCallback(
+    (mode: AgentExecutionMode) => {
+      setDefaultExecutionMode(mode);
+      broadcastSettingsChanged();
+    },
+    [setDefaultExecutionMode],
   );
   const cycleExecutionMode = useCallback(() => {
     if (isReviewer) return;
@@ -1018,70 +1281,96 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     labelClassName: executionModeColor,
   } = AGENT_EXECUTION_MODES[selectedExecutionMode];
   const modelButton = (
-    <ChatModelPicker
-      compact={isCollapsed}
-      open={openPicker === "model"}
-      onOpenChange={(open) =>
-        setOpenPicker((current) =>
-          open ? "model" : current === "model" ? null : current,
-        )
-      }
-      provider={selectedProvider}
-      enabledProviders={enabledProviders}
-      ready={{ claude: claudeReady, codex: codexReady, pi: piReady }}
-      model={
-        selectedProvider === "claude"
-          ? (selectedClaudeModelInfo?.value ?? null)
-          : selectedProvider === "pi"
-            ? selectedPiModel
-            : selectedCodexModel
-      }
-      models={
-        selectedProvider === "claude"
-          ? claudeModelOptions
-          : selectedProvider === "pi"
-            ? piModelOptions
-            : codexModelOptions
-      }
-      modelsStatus={
-        selectedProvider === "claude"
-          ? claudeModelsStatus
-          : selectedProvider === "pi"
-            ? pi.modelsStatus
-            : codexModelsStatus
-      }
-      label={pickerLabel}
-      tooltipLabel={modelTooltipLabel}
-      blocked={modelSelectionBlocked}
-      effort={selectedEffort}
-      efforts={effortOptions}
-      fastMode={selectedCodexFastMode}
-      onProviderChange={setProvider}
-      onModelChange={(value) =>
-        selectedProvider === "claude"
-          ? setSelectedClaudeModel(value as ClaudeModelId)
-          : selectedProvider === "pi"
-            ? setSelectedPiModel(value)
-            : setSelectedCodexModel(value as CodexModelId)
-      }
-      onEffortChange={(value) =>
-        selectedProvider === "claude"
-          ? setEffortLevel(value as ClaudeEffortLevel)
-          : selectedProvider === "pi"
-            ? setSelectedPiReasoningEffort(value)
-            : setSelectedCodexReasoningEffort(value)
-      }
-      onFastModeChange={setSelectedCodexFastMode}
-      onRefresh={() =>
-        void (selectedProvider === "claude"
-          ? refreshClaudeModels()
-          : selectedProvider === "pi"
-            ? pi.refreshModels()
-            : refreshCodexModels())
-      }
-    />
+    <Hint content={modelPickerOpen ? undefined : modelTooltip}>
+      <button
+        ref={modelButtonRef}
+        aria-label={
+          isCollapsed
+            ? "Model settings"
+            : `${modelTooltipLabel} · Model settings`
+        }
+        aria-haspopup="dialog"
+        aria-expanded={modelPickerOpen}
+        aria-controls={modelPickerOpen ? modelPickerId : undefined}
+        type="button"
+        onClick={() =>
+          setOpenPicker((open) => (open === "model" ? null : "model"))
+        }
+        className="flex h-7 min-w-6 items-center justify-center gap-1 rounded-md px-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
+      >
+        {isCollapsed && (
+          <BotMessageSquareIcon
+            className="@min-[360px]/mini-composer:hidden size-3.5 shrink-0"
+            aria-hidden="true"
+          />
+        )}
+        <span
+          className={cn(
+            "min-w-0 items-center gap-1",
+            isCollapsed ? "@min-[360px]/mini-composer:flex hidden" : "flex",
+          )}
+        >
+          {selectedProvider === "codex" && selectedCodexFastMode && (
+            <ZapIcon
+              aria-label="Fast mode enabled"
+              fill="currentColor"
+              className="size-3 shrink-0"
+            />
+          )}
+          <span className="max-w-[120px] truncate">{pickerLabel}</span>
+          {showEffort && compactEffort && (
+            <span className="shrink-0 text-muted-foreground/60">
+              {compactEffort}
+            </span>
+          )}
+        </span>
+        <ChevronDownIcon
+          className={cn(
+            "size-3 shrink-0",
+            isCollapsed && "@min-[360px]/mini-composer:block hidden",
+          )}
+          aria-hidden="true"
+        />
+      </button>
+    </Hint>
   );
 
+  const agentPermissions = useSettingsStore((s) => s.agentPermissions);
+  const setAgentPermission = useSettingsStore((s) => s.setAgentPermission);
+  const providerPermissionOptions =
+    selectedProvider === "pi"
+      ? []
+      : [
+          ...AGENT_PERMISSION_OPTIONS[selectedProvider],
+          AGENT_CLI_PERMISSION_OPTION,
+        ];
+  const codexThreadId =
+    selectedProvider === "codex"
+      ? (queueTab?.providerSessionIds.codex ?? queueTab?.sessionId)
+      : null;
+  const codexPermission = useSettingsStore((s) =>
+    codexPermissionForThread(s, codexThreadId),
+  );
+  const codexCliDisabled = useSettingsStore(
+    (s) => !!codexThreadId && !!s.codexExplicitPolicies[codexThreadId],
+  );
+  const activePermission =
+    selectedProvider === "codex"
+      ? codexPermission
+      : selectedProvider === "pi"
+        ? undefined
+        : (agentPermissions[selectedProvider] ?? "auto");
+
+  const agentPermissionOption = providerPermissionOptions.find(
+    (option) => option.value === activePermission,
+  );
+  const permissionDescription = [
+    agentPermissionOption &&
+      `Agent permission · ${agentPermissionOption.label}`,
+    `Writing permission · ${executionModeLabel}`,
+  ]
+    .filter(Boolean)
+    .join(" / ");
   const permissionButton = (
     <Popover
       open={openPicker === "permission"}
@@ -1093,23 +1382,38 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     >
       <Hint
         content={
-          openPicker === "permission"
-            ? undefined
-            : `Writing permission · ${executionModeLabel}`
+          openPicker === "permission" ? undefined : permissionDescription
         }
       >
         <PopoverTrigger asChild>
           <button
             type="button"
-            aria-label="Writing permission"
-            aria-description={executionModeLabel}
+            aria-label={
+              agentPermissionOption ? "Permission" : "Writing permission"
+            }
+            aria-description={permissionDescription}
             className={cn(
-              "flex h-7 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted data-[state=open]:bg-muted",
-              executionModeColor ??
-                "text-muted-foreground hover:text-foreground",
+              "flex h-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[state=open]:bg-muted",
+              agentPermissionOption ? "w-8" : "w-6",
             )}
           >
-            <ExecutionModeIcon className="size-3.5" aria-hidden="true" />
+            {agentPermissionOption && (
+              <span className="text-muted-foreground">
+                <OverlappingIcon
+                  icon={agentPermissionOption.icon}
+                  nextIcon={ExecutionModeIcon}
+                  haloWidth={9}
+                />
+              </span>
+            )}
+            <ExecutionModeIcon
+              className={cn(
+                "size-3.5 shrink-0",
+                agentPermissionOption && "-ml-1.5",
+                executionModeColor,
+              )}
+              aria-hidden="true"
+            />
           </button>
         </PopoverTrigger>
       </Hint>
@@ -1118,7 +1422,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         side="top"
         align="center"
         collisionPadding={8}
-        aria-label="Writing permission"
+        aria-label="Permission"
         tabIndex={-1}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -1134,6 +1438,55 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
           <h2>Permission</h2>
         </PopupHeader>
         <PopupSeparator />
+        {selectedProvider !== "pi" && (
+          <div className="px-2 py-1.5">
+            <div className="mb-1.5 font-medium text-muted-foreground text-xs">
+              Agent permission
+            </div>
+            <ButtonGroup
+              aria-label="Agent permission"
+              className="flex flex-col gap-0.5"
+            >
+              {providerPermissionOptions.map(({ value, label, icon: Icon }) => {
+                const cliUnavailable = value === "cli" && codexCliDisabled;
+                const button = (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={activePermission === value}
+                    disabled={isBusy && !cliUnavailable}
+                    aria-disabled={cliUnavailable || undefined}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left font-medium text-xs transition-colors disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 motion-reduce:transition-none",
+                      activePermission === value
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                    )}
+                    onClick={() => {
+                      if (cliUnavailable) return;
+                      setAgentPermission(selectedProvider, value);
+                      broadcastSettingsChanged();
+                    }}
+                  >
+                    <Icon className="size-3 shrink-0" aria-hidden="true" />
+                    {label}
+                  </button>
+                );
+                return cliUnavailable ? (
+                  <Hint
+                    key={value}
+                    content="Available in a new chat. Codex keeps this chat’s approval setting."
+                  >
+                    {button}
+                  </Hint>
+                ) : (
+                  button
+                );
+              })}
+            </ButtonGroup>
+          </div>
+        )}
+        {selectedProvider !== "pi" && <PopupSeparator />}
         <div className="shrink-0 px-2 py-1.5">
           <div className="mb-1.5 font-medium text-muted-foreground text-xs">
             Writing permission
@@ -1185,8 +1538,15 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   );
 
   useLayoutEffect(() => {
+    updateMiniControlsLayout();
     resizeTextarea();
-  }, [input, isVisible, resizeTextarea]);
+  }, [
+    input,
+    isVisible,
+    miniControlsBelow,
+    resizeTextarea,
+    updateMiniControlsLayout,
+  ]);
 
   const composerFocusRequestNonce = useAgentChatStore(
     (s) => s.composerFocusRequestNonce,
@@ -1428,7 +1788,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       if (!context.comment || !commentsLoaded) return true;
       return Boolean(
         commentsByFile[context.filePath ?? ""]?.some(
-          (comment) => comment.id === context.comment!.id && !comment.resolved,
+          (comment) =>
+            comment.id === context.comment!.id &&
+            !comment.resolved &&
+            Boolean(comment.text.trim()),
         ),
       );
     };
@@ -1539,8 +1902,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   // Load slash commands when picker is activated (keep loaded after close for send resolution)
   useEffect(() => {
     if (slashQuery === null) return;
-    // Pi skills are expanded by Pi. Only the picker needs its native catalog.
-    if (selectedProvider === "pi") {
+    // Pi and Antigravity receive skill names directly. Only the picker needs their catalogs.
+    if (selectedProvider === "pi" || selectedProvider === "antigravity") {
       setSlashCommands([]);
       return;
     }
@@ -1657,12 +2020,14 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   );
 
   const openSlashTrigger = useCallback(() => {
+    setToolbarShortcutsOpen(false);
     slashRangeRef.current = insertTriggerAtSelection("/");
     setSlashQuery("");
     setMentionQuery(null);
   }, [insertTriggerAtSelection]);
 
   const openMentionTrigger = useCallback(() => {
+    setToolbarShortcutsOpen(false);
     insertTriggerAtSelection("@");
     setMentionQuery("");
     setSlashQuery(null);
@@ -1876,6 +2241,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     if (
       !hasMessageInput ||
       (modelSelectionBlocked && !isBusy) ||
+      (isAntigravity && isBusy) ||
       sendBlockedReason
     )
       return;
@@ -1886,6 +2252,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     const slashMatch = trimmed.match(/^\/(\S+)\s*([\s\S]*)/);
     if (
       selectedProvider !== "pi" &&
+      selectedProvider !== "antigravity" &&
       slashMatch &&
       slashMatch[1] !== "compact" &&
       slashCommands.length > 0
@@ -1923,6 +2290,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     input,
     hasMessageInput,
     isBusy,
+    isAntigravity,
     modelSelectionBlocked,
     sendBlockedReason,
     sendPrompt,
@@ -2052,7 +2420,28 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     }
   }, [mentionIndex]);
 
+  // Close model picker on click outside
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        modelPickerRef.current &&
+        !modelPickerRef.current.contains(target) &&
+        modelButtonRef.current &&
+        !modelButtonRef.current.contains(target)
+      ) {
+        setOpenPicker((open) => (open === "model" ? null : open));
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [modelPickerOpen]);
+
   const showContinue = pauseState === "paused" && !hasMessageInput;
+  const pausedDraftMode = showContinue
+    ? queueTab?.agentWorkspace?.mode
+    : undefined;
   const isStopping = pauseState === "pausing" || !!queueTab?.cancelledByUser;
   const showStop = isStreaming && !hasMessageInput;
   const submitControl = (
@@ -2103,6 +2492,12 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     </TooltipIconButton>
   );
 
+  const draftModeLabel = pausedDraftMode && (
+    <span className="min-w-0 text-right text-muted-foreground text-xs">
+      This draft: {pausedDraftMode === "edit" ? "Auto-apply" : "Need approval"}
+    </span>
+  );
+
   const answerContexts = useMemo(
     () =>
       activeQuestion
@@ -2135,10 +2530,20 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
             ? "Agent proposed · Earlier draft"
             : "Agent proposed"
           : null;
+        const comment = ctx.comment;
+        const cardColor =
+          comment && !comment.agent
+            ? commentColors[
+                commentsByFile[ctx.filePath]?.find(
+                  (candidate) => candidate.id === comment.id,
+                )?.color ?? "yellow"
+              ].card
+            : undefined;
         return (
           <ContextBadge
             context={ctx}
             draftLabel={draftLabel}
+            commentColor={cardColor}
             onActivate={() => handlePinnedContextActivate(ctx)}
             onRemove={() => handlePinnedContextRemove(i)}
             onRemoveMouseDown={handleContextRemoveMouseDown}
@@ -2158,13 +2563,24 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   );
 
   return (
-    <ChatComposerContainer ref={composerRef}>
+    <div ref={composerRef} className="relative flex min-h-0 flex-col p-3">
       {!isCollapsed && queueTab && (
-        <ChatPromptShelf expanded={promptsExpanded} full={isExpanded}>
+        <div
+          data-prompt-shelf=""
+          aria-hidden={isExpanded && !promptsExpanded ? true : undefined}
+          inert={isExpanded && !promptsExpanded}
+          className={cn(
+            "pointer-events-none relative z-10 mb-2 shrink-0 transition-[margin-top,opacity,visibility] duration-200 ease-out motion-reduce:transition-none [&>[data-prompt-suggestions]]:pointer-events-auto",
+            // Cancel the folded shell's 30px height and 8px gap, so it floats
+            // with the same bottom edge without reserving a composer row.
+            promptsExpanded ? "mt-0" : "-mt-[38px]",
+            isExpanded && !promptsExpanded && "invisible opacity-0",
+          )}
+        >
           <PromptSuggestions
             foldedPlacement={isExpanded ? undefined : "half"}
           />
-        </ChatPromptShelf>
+        </div>
       )}
       {/* / slash command picker — portal to body to escape all stacking contexts */}
       {slashQuery !== null && (
@@ -2179,6 +2595,391 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
           }}
         />
       )}
+
+      {/* Model picker popup — portal to body to escape all stacking contexts */}
+      {modelPickerOpen &&
+        createPortal(
+          <PopupSurface
+            ref={modelPickerRef}
+            id={modelPickerId}
+            role="dialog"
+            aria-label="Model settings"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              consumeKey(event);
+              setOpenPicker(null);
+              modelButtonRef.current?.focus();
+            }}
+            className="fixed flex w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden"
+            style={{
+              left: pickerPos.left,
+              bottom: pickerPos.bottom,
+              maxHeight: `min(36rem, calc(100vh - ${pickerPos.bottom + 8}px))`,
+              zIndex: 9999,
+            }}
+          >
+            <PopupHeader
+              action={
+                <Hint
+                  content={
+                    selectedProvider === "pi" || isAntigravity
+                      ? "Agent Settings"
+                      : "Manage legacy models"
+                  }
+                >
+                  <button
+                    type="button"
+                    aria-label={
+                      selectedProvider === "pi" || isAntigravity
+                        ? "Agent Settings"
+                        : "Manage legacy models"
+                    }
+                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => {
+                      setOpenPicker(null);
+                      void invoke("open_settings_window", {
+                        section: "agent",
+                        provider: selectedProvider,
+                      }).catch((error) =>
+                        toast.error(
+                          `Could not open Settings: ${String(error)}`,
+                        ),
+                      );
+                    }}
+                  >
+                    <Settings2Icon className="size-3.5" />
+                  </button>
+                </Hint>
+              }
+            >
+              <BotMessageSquareIcon
+                className="size-3.5 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <h2>Model</h2>
+            </PopupHeader>
+            <PopupSeparator />
+            {multipleProvidersEnabled ? (
+              <div className="shrink-0 px-2 py-1.5">
+                <div className="mb-1.5 font-medium text-muted-foreground text-xs">
+                  Provider
+                </div>
+                <ButtonGroup aria-label="Provider" className="flex gap-1">
+                  {PROVIDER_ORDER.filter(
+                    (provider) => enabledProviders[provider],
+                  ).map((provider) => (
+                    <button
+                      key={provider}
+                      aria-pressed={selectedProvider === provider}
+                      className={cn(
+                        "flex-1 rounded-md px-2 py-1.5 font-medium text-xs transition-colors motion-reduce:transition-none",
+                        !providerReady[provider] &&
+                          "cursor-not-allowed opacity-50",
+                        selectedProvider === provider
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                      )}
+                      disabled={!providerReady[provider]}
+                      onClick={() => setProvider(provider)}
+                    >
+                      {provider === "claude"
+                        ? "Claude"
+                        : HARNESSES[provider].label}
+                    </button>
+                  ))}
+                </ButtonGroup>
+              </div>
+            ) : null}
+
+            {multipleProvidersEnabled && <PopupSeparator />}
+            <ModelPickerTransition
+              provider={`${selectedProvider}:${subscriptionUsage?.provider === selectedProvider ? "ready" : "loading"}`}
+            >
+              {selectedProvider !== "pi" && !isAntigravity && (
+                <>
+                  <div
+                    role="group"
+                    aria-label="Subscription usage"
+                    data-subscription-usage=""
+                    className="app-scrollbar max-h-40 shrink-0 space-y-2 overflow-y-auto px-2 py-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between font-medium text-muted-foreground">
+                      <span>Subscription usage</span>
+                      <button
+                        type="button"
+                        aria-label="Refresh subscription usage"
+                        disabled={
+                          subscriptionUsage?.provider !== selectedProvider
+                        }
+                        onClick={() => {
+                          setSubscriptionUsage(null);
+                          setUsageRefresh((value) => value + 1);
+                        }}
+                        className="hover:text-foreground disabled:opacity-50"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                    <div data-subscription-content="" className="space-y-2">
+                      {subscriptionUsage?.provider !== selectedProvider ? (
+                        <div role="status" className="text-muted-foreground">
+                          Loading usage...
+                        </div>
+                      ) : subscriptionUsage.windows?.length ? (
+                        subscriptionUsage.windows.map((window) => (
+                          <div key={window.id} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span>{window.label}</span>
+                              <span className="text-muted-foreground tabular-nums">
+                                {Math.round(100 - window.usedPercent)}% left
+                              </span>
+                            </div>
+                            <Progress
+                              aria-label={`${window.label} subscription remaining`}
+                              value={100 - window.usedPercent}
+                              className="h-1.5"
+                            />
+                            {window.resetsAt && (
+                              <div className="text-[10px] text-muted-foreground">
+                                Resets{" "}
+                                {new Date(window.resetsAt).toLocaleString(
+                                  undefined,
+                                  {
+                                    month: "short",
+                                    day: "numeric",
+                                    hour: "numeric",
+                                    minute: "2-digit",
+                                  },
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      ) : (
+                        <div role="status" className="text-muted-foreground">
+                          Usage unavailable
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <PopupSeparator />
+                </>
+              )}
+              {/* Models */}
+              <div
+                data-model-provider={selectedProvider}
+                className="app-scrollbar min-h-0 overflow-y-auto"
+              >
+                <div className="flex items-center justify-between px-2 py-1 font-medium text-muted-foreground text-xs">
+                  <span>Available models</span>
+                  <button
+                    type="button"
+                    disabled={modelLoading}
+                    onClick={() =>
+                      void {
+                        antigravity: antigravity.refreshModels,
+                        pi: pi.refreshModels,
+                        claude: refreshClaudeModels,
+                        codex: refreshCodexModels,
+                      }[selectedProvider]()
+                    }
+                    className="hover:text-foreground disabled:opacity-50"
+                  >
+                    {isAntigravity && !agyGroups.length ? "Retry" : "Refresh"}
+                  </button>
+                </div>
+                {isAntigravity &&
+                  antigravity.status === "ready" &&
+                  !agyModelOptions.length && (
+                    <p className="px-2 py-2 text-muted-foreground text-xs">
+                      CLI default
+                    </p>
+                  )}
+                {modelSelectionBlocked && (
+                  <p className="px-2 py-2 text-muted-foreground text-xs">
+                    {pickerLabel}
+                  </p>
+                )}
+                {pickerModels.map((m) => (
+                  <button
+                    key={m.id}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm transition-colors",
+                      (
+                        selectedProvider === "claude"
+                          ? selectedClaudeModelInfo?.value === m.id
+                          : selectedProvider === "pi"
+                            ? selectedPiModel === m.id
+                            : isAntigravity
+                              ? agySelectedId === m.id
+                              : selectedCodexModel === m.id
+                      )
+                        ? "bg-accent text-accent-foreground"
+                        : "hover:bg-accent",
+                    )}
+                    aria-label={
+                      m.modelId
+                        ? `${m.modelId} — ${m.desc ?? m.name}`
+                        : (m.desc ?? m.name)
+                    }
+                    onClick={() => {
+                      if (selectedProvider === "claude") {
+                        setSelectedClaudeModel(m.id as ClaudeModelId);
+                      } else if (selectedProvider === "pi") {
+                        setSelectedPiModel(m.id);
+                      } else if (isAntigravity) {
+                        const next = selectAntigravityModel(
+                          agyGroups,
+                          m.id,
+                          agyEffort,
+                        );
+                        if (next) {
+                          useSettingsStore.setState({
+                            antigravityModel: next,
+                          });
+                        }
+                      } else {
+                        setSelectedCodexModel(m.id as CodexModelId);
+                      }
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="break-words font-medium text-xs">
+                        {m.name}
+                      </div>
+                      {m.modelId && (
+                        <div className="truncate font-mono text-[10px] text-muted-foreground">
+                          {m.modelId}
+                        </div>
+                      )}
+                      {m.desc && <ModelDescription description={m.desc} />}
+                    </div>
+                    {(selectedProvider === "claude"
+                      ? selectedClaudeModelInfo?.value === m.id
+                      : selectedProvider === "pi"
+                        ? selectedPiModel === m.id
+                        : isAntigravity
+                          ? agySelectedId === m.id
+                          : selectedCodexModel === m.id) && (
+                      <CheckIcon className="size-3 shrink-0" />
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              {selectedProvider === "codex" && (
+                <>
+                  <PopupSeparator />
+                  <div className="flex shrink-0 items-center justify-between px-2 py-1.5 text-xs">
+                    <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
+                      Fast mode
+                      <ZapIcon
+                        aria-hidden="true"
+                        data-fast-mode-icon=""
+                        className="size-3 shrink-0"
+                        fill={selectedCodexFastMode ? "currentColor" : "none"}
+                      />
+                    </span>
+                    <Hint content="Faster responses on supported models. Uses more allowance. Applies to the next message.">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-label="Fast mode"
+                        aria-checked={selectedCodexFastMode}
+                        onClick={() =>
+                          setSelectedCodexFastMode(!selectedCodexFastMode)
+                        }
+                        className="flex h-6 shrink-0 items-center rounded-md"
+                      >
+                        <SettingsSwitch
+                          checked={selectedCodexFastMode}
+                          size="sm"
+                          indicatorOnly
+                        />
+                      </button>
+                    </Hint>
+                  </div>
+                </>
+              )}
+              {showEffort && (
+                <>
+                  <PopupSeparator />
+
+                  {/* Effort level */}
+                  <div className="shrink-0 px-2 py-1.5">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="font-medium text-muted-foreground text-xs">
+                        Effort
+                      </span>
+                      <span className="text-muted-foreground text-xs">
+                        {claudeEffortLabel(selectedEffort)}
+                      </span>
+                    </div>
+                    <ButtonGroup
+                      aria-label="Effort"
+                      className="flex flex-wrap gap-1"
+                    >
+                      {effortOptions.map((level) => (
+                        <Hint
+                          content={
+                            selectedProvider === "claude"
+                              ? claudeEffortLabel(level as ClaudeEffortLevel)
+                              : codexEffortLabel(level)
+                          }
+                          key={level}
+                        >
+                          <button
+                            aria-pressed={selectedEffort === level}
+                            aria-label={
+                              selectedProvider === "claude"
+                                ? claudeEffortLabel(level as ClaudeEffortLevel)
+                                : codexEffortLabel(level)
+                            }
+                            className={cn(
+                              "min-w-8 flex-1 rounded-md px-1 py-1.5 text-center font-medium text-xs transition-colors",
+                              selectedEffort === level
+                                ? "bg-background text-foreground shadow-sm"
+                                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                            )}
+                            onClick={() => {
+                              if (
+                                selectedProvider === "claude" &&
+                                (level === "low" ||
+                                  level === "medium" ||
+                                  level === "high" ||
+                                  level === "xhigh" ||
+                                  level === "max")
+                              ) {
+                                setEffortLevel(level);
+                              } else if (selectedProvider === "pi") {
+                                setSelectedPiReasoningEffort(level);
+                              } else if (isAntigravity) {
+                                if (agyGroup) {
+                                  useSettingsStore.setState({
+                                    antigravityModel: pickAntigravityModel(
+                                      agyGroup,
+                                      level,
+                                    ),
+                                  });
+                                }
+                              } else {
+                                setSelectedCodexReasoningEffort(level);
+                              }
+                            }}
+                          >
+                            {effortShortLabel(level)}
+                          </button>
+                        </Hint>
+                      ))}
+                    </ButtonGroup>
+                  </div>
+                </>
+              )}
+            </ModelPickerTransition>
+          </PopupSurface>,
+          document.body,
+        )}
 
       {/* @ mention dropdown — portal to body to escape drawer clipping */}
       {slashQuery === null &&
@@ -2231,9 +3032,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         )}
 
       <div data-chat-feedback-slot="above" />
-      <ChatComposerSurface
+      <div
         ref={inputSurfaceRef}
         className={cn(
+          "flex min-h-0 w-full flex-col rounded-xl border transition-colors",
           showErrorPanel
             ? "border-[#cf454b] bg-[#cf454b] text-white"
             : "border-input bg-muted/30",
@@ -2243,6 +3045,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
               : "focus-within:border-ring focus-within:bg-background"),
           !showErrorPanel && isDragOver && "border-ring bg-accent/20",
         )}
+        data-chat-composer-surface="true"
       >
         {hasQueuedPrompts && (
           <section
@@ -2453,7 +3256,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
               ...(alternativeProvider
                 ? [
                     {
-                      label: `Use ${alternativeProvider === "pi" ? "Pi" : alternativeProvider === "claude" ? "Claude" : "Codex"}`,
+                      label: `Use ${alternativeProvider === "pi" ? "Pi" : alternativeProvider === "claude" ? "Claude" : alternativeProvider === "antigravity" ? "Antigravity" : "Codex"}`,
                       onClick: () => setProvider(alternativeProvider),
                     },
                   ]
@@ -2475,7 +3278,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         ) : renderErrorPreview && composerError ? (
           renderErrorPreview({
             agentName: pickerLabel,
-            effort: effortShortLabel(selectedEffort),
+            effort: compactEffort,
           })
         ) : selectedProvider === "codex" &&
           composerError?.startsWith("Could not resume Codex session:") ? (
@@ -2495,9 +3298,11 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                 ? claudeModelLabel(selectedClaudeModel, discoveredClaudeModels)
                 : selectedProvider === "pi"
                   ? piPickerLabel
-                  : formatCodexModelName(selectedCodexModel)
+                  : isAntigravity
+                    ? pickerLabel
+                    : formatCodexModelName(selectedCodexModel)
             }
-            effort={effortShortLabel(selectedEffort)}
+            effort={compactEffort}
           />
         ) : (
           <>
@@ -2547,7 +3352,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                           ? "Pi"
                           : pendingResumeChoice.sessionProvider === "claude"
                             ? "Claude"
-                            : "Codex"}
+                            : pendingResumeChoice.sessionProvider ===
+                                "antigravity"
+                              ? "Antigravity"
+                              : "Codex"}
                       </Badge>
                     </div>
                     <div className="text-sm">{previousLlmLabel}</div>
@@ -2579,61 +3387,203 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                 </div>
               </div>
             ) : activeQuestion ? null : isCollapsed ? (
-              <ChatComposerMiniInput
-                textareaRef={textareaRef}
-                value={input}
-                onChange={handleInput}
-                onKeyDown={handleKeyDown}
-                onPaste={handlePaste}
-                placeholder={
-                  pinnedContexts.some(isPromptSelection)
-                    ? "Ask about this selection…"
-                    : "Message…"
-                }
-                controls={
-                  <>
-                    {agentControls}
-                    {submitControl}
-                  </>
-                }
-              />
+              <div
+                className={cn(
+                  "@container/mini-composer grid shrink-0 grid-cols-[minmax(0,1fr)_auto] grid-rows-[var(--mini-input-height,1.75rem)_var(--mini-controls-space,0px)] items-end gap-x-1 py-2 pe-(--mini-controls-inset) pl-1.5 transition-[grid-template-rows] duration-150 ease-out [--mini-controls-inset:0.5rem] motion-reduce:transition-none",
+                  miniControlsBelow && "[--mini-controls-space:2rem]",
+                )}
+              >
+                {/* Keep measuring the inline width after the draft grows wider. */}
+                <span
+                  ref={miniInlineMeasureRef}
+                  aria-hidden="true"
+                  className={cn(
+                    "invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-pre",
+                    MINI_INPUT_TEXT,
+                  )}
+                >
+                  {input.split("\n", 1)[0]}
+                </span>
+                <textarea
+                  ref={attachTextarea}
+                  data-chat-composer-input="true"
+                  value={input}
+                  onChange={handleInput}
+                  onScroll={(event) => updateMiniTextFade(event.currentTarget)}
+                  onKeyDown={handleKeyDown}
+                  onPaste={handlePaste}
+                  placeholder={
+                    pinnedContexts.some(isPromptSelection)
+                      ? "Ask about this selection…"
+                      : "Message…"
+                  }
+                  className={cn(
+                    "app-scrollbar col-start-1 row-start-1 max-h-full min-w-0 resize-none self-start justify-self-stretch overflow-x-hidden bg-transparent py-[5px] outline-none [--scrollbar-rail-inset:4px] placeholder:truncate placeholder:text-muted-foreground",
+                    MINI_INPUT_TEXT,
+                    input ? "overflow-y-auto" : "overflow-y-hidden",
+                    miniControlsBelow &&
+                      "col-end-3 [--scrollbar-rail-extension:var(--mini-controls-inset)]",
+                  )}
+                  rows={1}
+                />
+
+                <div className="col-start-2 row-span-2 row-start-1 flex items-center gap-1">
+                  {agentControls}
+
+                  {draftModeLabel}
+                  {submitControl}
+                </div>
+              </div>
             ) : (
-              <ChatComposerInput
-                textareaRef={textareaRef}
-                value={input}
-                onChange={handleInput}
-                onKeyDown={handleKeyDown}
-                onPaste={handlePaste}
-                placeholder={
-                  pinnedContexts.some(isPromptSelection)
-                    ? "Ask about this selection…"
-                    : `Write with ${PRODUCT_NAME}…`
-                }
-                leading={
-                  <>
-                    <button
-                      type="button"
-                      onClick={openSlashTrigger}
-                      className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
+              <>
+                <textarea
+                  ref={attachTextarea}
+                  data-chat-composer-input="true"
+                  value={input}
+                  onChange={handleInput}
+                  onKeyDown={handleKeyDown}
+                  onPaste={handlePaste}
+                  placeholder={
+                    pinnedContexts.some(isPromptSelection)
+                      ? "Ask about this selection…"
+                      : `Write with ${PRODUCT_NAME}…`
+                  }
+                  className={cn(
+                    "app-scrollbar app-scrollbar-rail max-h-40 min-h-0 resize-none overflow-x-hidden bg-transparent pt-[13px] pr-2 pb-[3px] pl-3 text-sm outline-none placeholder:text-muted-foreground",
+                    input ? "overflow-y-auto" : "overflow-y-hidden",
+                  )}
+                  rows={1}
+                />
+
+                <div
+                  ref={setToolbarElement}
+                  data-chat-composer-toolbar
+                  className="relative flex shrink-0 items-center justify-end px-2 pb-2 [--composer-collapse-ease:cubic-bezier(0.8,0,0.6,1)]"
+                  onBlur={(event) => {
+                    if (
+                      toolbarShortcutsOpen &&
+                      !event.currentTarget.contains(event.relatedTarget)
+                    ) {
+                      setToolbarShortcutsOpen(false);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (!toolbarShortcutsOpen || event.key !== "Escape") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setToolbarShortcutsOpen(false);
+                    toolbarToggleRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <div className="flex min-h-7 min-w-6 flex-1 items-center overflow-x-clip">
+                    <div
+                      data-composer-shortcuts-track
+                      className={cn(
+                        "relative flex h-7 shrink-0 items-center overflow-hidden transition-[width] duration-200 motion-reduce:transition-none",
+                        showToolbarShortcuts
+                          ? "w-(--composer-shortcuts-width) ease-in-out"
+                          : "w-6 ease-(--composer-collapse-ease)",
+                        toolbarShortcutsOpen &&
+                          "w-[calc(var(--composer-shortcuts-width)+1.5rem)]",
+                      )}
                     >
-                      / commands
-                    </button>
-                    <button
-                      type="button"
-                      onClick={openMentionTrigger}
-                      className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
+                      <button
+                        ref={toolbarToggleRef}
+                        type="button"
+                        aria-label={
+                          toolbarShortcutsOpen
+                            ? "Hide composer shortcuts"
+                            : "Show composer shortcuts"
+                        }
+                        aria-expanded={toolbarShortcutsOpen}
+                        aria-hidden={!compactToolbar || undefined}
+                        inert={!compactToolbar}
+                        onClick={() => setToolbarShortcutsOpen((open) => !open)}
+                        className={cn(
+                          "absolute left-0 z-10 flex h-7 w-6 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-100 hover:bg-muted hover:text-foreground motion-reduce:transition-none",
+                          compactToolbar
+                            ? "delay-100 ease-(--composer-collapse-ease)"
+                            : "opacity-0",
+                        )}
+                      >
+                        {toolbarShortcutsOpen ? (
+                          <MinusIcon className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <PlusIcon className="size-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                      <div
+                        data-composer-shortcuts
+                        aria-hidden={!showToolbarShortcuts || undefined}
+                        inert={!showToolbarShortcuts}
+                        className={cn(
+                          "flex w-max shrink-0 items-center whitespace-nowrap transition-[opacity,translate] duration-100 motion-reduce:transition-none",
+                          compactToolbar && "translate-x-6",
+                          showToolbarShortcuts
+                            ? "delay-75"
+                            : "opacity-0 delay-25 ease-(--composer-collapse-ease)",
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={openSlashTrigger}
+                          className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          / commands
+                        </button>
+                        <button
+                          type="button"
+                          onClick={openMentionTrigger}
+                          className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          @ mention
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Reserve space for Send even while the agent controls fade. */}
+                  <div
+                    aria-hidden="true"
+                    className={cn(
+                      "shrink-0 transition-[width] duration-200 motion-reduce:transition-none",
+                      toolbarShortcutsOpen
+                        ? "w-(--composer-submit-width) ease-in-out"
+                        : "w-(--composer-controls-width) ease-(--composer-collapse-ease)",
+                    )}
+                  />
+                  <div
+                    data-composer-controls
+                    className={cn(
+                      "absolute right-2 flex min-w-0 max-w-[calc(100%-2.5rem)] items-center gap-1",
+                      // Let clicks pass through the space behind the fading controls.
+                      toolbarShortcutsOpen &&
+                        "pointer-events-none [&>[data-composer-submit]]:pointer-events-auto",
+                    )}
+                  >
+                    <div
+                      data-composer-agent-controls
+                      aria-hidden={toolbarShortcutsOpen || undefined}
+                      inert={toolbarShortcutsOpen}
+                      className={cn(
+                        "min-w-0 transition-opacity duration-200 motion-reduce:transition-none",
+                        toolbarShortcutsOpen
+                          ? "opacity-0 ease-in-out"
+                          : "ease-(--composer-collapse-ease)",
+                      )}
                     >
-                      @ mention
-                    </button>
-                  </>
-                }
-                controls={agentControls}
-                submit={submitControl}
-              />
+                      {agentControls}
+                    </div>
+
+                    {draftModeLabel}
+                    {submitControl}
+                  </div>
+                </div>
+              </>
             )}
           </>
         )}
-      </ChatComposerSurface>
-    </ChatComposerContainer>
+      </div>
+    </div>
   );
 };

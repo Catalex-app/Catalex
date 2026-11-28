@@ -1,4 +1,17 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
+
+async function expectLeftChangeBar(editor: Locator, gutterClass: string) {
+  const bar = editor.locator(gutterClass);
+  await expect(bar).toBeVisible();
+  const [barBox, gutters, lineNumbers] = await Promise.all([
+    bar.boundingBox(),
+    editor.locator(".cm-gutters").boundingBox(),
+    editor.locator(".cm-lineNumbers").boundingBox(),
+  ]);
+  expect(barBox!.x - gutters!.x).toBeCloseTo(4, 2);
+  expect(barBox!.width).toBe(4);
+  expect(lineNumbers!.x - barBox!.x - barBox!.width).toBeCloseTo(2, 2);
+}
 
 test("agent execution keeps the source editor and source PDF visible", async ({
   page,
@@ -157,8 +170,8 @@ test("AI review puts reject actions before accept actions", async ({
       .locator('.cm-chunkButtons button[name="accept"]')
       .first()
       .boundingBox(),
-    page.getByRole("button", { name: "Reject All ⌘N" }).boundingBox(),
-    page.getByRole("button", { name: "Accept All ⌘Y" }).boundingBox(),
+    page.getByRole("button", { name: "Reject All", exact: true }).boundingBox(),
+    page.getByRole("button", { name: "Accept All", exact: true }).boundingBox(),
   ]);
   expect(blockReject?.x).toBeLessThan(blockAccept?.x ?? 0);
   expect(rejectAll?.x).toBeLessThan(acceptAll?.x ?? 0);
@@ -207,7 +220,7 @@ test("pending AI review survives Home navigation and an app reload", async ({
     fullPage: true,
   });
 
-  await page.getByRole("button", { name: "Accept All ⌘Y" }).click();
+  await page.getByRole("button", { name: "Accept All", exact: true }).click();
   await expect(proposalPanel).toHaveCount(0);
   const resolvedAfterReopen = await page.evaluate(() => {
     window.__editorDiffHarness?.leavePersistentReviewProject?.();
@@ -235,12 +248,61 @@ test("ignored files hide Git line markers while untracked files keep them", asyn
   });
 
   await expect(page.getByTestId("editor-diff-harness-shell")).toBeVisible();
-  await expect(page.locator(".cm-gitChangeGutter")).toHaveCount(1);
-  await expect(page.locator(".cm-gitLineAdd").first()).toBeVisible();
+  const editor = page.locator(".cm-editor");
+  await expect(editor.locator(".cm-gitLineAdd").first()).toBeVisible();
+  await expect(editor.locator(".cm-changeGutter")).toHaveCount(0);
+  await expectLeftChangeBar(editor, ".cm-gitChangeGutter");
   await page.screenshot({
     path: "test-results/editor-untracked-file-gutter.png",
     fullPage: true,
   });
+});
+
+test("a narrow two-way Git review keeps its navigator with the title", async ({
+  page,
+}) => {
+  await page.goto("/?debug=editor-diff&gitConflict=multi", {
+    waitUntil: "domcontentloaded",
+  });
+
+  const bar = page.locator("[data-git-conflict-panel]");
+  const title = bar.getByText("Resolve Git Conflict", { exact: true });
+  const navigation = bar.getByRole("group", { name: "Conflict navigation" });
+  const keep = bar.getByRole("button", { name: "Keep All Current" });
+  const incoming = bar.getByRole("button", { name: "Use All Incoming" });
+  await expect(bar).toBeVisible();
+  await keep.focus();
+
+  await bar.evaluate((element) => {
+    element.style.width = "280px";
+  });
+  await expect(keep.locator("kbd")).toBeHidden();
+  await expect(incoming.locator("kbd")).toBeHidden();
+  const [titleBox, navigationBox, keepBox, incomingBox, barBox] =
+    await Promise.all(
+      [title, navigation, keep, incoming, bar].map((item) =>
+        item.boundingBox(),
+      ),
+    );
+  expect(titleBox).not.toBeNull();
+  expect(navigationBox).not.toBeNull();
+  expect(keepBox).not.toBeNull();
+  expect(incomingBox).not.toBeNull();
+  expect(barBox).not.toBeNull();
+  expect(navigationBox!.y).toBeLessThan(titleBox!.y + titleBox!.height);
+  expect(keepBox!.y).toBeGreaterThan(navigationBox!.y + navigationBox!.height);
+  expect(incomingBox!.y).toBe(keepBox!.y);
+  expect(incomingBox!.x + incomingBox!.width).toBeLessThan(
+    barBox!.x + barBox!.width,
+  );
+  await expect(keep).toBeFocused();
+
+  await bar.evaluate((element) => {
+    element.style.width = "308px";
+  });
+  await expect(keep.locator("kbd")).toBeVisible();
+  await expect(incoming.locator("kbd")).toBeVisible();
+  await expect(keep).toBeFocused();
 });
 
 test("Git conflicts use a Current versus Incoming merge review", async ({
@@ -268,6 +330,7 @@ test("Git conflicts use a Current versus Incoming merge review", async ({
   await expect(editor.locator(".cm-changedLineGutter")).toBeVisible();
   await expect(editor.locator(".cm-deletedLineGutter")).toBeVisible();
   await expect(editor.locator(".cm-gitChangeGutter")).toHaveCount(0);
+  await expectLeftChangeBar(editor, ".cm-changeGutter");
 
   const conflictColors = await page.evaluate(() => {
     const incoming = document.querySelector<HTMLButtonElement>(
@@ -533,10 +596,10 @@ test("accepted agent edits remain undoable and redoable", async ({ page }) => {
   });
   expect(activated).toBe(true);
   await expect(
-    page.getByRole("button", { name: "Accept All ⌘Y" }),
+    page.getByRole("button", { name: "Accept All", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Reject All ⌘N" }),
+    page.getByRole("button", { name: "Reject All", exact: true }),
   ).toBeVisible();
   await page.screenshot({
     path: "test-results/editor-proposed-actions.png",
@@ -549,7 +612,7 @@ test("accepted agent edits remain undoable and redoable", async ({ page }) => {
   expect(beforeAcceptState?.cmSelection?.empty).toBe(true);
   expect(beforeAcceptState?.cmSelection?.from).toBeGreaterThan(0);
 
-  await page.getByRole("button", { name: "Accept All ⌘Y" }).click();
+  await page.getByRole("button", { name: "Accept All", exact: true }).click();
 
   const editor = page.locator(".cm-content");
   await expect(editor).toContainText("Revised Draft");
@@ -658,7 +721,7 @@ test("editor diff harness keeps merge controls in the reserved spacer row", asyn
   );
 });
 
-test("editor diff harness centers the first AI change when entering diff mode", async ({
+test("editor diff harness centers the first AI change when entering diff mode @core", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-diff&deferDiff=1", {
@@ -735,6 +798,60 @@ test("editor diff harness centers the first AI change after comment layout is re
   expect(metrics?.deltaFromCenter).toBeLessThanOrEqual(48);
 });
 
+test("new proposals center the first change without interrupting chat typing", async ({
+  page,
+}) => {
+  await page.goto("/?debug=editor-diff&deferDiff=1&withChat");
+  await page.waitForFunction(() => window.__editorDiffHarness?.ready);
+  await page.getByRole("button", { name: "Toggle drawer" }).click();
+  const chat = page
+    .locator('[data-chat-drawer-panel="true"] textarea:visible')
+    .last();
+  await chat.fill("Keep this feedback draft");
+  await chat.evaluate((input) => {
+    (input as HTMLTextAreaElement).setSelectionRange(9, 9);
+  });
+
+  expect(
+    await page.evaluate(() =>
+      window.__editorDiffHarness?.activateDiffWithLongUnchangedPrefix?.(),
+    ),
+  ).toBe(true);
+  const waitForFirstChange = () =>
+    page.waitForFunction(() => {
+      const metrics =
+        window.__editorDiffHarness?.getFirstDiffViewportMetrics?.();
+      return metrics && metrics.deltaFromCenter <= 48;
+    });
+  await waitForFirstChange();
+  await expect(chat).toBeFocused();
+  await expect(chat).toHaveValue("Keep this feedback draft");
+  await expect(chat).toHaveJSProperty("selectionStart", 9);
+  await expect(chat).toHaveJSProperty("selectionEnd", 9);
+
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/proposed-changes-store.ts";
+    const { useProposedChangesStore } = await import(path);
+    const proposals = useProposedChangesStore.getState();
+    const first = proposals.changes[0];
+    window.__editorDiffHarness?.setScrollTop?.(0);
+    (document.activeElement as HTMLElement).blur();
+    proposals.addChange({
+      ...first,
+      id: "replacement-proposal",
+      newContent: first.newContent.replace(
+        "has a proposed change from the assistant",
+        "has a replacement proposal",
+      ),
+    });
+  });
+  await waitForFirstChange();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await expect(page.locator(".cm-content")).toContainText(
+    "has a replacement proposal",
+  );
+});
+
 test("proposal originals remain selectable and read-only with Git indicators", async ({
   page,
 }) => {
@@ -744,6 +861,9 @@ test("proposal originals remain selectable and read-only with Git indicators", a
   await expect(
     page.locator(".cm-gitChangeGutter .cm-gitLineAdd").first(),
   ).toBeVisible();
+  const editor = page.locator(".cm-editor");
+  await expectLeftChangeBar(editor, ".cm-gitChangeGutter");
+  await expectLeftChangeBar(editor, ".cm-changeGutter");
   const before = await page.locator(".cm-content").textContent();
   const box = (await original.boundingBox())!;
   await page.mouse.move(box.x + 2, box.y + 8);
@@ -753,8 +873,36 @@ test("proposal originals remain selectable and read-only with Git indicators", a
   await expect
     .poll(() => page.evaluate(() => window.getSelection()?.toString()))
     .toContain("This paragraph");
+  const originalSelection = page
+    .locator(".cm-diffSelectionLayer .cm-selectionBackground")
+    .first();
+  await expect(originalSelection).toBeVisible();
+  const originalStyle = await originalSelection.evaluate((marker) => {
+    const { backgroundColor, borderTopLeftRadius } = getComputedStyle(marker);
+    return { backgroundColor, borderTopLeftRadius };
+  });
+  expect(parseFloat(originalStyle.borderTopLeftRadius)).toBeGreaterThan(0);
   await page.keyboard.type("must not edit");
   await expect(page.locator(".cm-content")).toHaveText(before!);
+  await page.locator(".cm-content").evaluate((content) => content.blur());
+  const unfocusedColor = "rgba(225, 227, 231, 0.55)";
+  await expect(originalSelection).toHaveCSS("background-color", unfocusedColor);
+  await page.evaluate(() => {
+    window.__editorDiffHarness?.selectText?.("This paragraph");
+  });
+  const editableSelection = page
+    .locator(".cm-rowSelectionLayer .cm-selectionBackground")
+    .first();
+  await expect(editableSelection).toHaveCSS(
+    "background-color",
+    originalStyle.backgroundColor,
+  );
+  await expect(editableSelection).toHaveCSS(
+    "border-top-left-radius",
+    originalStyle.borderTopLeftRadius,
+  );
+  await page.locator(".cm-content").evaluate((content) => content.blur());
+  await expect(editableSelection).toHaveCSS("background-color", unfocusedColor);
   await page.getByRole("button", { name: "Accept All", exact: false }).click();
   await expect(page.locator(".cm-deletedChunk")).toHaveCount(0);
   await expect(

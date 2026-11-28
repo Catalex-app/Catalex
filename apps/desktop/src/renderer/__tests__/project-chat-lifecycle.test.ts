@@ -87,6 +87,18 @@ describe("project chat lifecycle", () => {
     }
   });
 
+  it("keeps model defaults when an older checkpoint omits them", async () => {
+    const defaults = useAgentChatStore.getState();
+    checkpoints.set("/one", { version: 1, tabs: defaults.tabs });
+    await restoreProjectChats("/one");
+    expect(useAgentChatStore.getState()).toMatchObject({
+      selectedClaudeModel: defaults.selectedClaudeModel,
+      selectedCodexModel: defaults.selectedCodexModel,
+      selectedCodexReasoningEffort: defaults.selectedCodexReasoningEffort,
+      effortLevel: defaults.effortLevel,
+    });
+  });
+
   it("does not persist or restore live provider status", async () => {
     runningTabs();
     useAgentChatStore.setState((state) => ({

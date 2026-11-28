@@ -28,6 +28,13 @@ import {
 } from "../document-navigation-styles";
 import { setCommentDraft } from "../editor/comment-draft-history";
 import {
+  beginCommentEdit,
+  isCommentHighlight,
+  isNewCommentDraft,
+  saveCommentText,
+} from "../editor/inline-comments";
+import { storedCommentColor, type CommentColor } from "@/lib/comment-colors";
+import {
   attachCommentToChat,
   commentChatContext,
 } from "@/lib/comment-chat-context";
@@ -47,6 +54,7 @@ import {
   useState,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
   useRef,
   useCallback,
   useMemo,
@@ -71,6 +79,7 @@ import {
 } from "lucide-react";
 import {
   useDocumentStore,
+  type ProjectFile,
   getCurrentPdfBytes,
   hasPdfData,
 } from "@/stores/document-store";
@@ -111,6 +120,7 @@ import { MERGE_PREVIEW_REFRESH_EVENT } from "@/lib/workspace-events";
 import { ErrorBoundary } from "react-error-boundary";
 import {
   SelectionToolbar,
+  previewSelectionToolbarAnchor,
   type ToolbarAction,
 } from "@/components/workspace/editor/selection-toolbar";
 import { save } from "@/lib/desktop/dialog";
@@ -181,6 +191,57 @@ export interface PdfLayoutTarget {
   currentWidth: number;
 }
 
+export { synctexEdit as lookupPdfSource };
+
+export async function lookupSourceInPdf(
+  projectRoot: string,
+  file: ProjectFile,
+  position: number,
+  lines = createSourceLineIndex(file.content ?? ""),
+): Promise<PdfReadingAnchor | undefined> {
+  const { line, column } = lines.lineAndColumn(position);
+  const result = await synctexView(
+    projectRoot,
+    file.relativePath,
+    line,
+    column,
+  );
+  if (result) return { page: result.page, pdfX: result.x, pdfY: result.y };
+}
+
+export function revealPdfSource(
+  result: SynctexResult,
+  allowFileSwitch = true,
+  activeLines?: {
+    fileId: string;
+    index: ReturnType<typeof createSourceLineIndex>;
+  },
+) {
+  const state = useDocumentStore.getState();
+  const normalize = (path: string) =>
+    path.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normalizedTarget = normalize(result.file);
+  const file = state.files.find(
+    (file) => normalize(file.relativePath) === normalizedTarget,
+  );
+  if (!file) return;
+
+  const needsSwitch = state.activeFileId !== file.id;
+  if (needsSwitch && !allowFileSwitch) return;
+  if (needsSwitch) state.setActiveFile(file.id);
+  const content = file.content ?? "";
+  const lines =
+    activeLines?.fileId === file.id
+      ? activeLines.index
+      : createSourceLineIndex(content);
+  return {
+    fileId: file.id,
+    content,
+    position: lines.offset(result.line, Math.max(0, result.column)),
+    needsSwitch,
+  };
+}
+
 export function PdfPreview({
   aiEnabled: requestedAiEnabled = false,
   editorVisible = false,
@@ -190,6 +251,8 @@ export function PdfPreview({
   standaloneRootFileId,
   isolatedSnapshot = false,
   toolbarContent,
+  panelReadingAnchorRef,
+  syncedReadingAnchorRef,
   syncNavigationRequest: requestedSyncNavigation = null,
   onSyncNavigationHandled,
   scrollSyncEnabled: requestedScrollSyncEnabled = false,
@@ -215,6 +278,10 @@ export function PdfPreview({
   /** Historical bytes only; never navigate or write to the current workspace. */
   isolatedSnapshot?: boolean;
   toolbarContent?: ReactNode;
+  panelReadingAnchorRef?: React.RefObject<PdfReadingAnchorControl | null>;
+  syncedReadingAnchorRef?: React.RefObject<
+    (() => PdfReadingAnchor | undefined) | null
+  >;
   syncNavigationRequest?: {
     id: number;
     direction: "to-editor" | "to-pdf";
@@ -256,7 +323,6 @@ export function PdfPreview({
     (s) => s.setProjectAutoCompile,
   );
   const files = useDocumentStore((s) => s.files);
-  const setActiveFile = useDocumentStore((s) => s.setActiveFile);
   const activeFile = useDocumentStore((s) => {
     return s.files.find((f) => f.id === s.activeFileId) ?? null;
   });
@@ -276,7 +342,8 @@ export function PdfPreview({
     pageInputRef.current?.focus();
     pageInputRef.current?.select();
   }, [isEditingPage]);
-  const readingAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
+  const localReadingAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
+  const readingAnchorRef = panelReadingAnchorRef ?? localReadingAnchorRef;
   const linkedReadingAnchorRef = useRef<{
     source: { fileId: string; content: string; position: number };
     pdf: PdfReadingAnchor;
@@ -286,6 +353,21 @@ export function PdfPreview({
   useLayoutEffect(() => {
     linkedReadingAnchorRef.current = null;
   }, [projectRoot, activeFile?.id, activeFile?.content, scrollSyncEnabled]);
+  useImperativeHandle(
+    syncedReadingAnchorRef,
+    () => () => {
+      const linked = linkedReadingAnchorRef.current;
+      if (
+        scrollSyncEnabled &&
+        scrollSyncSourceTarget &&
+        linked?.revision === pdfRevision &&
+        linked.sourceRequestId === scrollSyncSourceTarget.id &&
+        linked.source.position === scrollSyncSourceTarget.position
+      )
+        return linked.pdf;
+    },
+    [scrollSyncEnabled, scrollSyncSourceTarget, pdfRevision],
+  );
   const scrollToPageRef = useRef<
     ((page: number, pdfY?: number) => void) | null
   >(null);
@@ -727,16 +809,38 @@ export function PdfPreview({
             true,
           );
         },
-        onSave: (_id: string, text: string) => {
-          if (text.trim())
-            update((comment) => ({ ...comment, text, isEditing: false }));
+        onSave: (_id: string, text: string) =>
+          update((comment) => saveCommentText(comment, text)),
+        onEdit: () => {
+          update(beginCommentEdit);
+          if (projectRoot && isCommentHighlight(target.comment))
+            setCommentDraft(
+              { root: projectRoot, filePath: target.filePath },
+              target.comment.id,
+              {
+                comment: beginCommentEdit(target.comment),
+                text: "",
+              },
+            );
         },
-        onEdit: () => update((comment) => ({ ...comment, isEditing: true })),
         onCancel: () =>
           update((comment) =>
-            comment.text.trim() ? { ...comment, isEditing: false } : null,
+            isNewCommentDraft(comment)
+              ? null
+              : { ...comment, isEditing: false },
           ),
-        onResolve: () => update((comment) => ({ ...comment, resolved: true })),
+        onResolve: () =>
+          update((comment) =>
+            isCommentHighlight(comment)
+              ? comment
+              : { ...comment, resolved: true },
+          ),
+        onColor: (color: CommentColor) =>
+          update((comment) =>
+            comment.origin
+              ? comment
+              : { ...comment, color: storedCommentColor(color) },
+          ),
         onDelete: () => update(() => null),
       };
     },
@@ -1131,52 +1235,40 @@ export function PdfPreview({
   const navigateSynctexResultToSource = useCallback(
     (result: SynctexResult, navigation: "locate" | "sync") => {
       if (isolatedSnapshot) return;
-      const normalize = (path: string) =>
-        path.replace(/\\/g, "/").replace(/^\.\//, "");
-      const normalizedTarget = normalize(result.file);
-      const targetFile = files.find(
-        (file) => normalize(file.relativePath) === normalizedTarget,
+      const { projectRoot } = useDocumentStore.getState();
+      const found = revealPdfSource(
+        result,
+        navigation === "locate" || scrollSyncEnabled,
+        activeFile?.id
+          ? { fileId: activeFile.id, index: sourceLinesRef.current }
+          : undefined,
       );
-      if (!targetFile) return;
-
-      const state = useDocumentStore.getState();
-      const needsSwitch = state.activeFileId !== targetFile.id;
-      if (navigation === "sync" && !scrollSyncEnabled && needsSwitch) return;
-      if (needsSwitch) setActiveFile(targetFile.id);
-
-      const fileContent = targetFile.content ?? "";
-      const lines =
-        targetFile.id === activeFile?.id
-          ? sourceLinesRef.current
-          : createSourceLineIndex(fileContent);
-      const offset = lines.offset(result.line, Math.max(0, result.column));
-
+      if (!found) return;
+      const { needsSwitch, ...source } = found;
       const navigate = () => {
         if (navigation === "locate") {
           const current = useDocumentStore.getState();
           if (
-            current.projectRoot !== state.projectRoot ||
-            current.activeFileId !== targetFile.id
+            current.projectRoot !== projectRoot ||
+            current.activeFileId !== source.fileId
           )
             return;
         }
         if (navigation === "sync") {
-          onScrollSyncToEditor?.(offset);
+          onScrollSyncToEditor?.(source.position);
         } else {
-          requestJumpToPosition(offset, navigation === "locate");
+          requestJumpToPosition(source.position, navigation === "locate");
         }
       };
       if (needsSwitch) setTimeout(navigate, 100);
       else navigate();
-      return { fileId: targetFile.id, content: fileContent, position: offset };
+      return source;
     },
     [
-      files,
       activeFile?.id,
       isolatedSnapshot,
       onScrollSyncToEditor,
       requestJumpToPosition,
-      setActiveFile,
       scrollSyncEnabled,
     ],
   );
@@ -1445,8 +1537,8 @@ export function PdfPreview({
   );
 
   const handlePdfToolbarAction = useCallback(
-    async (actionId: string) => {
-      if (!pdfSelection || actionId !== "comment") return;
+    (highlightColor?: CommentColor) => {
+      if (!pdfSelection) return;
       if (!commentsLoaded) return;
       const fileComment =
         canCommentOnPdfFile && pdfSelection.regions && pdfFingerprint
@@ -1486,27 +1578,32 @@ export function PdfPreview({
         pdf: fileComment,
         ...range,
         text: "",
+        color: storedCommentColor(
+          highlightColor ?? useSettingsStore.getState().lastCommentColor,
+        ),
         createdAt: new Date().toISOString(),
 
-        isEditing: true,
+        isEditing: highlightColor === undefined,
       };
       setProjectComments((current) => ({
         ...current,
         [filePath]: [
           ...(current[filePath] ?? []).filter(
-            (comment) => comment.text.trim() || !comment.isEditing,
+            (comment) => !isNewCommentDraft(comment),
           ),
           draftComment,
         ],
       }));
-      if (projectRoot)
+      if (projectRoot && draftComment.isEditing)
         setCommentDraft({ root: projectRoot, filePath }, id, {
           comment: draftComment,
           text: "",
         });
-      setCenterRequestedComment(false);
-      setNewCommentId(id);
-      setCommentRequestRevision((revision) => revision + 1);
+      if (draftComment.isEditing) {
+        setCenterRequestedComment(false);
+        setNewCommentId(id);
+        setCommentRequestRevision((revision) => revision + 1);
+      }
       if (choice.approximate) {
         toast.info("Matched approximately—check the highlighted source.", {
           duration: 10000,
@@ -1561,7 +1658,7 @@ export function PdfPreview({
       visible: !!commentTool,
       enabled: !!pdfSelection && !commentTool?.disabled,
       run: () => {
-        if (!pdfAnnotations) return void handlePdfToolbarAction("comment");
+        if (!pdfAnnotations) return void handlePdfToolbarAction();
         if (pdfSelection && commentTool)
           pdfAnnotations.onSelectionAction(commentTool.id, pdfSelection);
       },
@@ -1585,25 +1682,10 @@ export function PdfPreview({
     if (!pdfSelection) return null;
     const rect = pdfSelection.getBounds();
     if (!rect) return null;
-    const viewport = pdfSelection.viewport.getBoundingClientRect();
-    const bounds = {
-      top: Math.max(0, viewport.top) + 8,
-      bottom: Math.min(window.innerHeight, viewport.bottom) - 8,
-      left: Math.max(0, viewport.left) + 8,
-      right: Math.min(window.innerWidth, viewport.right) - 8,
-    };
-    if (
-      rect.width <= 0 ||
-      rect.height <= 0 ||
-      bounds.right <= bounds.left ||
-      bounds.bottom <= bounds.top ||
-      rect.bottom <= Math.max(0, viewport.top) ||
-      rect.top >= Math.min(window.innerHeight, viewport.bottom) ||
-      rect.right <= Math.max(0, viewport.left) ||
-      rect.left >= Math.min(window.innerWidth, viewport.right)
-    )
-      return null;
-    return { top: rect.top, left: rect.left - 42 - 8, bounds };
+    return previewSelectionToolbarAnchor(
+      rect,
+      pdfSelection.viewport.getBoundingClientRect(),
+    );
   }, [pdfSelection]);
 
   useEffect(() => {
@@ -1776,11 +1858,7 @@ export function PdfPreview({
   ]);
 
   const navigateSourcePositionToPdf = useCallback(
-    async (
-      position: number,
-      suppressFeedback = false,
-      expectedRequestId?: number,
-    ) => {
+    async (position: number, animate: boolean, expectedRequestId?: number) => {
       if (
         isolatedSnapshot ||
         !projectRoot ||
@@ -1802,22 +1880,17 @@ export function PdfPreview({
         linked.source.content === content &&
         linked.source.position === clampedPosition
       ) {
-        if (suppressFeedback) {
-          ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
-        }
-        readingAnchorRef.current?.align(linked.pdf, !suppressFeedback);
+        ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
+        readingAnchorRef.current?.align(linked.pdf, animate);
         return;
       }
-      const { line, column } =
-        sourceLinesRef.current.lineAndColumn(clampedPosition);
-
-      const result = await synctexView(
+      const pdf = await lookupSourceInPdf(
         projectRoot,
-        currentFile.relativePath,
-        line,
-        column,
+        currentFile,
+        clampedPosition,
+        sourceLinesRef.current,
       );
-      if (!result) return;
+      if (!pdf) return;
       const latest = useDocumentStore.getState();
       if (
         latest.projectRoot !== projectRoot ||
@@ -1833,17 +1906,14 @@ export function PdfPreview({
       ) {
         return;
       }
-      if (suppressFeedback) {
-        ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
-      }
-      const pdf = { page: result.page, pdfX: result.x, pdfY: result.y };
+      ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
       linkedReadingAnchorRef.current = {
         source: { fileId: currentFile.id, content, position: clampedPosition },
         pdf,
         revision: state.pdfRevision,
         sourceRequestId,
       };
-      readingAnchorRef.current?.align(pdf, !suppressFeedback);
+      readingAnchorRef.current?.align(pdf, animate);
     },
     [isolatedSnapshot, projectRoot],
   );
@@ -1853,7 +1923,7 @@ export function PdfPreview({
     scrollSyncRequestIdRef.current += 1;
     const state = useDocumentStore.getState();
     const position = state.selectionRange?.start ?? state.cursorPosition;
-    await navigateSourcePositionToPdf(position, false, requestId);
+    await navigateSourcePositionToPdf(position, true, requestId);
   }, [navigateSourcePositionToPdf]);
 
   type NativeScrollRequest =
@@ -1968,7 +2038,11 @@ export function PdfPreview({
   );
   nativeScrollRunRef.current = async (request) => {
     if (request.kind === "source")
-      return navigateSourcePositionToPdf(request.position, true, request.epoch);
+      return navigateSourcePositionToPdf(
+        request.position,
+        false,
+        request.epoch,
+      );
     const { position, epoch } = request;
     if (!projectRoot || epoch !== scrollSyncRequestIdRef.current) return;
     const result = await synctexEdit(
@@ -2204,7 +2278,7 @@ export function PdfPreview({
           state.cursorPosition;
         const requestId = ++sourceScrollSyncRequestIdRef.current;
 
-        void navigateSourcePositionToPdf(position, true, requestId).finally(
+        void navigateSourcePositionToPdf(position, false, requestId).finally(
           () => {
             if (pendingEditorAuthoritativeRevisionRef.current !== revision) {
               return;
@@ -3366,6 +3440,7 @@ export function PdfPreview({
     <div
       ref={previewContainerRef}
       data-preview-pane
+      data-workspace-content-surface=""
       className="@container/pv pdf-panel-surface relative flex h-full flex-col"
     >
       <WorkspacePanelHeader
@@ -3478,6 +3553,10 @@ export function PdfPreview({
           selectionContext={pdfSelectionContext}
           actions={pdfAnnotations?.selectionActions ?? pdfToolbarActions}
           aiEnabled={aiEnabled}
+          commentColorsDisabled={commentTool?.disabled}
+          onHighlight={
+            !pdfAnnotations && commentTool ? handlePdfToolbarAction : undefined
+          }
           onAction={(id) => {
             if (pdfAnnotations) {
               if (

@@ -32,9 +32,8 @@ const errors = [];
 
 async function ready(page) {
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.waitForFunction(
-    () => window.catalex && document.querySelector("#root")?.children.length,
-  );
+  await page.locator("#root > *").first().waitFor({ state: "attached" });
+  await expect.poll(() => page.evaluate(() => !!window.catalex)).toBe(true);
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
   return page;
 }
@@ -121,6 +120,15 @@ try {
   });
   await vite.listen();
   let first = await launch();
+  // Exercise window behavior with a returning user's profile.
+  await first.evaluate(() =>
+    localStorage.setItem(
+      "catalex-onboarding",
+      JSON.stringify({ state: { completed: true, step: 3 }, version: 0 }),
+    ),
+  );
+  await first.reload();
+  await first.locator("#loading-screen").waitFor({ state: "hidden" });
   await first.evaluate(
     async (roots) => {
       const { useProjectStore } = await import(
@@ -141,7 +149,10 @@ try {
     "Currently open",
   );
   await expect(
-    row(second, project).getByRole("button", { name: "Go to window" }),
+    row(second, project).getByRole("button", {
+      name: "Go to window",
+      exact: true,
+    }),
   ).toBeEnabled();
   await expect(
     row(second, project).getByRole("button", { name: /Remove/ }),
@@ -153,7 +164,7 @@ try {
   const ownerWindow = await app.browserWindow(first);
   await ownerWindow.evaluate((win) => win.minimize());
   await row(second, project)
-    .getByRole("button", { name: "Go to window" })
+    .getByRole("button", { name: "Go to window", exact: true })
     .click();
   await expect
     .poll(() => ownerWindow.evaluate((win) => win.isMinimized()))
@@ -183,11 +194,6 @@ try {
     broken,
   );
   assert.equal(owners[broken], null);
-  // The failed-open fixture must not poison subsequent windows' startup recovery.
-  await second.evaluate(
-    (root) => localStorage.removeItem(`catalex-project-chats:${root}`),
-    broken,
-  );
   // Another project can run independently.
   assert.equal(await openProject(second, other), null);
   assert.match(await openProject(second, project), /open in another window/);
@@ -255,7 +261,30 @@ try {
     row(loser, project).getByRole("button", { name: /Remove/ }),
   ).toBeEnabled();
   assert.equal(await openProject(loser, project), null);
+  const corruptKey = `catalex-project-chats:${broken}`;
+  assert.equal(
+    await loser.evaluate((key) => localStorage.getItem(key), corruptKey),
+    "invalid json",
+  );
   const observer = await newWindow(loser);
+  assert.equal(
+    await observer.evaluate((key) => localStorage.getItem(key), corruptKey),
+    null,
+  );
+  const backups = path.join(profile, "workspace-state", "migration-conflicts");
+  const preserved = await Promise.all(
+    (await fs.readdir(backups)).map(async (name) =>
+      JSON.parse(await fs.readFile(path.join(backups, name), "utf8")),
+    ),
+  );
+  assert.deepEqual(
+    preserved.find((backup) => backup.key === corruptKey),
+    {
+      key: corruptKey,
+      browserValue: "invalid json",
+      diskValue: null,
+    },
+  );
   await expect(row(observer, project).locator("td").nth(2)).toHaveText(
     "Currently open",
   );

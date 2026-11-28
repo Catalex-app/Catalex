@@ -209,7 +209,7 @@ export function ReviewerWorkspaceHarness() {
   }, []);
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
-      <div className="h-screen w-screen bg-background">
+      <div className="h-screen w-screen">
         {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}
       </div>
     </ThemeProvider>

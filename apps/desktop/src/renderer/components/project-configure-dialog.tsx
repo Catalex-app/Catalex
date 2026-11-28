@@ -140,9 +140,6 @@ export function ProjectConfigureDialog({
       }}
     >
       <DialogContent
-        className="gap-4 rounded-[20px] bg-muted p-4 shadow-2xl sm:max-w-[420px] dark:bg-background"
-        overlayClassName="bg-black/10"
-        showCloseButton={false}
         data-testid="project-configure-dialog"
         aria-describedby={undefined}
       >

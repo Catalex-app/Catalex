@@ -118,14 +118,14 @@ const SNAPSHOTS: SnapshotInfo[] = [
 ];
 
 const pdfFixtures = new Map<string, Promise<Uint8Array>>();
-function loadPdfFixture(name: string) {
-  let fixture = pdfFixtures.get(name);
+function loadPdfFixture(url: string) {
+  let fixture = pdfFixtures.get(url);
   if (!fixture) {
-    fixture = fetch(`/examples/${name}/main.pdf`).then(async (response) => {
-      if (!response.ok) throw new Error(`PDF fixture unavailable: ${name}`);
+    fixture = fetch(url).then(async (response) => {
+      if (!response.ok) throw new Error(`PDF fixture unavailable: ${url}`);
       return new Uint8Array(await response.arrayBuffer());
     });
-    pdfFixtures.set(name, fixture);
+    pdfFixtures.set(url, fixture);
   }
   return fixture;
 }
@@ -499,7 +499,9 @@ ${
           );
         }
         const bytes = await loadPdfFixture(
-          isReport ? "newsletter" : "letter-formal",
+          isReport
+            ? "/e2e/fixtures/rewind-report.pdf"
+            : "/examples/letter-formal/main.pdf",
         );
         request.status = "succeeded";
         return bytes;

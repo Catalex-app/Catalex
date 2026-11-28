@@ -3,6 +3,7 @@ import { createPanelStore, isChatPanelOpen } from "@/lib/panel-window-runtime";
 import { startsChatModelSection } from "@/lib/chat-model-sections";
 import {
   HARNESSES,
+  PROVIDER_ORDER,
   harnessCommand,
   normalizeProvider,
   restoreProviderState,
@@ -44,11 +45,11 @@ import { invoke } from "@/lib/desktop/core";
 import { getLatexProjectOptions, useDocumentStore } from "./document-store";
 import type { AgentQuestion, SavedAgentQuestion } from "./agent-question-store";
 import {
+  codexPermissionForThread,
   buildInitialCompilerChoice,
   type ChatProvider,
   type ClaudeEffortLevel,
   type ClaudeModelId,
-  type AgentExecutionMode,
   type CodexModelId,
   type CodexReasoningEffort,
   useSettingsStore,
@@ -162,8 +163,15 @@ export type {
 export type ProviderSessionIds = Partial<Record<ChatProvider, string>>;
 export type ProviderSyncCursors = Partial<Record<ChatProvider, number>>;
 
-function getDefaultProvider(): ChatProvider {
+function getDefaultProvider(reviewer = false): ChatProvider {
   const { defaultAgent, enabledProviders } = useSettingsStore.getState();
+  if (reviewer && defaultAgent === "antigravity") {
+    return (
+      PROVIDER_ORDER.find(
+        (provider) => provider !== "antigravity" && enabledProviders[provider],
+      ) ?? "codex"
+    );
+  }
   return enabledProviders[defaultAgent]
     ? defaultAgent
     : enabledProviders.claude
@@ -172,23 +180,21 @@ function getDefaultProvider(): ChatProvider {
         ? "codex"
         : enabledProviders.pi
           ? "pi"
-          : defaultAgent;
+          : !reviewer && enabledProviders.antigravity
+            ? "antigravity"
+            : defaultAgent;
 }
 
-function getAgentDefaults() {
+function getAgentDefaults(reviewer = false) {
   const settings = useSettingsStore.getState();
-  const executionMode = settings.defaultAgentExecutionMode;
 
   return {
-    selectedProvider: getDefaultProvider(),
+    selectedProvider: getDefaultProvider(reviewer),
     selectedClaudeModel: settings.defaultClaudeModel,
-    selectedClaudeExecutionMode: executionMode,
     selectedPiModel: settings.defaultPiModel,
     selectedPiReasoningEffort: settings.defaultPiReasoningEffort,
-    selectedPiExecutionMode: executionMode,
     selectedCodexModel: settings.defaultCodexModel,
     selectedCodexReasoningEffort: settings.defaultCodexReasoningEffort,
-    selectedCodexExecutionMode: executionMode,
     effortLevel: settings.defaultClaudeEffortLevel,
   };
 }
@@ -317,9 +323,6 @@ export interface TabState {
     effort?: string;
   };
   archived?: boolean;
-  selectedClaudeExecutionMode?: AgentExecutionMode;
-  selectedCodexExecutionMode?: AgentExecutionMode;
-  selectedPiExecutionMode?: AgentExecutionMode;
   id: string;
   runtimeSessionKey: string;
   title: string;
@@ -341,7 +344,6 @@ export interface TabState {
   dispatchingQueuedPromptId?: string | null;
   pendingResumeChoice: PendingResumeChoice | null;
   pendingFileBaseline: Record<string, string> | null;
-  pendingClaudeExecutionMode: AgentExecutionMode | null;
   agentWorkspace?: AgentWorkspaceSession | null;
   cancelledByUser?: boolean;
   isSettling?: boolean;
@@ -358,28 +360,6 @@ export interface TabState {
     prompt: string;
     context?: ChatPromptContext;
   } | null;
-}
-
-/** Fields that are projected from the active tab to top-level state */
-function permissionDefaults() {
-  const defaults = getAgentDefaults();
-  return {
-    selectedClaudeExecutionMode: defaults.selectedClaudeExecutionMode,
-    selectedCodexExecutionMode: defaults.selectedCodexExecutionMode,
-    selectedPiExecutionMode: defaults.selectedPiExecutionMode,
-  };
-}
-
-function tabPermissions(tab: TabState, state: AgentChatState) {
-  return {
-    ...tab.modelSelection,
-    selectedClaudeExecutionMode:
-      tab.selectedClaudeExecutionMode ?? state.selectedClaudeExecutionMode,
-    selectedCodexExecutionMode:
-      tab.selectedCodexExecutionMode ?? state.selectedCodexExecutionMode,
-    selectedPiExecutionMode:
-      tab.selectedPiExecutionMode ?? state.selectedPiExecutionMode,
-  };
 }
 
 export function lastCommunicationDetails(tab: TabState | undefined) {
@@ -445,7 +425,6 @@ function makeDefaultTab(
     turnPhase: null,
     pausedRequest: null,
     title: "New Chat",
-    ...permissionDefaults(),
     provider,
     sessionId: null,
     sharedSessionId: null,
@@ -460,7 +439,6 @@ function makeDefaultTab(
     draft: { input: "", pinnedContexts: [] },
     pendingResumeChoice: null,
     pendingFileBaseline: null,
-    pendingClaudeExecutionMode: null,
     agentWorkspace: null,
     cancelledByUser: false,
   };
@@ -583,12 +561,6 @@ function applyTabUpdate(
   const result: Partial<AgentChatState> = { tabs: newTabs };
   if (tabId === state.activeTabId) {
     if (updates.modelSelection) Object.assign(result, updates.modelSelection);
-    if (updates.selectedClaudeExecutionMode !== undefined)
-      result.selectedClaudeExecutionMode = updates.selectedClaudeExecutionMode;
-    if (updates.selectedPiExecutionMode !== undefined)
-      result.selectedPiExecutionMode = updates.selectedPiExecutionMode;
-    if (updates.selectedCodexExecutionMode !== undefined)
-      result.selectedCodexExecutionMode = updates.selectedCodexExecutionMode;
     if ("provider" in updates) {
       result.selectedProvider = updates.provider!;
     }
@@ -848,22 +820,16 @@ interface AgentChatState {
   /** Provider/model selection */
   selectedClaudeModel: ClaudeModelId;
   setSelectedClaudeModel: (model: ClaudeModelId) => void;
-  selectedClaudeExecutionMode: AgentExecutionMode;
-  setSelectedClaudeExecutionMode: (mode: AgentExecutionMode) => void;
   selectedPiModel: string;
   setSelectedPiModel: (model: string) => void;
   selectedPiReasoningEffort: string;
   setSelectedPiReasoningEffort: (level: string) => void;
-  selectedPiExecutionMode: AgentExecutionMode;
-  setSelectedPiExecutionMode: (mode: AgentExecutionMode) => void;
   selectedCodexModel: CodexModelId;
   setSelectedCodexModel: (model: CodexModelId) => void;
   selectedCodexReasoningEffort: CodexReasoningEffort;
   selectedCodexFastMode: boolean;
   setSelectedCodexFastMode: (enabled: boolean) => void;
   setSelectedCodexReasoningEffort: (level: CodexReasoningEffort) => void;
-  selectedCodexExecutionMode: AgentExecutionMode;
-  setSelectedCodexExecutionMode: (mode: AgentExecutionMode) => void;
   setProvider: (provider: ChatProvider) => void;
   applyAgentDefaults: () => void;
   setPendingResumeChoice: (
@@ -1334,7 +1300,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     savedActiveTabId,
     role = "author",
   ) => {
-    set(getAgentDefaults());
+    set(getAgentDefaults(role === "reviewer"));
     const tabs = savedTabs?.length
       ? savedTabs.map((tab) => ({
           ...makeDefaultTab(tab.id, tab.provider),
@@ -1366,6 +1332,13 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           dispatchingQueuedPromptId: null,
         }))
       : [makeDefaultTab(nextTabId(), get().selectedProvider)];
+    // Drop obsolete per-tab writing choices when restoring older chats.
+    for (const tab of tabs) {
+      Reflect.deleteProperty(tab, "selectedClaudeExecutionMode");
+      Reflect.deleteProperty(tab, "selectedCodexExecutionMode");
+      Reflect.deleteProperty(tab, "selectedPiExecutionMode");
+      Reflect.deleteProperty(tab, "pendingClaudeExecutionMode");
+    }
     const paused = tabs.filter(
       (tab) => !tab.archived && tab.pauseState === "paused",
     );
@@ -1420,13 +1393,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   selectedClaudeModel: initialAgentDefaults.selectedClaudeModel,
   setSelectedClaudeModel: (model) =>
     set((state) => updateModelSelection(state, { selectedClaudeModel: model })),
-  selectedClaudeExecutionMode: initialAgentDefaults.selectedClaudeExecutionMode,
-  setSelectedClaudeExecutionMode: (mode) =>
-    set((state) =>
-      applyTabUpdate(state, state.activeTabId, {
-        selectedClaudeExecutionMode: mode,
-      }),
-    ),
 
   selectedPiModel: initialAgentDefaults.selectedPiModel,
   setSelectedPiModel: (model) =>
@@ -1435,13 +1401,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   setSelectedPiReasoningEffort: (level) =>
     set((state) =>
       updateModelSelection(state, { selectedPiReasoningEffort: level }),
-    ),
-  selectedPiExecutionMode: initialAgentDefaults.selectedPiExecutionMode,
-  setSelectedPiExecutionMode: (mode) =>
-    set((state) =>
-      applyTabUpdate(state, state.activeTabId, {
-        selectedPiExecutionMode: mode,
-      }),
     ),
   selectedCodexModel: initialAgentDefaults.selectedCodexModel,
   selectedCodexFastMode: false,
@@ -1457,15 +1416,13 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     set((state) =>
       updateModelSelection(state, { selectedCodexReasoningEffort: level }),
     ),
-  selectedCodexExecutionMode: initialAgentDefaults.selectedCodexExecutionMode,
-  setSelectedCodexExecutionMode: (mode) =>
-    set((state) =>
-      applyTabUpdate(state, state.activeTabId, {
-        selectedCodexExecutionMode: mode,
-      }),
-    ),
 
   setProvider: (provider) => {
+    if (
+      provider === "antigravity" &&
+      useDocumentStore.getState().projectRole === "reviewer"
+    )
+      return;
     if (!useSettingsStore.getState().enabledProviders[provider]) return;
     const { activeTabId, tabs } = get();
     const activeTab = tabs.find((tab) => tab.id === activeTabId);
@@ -1478,14 +1435,15 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pendingCrossProviderTranscript: null,
         error: null,
         isStreaming: false,
-        pendingClaudeExecutionMode: null,
       }),
     );
     void syncTabToSharedSession(activeTabId, get, set);
     void get()._runNextQueuedPrompt(activeTabId);
   },
   applyAgentDefaults: () => {
-    const defaults = getAgentDefaults();
+    const defaults = getAgentDefaults(
+      useDocumentStore.getState().projectRole === "reviewer",
+    );
     const { activeTabId, tabs } = get();
     const activeTab = tabs.find((tab) => tab.id === activeTabId);
     if (activeTab?.isStreaming) return;
@@ -1493,13 +1451,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !activeTab?.sessionId &&
       !Object.values(activeTab?.providerSessionIds ?? {}).some(Boolean) &&
       (activeTab?.messages.length ?? 0) === 0;
-    const {
-      selectedProvider,
-      selectedClaudeExecutionMode: _claudeMode,
-      selectedCodexExecutionMode: _codexMode,
-      selectedPiExecutionMode: _piMode,
-      ...llmDefaults
-    } = defaults;
+    const { selectedProvider, ...llmDefaults } = defaults;
     set((state) => ({
       ...applyTabUpdate(state, activeTabId, {
         ...(canApplyProviderDefault ? { provider: selectedProvider } : {}),
@@ -1590,6 +1542,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     );
     if (
       !tab ||
+      tab.provider === "antigravity" ||
       state.isLeavingProject ||
       !useDocumentStore.getState().projectRoot ||
       (state.chatProjectRoot &&
@@ -1678,6 +1631,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     if (
       !tab ||
       !head ||
+      tab.provider === "antigravity" ||
       (head.provider && head.provider !== tab.provider) ||
       dispatchingPromptQueues.has(tab.runtimeSessionKey) ||
       tab.promptQueuePaused ||
@@ -1794,6 +1748,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     )
       return;
     const requestedProvider = requestedState.provider;
+    if (
+      requestedProvider === "antigravity" &&
+      requestedTab !== get().activeTabId
+    )
+      return;
     const compact = userPrompt.trim().match(/^\/compact(?:\s+([\s\S]*))?$/);
     if (compact) {
       if (useDocumentStore.getState().projectRole === "reviewer") {
@@ -1905,6 +1864,19 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           reasoningEffort: settings.selectedCodexReasoningEffort,
           effortLevel: settings.effortLevel,
           ...(requestedProvider === "pi"
+            ? {}
+            : {
+                permission:
+                  requestedProvider === "codex"
+                    ? codexPermissionForThread(
+                        useSettingsStore.getState(),
+                        requestedState.sessionId,
+                      )
+                    : useSettingsStore.getState().agentPermissions[
+                        requestedProvider
+                      ],
+              }),
+          ...(requestedProvider === "pi"
             ? {
                 piConfig: piConfigFromSettings(),
                 model: settings.selectedPiModel,
@@ -2011,14 +1983,16 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           ...currentState,
           activeTabId: requestedTab,
           selectedProvider: requestedProvider,
-          ...(requested ? tabPermissions(requested, currentState) : {}),
+          ...(requested ? requested.modelSelection : {}),
         }
       : currentState;
     const { activeTabId } = state;
     const activeTab = state.tabs.find((t) => t.id === activeTabId);
     if (
       activeTab &&
-      !useSettingsStore.getState().enabledProviders[activeTab.provider]
+      (!useSettingsStore.getState().enabledProviders[activeTab.provider] ||
+        (activeTab.provider === "antigravity" &&
+          useDocumentStore.getState().projectRole === "reviewer"))
     )
       return;
     // Guard: prevent sending from a tab that's already streaming
@@ -2100,14 +2074,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const {
       selectedProvider,
       selectedClaudeModel,
-      selectedClaudeExecutionMode,
       selectedCodexModel,
       selectedCodexReasoningEffort,
-      selectedCodexExecutionMode,
       selectedCodexFastMode,
       selectedPiModel,
       selectedPiReasoningEffort,
-      selectedPiExecutionMode,
       effortLevel,
     } = state;
     const claudeModelInfo = findClaudeModel(
@@ -2132,13 +2103,17 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         ? selectedClaudeModel
         : selectedProvider === "pi"
           ? selectedPiModel
-          : selectedCodexModel;
+          : selectedProvider === "antigravity"
+            ? useSettingsStore.getState().antigravityModel
+            : selectedCodexModel;
     const requestEffort =
       selectedProvider === "claude"
         ? claudeEffort
         : selectedProvider === "pi"
           ? piEffort
-          : selectedCodexReasoningEffort;
+          : selectedProvider === "antigravity"
+            ? undefined
+            : selectedCodexReasoningEffort;
     const sessionId = activeTab?.sessionId ?? null;
     const runtimeSessionKey =
       activeTab?.runtimeSessionKey ?? nextRuntimeSessionKey();
@@ -2146,16 +2121,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       selectedProvider === "codex"
         ? (activeTab?.providerSessionIds.codex ?? sessionId)
         : null;
-    const claudeExecutionMode = selectedClaudeExecutionMode;
-    const codexExecutionMode = selectedCodexExecutionMode;
     const isReviewer = useDocumentStore.getState().projectRole === "reviewer";
     const executionMode = isReviewer
       ? "default"
-      : selectedProvider === "claude"
-        ? claudeExecutionMode
-        : selectedProvider === "pi"
-          ? selectedPiExecutionMode
-          : codexExecutionMode;
+      : useSettingsStore.getState().defaultAgentExecutionMode;
 
     const sendStart = performance.now();
     log.info("sendPrompt start", {
@@ -2290,7 +2259,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         },
         error: null,
         pendingFileBaseline: null,
-        pendingClaudeExecutionMode: executionMode,
         agentWorkspace: resumableAgentWorkspace,
         cancelledByUser: false,
         pendingQuestion: null,
@@ -2438,7 +2406,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             pauseState: null,
             turnPhase: null,
             pausedRequest: null,
-            pendingClaudeExecutionMode: null,
             cancelledByUser: false,
           }),
         );
@@ -2458,7 +2425,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             pauseState: null,
             turnPhase: null,
             pausedRequest: null,
-            pendingClaudeExecutionMode: null,
             cancelledByUser: false,
           }),
         );
@@ -2478,7 +2444,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           turnPhase: null,
           pauseState: activeTab.pauseState === "paused" ? "paused" : null,
           error: `Could not create an isolated agent workspace: ${String(error)}`,
-          pendingClaudeExecutionMode: null,
           cancelledByUser: false,
         }),
       );
@@ -2653,6 +2618,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       set((current) =>
         applyTabUpdate(current, activeTabId, { turnPhase: "starting" }),
       );
+      const agentSettings = useSettingsStore.getState();
+      const permissions = agentSettings.agentPermissions;
       if (selectedProvider === "claude") {
         const claudeModel = selectedClaudeModel;
         if (sessionId) {
@@ -2665,6 +2632,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             runtimeSessionKey,
             model: claudeModel,
             effortLevel: claudeEffort,
+            permission: permissions.claude,
             compileContext: verificationContext,
           });
         } else {
@@ -2676,6 +2644,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             runtimeSessionKey,
             model: claudeModel,
             effortLevel: claudeEffort,
+            permission: permissions.claude,
             compileContext: verificationContext,
           });
         }
@@ -2698,6 +2667,23 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           reasoningEffort: piEffort,
           compileContext: verificationContext,
         });
+      } else if (selectedProvider === "antigravity") {
+        const settings = useSettingsStore.getState();
+        await invoke(
+          harnessCommand("antigravity", sessionId ? "resume" : "execute"),
+          {
+            binaryPath: settings.antigravityBinaryPath,
+            projectPath: agentProjectPath,
+            sourceProjectPath: projectPath,
+            runtimeSessionKey,
+            sessionId,
+            prompt,
+            tabId: activeTabId,
+            model: settings.antigravityModel || null,
+            permission: permissions.antigravity,
+            compileContext: verificationContext,
+          },
+        );
       } else {
         const codexModel = selectedCodexModel;
         if (codexThreadId) {
@@ -2711,6 +2697,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             model: codexModel,
             reasoningEffort: selectedCodexReasoningEffort,
             fastMode: selectedCodexFastMode,
+            permission: codexPermissionForThread(agentSettings, codexThreadId),
             compileContext: verificationContext,
           });
         } else {
@@ -2723,6 +2710,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             model: codexModel,
             reasoningEffort: selectedCodexReasoningEffort,
             fastMode: selectedCodexFastMode,
+            permission: codexPermissionForThread(agentSettings, codexThreadId),
             compileContext: verificationContext,
           });
         }
@@ -2764,7 +2752,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           pauseState: activeTab.pauseState === "paused" ? "paused" : null,
           error: err?.message || String(err),
           pendingFileBaseline: null,
-          pendingClaudeExecutionMode: null,
           cancelledByUser: false,
         }),
       );
@@ -2942,7 +2929,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pausedRequest: null,
         pendingCrossProviderTranscript: null,
         error: null,
-        pendingClaudeExecutionMode: null,
         agentWorkspace: null,
         totalInputTokens: 0,
         totalOutputTokens: 0,
@@ -2976,7 +2962,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     }
     set((s) =>
       applyTabUpdate(s, activeTabId, {
-        ...permissionDefaults(),
         runtimeSessionKey: nextRuntimeSessionKey(),
         pauseState: null,
         turnPhase: null,
@@ -2993,7 +2978,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pendingCrossProviderTranscript: null,
         error: null,
         isStreaming: false,
-        pendingClaudeExecutionMode: null,
         agentWorkspace: null,
         totalInputTokens: 0,
         totalOutputTokens: 0,
@@ -3122,7 +3106,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         totalInputTokens: 0,
         totalOutputTokens: 0,
         pendingResumeChoice: null,
-        pendingClaudeExecutionMode: null,
       }),
     );
   },
@@ -3178,7 +3161,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       tabs: [...s.tabs, newTab],
       activeTabId: id,
       selectedProvider: newTab.provider,
-      ...tabPermissions(newTab, s),
+      ...newTab.modelSelection,
       // Project new tab fields to top-level
       messages: newTab.messages,
       sessionId: newTab.sessionId,
@@ -3303,7 +3286,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           return null;
         const id = nextTabId();
         const metadata = makeDefaultTab(id, source.provider);
-        Object.assign(metadata, tabPermissions(source, state), {
+        Object.assign(metadata, source.modelSelection, {
           title: `${source.title.trim() || "New Chat"} (fork)`,
         });
         const fork = await invoke<TabState>("desktop:chat:fork", {
@@ -3405,7 +3388,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
 
     const id = nextTabId();
     const forkedTab = makeDefaultTab(id, sourceTab.provider);
-    Object.assign(forkedTab, tabPermissions(sourceTab, state));
+    Object.assign(forkedTab, sourceTab.modelSelection);
     forkedTab.title = `${sourceTab.title.trim() || "New Chat"} (fork)`;
     forkedTab.messages = sourceTab.messages
       .slice(0, messageIndex + 1)
@@ -3426,7 +3409,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       tabs: [...discardEmptyNewChats(current.tabs), forkedTab],
       activeTabId: id,
       selectedProvider: forkedTab.provider,
-      ...tabPermissions(forkedTab, current),
+      ...forkedTab.modelSelection,
       messages: forkedTab.messages,
       sessionId: null,
       isStreaming: false,
@@ -3641,7 +3624,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         ),
         activeTabId: newActive.id,
         selectedProvider: newActive.provider,
-        ...tabPermissions(newActive, state),
+        ...newActive.modelSelection,
         // Project new active tab
         messages: newActive.messages,
         sessionId: newActive.sessionId,
@@ -3692,7 +3675,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       ),
       activeTabId: tabId,
       selectedProvider: targetTab.provider,
-      ...tabPermissions(targetTab, state),
+      ...targetTab.modelSelection,
       messages: targetTab.messages,
       sessionId: targetTab.sessionId,
       isStreaming: targetTab.isStreaming,
@@ -3997,7 +3980,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         ...(streaming
           ? {}
           : {
-              pendingClaudeExecutionMode: null,
               cancelledByUser: false,
               ...(tab?.cancelledByUser && !tab.pauseState
                 ? { pendingQuestion: null, retryRequest: null }
@@ -4013,6 +3995,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   },
 
   _recordContextUsage: (tabId, provider, message) => {
+    if (provider === "antigravity") return;
     set((state) => {
       const tab = state.tabs.find((item) => item.id === tabId);
       if (!tab || tab.provider !== provider || !tab.isStreaming) return state;
@@ -4122,7 +4105,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pausedRequest: null,
         pendingResumeChoice: null,
         pendingFileBaseline: null,
-        pendingClaudeExecutionMode: null,
         retryRequest: null,
         pendingQuestion: null,
         pendingReviewDecisions: [],
@@ -4159,7 +4141,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
               ...tab,
               agentWorkspace: null,
               isStreaming: false,
-              pendingClaudeExecutionMode: null,
               cancelledByUser: false,
             }
           : tab,
@@ -4189,9 +4170,6 @@ const projectedChatKeys = [
   "error",
   "totalInputTokens",
   "totalOutputTokens",
-  "selectedClaudeExecutionMode",
-  "selectedCodexExecutionMode",
-  "selectedPiExecutionMode",
   ...modelSelectionKeys,
 ] as const;
 
@@ -4202,7 +4180,7 @@ function projectChatState(
   const tab = state.tabs.find((item) => item.id === tabId);
   return {
     ...state,
-    ...(tab ? tabPermissions(tab, state) : {}),
+    ...(tab ? tab.modelSelection : {}),
     activeTabId: tabId,
     selectedProvider: tab?.provider ?? state.selectedProvider,
     messages: tab?.messages ?? [],

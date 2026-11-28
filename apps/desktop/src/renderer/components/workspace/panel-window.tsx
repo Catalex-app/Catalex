@@ -243,11 +243,7 @@ function PanelContent() {
         ) : session.kind === "chat" ? (
           <ChatWorkspacePane expansion={expansion} />
         ) : (
-          <WorkspacePanel
-            expansion={expansion}
-            className="h-full"
-            data-workspace-panel-screen="true"
-          >
+          <WorkspacePanel expansion={expansion} className="h-full">
             {file?.type === "csv" ? (
               <CsvTable />
             ) : isMarkdownFile(file) ? (

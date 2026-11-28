@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type CSSProperties,
   type MouseEvent,
 } from "react";
 import "./context-badge-list.css";
@@ -276,6 +277,7 @@ export function ContextBadge({
   onPreview,
   onPreviewEnd,
   draftLabel,
+  commentColor,
   tooltip,
 }: {
   context: ChatContextBadge;
@@ -287,6 +289,7 @@ export function ContextBadge({
   onPreview?: () => void;
   onPreviewEnd?: () => void;
   draftLabel?: string | null;
+  commentColor?: string;
   tooltip?: string;
 }) {
   const showPin =
@@ -328,6 +331,11 @@ export function ContextBadge({
       data-selection-chip={ctx.comment || ctx.attachment ? undefined : "true"}
       data-comment-chip={ctx.comment ? "true" : undefined}
       data-selection-pinned={Boolean(pinned)}
+      style={
+        commentColor
+          ? ({ "--comment-chip-color": commentColor } as CSSProperties)
+          : undefined
+      }
       onMouseDown={(event) => {
         if (ctx.comment) event.preventDefault();
       }}
@@ -356,7 +364,9 @@ export function ContextBadge({
           : ctx.comment
             ? ctx.comment.agent
               ? "bg-[#7252b5] text-white hover:bg-[#62439e]"
-              : "bg-[#eab308] text-white hover:bg-[#d6a207]"
+              : commentColor
+                ? "bg-[var(--comment-chip-color)] text-white hover:bg-[color-mix(in_srgb,var(--comment-chip-color)_92%,black)]"
+                : "bg-[#eab308] text-white hover:bg-[#d6a207]"
             : "bg-muted text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/40 dark:hover:text-blue-300",
       )}
       title={

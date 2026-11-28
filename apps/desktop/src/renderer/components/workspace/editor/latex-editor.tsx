@@ -49,10 +49,13 @@ import {
   clearCommentDraftHistory,
   type CommentHistoryScope,
 } from "./comment-draft-history";
-import { getActiveComment } from "./active-comment";
+import { getActiveComment, setActiveComment } from "./active-comment";
 import { attachCommentToChat } from "@/lib/comment-chat-context";
 import { captureProposedDraft } from "@/lib/chat-context";
-import { isReferencePanelWindow } from "@/lib/panel-window-runtime";
+import {
+  getPanelWindowSession,
+  isReferencePanelWindow,
+} from "@/lib/panel-window-runtime";
 import {
   commentChangeTransaction,
   commentHistoryEffect,
@@ -71,6 +74,12 @@ import {
   isNavigationScrolling,
 } from "@/lib/navigation-scroll";
 import { scrollToEditorPosition } from "./editor-navigation";
+import {
+  captureEditorScroll,
+  editorViewportCenter,
+  restoreEditorPosition,
+  type EditorScrollPosition,
+} from "../reading-position";
 import {
   diagnosticChatMode,
   type DiagnosticChatIssue,
@@ -110,6 +119,7 @@ import {
   EditorSelection,
   Prec,
   RangeSetBuilder,
+  StateField,
   Transaction,
   type Extension,
 } from "@codemirror/state";
@@ -162,6 +172,7 @@ import {
   type ProposedChange,
 } from "@/stores/proposed-changes-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useHistoryStore, type FileDiff } from "@/stores/history-store";
 import { type CompileDiagnostic } from "@/lib/latex-compiler";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -176,7 +187,12 @@ import {
   type LatexBlockFormat,
   type LatexInlineFormat,
 } from "./latex-editor-header";
-import { SelectionToolbar, type ToolbarAction } from "./selection-toolbar";
+import {
+  CommentSelectionToolbar,
+  SelectionToolbar,
+  type ToolbarAction,
+} from "./selection-toolbar";
+import { storedCommentColor, type CommentColor } from "@/lib/comment-colors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -215,6 +231,7 @@ import {
   PdfPreview,
   type PdfLayoutTarget,
 } from "@/components/workspace/preview/pdf-preview";
+import type { PdfReadingAnchorControl } from "@/components/workspace/preview/pdf-reading-anchor";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { createLogger } from "@/lib/debug/logger";
 import { isMarkdownFile } from "@/lib/markdown";
@@ -225,6 +242,8 @@ import {
   createEditorFontSizeTheme,
   createEditorLanguageExtension,
   createEditorSurfaceExtensions,
+  editorDiffExtensions,
+  editorSelectionTheme,
   type EditorResolvedTheme,
 } from "./editor-appearance";
 import { MERGE_PREVIEW_REFRESH_EVENT } from "@/lib/workspace-events";
@@ -243,6 +262,10 @@ import {
   isInlineCommentRangeAllowed,
   commentsAfterEditorUpdate,
   normalizeInlineCommentRange,
+  beginCommentEdit,
+  isCommentHighlight,
+  isNewCommentDraft,
+  saveCommentText,
   type InlineEditorComment,
 } from "./inline-comments";
 import {
@@ -549,12 +572,26 @@ function centerInlineCommentCard(view: EditorView, commentId: string): boolean {
   return true;
 }
 
+const searchSelection = Annotation.define<boolean>();
+// Keep the selection's origin when the editor regains focus without a new selection.
+const searchSelectionField = StateField.define<boolean>({
+  create: () => false,
+  update(previous, transaction) {
+    if (!transaction.selection) return previous;
+    return (
+      transaction.annotation(searchSelection) === true ||
+      transaction.isUserEvent("input.replace")
+    );
+  },
+});
+
 function selectSearchMatch(
   view: EditorView,
   match: { from: number; to: number },
 ) {
   view.dispatch({
     selection: { anchor: match.from, head: match.to },
+    annotations: searchSelection.of(true),
   });
   scrollSearchFocusIntoView(view, match.from);
 }
@@ -774,6 +811,7 @@ function createSelectionReactivationGuard(): Extension {
         const target = event.target;
         if (
           this.view.hasFocus ||
+          this.view.state.field(searchSelectionField) ||
           !this.view.state.selection.ranges.some((range) => !range.empty) ||
           event.button !== 0 ||
           event.shiftKey ||
@@ -926,13 +964,6 @@ const editorInteractionTheme = EditorView.theme({
     boxShadow:
       "0 0 0 1px rgba(59, 130, 246, 0.7), inset 0 -1px 0 rgba(59, 130, 246, 0.45)",
   },
-  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
-    backgroundColor: "rgba(118, 186, 247, 0.44) !important",
-  },
-  "&:not(.cm-focused) > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
-    {
-      backgroundColor: "rgba(225, 227, 231, 0.55) !important",
-    },
   ".cm-activeLine, .cm-activeLineGutter": {
     backgroundColor: "transparent !important",
   },
@@ -941,33 +972,6 @@ const editorInteractionTheme = EditorView.theme({
   },
   ".cm-content ::-moz-selection": {
     backgroundColor: "transparent !important",
-  },
-  // Original-text widgets use native selection, unlike the editable document's
-  // CodeMirror selection layer. Do not hide their browser selection highlight.
-  ".cm-deletedLine::selection, .cm-deletedLine ::selection": {
-    backgroundColor: "rgba(118, 186, 247, 0.44) !important",
-  },
-  ".cm-deletedLine::-moz-selection, .cm-deletedLine ::-moz-selection": {
-    backgroundColor: "rgba(118, 186, 247, 0.44) !important",
-  },
-  ".cm-changedLine": {
-    backgroundColor: "rgba(34, 197, 94, 0.08) !important",
-  },
-  ".cm-deletedChunk": {
-    backgroundColor: "rgba(239, 68, 68, 0.12) !important",
-    paddingLeft: "6px",
-    position: "relative",
-  },
-  ".cm-insertedLine": {
-    backgroundColor: "rgba(34, 197, 94, 0.15) !important",
-  },
-  ".cm-deletedLine": {
-    userSelect: "text",
-    WebkitUserSelect: "text",
-    backgroundColor: "rgba(239, 68, 68, 0.15) !important",
-  },
-  ".cm-changedText": {
-    backgroundColor: "rgba(34, 197, 94, 0.25) !important",
   },
   ".cm-chunkButtons, .cm-deletedChunk .cm-chunkButtons": {
     position: "absolute",
@@ -996,53 +1000,12 @@ const editorInteractionTheme = EditorView.theme({
     backgroundColor: "#ef4444",
     order: "-1",
   },
-  "&.cm-gitConflictMerge .cm-changedLine": {
-    backgroundColor: "rgba(139, 92, 246, 0.08) !important",
-  },
-  "&.cm-gitConflictMerge .cm-deletedChunk": {
-    backgroundColor: "rgba(59, 130, 246, 0.10) !important",
-  },
-  "&.cm-gitConflictMerge .cm-insertedLine": {
-    backgroundColor: "rgba(139, 92, 246, 0.15) !important",
-  },
-  "&.cm-gitConflictMerge .cm-deletedLine:not(.cm-threeWayAncestorLine)": {
-    backgroundColor: "rgba(59, 130, 246, 0.15) !important",
-  },
-  "&.cm-gitConflictMerge .cm-changedText": {
-    backgroundColor: "rgba(139, 92, 246, 0.25) !important",
-  },
-  "&.cm-gitConflictMerge .cm-deletedText": {
-    backgroundColor: "rgba(59, 130, 246, 0.25) !important",
-  },
-  "&.cm-gitConflictMerge .cm-deletedLineGutter": {
-    backgroundColor: "#2563eb !important",
-  },
-  "&.cm-gitConflictMerge .cm-changedLineGutter": {
-    backgroundColor: "#7c3aed !important",
-  },
   "&.cm-gitConflictMerge .cm-chunkButtons button[name=accept]": {
     backgroundColor: "#7c3aed",
   },
   "&.cm-gitConflictMerge .cm-chunkButtons button[name=reject]": {
     backgroundColor: "#2563eb",
     order: "-1",
-  },
-  ".cm-changeGutter": {
-    paddingLeft: "0",
-    width: "4px",
-    minWidth: "4px",
-    marginRight: "2px",
-  },
-  // Merge's widget markers and Git's line markers share one visual lane.
-  ".cm-gitChangeGutter ~ .cm-changeGutter": {
-    marginLeft: "-6px",
-  },
-  ".cm-changedLineGutter": { backgroundColor: "#22c55e" },
-  ".cm-deletedLineGutter": { backgroundColor: "#ef4444" },
-  ".cm-gitChangeGutter": {
-    width: "4px",
-    minWidth: "4px",
-    marginRight: "2px",
   },
   ".cm-gitLineAdd": {
     backgroundColor: "#22c55e !important",
@@ -1138,13 +1101,15 @@ const editorInteractionTheme = EditorView.theme({
   },
 });
 
-interface CachedEditorState {
+interface CachedEditorState extends EditorScrollPosition {
   document?: string;
   history?: Extension;
   review?: {
     change: EditorMergeChange;
     original: string;
     baseline: EditorHistorySnapshot;
+    needsCenter: boolean;
+    editedDraft: boolean;
     threeWayRegions?: readonly ThreeWayRegion[];
     threeWaySelections?: Readonly<
       Record<number, "ancestor" | "current" | "agent">
@@ -1153,9 +1118,6 @@ interface CachedEditorState {
   compilerDiagnostics?: CompilerMarkerSnapshot;
   cursor: number;
   reviewViewport?: ReviewViewport;
-  scrollTop: number;
-  topLineFrom: number;
-  topLineOffset: number;
 }
 
 /** Session-only editor state, isolated by project, draft workspace, and file. */
@@ -1181,19 +1143,15 @@ window.addEventListener(COMMENT_PATHS_CHANGED_EVENT, (event) => {
 });
 
 function captureEditorState(view: EditorView): CachedEditorState {
-  const scrollTop = view.scrollDOM.scrollTop;
-  const topBlock = view.lineBlockAtHeight(scrollTop);
   return {
     cursor: view.state.selection.main.head,
-    scrollTop,
-    topLineFrom: topBlock.from,
-    topLineOffset: scrollTop - topBlock.top,
+    ...captureEditorScroll(view),
   };
 }
 
 function restoreEditorScroll(
   view: EditorView,
-  cached: CachedEditorState,
+  cached: EditorScrollPosition & { reviewViewport?: ReviewViewport },
 ): void {
   if (cached.reviewViewport) {
     restoreReviewViewport(view, cached.reviewViewport);
@@ -1218,6 +1176,7 @@ interface LatexEditorProps {
   searchAvailable?: boolean;
   layoutAnimating?: boolean;
   layoutTarget?: PdfLayoutTarget;
+  pdfAnchorRef?: React.RefObject<PdfReadingAnchorControl | null>;
   expansion?: WorkspacePanelExpansion;
   fileConflict?: ConflictFile | null;
   currentConflictContent?: ReactNode;
@@ -1235,6 +1194,7 @@ interface LatexEditorProps {
   outlineTrackingEnabled?: boolean;
   scrollSyncTarget?: { id: number; position: number } | null;
   onScrollPositionChange?: (position: number) => void;
+  onLocateInPreview?: () => void;
 }
 
 function sendDiagnosticToChat(view: EditorView, issues: DiagnosticChatIssue[]) {
@@ -1262,10 +1222,43 @@ function sendDiagnosticToChat(view: EditorView, issues: DiagnosticChatIssue[]) {
     );
 }
 
+function editorSelectionToolbarAnchor(
+  view: EditorView,
+  start: number,
+  end: number,
+) {
+  const viewport = view.scrollDOM.getBoundingClientRect();
+  const top = Math.max(0, viewport.top);
+  const bottom = Math.min(window.innerHeight, viewport.bottom);
+  if (bottom <= top) return null;
+  const length = view.state.doc.length;
+  const from = Math.max(0, Math.min(start, end, length));
+  const last = Math.max(from, Math.min(length, Math.max(start, end)) - 1);
+  // CodeMirror may virtualize one of the endpoints.
+  const selectionTop =
+    view.coordsAtPos(from)?.top ??
+    view.documentTop + view.lineBlockAt(from).top;
+  const selectionBottom =
+    view.coordsAtPos(last)?.bottom ??
+    view.documentTop + view.lineBlockAt(last).bottom;
+  if (selectionBottom <= top || selectionTop >= bottom) return null;
+  return {
+    top: selectionTop,
+    left: view.contentDOM.getBoundingClientRect().left - 42 - 2,
+    bounds: {
+      top: top + 8,
+      bottom: bottom - 8,
+      left: 8,
+      right: window.innerWidth - 8,
+    },
+  };
+}
+
 export function LatexEditor({
   searchAvailable = true,
   layoutAnimating = false,
   layoutTarget,
+  pdfAnchorRef,
   expansion,
   fileConflict = null,
   currentConflictContent,
@@ -1283,6 +1276,7 @@ export function LatexEditor({
   outlineTrackingEnabled = true,
   scrollSyncTarget = null,
   onScrollPositionChange,
+  onLocateInPreview,
 }: LatexEditorProps = {}) {
   const selectionAiEnabled =
     requestedSelectionAiEnabled && !isReferencePanelWindow();
@@ -1298,12 +1292,14 @@ export function LatexEditor({
   outlineTrackingEnabledRef.current = outlineTrackingEnabled;
   const scrollSyncEnabledRef = useRef(scrollSyncEnabled);
   const onScrollPositionChangeRef = useRef(onScrollPositionChange);
+  const onLocateInPreviewRef = useRef(onLocateInPreview);
   const scrollSyncFrameRef = useRef<number | null>(null);
   const ignoreScrollSyncUntilRef = useRef(0);
   const lastScrollSyncPositionRef = useRef<number | null>(null);
 
   scrollSyncEnabledRef.current = scrollSyncEnabled && !scrollSyncPaused;
   onScrollPositionChangeRef.current = onScrollPositionChange;
+  onLocateInPreviewRef.current = onLocateInPreview;
 
   const navigateSearchMatch = useCallback(
     (view: EditorView, match: { from: number; to: number }) => {
@@ -1647,6 +1643,7 @@ export function LatexEditor({
   const selectionChipPreviewCompartmentRef = useRef(new Compartment());
   const isMergeActiveRef = useRef(false);
   const pendingChangeRef = useRef<EditorMergeChange | null>(null);
+  const editedDraftRef = useRef(false);
   const pendingHistoryRef = useRef<EditorHistorySnapshot | null>(null);
   const reviewViewportRef = useRef<ReviewViewport | null>(null);
   const editorCacheKey = JSON.stringify([
@@ -1671,6 +1668,7 @@ export function LatexEditor({
     (view: EditorView) => boolean
   >(() => false);
   const mergeAutoCenterTokenRef = useRef(0);
+  const proposalNeedsCenterRef = useRef(false);
   const handleKeepAllRef = useRef<() => void>(() => {});
   const handleUndoAllRef = useRef<() => void>(() => {});
   const diagnosticsRef = useRef<DiagnosticItem[]>([]);
@@ -1779,6 +1777,13 @@ export function LatexEditor({
   useLayoutEffect(() => {
     searchAvailableRef.current = searchAvailable;
   }, [searchAvailable]);
+  const focusSearchInput = useCallback(() => {
+    const input = searchPanelRef.current?.querySelector<HTMLInputElement>(
+      'input[aria-label="Search"]',
+    );
+    input?.focus({ preventScroll: true });
+    input?.select();
+  }, []);
   const openSearch = useCallback(
     (showReplace = false, seedFindText?: string) => {
       if (!searchAvailableRef.current) return;
@@ -1786,11 +1791,7 @@ export function LatexEditor({
         if (showReplace) {
           setSearchState((previous) => ({ ...previous, showReplace: true }));
         }
-        const input = searchPanelRef.current?.querySelector<HTMLInputElement>(
-          'input[aria-label="Search"]',
-        );
-        input?.focus();
-        input?.select();
+        focusSearchInput();
         return;
       }
       const view = viewRef.current;
@@ -1831,7 +1832,13 @@ export function LatexEditor({
         findHistoryDraftRef.current = "";
       }
     },
-    [panelsProjectKey, requestDrawerCollapse, setEditorInfoBar, showSidecarUi],
+    [
+      focusSearchInput,
+      panelsProjectKey,
+      requestDrawerCollapse,
+      setEditorInfoBar,
+      showSidecarUi,
+    ],
   );
 
   const closeSearch = useCallback(() => {
@@ -2564,6 +2571,10 @@ export function LatexEditor({
     if (!view) return;
     const chunks = getReviewRanges(view.state);
     if (index < 0 || index >= chunks.length) return;
+    if (pendingChangeRef.current?.source === "proposal") {
+      proposalNeedsCenterRef.current = false;
+      mergeAutoCenterTokenRef.current += 1;
+    }
     const chunk = chunks[index];
     view.dispatch({
       selection: { anchor: chunk.fromB },
@@ -2572,50 +2583,56 @@ export function LatexEditor({
     view.focus();
   };
 
-  const centerFirstMergeChunkAfterLayout = useCallback((view: EditorView) => {
-    const token = ++mergeAutoCenterTokenRef.current;
-    let attempts = 0;
-    const maxAttempts = 10;
+  const centerFirstMergeChunkAfterLayout = useCallback(
+    (view: EditorView, proposal = false) => {
+      const token = ++mergeAutoCenterTokenRef.current;
+      let attempts = 0;
+      const maxAttempts = 10;
 
-    const schedule = () => {
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(center);
-      });
-    };
+      const schedule = () => {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(center);
+        });
+      };
 
-    const center = () => {
-      if (mergeAutoCenterTokenRef.current !== token) return;
-      if (!isMergeActiveRef.current || viewRef.current !== view) return;
-      const focused = document.activeElement;
-      if (
-        focused instanceof Element &&
-        !view.dom.contains(focused) &&
-        focused.closest("input, textarea, [contenteditable='true']")
-      )
-        return;
+      const center = () => {
+        if (mergeAutoCenterTokenRef.current !== token) return;
+        if (!isMergeActiveRef.current || viewRef.current !== view) return;
+        const focused = view.dom.ownerDocument.activeElement;
+        const keepInputFocus =
+          focused instanceof Element &&
+          !view.dom.contains(focused) &&
+          !!focused.closest("input, textarea, [contenteditable='true']");
+        if (keepInputFocus && !proposal) return;
 
-      const firstChunk = getReviewRanges(view.state)[0];
-      if (!firstChunk) {
+        const firstChunk = getReviewRanges(view.state)[0];
+        if (!firstChunk) {
+          attempts += 1;
+          if (attempts < maxAttempts) schedule();
+          return;
+        }
+
+        if (proposal && proposalNeedsCenterRef.current) {
+          proposalNeedsCenterRef.current = false;
+          cancelReviewViewport(view);
+        }
+        const anchor = firstChunk.fromB;
+        view.dispatch({
+          selection: { anchor },
+          effects: EditorView.scrollIntoView(anchor, {
+            y: "center",
+          }),
+        });
+        if (!keepInputFocus) view.focus();
+
         attempts += 1;
-        if (attempts < maxAttempts) schedule();
-        return;
-      }
+        if (attempts < 2) schedule();
+      };
 
-      const anchor = firstChunk.fromB;
-      view.dispatch({
-        selection: { anchor },
-        effects: EditorView.scrollIntoView(anchor, {
-          y: "center",
-        }),
-      });
-      view.focus();
-
-      attempts += 1;
-      if (attempts < 2) schedule();
-    };
-
-    schedule();
-  }, []);
+      schedule();
+    },
+    [],
+  );
 
   useEffect(() => {
     const view = viewRef.current;
@@ -2702,7 +2719,8 @@ export function LatexEditor({
       // Chat shares the drawer host with the editor. Scope shortcuts to the
       // actual editor/search controls, not their common workspace ancestor.
       const inEditor = viewRef.current?.dom.contains(target);
-      const inSearch = searchPanelRef.current?.contains(target);
+      const inSearch =
+        isSearchOpenRef.current && searchPanelRef.current?.contains(target);
       if (!inEditor && !inSearch) return;
       if (e.key === "f") {
         e.preventDefault();
@@ -2999,6 +3017,7 @@ export function LatexEditor({
               ),
             }));
           } else {
+            editedDraftRef.current = true;
             useDocumentStore
               .getState()
               .updateFileContent(
@@ -3210,9 +3229,15 @@ export function LatexEditor({
 
         // Compute toolbar position below the selection end
         // Skip toolbar for "select all" (Cmd+A) to avoid overlay issues
-        const isSelectAll = from === 0 && to === update.state.doc.length;
-        if (from !== to && !isSelectAll) {
+        const hasSelection =
+          from !== to && (from !== 0 || to !== update.state.doc.length);
+        if (hasSelection) {
           setSelectionRange({ start: from, end: to });
+        }
+        if (update.state.field(searchSelectionField)) {
+          toolbarStickyRef.current = false;
+          setSelectionCoords(null);
+        } else if (hasSelection) {
           const startCoords = update.view.coordsAtPos(from);
           const endCoords = update.view.coordsAtPos(to);
           if (endCoords && startCoords) {
@@ -3478,6 +3503,7 @@ export function LatexEditor({
           createEditorFontSizeTheme(editorFontSize),
         ),
         search(),
+        searchSelectionField,
         selectionHighlightsCompartmentRef.current.of(
           createSelectionCaseAwareHighlights(isSearchOpen, isSearchOpen),
         ),
@@ -3494,6 +3520,7 @@ export function LatexEditor({
         createEditorSurfaceExtensions(),
         scrollPastEnd(),
         editorInteractionTheme,
+        editorSelectionTheme,
       ],
     });
 
@@ -3514,11 +3541,25 @@ export function LatexEditor({
       !view.state.readOnly && view.state.facet(EditorView.editable),
     );
     setEditorReadyRevision((revision) => revision + 1);
-    // Initial review centering must yield to a user's text-selection gesture.
-    const stopMergeAutoCenter = () => {
+    // Initial review centering must yield to manual editor navigation.
+    const stopMergeAutoCenter = (event: Event) => {
+      if (
+        event.type !== "pointerdown" &&
+        pendingChangeRef.current?.source !== "proposal"
+      )
+        return;
       mergeAutoCenterTokenRef.current += 1;
+      proposalNeedsCenterRef.current = false;
     };
-    view.dom.addEventListener("pointerdown", stopMergeAutoCenter, true);
+    const reviewNavigationEvents = [
+      "pointerdown",
+      "wheel",
+      "touchstart",
+      "keydown",
+    ];
+    for (const event of reviewNavigationEvents) {
+      view.dom.addEventListener(event, stopMergeAutoCenter, true);
+    }
 
     let outlineScrollFrame: number | null = null;
     let outlineClickOwnsHighlight = false;
@@ -3571,6 +3612,23 @@ export function LatexEditor({
         store.setCursorPosition(view.state.selection.main.head);
     };
     view.contentDOM.addEventListener("click", handleOutlineClick);
+    const handleLocateDoubleClick = (event: MouseEvent) => {
+      const locate = onLocateInPreviewRef.current;
+      const target = event.target;
+      if (
+        !locate ||
+        isMergeActiveRef.current ||
+        view.state.selection.main.empty ||
+        !(target instanceof Element) ||
+        !target.closest(".cm-line") ||
+        target.closest(
+          '.cm-inlineCommentCard, button, a, input, textarea, [role="button"], [contenteditable="false"]',
+        )
+      )
+        return;
+      locate();
+    };
+    view.contentDOM.addEventListener("dblclick", handleLocateDoubleClick);
     const resumeOutlineScroll = () => {
       ignoreScrollSyncUntilRef.current = 0;
       outlineClickOwnsHighlight = false;
@@ -3609,24 +3667,33 @@ export function LatexEditor({
         }
         const { scrollTop, scrollHeight, clientHeight } = view.scrollDOM;
         const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
-        const position =
-          scrollTop <= 1
-            ? 0
-            : maxScrollTop - scrollTop <= 1
-              ? view.state.doc.length
-              : Math.min(
-                  view.state.doc.length,
-                  view.posAtCoords(
-                    {
-                      x: view.contentDOM.getBoundingClientRect().left + 8,
-                      y:
-                        view.scrollDOM.getBoundingClientRect().top +
-                        clientHeight / 2,
-                    },
-                    false,
-                  ) ??
-                    view.lineBlockAtHeight(scrollTop + clientHeight / 2).from,
-                );
+        let position = 0;
+        if (scrollTop > 1) {
+          if (maxScrollTop - scrollTop <= 1) {
+            position = view.state.doc.length;
+          } else {
+            let offset: number | null = null;
+            try {
+              offset = view.posAtCoords(
+                {
+                  x: view.contentDOM.getBoundingClientRect().left + 8,
+                  y:
+                    view.scrollDOM.getBoundingClientRect().top +
+                    clientHeight / 2,
+                },
+                false,
+              );
+            } catch (error) {
+              // A viewport change can leave CodeMirror's rendered line missing
+              // during the coordinate lookup. The line map still has its location.
+              if (!(error instanceof TypeError)) throw error;
+            }
+            position = Math.min(
+              view.state.doc.length,
+              offset ?? editorViewportCenter(view),
+            );
+          }
+        }
         if (lastScrollSyncPositionRef.current === position) return;
         lastScrollSyncPositionRef.current = position;
         onScrollPositionChangeRef.current?.(position);
@@ -3638,6 +3705,19 @@ export function LatexEditor({
 
     // Restore per-file cursor + viewport from cache
     const cached = editorStateCache.get(editorCacheKey);
+    const panel = getPanelWindowSession();
+    const initialScroll =
+      panel?.fileId === activeFileId ? panel.initialScroll : undefined;
+    if (initialScroll?.editor) {
+      const position = initialScroll.editor;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (viewRef.current !== view) return;
+          delete initialScroll.editor;
+          restoreEditorPosition(view, position, true);
+        });
+      });
+    }
     if (
       cached?.document === currentContent &&
       cached.history &&
@@ -3707,7 +3787,9 @@ export function LatexEditor({
     return () => {
       window.removeEventListener(COMMENT_PATHS_CHANGED_EVENT, moved);
       cancelNavigationScroll(view.scrollDOM);
-      view.dom.removeEventListener("pointerdown", stopMergeAutoCenter, true);
+      for (const event of reviewNavigationEvents) {
+        view.dom.removeEventListener(event, stopMergeAutoCenter, true);
+      }
       // Save per-file cursor + viewport before destroying.
       const markers = view.state.field(compileDiagnosticField, false);
       editorStateCache.set(retainedCacheKey, {
@@ -3728,6 +3810,8 @@ export function LatexEditor({
                 change: pendingChangeRef.current,
                 original: getOriginalDoc(view.state).toString(),
                 baseline: pendingHistoryRef.current,
+                needsCenter: proposalNeedsCenterRef.current,
+                editedDraft: editedDraftRef.current,
                 threeWayRegions: getThreeWayRegions(view.state),
                 threeWaySelections: getThreeWaySelections(view.state),
               }
@@ -3738,6 +3822,7 @@ export function LatexEditor({
       });
       view.scrollDOM.removeEventListener("scroll", handleOutlineScroll);
       view.contentDOM.removeEventListener("click", handleOutlineClick);
+      view.contentDOM.removeEventListener("dblclick", handleLocateDoubleClick);
       view.scrollDOM.removeEventListener("wheel", handleOutlineWheel);
       view.scrollDOM.removeEventListener("touchmove", resumeOutlineScroll);
       view.scrollDOM.removeEventListener("pointerdown", handleOutlineScrollbar);
@@ -3753,6 +3838,7 @@ export function LatexEditor({
         viewRef.current = null;
         setIsTextEditorEditable(false);
         isMergeActiveRef.current = false;
+        proposalNeedsCenterRef.current = false;
         pendingChangeRef.current = null;
         pendingHistoryRef.current = null;
       }
@@ -4002,6 +4088,19 @@ export function LatexEditor({
       pendingId: pendingChangeRef.current?.id,
     });
     if (!view || !isTextFile) return;
+    const savedEdits = activeMergeChange?.workspaceSessionId
+      ? useAgentReviewQueueStore
+          .getState()
+          .entries.find(
+            ({ session }) =>
+              session.sessionId === activeMergeChange.workspaceSessionId,
+          )?.editedContents
+      : undefined;
+    const hasSavedDraftEdit = Boolean(
+      activeMergeChange &&
+        savedEdits &&
+        Object.prototype.hasOwnProperty.call(savedEdits, activeMergeChange.id),
+    );
 
     if (activeMergeChange && !isMergeActiveRef.current) {
       // Activate merge view: load newContent + enable merge extension in ONE atomic dispatch
@@ -4054,6 +4153,8 @@ export function LatexEditor({
               activeMergeChange.filePath
             ] ?? [],
           );
+      editedDraftRef.current =
+        hasSavedDraftEdit || Boolean(resumeReview && savedReview.editedDraft);
       pendingChangeRef.current = activeMergeChange;
       reviewViewportRef.current = null;
       clearSelectionUiState();
@@ -4067,9 +4168,14 @@ export function LatexEditor({
               ? cached.document!
               : activeMergeChange.newContent,
           },
-          selection: { anchor: 0 },
+          selection: {
+            anchor: resumeReview
+              ? Math.min(cached.cursor, cached.document!.length)
+              : 0,
+          },
           effects: [
             mergeCompartmentRef.current.reconfigure([
+              editorDiffExtensions,
               unifiedMergeView({
                 original: resumeReview
                   ? savedReview.original
@@ -4131,7 +4237,12 @@ export function LatexEditor({
           });
         }
         log.debug("merge view activated successfully");
-        centerFirstMergeChunkAfterLayout(view);
+        if (activeMergeChange.source === "proposal") {
+          proposalNeedsCenterRef.current =
+            !resumeReview || savedReview.needsCenter;
+        } else {
+          centerFirstMergeChunkAfterLayout(view);
+        }
       } catch (err) {
         log.error("failed to activate merge view", { error: String(err) });
         isMergeActiveRef.current = false;
@@ -4155,6 +4266,22 @@ export function LatexEditor({
       log.debug(
         `UPDATING merge view (stacked edit) for: ${activeMergeChange.filePath}`,
       );
+      const previous = pendingChangeRef.current;
+      const newProposal =
+        activeMergeChange.source === "proposal" &&
+        (previous?.id !== activeMergeChange.id ||
+          previous.workspaceSessionId !==
+            activeMergeChange.workspaceSessionId ||
+          (previous.newContent !== activeMergeChange.newContent &&
+            (!activeMergeChange.proposalRevision ||
+              previous.proposalRevision !==
+                activeMergeChange.proposalRevision)));
+      editedDraftRef.current =
+        hasSavedDraftEdit ||
+        (previous?.id === activeMergeChange.id &&
+          previous.workspaceSessionId ===
+            activeMergeChange.workspaceSessionId &&
+          editedDraftRef.current);
       pendingChangeRef.current = activeMergeChange;
       clearSelectionUiState();
       try {
@@ -4168,6 +4295,7 @@ export function LatexEditor({
           selection: { anchor: 0 },
           effects: [
             mergeCompartmentRef.current.reconfigure([
+              editorDiffExtensions,
               unifiedMergeView({
                 original: activeMergeChange.oldContent,
                 highlightChanges: true,
@@ -4218,6 +4346,7 @@ export function LatexEditor({
               ),
             ),
           });
+          if (newProposal) proposalNeedsCenterRef.current = true;
         }
         log.debug("merge view updated successfully (stacked edit)");
       } catch (err) {
@@ -4244,6 +4373,7 @@ export function LatexEditor({
         effects: mergeCompartmentRef.current.reconfigure([]),
       });
       isMergeActiveRef.current = false;
+      proposalNeedsCenterRef.current = false;
       if (historySnapshot) {
         view.dispatch({
           effects: historyCompartmentRef.current.reconfigure(
@@ -4260,6 +4390,27 @@ export function LatexEditor({
     clearSelectionUiState,
     editorReadyRevision,
     isTextFile,
+  ]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (
+      !view ||
+      !proposalNeedsCenterRef.current ||
+      !searchAvailable ||
+      layoutAnimating
+    )
+      return;
+    centerFirstMergeChunkAfterLayout(view, true);
+    return () => {
+      mergeAutoCenterTokenRef.current += 1;
+    };
+  }, [
+    activeMergeChange,
+    centerFirstMergeChunkAfterLayout,
+    editorReadyRevision,
+    layoutAnimating,
+    searchAvailable,
   ]);
 
   // A review can be visible in several windows. Mirror its live draft and
@@ -4281,14 +4432,21 @@ export function LatexEditor({
     const baseline =
       activeMergeChange.reviewedContent ?? activeMergeChange.oldContent;
     const content = view.state.doc.toString();
-    // A deleted file has a source-text placeholder in the document tree until
-    // review settles. Its untouched proposed document is still empty.
-    const draftContent =
-      activeMergeChange.workspaceChangeKind === "deleted" &&
+    // Untouched draft buffers can hold the raw agent file, or the source-text
+    // placeholder for a deletion. The merge view has its own proposed text
+    // for both cases, including nonconflicting source edits in a three-way review.
+    const buffer = normalizeDocumentText(activeFileContent);
+    const rawDraft = activeFileChange?.newContent;
+    const hasRawDraft =
+      !editedDraftRef.current &&
       !activeFile?.isDirty &&
-      activeFileContent === activeMergeChange.oldContent
-        ? activeMergeChange.newContent
-        : activeFileContent;
+      ((activeMergeChange.conflictContents &&
+        !activeMergeChange.resolvedConflict &&
+        rawDraft !== undefined &&
+        buffer === normalizeDocumentText(rawDraft)) ||
+        (activeMergeChange.workspaceChangeKind === "deleted" &&
+          buffer === normalizeDocumentText(activeMergeChange.oldContent)));
+    const draftContent = hasRawDraft ? activeMergeChange.newContent : buffer;
     if (content === draftContent && original === baseline) return;
     view.dispatch({
       changes: createDocumentChangeSet(content, draftContent),
@@ -4306,6 +4464,7 @@ export function LatexEditor({
   }, [
     activeFileContent,
     activeFile?.isDirty,
+    activeFileChange?.newContent,
     activeMergeChange,
     editorReadyRevision,
   ]);
@@ -4313,6 +4472,10 @@ export function LatexEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view || jumpToPosition === null) return;
+    if (pendingChangeRef.current?.source === "proposal") {
+      proposalNeedsCenterRef.current = false;
+      mergeAutoCenterTokenRef.current += 1;
+    }
     if (scrollSyncEnabled) {
       lastScrollSyncPositionRef.current = jumpToPosition;
       ignoreScrollSyncUntilRef.current = performance.now() + 250;
@@ -4455,39 +4618,13 @@ export function LatexEditor({
 
   const getToolbarAnchor = useCallback(() => {
     const view = viewRef.current;
-    if (!view || !selectionRange) return null;
-    const bounds = view.scrollDOM.getBoundingClientRect();
-    const topEdge = Math.max(0, bounds.top);
-    const bottomEdge = Math.min(window.innerHeight, bounds.bottom);
-    if (bottomEdge <= topEdge) return null;
-    const { doc } = view.state;
-    const from = Math.max(
-      0,
-      Math.min(selectionRange.start, selectionRange.end, doc.length),
+    if (!view || !selectionRange || selectionRange.start === selectionRange.end)
+      return null;
+    return editorSelectionToolbarAnchor(
+      view,
+      selectionRange.start,
+      selectionRange.end,
     );
-    const to = Math.min(
-      doc.length,
-      Math.max(selectionRange.start, selectionRange.end),
-    );
-    if (from >= to) return null;
-    const start = view.coordsAtPos(from);
-    const end = view.coordsAtPos(to - 1);
-    // CodeMirror may not render an endpoint far outside its virtual viewport.
-    const selectionTop =
-      start?.top ?? view.documentTop + view.lineBlockAt(from).top;
-    const selectionBottom =
-      end?.bottom ?? view.documentTop + view.lineBlockAt(to - 1).bottom;
-    if (selectionBottom <= topEdge || selectionTop >= bottomEdge) return null;
-    return {
-      top: selectionTop,
-      left: view.contentDOM.getBoundingClientRect().left - 42 - 2,
-      bounds: {
-        top: topEdge + 8,
-        bottom: bottomEdge - 8,
-        left: 8,
-        right: window.innerWidth - 8,
-      },
-    };
   }, [selectionRange]);
 
   useEffect(() => {
@@ -4499,7 +4636,12 @@ export function LatexEditor({
     )
       return;
     const view = viewRef.current;
-    if (!view?.hasFocus || selectionRange.start === selectionRange.end) return;
+    if (
+      !view?.hasFocus ||
+      view.state.field(searchSelectionField) ||
+      selectionRange.start === selectionRange.end
+    )
+      return;
     const from = Math.max(
       0,
       Math.min(selectionRange.start, view.state.doc.length),
@@ -4553,78 +4695,90 @@ export function LatexEditor({
     [agentWorkspaceRoot, displayComments, inlineCommentsLoaded],
   );
 
-  const openCommentForSelection = useCallback(() => {
-    if (
-      !inlineCommentsLoaded ||
-      !useSettingsStore.getState().displayComments ||
-      agentWorkspaceRoot ||
-      isMergeActiveRef.current ||
-      !activeFile?.content
-    )
-      return;
-    const view = viewRef.current;
-    const liveSelection = view?.state.selection.main;
-    const selectionStart =
-      liveSelection && !liveSelection.empty
-        ? liveSelection.from
-        : selectionRange?.start;
-    const selectionEnd =
-      liveSelection && !liveSelection.empty
-        ? liveSelection.to
-        : selectionRange?.end;
-    if (selectionStart === undefined || selectionEnd === undefined) return;
+  const openCommentForSelection = useCallback(
+    (highlightColor?: CommentColor) => {
+      if (
+        !inlineCommentsLoaded ||
+        !useSettingsStore.getState().displayComments ||
+        agentWorkspaceRoot ||
+        isMergeActiveRef.current ||
+        !activeFile?.content
+      )
+        return;
+      const view = viewRef.current;
+      const liveSelection = view?.state.selection.main;
+      const selectionStart =
+        liveSelection && !liveSelection.empty
+          ? liveSelection.from
+          : selectionRange?.start;
+      const selectionEnd =
+        liveSelection && !liveSelection.empty
+          ? liveSelection.to
+          : selectionRange?.end;
+      if (selectionStart === undefined || selectionEnd === undefined) return;
 
-    const doc = view?.state.doc.toString() ?? activeFile.content;
-    if (!isInlineCommentRangeAllowed(doc.length, selectionStart, selectionEnd))
-      return;
+      const doc = view?.state.doc.toString() ?? activeFile.content;
+      if (
+        !isInlineCommentRangeAllowed(doc.length, selectionStart, selectionEnd)
+      )
+        return;
 
-    const range = normalizeInlineCommentRange(
-      doc,
-      selectionStart,
-      selectionEnd,
-    );
-    if (!range) return;
+      const range = normalizeInlineCommentRange(
+        doc,
+        selectionStart,
+        selectionEnd,
+      );
+      if (!range) return;
 
-    const filePath = activeFile.relativePath;
-    const comment: InlineEditorComment = {
-      id: `${filePath}:${range.from}:${range.to}:${Date.now()}`,
-      ...range,
-      text: "",
-      createdAt: new Date().toISOString(),
-
-      isEditing: true,
-    };
-
-    pendingInlineCommentCenterIdRef.current = comment.id;
-    if (view) {
-      commentSelectionRef.current = {
-        commentId: comment.id,
-        view,
-        selection: view.state.selection.main.empty
-          ? EditorSelection.single(selectionStart, selectionEnd)
-          : view.state.selection,
-      };
-      view.dispatch({ selection: { anchor: view.state.selection.main.head } });
-    }
-    setInlineCommentsByFile((current) => ({
-      ...current,
-      [filePath]: [
-        ...(current[filePath] ?? []).filter(
-          (existing) => existing.text.trim() || !existing.isEditing,
+      const filePath = activeFile.relativePath;
+      const comment: InlineEditorComment = {
+        id: crypto.randomUUID(),
+        ...range,
+        text: "",
+        color: storedCommentColor(
+          highlightColor ?? useSettingsStore.getState().lastCommentColor,
         ),
-        comment,
-      ],
-    }));
-    toolbarStickyRef.current = false;
-    setSelectionCoords(null);
-    setSelectionRange(null);
-  }, [
-    activeFile,
-    selectionRange,
-    setSelectionRange,
-    agentWorkspaceRoot,
-    inlineCommentsLoaded,
-  ]);
+        createdAt: new Date().toISOString(),
+
+        isEditing: highlightColor === undefined,
+      };
+
+      if (comment.isEditing)
+        pendingInlineCommentCenterIdRef.current = comment.id;
+      if (view) {
+        if (comment.isEditing)
+          commentSelectionRef.current = {
+            commentId: comment.id,
+            view,
+            selection: view.state.selection.main.empty
+              ? EditorSelection.single(selectionStart, selectionEnd)
+              : view.state.selection,
+          };
+        view.dispatch({
+          selection: { anchor: view.state.selection.main.head },
+        });
+      }
+      setInlineCommentsByFile((current) => ({
+        ...current,
+        [filePath]: [
+          ...(current[filePath] ?? []).filter(
+            (existing) => !isNewCommentDraft(existing),
+          ),
+          comment,
+        ],
+      }));
+      toolbarStickyRef.current = false;
+      setSelectionCoords(null);
+      setSelectionRange(null);
+    },
+    [
+      activeFile,
+      selectionRange,
+      setSelectionRange,
+      agentWorkspaceRoot,
+      inlineCommentsLoaded,
+    ],
+  );
 
   useEffect(() => {
     const run = (filePath: string, forward: boolean) => {
@@ -4771,9 +4925,63 @@ export function LatexEditor({
   ]);
 
   const inlineCommentFilePath = activeFile?.relativePath;
+  const [selectedAnnotation, setSelectedAnnotation] = useState<{
+    id: string;
+    fileId: typeof activeFileId;
+  } | null>(null);
+  const activeAnnotation =
+    selectedAnnotation?.fileId === activeFileId
+      ? activeFileDocumentComments.find(
+          ({ id }) => id === selectedAnnotation?.id,
+        )
+      : undefined;
+  const selectedAnnotationAnchor = useCallback(() => {
+    const view = viewRef.current;
+    return view && activeAnnotation
+      ? editorSelectionToolbarAnchor(
+          view,
+          activeAnnotation.from,
+          activeAnnotation.to,
+        )
+      : null;
+  }, [activeAnnotation]);
+  const dismissAnnotation = useCallback(
+    (reason?: "outside" | "escape") => {
+      if (reason === "escape" && getActiveComment() === selectedAnnotation?.id)
+        setActiveComment(null);
+      setSelectedAnnotation(null);
+    },
+    [selectedAnnotation?.id],
+  );
+  const selectAnnotation = useCallback(
+    (id: string) => {
+      const view = viewRef.current;
+      const comment =
+        view &&
+        readCommentDocument(view.state)?.comments.find(
+          (item) => item.id === id,
+        );
+      if (comment && !comment.isEditing && isCommentHighlight(comment))
+        setActiveComment(id);
+      setSelectedAnnotation({ id, fileId: activeFileId });
+    },
+    [activeFileId],
+  );
+  const recolorAnnotation = (id: string, color: CommentColor) => {
+    if (!inlineCommentFilePath) return;
+    setInlineCommentsByFile((current) => ({
+      ...current,
+      [inlineCommentFilePath]: (current[inlineCommentFilePath] ?? []).map(
+        (comment) =>
+          comment.id === id && !comment.origin
+            ? { ...comment, color: storedCommentColor(color) }
+            : comment,
+      ),
+    }));
+  };
   const handleSaveInlineComment = useCallback(
     (commentId: string, text: string) => {
-      if (!inlineCommentFilePath || !text.trim()) return;
+      if (!inlineCommentFilePath) return;
       if (commentSelectionRef.current?.commentId === commentId) {
         commentSelectionRef.current = null;
       }
@@ -4781,9 +4989,7 @@ export function LatexEditor({
       setInlineCommentsByFile((current) => ({
         ...current,
         [filePath]: (current[filePath] ?? []).map((comment) =>
-          comment.id === commentId
-            ? { ...comment, text, isEditing: false }
-            : comment,
+          comment.id === commentId ? saveCommentText(comment, text) : comment,
         ),
       }));
     },
@@ -4797,7 +5003,9 @@ export function LatexEditor({
       setInlineCommentsByFile((current) => ({
         ...current,
         [filePath]: (current[filePath] ?? []).map((comment) =>
-          comment.id === commentId ? { ...comment, resolved: true } : comment,
+          comment.id === commentId && !isCommentHighlight(comment)
+            ? { ...comment, resolved: true }
+            : comment,
         ),
       }));
     },
@@ -4811,7 +5019,7 @@ export function LatexEditor({
       setInlineCommentsByFile((current) => ({
         ...current,
         [filePath]: (current[filePath] ?? []).map((comment) =>
-          comment.id === commentId ? { ...comment, isEditing: true } : comment,
+          comment.id === commentId ? beginCommentEdit(comment) : comment,
         ),
       }));
     },
@@ -4877,7 +5085,8 @@ export function LatexEditor({
       if (detail.projectRoot !== commentProjectRoot) return;
       if (
         detail.searchSource &&
-        !searchPanelRef.current?.contains(detail.searchSource)
+        (!isSearchOpenRef.current ||
+          !searchPanelRef.current?.contains(detail.searchSource))
       )
         return;
       const file = useDocumentStore
@@ -5221,6 +5430,7 @@ export function LatexEditor({
           onSave: handleSaveInlineComment,
           onResolve: handleResolveInlineComment,
           onEdit: handleEditInlineComment,
+          onSelect: selectAnnotation,
           onDelete: handleDeleteInlineComment,
           onCancel: handleCancelInlineComment,
         },
@@ -5253,6 +5463,7 @@ export function LatexEditor({
     handleEditInlineComment,
     handleResolveInlineComment,
     handleSaveInlineComment,
+    selectAnnotation,
     projectRoot,
     activeFile?.relativePath,
     selectionAiEnabled,
@@ -5477,7 +5688,7 @@ export function LatexEditor({
       label:
         editorToolbarActions.find((action) => action.id === "comment")?.label ??
         "Comment",
-      run: openCommentForSelection,
+      run: () => openCommentForSelection(),
       visible: editorToolbarActions.some((action) => action.id === "comment"),
       enabled:
         editorActionsAvailable &&
@@ -5519,6 +5730,43 @@ export function LatexEditor({
     !isPdf &&
     !isFilePreview &&
     !isLargeFileNotLoaded;
+  const showInfoBar =
+    (canShowProblems && problemsPanelOpen) ||
+    (canShowComments && commentsPanelOpen);
+  const [retainSearchBar, setRetainSearchBar] = useState(false);
+  const renderSearchBar = showSearchBar || (retainSearchBar && !showInfoBar);
+  useLayoutEffect(() => {
+    if (showSearchBar) {
+      setRetainSearchBar(true);
+      focusSearchInput();
+      return;
+    }
+
+    // Keep Search mounted through the shared bar's exit, then release its highlights.
+    const motion = searchPanelRef.current?.closest(
+      '[data-problems-motion="bar"]',
+    );
+    const transition = motion
+      ?.getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.transitionProperty === "height",
+      );
+    if (!transition) {
+      setRetainSearchBar(false);
+      return;
+    }
+
+    let cancelled = false;
+    const release = () => {
+      if (!cancelled) setRetainSearchBar(false);
+    };
+    void transition.finished.then(release, release);
+    return () => {
+      cancelled = true;
+    };
+  }, [focusSearchInput, showInfoBar, showSearchBar]);
 
   const problemsSummary = (
     <div className="flex shrink-0 items-center">
@@ -5571,7 +5819,10 @@ export function LatexEditor({
     showToolbar && (!useGlobalToolbar || !globalToolbarTarget);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div
+      data-workspace-editor-shell=""
+      className="flex h-full min-h-0 flex-col bg-background"
+    >
       {/* Toolbar — adapts to file type */}
       {shouldRenderInlineToolbar ? (
         <div className="h-10 shrink-0">{toolbarNode}</div>
@@ -5582,7 +5833,6 @@ export function LatexEditor({
       <WorkspacePanel
         expansion={expansion}
         data-drawer-shell="true"
-        data-workspace-panel-screen="true"
         className={`flex flex-1 flex-col ${
           showToolbar && !useGlobalToolbar ? "mt-2" : ""
         }`}
@@ -5703,7 +5953,10 @@ export function LatexEditor({
           !isFilePreview &&
           !isLargeFileNotLoaded &&
           reviewingSnapshot && (
-            <div className="flex h-9 shrink-0 items-center justify-between border-border border-b bg-amber-500/10 px-3">
+            <div
+              data-editor-history-bar=""
+              className="flex h-9 shrink-0 items-center justify-between border-border border-b bg-amber-500/10 px-3"
+            >
               <div className="flex items-center gap-2 text-xs">
                 <RotateCcwIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
                 <span className="font-medium text-amber-700 dark:text-amber-300">
@@ -5845,168 +6098,169 @@ export function LatexEditor({
               settlementError={workspaceSettlementError}
             />,
           )}
-        <ProblemsMotion
-          kind="bar"
-          open={
-            (canShowProblems && problemsPanelOpen) ||
-            (canShowComments && commentsPanelOpen)
-          }
-        >
-          <div hidden={commentsPanelOpen}>
-            <ProblemsPanel
-              navigationSelection={
-                minimapProblemSelection?.fileId === activeFileId
-                  ? minimapProblemSelection
-                  : undefined
-              }
-              onClose={() => setEditorInfoBar(panelsProjectKey, null)}
-              diagnostics={problemDiagnostics}
-              onFixAllWithChat={
-                showSidecarUi
-                  ? (filteredDiagnostics) => {
-                      const fileName = activeFile?.relativePath ?? "main.tex";
-                      const problems = filteredDiagnostics
-                        .map(
-                          (diagnostic) =>
-                            `- ${fileName}${diagnostic.line === null ? " (last compile)" : `:${diagnostic.line}`} — ${diagnostic.message}`,
-                        )
-                        .join("\n");
-                      useAgentChatStore
-                        .getState()
-                        .sendPrompt(
-                          `[Problems in ${fileName}]\n${problems}\n\nFix all these problems.`,
-                        );
-                    }
-                  : undefined
-              }
-              fileName={activeFile?.relativePath ?? "main.tex"}
-              onNavigate={(from) => {
-                const view = viewRef.current;
-                if (!view) return;
-                view.dispatch({
-                  selection: { anchor: from },
-                  effects: EditorView.scrollIntoView(from, { y: "center" }),
-                });
-                view.focus();
-              }}
-            />
-          </div>
-          <div hidden={!commentsPanelOpen}>
-            <CommentsPanel
-              navigationSelection={
-                commentNavigationSelection?.fileId === activeFileId
-                  ? commentNavigationSelection
-                  : undefined
-              }
-              key={activeFile?.relativePath}
-              comments={allActiveFileInlineComments}
-              filter={commentFilter}
-              onFilter={setCommentFilter}
-              onClose={() => setEditorInfoBar(panelsProjectKey, null)}
-              onNavigate={(comment) => {
-                const view = viewRef.current;
-                if (!view) return;
-                if (selectionAiEnabled && activeFile && !comment.isEditing) {
-                  attachCommentToChat(
-                    projectRoot,
-                    activeFile.relativePath,
-                    comment,
-                  );
+        <ProblemsMotion kind="bar" open={showInfoBar || showSearchBar}>
+          <div>
+            <div hidden={renderSearchBar || commentsPanelOpen}>
+              <ProblemsPanel
+                navigationSelection={
+                  minimapProblemSelection?.fileId === activeFileId
+                    ? minimapProblemSelection
+                    : undefined
                 }
-                const from = Math.max(
-                  0,
-                  Math.min(comment.from, view.state.doc.length),
-                );
-                scrollToEditorPosition(view, from, { commentId: comment.id });
-              }}
-            />
+                onClose={() => setEditorInfoBar(panelsProjectKey, null)}
+                diagnostics={problemDiagnostics}
+                onFixAllWithChat={
+                  showSidecarUi
+                    ? (filteredDiagnostics) => {
+                        const fileName = activeFile?.relativePath ?? "main.tex";
+                        const problems = filteredDiagnostics
+                          .map(
+                            (diagnostic) =>
+                              `- ${fileName}${diagnostic.line === null ? " (last compile)" : `:${diagnostic.line}`} — ${diagnostic.message}`,
+                          )
+                          .join("\n");
+                        useAgentChatStore
+                          .getState()
+                          .sendPrompt(
+                            `[Problems in ${fileName}]\n${problems}\n\nFix all these problems.`,
+                          );
+                      }
+                    : undefined
+                }
+                fileName={activeFile?.relativePath ?? "main.tex"}
+                onNavigate={(from) => {
+                  const view = viewRef.current;
+                  if (!view) return;
+                  view.dispatch({
+                    selection: { anchor: from },
+                    effects: EditorView.scrollIntoView(from, { y: "center" }),
+                  });
+                  view.focus();
+                }}
+              />
+            </div>
+            <div hidden={renderSearchBar || !commentsPanelOpen}>
+              <CommentsPanel
+                navigationSelection={
+                  commentNavigationSelection?.fileId === activeFileId
+                    ? commentNavigationSelection
+                    : undefined
+                }
+                key={activeFile?.relativePath}
+                comments={allActiveFileInlineComments}
+                filter={commentFilter}
+                onFilter={setCommentFilter}
+                onClose={() => setEditorInfoBar(panelsProjectKey, null)}
+                onNavigate={(comment) => {
+                  const view = viewRef.current;
+                  if (!view) return;
+                  if (selectionAiEnabled && activeFile && !comment.isEditing) {
+                    attachCommentToChat(
+                      projectRoot,
+                      activeFile.relativePath,
+                      comment,
+                    );
+                  }
+                  const from = Math.max(
+                    0,
+                    Math.min(comment.from, view.state.doc.length),
+                  );
+                  scrollToEditorPosition(view, from, { commentId: comment.id });
+                }}
+              />
+            </div>
+            {renderSearchBar && (
+              <div
+                ref={searchPanelRef}
+                data-editor-search-bar=""
+                className="shrink-0"
+              >
+                <SearchPanel
+                  findText={searchState.findText}
+                  replaceText={searchState.replaceText}
+                  isReplaceOpen={searchState.showReplace}
+                  isCaseSensitive={searchState.caseSensitive}
+                  isWholeWord={searchState.wholeWord}
+                  isRegex={searchState.useRegex}
+                  scope={searchState.scope}
+                  preserveCase={searchState.preserveCase}
+                  findInSelection={searchState.findInSelection}
+                  canEnableFindInSelection={canToggleFindInSelection}
+                  isQueryValid={findQuery.valid}
+                  canReplace={canReplace}
+                  onFindTextChange={(findText) => {
+                    setFindHistoryIndex(-1);
+                    findHistoryDraftRef.current = "";
+                    setSearchState((prev) => ({ ...prev, findText }));
+                  }}
+                  onReplaceTextChange={(replaceText) => {
+                    setReplaceHistoryIndex(-1);
+                    replaceHistoryDraftRef.current = "";
+                    setSearchState((prev) => ({ ...prev, replaceText }));
+                  }}
+                  onToggleReplace={() =>
+                    setSearchState((prev) => ({
+                      ...prev,
+                      showReplace: !prev.showReplace,
+                    }))
+                  }
+                  onToggleCaseSensitive={() =>
+                    setSearchState((prev) => ({
+                      ...prev,
+                      caseSensitive: !prev.caseSensitive,
+                    }))
+                  }
+                  onToggleWholeWord={() =>
+                    setSearchState((prev) => ({
+                      ...prev,
+                      wholeWord: !prev.wholeWord,
+                    }))
+                  }
+                  onToggleRegex={() =>
+                    setSearchState((prev) => ({
+                      ...prev,
+                      useRegex: !prev.useRegex,
+                    }))
+                  }
+                  onTogglePreserveCase={() =>
+                    setSearchState((prev) => ({
+                      ...prev,
+                      preserveCase: !prev.preserveCase,
+                    }))
+                  }
+                  onToggleFindInSelection={() => {
+                    setSearchState((prev) => {
+                      if (prev.findInSelection) {
+                        setSearchScopeRange(null);
+                        return { ...prev, findInSelection: false };
+                      }
+                      if (!selectionRangeForSearch) return prev;
+                      setSearchScopeRange(selectionRangeForSearch);
+                      return { ...prev, findInSelection: true };
+                    });
+                  }}
+                  onScopeChange={(scope) =>
+                    setSearchState((prev) => ({ ...prev, scope }))
+                  }
+                  onHistoryNavigate={navigateHistory}
+                  onClose={closeSearch}
+                  onFindNext={handleFindNext}
+                  onFindPrevious={handleFindPrevious}
+                  onFindCurrent={() => {
+                    const view = viewRef.current;
+                    if (view)
+                      navigateSearchMatch(view, view.state.selection.main);
+                  }}
+                  onReplaceNext={handleReplaceNext}
+                  onReplaceAll={handleReplaceAll}
+                  commentRange={searchScopeRange}
+                  matchCount={matchCount}
+                  currentMatch={currentMatch}
+                />
+              </div>
+            )}
           </div>
         </ProblemsMotion>
-        {showSearchBar && (
-          <div ref={searchPanelRef} className="shrink-0">
-            <SearchPanel
-              findText={searchState.findText}
-              replaceText={searchState.replaceText}
-              isReplaceOpen={searchState.showReplace}
-              isCaseSensitive={searchState.caseSensitive}
-              isWholeWord={searchState.wholeWord}
-              isRegex={searchState.useRegex}
-              scope={searchState.scope}
-              preserveCase={searchState.preserveCase}
-              findInSelection={searchState.findInSelection}
-              canEnableFindInSelection={canToggleFindInSelection}
-              isQueryValid={findQuery.valid}
-              canReplace={canReplace}
-              onFindTextChange={(findText) => {
-                setFindHistoryIndex(-1);
-                findHistoryDraftRef.current = "";
-                setSearchState((prev) => ({ ...prev, findText }));
-              }}
-              onReplaceTextChange={(replaceText) => {
-                setReplaceHistoryIndex(-1);
-                replaceHistoryDraftRef.current = "";
-                setSearchState((prev) => ({ ...prev, replaceText }));
-              }}
-              onToggleReplace={() =>
-                setSearchState((prev) => ({
-                  ...prev,
-                  showReplace: !prev.showReplace,
-                }))
-              }
-              onToggleCaseSensitive={() =>
-                setSearchState((prev) => ({
-                  ...prev,
-                  caseSensitive: !prev.caseSensitive,
-                }))
-              }
-              onToggleWholeWord={() =>
-                setSearchState((prev) => ({
-                  ...prev,
-                  wholeWord: !prev.wholeWord,
-                }))
-              }
-              onToggleRegex={() =>
-                setSearchState((prev) => ({
-                  ...prev,
-                  useRegex: !prev.useRegex,
-                }))
-              }
-              onTogglePreserveCase={() =>
-                setSearchState((prev) => ({
-                  ...prev,
-                  preserveCase: !prev.preserveCase,
-                }))
-              }
-              onToggleFindInSelection={() => {
-                setSearchState((prev) => {
-                  if (prev.findInSelection) {
-                    setSearchScopeRange(null);
-                    return { ...prev, findInSelection: false };
-                  }
-                  if (!selectionRangeForSearch) return prev;
-                  setSearchScopeRange(selectionRangeForSearch);
-                  return { ...prev, findInSelection: true };
-                });
-              }}
-              onScopeChange={(scope) =>
-                setSearchState((prev) => ({ ...prev, scope }))
-              }
-              onHistoryNavigate={navigateHistory}
-              onClose={closeSearch}
-              onFindNext={handleFindNext}
-              onFindPrevious={handleFindPrevious}
-              onFindCurrent={() => {
-                const view = viewRef.current;
-                if (view) navigateSearchMatch(view, view.state.selection.main);
-              }}
-              onReplaceNext={handleReplaceNext}
-              onReplaceAll={handleReplaceAll}
-              commentRange={searchScopeRange}
-              matchCount={matchCount}
-              currentMatch={currentMatch}
-            />
-          </div>
-        )}
         {/* Main content area */}
         <div
           ref={
@@ -6027,6 +6281,7 @@ export function LatexEditor({
                 layoutTarget={layoutTarget}
                 file={activeFile}
                 aiEnabled={selectionAiEnabled}
+                pdfAnchorRef={pdfAnchorRef}
               />
             )}
           {/* Image content */}
@@ -6141,16 +6396,49 @@ export function LatexEditor({
                 {(editorToolbarActions.length > 0 || selectionContext) &&
                   toolbarPosition &&
                   selectionLabel &&
-                  !isReviewDisplay &&
-                  !isSearchOpen && (
+                  !isReviewDisplay && (
                     <SelectionToolbar
                       position={toolbarPosition}
                       getAnchor={getToolbarAnchor}
                       contextLabel={selectionLabel}
                       selectionContext={selectionContext}
                       actions={editorToolbarActions}
+                      commentColorsDisabled={!addCommentAction.enabled}
+                      onHighlight={
+                        editorToolbarActions.length
+                          ? openCommentForSelection
+                          : undefined
+                      }
                       onAction={addCommentAction.run}
                       onDismiss={handleToolbarDismiss}
+                    />
+                  )}
+                {displayComments &&
+                  !isReviewDisplay &&
+                  (!selectionRange ||
+                    viewRef.current?.state.field(searchSelectionField)) &&
+                  activeAnnotation &&
+                  !activeAnnotation.origin &&
+                  !activeAnnotation.isEditing &&
+                  !activeAnnotation.resolved && (
+                    <CommentSelectionToolbar
+                      key={activeAnnotation.id}
+                      comment={activeAnnotation}
+                      getAnchor={selectedAnnotationAnchor}
+                      onDismiss={dismissAnnotation}
+                      onColor={(color) =>
+                        recolorAnnotation(activeAnnotation.id, color)
+                      }
+                      onEdit={() => {
+                        dismissAnnotation();
+                        pendingInlineCommentCenterIdRef.current =
+                          activeAnnotation.id;
+                        handleEditInlineComment(activeAnnotation.id);
+                      }}
+                      onDelete={() => {
+                        dismissAnnotation();
+                        handleDeleteInlineComment(activeAnnotation.id);
+                      }}
                     />
                   )}
               </>
@@ -6204,11 +6492,13 @@ function InlinePdfContent({
   aiEnabled,
   layoutAnimating,
   layoutTarget,
+  pdfAnchorRef,
 }: {
   file: ProjectFile;
   aiEnabled: boolean;
   layoutAnimating: boolean;
   layoutTarget?: PdfLayoutTarget;
+  pdfAnchorRef?: React.RefObject<PdfReadingAnchorControl | null>;
 }) {
   const [pdfData, setPdfData] = useState<PdfSource | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -6240,6 +6530,7 @@ function InlinePdfContent({
           aiEnabled={aiEnabled}
           standalonePdfData={pdfData}
           standaloneRootFileId={file.id}
+          panelReadingAnchorRef={pdfAnchorRef}
         />
       </div>
     );
@@ -6268,7 +6559,10 @@ function HistoryDiffView({ diffs }: { diffs: FileDiff[] }) {
       {diffs.map((diff) => (
         <div key={diff.file_path} className="border-border border-b">
           {/* File header */}
-          <div className="sticky top-0 z-10 flex items-center gap-2 border-border border-b bg-muted/80 px-4 py-1.5 backdrop-blur-sm">
+          <div
+            data-workspace-separator=""
+            className="sticky top-0 z-10 flex items-center gap-2 border-border border-b bg-muted/80 px-4 py-1.5 backdrop-blur-sm"
+          >
             <span
               className={
                 diff.status === "added"

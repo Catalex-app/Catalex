@@ -24,10 +24,15 @@ import {
   lastCommunicationDetails,
 } from "@/stores/agent-chat-store";
 import { formatClaudeModelName } from "@/lib/claude-models";
+import {
+  antigravityHistoryModelLabel,
+  groupAntigravityModels,
+} from "@/lib/antigravity-models";
 import { formatCodexModelName, codexEffortLabel } from "@/lib/codex-models";
 import { piModelLabel } from "@/lib/pi-models";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
+import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 
 type ChatWorkspacePaneProps = {
@@ -37,7 +42,6 @@ type ChatWorkspacePaneProps = {
   header?: ReactNode;
   messages?: ReactNode;
   composer?: ReactNode;
-  embedded?: boolean;
   showTabBar?: boolean;
   composerTransferPhase?:
     | "idle"
@@ -57,7 +61,6 @@ export function ChatWorkspacePane({
   header,
   messages,
   composer,
-  embedded = false,
   showTabBar = true,
   composerTransferPhase = "idle",
   forceHideComposer = false,
@@ -98,7 +101,14 @@ export function ChatWorkspacePane({
   const piStatus = usePiSetupStore((s) =>
     !provider && selectedProvider === "pi" ? s.status : undefined,
   );
-  const setupStatus = claudeStatus ?? codexStatus ?? piStatus;
+  const antigravityStatus = useAntigravitySetupStore((s) =>
+    !provider && selectedProvider === "antigravity" ? s.status : undefined,
+  );
+  const antigravityModels = useAntigravitySetupStore((s) =>
+    provider === "antigravity" ? s.models : undefined,
+  );
+  const setupStatus =
+    claudeStatus ?? codexStatus ?? piStatus ?? antigravityStatus;
   const readiness =
     setupStatus === "checking"
       ? "Checking agent…"
@@ -116,11 +126,18 @@ export function ChatWorkspacePane({
       ? formatClaudeModelName(lastExchange.model)
       : provider === "pi"
         ? piModelLabel(lastExchange.model)
-        : formatCodexModelName(lastExchange.model)
+        : provider === "antigravity"
+          ? antigravityHistoryModelLabel(
+              groupAntigravityModels(antigravityModels ?? []),
+              lastExchange.model,
+            )
+          : formatCodexModelName(lastExchange.model)
     : undefined;
   const details = [
     model,
-    lastExchange?.effort ? codexEffortLabel(lastExchange.effort) : undefined,
+    provider !== "antigravity" && lastExchange?.effort
+      ? codexEffortLabel(lastExchange.effort)
+      : undefined,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -137,7 +154,9 @@ export function ChatWorkspacePane({
           ? "Claude"
           : provider === "codex"
             ? "Codex"
-            : "Pi"}
+            : provider === "antigravity"
+              ? "Antigravity"
+              : "Pi"}
       </span>
       {details && (
         <span
@@ -221,7 +240,6 @@ export function ChatWorkspacePane({
       <div ref={setSearchHost} className="shrink-0" />
     ) : undefined,
     expansion,
-    embedded,
     displayControl,
     header:
       header ??
@@ -292,7 +310,6 @@ export function ChatWorkspacePaneSurface({
   panelRef,
   searchSlot,
   expansion,
-  embedded,
   displayControl,
   header,
   messages,
@@ -311,12 +328,7 @@ export function ChatWorkspacePaneSurface({
     <WorkspacePanel
       ref={panelRef}
       expansion={expansion}
-      data-workspace-panel-screen="true"
-      className={
-        embedded
-          ? "flex h-full min-h-0 flex-col overflow-hidden rounded-none border-0"
-          : "flex h-full min-h-0 flex-col overflow-hidden rounded-panel border border-border/70 bg-card"
-      }
+      className="flex h-full min-h-0 flex-col bg-background"
     >
       {header}
       {searchSlot}

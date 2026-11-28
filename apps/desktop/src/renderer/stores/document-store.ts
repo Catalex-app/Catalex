@@ -787,15 +787,22 @@ async function moveDocumentPath(
       new Map([...cache].map(([key, value]) => [remap(key), value]));
     for (const key of [..._pdfBytesCache.keys()])
       migratePdfBytesKey(key, remap(key));
+    // Update the pinned paths before subscribers see the renamed files.
+    for (const session of window.__catalexPanelSessions?.values() ?? []) {
+      if (session.projectRoot === root && session.kind !== "chat")
+        session.fileId = remap(session.fileId);
+    }
     store.setState((state) => ({
       files: state.files.map((file) => {
         const path = remap(file.relativePath);
         if (path === file.relativePath) return file;
+        const name = path.split("/").pop()!;
         return {
           ...file,
           id: path,
           relativePath: path,
-          name: path.split("/").pop()!,
+          name,
+          type: getFileType(name) ?? "other",
           absolutePath:
             newAbsolutePath + file.relativePath.slice(oldPath.length),
         };
@@ -818,7 +825,13 @@ async function moveDocumentPath(
       const rootFolder = folder
         ? remap(options.rootFolder)
         : options.rootFolder;
-      const mainFile = options.mainFile ? remap(options.mainFile) : null;
+      let mainFile = options.mainFile ? remap(options.mainFile) : null;
+      if (
+        mainFile &&
+        mainFile !== options.mainFile &&
+        getFileType(mainFile) !== "tex"
+      )
+        mainFile = null;
       useProjectStore.getState().setLatexProjectOptions(root, {
         rootFolder,
         mainFile,
@@ -1050,6 +1063,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     const rowPath = rootPath;
     try {
       finishOpening = beginProjectOpen(rowPath, role);
+      // Reserve an Author destination before closing the project already open.
+      // Reviewer reserves its canonical path after the host enters that role.
+      if (window.catalex && role === "author")
+        pendingLease = await invoke<string>("desktop:project:acquire", {
+          path: rootPath,
+        });
       log.info(`Opening ${role} project: ${rootPath}`);
       if (get().projectRoot && !(await get().closeProject()))
         throw new Error("The current project could not be paused and saved.");
@@ -1072,11 +1091,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         // /var -> /private/var must not trigger a second open from the screen.
         rootPath = active.projectRoot;
         reviewerOpened = true;
-      }
-      if (window.catalex)
         pendingLease = await invoke<string>("desktop:project:acquire", {
           path: rootPath,
         });
+      }
       const { restoreProjectChats } = await import(
         "@/lib/project-chat-lifecycle"
       );

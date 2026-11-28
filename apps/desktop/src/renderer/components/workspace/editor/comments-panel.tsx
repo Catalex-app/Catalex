@@ -5,7 +5,12 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { MessageSquareTextIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { isAgentComment, type InlineEditorComment } from "./inline-comments";
+import {
+  isAgentComment,
+  isCommentHighlight,
+  type InlineEditorComment,
+} from "./inline-comments";
+import { commentColors, commentMarkPaint } from "@/lib/comment-colors";
 import type { EditorCommentFilter } from "@/stores/settings-store";
 import { getActiveComment, subscribeActiveComment } from "./active-comment";
 import {
@@ -25,15 +30,19 @@ function AuthorBadge({
 }) {
   return (
     <MessageSquareTextIcon
+      data-comment-author={filter}
+      style={
+        reviewer && filter !== "all"
+          ? { color: commentMarkPaint(undefined, false, "reviewer").stroke }
+          : undefined
+      }
       className={cn(
         "size-3.5 shrink-0",
         filter === "all"
           ? "text-muted-foreground"
-          : reviewer
-            ? "text-[#277DA1]"
-            : filter === "agent"
-              ? "text-[#7352b3]"
-              : "text-[#d49a00]",
+          : filter === "agent"
+            ? "text-[#7352b3]"
+            : "text-[#d49a00]",
       )}
       aria-hidden="true"
     />
@@ -190,7 +199,12 @@ export function CommentsPanel({
         }}
       />
       {current ? (
-        <Hint content={current.text || "Unsaved comment"}>
+        <Hint
+          content={
+            current.text ||
+            (isCommentHighlight(current) ? "Highlight" : "Unsaved comment")
+          }
+        >
           <button
             type="button"
             onClick={() => onNavigate(current)}
@@ -206,12 +220,18 @@ export function CommentsPanel({
                     ? "bg-[#7352b3]"
                     : "bg-[#d49a00]",
               )}
+              style={
+                current.color
+                  ? { backgroundColor: commentColors[current.color].badge }
+                  : undefined
+              }
             >
               {isAgentComment(current) ? "A" : "H"}-
               {current.number ?? current.expectedNumber ?? 1}
             </span>
             <span className="min-w-0 flex-1 truncate text-foreground">
-              {current.text || "Unsaved comment"}
+              {current.text ||
+                (isCommentHighlight(current) ? "Highlight" : "Unsaved comment")}
             </span>
           </button>
         </Hint>

@@ -604,7 +604,7 @@ function TabButton({
           ? "text-emerald-500"
           : authorTab?.provider === "codex"
             ? "text-blue-500"
-            : authorTab
+            : authorTab?.provider === "claude"
               ? "text-amber-500"
               : "text-muted-foreground",
       )}

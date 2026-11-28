@@ -529,7 +529,7 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("creates only main.tex and initializes Git for a blank project", async ({
+test("creates only main.tex and initializes Git for a blank project @core", async ({
   page,
 }) => {
   await openWelcome(page);

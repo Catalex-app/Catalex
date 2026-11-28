@@ -3,6 +3,7 @@ import { test, expect } from "@playwright/test";
 
 // No errorInput flag: all errors render through the production composer.
 async function setup(page) {
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));
   await page.goto("/?debug=agent-file-review");
   await page.locator("[data-chat-drawer-panel] textarea").waitFor();
   await page.evaluate(async () => {
@@ -13,7 +14,7 @@ async function setup(page) {
     window.chat = (await import(url)).useAgentChatStore;
   });
 }
-test("production error panel preserves drafts and follows drawer and workspace layouts", async ({
+test("production error panel preserves drafts and follows drawer and workspace layouts @core", async ({
   page,
 }) => {
   await setup(page);
@@ -59,7 +60,7 @@ test("production error panel preserves drafts and follows drawer and workspace l
     "Keep my unsent feedback",
   );
 });
-test("model discovery failure uses production error panel and refreshes without sending chat", async ({
+test("model discovery failure uses production error panel and refreshes without sending chat @core", async ({
   page,
 }) => {
   await setup(page);

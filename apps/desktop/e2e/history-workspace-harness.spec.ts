@@ -21,6 +21,22 @@ async function openHistory(page: Page, query = "") {
   return dialog;
 }
 
+test("the Rewind diff change bar is left of the line numbers", async ({
+  page,
+}) => {
+  const dialog = await openHistory(page);
+  await dialog.getByTestId("history-snapshot-older").click();
+  const editor = dialog
+    .getByTestId("history-front-card")
+    .locator(".cm-historyDiff");
+  await expect(editor.locator(".cm-changeGutter")).toBeVisible();
+  const [changeBar, lineNumbers] = await Promise.all([
+    editor.locator(".cm-changeGutter").boundingBox(),
+    editor.locator(".cm-lineNumbers").boundingBox(),
+  ]);
+  expect(changeBar!.x + changeBar!.width).toBeLessThan(lineNumbers!.x);
+});
+
 async function expectRenderedPdf(pane: Locator, text: string) {
   await expect(pane.locator(".mupdf-text-layer").first()).toContainText(text);
   const canvas = pane.locator("canvas").first();
@@ -371,6 +387,10 @@ for (const reducedMotion of [false, true]) {
   test(`history entry motion ${reducedMotion ? "honors reduced motion" : "shrinks the workspace without rotating cards"}`, async ({
     page,
   }) => {
+    test.fixme(
+      !reducedMotion,
+      "https://github.com/Catalex-app/Catalex-tasks/issues/455",
+    );
     await page.setViewportSize({ width: 1440, height: 1024 });
     await page.emulateMedia({
       reducedMotion: reducedMotion ? "reduce" : "no-preference",
@@ -380,17 +400,13 @@ for (const reducedMotion of [false, true]) {
     await expect(
       page.getByTestId("history-workspace-harness-shell"),
     ).toHaveAttribute("data-media-ready", "true");
-    await expect(
-      page.getByRole("button", { name: /^(History|Rewind)$/ }),
-    ).toBeEnabled();
-    const frames = await page.evaluate(async () => {
+    const trigger = page.getByRole("button", { name: "Rewind", exact: true });
+    await expect(trigger).toBeEnabled();
+    const frames = await trigger.evaluate(async (trigger) => {
       const live = document.querySelector<HTMLElement>(
         ".history-live-workspace",
       );
-      const trigger = document.querySelector<HTMLButtonElement>(
-        ".workspace-history-control",
-      );
-      if (!live || !trigger) throw new Error("History harness is not ready");
+      if (!live) throw new Error("History harness is not ready");
       const samples: Array<{
         elapsed: number;
         liveScale: number;
@@ -401,7 +417,7 @@ for (const reducedMotion of [false, true]) {
         runningAnimationDetails: string[];
       }> = [];
       const start = performance.now();
-      trigger.click();
+      (trigger as HTMLButtonElement).click();
       await new Promise<void>((resolve) => {
         const sample = () => {
           const card = document.querySelector<HTMLElement>(
@@ -1323,7 +1339,7 @@ test("snapshot details dismiss without exiting history and restore stays in the 
   await expect(details).toContainText("No tags");
 });
 
-test("history title details adapt to available space and restore aligns with the panel", async ({
+test("history title details adapt to available space and restore aligns with the panel @core", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

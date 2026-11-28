@@ -523,9 +523,7 @@ export function NewProjectDialog() {
       }}
     >
       <DialogContent
-        className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 rounded-[20px] bg-muted p-4 shadow-2xl sm:max-w-[420px] dark:bg-background"
-        overlayClassName="bg-black/10"
-        showCloseButton={false}
+        className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]"
         data-testid="new-project-dialog"
         aria-describedby={undefined}
         onPointerDownOutside={(event) => event.preventDefault()}

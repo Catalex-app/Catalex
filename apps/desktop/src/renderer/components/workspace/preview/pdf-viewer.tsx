@@ -1,3 +1,4 @@
+import { restorePdfPosition } from "../reading-position";
 import { PdfMinimap } from "./pdf-minimap";
 import { useSettingsStore } from "@/stores/settings-store";
 import { pdfOpenArgument, type PdfSource } from "@/lib/mupdf/pdf-source";
@@ -54,6 +55,7 @@ import {
   pdfPageRenderKey,
 } from "./pdf-render-policy";
 import { getPdfViewerBytes, type PdfViewerDataSource } from "./pdf-data-source";
+import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 
 const log = createLogger("pdf-viewer");
 
@@ -245,6 +247,24 @@ export function PdfViewer({
         ? dataSource.data
         : dataSource.data.id,
   );
+
+  useEffect(() => {
+    const session = getPanelWindowSession();
+    const initial = session?.initialScroll;
+    const position = initial?.pdf;
+    if (
+      !isActive ||
+      session?.fileId !== rootFileId ||
+      !position ||
+      !pageSizes[position.page - 1]
+    )
+      return;
+    const frame = requestAnimationFrame(() => {
+      delete initial.pdf;
+      restorePdfPosition(readingAnchor, position);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [displayScale, isActive, pageSizes, readingAnchor, rootFileId]);
 
   // Scroll preservation across recompile
   const isFirstLoad = useRef(true);

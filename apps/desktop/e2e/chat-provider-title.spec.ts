@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 
 test.beforeEach(async ({ context }) => {
   // The browser harness loads the renderer as individual development modules.
@@ -696,4 +697,510 @@ test("each chat pop-out remains pinned while the owner changes chats", async ({
   ).toHaveValue("First draft");
   await second.close();
   await reopened.close();
+});
+
+test("Antigravity is opt-in and labels the selected model in Full chat", async ({
+  page,
+}) => {
+  const models = [
+    { value: "gemini-fixture-high", label: "Gemini Fixture (High)" },
+    { value: "gemini-fixture-medium", label: "Gemini Fixture (Medium)" },
+    { value: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+  ];
+  const retiredModel = "gemini-fixture-retired";
+  const setAntigravityModel = (id: string) =>
+    page.evaluate(async (value) => {
+      const url = performance
+        .getEntriesByType("resource")
+        .find((entry) =>
+          new URL(entry.name).pathname.endsWith("/settings-store.ts"),
+        )!.name;
+      const { useSettingsStore } = await import(/* @vite-ignore */ url);
+      useSettingsStore.setState({ antigravityModel: value });
+    }, id);
+  const savedAntigravityModel = () =>
+    page.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
+          ?.antigravityModel,
+    );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=claude-models&section=agent&provider=antigravity");
+  const tabs = page.getByRole("tablist", { name: "Agent provider" });
+  await expect(tabs.getByRole("tab")).toHaveText([
+    /^Codex/,
+    /^Claude Code/,
+    /^Antigravity/,
+    /^Pi/,
+  ]);
+  await tabs.getByRole("tab", { name: /^Antigravity/ }).press("End");
+  await expect(tabs.getByRole("tab", { name: /^Pi/ })).toBeFocused();
+  await tabs.getByRole("tab", { name: /^Pi/ }).press("ArrowLeft");
+  await expect(tabs.getByRole("tab", { name: /^Antigravity/ })).toBeFocused();
+  const enable = page.getByRole("switch", { name: "Enable Antigravity" });
+  await expect(enable).toHaveAttribute("aria-checked", "false");
+  await page.evaluate((catalog) => {
+    const bridge = (window as Window & { __TAURI_INTERNALS__: BrowserHarness })
+      .__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let empty = true;
+    bridge.invoke = async (command, args) => {
+      if (command !== "check_antigravity_status") return invoke(command, args);
+      const models = empty ? [] : catalog;
+      empty = false;
+      return { installed: true, models };
+    };
+  }, models);
+  for (const name of ["Codex", "Claude Code", "Pi"]) {
+    await page.getByRole("tab", { name: new RegExp(`^${name}\\b`) }).click();
+    const toggle = page.getByRole("switch", { name: `Enable ${name}` });
+    if ((await toggle.getAttribute("aria-checked")) === "true")
+      await toggle.click();
+  }
+  await page.getByRole("tab", { name: /^Antigravity/ }).click();
+  await enable.click();
+  const settings = page.locator("#agent-provider-panel");
+  const defaultModel = settings.getByRole("combobox", {
+    name: "Default model",
+  });
+  await expect(defaultModel).toHaveText("CLI default");
+  await expect(defaultModel).toBeDisabled();
+  await settings.getByRole("button", { name: "Retry" }).click();
+  await expect(defaultModel).toBeEnabled();
+  await setAntigravityModel(retiredModel);
+  await expect(defaultModel).toHaveText(`${retiredModel} (saved default)`);
+  await expect.poll(savedAntigravityModel).toBe(retiredModel);
+  await defaultModel.click();
+  await page
+    .getByRole("option", { name: "Gemini Fixture", exact: true })
+    .click();
+  const level = settings.getByRole("combobox", { name: "Thinking level" });
+  await expect(level).toHaveText("Medium");
+  await level.click();
+  await page.getByRole("option", { name: "High", exact: true }).click();
+  await expect.poll(savedAntigravityModel).toBe("gemini-fixture-high");
+  await defaultModel.click();
+  await page
+    .getByRole("option", { name: "Orchestrator (Neon)", exact: true })
+    .click();
+  await expect(level).toHaveText("Default");
+  await level.click();
+  await expect(page.getByRole("option")).toHaveText(["Default"]);
+  await page.getByRole("option", { name: "Default", exact: true }).click();
+  await defaultModel.click();
+  await page
+    .getByRole("option", { name: "Gemini Fixture", exact: true })
+    .click();
+  await expect(level).toHaveText("Medium");
+  await expect(settings.getByText("Antigravity executable")).toHaveCount(0);
+  await page.getByRole("tab", { name: /^Codex/ }).click();
+  await page.getByRole("switch", { name: "Enable Codex" }).click();
+
+  await page.goto("/?debug=comment-workspace&pdf");
+  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  await page
+    .getByRole("button", { name: "Toggle drawer" })
+    .locator("..")
+    .hover();
+  await page.getByRole("button", { name: "Full", exact: true }).click();
+  const pane = page.locator("[data-workspace-chat-pane]");
+  await expect(pane.locator("[data-chat-composer-shell]")).toHaveAttribute(
+    "data-composer-transfer-phase",
+    "idle",
+  );
+  await page.evaluate(async (catalog) => {
+    const url = performance
+      .getEntriesByType("resource")
+      .find(
+        (entry) =>
+          new URL(entry.name).pathname ===
+          "/src/renderer/stores/antigravity-setup-store.ts",
+      )!.name;
+    const { useAntigravitySetupStore } = await import(/* @vite-ignore */ url);
+    useAntigravitySetupStore.setState({
+      status: "ready",
+      error: null,
+      models: catalog,
+      options: [
+        {
+          category: "model",
+          currentValue: "gemini-fixture",
+          options: [{ value: "gemini-fixture", name: "Gemini Fixture" }],
+        },
+        {
+          category: "thought_level",
+          currentValue: "high",
+          options: [{ value: "high", name: "High" }],
+        },
+      ],
+    });
+  }, models);
+  await pane.getByRole("button", { name: /Model settings/ }).click();
+  await page
+    .getByRole("group", { name: "Provider", exact: true })
+    .getByRole("button", { name: "Antigravity", exact: true })
+    .click();
+  await setAntigravityModel(retiredModel);
+  await expect(
+    page.getByRole("button", {
+      name: `${retiredModel} (saved default)`,
+      exact: true,
+    }),
+  ).toHaveClass(/bg-accent/);
+  await expect.poll(savedAntigravityModel).toBe(retiredModel);
+  await setAntigravityModel("");
+  const model = page.getByRole("button", {
+    name: "Gemini Fixture",
+    exact: true,
+  });
+  await expect(model).toHaveClass(/bg-accent/);
+  const effort = page.getByRole("group", { name: "Effort" });
+  await expect(effort.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await expect.poll(savedAntigravityModel).toBe("");
+  await model.click();
+  await expect(effort.getByRole("button")).toHaveText(["M", "H"]);
+  const orchestrator = page.getByRole("button", {
+    name: "Orchestrator (Neon)",
+    exact: true,
+  });
+  await orchestrator.click();
+  await expect(orchestrator).toHaveClass(/bg-accent/);
+  await expect(effort.getByRole("button")).toHaveText(["Default"]);
+  await expect(effort.getByRole("button", { name: "Default" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
+            ?.antigravityModel,
+      ),
+    )
+    .toBe("gemini-pro-orchestrator-neon");
+  await model.click();
+  await expect(effort.getByRole("button", { name: "Medium" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await effort.getByRole("button", { name: "High" }).click();
+  await expect.poll(savedAntigravityModel).toBe("gemini-fixture-high");
+  await page.keyboard.press("Escape");
+  await pane.getByRole("button", { name: "Permission", exact: true }).click();
+  const menu = page.getByRole("group", { name: "Agent permission" });
+  await expect(menu.getByRole("button")).toHaveText([
+    "Ask for approval",
+    "Allow edits",
+    "Approve for me",
+    "Same as CLI setting",
+  ]);
+  await expect(menu.locator("button > svg.lucide-shield-half")).toHaveCount(1);
+  await expect(
+    menu.getByRole("button", { name: "Approve for me" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  const writing = page.getByRole("group", { name: "Writing permission" });
+  await writing.getByRole("button", { name: "Auto-apply" }).click();
+  await expect(
+    writing.getByRole("button", { name: "Auto-apply" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await menu.getByRole("button", { name: "Same as CLI setting" }).click();
+  await expect(
+    menu.getByRole("button", { name: "Same as CLI setting" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const bridge = (window as Window & { __TAURI_INTERNALS__: BrowserHarness })
+      .__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (command, args, options) => {
+      const { projectPath, provider } = (args ?? {}) as Record<string, string>;
+      if (command !== "slash_commands_list" || provider !== "antigravity") {
+        return invoke(command, args, options);
+      }
+      return [
+        {
+          id: "skill-fixture",
+          name: "Fixture skill",
+          full_command: "/fixture-skill",
+          scope: "skill",
+          file_path: `${projectPath}/.agents/skills/fixture-skill/SKILL.md`,
+          content: "Fixture skill instructions",
+        },
+      ];
+    };
+  });
+  const input = pane.locator("[data-chat-composer-input]:visible");
+  await input.fill("/fixture");
+  await expect(
+    page.getByRole("button", { name: /\/fixture-skill.*Local Skills/ }),
+  ).toBeVisible();
+  await input.press("Tab");
+  await expect(input).toHaveValue("/fixture-skill ");
+  await input.fill("");
+
+  await page.evaluate(async () => {
+    const url = (name: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find(
+          (entry) =>
+            new URL(entry.name).pathname === `/src/renderer/stores/${name}.ts`,
+        )!.name;
+    const { useAgentChatStore } = await import(
+      /* @vite-ignore */ url("agent-chat-store")
+    );
+    const { useSettingsStore } = await import(
+      /* @vite-ignore */ url("settings-store")
+    );
+    const chat = useAgentChatStore.getState();
+    chat._appendMessage(chat.activeTabId, {
+      type: "user",
+      provider: chat.selectedProvider,
+      model: useSettingsStore.getState().antigravityModel,
+      message: { content: [{ type: "text", text: "Reply from the fixture" }] },
+    });
+  });
+  await expect(
+    pane.locator("[data-chat-title-current] [data-chat-last-provider]"),
+  ).toHaveText("Antigravity");
+  await expect(
+    pane.locator("[data-chat-title-current] [data-chat-last-model]"),
+  ).toHaveText("Gemini Fixture · High");
+  await expect(pane.locator("[data-chat-model-divider]").last()).toHaveText(
+    "Antigravity · Gemini Fixture · High",
+  );
+});
+
+test("provider and writing permissions share one menu and a paused draft shows its saved mode", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=claude-models&section=agent&provider=codex");
+  await page.getByRole("combobox", { name: "Agent permission" }).click();
+  await expect(
+    page
+      .getByRole("option", { name: "Ask for approval" })
+      .locator("svg.lucide-shield-question-mark"),
+  ).toBeVisible();
+  await page.getByRole("option", { name: "Ask for approval" }).click();
+  await page.goto("/?debug=comment-workspace");
+  await expect(page.locator(".cm-editor").first()).toBeVisible();
+  await page
+    .getByRole("button", { name: "Toggle drawer" })
+    .locator("..")
+    .hover();
+  await page.getByRole("button", { name: "Full", exact: true }).click();
+  const pane = page.locator("[data-workspace-chat-pane]");
+  await expect(pane.locator("[data-chat-composer-shell]")).toHaveAttribute(
+    "data-composer-transfer-phase",
+    "idle",
+  );
+  await page.evaluate(async () => {
+    const url = performance
+      .getEntriesByType("resource")
+      .find(
+        ({ name }) =>
+          new URL(name).pathname === "/src/renderer/stores/agent-chat-store.ts",
+      )!.name;
+    const { useAgentChatStore } = await import(/* @vite-ignore */ url);
+    useAgentChatStore.setState((state: any) => ({
+      selectedProvider: "codex",
+      tabs: state.tabs.map((tab: any) =>
+        tab.id === state.activeTabId
+          ? {
+              ...tab,
+              provider: "codex",
+              sessionId: null,
+              providerSessionIds: {},
+              pauseState: "paused",
+              draft: { input: "", pinnedContexts: [] },
+              agentWorkspace: {
+                version: 2,
+                sessionId: "paused-demo",
+                tabId: tab.id,
+                projectRoot: "/browser-demo/Comment Review",
+                candidateRoot: "/demo/draft",
+                mode: "edit",
+                status: "active",
+                warnings: [],
+              },
+            }
+          : tab,
+      ),
+    }));
+  });
+  const button = pane
+    .getByRole("button", { name: "Permission", exact: true })
+    .first();
+  await expect(button).toHaveAccessibleDescription(
+    "Agent permission · Ask for approval / Writing permission · Need approval",
+  );
+  await expect(button.locator(":scope > svg.lucide-thumbs-up")).toBeVisible();
+  await expect(
+    button.locator("g > svg.lucide-shield-question-mark"),
+  ).toHaveCount(1);
+  await expect(
+    pane.getByText("This draft: Auto-apply", { exact: true }),
+  ).toBeVisible();
+  await button.click();
+  const agent = page.getByRole("group", {
+    name: "Agent permission",
+    exact: true,
+  });
+  const writing = page.getByRole("group", {
+    name: "Writing permission",
+    exact: true,
+  });
+  await expect(agent.getByRole("button")).toHaveText([
+    "Ask for approval",
+    "Approve for me",
+    "Same as CLI setting",
+  ]);
+  await expect(
+    agent.locator("button > svg.lucide-shield-question-mark"),
+  ).toHaveCount(1);
+  await expect(
+    agent.locator("button > svg.lucide-shield-ellipsis"),
+  ).toHaveCount(1);
+  await expect(
+    agent.locator("button > svg.lucide-square-terminal"),
+  ).toHaveCount(1);
+  await expect(
+    agent.getByRole("button", { name: "Ask for approval" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await agent.getByRole("button", { name: "Approve for me" }).click();
+  await expect(
+    agent.getByRole("button", { name: "Approve for me" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
+            ?.agentPermissions?.codex,
+      ),
+    )
+    .toBe("never");
+  await writing.getByRole("button", { name: "Auto-apply" }).click();
+  await writing.getByRole("button", { name: "Need approval" }).click();
+  await expect(
+    pane.getByText("This draft: Auto-apply", { exact: true }),
+  ).toBeVisible();
+  const cli = agent.getByRole("button", { name: "Same as CLI setting" });
+  await expect(cli).toBeEnabled();
+  await cli.click();
+  await page.evaluate(async () => {
+    const load = (module: string) =>
+      import(
+        performance
+          .getEntriesByType("resource")
+          .find(({ name }) => new URL(name).pathname.endsWith(`/${module}.ts`))!
+          .name
+      );
+    const { useAgentChatStore } = await load("agent-chat-store");
+    const { useSettingsStore } = await load("settings-store");
+    const settings = useSettingsStore.getState();
+    settings.setAgentPermission("codex", "cli");
+    useAgentChatStore.setState((state: any) => ({
+      tabs: state.tabs.map((tab: any) =>
+        tab.id === state.activeTabId
+          ? {
+              ...tab,
+              sessionId: "fixture-thread",
+              providerSessionIds: { codex: "fixture-thread" },
+            }
+          : tab,
+      ),
+    }));
+  });
+  await expect(cli).toBeEnabled();
+  await expect(cli).toHaveAttribute("aria-pressed", "true");
+  const ask = agent.getByRole("button", { name: "Ask for approval" });
+  await ask.click();
+  await expect(ask).toHaveAttribute("aria-pressed", "true");
+  expect(
+    await page.evaluate(
+      () =>
+        JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
+          ?.agentPermissions.codex,
+    ),
+  ).toBe("on-request");
+  await page.evaluate(async () => {
+    const { useSettingsStore } = await import(
+      performance
+        .getEntriesByType("resource")
+        .find(({ name }) =>
+          new URL(name).pathname.endsWith("/settings-store.ts"),
+        )!.name
+    );
+    useSettingsStore
+      .getState()
+      .recordCodexExplicitPolicy("fixture-thread", "on-request");
+  });
+  await expect(cli).toBeDisabled();
+  await cli.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Available in a new chat. Codex keeps this chat’s approval setting.",
+  );
+  await page.screenshot({
+    path: test.info().outputPath("permission-menu.png"),
+  });
+});
+
+test("the composer overlaps permission icons at both widths and lists Pi last @core", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=comment-workspace");
+  await expect(page.locator(".cm-editor").first()).toBeVisible();
+  await page
+    .getByRole("button", { name: "Toggle drawer" })
+    .locator("..")
+    .hover();
+  await page.getByRole("button", { name: "Full", exact: true }).click();
+  const pane = page.locator("[data-workspace-chat-pane]");
+  const button = pane.getByRole("button", { name: "Permission", exact: true });
+  const writing = button.locator(":scope > svg");
+  const mask = button.locator("g[mask]");
+  const halo = button.locator("mask > svg");
+  const gap = () =>
+    button.evaluate((trigger) => {
+      const [agent, writing] = Array.from(trigger.children, (icon) =>
+        icon.getBoundingClientRect(),
+      );
+      return Math.round(writing.left - agent.right);
+    });
+  await expect.poll(gap).toBe(-6);
+  await expect(mask).toHaveCSS("mask-image", /^url\(/);
+  await expect(halo).toHaveAttribute("stroke-width", "9");
+  await page.setViewportSize({ width: 345, height: 900 });
+  await expect.poll(gap).toBe(-6);
+  await expect(mask).toHaveCSS("mask-image", /^url\(/);
+  await expect(halo).toHaveAttribute("stroke-width", "9");
+  await expect(writing).toBeVisible();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(async () => {
+    const url = performance
+      .getEntriesByType("resource")
+      .find(({ name }) =>
+        new URL(name).pathname.endsWith("/settings-store.ts"),
+      )!.name;
+    const { useSettingsStore } = await import(/* @vite-ignore */ url);
+    useSettingsStore.setState({
+      enabledProviders: {
+        codex: true,
+        claude: true,
+        antigravity: true,
+        pi: true,
+      },
+    });
+  });
+  await pane.getByRole("button", { name: /Model settings/ }).click();
+  await expect(
+    page
+      .getByRole("group", { name: "Provider", exact: true })
+      .getByRole("button"),
+  ).toHaveText(["Codex", "Claude", "Antigravity", "Pi"]);
 });

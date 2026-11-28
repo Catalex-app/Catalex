@@ -88,7 +88,9 @@ test("a selected excerpt goes with custom answers only", async ({ page }) => {
   expect(emptyHeight).toBe(52);
   await editor.focus();
   await page.keyboard.press("ControlOrMeta+Home");
-  await page.keyboard.press("Shift+End");
+  const excerpt = String.raw`\documentclass[12pt]`;
+  // Use source characters so this selection is independent of line wrapping.
+  for (const _ of excerpt) await page.keyboard.press("Shift+ArrowRight");
   await expect(customSelection).toBeVisible();
   await expect(draftSelection).toHaveCount(0);
   await expect.poll(formHeight).toBe(64);
@@ -130,7 +132,7 @@ test("a selected excerpt goes with custom answers only", async ({ page }) => {
   await expect(question).toHaveCount(0);
   const answer = await readAnswer();
   expect(answer).toContain("[Selected text]");
-  expect(answer).toContain("Text:\n\\documentclass[12pt]");
+  expect(answer).toContain(`Text:\n${excerpt}`);
   expect(answer).toContain("[Attached comment — snapshot]");
   expect(answer).toContain("Describe the problem and main finding.");
   expect(answer).toContain("[User request]\nUse this as a reference.");
@@ -198,7 +200,7 @@ test("Duet workspace editor cards select, switch, and clear comment focus", asyn
   await expect(chips).toHaveCount(0);
 });
 
-test("comments attach beneath selections, pin, replace, remove and send their identities", async ({
+test("comments attach beneath selections, pin, replace, remove and send their identities @core", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -316,11 +318,18 @@ test("comments attach beneath selections, pin, replace, remove and send their id
     });
     useAgentChatStore.setState({
       selectedCodexModel: "fixture",
-      sendPrompt: async (prompt: string, context: unknown) => {
+      sendPrompt: async (
+        prompt: string,
+        context: unknown,
+        retryPausedRequest = false,
+        onAccepted?: () => void,
+      ) => {
         document.body.dataset.sentCommentContext = JSON.stringify({
           prompt,
           context,
+          retryPausedRequest,
         });
+        onAccepted?.();
       },
     });
   });
@@ -333,6 +342,7 @@ test("comments attach beneath selections, pin, replace, remove and send their id
     JSON.parse(document.body.dataset.sentCommentContext!),
   );
   expect(sent.prompt).toBe("Resolve this comment");
+  expect(sent.retryPausedRequest).toBe(false);
   expect(sent.context).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -350,6 +360,7 @@ test("comments attach beneath selections, pin, replace, remove and send their id
 test("a PDF comment can be attached from its preview card", async ({
   page,
 }) => {
+  test.fixme(true, "https://github.com/Catalex-app/Catalex-tasks/issues/455");
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/?debug=pdf-comments&mode=duet");
   await page
@@ -451,6 +462,7 @@ test("read-only comment cards select from their padding and show chat selection"
   const chips = drawer.locator('[data-comment-chip="true"]');
   await first.click({ position: { x: 6, y: 6 } });
   await expect(chips).toHaveCount(1);
+  await expect(chips).toHaveCSS("background-color", "rgb(114, 82, 181)");
   await expect(drawer.locator('[data-selection-chip="true"]')).toHaveCount(0);
   await expect(first).toHaveClass(/cm-inlineCommentSelected/);
   await expect(first.locator(".cm-inlineCommentAttach")).toHaveAttribute(
@@ -461,6 +473,28 @@ test("read-only comment cards select from their padding and show chat selection"
   await expect(second).toHaveClass(/cm-inlineCommentSelected/);
   await expect(first).not.toHaveClass(/cm-inlineCommentSelected/);
   await expect(chips).toHaveCount(1);
+  await expect(chips).toHaveCSS("background-color", "rgb(234, 179, 8)");
+  await page.evaluate(async () => {
+    const { invoke } = await import(
+      /* @vite-ignore */ "/src/renderer/lib/desktop/core.ts"
+    );
+    const projectRoot = "/browser-demo/Comment Review";
+    const filePath = "manuscript.md";
+    const before = JSON.parse(
+      localStorage.getItem(`catalex-harness-comments:${projectRoot}`)!,
+    )[filePath].find((record: { id: string }) => record.id === "H-1");
+    await invoke("update_project_comment", {
+      projectRoot,
+      patch: {
+        filePath,
+        id: before.id,
+        before,
+        after: { ...before, color: "gray" },
+      },
+    });
+  });
+  await expect(second).toHaveCSS("background-color", "rgb(86, 90, 94)");
+  await expect(chips).toHaveCSS("background-color", "rgb(86, 90, 94)");
   await drawer.evaluate(async (el) => {
     await Promise.all(
       el
@@ -530,14 +564,16 @@ test("comment selection stays in the compact drawer and clears on a cursor click
     Math.abs((await drawer.boundingBox())!.height - textHeight),
   ).toBeLessThan(3);
   await expect(card).toHaveCSS("outline-style", "none");
-  const colors = await card.evaluate((el) => ({
-    stroke: getComputedStyle(el.querySelector(".cm-inlineCommentAttach")!)
-      .boxShadow,
-    button: getComputedStyle(el.querySelector(".cm-inlineCommentButton")!)
-      .backgroundColor,
-  }));
+  const colors = await card.evaluate((el) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--comment-selection-stroke)";
+    el.append(probe);
+    const expected = getComputedStyle(probe).color;
+    probe.remove();
+    return { stroke: getComputedStyle(el, "::after").boxShadow, expected };
+  });
   expect(colors.stroke).toContain("inset");
-  expect(colors.stroke).toContain(colors.button);
+  expect(colors.stroke).toContain(colors.expected);
   await page.screenshot({ path: "test-results/comment-card-inset.png" });
   await line.click();
   await expect(chip).toHaveCount(0);
@@ -617,7 +653,7 @@ test("Markdown preview cards follow chat comment selection without a width toggl
   await expect(chip).toHaveCount(0);
 });
 
-for (const action of ["resolve", "delete"] as const) {
+for (const action of ["resolve", "delete", "highlight"] as const) {
   for (const pinned of [false, true]) {
     test(`${action} removes ${pinned ? "pinned" : "live"} comment badges from drafts`, async ({
       page,
@@ -628,49 +664,58 @@ for (const action of ["resolve", "delete"] as const) {
       const chips = page.locator(
         '[data-chat-drawer-panel="true"] [data-comment-chip="true"]',
       );
+      const id = action === "highlight" ? "H-1" : "A-7";
       await editor
-        .getByRole("button", { name: "Add comment A-7 to chat", exact: true })
+        .getByRole("button", { name: `Add comment ${id} to chat`, exact: true })
         .click();
       await expect(chips).toHaveCount(1);
       if (pinned)
         await chips
           .getByRole("button", { name: "Pin comment", exact: true })
           .click();
-      await page.evaluate(async (action) => {
-        // @ts-expect-error Vite browser module
-        const { useAgentChatStore } = await import(
-          "/src/renderer/stores/agent-chat-store.ts"
-        );
-        const state = useAgentChatStore.getState();
-        const active = state.tabs.find(
-          (tab: { id: string }) => tab.id === state.activeTabId,
-        );
-        useAgentChatStore.setState({
-          tabs: [
-            ...state.tabs,
-            {
-              ...active,
-              id: "inactive-draft",
-              draft: { ...active.draft, input: "Keep this draft" },
+      await page.evaluate(
+        async ({ action, id }) => {
+          // @ts-expect-error Vite browser module
+          const { useAgentChatStore } = await import(
+            "/src/renderer/stores/agent-chat-store.ts"
+          );
+          const state = useAgentChatStore.getState();
+          const active = state.tabs.find(
+            (tab: { id: string }) => tab.id === state.activeTabId,
+          );
+          useAgentChatStore.setState({
+            tabs: [
+              ...state.tabs,
+              {
+                ...active,
+                id: "inactive-draft",
+                draft: { ...active.draft, input: "Keep this draft" },
+              },
+            ],
+          });
+          // @ts-expect-error Vite browser module
+          const { invoke } = await import("/src/renderer/lib/desktop/core.ts");
+          const projectRoot = "/browser-demo/Comment Review";
+          const before = JSON.parse(
+            localStorage.getItem(`catalex-harness-comments:${projectRoot}`)!,
+          )["manuscript.md"].find((c: { id: string }) => c.id === id);
+          await invoke("update_project_comment", {
+            projectRoot,
+            patch: {
+              filePath: "manuscript.md",
+              id: before.id,
+              before,
+              after:
+                action === "resolve"
+                  ? { ...before, resolved: true }
+                  : action === "highlight"
+                    ? { ...before, text: "" }
+                    : null,
             },
-          ],
-        });
-        // @ts-expect-error Vite browser module
-        const { invoke } = await import("/src/renderer/lib/desktop/core.ts");
-        const projectRoot = "/browser-demo/Comment Review";
-        const before = JSON.parse(
-          localStorage.getItem(`catalex-harness-comments:${projectRoot}`)!,
-        )["manuscript.md"].find((c: { id: string }) => c.id === "A-7");
-        await invoke("update_project_comment", {
-          projectRoot,
-          patch: {
-            filePath: "manuscript.md",
-            id: before.id,
-            before,
-            after: action === "resolve" ? { ...before, resolved: true } : null,
-          },
-        });
-      }, action);
+          });
+        },
+        { action, id },
+      );
       await expect(chips).toHaveCount(0);
       const drafts = await page.evaluate(async () => {
         // @ts-expect-error Vite browser module

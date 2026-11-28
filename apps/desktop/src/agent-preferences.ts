@@ -1,8 +1,13 @@
 // Only application-level connection/model preferences cross review partitions.
 // Project layouts, chats, prompts and execution permissions remain separate.
 export interface AgentPreferences {
-  enabledProviders: { claude: boolean; codex: boolean; pi: boolean };
-  defaultAgent: "claude" | "codex" | "pi";
+  enabledProviders: {
+    claude: boolean;
+    codex: boolean;
+    pi: boolean;
+    antigravity?: boolean;
+  };
+  defaultAgent: "claude" | "codex" | "pi" | "antigravity";
   customModels: {
     provider: "claude" | "codex";
     id: string;
@@ -62,10 +67,18 @@ export function selectAgentPreferences(
             claude: typeof item.claude === "boolean" ? item.claude : true,
             codex: typeof item.codex === "boolean" ? item.codex : true,
             pi: typeof item.pi === "boolean" ? item.pi : false,
+            ...(typeof item.antigravity === "boolean"
+              ? { antigravity: item.antigravity }
+              : {}),
           };
         break;
       case "defaultAgent":
-        if (item === "claude" || item === "codex" || item === "pi")
+        if (
+          item === "claude" ||
+          item === "codex" ||
+          item === "pi" ||
+          item === "antigravity"
+        )
           result.defaultAgent = item;
         break;
       case "defaultClaudeEffortLevel":

@@ -1005,7 +1005,7 @@ export function ReviewerProjectScreen({
 
     return (
       <main
-        className="flex h-full flex-col bg-background pr-3 pl-2"
+        className="flex h-full flex-col pr-3 pl-2"
         data-testid="reviewer-project"
       >
         <WorkspaceTitlebar workspaceChat={fullChat}>
@@ -1438,8 +1438,8 @@ export function ReviewerProjectScreen({
                     emptyState="No project files"
                     className={
                       !freeform || sidebarSessionsActive
-                        ? "border-sidebar-border border-t bg-background"
-                        : "bg-background"
+                        ? "border-sidebar-border border-t"
+                        : undefined
                     }
                     collapsed={sidebarFilesCollapsed}
                     onToggle={() =>

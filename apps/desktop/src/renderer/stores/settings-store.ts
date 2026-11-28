@@ -1,5 +1,11 @@
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import {
+  ShieldEllipsisIcon,
+  ShieldHalfIcon,
+  ShieldQuestionMarkIcon,
+  SquareTerminalIcon,
+} from "lucide-react";
+import {
   normalizeSpellingLanguage,
   normalizeSpellingWords,
   type SpellingLanguage,
@@ -14,6 +20,7 @@ import { synchronizeAgentPreferences } from "@/lib/agent-preferences-sync";
 import type { AgentPreferencesSnapshot } from "../../agent-preferences";
 import { invoke } from "@/lib/desktop/core";
 import { toast } from "sonner";
+import { normalizeCommentColor, type CommentColor } from "@/lib/comment-colors";
 import {
   DEFAULT_MINIMAP_LAYERS,
   normalizeMinimapLayers,
@@ -63,12 +70,78 @@ export type CompilerBackend = "tectonic" | "latexmk";
 export type EditorCommentFilter = "all" | "human" | "agent";
 export type ConcreteCompilerEngine = "pdflatex" | "xelatex" | "lualatex";
 export type CompilerEngine = "auto" | ConcreteCompilerEngine;
-export type ChatProvider = "claude" | "codex" | "pi";
+export type ChatProvider = "claude" | "codex" | "pi" | "antigravity";
 export type DefaultAgent = ChatProvider;
 export type ClaudeModelId = string;
 export type CodexModelId = string;
 export type CodexReasoningEffort = string;
 export type AgentExecutionMode = "default" | "edit";
+
+const ASK_FOR_APPROVAL = {
+  label: "Ask for approval",
+  icon: ShieldQuestionMarkIcon,
+};
+const ALLOW_EDITS = { label: "Allow edits", icon: ShieldHalfIcon };
+const APPROVE_FOR_ME = { label: "Approve for me", icon: ShieldEllipsisIcon };
+
+export const AGENT_CLI_PERMISSION_OPTION = {
+  value: "cli",
+  label: "Same as CLI setting",
+  icon: SquareTerminalIcon,
+} as const;
+
+export const AGENT_PERMISSION_OPTIONS = {
+  codex: [
+    { value: "on-request", ...ASK_FOR_APPROVAL },
+    { value: "never", ...APPROVE_FOR_ME },
+  ],
+  claude: [
+    { value: "default", ...ASK_FOR_APPROVAL },
+    { value: "acceptEdits", ...ALLOW_EDITS },
+    { value: "auto", ...APPROVE_FOR_ME },
+  ],
+  antigravity: [
+    { value: "default", ...ASK_FOR_APPROVAL },
+    { value: "accept-edits", ...ALLOW_EDITS },
+    { value: "auto", ...APPROVE_FOR_ME },
+  ],
+} as const;
+
+type PermissionProvider = keyof typeof AGENT_PERMISSION_OPTIONS;
+type AgentPermissions = Partial<Record<PermissionProvider, string>>;
+type CodexExplicitPolicy = "on-request" | "never";
+
+function isCodexExplicitPolicy(value: unknown): value is CodexExplicitPolicy {
+  return value === "never" || value === "on-request";
+}
+
+export function codexPermissionForThread(
+  settings: Pick<SettingsState, "agentPermissions" | "codexExplicitPolicies">,
+  threadId: string | null | undefined,
+): string {
+  const permission = settings.agentPermissions.codex ?? "never";
+  return permission === "cli" && threadId
+    ? (settings.codexExplicitPolicies[threadId] ?? permission)
+    : permission;
+}
+
+function agentPermissions(
+  value: AgentPermissions | undefined,
+): AgentPermissions {
+  return Object.fromEntries(
+    (Object.keys(AGENT_PERMISSION_OPTIONS) as PermissionProvider[]).flatMap(
+      (provider) => {
+        const mode = value?.[provider];
+        return mode === "cli" ||
+          AGENT_PERMISSION_OPTIONS[provider].some(
+            (option) => option.value === mode,
+          )
+          ? [[provider, mode]]
+          : [];
+      },
+    ),
+  );
+}
 export const INITIAL_CLAUDE_MODEL: ClaudeModelId = "default";
 export const INITIAL_CODEX_MODEL: CodexModelId = "default";
 export type EditorColorScheme =
@@ -132,7 +205,15 @@ export interface SettingsState {
   compilerEngine: CompilerEngine;
   latexInstallation: string | null;
   compilerChoicesByRoot: Record<string, RootCompilerChoice>;
-  enabledProviders: Record<ChatProvider, boolean>;
+  enabledProviders: Record<"claude" | "codex" | "pi", boolean> & {
+    antigravity?: boolean;
+  };
+  antigravityBinaryPath: string;
+  antigravityModel: string;
+  agentPermissions: AgentPermissions;
+  codexExplicitPolicies: Record<string, CodexExplicitPolicy>;
+  setAgentPermission: (provider: PermissionProvider, mode: string) => void;
+  recordCodexExplicitPolicy: (threadId: string, permission: unknown) => void;
   setProviderEnabled: (provider: ChatProvider, enabled: boolean) => void;
   defaultAgent: DefaultAgent;
   defaultClaudeModel: ClaudeModelId;
@@ -173,6 +254,8 @@ export interface SettingsState {
   editorMinimapLayers: MinimapLayers;
   setEditorMinimapLayer: (layer: MinimapLayer, visible: boolean) => void;
   displayComments: boolean;
+  lastCommentColor: CommentColor;
+  setLastCommentColor: (color: CommentColor) => void;
   showPdfComments: boolean;
   pdfCommentFullWidth: boolean;
   setPdfCommentFullWidth: (full: boolean) => void;
@@ -293,7 +376,9 @@ function normalizeSolarModeLevel(value: unknown, legacySolarMode?: unknown) {
 }
 
 function normalizeDefaultAgent(value: unknown): DefaultAgent {
-  return value === "claude" || value === "pi" ? value : "codex";
+  return value === "claude" || value === "pi" || value === "antigravity"
+    ? value
+    : "codex";
 }
 
 function normalizeConcreteCompilerEngine(
@@ -584,6 +669,7 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
         showEditorMinimap?: boolean;
         editorMinimapLayers?: Partial<MinimapLayers>;
         displayComments?: boolean;
+        lastCommentColor?: unknown;
         showPdfComments?: boolean;
         pdfCommentFullWidth?: boolean;
         editorProblemsPanelOpenByProject?: Record<string, boolean>;
@@ -721,6 +807,7 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
     showEditorMinimap: normalizeBoolean(persisted?.showEditorMinimap, true),
     editorMinimapLayers: normalizeMinimapLayers(persisted?.editorMinimapLayers),
     displayComments: normalizeBoolean(persisted?.displayComments, true),
+    lastCommentColor: normalizeCommentColor(persisted?.lastCommentColor),
     showPdfComments: normalizeBoolean(persisted?.showPdfComments, true),
     pdfCommentFullWidth: normalizeBoolean(
       persisted?.pdfCommentFullWidth,
@@ -888,7 +975,36 @@ export const useSettingsStore = create<SettingsState>()(
             (model) => model.provider !== provider || model.id !== id,
           ),
         })),
-      enabledProviders: { claude: true, codex: true, pi: false },
+      enabledProviders: {
+        claude: true,
+        codex: true,
+        pi: false,
+        antigravity: false,
+      },
+      antigravityBinaryPath: "",
+      antigravityModel: "",
+      agentPermissions: {},
+      codexExplicitPolicies: {},
+      setAgentPermission: (provider, mode) =>
+        set((state) => ({
+          agentPermissions: agentPermissions({
+            ...state.agentPermissions,
+            [provider]: mode,
+          }),
+        })),
+      recordCodexExplicitPolicy: (threadId, permission) => {
+        if (!isCodexExplicitPolicy(permission)) return;
+        set((state) =>
+          state.codexExplicitPolicies[threadId] === permission
+            ? state
+            : {
+                codexExplicitPolicies: {
+                  ...state.codexExplicitPolicies,
+                  [threadId]: permission,
+                },
+              },
+        );
+      },
       setProviderEnabled: (provider, enabled) =>
         set((state) => ({
           enabledProviders: { ...state.enabledProviders, [provider]: enabled },
@@ -937,6 +1053,8 @@ export const useSettingsStore = create<SettingsState>()(
           },
         })),
       displayComments: true,
+      lastCommentColor: "yellow",
+      setLastCommentColor: (lastCommentColor) => set({ lastCommentColor }),
       showPdfComments: true,
       pdfCommentFullWidth: false,
       setPdfCommentFullWidth: (pdfCommentFullWidth) =>
@@ -1266,15 +1384,16 @@ export const useSettingsStore = create<SettingsState>()(
         return saved as typeof state;
       },
       merge: (persisted, current) => {
-        const saved = persisted as
-          | (Partial<SettingsState> & { skippedUpdateVersion?: unknown })
-          | undefined;
+        const saved = (persisted ?? {}) as Partial<SettingsState> & {
+          skippedUpdateVersion?: unknown;
+        };
         const skippedVersions = Array.isArray(saved?.skippedUpdateVersions)
           ? saved.skippedUpdateVersions
           : [saved?.skippedUpdateVersion];
         return {
           ...current,
           ...saved,
+          lastCommentColor: normalizeCommentColor(saved?.lastCommentColor),
           reviewerAgentPrompt: normalizeReviewerAgentPrompt(
             saved?.reviewerAgentPrompt,
           ),
@@ -1338,6 +1457,10 @@ export const useSettingsStore = create<SettingsState>()(
             claude: normalizeBoolean(saved?.enabledProviders?.claude, true),
             codex: normalizeBoolean(saved?.enabledProviders?.codex, true),
             pi: normalizeBoolean(saved?.enabledProviders?.pi, false),
+            antigravity: normalizeBoolean(
+              saved?.enabledProviders?.antigravity,
+              false,
+            ),
           },
           workspacePreferencesByProject: normalizeWorkspacePreferencesByProject(
             saved?.workspacePreferencesByProject,
@@ -1348,6 +1471,12 @@ export const useSettingsStore = create<SettingsState>()(
           modeThemes: normalizeModeThemes(saved?.modeThemes),
           defaultAgentExecutionMode: normalizeAgentExecutionMode(
             saved?.defaultAgentExecutionMode,
+          ),
+          agentPermissions: agentPermissions(saved?.agentPermissions),
+          codexExplicitPolicies: Object.fromEntries(
+            Object.entries(saved.codexExplicitPolicies ?? {}).filter(
+              ([, policy]) => isCodexExplicitPolicy(policy),
+            ),
           ),
           showTooltips: normalizeBoolean(saved?.showTooltips, true),
           tooltipHoverDelay: normalizeBoolean(saved?.tooltipHoverDelay, true),

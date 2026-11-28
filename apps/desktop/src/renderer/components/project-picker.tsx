@@ -4,7 +4,13 @@ import { toast } from "sonner";
 import { invoke } from "@/lib/desktop/core";
 import { useMissingProjectFolders } from "@/hooks/use-missing-project-folders";
 import { useProjectOwnership } from "@/hooks/use-project-ownership";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { isDesktop } from "@/lib/desktop/bridge";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { stat } from "@/lib/desktop/fs";
@@ -147,6 +153,12 @@ export function ProjectPicker() {
   } | null>(null);
   const newProjectOpen = useNewProjectDialogStore((s) => s.open);
   const showNewProject = useNewProjectDialogStore((s) => s.show);
+
+  useLayoutEffect(() => {
+    const html = document.documentElement;
+    html.setAttribute("data-welcome-screen", "");
+    return () => html.removeAttribute("data-welcome-screen");
+  }, []);
 
   const projectOwners = useProjectOwnership();
   const missingFolders = useMissingProjectFolders();
@@ -344,6 +356,7 @@ export function ProjectPicker() {
     <div className="flex h-full pt-0 pr-2 pl-3" data-testid="welcome-layout">
       <aside
         className="h-full w-60 shrink-0"
+        data-welcome-sidebar
         data-testid="welcome-sidebar-panel"
       >
         <Sidebar

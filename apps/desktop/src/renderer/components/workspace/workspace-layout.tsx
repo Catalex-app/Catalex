@@ -81,6 +81,18 @@ import { Sidebar } from "./sidebar";
 import { LatexEditor } from "./editor/latex-editor";
 import { PdfPreview } from "./preview/pdf-preview";
 import { MarkdownPreview } from "./preview/markdown-preview";
+import {
+  markdownFrame,
+  readEditorScroll,
+  readPdfPosition,
+  sourcePositionAtPreviewCenter,
+} from "./reading-position";
+import { useFullChatReadingPosition } from "./use-full-chat-reading-position";
+import type {
+  PdfReadingAnchor,
+  PdfReadingAnchorControl,
+} from "./preview/pdf-reading-anchor";
+import { readChatScroll } from "@/components/agent-chat/chat-messages";
 import { CsvTable } from "./preview/csv-table";
 import { ExternalAppSelector } from "./external-app-selector";
 import { GitActionsControl } from "./git-actions-control";
@@ -94,6 +106,7 @@ import { Button } from "@/components/ui/button";
 import { APP_VISIBILITY_RESTORED } from "@/lib/debug/log-store";
 import { isMarkdownPath } from "@/lib/markdown";
 import { openPanelWindow } from "@/lib/panel-windows";
+import type { PanelWindowSession } from "@/lib/panel-window-runtime";
 import { shouldMuteLatexScrollSync } from "@/lib/latex-project";
 import { cn } from "@/lib/utils";
 import {
@@ -547,6 +560,11 @@ function ProjectWorkspaceLayout() {
   const contentAreaRef = useRef<HTMLDivElement | null>(null);
   const editorPanelRef = useRef<HTMLDivElement | null>(null);
   const pdfPanelRef = useRef<HTMLDivElement | null>(null);
+  const inlinePdfAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
+  const previewPdfAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
+  const syncedPdfReadingAnchorRef = useRef<
+    (() => PdfReadingAnchor | undefined) | null
+  >(null);
   const incomingPanelRef = useRef<HTMLDivElement | null>(null);
   const sidebarTransitionTimerRef = useRef<ReturnType<
     typeof setTimeout
@@ -718,6 +736,40 @@ function ProjectWorkspaceLayout() {
       column !== "incoming" &&
       !hasWholeFileComparison
         ? () => {
+            let initialScroll: PanelWindowSession["initialScroll"];
+            if (column === "chat") {
+              initialScroll = {
+                chat: readChatScroll(
+                  projectRoot,
+                  useAgentChatStore.getState().activeTabId,
+                ),
+              };
+            } else if (column === "editor") {
+              initialScroll =
+                activeFileType === "pdf"
+                  ? { pdf: readPdfPosition(inlinePdfAnchorRef.current) }
+                  : { editor: readEditorScroll(editorPanelRef.current) };
+            } else if (isMarkdownDocument) {
+              const frame = markdownFrame(pdfPanelRef.current);
+              if (frame?.scrollingElement?.scrollTop) {
+                initialScroll = {
+                  markdown: sourcePositionAtPreviewCenter(frame),
+                };
+              }
+            } else if (isCsvDocument) {
+              const grid = pdfPanelRef.current?.querySelector(
+                '[data-testid="csv-grid"]',
+              );
+              if (grid) {
+                initialScroll = {
+                  pixels: { top: grid.scrollTop, left: grid.scrollLeft },
+                };
+              }
+            } else {
+              initialScroll = {
+                pdf: readPdfPosition(previewPdfAnchorRef.current),
+              };
+            }
             openPanelWindow(
               column === "pdf"
                 ? "preview"
@@ -725,6 +777,7 @@ function ProjectWorkspaceLayout() {
                   ? "chat"
                   : "editor",
               workspaceMode,
+              { initialScroll },
             );
             setExpandedPanel(null);
           }
@@ -856,15 +909,21 @@ function ProjectWorkspaceLayout() {
     openPairKey === "chat|editor" || openPairKey === "chat|pdf";
   const showEditorPdfHandle =
     openPairKey === "editor|pdf" || openPairKey === "editor|incoming";
+  const navigateToPreview = () => {
+    setSyncNavigationRequest({
+      id: Date.now(),
+      direction: isMarkdownDocument ? "to-preview" : "to-pdf",
+    });
+  };
 
   const updateWorkspaceContentMode = useCallback(
-    (mode: WorkspaceContentMode) => {
-      if (!activeFileId || !isPreviewableFile) return;
+    (mode: WorkspaceContentMode, fileId = activeFileId) => {
+      if (!fileId || !isPreviewableFile) return;
       setWorkspaceChatRenderableFileModes((current) => {
-        if (current[activeFileId] === mode) return current;
+        if (current[fileId] === mode) return current;
         return {
           ...current,
-          [activeFileId]: mode,
+          [fileId]: mode,
         };
       });
     },
@@ -2382,6 +2441,45 @@ function ProjectWorkspaceLayout() {
     );
     setViewMode(nextMode);
   };
+  const fullChatReading = useFullChatReadingPosition({
+    enabled:
+      isWorkspaceChat &&
+      isPreviewableFile &&
+      !isCsvDocument &&
+      !hasWholeFileComparison,
+    mode: workspaceChatRightPanelMode,
+    visible:
+      workspaceChatRightPanelMode === "editor"
+        ? editorPaneVisible
+        : isPdfVisible,
+    animating: isColumnLayoutAnimating,
+    fileId: activeFileId,
+    markdown: isMarkdownDocument,
+    editor: editorPanelRef,
+    preview: pdfPanelRef,
+    pdf: previewPdfAnchorRef,
+    readSyncedPdfAnchor: () => syncedPdfReadingAnchorRef.current?.(),
+    paneWidth: (side) => {
+      const panels = editorPanelRef.current
+        ?.closest("[data-panel-group]")
+        ?.querySelectorAll(":scope > [data-panel]");
+      const width = Array.from(panels ?? []).reduce(
+        (sum, panel) => sum + panel.getBoundingClientRect().width,
+        0,
+      );
+      return Math.round(
+        (width *
+          computeLayoutFromOpenColumns(["chat", side])[getColumnIndex(side)]) /
+          100,
+      );
+    },
+    selectMode: updateWorkspaceContentMode,
+    clearSyncTargets: () => {
+      setMarkdownPreviewScrollTarget(null);
+      setLatexPdfScrollTarget(null);
+      setEditorScrollSyncTarget(null);
+    },
+  });
   const workspaceActions = useAppActions(
     (isPreviewableFile ? workspaceViewOptions : [])
       .filter((option) => !isWorkspaceChat || option.value !== "split")
@@ -2394,8 +2492,9 @@ function ProjectWorkspaceLayout() {
         type: "radio" as const,
         run: () => {
           if (isWorkspaceChat) {
-            if (option.value !== "split")
-              updateWorkspaceContentMode(option.value);
+            if (option.value === "split") return;
+            if (isCsvDocument) updateWorkspaceContentMode(option.value);
+            else void fullChatReading.switchTo(option.value);
           } else changeViewMode(option.value);
         },
       })),
@@ -2833,6 +2932,7 @@ function ProjectWorkspaceLayout() {
                                 className="h-full min-h-0"
                               >
                                 <LatexEditor
+                                  pdfAnchorRef={inlinePdfAnchorRef}
                                   searchAvailable={editorPaneVisible}
                                   layoutAnimating={isColumnLayoutAnimating}
                                   layoutTarget={pdfLayoutTargets?.editor}
@@ -2863,13 +2963,29 @@ function ProjectWorkspaceLayout() {
                                         isLatexScrollSyncEnabled
                                   }
                                   scrollSyncPaused={
-                                    !isEditorVisible || isColumnLayoutAnimating
+                                    fullChatReading.switching ||
+                                    !isEditorVisible ||
+                                    isColumnLayoutAnimating
                                   }
                                   outlineTrackingEnabled={
                                     isEditorVisible && !isColumnLayoutAnimating
                                   }
-                                  scrollSyncTarget={editorScrollSyncTarget}
+                                  onLocateInPreview={
+                                    effectiveViewMode === "split" &&
+                                    openPairKey === "editor|pdf" &&
+                                    !expandedPanel &&
+                                    !isColumnLayoutAnimating &&
+                                    (isMarkdownDocument || isRenderableLatex)
+                                      ? navigateToPreview
+                                      : undefined
+                                  }
+                                  scrollSyncTarget={
+                                    fullChatReading.switching
+                                      ? null
+                                      : editorScrollSyncTarget
+                                  }
                                   onScrollPositionChange={(position) => {
+                                    if (fullChatReading.muted()) return;
                                     setEditorScrollSyncTarget(null);
                                     if (isMarkdownDocument) {
                                       if (!isScrollSyncLocked) return;
@@ -2988,14 +3104,7 @@ function ProjectWorkspaceLayout() {
                                         ? isScrollSyncLocked
                                         : isLatexScrollSyncEnabled
                                     }
-                                    onNavigateToPreview={() => {
-                                      setSyncNavigationRequest({
-                                        id: Date.now(),
-                                        direction: isMarkdownDocument
-                                          ? "to-preview"
-                                          : "to-pdf",
-                                      });
-                                    }}
+                                    onNavigateToPreview={navigateToPreview}
                                     onNavigateToEditor={() => {
                                       setSyncNavigationRequest({
                                         id: Date.now() + 1,
@@ -3018,7 +3127,6 @@ function ProjectWorkspaceLayout() {
                                   "Incoming",
                                 )}
                                 data-workspace-column="incoming"
-                                data-workspace-panel-screen="true"
                                 className="h-full"
                               >
                                 {fileConflict
@@ -3043,7 +3151,6 @@ function ProjectWorkspaceLayout() {
                                   previewPanelLabel,
                                 )}
                                 data-workspace-column="preview"
-                                data-workspace-panel-screen="true"
                                 className="h-full"
                               >
                                 <div className="flex h-full min-h-0 flex-col">
@@ -3081,9 +3188,10 @@ function ProjectWorkspaceLayout() {
                                           !isColumnLayoutAnimating
                                         }
                                         scrollSyncPaused={
-                                          isWorkspaceChat &&
-                                          (!isPdfVisible ||
-                                            isColumnLayoutAnimating)
+                                          fullChatReading.switching ||
+                                          (isWorkspaceChat &&
+                                            (!isPdfVisible ||
+                                              isColumnLayoutAnimating))
                                         }
                                         scrollSyncEnabled={
                                           isScrollSyncLocked || isPreviewOnly
@@ -3092,6 +3200,7 @@ function ProjectWorkspaceLayout() {
                                           markdownPreviewScrollTarget
                                         }
                                         onScrollSyncToEditor={(position) => {
+                                          if (fullChatReading.muted()) return;
                                           if (isPreviewOnly)
                                             useDocumentStore.setState({
                                               outlineScrollPosition: position,
@@ -3107,6 +3216,12 @@ function ProjectWorkspaceLayout() {
                                       />
                                     ) : (
                                       <PdfPreview
+                                        panelReadingAnchorRef={
+                                          previewPdfAnchorRef
+                                        }
+                                        syncedReadingAnchorRef={
+                                          syncedPdfReadingAnchorRef
+                                        }
                                         layoutTarget={pdfLayoutTargets?.pdf}
                                         aiEnabled={workspaceMode !== "artisan"}
                                         onRevealSource={() => {
@@ -3141,9 +3256,10 @@ function ProjectWorkspaceLayout() {
                                           !isColumnLayoutAnimating
                                         }
                                         scrollSyncPaused={
-                                          isWorkspaceChat &&
-                                          (!isPdfVisible ||
-                                            isColumnLayoutAnimating)
+                                          fullChatReading.switching ||
+                                          (isWorkspaceChat &&
+                                            (!isPdfVisible ||
+                                              isColumnLayoutAnimating))
                                         }
                                         scrollSyncEnabled={
                                           isLatexScrollSyncEnabled
@@ -3152,6 +3268,7 @@ function ProjectWorkspaceLayout() {
                                           latexPdfScrollTarget
                                         }
                                         onScrollSyncToEditor={(position) => {
+                                          if (fullChatReading.muted()) return;
                                           if (isPreviewOnly)
                                             useDocumentStore.setState({
                                               outlineScrollPosition: position,

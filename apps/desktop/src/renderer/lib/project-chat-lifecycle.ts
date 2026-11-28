@@ -25,10 +25,10 @@ interface ProjectChats {
   activeTabId: string;
   selectedPiModel?: string;
   selectedPiReasoningEffort?: string;
-  selectedClaudeModel: ChatState["selectedClaudeModel"];
-  selectedCodexModel: ChatState["selectedCodexModel"];
-  selectedCodexReasoningEffort: ChatState["selectedCodexReasoningEffort"];
-  effortLevel: ChatState["effortLevel"];
+  selectedClaudeModel?: ChatState["selectedClaudeModel"];
+  selectedCodexModel?: ChatState["selectedCodexModel"];
+  selectedCodexReasoningEffort?: ChatState["selectedCodexReasoningEffort"];
+  effortLevel?: ChatState["effortLevel"];
 }
 
 const storageKey = (root: string) => `catalex-project-chats:${root}`;
@@ -294,17 +294,18 @@ export async function restoreProjectChats(
       .getState()
       .loadHistory(active.id, Math.max(0, active.history.total - 200), 200);
   if (saved)
-    useAgentChatStore.setState({
-      selectedPiModel:
-        saved.selectedPiModel ?? useAgentChatStore.getState().selectedPiModel,
+    useAgentChatStore.setState((state) => ({
+      selectedPiModel: saved.selectedPiModel ?? state.selectedPiModel,
       selectedPiReasoningEffort:
-        saved.selectedPiReasoningEffort ??
-        useAgentChatStore.getState().selectedPiReasoningEffort,
-      selectedClaudeModel: saved.selectedClaudeModel,
-      selectedCodexModel: saved.selectedCodexModel,
-      selectedCodexReasoningEffort: saved.selectedCodexReasoningEffort,
-      effortLevel: saved.effortLevel,
-    });
+        saved.selectedPiReasoningEffort ?? state.selectedPiReasoningEffort,
+      selectedClaudeModel:
+        saved.selectedClaudeModel ?? state.selectedClaudeModel,
+      selectedCodexModel: saved.selectedCodexModel ?? state.selectedCodexModel,
+      selectedCodexReasoningEffort:
+        saved.selectedCodexReasoningEffort ??
+        state.selectedCodexReasoningEffort,
+      effortLevel: saved.effortLevel ?? state.effortLevel,
+    }));
 }
 
 /** Checkpoint running turns too, so an unexpected app exit restores them paused. */

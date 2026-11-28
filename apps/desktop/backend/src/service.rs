@@ -137,13 +137,13 @@ async fn dispatch(
             window, argument(&args, "projectPath")?, argument(&args, "sourceProjectPath")?,
             argument(&args, "sessionId")?, argument(&args, "tabId")?,
             argument(&args, "runtimeSessionKey")?, argument(&args, "model")?,
-            argument(&args, "effortLevel")?,
+            argument(&args, "effortLevel")?, argument(&args, "permission")?,
         ).await),
         "compact_codex_session" => result(codex::compact_codex_session(
             window, argument(&args, "projectPath")?, argument(&args, "sourceProjectPath")?,
             argument(&args, "runtimeSessionKey")?, argument(&args, "sessionId")?,
             argument(&args, "tabId")?, argument(&args, "model")?,
-            argument(&args, "reasoningEffort")?,
+            argument(&args, "reasoningEffort")?, argument(&args, "permission")?,
         ).await),
         "execute_claude_code" => result(
             claude::execute_claude_code(
@@ -154,7 +154,7 @@ async fn dispatch(
                 argument(&args, "tabId")?,
                 argument(&args, "runtimeSessionKey")?,
                 argument(&args, "model")?,
-                argument(&args, "effortLevel")?,
+                argument(&args, "effortLevel")?, argument(&args, "permission")?,
                 argument(&args, "compileContext")?,
             )
             .await,
@@ -168,7 +168,7 @@ async fn dispatch(
                 argument(&args, "tabId")?,
                 argument(&args, "runtimeSessionKey")?,
                 argument(&args, "model")?,
-                argument(&args, "effortLevel")?,
+                argument(&args, "effortLevel")?, argument(&args, "permission")?,
                 argument(&args, "compileContext")?,
             )
             .await,
@@ -183,7 +183,7 @@ async fn dispatch(
                 argument(&args, "tabId")?,
                 argument(&args, "runtimeSessionKey")?,
                 argument(&args, "model")?,
-                argument(&args, "effortLevel")?,
+                argument(&args, "effortLevel")?, argument(&args, "permission")?,
                 argument(&args, "compileContext")?,
             )
             .await,
@@ -256,6 +256,16 @@ async fn dispatch(
         "cancel_pi_execution" | "dispose_pi_session" => {
             result(pi::cancel_pi_execution(window, argument(&args, "tabId")?).await)
         }
+        "check_antigravity_status" => result(
+            antigravity::check_status(argument(&args, "binaryPath")?).await,
+        ),
+        "execute_antigravity_code" | "resume_antigravity_code" => result(
+            antigravity::start_turn(window, serde_json::from_value(args)
+                .map_err(|_| json!("Invalid Antigravity turn arguments."))?).await,
+        ),
+        "cancel_antigravity_execution" | "dispose_antigravity_session" => {
+            result(antigravity::cancel(window, argument(&args, "tabId")?).await)
+        }
         "check_codex_status" => result(codex::check_codex_status().await),
         "list_codex_models" => result(codex::list_codex_models(window).await),
         "read_codex_subscription_usage" => {
@@ -276,6 +286,7 @@ async fn dispatch(
                 argument(&args, "model")?,
                 argument(&args, "reasoningEffort")?,
                 argument(&args, "fastMode")?,
+                argument(&args, "permission")?,
                 argument(&args, "compileContext")?,
             )
             .await,
@@ -292,6 +303,7 @@ async fn dispatch(
                 argument(&args, "model")?,
                 argument(&args, "reasoningEffort")?,
                 argument(&args, "fastMode")?,
+                argument(&args, "permission")?,
                 argument(&args, "compileContext")?,
             )
             .await,
@@ -1119,7 +1131,7 @@ pub async fn run() -> Result<(), String> {
                     agent_workspace::validate_comment_scope(context, &source.to_string_lossy(), candidate, tab)?;
                 } else if command.starts_with("execute_") || command.starts_with("continue_")
                     || command.starts_with("compact_") || command == "reconnect_codex_session"
-                    || command == "apply_agent_workspace" {
+                    || command == "resume_antigravity_code" || command == "apply_agent_workspace" {
                     return Err("This action is unavailable in Reviewer chats".into());
                 }
                 Ok(())
