@@ -29,7 +29,6 @@ interface AgentReply {
   result: {
     response: string;
     points: string[];
-    evidence: { page: number; quote: string }[];
   };
 }
 const emptyDraft: PointDraft = {
@@ -43,6 +42,7 @@ const emptyDraft: PointDraft = {
 export function useReviewerWorkflow(
   projectRoot?: string,
   mainPdf?: string | null,
+  files?: readonly string[],
 ) {
   const [workflow, setWorkflow] = useState<ReviewWorkflow | null>(null);
   const current = useRef<ReviewWorkflow | null>(null);
@@ -566,8 +566,11 @@ export function useReviewerWorkflow(
           throw new Error("Enter a message first.");
         if ((operation === "critique" || reuseDiscussion) && !pointId)
           throw new Error("Enter a point first.");
-        const { prepareReviewPaper } = await import("@/lib/reviewer-evidence");
-        const paper = await prepareReviewPaper(projectRoot, mainPdf);
+        const { prepareReviewFiles } = await import("@/lib/reviewer-evidence");
+        const paperFiles = await prepareReviewFiles(
+          projectRoot,
+          files ?? [mainPdf],
+        );
         if (canceledRequests.current.has(requestId)) return;
         if (sendingMessage) {
           if (pointId) {
@@ -601,7 +604,7 @@ export function useReviewerWorkflow(
           ...selection,
           reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
           operation,
-          paper,
+          paperFiles,
           ...(point
             ? { pointId: point.id, pointRevision: point.revision }
             : { step: state.viewingStep }),

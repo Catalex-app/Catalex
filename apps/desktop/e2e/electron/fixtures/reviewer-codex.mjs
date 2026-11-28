@@ -76,9 +76,8 @@ function review(params) {
   if (context.currentPoint?.originalText?.includes("[fixture-invalid]")) {
     finish("This is deliberately invalid JSON.");
   } else {
-    const page = context.paperPages.find(
-      (page) => page.text.trim().length > 20,
-    );
+    const paper = context.paperFiles[0];
+    const page = paper.pages.find((page) => page.text.trim().length > 20);
     const compact = page.text.replace(/\s+/g, " ").trim();
     const quote =
       compact.match(/[^.!?]{20,}[.!?]/)?.[0]?.trim() ?? compact.slice(0, 100);
@@ -87,7 +86,7 @@ function review(params) {
       verdict: "changesSuggested",
       proposedText: "Accepted fixture summary grounded in the paper.",
       points: [],
-      evidence: [{ page: page.page, quote }],
+      evidence: [{ file: paper.file, page: page.page, quote }],
     };
     if (context.operation === "suggest") {
       result.response = "One additional point may be worth considering.";
@@ -113,6 +112,7 @@ function review(params) {
         "The paper compares the method across several datasets.";
       result.verdict = "answer";
       result.proposedText = null;
+      result.evidence.push({ file: "unknown.pdf", page: page.page, quote });
     } else if (context.operation === "discuss") {
       result.response =
         "The caveat remains, while your original point is reasonable.";

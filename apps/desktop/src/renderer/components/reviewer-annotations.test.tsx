@@ -65,7 +65,7 @@ beforeEach(async () => {
     ],
   };
   vi.mocked(prepareReviewPaper).mockResolvedValue({
-    mainPdf: "paper.pdf",
+    file: "paper.pdf",
     documentRevision: "hash",
     pages: [],
   });

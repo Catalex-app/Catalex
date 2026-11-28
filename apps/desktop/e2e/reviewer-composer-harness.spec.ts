@@ -3,6 +3,86 @@ import { fileURLToPath } from "node:url";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
 
 for (const theme of ["light", "dark"]) {
+  test(`Guided sources highlight the cited PDF in ${theme}`, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("theme", value),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const snapshot = (state: string) =>
+      page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/playwright/473/${theme}-${state}.png`,
+            import.meta.url,
+          ),
+        ),
+        animations: "disabled",
+      });
+
+    const viewedFile = page.getByRole("combobox", { name: "Viewed file" });
+    await viewedFile.click();
+    await page.getByRole("option", { name: "Configure files" }).click();
+    const files = page.getByRole("dialog", { name: "Files to Review" });
+    await files.getByRole("combobox", { name: "Add file" }).click();
+    await page.getByRole("option", { name: "supplement.pdf" }).click();
+    await files.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(files).toBeHidden();
+
+    const messages = page.locator("[data-chat-messages]");
+    await page
+      .getByRole("textbox", { name: "Review point", exact: true })
+      .fill("The paper presents and evaluates a document analysis method.");
+    await page.getByRole("button", { name: "Check summary" }).click();
+    await expect(messages.getByText("Sources", { exact: true })).toBeVisible();
+    const mainBadge = messages.getByRole("button", {
+      name: "p.1",
+      exact: true,
+    });
+    await expect(mainBadge).toBeVisible();
+    await snapshot("badges");
+    await mainBadge.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Your abstract here.");
+    await snapshot("tooltip");
+    await mainBadge.focus();
+    await page.keyboard.press("Enter");
+    const highlight = page.locator("[data-pdf-comment-highlight]").first();
+    await expect(highlight).toBeVisible();
+    await expect(highlight).toBeInViewport();
+    await snapshot("highlight");
+    const mainId = await highlight.getAttribute("data-pdf-comment-id");
+
+    await page.getByRole("button", { name: "Accept All", exact: true }).click();
+    const input = page.getByRole("textbox", { name: "Review message" });
+    await input.fill("What does the supplement say?");
+    await input.press("Enter");
+    const supportingBadge = messages.getByRole("button", {
+      name: "supplement.pdf p.1",
+      exact: true,
+    });
+    await expect(supportingBadge).toBeVisible();
+    const stageReply = await page.evaluate(() =>
+      window
+        .__reviewerHarness!.inspect()
+        .workflow.events.findLast((event) => event.kind === "agentExchange"),
+    );
+    expect(stageReply?.pointId).toBeNull();
+    await expect(viewedFile).toContainText("paper.pdf");
+    await supportingBadge.click();
+    await expect(viewedFile).toContainText("supplement.pdf");
+    await expect(highlight).toBeVisible();
+    await expect(highlight).toBeInViewport();
+    await expect(highlight).not.toHaveAttribute("data-pdf-comment-id", mainId!);
+    await snapshot("supporting-highlight");
+  });
+}
+
+for (const theme of ["light", "dark"]) {
   test(`Guided stages unlock and points finish from the editor in ${theme}`, async ({
     page,
   }, testInfo) => {

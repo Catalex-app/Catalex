@@ -1,3 +1,5 @@
+import type { ReviewEvidence } from "@/components/reviewer-annotations";
+import type { ReviewPaper } from "@/lib/reviewer-evidence";
 import {
   REVIEW_STEPS,
   hasAssistantCheck,
@@ -542,7 +544,12 @@ export function createReviewerWorkflowFixture({
     state.revision++;
     return save();
   };
-  const agent = async (args: Record<string, any>) => {
+  const agent = async (
+    args: Record<string, any> & { paperFiles: ReviewPaper[] },
+    addEvidence: (
+      anchor: Omit<ReviewEvidence, "id" | "createdAt" | "updatedAt">,
+    ) => string,
+  ) => {
     const point = args.pointId ? find(args.pointId) : undefined;
     const step = args.step ?? state.viewingStep;
     requireUnlocked(step);
@@ -580,7 +587,26 @@ export function createReviewerWorkflowFixture({
       verdict: "changesSuggested",
       proposedText: null as string | null,
       points: [] as string[],
-      evidence: [],
+      evidence: [] as { file: string; page: number; quote: string }[],
+    };
+    const evidenceIds: string[] = [];
+    const cite = (paper: ReviewPaper) => {
+      const quote = "Your abstract here.";
+      const page = paper.pages.find(({ text }) => text.includes(quote));
+      if (!page) throw new Error("The fixture source must be in the PDF");
+      result.evidence.push({ file: paper.file, page: page.page, quote });
+      evidenceIds.push(
+        addEvidence({
+          documentRevision: paper.documentRevision,
+          filePath: paper.file,
+          page: page.page,
+          quote,
+          rects: [],
+          kind: "assistant",
+          text: "",
+          pointId: point?.id ?? null,
+        }),
+      );
     };
     const suggestedPointIds: string[] = [];
     const record = () =>
@@ -602,7 +628,7 @@ export function createReviewerWorkflowFixture({
           response: result.response,
           proposedText: result.proposedText,
           points: result.points,
-          evidenceIds: [],
+          evidenceIds,
           pointIds: suggestedPointIds,
           error: null,
         },
@@ -626,6 +652,7 @@ export function createReviewerWorkflowFixture({
       result.response =
         "The paper compares the method across several datasets.";
       result.verdict = "answer";
+      cite(args.paperFiles[1] ?? args.paperFiles[0]);
     } else if (point) {
       if (point.revision !== args.pointRevision)
         throw new Error("This point changed during the turn");
@@ -642,18 +669,20 @@ export function createReviewerWorkflowFixture({
         result.verdict = "noChanges";
       } else {
         result.proposedText = `${wording} The reasoning should be explicit.`;
+        if (args.operation === "critique") cite(args.paperFiles[0]);
       }
       point.aiResponse = result.response;
       point.proposedText = result.proposedText;
       point.status = "aiResponded";
       point.finalText = null;
       point.revision++;
+      point.evidenceIds = [...new Set([...point.evidenceIds, ...evidenceIds])];
       point.discussion.push({
         id: crypto.randomUUID(),
         at: new Date().toISOString(),
         role: "assistant",
         text: result.response,
-        evidenceIds: [],
+        evidenceIds,
       });
     }
     record();
@@ -662,12 +691,15 @@ export function createReviewerWorkflowFixture({
     finishSummary();
     unlockSteps();
     state.revision++;
-    return { requestId: args.requestId, workflow: save(), result };
+    return { requestId: args.requestId, workflow: save(), result, evidenceIds };
   };
   return {
     load: clone,
     update,
     agent,
+    setMainPdf: (file: string) => {
+      state.mainPdf = file;
+    },
     cancel: (id: string) => {
       canceled.add(id);
     },

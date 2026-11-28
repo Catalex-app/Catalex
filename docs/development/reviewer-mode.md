@@ -82,8 +82,8 @@ not added back once removed.
 Reordering can change the main paper. The workflow's `mainPdf` follows the
 review on its next load without counting as an edit; written points,
 discussions and decisions are kept. Comments and citations keep the file, page
-and PDF revision they were made on. Guided assistance reads the main paper
-only, so later turns use the new first file.
+and PDF revision they were made on. Guided assistance reads the current files
+in review order, starting with the new main paper.
 
 Writes use the existing atomic file replacement helper. One service-wide lock
 serializes reviewer creation and selection across windows. Corrupt, missing,
@@ -324,9 +324,9 @@ human text verbatim, and Discuss continues the saved conversation. AI suggestion
 remain pending until accepted or discarded. The Guided assistant acts as a
 second reader and tests the review for omissions, misreadings, overstatements
 and unsupported claims. It leads with its strongest concern and grounds each
-factual challenge in an exact sentence from the paper with its one-based page
-number. A `noChanges` reply briefly explains what the assistant checked and
-leaves the point awaiting the reviewer's **Mark done** decision. Previously
+factual challenge in an exact sentence from a file under review with its path
+and one-based page number. A `noChanges` reply briefly explains what the assistant
+checked and leaves the point awaiting the reviewer's **Mark done** decision. Previously
 saved `autoApproved` points still count as resolved. Exact copies of earlier
 bundled reviewer prompts refresh to these instructions. Custom reviewer and
 author prompts are preserved.
@@ -380,10 +380,12 @@ PDFs preserve historical anchors and surface their status instead of silently
 moving highlights. The existing selection toolbar, highlight layer and comment
 cards display these PDF anchors without requiring SyncTeX or LaTeX files.
 
-An explicit Send/Retry/Find gaps/Split action sends extracted main-paper text
-and relevant saved deliberation to the selected installed Claude, Codex or Pi
-provider. Opening a review, reading, annotating and writing drafts do not send
-paper content to a provider. The UI uses installed-provider readiness/settings;
+An explicit Send/Retry/Find gaps/Split action sends text from the main paper and
+each available supporting PDF under review, in order, along with relevant saved
+deliberation to the selected installed Claude, Codex or Pi provider. The files
+share a limit of 2,000 pages and 2,000,000 UTF-8 bytes of text. Opening a review,
+reading, annotating and writing drafts do not send paper content to a provider.
+The UI uses installed-provider readiness/settings;
 this integration does not add API-key storage or a separate server.
 
 Review turns use the existing provider transports with a reviewer capability
@@ -393,9 +395,13 @@ transport with an ephemeral read-only thread, user connection/model settings,
 and disabled execution, apps, plugins, web and inherited MCP capabilities.
 Pi uses the shared RPC transport and configured installation/account directory
 with an empty tool registry. Turns run in review-owned temporary directories;
-author provider sessions are never resumed. Structured responses are validated,
-quotes checked against supplied pages, and the bound source PDF hash checked
-before and after each turn. No provider result can assign human scores or
+author provider sessions are never resumed. The service validates structured
+responses, verifies every supplied PDF's revision before and after the turn,
+and checks each quote against its cited file and page. A citation with no file
+refers to the main paper. Unmatched citations are removed, and the chat reports
+the count under the saved reply. The **Sources** badges open the cited file
+at the passage, with the quote available on hover or keyboard focus.
+No provider result can assign human scores or
 resolve a point as accepted. Cancellation/timeout stops the provider process
 tree; partial or invalid responses do not become decisions.
 
@@ -430,8 +436,9 @@ captures the human task included in the provider request, the complete readable
 reply, proposal and evidence references, and any application failure. Find gaps
 and Split retain their replies even when no points are returned. The shared chat
 renders these records by stage and keeps request-based message IDs through
-streaming completion. The provider receives the paper and instructions for the
-turn. The window receives the task for display while the assistant is responding.
+streaming completion. The provider receives the review PDFs' text and the
+instructions for the turn. The window receives the task for display while the
+assistant is responding.
 Proposal application uses the existing citation, revision, verdict and
 human-decision checks.
 

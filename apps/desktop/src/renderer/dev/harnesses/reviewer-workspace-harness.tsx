@@ -53,6 +53,32 @@ export function ReviewerWorkspaceHarness() {
     };
     let evidenceRevision = 0;
     let anchors: ReviewEvidence[] = [];
+    const addEvidence = (
+      anchor: Omit<ReviewEvidence, "id" | "createdAt" | "updatedAt">,
+    ) => {
+      const existing = anchors.find(
+        (item) =>
+          !item.deleted &&
+          item.kind === "assistant" &&
+          anchor.kind === "assistant" &&
+          item.filePath === anchor.filePath &&
+          item.documentRevision === anchor.documentRevision &&
+          item.pointId === anchor.pointId &&
+          item.page === anchor.page &&
+          item.quote === anchor.quote,
+      );
+      if (existing) return existing.id;
+      const id = crypto.randomUUID();
+      anchors.push({
+        ...anchor,
+        id,
+        number: anchors.length + 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      evidenceRevision++;
+      return id;
+    };
     harness.invoke = async (command, args, options) => {
       if (command === "reviewer_workflow_load") return fixture.load();
       if (command === "reviewer_workflow_update") {
@@ -63,7 +89,10 @@ export function ReviewerWorkspaceHarness() {
         return fixture.update(expectedRevision, action);
       }
       if (command === "reviewer_agent_start")
-        return fixture.agent(args as Record<string, unknown>);
+        return fixture.agent(
+          args as Parameters<typeof fixture.agent>[0],
+          addEvidence,
+        );
       if (command === "reviewer_agent_cancel")
         return fixture.cancel((args as { requestId: string }).requestId);
       if (
@@ -79,19 +108,13 @@ export function ReviewerWorkspaceHarness() {
               text: string;
               resolved: boolean;
               anchor: ReviewEvidence;
+              rects: ReviewEvidence["rects"];
             };
           };
           if (expectedRevision !== evidenceRevision)
             throw new Error("Comments changed");
-          if (action.type === "add")
-            anchors.push({
-              ...action.anchor,
-              id: crypto.randomUUID(),
-              number: anchors.length + 1,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
-          else
+          if (action.type === "add") addEvidence(action.anchor);
+          else {
             anchors = anchors.map((a) =>
               a.id !== action.id
                 ? a
@@ -99,9 +122,12 @@ export function ReviewerWorkspaceHarness() {
                   ? { ...a, deleted: true }
                   : action.type === "setResolved"
                     ? { ...a, resolved: action.resolved }
-                    : { ...a, text: action.text },
+                    : action.type === "locateEvidence"
+                      ? { ...a, rects: action.rects }
+                      : { ...a, text: action.text },
             );
-          evidenceRevision++;
+            evidenceRevision++;
+          }
         }
         return {
           revision: evidenceRevision,
@@ -125,7 +151,15 @@ export function ReviewerWorkspaceHarness() {
           files,
           revision: project.review.revision + 1,
         };
+        fixture.setMainPdf(files[0]);
         return project.review;
+      }
+      if (command === "plugin:fs|exists") {
+        const { path } = args as { path: string };
+        if (path.startsWith(`${PROJECT_ROOT}/`))
+          return useDocumentStore
+            .getState()
+            .files.some((file) => file.absolutePath === path);
       }
       if (command === "plugin:fs|read_file") {
         const response = await fetch("/examples/paper-standard/main.pdf");

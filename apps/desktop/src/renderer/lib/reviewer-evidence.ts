@@ -1,4 +1,5 @@
 import { invoke } from "@/lib/desktop/core";
+import { exists } from "@/lib/desktop/fs";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
 import type {
   PageSize,
@@ -12,7 +13,7 @@ import {
 } from "@/lib/mupdf/pdf-source";
 
 export interface ReviewPaper {
-  mainPdf: string;
+  file: string;
   documentRevision: string;
   pages: { page: number; text: string }[];
 }
@@ -35,10 +36,10 @@ const keyFor = (root: string, file: string) => JSON.stringify([root, file]);
 /** Read one immutable byte snapshot: text, geometry and identity stay together. */
 export async function prepareReviewPaper(
   projectRoot: string,
-  mainPdf: string,
+  file: string,
   source?: PdfSource,
 ): Promise<ReviewPaper> {
-  const snapshot = source ?? (await openPdfSource(`${projectRoot}/${mainPdf}`));
+  const snapshot = source ?? (await openPdfSource(`${projectRoot}/${file}`));
   const documentRevision =
     snapshot instanceof Uint8Array
       ? Array.from(
@@ -51,7 +52,7 @@ export async function prepareReviewPaper(
           (byte) => byte.toString(16).padStart(2, "0"),
         ).join("")
       : await invoke<string>("desktop:pdf:fingerprint", { id: snapshot.id });
-  const key = keyFor(projectRoot, mainPdf);
+  const key = keyFor(projectRoot, file);
   const cached = extracted.get(key);
   if (cached?.paper.documentRevision === documentRevision) return cached.paper;
   const client = getMupdfClient();
@@ -62,7 +63,7 @@ export async function prepareReviewPaper(
     for (let index = 0; index < sizes.length; index++)
       pages.push(await client.getPageText(doc, index));
     const paper: ReviewPaper = {
-      mainPdf,
+      file,
       documentRevision,
       pages: pages.map((data, index) => ({
         page: index + 1,
@@ -77,6 +78,20 @@ export async function prepareReviewPaper(
   } finally {
     await client.closeDocument(doc);
   }
+}
+
+export async function prepareReviewFiles(
+  projectRoot: string,
+  files: readonly string[],
+): Promise<ReviewPaper[]> {
+  const [main, ...supporting] = files;
+  if (!main) throw new Error("Choose the files to review first.");
+  const papers = [await prepareReviewPaper(projectRoot, main)];
+  for (const file of supporting) {
+    if (await exists(`${projectRoot}/${file}`))
+      papers.push(await prepareReviewPaper(projectRoot, file));
+  }
+  return papers;
 }
 
 /** Exact whitespace-normalized quote matching, retaining the actual glyphs. */
@@ -202,7 +217,7 @@ export function locateReviewEvidence(
   quote: string,
   near?: { x: number; y: number },
 ) {
-  const cached = extracted.get(keyFor(projectRoot, paper.mainPdf));
+  const cached = extracted.get(keyFor(projectRoot, paper.file));
   if (!cached || cached.paper.documentRevision !== paper.documentRevision)
     return null;
   const data = cached.pages[page - 1];

@@ -11,13 +11,13 @@ import {
   updateReviewWorkflow,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
-import { prepareReviewPaper } from "@/lib/reviewer-evidence";
+import { prepareReviewFiles } from "@/lib/reviewer-evidence";
 import { invoke } from "@/lib/desktop/core";
 import { useSettingsStore } from "@/stores/settings-store";
 
 vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/desktop/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("@/lib/reviewer-evidence", () => ({ prepareReviewPaper: vi.fn() }));
+vi.mock("@/lib/reviewer-evidence", () => ({ prepareReviewFiles: vi.fn() }));
 vi.mock("@/lib/reviewer-workflow", async (original) => ({
   ...(await original<typeof import("@/lib/reviewer-workflow")>()),
   loadReviewWorkflow: vi.fn(),
@@ -29,7 +29,10 @@ let controller: ReviewerWorkflowController;
 let saved: ReviewWorkflow;
 
 function Harness() {
-  controller = useReviewerWorkflow("/paper", "paper.pdf");
+  controller = useReviewerWorkflow("/paper", "paper.pdf", [
+    "paper.pdf",
+    "appendix.pdf",
+  ]);
   return null;
 }
 beforeEach(async () => {
@@ -204,8 +207,8 @@ it("preserves unsaved text when a stale write refreshes the authoritative workfl
 });
 
 it("cancels during paper preparation without starting a provider request afterward", async () => {
-  let release!: (paper: Awaited<ReturnType<typeof prepareReviewPaper>>) => void;
-  vi.mocked(prepareReviewPaper).mockImplementation(
+  let release!: (paper: Awaited<ReturnType<typeof prepareReviewFiles>>) => void;
+  vi.mocked(prepareReviewFiles).mockImplementation(
     () =>
       new Promise((resolve) => {
         release = resolve;
@@ -216,18 +219,25 @@ it("cancels during paper preparation without starting a provider request afterwa
     starting = controller.startAgent("suggest", { provider: "codex" });
     for (let index = 0; index < 5; index++) await Promise.resolve();
   });
-  await vi.waitFor(() => expect(prepareReviewPaper).toHaveBeenCalledOnce());
+  await vi.waitFor(() =>
+    expect(prepareReviewFiles).toHaveBeenCalledExactlyOnceWith("/paper", [
+      "paper.pdf",
+      "appendix.pdf",
+    ]),
+  );
   let stopping!: Promise<void>;
   await act(async () => {
     stopping = controller.cancel();
     await Promise.resolve();
   });
   await act(async () => {
-    release({
-      mainPdf: "paper.pdf",
-      documentRevision: "a".repeat(40),
-      pages: [{ page: 1, text: "Paper text" }],
-    });
+    release([
+      {
+        file: "paper.pdf",
+        documentRevision: "a".repeat(40),
+        pages: [{ page: 1, text: "Paper text" }],
+      },
+    ]);
     await Promise.all([starting, stopping]);
   });
   expect(
@@ -360,11 +370,18 @@ it("reads the saved reviewer instructions for every turn without sending author 
   try {
     initial.setGlobalAgentPrompt("AUTHOR-ONLY INSTRUCTIONS");
     initial.setReviewerAgentPrompt("Review instructions A");
-    vi.mocked(prepareReviewPaper).mockResolvedValue({
-      mainPdf: "paper.pdf",
-      documentRevision: "a".repeat(40),
-      pages: [{ page: 1, text: "Paper text" }],
-    });
+    vi.mocked(prepareReviewFiles).mockResolvedValue([
+      {
+        file: "paper.pdf",
+        documentRevision: "a".repeat(40),
+        pages: [{ page: 1, text: "Paper text" }],
+      },
+      {
+        file: "appendix.pdf",
+        documentRevision: "b".repeat(40),
+        pages: [{ page: 1, text: "Appendix text" }],
+      },
+    ]);
     vi.mocked(invoke).mockImplementation(async (command) =>
       command === "reviewer_agent_start"
         ? { workflow: null, result: { points: [] } }
@@ -383,6 +400,7 @@ it("reads the saved reviewer instructions for every turn without sending author 
     expect(requests).toHaveLength(2);
     expect(requests[0][1]).toMatchObject({
       reviewerPrompt: "Review instructions A",
+      paperFiles: [{ file: "paper.pdf" }, { file: "appendix.pdf" }],
     });
     expect(requests[1][1]).toMatchObject({
       reviewerPrompt: "Review instructions B",

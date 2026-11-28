@@ -495,16 +495,31 @@ export function ReviewerWorkflowPanel({
   const evidence =
     renderEvidence ??
     (reviewEvidence && onShowEvidence
-      ? (ids: string[], pointId: string) => (
-          <div className="flex flex-wrap gap-1">
-            {ids.map((id) => {
-              const item = reviewEvidence.find((entry) => entry.id === id);
-              return item ? (
-                <Hint key={id} content={item.quote}>
+      ? (ids: string[], pointId: string) => {
+          const seen = new Set<string>();
+          const sources = ids.flatMap((id) => {
+            const item = reviewEvidence.find((entry) => entry.id === id);
+            if (!item) return [];
+            const key = JSON.stringify([
+              item.filePath,
+              item.documentRevision,
+              item.page,
+              item.quote.replace(/\s+/g, " ").trim(),
+            ]);
+            if (seen.has(key)) return [];
+            seen.add(key);
+            return [item];
+          });
+          if (!sources.length) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground text-xs">Sources</span>
+              {sources.map((item) => (
+                <Hint key={item.id} content={item.quote}>
                   <Button
-                    size="sm"
+                    size="xs"
                     variant="outline"
-                    className="h-6 text-xs"
+                    className="max-w-full gap-1 rounded-full focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() =>
                       onShowEvidence({
                         ...item,
@@ -512,13 +527,18 @@ export function ReviewerWorkflowPanel({
                       })
                     }
                   >
-                    p.{item.page}
+                    {item.filePath !== workflow?.mainPdf && (
+                      <span className="max-w-32 truncate">
+                        {item.filePath.split("/").pop()}
+                      </span>
+                    )}
+                    <span>p.{item.page}</span>
                   </Button>
                 </Hint>
-              ) : null;
-            })}
-          </div>
-        )
+              ))}
+            </div>
+          );
+        }
       : undefined);
   const agent = useReviewerAgentSelection();
   const library = usePromptLibrary("reviewer");
@@ -622,6 +642,7 @@ export function ReviewerWorkflowPanel({
       response: string;
       error: string | null;
       evidenceIds: string[];
+      droppedEvidence?: number;
       proposedText?: string | null;
       points?: string[];
       pointIds?: string[];
@@ -653,6 +674,13 @@ export function ReviewerWorkflowPanel({
           )}
           {!!exchange.evidenceIds.length &&
             evidence?.(exchange.evidenceIds, event.pointId ?? "")}
+          {!!exchange.droppedEvidence && (
+            <p className="text-muted-foreground text-xs">
+              {exchange.droppedEvidence === 1
+                ? "1 source could not be found in the paper and was removed."
+                : `${exchange.droppedEvidence} sources could not be found in the paper and were removed.`}
+            </p>
+          )}
           {exchange.proposedText && proposalNotice}
         </>
       ),

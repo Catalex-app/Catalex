@@ -849,9 +849,16 @@ try {
           "The paper compares the method across several datasets." &&
         exchange.pointId === null &&
         exchange.detail.proposedText === null &&
-        exchange.detail.points.length === 0
+        exchange.detail.points.length === 0 &&
+        exchange.detail.evidenceIds.length === 1 &&
+        exchange.detail.droppedEvidence === 1
       );
     }, "stage discussion of a resolved summary");
+    await reviewer
+      .getByText("1 source could not be found in the paper and was removed.", {
+        exact: true,
+      })
+      .waitFor({ state: "visible" });
     assert.equal(await mode(), "half", "Sending preserves Half mode");
     assert.equal(point(await state(), "summary").status, "accepted");
     assert.equal(

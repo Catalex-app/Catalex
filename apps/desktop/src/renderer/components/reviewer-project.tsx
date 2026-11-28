@@ -367,6 +367,7 @@ export function ReviewerProjectScreen({
   const workflow = useReviewerWorkflow(
     context?.projectRoot,
     context?.project.review.mainPdf,
+    context?.project.review.files,
   );
   const annotations = useReviewerAnnotations({
     reviewId: context?.project.review.id,
