@@ -667,12 +667,31 @@ export function createReviewerWorkflowFixture({
         result.response =
           "The paper describes a method for evaluating document analysis. Your summary captures that contribution.";
         result.verdict = "noChanges";
-      } else {
-        result.proposedText = `${wording} The reasoning should be explicit.`;
-        if (args.operation === "critique") cite(args.paperFiles[0]);
+      } else if (args.operation === "critique") {
+        cite(args.paperFiles[0]);
+      } else if (
+        /^(?:Suggest improved wording|(?:Please )?(?:reword|rewrite))\b/i.test(
+          point.discussion[point.discussion.length - 1]?.text ?? "",
+        )
+      ) {
+        result.response = "Here is a wording suggestion that keeps your point.";
+        result.verdict = "answer";
+        result.proposedText =
+          wording
+            ?.replace("presents and evaluates", "introduces and evaluates")
+            .replace("uses several datasets", "covers multiple datasets")
+            .replace(
+              "expand the description of the evaluation",
+              "describe the evaluation in more detail",
+            ) ?? null;
       }
       point.aiResponse = result.response;
-      point.proposedText = result.proposedText;
+      if (
+        result.proposedText !== null ||
+        args.operation !== "discuss" ||
+        point.proposedBy !== "assistant"
+      )
+        point.proposedText = result.proposedText;
       point.status = "aiResponded";
       point.finalText = null;
       point.revision++;

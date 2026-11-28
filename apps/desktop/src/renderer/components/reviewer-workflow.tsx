@@ -31,7 +31,6 @@ import {
   CheckIcon,
   ChevronRightIcon,
   LockIcon,
-  PencilIcon,
   ChevronDownIcon,
   ListIcon,
   DownloadIcon,
@@ -622,9 +621,14 @@ export function ReviewerWorkflowPanel({
       : proposal
         ? (point.proposedText ?? draft.text)
         : draft.text;
-  const ask = (operation: "critique" | "discuss" | "suggest" | "split") => {
-    if (operation !== "discuss") saveDrawer("half");
-    fail(controller, () => controller.startAgent(operation, agent.selection));
+  const ask = (
+    operation: "critique" | "discuss" | "suggest" | "split",
+    promptText?: string,
+  ) => {
+    if (operation !== "discuss" || nano) saveDrawer("half");
+    fail(controller, () =>
+      controller.startAgent(operation, agent.selection, { promptText }),
+    );
   };
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
@@ -762,12 +766,17 @@ export function ReviewerWorkflowPanel({
       role: "assistant",
       text: controller.stream,
     });
+  const latestExchange = exchanges[exchanges.length - 1];
+  const latestDetail = latestExchange?.detail as
+    | { error?: string; task?: string }
+    | undefined;
   const needsRetry =
-    !!point &&
-    exchanges[exchanges.length - 1]?.pointId === point.id &&
-    !!(
-      exchanges[exchanges.length - 1]?.detail as { error?: string } | undefined
-    )?.error;
+    !!point && latestExchange?.pointId === point.id && !!latestDetail?.error;
+  const lastMessage = point?.discussion[point.discussion.length - 1];
+  const retryOperation =
+    lastMessage?.role === "human" && lastMessage.text === latestDetail?.task
+      ? "discuss"
+      : "critique";
   const prompts = library
     .filter(
       (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
@@ -775,7 +784,11 @@ export function ReviewerWorkflowPanel({
     .filter((prompt) => prompt.action !== "retry" || needsRetry)
     .map((prompt) =>
       prompt.action === "check-summary" && needsRetry
-        ? { ...prompt, title: "Retry check" }
+        ? {
+            ...prompt,
+            title:
+              retryOperation === "critique" ? "Retry check" : "Retry response",
+          }
         : prompt,
     );
   const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
@@ -784,9 +797,14 @@ export function ReviewerWorkflowPanel({
     if (prompt.action === "suggest") return undefined;
     if (prompt.action === "retry")
       return needsRetry ? undefined : "No response to retry";
-    if (!draft.text.trim())
+    if (prompt.action === "rewrite" && resolved) return "Edit this point first";
+    if (
+      !draft.text.trim() ||
+      (prompt.action === "rewrite" && !point?.originalText.trim())
+    )
       return isSummary ? "Write your summary first" : "Write a point first";
-    if (prompt.action === "check-summary") return undefined;
+    if (prompt.action === "check-summary" || prompt.action === "rewrite")
+      return undefined;
     if (resolved || proposal) return "Edit this point first";
     return undefined;
   };
@@ -798,12 +816,15 @@ export function ReviewerWorkflowPanel({
       (prompt.action === "check-summary" && needsRetry)
     ) {
       saveDrawer("half");
-      fail(controller, () => controller.retryResponse(agent.selection));
+      fail(controller, () =>
+        controller.retryResponse(retryOperation, agent.selection),
+      );
     } else if (
       prompt.action === "check-summary" ||
       prompt.action === "feedback"
     )
       ask("critique");
+    else if (prompt.action === "rewrite") ask("discuss", prompt.prompt);
     else if (prompt.action === "split") ask("split");
     else if (prompt.action === "suggest") ask("suggest");
   };
@@ -1064,15 +1085,6 @@ export function ReviewerWorkflowPanel({
               <span className="text-muted-foreground text-xs">
                 {REVIEW_STATUS_LABELS[point.status]}
               </span>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => fail(controller, controller.reopenPoint)}
-              >
-                <PencilIcon className="size-3.5" />
-                Edit
-              </Button>
             </div>
           ) : showMarkDone || canDiscardFeedback ? (
             <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">

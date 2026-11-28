@@ -1454,9 +1454,6 @@ impl Workflow {
                             .into(),
                     );
                 }
-                if matches!(verdict, Verdict::ChangesSuggested) && proposed_text.is_none() {
-                    return Err("A suggested change must include proposed review text".into());
-                }
                 let point = self.point_mut(&point_id)?;
                 point.ai_response = response.clone();
                 point.proposed_text = proposed_text.clone();

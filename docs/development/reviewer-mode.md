@@ -275,23 +275,26 @@ reviewer adapters. Native code adds the fixed JSON response protocol and keeps
 response validation in place. The reviewer prompt has independent set/reset
 operations for future editing, but no new Settings editor is exposed yet.
 
-For point-scoped Summary turns, the reviewer harness uses the author agent's
-Git worktree storage to create a review-owned, single-document sandbox. Provider tools remain
-disabled; a validated structured proposal is written to the candidate document
-and the HAD decision controls acceptance. The paper and author workspace are not
-part of that worktree. Other review stages retain their existing workflow.
+**Check summary** and **Get feedback** submit the editor's wording and return
+concerns and evidence in chat. Check replies and their retries discard any
+replacement wording returned by the provider. A `changesSuggested` verdict can
+record a concern without a proposal.
 
-Check summary and Get feedback explicitly submit the editor's wording. Sending
-a message with an unresolved point selected saves edits and submits its current
-human wording before continuing the point discussion. With an empty editor or a
-resolved point selected, the message belongs to the stage and can receive an
-answer and evidence. The reply leaves the points and their wording alone.
+**Suggest wording** is available in Nano and can start a chat on a saved,
+unresolved point. It sends a point discussion message and preserves any unsent
+chat draft. The reviewer can also request wording in a typed message. The
+default instructions ask the assistant to keep the reviewer's position and
+voice in the replacement and put its commentary in chat. Sending a message
+with an unresolved point selected saves edits and submits its current human
+wording before continuing the point discussion. With an empty editor or a
+resolved point selected, a typed message belongs to the stage and the reply
+leaves the points and their wording alone.
 Editing and autosaving documents never request assistance. Suggestions remain
 pending until accepted or rejected in the editor. Feedback has a **Discard
 feedback** control in the editor toolbar while its point is unresolved. **Mark
 done** keeps the saved human wording when there is no pending proposal. It
 becomes available for Summary after an assistant response. The toolbar shows
-the saved wording decision and an Edit button that reopens the point.
+the saved wording decision. Typing in a finished point reopens it for editing.
 
 Point, discussion, assessment and output edits autosave and flush through the
 existing close gate. The first point-ID assignment preserves the mounted editor
@@ -394,8 +397,9 @@ settings and no tools/MCP/plugins/hooks. Codex uses the shared app-server
 transport with an ephemeral read-only thread, user connection/model settings,
 and disabled execution, apps, plugins, web and inherited MCP capabilities.
 Pi uses the shared RPC transport and configured installation/account directory
-with an empty tool registry. Turns run in review-owned temporary directories;
-author provider sessions are never resumed. The service validates structured
+with an empty tool registry. All Guided turns, including Summary, use a fresh
+review-owned temporary directory that is removed after the turn. Guided turns
+use separate provider sessions from Author. The service validates structured
 responses, verifies every supplied PDF's revision before and after the turn,
 and checks each quote against its cited file and page. A citation with no file
 refers to the main paper. Unmatched citations are removed, and the chat reports

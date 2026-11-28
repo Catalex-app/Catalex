@@ -353,9 +353,10 @@ try {
     await promptBar.waitFor({ state: "visible" });
     assert.equal(
       await promptBar.locator("[data-prompt-scroll] button").count(),
-      1,
+      2,
     );
     assert.equal(await button("Check summary").isDisabled(), true);
+    assert.equal(await button("Suggest wording").isDisabled(), true);
     await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
     await reviewer.evaluate(
       (reviewId) =>
@@ -530,7 +531,12 @@ try {
       "Editor autosave must not send a provider turn",
     );
 
-    await ask("Human summary to refine.");
+    const originalSummary = "The paper introduces a document analysis method.";
+    const rewrittenSummary =
+      "The paper presents a method for document analysis.";
+    const rewriteRequest =
+      "Suggest improved wording for this point. Keep my position and my voice.";
+    await ask(originalSummary);
     await waitFor(
       async () => point(await state(), "summary").status === "aiResponded",
       "summary response",
@@ -548,15 +554,20 @@ try {
       "Summary",
     );
     await displayChat("Expanded");
-    assert.equal(
-      point(await state(), "summary").originalText,
-      "Human summary to refine.",
-    );
+    assert.equal(point(await state(), "summary").originalText, originalSummary);
     assert.equal(
       point(await state(), "summary").finalText,
       null,
-      "The proposal remains separate until accepted",
+      "The check leaves the wording decision to the reviewer",
     );
+    await reviewer
+      .getByText("The stated contribution can be made more precise.", {
+        exact: true,
+      })
+      .waitFor();
+    assert.equal(point(await state(), "summary").proposedText, null);
+    const diff = reviewer.locator('[data-proposed-changes-panel="true"]');
+    assert.equal(await diff.count(), 0);
     const summaryWorkflow = await state();
     const draftRoot = path.join(
       profile,
@@ -566,30 +577,10 @@ try {
       summaryWorkflow.reviewId,
       "runtime-data/review-assistance",
     );
-    const draftDirectories = (
-      await fs.readdir(draftRoot, { withFileTypes: true })
-    ).filter(
-      (entry) => entry.isDirectory() && /^[0-9a-f-]{36}$/.test(entry.name),
+    await waitFor(
+      async () => (await fs.readdir(draftRoot)).length === 0,
+      "Summary removes its temporary working directory",
     );
-    assert.equal(
-      draftDirectories.length,
-      1,
-      "Summary check creates a private agent worktree",
-    );
-    const candidate = path.join(
-      draftRoot,
-      draftDirectories[0].name,
-      "candidate",
-    );
-    assert.equal(
-      await fs.readFile(path.join(candidate, "summary.md"), "utf8"),
-      point(summaryWorkflow, "summary").proposedText,
-    );
-    assert.deepEqual((await fs.readdir(candidate)).sort(), [
-      ".git",
-      "summary.md",
-    ]);
-    await reviewer.locator('[data-proposed-changes-panel="true"]').waitFor();
     assert.equal((await state()).summary.phase, "discussion");
     const callsBeforeNewChat = await fs.readFile(fixtureLog, "utf8");
     const initialSummary = (await state()).steps[0];
@@ -623,16 +614,20 @@ try {
     );
     assert.deepEqual(point(await state(), "summary"), beforeSessionPoint);
     assert.equal(await fs.readFile(fixtureLog, "utf8"), callsBeforeNewChat);
-    await button("Check summary").click();
+    await button("Suggest wording").click();
     await waitFor(
       async () =>
         (await state()).events.some(
           (event) =>
             event.kind === "agentExchange" &&
-            event.detail.conversationId === secondChat.id,
+            event.detail.conversationId === secondChat.id &&
+            event.detail.task === rewriteRequest &&
+            event.detail.proposedText === rewrittenSummary,
         ),
-      "preset initializes the second conversation",
+      "Suggest wording initializes the second conversation with a proposal",
     );
+    await diff.waitFor({ state: "visible" });
+    assert.equal(point(await state(), "summary").originalText, originalSummary);
     const callsBeforeSessionChange = await fs.readFile(fixtureLog, "utf8");
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
@@ -716,11 +711,8 @@ try {
     await stepVisible("summary");
     assert.equal((await state()).unlockedSteps.length, 7);
     const summary = point(await state(), "summary");
-    assert.equal(summary.originalText, "Human summary to refine.");
-    assert.equal(
-      summary.finalText,
-      "Accepted fixture summary grounded in the paper.",
-    );
+    assert.equal(summary.originalText, originalSummary);
+    assert.equal(summary.finalText, rewrittenSummary);
     assert.equal(summary.evidenceIds.length, 1);
     let evidence = await rpc(reviewer, "reviewer_evidence_load");
     const summaryEvidence = evidence.anchors.find(
@@ -861,10 +853,7 @@ try {
       .waitFor({ state: "visible" });
     assert.equal(await mode(), "half", "Sending preserves Half mode");
     assert.equal(point(await state(), "summary").status, "accepted");
-    assert.equal(
-      point(await state(), "summary").finalText,
-      "Accepted fixture summary grounded in the paper.",
-    );
+    assert.equal(point(await state(), "summary").finalText, rewrittenSummary);
     await displayChat("Collapsed");
 
     await openStage("strongPoints", "Strong Points");
@@ -884,6 +873,13 @@ try {
       async () => point(await state(), "strongPoints").status === "aiResponded",
       "strength response",
     );
+    await reviewer
+      .getByText("Consider narrowing the strength to the evaluated setting.", {
+        exact: true,
+      })
+      .waitFor();
+    assert.equal(await diff.count(), 0);
+    assert.equal(point(await state(), "strongPoints").proposedText, null);
     await reviewer.screenshot({
       path: path.join(output, "strong-points-sidebar.png"),
     });
@@ -899,14 +895,15 @@ try {
     await reviewer.keyboard.press("Escape");
     await reviewer
       .getByRole("textbox", { name: "Review message", exact: true })
-      .fill("I still consider the dataset coverage a strength.");
+      .fill(
+        "Please reword this strength. I still consider the dataset coverage a strength.",
+      );
     await button("Send").click();
     await waitFor(
       async () =>
-        point(await state(), "strongPoints").aiResponse.includes(
-          "caveat remains",
-        ),
-      "discussion response",
+        point(await state(), "strongPoints").proposedText ===
+        "The evaluation adds value.",
+      "typed rewriting request receives a proposal",
     );
     await resolve("Reject All", "strongPoints", "keptOriginal");
     const savedStrength = point(await state(), "strongPoints");
@@ -1024,12 +1021,17 @@ try {
       .waitFor({ state: "visible" });
     assert.equal(point(await state(), "weakPoints").status, "drafting");
     await button("Dismiss review error").click();
-    await ask("The experimental scope is limited.");
+    await editor.fill("The experimental scope is limited.");
+    if (await button("Show prompt cards").isVisible())
+      await button("Show prompt cards").click();
+    await button("Retry response").click();
     await waitFor(
       async () => point(await state(), "weakPoints").status === "aiResponded",
       "no-change reply awaiting the reviewer",
     );
     assert.equal(point(await state(), "weakPoints").finalText, null);
+    assert.equal(point(await state(), "weakPoints").proposedText, null);
+    assert.equal(await diff.count(), 0);
     assert.equal(
       point(await state(), "weakPoints").aiResponse,
       "This is a fair limitation supported by the paper; I have no changes to suggest.",
@@ -1074,8 +1076,16 @@ try {
     await ask("Please clarify the evaluation details.");
     await waitFor(
       async () => point(await state(), "feedback").status === "aiResponded",
-      "feedback proposal",
+      "feedback check response",
     );
+    await reviewer
+      .getByText(
+        "The feedback would be more actionable with a specific request.",
+        { exact: true },
+      )
+      .waitFor();
+    assert.equal(await diff.count(), 0);
+    await button("Suggest wording").click();
     await button("Accept All").waitFor();
     await reviewer.screenshot({
       path: path.join(output, "feedback-shared-editor.png"),
@@ -1172,18 +1182,14 @@ try {
       .getByRole("textbox", { name: "Review output", exact: true })
       .waitFor({ state: "visible" });
     const generated = (await state()).outputs;
-    assert.ok(
-      generated.review.includes(
-        "Accepted fixture summary grounded in the paper.",
-      ),
-    );
+    assert.ok(generated.review.includes(rewrittenSummary));
     assert.ok(generated.review.includes("The evaluation is useful."));
     assert.ok(
       generated.review.includes("Human rationale for Overall Assessment."),
     );
     assert.ok(!generated.review.includes("Discarded fixture suggestion"));
-    assert.ok(!generated.review.includes("Discussed fixture alternative"));
-    assert.ok(generated.trace.includes("Discussed fixture alternative"));
+    assert.ok(!generated.review.includes("The evaluation adds value."));
+    assert.ok(generated.trace.includes("The evaluation adds value."));
     assert.ok(
       generated.trace.includes(
         "I still consider the dataset coverage a strength.",

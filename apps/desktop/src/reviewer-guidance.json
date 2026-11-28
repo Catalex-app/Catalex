@@ -17,6 +17,13 @@
           "prompt": "Check your summary against the paper.",
           "action": "check-summary",
           "icon": "list-checks"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "title": "Suggest wording",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
         }
       ]
     },
@@ -36,6 +43,13 @@
           "prompt": "Discuss your draft with the assistant.",
           "action": "feedback",
           "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "title": "Suggest wording",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
         },
         {
           "id": "reviewer.split",
@@ -78,6 +92,13 @@
           "icon": "message-circle"
         },
         {
+          "id": "reviewer.rewrite",
+          "title": "Suggest wording",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        },
+        {
           "id": "reviewer.split",
           "title": "Split",
           "prompt": "Separate this draft into individual points.",
@@ -108,7 +129,7 @@
       "placeholder": "What would you ask the authors?",
       "optional": true,
       "requires": ["summary"],
-      "instructions": "Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, use noChanges to keep the question and say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. An unclear question needs a clarifying rewrite, not approval.",
+      "instructions": "Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, use noChanges to keep the question and say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
       "prompts": [
         {
           "id": "reviewer.feedback",
@@ -116,6 +137,13 @@
           "prompt": "Discuss your draft with the assistant.",
           "action": "feedback",
           "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "title": "Suggest wording",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
         },
         {
           "id": "reviewer.split",
@@ -156,6 +184,13 @@
           "prompt": "Discuss your draft with the assistant.",
           "action": "feedback",
           "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "title": "Suggest wording",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
         },
         {
           "id": "reviewer.retry",

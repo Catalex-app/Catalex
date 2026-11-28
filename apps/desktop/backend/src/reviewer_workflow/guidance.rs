@@ -56,6 +56,7 @@ struct Prompt {
 enum PromptAction {
     CheckSummary,
     Feedback,
+    Rewrite,
     Split,
     Suggest,
     Retry,

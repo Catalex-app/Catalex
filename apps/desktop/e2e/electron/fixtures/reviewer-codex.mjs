@@ -116,8 +116,17 @@ function review(params) {
     } else if (context.operation === "discuss") {
       result.response =
         "The caveat remains, while your original point is reasonable.";
-      result.proposedText =
-        "Discussed fixture alternative that the reviewer declines.";
+      result.proposedText = null;
+      if (/^(?:Suggest improved wording|Please reword)\b/i.test(context.task)) {
+        result.response = "Here is a wording suggestion that keeps your point.";
+        result.verdict = "answer";
+        result.proposedText =
+          {
+            summary: "The paper presents a method for document analysis.",
+            strongPoints: "The evaluation adds value.",
+            feedback: "Please describe the evaluation in more detail.",
+          }[context.step] ?? context.currentPoint.originalText;
+      }
     } else if (context.step === "strongPoints") {
       result.response =
         "Consider narrowing the strength to the evaluated setting.";
@@ -208,6 +217,10 @@ if (args.includes("--version")) {
         },
       });
     else if (method === "thread/start") {
+      if (fs.readdirSync(params.cwd).length)
+        throw new Error(
+          "Reviewer provider did not start in an empty directory",
+        );
       if (
         !params.developerInstructions?.includes("REVIEWER-SAVED-PROMPT") ||
         !params.developerInstructions.includes(

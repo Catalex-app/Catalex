@@ -13,6 +13,7 @@ export type ReviewStep =
 export type ReviewerPromptAction =
   | "check-summary"
   | "feedback"
+  | "rewrite"
   | "split"
   | "suggest"
   | "retry";

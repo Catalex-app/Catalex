@@ -143,7 +143,7 @@ it("saves typing that continues during the first write into the same new point",
   expect(updateReviewWorkflow).toHaveBeenCalledTimes(2);
 });
 
-it("reopens accepted wording for editing without silently adopting a pending proposal", async () => {
+it("reopens an accepted point when the reviewer edits its wording", async () => {
   const point = {
     id: "point-1",
     revision: 1,
@@ -175,21 +175,16 @@ it("reopens accepted wording for editing without silently adopting a pending pro
     return structuredClone(saved);
   });
   await act(async () => {
-    await controller.reopenPoint();
+    controller.setPointText("Accepted wording with my addition");
+    await controller.flush();
   });
-  expect(controller.draft.text).toBe("Accepted wording");
+  expect(controller.draft.text).toBe("Accepted wording with my addition");
   expect(controller.point?.status).toBe("drafting");
-  Object.assign(point, {
-    originalText: "Human position",
-    proposedText: "Unaccepted suggestion",
+  expect(controller.point).toMatchObject({
+    originalText: "Accepted wording with my addition",
+    proposedText: null,
     finalText: null,
-    status: "aiResponded",
   });
-  await act(async () => {
-    await controller.reload();
-    await controller.reopenPoint();
-  });
-  expect(controller.draft.text).toBe("Human position");
 });
 
 it("preserves unsaved text when a stale write refreshes the authoritative workflow", async () => {

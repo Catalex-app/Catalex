@@ -499,7 +499,7 @@ describe("settings-store cat display settings", () => {
       DEFAULT_REVIEWER_AGENT_PROMPT,
     );
     expect(useSettingsStore.getState().reviewerAgentPrompt).toContain(
-      "Your agreement does not settle a point; the reviewer decides.",
+      "keep proposedText=null unless the reviewer's message explicitly asks you to reword, rewrite or suggest wording.",
     );
     expect(useSettingsStore.getState().globalAgentPrompt).toBe(
       "Keep my author prompt.",

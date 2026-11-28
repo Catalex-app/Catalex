@@ -1,6 +1,19 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
+
+async function captureWordingCheck(page: Page, theme: string, state: string) {
+  await page.mouse.move(5, 5);
+  await page.screenshot({
+    path: fileURLToPath(
+      new URL(
+        `../../../output/playwright/475/${theme}-${state}.png`,
+        import.meta.url,
+      ),
+    ),
+    animations: "disabled",
+  });
+}
 
 for (const theme of ["light", "dark"]) {
   test(`Guided sources highlight the cited PDF in ${theme}`, async ({
@@ -57,7 +70,7 @@ for (const theme of ["light", "dark"]) {
     await snapshot("highlight");
     const mainId = await highlight.getAttribute("data-pdf-comment-id");
 
-    await page.getByRole("button", { name: "Accept All", exact: true }).click();
+    await page.getByRole("button", { name: "Mark done", exact: true }).click();
     const input = page.getByRole("textbox", { name: "Review message" });
     await input.fill("What does the supplement say?");
     await input.press("Enter");
@@ -108,6 +121,7 @@ for (const theme of ["light", "dark"]) {
       page.getByRole("button", { name, exact: true });
     const markDone = toolbar.getByRole("button", { name: "Mark done" });
     const edit = toolbar.getByRole("button", { name: "Edit", exact: true });
+    const originalKept = toolbar.getByText("Original kept", { exact: true });
     const stages = [
       "Summary",
       "Strong Points",
@@ -148,9 +162,7 @@ for (const theme of ["light", "dark"]) {
     await expect(button("Accept All")).toHaveCount(0);
     await snapshot("summary-awaiting-decision");
     await markDone.click();
-    await expect(
-      toolbar.getByText("Original kept", { exact: true }),
-    ).toBeVisible();
+    await expect(originalKept).toBeVisible();
     await expect(title).toHaveText("Summary");
     await expect(row("Summary")).toHaveAccessibleDescription("Done");
     for (const name of stages.slice(1)) {
@@ -184,27 +196,35 @@ for (const theme of ["light", "dark"]) {
     await expect(row("Weak Points")).toHaveAccessibleDescription(
       "In progress, 1 of 3 done",
     );
-    await expect(
-      toolbar.getByText("Original kept", { exact: true }),
-    ).toBeVisible();
-    await expect(edit).toBeVisible();
+    await expect(originalKept).toBeVisible();
+    await expect(edit).toHaveCount(0);
     await snapshot("resolved-point");
-    await edit.click();
+    await captureWordingCheck(page, theme, "finished-point");
+
+    await editor.press("End");
+    await page.keyboard.insertText(" The sampling strategy is unclear.");
+    await expect(originalKept).toHaveCount(0);
     await expect(markDone).toBeEnabled();
     await expect(row("Weak Points")).toHaveAccessibleDescription(
       "In progress, 0 of 3 done",
     );
 
-    for (const point of points) {
+    await markDone.click();
+    await expect(originalKept).toBeVisible();
+    await expect(row("Weak Points")).toHaveAccessibleDescription(
+      "In progress, 1 of 3 done",
+    );
+    for (const point of points.slice(1)) {
       await row(point).click();
       await markDone.click();
-      await expect(edit).toBeVisible();
+      await expect(originalKept).toBeVisible();
     }
     await expect(row("Weak Points")).toHaveAccessibleDescription("Done");
     await snapshot("stage-done");
 
     await row("Summary").click();
-    await edit.click();
+    await editor.press("End");
+    await page.keyboard.insertText(" It also reports evaluation results.");
     await expect(row("Summary")).toHaveAccessibleDescription(
       "In progress, 0 of 1 done",
     );
@@ -241,6 +261,8 @@ for (const theme of ["light", "dark"]) {
     });
     const drawer = page.locator("[data-chat-drawer-panel]");
     const messages = drawer.locator("[data-chat-messages]");
+    const diff = page.locator('[data-proposed-changes-panel="true"]');
+    const rewrite = button("Suggest wording");
     const snapshot = async (state: string) => {
       await page.mouse.move(5, 5);
       await page.screenshot({
@@ -256,22 +278,46 @@ for (const theme of ["light", "dark"]) {
     const inspect = () =>
       page.evaluate(() => window.__reviewerHarness!.inspect());
 
-    await editor.fill(
-      "The paper presents and evaluates a document analysis method.",
+    const summary =
+      "The paper presents and evaluates a document analysis method.";
+    await expect(rewrite).toBeDisabled();
+    await rewrite.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Write your summary first",
     );
+    await editor.fill(summary);
     await button("Check summary").click();
-    await button("Accept All").click();
+    const checkReply =
+      "The point is clear. Consider making the reasoning more specific.";
+    await expect(messages.getByText(checkReply, { exact: true })).toBeVisible();
+    await expect(diff).toHaveCount(0);
+    await expect(editor).toHaveText(summary);
+    await captureWordingCheck(page, theme, "summary-check");
+    await button("Mark done").click();
+    await expect(rewrite).toBeDisabled();
+    await rewrite.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Edit this point first");
     await row("Strong Points").click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-    for (const prompt of ["Get feedback", "Split", "Find gaps"])
+    for (const prompt of [
+      "Get feedback",
+      "Suggest wording",
+      "Split",
+      "Find gaps",
+    ])
       await expect(
         drawer.getByRole("button", { name: prompt, exact: true }),
       ).toBeVisible();
     await expect(input).toHaveCount(0);
+    await expect(rewrite).toBeDisabled();
+    await rewrite.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Write a point first");
     await snapshot("strong-points-nano");
 
     const strength = "The evaluation uses several datasets.";
     await editor.fill(strength);
+    await expect(rewrite).toBeEnabled();
+    await captureWordingCheck(page, theme, "suggest-wording-prompt");
     await button("Get feedback").click();
     await expect(input).toBeEnabled();
     await expect(input).toHaveAttribute(
@@ -282,12 +328,34 @@ for (const theme of ["light", "dark"]) {
       "Suggested a revision. Review it in the editor.",
       { exact: true },
     );
-    await expect(revisionNotice).toBeVisible();
+    await expect(messages.getByText(checkReply, { exact: true })).toBeVisible();
+    await expect(diff).toHaveCount(0);
+    await expect(editor).toHaveText(strength);
+    await captureWordingCheck(page, theme, "feedback-check");
+
+    const discussion = "Why does dataset diversity matter?";
+    await input.fill(discussion);
+    await input.press("Enter");
+    await expect(messages.getByText(discussion, { exact: true })).toBeVisible();
+    await expect(input).toBeEnabled();
+    await expect(diff).toHaveCount(0);
+
+    const unsent = "An unsent draft stays here.";
+    await input.fill(unsent);
+    await rewrite.click();
     await expect(
-      messages.getByText(`${strength} The reasoning should be explicit.`),
-    ).toHaveCount(0);
+      messages.getByText(
+        "Suggest improved wording for this point. Keep my position and my voice.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(revisionNotice).toBeVisible();
+    await expect(input).toHaveValue(unsent);
+    const improved = "The evaluation covers multiple datasets.";
+    await expect(messages.getByText(improved, { exact: true })).toHaveCount(0);
+    await expect(diff).toBeVisible();
     await expect(button("Accept All")).toBeVisible();
-    await snapshot("proposal-reply");
+    await captureWordingCheck(page, theme, "suggest-wording-diff");
 
     await row("New Strong point").click();
     const message = "Which datasets does the paper use?";
@@ -329,6 +397,14 @@ for (const theme of ["light", "dark"]) {
       0,
     );
     await snapshot("find-gaps-reply");
+    const gapQuestion = "How would this point fit into the review?";
+    await input.fill(gapQuestion);
+    await input.press("Enter");
+    await expect(
+      messages.getByText(gapQuestion, { exact: true }),
+    ).toBeVisible();
+    await expect(input).toBeEnabled();
+    await expect(diff).toBeVisible();
     await button("Accept All").click();
     await row(suggestions[1]).click();
     await button("Reject All").click();
@@ -362,6 +438,10 @@ for (const theme of ["light", "dark"]) {
     await expect(button("Mark done")).toBeEnabled();
     await expect(discard).toBeVisible();
     await button("Get feedback").click();
+    await expect(messages.getByText(checkReply, { exact: true })).toBeVisible();
+    await expect(diff).toHaveCount(0);
+    await input.fill("Please reword this feedback in my voice.");
+    await input.press("Enter");
     await expect(button("Accept All")).toBeVisible();
     await discard.click();
     await expect(discard).toHaveCount(0);

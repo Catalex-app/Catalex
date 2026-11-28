@@ -447,22 +447,6 @@ export function useReviewerWorkflow(
     });
     selectConversationDraft(current.current!);
   };
-  const reopenPoint = async () => {
-    await flush();
-    const pointId = draftRef.current.pointId;
-    const point = current.current?.steps
-      .flatMap((step) => step.points)
-      .find((item) => item.id === pointId);
-    if (!point) return;
-    const text =
-      point.finalText ??
-      (point.proposedBy === "assistant"
-        ? point.proposedText
-        : point.originalText) ??
-      point.originalText;
-    const next = await mutate({ type: "editPoint", pointId: point.id, text });
-    selectDraft(next);
-  };
   const resolve = async (
     resolution: "accepted" | "keptOriginal" | "skipped" | "discarded",
     finalText?: string,
@@ -502,7 +486,10 @@ export function useReviewerWorkflow(
   const startAgent = async (
     operation: Operation,
     selection: ReviewerAgentSelection,
-    reuseDiscussion = false,
+    {
+      retry = false,
+      promptText,
+    }: { retry?: boolean; promptText?: string } = {},
   ) => {
     if (closing.current || runningRef.current || !projectRoot || !mainPdf)
       return;
@@ -552,7 +539,7 @@ export function useReviewerWorkflow(
         ) {
           state = await mutate({ type: "viewSummary", view: "discussion" });
         }
-        const message = discussionDraft.current.text;
+        const message = promptText ?? discussionDraft.current.text;
         const selected = state.steps
           .find((step) => step.id === state.viewingStep)
           ?.points.find((point) => point.id === draftRef.current.pointId);
@@ -561,10 +548,10 @@ export function useReviewerWorkflow(
           (operation === "discuss" && selected && !isResolvedPoint(selected))
             ? selected?.id
             : undefined;
-        const sendingMessage = operation === "discuss" && !reuseDiscussion;
+        const sendingMessage = operation === "discuss" && !retry;
         if (sendingMessage && !message.trim())
           throw new Error("Enter a message first.");
-        if ((operation === "critique" || reuseDiscussion) && !pointId)
+        if ((operation === "critique" || retry || promptText) && !pointId)
           throw new Error("Enter a point first.");
         const { prepareReviewFiles } = await import("@/lib/reviewer-evidence");
         const paperFiles = await prepareReviewFiles(
@@ -579,20 +566,22 @@ export function useReviewerWorkflow(
               await mutate({ type: "submitPoint", pointId });
             state = await mutate({ type: "discuss", pointId, text: message });
           }
-          await mutate({
-            type: "setConversationDraft",
-            step: state.viewingStep,
-            conversationId,
-            text: "",
-          });
-          discussionDraft.current = {
-            pointId: draftRef.current.pointId,
-            conversationId,
-            step: state.viewingStep,
-            text: "",
-            dirty: false,
-          };
-          setDiscussionText("");
+          if (promptText === undefined) {
+            await mutate({
+              type: "setConversationDraft",
+              step: state.viewingStep,
+              conversationId,
+              text: "",
+            });
+            discussionDraft.current = {
+              pointId: draftRef.current.pointId,
+              conversationId,
+              step: state.viewingStep,
+              text: "",
+              dirty: false,
+            };
+            setDiscussionText("");
+          }
         }
         const point = state.steps
           .flatMap((step) => step.points)
@@ -728,25 +717,14 @@ export function useReviewerWorkflow(
         if (selected) selectDraft(next);
       }),
     newPoint: () => perform(newPoint),
-    reopenPoint: () => perform(reopenPoint),
     resolve: (...args: Parameters<typeof resolve>) =>
       perform(() => resolve(...args)),
     startAgent: (...args: Parameters<typeof startAgent>) =>
       perform(() => startAgent(...args)),
-    retryResponse: (selection: ReviewerAgentSelection) =>
-      perform(() => {
-        const selected = current.current?.steps
-          .flatMap((step) => step.points)
-          .find((point) => point.id === draftRef.current.pointId);
-        const last = selected?.discussion[selected.discussion.length - 1];
-        return startAgent(
-          last?.role === "human" && last.text !== selected?.submittedText
-            ? "discuss"
-            : "critique",
-          selection,
-          true,
-        );
-      }),
+    retryResponse: (
+      operation: "critique" | "discuss",
+      selection: ReviewerAgentSelection,
+    ) => perform(() => startAgent(operation, selection, { retry: true })),
     cancel,
     flush,
     generate: (...args: Parameters<typeof generate>) =>

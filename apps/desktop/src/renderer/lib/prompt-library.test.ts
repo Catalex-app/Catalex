@@ -402,6 +402,10 @@ describe("release prompt library", () => {
     ).toEqual([
       ["reviewer.summary.check", ["summary"]],
       [
+        "reviewer.rewrite",
+        ["summary", "strongPoints", "weakPoints", "questions", "feedback"],
+      ],
+      [
         "reviewer.feedback",
         ["strongPoints", "weakPoints", "questions", "feedback"],
       ],
@@ -412,12 +416,21 @@ describe("release prompt library", () => {
         ["strongPoints", "weakPoints", "questions", "feedback"],
       ],
     ]);
-    const [check, feedback, split, suggest, retry] = DEFAULT_REVIEWER_PROMPTS;
+    const [check, rewrite, feedback, split, suggest, retry] =
+      DEFAULT_REVIEWER_PROMPTS;
     expect(
       resolvePromptCatalog("reviewer", [
         { id: retry.id, enabled: false },
         { id: suggest.id, enabled: true },
+        { id: rewrite.id, enabled: false },
       ]),
-    ).toEqual([{ ...retry, enabled: false }, suggest, check, feedback, split]);
+    ).toEqual([
+      { ...retry, enabled: false },
+      suggest,
+      { ...rewrite, enabled: false },
+      check,
+      feedback,
+      split,
+    ]);
   });
 });

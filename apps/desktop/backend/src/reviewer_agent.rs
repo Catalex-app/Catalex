@@ -426,7 +426,6 @@ fn save_response(
                     let mut proposed_text = response.proposed_text.clone();
                     if proposed_text.is_none()
                         && request.operation == Operation::Discuss
-                        && matches!(response.verdict, Verdict::Answer)
                         && point.proposed_by == Speaker::Assistant
                     {
                         proposed_text.clone_from(&point.proposed_text);
@@ -691,6 +690,9 @@ fn parse_response(text: &str, request: &Request) -> Result<(AgentResponse, usize
         .trim();
     let mut response: AgentResponse = serde_json::from_str(text)
         .map_err(|_| "Provider returned an invalid review response. No decisions were changed.")?;
+    if request.operation == Operation::Critique {
+        response.proposed_text = None;
+    }
     if response.response.trim().is_empty()
         || response.response.len() > 200_000
         || response
@@ -939,35 +941,8 @@ pub(crate) async fn start(
     );
     let runtime = window.service.data_dir.join("review-assistance");
     std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
-    let mut draft = if let Some(id) = request
-        .point_id
-        .as_deref()
-        .filter(|_| step == Step::Summary)
-    {
-        let (_, point) = workflow.find_point(id)?;
-        Some(crate::agent_workspace::ReviewDocumentDraft::create(
-            &runtime,
-            &request.request_id,
-            &point.id,
-            point
-                .proposed_text
-                .as_deref()
-                .or(point.final_text.as_deref())
-                .unwrap_or(&point.original_text),
-        )?)
-    } else {
-        None
-    };
-    let temporary = if draft.is_none() {
-        Some(tempfile::tempdir_in(&runtime).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
-    let working = draft
-        .as_ref()
-        .map(|draft| draft.path())
-        .or_else(|| temporary.as_ref().map(|dir| dir.path()))
-        .ok_or("Missing review workspace")?;
+    let temporary = tempfile::tempdir_in(&runtime).map_err(|e| e.to_string())?;
+    let working = temporary.path();
     let provider_result = match request.provider {
         Provider::Claude => {
             run_claude(
@@ -1011,9 +986,6 @@ pub(crate) async fn start(
         }
         verify_paper(&request)?;
         let (response, dropped_evidence) = parse_response(response, &request)?;
-        if let Some(draft) = &mut draft {
-            draft.finish(response.proposed_text.as_deref())?;
-        }
         let (_, evidence_ids) = save_response(
             &window.service,
             &request,
@@ -1432,10 +1404,7 @@ mod tests {
         let (parsed, dropped) = parse_response(&mixed.to_string(), &request).unwrap();
         assert_eq!(dropped, 3);
         assert_eq!(parsed.response, mixed["response"]);
-        assert_eq!(
-            parsed.proposed_text.as_deref(),
-            mixed["proposedText"].as_str()
-        );
+        assert!(parsed.proposed_text.is_none());
         assert_eq!(parsed.evidence.len(), 1);
         let (saved, ids) = save_response(
             &window.service,
@@ -1535,7 +1504,8 @@ mod tests {
 
     #[test]
     fn requires_structured_noncontradictory_verdicts() {
-        let (_dir, _window, request, _workflow) = fixture();
+        let (_dir, _window, mut request, _workflow) = fixture();
+        request.operation = Operation::Discuss;
         let valid = response();
         assert!(parse_response(&valid.to_string(), &request).is_ok());
         let mut score = valid.clone();
@@ -1645,6 +1615,8 @@ mod tests {
     fn response_and_grounded_citation_survive_reload_without_invented_rectangles() {
         let (_dir, window, request, workflow) = fixture();
         let (response, _) = parse_response(&response().to_string(), &request).unwrap();
+        assert!(matches!(response.verdict, Verdict::ChangesSuggested));
+        assert!(response.proposed_text.is_none());
         let (saved, ids) = save_response(
             &window.service,
             &request,
@@ -1661,6 +1633,7 @@ mod tests {
             .1;
         assert_eq!(point.evidence_ids, ids);
         assert_eq!(point.discussion.last().unwrap().evidence_ids, ids);
+        assert!(point.proposed_text.is_none());
         let anchors =
             crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
         assert_eq!(anchors.anchors[0].quote, response.evidence[0].quote);
@@ -1668,6 +1641,49 @@ mod tests {
         let reopened = reviewer_workflow::load(&window.service).unwrap();
         assert_eq!(reopened.steps[0].points[0].evidence_ids, ids);
         assert_eq!(reopened.steps[0].points[0].ai_response, response.response);
+        assert!(reopened.steps[0].points[0].proposed_text.is_none());
+    }
+
+    #[test]
+    fn discussion_records_wording_when_the_reviewer_asks_for_it() {
+        let (_dir, window, mut request, workflow) = fixture();
+        let point_id = request.point_id.clone().unwrap();
+        let workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::SubmitPoint {
+                point_id: point_id.clone(),
+            },
+        )
+        .unwrap();
+        let workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::Discuss {
+                point_id: point_id.clone(),
+                text: "Please reword this summary in my voice.".into(),
+            },
+        )
+        .unwrap();
+        request.operation = Operation::Discuss;
+        request.point_revision = Some(workflow.find_point(&point_id).unwrap().1.revision);
+        assert_eq!(validate_request(&request, &workflow).unwrap(), Step::Summary);
+
+        let (response, _) = parse_response(&response().to_string(), &request).unwrap();
+        let (saved, _) = save_response(
+            &window.service,
+            &request,
+            &response,
+            Step::Summary,
+            workflow.revision,
+        )
+        .unwrap();
+        let saved = saved.unwrap();
+        let (_, point) = saved.find_point(&point_id).unwrap();
+        assert_eq!(point.original_text, "The paper proposes a method.");
+        assert_eq!(point.proposed_text, response.proposed_text);
+        assert!(point.proposed_text.is_some());
+        assert!(point.final_text.is_none());
     }
 
     #[test]
