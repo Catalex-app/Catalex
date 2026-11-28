@@ -131,12 +131,9 @@ export function ReviewerWorkflowNavigation({
   const [expanded, setExpanded] = useState<
     Partial<Record<ReviewStep, boolean>>
   >({});
+  // Opening a stage folds the others, so all seven stages stay in view.
   useEffect(() => {
-    if (workflow)
-      setExpanded((previous) => ({
-        ...previous,
-        [workflow.viewingStep]: true,
-      }));
+    if (workflow) setExpanded({ [workflow.viewingStep]: true });
   }, [workflow?.reviewId, workflow?.viewingStep]);
   if (!workflow)
     return (
