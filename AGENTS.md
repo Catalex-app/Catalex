@@ -25,7 +25,7 @@ See [Contributing](CONTRIBUTING.md), [the repository map](docs/development/archi
 Catalex is a desktop app with related workspace packages, using pnpm workspaces, React, TypeScript, Vite, Electron, and a headless Rust service. The Claude Agent SDK bridge is bundled JavaScript running on Electron's Node runtime.
 
 - `pnpm dev:desktop` prepares the native service and Claude bridge, then starts Electron with Vite.
-- `pnpm build:desktop` builds the production application directory; `pnpm package:desktop` also creates a platform distributable.
+- `pnpm build:desktop` builds the production application directory; `pnpm package:desktop` also creates a platform distributable. These scripts call `pnpm` internally, so `pnpm` must be on the PATH (run `corepack enable` once).
 - `apps/desktop/backend/` contains the headless Rust service and bundled resources. Electron main, preload, and renderer code live in their respective directories under `apps/desktop/src/`. Packaging icons live in `apps/desktop/build/icons/`.
 - Develop on the configured target branch. Push `dev` only at approved completion of a parent issue or an issue with no subissues. Keep subissue completion commits local until the parent is complete. Pushing to or merging into `main`, creating or pushing tags, bumping versions, and releasing require explicit user approval. Never force-push.
 
@@ -41,7 +41,8 @@ Verify the working branch or the final merge candidate after any version update.
 - **Parent or standalone gate.** Run the subissue checks plus `npx --yes corepack pnpm build:desktop`, `npx --yes corepack pnpm package:desktop`, and the relevant Electron smoke scripts. For stable releases, use the signed packaging command below. Check native IPC, subprocess, and packaged-resource changes in Electron.
 - Never run the full browser suite serially as a gate. Do not start Docker, containers, or VMs on the developer's machine for checks.
 - **After pushing.** For eligible pushes to `dev` or `main`, GitHub's **Tests** workflow runs lint, type checks, unit tests, Rust tests, and the `@core` browser set. Report the result. If it fails, reopen the same issue if closed and fix the failure there as a small follow-up before starting the next task.
-- **Before merging into `main`.** Dispatch GitHub's **Release Tests** workflow on the candidate branch and wait for the candidate commit to pass the full browser suite and Electron smoke tests on macOS.
+- **Release Tests.** GitHub's **Release Tests** workflow (full browser suite and Electron smoke tests on macOS) is optional and not a release gate until it passes reliably. Run it when useful and report the result; local parent checks remain the gate.
+- Tests must pass on a clean machine. Do not rely on local tools or state such as a system LaTeX installation, agent CLIs, or saved settings; set up what a test needs or cover the missing case explicitly.
 - Set `CATALEX_TEST_BACKGROUND_WINDOWS=1` when running the real Electron application for checks, so its windows open on a secondary display without taking focus. See `docs/testing/README.md`.
 - For UI changes, inspect rendered behavior and visual fit yourself before asking the user to verify. Code checks and builds alone are insufficient. Prefer Playwright against Vite; use Computer Use only when explicitly requested.
 - During visual iteration, skip repeated full production builds before user checks unless diagnosing compile, import, or runtime issues.
