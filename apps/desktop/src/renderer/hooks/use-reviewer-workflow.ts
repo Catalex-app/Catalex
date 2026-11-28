@@ -439,10 +439,6 @@ export function useReviewerWorkflow(
     const next = await mutate({ type: "viewSummary", view });
     if (!sameStage) selectDraft(next);
   };
-  const completeSummary = async () => {
-    await flush();
-    selectDraft(await mutate({ type: "completeSummary" }));
-  };
   const newPoint = async () => {
     await flush();
     setDocumentKey(crypto.randomUUID());
@@ -470,15 +466,6 @@ export function useReviewerWorkflow(
       point.originalText;
     const next = await mutate({ type: "editPoint", pointId: point.id, text });
     selectDraft(next);
-  };
-  const advance = async () => {
-    await flush();
-    selectDraft(await mutate({ type: "advance" }));
-  };
-  const skip = async () => {
-    await flush();
-    await mutate({ type: "skipStep", step: current.current!.viewingStep });
-    selectDraft(await mutate({ type: "advance" }));
   };
   const resolve = async (
     resolution: "accepted" | "keptOriginal" | "skipped" | "discarded",
@@ -746,9 +733,6 @@ export function useReviewerWorkflow(
       }),
     newPoint: () => perform(newPoint),
     reopenPoint: () => perform(reopenPoint),
-    advance: () => perform(advance),
-    completeSummary: () => perform(completeSummary),
-    skip: () => perform(skip),
     resolve: (...args: Parameters<typeof resolve>) =>
       perform(() => resolve(...args)),
     startAgent: (...args: Parameters<typeof startAgent>) =>

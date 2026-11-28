@@ -41,11 +41,11 @@ beforeEach(async () => {
     reviewerProjectId: "project",
     mainPdf: "paper.pdf",
     revision: 0,
-    currentStep: "summary",
+    unlockedSteps: ["summary"],
     viewingStep: "summary",
     viewingPointId: null,
     summary: { phase: "writing", view: "writing" },
-    steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [], skipped: false })),
+    steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [] })),
     dimensions: [],
     assessment: [],
     events: [],
@@ -239,7 +239,7 @@ it("cancels during paper preparation without starting a provider request afterwa
 });
 
 it("finishes a resolution before a rapidly requested navigation changes the selected point", async () => {
-  saved.currentStep = "strongPoints";
+  saved.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
   saved.viewingPointId = "point-1";
   saved.steps[0].points.push({
     id: "point-1",
@@ -290,7 +290,7 @@ it("finishes a resolution before a rapidly requested navigation changes the sele
 });
 
 it("sends only editable output fields to the strict native action schema", async () => {
-  saved.currentStep = "review";
+  saved.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
   saved.viewingStep = "review";
   saved.outputs = {
     review: "Review",
@@ -351,37 +351,6 @@ it("uses saved workflow progress for summary navigation instead of old browser p
       .mock.calls.some(([command]) => command === "reviewer_agent_start"),
   ).toBe(false);
   localStorage.removeItem("catalex-reviewer-summary-view:review");
-});
-
-it("only completes summary when its explicit completion action succeeds", async () => {
-  saved.summary = { phase: "discussion", view: "discussion" };
-  await act(async () => {
-    await controller.reload();
-  });
-  vi.mocked(updateReviewWorkflow).mockRejectedValueOnce(
-    new Error("Resolve Summary before continuing"),
-  );
-  await act(async () => {
-    await expect(controller.completeSummary()).rejects.toThrow(
-      "Resolve Summary",
-    );
-  });
-  expect(controller.workflow?.summary.phase).toBe("discussion");
-  expect(controller.workflow?.currentStep).toBe("summary");
-  expect(controller.error).toContain("Resolve Summary");
-  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
-    expect(action.type).toBe("completeSummary");
-    saved.summary.phase = "completed";
-    saved.currentStep = "strongPoints";
-    saved.viewingStep = "strongPoints";
-    saved.revision++;
-    return structuredClone(saved);
-  });
-  await act(async () => {
-    await controller.completeSummary();
-  });
-  expect(controller.workflow?.summary.phase).toBe("completed");
-  expect(controller.draft.step).toBe("strongPoints");
 });
 
 it("reads the saved reviewer instructions for every turn without sending author instructions", async () => {

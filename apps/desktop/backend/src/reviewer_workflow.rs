@@ -15,7 +15,7 @@ const MAX_POINTS: usize = 200;
 // annotation cannot race and leave a dangling deliberation reference.
 pub(crate) static WORKFLOW_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Step {
     Summary,
@@ -85,6 +85,10 @@ impl Status {
                 | Self::Discarded
         )
     }
+    fn listed(self) -> bool {
+        !matches!(self, Self::Skipped | Self::Discarded)
+    }
+
     fn included(self) -> bool {
         matches!(
             self,
@@ -123,6 +127,14 @@ pub(crate) struct Point {
 }
 
 impl Point {
+    fn checked_by_assistant(&self) -> bool {
+        !self.ai_response.is_empty()
+            || self
+                .discussion
+                .iter()
+                .any(|message| message.role == Speaker::Assistant)
+    }
+
     // Older workflows stored the initial human text outside discussion. Preserve
     // it before editing so the shared transcript never rewrites past messages.
     fn preserve_legacy_submission(&mut self) {
@@ -174,7 +186,6 @@ pub(crate) struct StepData {
     pub selected_conversation_id: Option<String>,
     pub id: Step,
     pub points: Vec<Point>,
-    pub skipped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,7 +258,7 @@ pub(crate) struct Workflow {
     pub reviewer_project_id: String,
     pub main_pdf: String,
     pub revision: u64,
-    pub current_step: Step,
+    pub unlocked_steps: Vec<Step>,
     pub viewing_step: Step,
     pub viewing_point_id: Option<String>,
     pub summary: SummaryProgress,
@@ -303,7 +314,6 @@ pub(crate) enum Action {
     ViewSummary {
         view: SummaryView,
     },
-    CompleteSummary,
     View {
         step: Step,
         #[serde(default)]
@@ -359,10 +369,6 @@ pub(crate) enum Action {
         point_id: String,
         evidence_ids: Vec<String>,
     },
-    SkipStep {
-        step: Step,
-    },
-    Advance,
     ConfigureAssessment {
         dimensions: Vec<Dimension>,
     },
@@ -460,36 +466,38 @@ fn default_dimensions() -> Vec<Dimension> {
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     let (path, binding) = storage(app)?;
     documents::recover(&path, &binding)?;
-    let mut workflow = match fs::read(&path) {
+    let (mut workflow, legacy_navigation) = match fs::read(&path) {
         Ok(_) => documents::read(&path)?,
-        Err(e) if e.kind() == ErrorKind::NotFound => Workflow {
-            version: VERSION,
-            review_id: binding.id.clone(),
-            reviewer_project_id: binding.reviewer_project_id.clone(),
-            main_pdf: binding.main_pdf.clone().ok_or("Missing main PDF")?,
-            revision: 0,
-            current_step: Step::Summary,
-            viewing_step: Step::Summary,
-            viewing_point_id: None,
-            summary: SummaryProgress {
-                phase: SummaryPhase::Writing,
-                view: SummaryView::Writing,
+        Err(e) if e.kind() == ErrorKind::NotFound => (
+            Workflow {
+                version: VERSION,
+                review_id: binding.id.clone(),
+                reviewer_project_id: binding.reviewer_project_id.clone(),
+                main_pdf: binding.main_pdf.clone().ok_or("Missing main PDF")?,
+                revision: 0,
+                unlocked_steps: vec![Step::Summary],
+                viewing_step: Step::Summary,
+                viewing_point_id: None,
+                summary: SummaryProgress {
+                    phase: SummaryPhase::Writing,
+                    view: SummaryView::Writing,
+                },
+                steps: Step::ALL
+                    .into_iter()
+                    .map(|id| StepData {
+                        id,
+                        conversations: vec![],
+                        selected_conversation_id: None,
+                        points: vec![],
+                    })
+                    .collect(),
+                dimensions: default_dimensions(),
+                assessment: vec![],
+                events: vec![],
+                outputs: None,
             },
-            steps: Step::ALL
-                .into_iter()
-                .map(|id| StepData {
-                    id,
-                    conversations: vec![],
-                    selected_conversation_id: None,
-                    points: vec![],
-                    skipped: false,
-                })
-                .collect(),
-            dimensions: default_dimensions(),
-            assessment: vec![],
-            events: vec![],
-            outputs: None,
-        },
+            false,
+        ),
         Err(e) => return Err(format!("Cannot read HAD workflow: {e}")),
     };
     if workflow.version != VERSION {
@@ -507,7 +515,7 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     workflow.main_pdf = main_pdf;
     let upgraded = workflow.restore_conversations();
     workflow.validate()?;
-    if upgraded || rebound {
+    if upgraded || rebound || legacy_navigation {
         save(&path, &workflow)?;
     }
     Ok((path, workflow))
@@ -563,6 +571,16 @@ pub(crate) fn update(
     }
     let generating = matches!(&action, Action::GenerateOutputs { .. });
     workflow.apply(action)?;
+    if workflow.finish_summary()? {
+        workflow.event(
+            Speaker::System,
+            "summaryCompleted",
+            Some(Step::Summary),
+            None,
+            json!({}),
+        );
+    }
+    workflow.unlock_steps()?;
     if generating {
         let mut evidence_ids = Vec::new();
         for point in workflow.steps.iter().flat_map(|step| &step.points) {
@@ -747,16 +765,24 @@ impl Workflow {
     }
 
     fn point_mut(&mut self, id: &str) -> Result<&mut Point, String> {
-        self.steps
+        let step = self.find_point(id)?.0;
+        self.reachable(step)?;
+        self.step_mut(step)?
+            .points
             .iter_mut()
-            .flat_map(|s| &mut s.points)
             .find(|p| p.id == id)
             .ok_or_else(|| "Review point was not found".into())
     }
 
-    fn reachable(&self, step: Step) -> Result<(), String> {
-        if step > self.current_step {
-            return Err("Complete the current step before opening a later step".into());
+    pub(crate) fn reachable(&self, step: Step) -> Result<(), String> {
+        if !self.unlocked_steps.contains(&step) {
+            let prerequisites = guidance::stage(step)
+                .requires
+                .iter()
+                .map(|required| required.label())
+                .collect::<Vec<_>>()
+                .join(" and ");
+            return Err(format!("Finish {prerequisites} first"));
         }
         Ok(())
     }
@@ -823,32 +849,40 @@ impl Workflow {
 
         let summary = self.step(Step::Summary)?.points.first();
         if (self.summary.phase == SummaryPhase::Writing
-            && (self.summary.view != SummaryView::Writing || self.current_step != Step::Summary))
+            && self.summary.view != SummaryView::Writing)
             || (self.summary.phase != SummaryPhase::Writing
                 && summary
                     .and_then(|point| point.submitted_text.as_ref())
                     .is_none())
             || (self.summary.phase == SummaryPhase::Completed
-                && !summary.is_some_and(|point| point.status.resolved()))
+                && !summary.is_some_and(|point| point.status.included()))
         {
             return Err("Invalid saved summary progress".into());
         }
         if self.steps.iter().map(|s| s.id).collect::<Vec<_>>() != Step::ALL {
             return Err("Invalid saved review steps".into());
         }
-        if self.viewing_step > self.current_step {
-            return Err("Saved view points to an unreached review step".into());
+        if !self.unlocked_steps.contains(&Step::Summary)
+            || self.unlocked_steps.iter().collect::<HashSet<_>>().len() != self.unlocked_steps.len()
+            || !self.unlocked_steps.contains(&self.viewing_step)
+        {
+            return Err("Invalid saved unlocked review steps".into());
         }
         dimensions_valid(&self.dimensions)?;
         self.scores_valid(&self.assessment)?;
         let mut unique = HashSet::new();
         for step in &self.steps {
             if step.points.len() > MAX_POINTS
-                || (!step.id.is_multi() && step.points.len() > 1)
-                || (step.id >= Step::Assessment && (!step.points.is_empty() || step.skipped))
-                || (step.id == Step::Summary && step.skipped)
-                || (step.skipped && !step.points.is_empty())
-                || (step.id > self.current_step && (!step.points.is_empty() || step.skipped))
+                || (!step.id.is_multi()
+                    && step
+                        .points
+                        .iter()
+                        .filter(|point| point.status.listed())
+                        .count()
+                        > 1)
+                || (step.id >= Step::Assessment && !step.points.is_empty())
+                || (!self.unlocked_steps.contains(&step.id)
+                    && (!step.points.is_empty() || !step.conversations.is_empty()))
             {
                 return Err("Invalid saved step state".into());
             }
@@ -909,70 +943,78 @@ impl Workflow {
         Ok(())
     }
 
-    fn complete_summary(&mut self) -> Result<(), String> {
-        if self.viewing_step != Step::Summary || self.summary.phase == SummaryPhase::Writing {
-            return Err("Check and discuss Summary before continuing".into());
+    fn finish_summary(&mut self) -> Result<bool, String> {
+        if self.summary.phase != SummaryPhase::Discussion {
+            return Ok(false);
         }
-        if !self
+        let complete = self
             .step(Step::Summary)?
             .points
             .first()
-            .is_some_and(|point| point.status.resolved())
-        {
-            return Err("Resolve Summary before continuing".into());
+            .is_some_and(|point| point.checked_by_assistant() && point.status.included());
+        if complete {
+            self.summary.phase = SummaryPhase::Completed;
         }
-        self.summary.phase = SummaryPhase::Completed;
-        self.summary.view = SummaryView::Discussion;
-        self.current_step = self.current_step.max(Step::StrongPoints);
-        self.viewing_step = Step::StrongPoints;
-        if self.step(Step::StrongPoints)?.conversations.is_empty() {
-            self.new_conversation(Step::StrongPoints)?;
+        Ok(complete)
+    }
+
+    fn unlock_steps(&mut self) -> Result<(), String> {
+        for step in Step::ALL {
+            if self.unlocked_steps.contains(&step) {
+                continue;
+            }
+            let mut ready = true;
+            for required in &guidance::stage(step).requires {
+                if !self.completed(*required)? {
+                    ready = false;
+                    break;
+                }
+            }
+            if ready {
+                self.unlocked_steps.push(step);
+            }
         }
-        self.viewing_point_id = self
-            .step(Step::StrongPoints)?
-            .points
-            .first()
-            .map(|point| point.id.clone());
-        self.event(
-            Speaker::Human,
-            "summaryCompleted",
-            Some(Step::Summary),
-            None,
-            json!({}),
-        );
         Ok(())
     }
 
     fn completed(&self, step: Step) -> Result<bool, String> {
-        if step == Step::Summary && self.summary.phase != SummaryPhase::Completed {
-            return Ok(false);
-        }
-        if step == Step::Assessment {
-            return Ok(self.dimensions.iter().all(|dimension| {
+        match step {
+            Step::Summary => Ok(self.summary.phase == SummaryPhase::Completed),
+            Step::Assessment => Ok(self.dimensions.iter().all(|dimension| {
                 self.assessment
                     .iter()
                     .any(|score| score.dimension_id == dimension.id && score.value.is_some())
-            }));
+            })),
+            Step::Review => Ok(self.outputs.as_ref().is_some_and(|outputs| !outputs.stale)),
+            _ => {
+                let mut listed = self
+                    .step(step)?
+                    .points
+                    .iter()
+                    .filter(|point| point.status.listed())
+                    .peekable();
+                Ok(listed.peek().is_some() && listed.all(|point| point.status.resolved()))
+            }
         }
-        if step == Step::Review {
-            return Ok(false);
-        }
-        let data = self.step(step)?;
-        Ok(data.skipped
-            || (!data.points.is_empty() && data.points.iter().all(|p| p.status.resolved())))
     }
 
-    fn require_complete(&self, through: Step) -> Result<(), String> {
-        for step in Step::ALL
-            .into_iter()
-            .take_while(|s| *s <= through && *s < Step::Review)
-        {
-            if !self.completed(step)? {
-                if step == Step::Assessment {
-                    return Err("Enter a human score for every configured assessment dimension before continuing".into());
-                }
-                return Err(format!("Resolve {} before continuing", step.label()));
+    fn require_generation_ready(&self) -> Result<(), String> {
+        if !self.completed(Step::Summary)? {
+            return Err("Resolve Summary before generating the review".into());
+        }
+        for step in &self.steps {
+            if step.points.iter().any(|point| !point.status.resolved()) {
+                return Err(format!(
+                    "Resolve {} before generating the review",
+                    step.id.label()
+                ));
             }
+        }
+        if !self.completed(Step::Assessment)? {
+            return Err(
+                "Enter a human score for every configured assessment dimension before continuing"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -990,14 +1032,20 @@ impl Workflow {
         let data = self.step(step)?;
         if texts.is_empty()
             || data.points.len() + texts.len() > MAX_POINTS
-            || (!step.is_multi() && data.points.len() + texts.len() > 1)
+            || (!step.is_multi()
+                && data
+                    .points
+                    .iter()
+                    .filter(|point| point.status.listed())
+                    .count()
+                    + texts.len()
+                    > 1)
         {
             return Err("This step cannot accept that many points".into());
         }
         for value in &texts {
             text(value, false)?;
         }
-        self.step_mut(step)?.skipped = false;
         let first = self.step(step)?.points.len();
         for value in texts {
             let id = uuid::Uuid::new_v4().to_string();
@@ -1049,15 +1097,14 @@ impl Workflow {
                 | Action::SetConversationDraft { .. }
                 | Action::View { .. }
                 | Action::ViewSummary { .. }
-                | Action::CompleteSummary
                 | Action::SetDiscussionDraft { .. }
-                | Action::Advance
                 | Action::GenerateOutputs { .. }
                 | Action::EditOutputs { .. }
         );
         match action {
             Action::DeletePoint { point_id } => {
                 let step = self.find_point(&point_id)?.0;
+                self.reachable(step)?;
                 if !step.is_multi() {
                     return Err(
                         "Only strong points, weak points, and questions can be deleted".into(),
@@ -1070,10 +1117,15 @@ impl Workflow {
                     .position(|point| point.id == point_id)
                     .unwrap();
                 let removed = data.points.remove(index);
-                let next = data
-                    .points
-                    .get(index)
-                    .or_else(|| data.points.last())
+                let next = data.points[index..]
+                    .iter()
+                    .find(|point| point.status.listed())
+                    .or_else(|| {
+                        data.points[..index]
+                            .iter()
+                            .rev()
+                            .find(|point| point.status.listed())
+                    })
                     .map(|point| point.id.clone());
                 if self.viewing_point_id.as_deref() == Some(&point_id) {
                     self.viewing_point_id = next;
@@ -1115,6 +1167,7 @@ impl Workflow {
                 point_id,
                 mut detail,
             } => {
+                self.reachable(step)?;
                 if self.step(step)?.conversations.is_empty() {
                     self.new_conversation(step)?;
                 }
@@ -1146,7 +1199,6 @@ impl Workflow {
                     .first()
                     .map(|point| point.id.clone());
             }
-            Action::CompleteSummary => self.complete_summary()?,
             Action::View { step, point_id } => {
                 self.reachable(step)?;
                 if let Some(id) = &point_id {
@@ -1158,8 +1210,14 @@ impl Workflow {
                     self.new_conversation(step)?;
                 }
                 self.viewing_step = step;
-                self.viewing_point_id =
-                    point_id.or_else(|| self.step(step).ok()?.points.first().map(|p| p.id.clone()));
+                self.viewing_point_id = point_id.or_else(|| {
+                    self.step(step)
+                        .ok()?
+                        .points
+                        .iter()
+                        .find(|point| point.status.listed())
+                        .map(|point| point.id.clone())
+                });
             }
             Action::AddPoint { step, text } => self.add_points(step, vec![text], Speaker::Human)?,
             Action::AddPoints { step, texts } => self.add_points(step, texts, Speaker::Human)?,
@@ -1225,7 +1283,9 @@ impl Workflow {
             Action::SubmitPoint { point_id } => {
                 let step = self.find_point(&point_id)?.0;
                 if step == Step::Summary {
-                    self.summary.phase = SummaryPhase::Discussion;
+                    if self.summary.phase == SummaryPhase::Writing {
+                        self.summary.phase = SummaryPhase::Discussion;
+                    }
                     self.summary.view = SummaryView::Discussion;
                 }
                 let point = self.point_mut(&point_id)?;
@@ -1306,12 +1366,13 @@ impl Workflow {
                 resolution,
                 final_text,
             } => {
-                if self.find_point(&point_id)?.0 == Step::Summary
-                    && self.summary.phase == SummaryPhase::Writing
+                let (step, point) = self.find_point(&point_id)?;
+                if step == Step::Summary
+                    && (self.summary.phase == SummaryPhase::Writing
+                        || !point.checked_by_assistant())
                 {
                     return Err("Check your summary before choosing its wording".into());
                 }
-                let step = self.find_point(&point_id)?.0;
                 let point = self.point_mut(&point_id)?;
                 let (status, selected) = match resolution {
                     Resolution::Accepted => {
@@ -1423,41 +1484,8 @@ impl Workflow {
                 self.event(Speaker::Assistant, "agentResult", Some(step), Some(point_id),
                     json!({"response":response,"proposedText":proposed_text,"verdict":verdict,"evidenceIds":evidence_ids}));
             }
-            Action::SkipStep { step } => {
-                self.reachable(step)?;
-                if step == Step::Summary
-                    || step >= Step::Assessment
-                    || !self.step(step)?.points.is_empty()
-                {
-                    return Err("Only an empty optional step can be skipped; resolve its points individually".into());
-                }
-                self.step_mut(step)?.skipped = true;
-                self.event(Speaker::Human, "stepSkipped", Some(step), None, json!({}));
-            }
-            Action::Advance => {
-                if self.viewing_step == Step::Summary {
-                    return self.complete_summary();
-                }
-                if self.viewing_step != self.current_step {
-                    return Err("Return to the current step before continuing".into());
-                }
-                if self.current_step == Step::Review {
-                    return Err("The review is already at its final step".into());
-                }
-                self.require_complete(self.current_step)?;
-                let next = Step::ALL
-                    .into_iter()
-                    .find(|s| *s > self.current_step)
-                    .ok_or("No next step")?;
-                self.current_step = next;
-                self.viewing_step = next;
-                if self.step(next)?.conversations.is_empty() {
-                    self.new_conversation(next)?;
-                }
-                self.viewing_point_id = self.step(next)?.points.first().map(|p| p.id.clone());
-                self.event(Speaker::Human, "stepAdvanced", Some(next), None, json!({}));
-            }
             Action::ConfigureAssessment { dimensions } => {
+                self.reachable(Step::Assessment)?;
                 dimensions_valid(&dimensions)?;
                 let previous = self.dimensions.clone();
                 self.dimensions = dimensions;
@@ -1504,7 +1532,7 @@ impl Workflow {
             }
             Action::GenerateOutputs { replace_edited } => {
                 self.reachable(Step::Review)?;
-                self.require_complete(Step::Assessment)?;
+                self.require_generation_ready()?;
                 if self.outputs.as_ref().is_some_and(|o| o.edited) && !replace_edited {
                     return Err("The review has manual edits; explicitly choose to replace them before regenerating".into());
                 }
@@ -1529,6 +1557,7 @@ impl Workflow {
                 });
             }
             Action::EditOutputs { review, trace } => {
+                self.reachable(Step::Review)?;
                 text(&review, true)?;
                 // Generated traces can be large; preserve them while editing the draft.
                 if trace.len() > 10_000_000 || trace.contains('\0') {
@@ -1621,9 +1650,6 @@ impl Workflow {
         );
         for data in self.steps.iter().filter(|s| s.id < Step::Assessment) {
             out.push_str(&format!("\n## {}\n", data.id.label()));
-            if data.skipped {
-                out.push_str("\nThe reviewer skipped this step.\n");
-            }
             for (i, point) in data.points.iter().enumerate() {
                 out.push_str(&format!(
                     "\n### Point {}\n\nOrigin: {:?}\n\nResolution: {:?}\n",
@@ -1735,9 +1761,9 @@ mod tests {
     }
 
     fn keep(app: &ServiceContext, state: &mut Workflow, id: &str) {
-        if state.find_point(id).unwrap().0 == Step::Summary
-            && state.summary.phase == SummaryPhase::Writing
-        {
+        let (step, point) = state.find_point(id).unwrap();
+        if step == Step::Summary {
+            let checked = point.checked_by_assistant();
             apply(
                 app,
                 state,
@@ -1745,6 +1771,16 @@ mod tests {
                     point_id: id.into(),
                 },
             );
+            if !checked {
+                let action = result_action(
+                    state,
+                    id,
+                    "The summary captures the goal.",
+                    None,
+                    Verdict::Answer,
+                );
+                apply(app, state, action);
+            }
         }
         apply(
             app,
@@ -1764,15 +1800,6 @@ mod tests {
             let mut state = load(&app).unwrap();
             let summary = add(&app, &mut state, Step::Summary, "Summary.");
             keep(&app, &mut state, &summary);
-            apply(&app, &mut state, Action::CompleteSummary);
-            for previous in [Step::StrongPoints, Step::WeakPoints] {
-                if previous >= target {
-                    break;
-                }
-                let id = add(&app, &mut state, previous, "Resolved preceding point.");
-                keep(&app, &mut state, &id);
-                apply(&app, &mut state, Action::Advance);
-            }
             let first = add(&app, &mut state, target, "First strength.");
             let second = add(&app, &mut state, target, "Second strength.");
             let third = add(&app, &mut state, target, "Third strength.");
@@ -1868,7 +1895,14 @@ mod tests {
                 .draft,
             "Draft in first chat"
         );
-        apply(&app, &mut state, Action::CompleteSummary);
+        apply(
+            &app,
+            &mut state,
+            Action::View {
+                step: Step::StrongPoints,
+                point_id: None,
+            },
+        );
         let strong = state
             .step(Step::StrongPoints)
             .unwrap()
@@ -1932,10 +1966,32 @@ mod tests {
     }
 
     #[test]
-    fn summary_progress_persists_separately_from_wording_decisions_and_browsing() {
+    fn summary_unlocks_every_stage_when_resolved_and_preserves_access_when_reopened() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         assert_eq!(state.summary.phase, SummaryPhase::Writing);
+        assert_eq!(state.unlocked_steps, [Step::Summary]);
+        for step in Step::ALL.into_iter().skip(1) {
+            assert!(update(
+                &app,
+                state.revision,
+                Action::View {
+                    step,
+                    point_id: None
+                }
+            )
+            .is_err());
+            assert!(update(
+                &app,
+                state.revision,
+                Action::AddPoint {
+                    step,
+                    text: "Locked".into()
+                }
+            )
+            .is_err());
+            assert!(update(&app, state.revision, Action::NewConversation { step }).is_err());
+        }
         assert!(update(
             &app,
             state.revision,
@@ -1954,7 +2010,16 @@ mod tests {
             },
         );
         assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        assert!(update(&app, state.revision, Action::CompleteSummary).is_err());
+        assert!(update(
+            &app,
+            state.revision,
+            Action::ResolvePoint {
+                point_id: id.clone(),
+                resolution: Resolution::KeptOriginal,
+                final_text: None,
+            }
+        )
+        .is_err());
         let revision = state.find_point(&id).unwrap().1.revision;
         apply(
             &app,
@@ -1968,6 +2033,7 @@ mod tests {
                 evidence_ids: vec![],
             },
         );
+        assert_eq!(state.unlocked_steps, [Step::Summary]);
         apply(
             &app,
             &mut state,
@@ -1977,8 +2043,10 @@ mod tests {
                 final_text: None,
             },
         );
-        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        assert!(!state.completed(Step::Summary).unwrap());
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        assert_eq!(state.unlocked_steps, Step::ALL);
+        assert_eq!(state.viewing_step, Step::Summary);
+        assert_eq!(state.viewing_point_id.as_deref(), Some(id.as_str()));
         apply(
             &app,
             &mut state,
@@ -1987,16 +2055,12 @@ mod tests {
             },
         );
         state = load(&app).unwrap();
-        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
         assert_eq!(state.summary.view, SummaryView::Writing);
         assert_eq!(
             state.find_point(&id).unwrap().1.final_text.as_deref(),
             Some("Refined summary.")
         );
-        apply(&app, &mut state, Action::CompleteSummary);
-        state = load(&app).unwrap();
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        assert_eq!(state.current_step, Step::StrongPoints);
         let (path, _) = storage(&app).unwrap();
         let disk: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(disk["summary"]["phase"], "completed");
@@ -2017,11 +2081,21 @@ mod tests {
             },
         );
         assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        assert!(state.require_complete(Step::Summary).is_err());
+        assert!(state.require_generation_ready().is_err());
+        state = load(&app).unwrap();
+        assert_eq!(state.unlocked_steps, Step::ALL);
+        apply(
+            &app,
+            &mut state,
+            Action::View {
+                step: Step::WeakPoints,
+                point_id: None,
+            },
+        );
+        assert_eq!(state.viewing_step, Step::WeakPoints);
         keep(&app, &mut state, &id);
-        apply(&app, &mut state, Action::CompleteSummary);
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        assert_eq!(state.current_step, Step::StrongPoints);
+        assert_eq!(state.viewing_step, Step::WeakPoints);
     }
 
     #[test]
@@ -2116,10 +2190,6 @@ mod tests {
         assert_eq!(point.discussion.len(), 2);
     }
 
-    fn advance(app: &ServiceContext, state: &mut Workflow) {
-        apply(app, state, Action::Advance);
-    }
-
     fn result_action(
         state: &Workflow,
         id: &str,
@@ -2141,16 +2211,14 @@ mod tests {
         let mut state = load(app).unwrap();
         let id = add(app, &mut state, Step::Summary, "Original human summary.");
         keep(app, &mut state, &id);
-        advance(app, &mut state);
-        for step in [
-            Step::StrongPoints,
-            Step::WeakPoints,
-            Step::Questions,
-            Step::Feedback,
-        ] {
-            apply(app, &mut state, Action::SkipStep { step });
-            advance(app, &mut state);
-        }
+        apply(
+            app,
+            &mut state,
+            Action::View {
+                step: Step::Assessment,
+                point_id: None,
+            },
+        );
         state
     }
 
@@ -2180,7 +2248,14 @@ mod tests {
                 }],
             },
         );
-        advance(app, &mut state);
+        apply(
+            app,
+            &mut state,
+            Action::View {
+                step: Step::Review,
+                point_id: None,
+            },
+        );
         state
     }
 
@@ -2190,7 +2265,7 @@ mod tests {
         let author = temp.path().join("author-comments.json");
         fs::write(&author, b"author-only").unwrap();
         let first = load(&app).unwrap();
-        assert_eq!(first.current_step, Step::Summary);
+        assert_eq!(first.unlocked_steps, [Step::Summary]);
         assert_eq!(first.revision, 0);
         assert_eq!(first.dimensions.len(), 5);
         let restarted = crate::host::ServiceState::with_storage(
@@ -2203,6 +2278,87 @@ mod tests {
             serde_json::to_value(load(&restarted).unwrap()).unwrap()
         );
         assert_eq!(fs::read(author).unwrap(), b"author-only");
+    }
+
+    #[test]
+    fn legacy_navigation_keeps_reached_stages_and_ignores_skipped_flags() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let id = add(&app, &mut state, Step::Summary, "Checked summary.");
+        keep(&app, &mut state, &id);
+        apply(
+            &app,
+            &mut state,
+            Action::EditPoint {
+                point_id: id,
+                text: "Open again.".into(),
+            },
+        );
+        apply(
+            &app,
+            &mut state,
+            Action::View {
+                step: Step::WeakPoints,
+                point_id: None,
+            },
+        );
+
+        let (path, _) = storage(&app).unwrap();
+        let mut disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        disk.as_object_mut().unwrap().remove("unlockedSteps");
+        disk["currentStep"] = json!("weakPoints");
+        for step in disk["steps"].as_array_mut().unwrap() {
+            step["skipped"] = json!(step["id"] == "strongPoints");
+        }
+        fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
+
+        let restored = load(&app).unwrap();
+        assert_eq!(restored.summary.phase, SummaryPhase::Discussion);
+        assert_eq!(restored.unlocked_steps, Step::ALL[..3]);
+        assert_eq!(restored.viewing_step, Step::WeakPoints);
+        assert!(restored.step(Step::StrongPoints).unwrap().points.is_empty());
+        assert_eq!(restored.revision, state.revision);
+        let rewritten: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(rewritten.get("currentStep").is_none());
+        assert_eq!(rewritten["unlockedSteps"], json!(Step::ALL[..3]));
+        assert!(rewritten["steps"][1].get("skipped").is_none());
+    }
+
+    #[test]
+    fn generation_allows_empty_optional_stages_and_blocks_unresolved_points() {
+        let (_temp, app) = fixture();
+        let mut state = minimal_review(&app);
+        let generate = || Action::GenerateOutputs {
+            replace_edited: false,
+        };
+        apply(&app, &mut state, generate());
+        let output = state.outputs.as_ref().unwrap();
+        assert_eq!(output.review.matches("None provided.").count(), 4);
+        assert!(!output.trace.contains("skipped this step"));
+
+        let id = add(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
+        assert!(update(&app, state.revision, generate())
+            .unwrap_err()
+            .contains(Step::WeakPoints.label()));
+        apply(
+            &app,
+            &mut state,
+            Action::ResolvePoint {
+                point_id: id,
+                resolution: Resolution::Discarded,
+                final_text: None,
+            },
+        );
+        apply(&app, &mut state, generate());
+        assert_eq!(
+            state
+                .outputs
+                .unwrap()
+                .review
+                .matches("None provided.")
+                .count(),
+            4
+        );
     }
 
     #[test]
@@ -2219,7 +2375,6 @@ mod tests {
         );
         apply(&app, &mut state, action);
         keep(&app, &mut state, &summary);
-        advance(&app, &mut state);
 
         let strength = add(&app, &mut state, Step::StrongPoints, "A useful method.");
         let action = result_action(
@@ -2265,7 +2420,6 @@ mod tests {
                 final_text: None,
             },
         );
-        advance(&app, &mut state);
 
         let weak = add(&app, &mut state, Step::WeakPoints, "A discarded concern.");
         apply(
@@ -2277,23 +2431,6 @@ mod tests {
                 final_text: None,
             },
         );
-        advance(&app, &mut state);
-        apply(
-            &app,
-            &mut state,
-            Action::SkipStep {
-                step: Step::Questions,
-            },
-        );
-        advance(&app, &mut state);
-        apply(
-            &app,
-            &mut state,
-            Action::SkipStep {
-                step: Step::Feedback,
-            },
-        );
-        advance(&app, &mut state);
         apply(
             &app,
             &mut state,
@@ -2318,7 +2455,6 @@ mod tests {
                 }],
             },
         );
-        advance(&app, &mut state);
         apply(
             &app,
             &mut state,
@@ -2368,7 +2504,7 @@ mod tests {
                 point_id: Some(summary.clone()),
             },
         );
-        assert_eq!(state.current_step, Step::Review);
+        assert_eq!(state.unlocked_steps, Step::ALL);
         assert!(!state.outputs.as_ref().unwrap().stale);
         apply(
             &app,
@@ -2378,7 +2514,7 @@ mod tests {
                 text: "A corrected summary.".into(),
             },
         );
-        assert_eq!(state.current_step, Step::Review);
+        assert_eq!(state.unlocked_steps, Step::ALL);
         assert_eq!(state.assessment[0].value, Some(6));
         assert!(state.outputs.as_ref().unwrap().stale);
         assert_eq!(state.outputs.as_ref().unwrap().review, original_output);
@@ -2392,8 +2528,7 @@ mod tests {
         .unwrap_err()
         .contains("Resolve Summary"));
         keep(&app, &mut state, &summary);
-        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        apply(&app, &mut state, Action::CompleteSummary);
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
         apply(
             &app,
             &mut state,
@@ -2468,6 +2603,13 @@ mod tests {
             Step::Summary,
             "Exact original\nwith newlines.",
         );
+        apply(
+            &app,
+            &mut state,
+            Action::SubmitPoint {
+                point_id: id.clone(),
+            },
+        );
         let result = result_action(
             &state,
             &id,
@@ -2484,6 +2626,9 @@ mod tests {
             },
         );
         apply(&app, &mut state, result);
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        assert_eq!(state.unlocked_steps, Step::ALL);
+        assert_eq!(state.viewing_step, Step::Summary);
         let point = state.find_point(&id).unwrap().1;
         assert_eq!(point.status, Status::AutoApproved);
         assert_eq!(
@@ -2514,7 +2659,6 @@ mod tests {
     fn invalid_progress_and_resolution_cannot_skip_human_decisions() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        assert!(update(&app, 0, Action::Advance).is_err());
         assert!(update(
             &app,
             0,
@@ -2527,8 +2671,8 @@ mod tests {
         assert!(update(
             &app,
             0,
-            Action::SkipStep {
-                step: Step::Summary
+            Action::ConfigureAssessment {
+                dimensions: default_dimensions()
             }
         )
         .is_err());
@@ -2554,7 +2698,6 @@ mod tests {
         )
         .is_err());
         keep(&app, &mut state, &id);
-        advance(&app, &mut state);
         apply(
             &app,
             &mut state,
@@ -2574,7 +2717,15 @@ mod tests {
             }
         )
         .is_err());
-        assert!(update(&app, state.revision, Action::Advance).is_err());
+        assert!(update(
+            &app,
+            state.revision,
+            Action::GenerateOutputs {
+                replace_edited: false
+            }
+        )
+        .unwrap_err()
+        .contains(Step::StrongPoints.label()));
     }
 
     #[test]
@@ -2649,10 +2800,16 @@ mod tests {
                 }],
             },
         );
-        assert!(update(&app, state.revision, Action::Advance)
-            .unwrap_err()
-            .contains("every configured"));
-        assert_eq!(load(&app).unwrap().current_step, Step::Assessment);
+        assert!(update(
+            &app,
+            state.revision,
+            Action::GenerateOutputs {
+                replace_edited: false
+            }
+        )
+        .unwrap_err()
+        .contains("every configured"));
+        assert_eq!(load(&app).unwrap().viewing_step, Step::Assessment);
         let scores = state
             .dimensions
             .iter()
@@ -2663,7 +2820,6 @@ mod tests {
             })
             .collect();
         apply(&app, &mut state, Action::SetAssessment { scores });
-        advance(&app, &mut state);
         // Adding a new configured dimension after reaching Review invalidates
         // generation until the human explicitly supplies its value too.
         let mut dimensions = state.dimensions.clone();
@@ -2837,7 +2993,9 @@ mod tests {
         let mut value: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
         value["mainPdf"] = Value::Null;
         fs::write(&binding, serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(load(&app).unwrap_err().contains("Choose the files to review"));
+        assert!(load(&app)
+            .unwrap_err()
+            .contains("Choose the files to review"));
         assert!(!app
             .data_dir
             .parent()

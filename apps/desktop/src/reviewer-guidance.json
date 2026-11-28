@@ -67,7 +67,7 @@
       "kind": "multi",
       "placeholder": "What should be improved or clarified?",
       "optional": true,
-      "requires": ["strongPoints"],
+      "requires": ["summary"],
       "instructions": "For weaknesses check factual support and consequence.",
       "prompts": [
         {
@@ -107,7 +107,7 @@
       "kind": "multi",
       "placeholder": "What would you ask the authors?",
       "optional": true,
-      "requires": ["weakPoints"],
+      "requires": ["summary"],
       "instructions": "",
       "prompts": [
         {
@@ -147,7 +147,7 @@
       "kind": "single",
       "placeholder": "Add any further feedback for the authors.",
       "optional": true,
-      "requires": ["questions"],
+      "requires": ["summary"],
       "instructions": "For feedback check clarity and constructive wording.",
       "prompts": [
         {
@@ -173,7 +173,7 @@
       "kind": "assessment",
       "placeholder": "Enter your assessment and confidence.",
       "optional": false,
-      "requires": ["feedback"],
+      "requires": ["summary"],
       "instructions": "",
       "prompts": []
     },
@@ -184,7 +184,7 @@
       "kind": "output",
       "placeholder": "Edit and export your review.",
       "optional": false,
-      "requires": ["assessment"],
+      "requires": ["summary"],
       "instructions": "",
       "prompts": []
     }

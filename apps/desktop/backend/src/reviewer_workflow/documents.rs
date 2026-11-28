@@ -147,7 +147,10 @@ fn resolve(
     Ok(json!(text))
 }
 
-fn decode(mut metadata: Value, documents: &BTreeMap<String, String>) -> Result<Workflow, String> {
+fn decode(
+    mut metadata: Value,
+    documents: &BTreeMap<String, String>,
+) -> Result<(Workflow, bool), String> {
     if metadata["version"].as_u64() != Some(FORMAT) {
         return Err("Unsupported review document format".into());
     }
@@ -169,6 +172,9 @@ fn decode(mut metadata: Value, documents: &BTreeMap<String, String>) -> Result<W
         .as_array_mut()
         .ok_or("Invalid review steps")?;
     for step in steps {
+        if let Some(data) = step.as_object_mut() {
+            data.remove("skipped");
+        }
         let id: Step = serde_json::from_value(step["id"].clone()).map_err(|e| e.to_string())?;
         let Some(filename) = stage_file(id) else {
             continue;
@@ -203,15 +209,30 @@ fn decode(mut metadata: Value, documents: &BTreeMap<String, String>) -> Result<W
             metadata["outputs"][field] = resolve(&metadata["outputs"][field], filename, documents)?;
         }
     }
-    metadata
+    let object = metadata
         .as_object_mut()
-        .ok_or("Invalid workflow metadata")?
-        .remove("documents");
+        .ok_or("Invalid workflow metadata")?;
+    object.remove("documents");
+    let legacy_step = object.remove("currentStep");
+    if let Some(step) = &legacy_step {
+        let step: Step = serde_json::from_value(step.clone()).map_err(|e| e.to_string())?;
+        object.insert(
+            "unlockedSteps".into(),
+            json!(Step::ALL
+                .into_iter()
+                .take_while(|id| *id <= step)
+                .collect::<Vec<_>>()),
+        );
+    }
     metadata["version"] = json!(super::VERSION);
-    let workflow: Workflow =
+    let mut workflow: Workflow =
         serde_json::from_value(metadata).map_err(|e| format!("Invalid saved HAD workflow: {e}"))?;
+    if legacy_step.is_some() {
+        workflow.finish_summary()?;
+        workflow.unlock_steps()?;
+    }
     workflow.validate()?;
-    Ok(workflow)
+    Ok((workflow, legacy_step.is_some()))
 }
 
 fn check_binding(workflow: &Workflow, binding: &Binding) -> Result<(), String> {
@@ -263,7 +284,7 @@ pub(super) fn recover(path: &Path, binding: &Binding) -> Result<(), String> {
     if transaction.version != 1 {
         return Err("Unsupported pending review save".into());
     }
-    let workflow = decode(transaction.workflow.clone(), &transaction.documents)?;
+    let (workflow, _) = decode(transaction.workflow.clone(), &transaction.documents)?;
     check_binding(&workflow, binding)?;
     let valid_revision = match transaction.base_revision {
         Some(base) => workflow.revision == base || base.checked_add(1) == Some(workflow.revision),
@@ -294,7 +315,7 @@ pub(super) fn recover(path: &Path, binding: &Binding) -> Result<(), String> {
     publish(path, &transaction)
 }
 
-pub(super) fn read(path: &Path) -> Result<Workflow, String> {
+pub(super) fn read(path: &Path) -> Result<(Workflow, bool), String> {
     let metadata = read_metadata(path)?.ok_or("Missing saved HAD workflow")?;
     if metadata["version"].as_u64() != Some(FORMAT) {
         return Err("Unsupported HAD workflow version; the original file was preserved".into());
@@ -376,7 +397,7 @@ mod tests {
         let sample = point.clone();
         state.summary.phase = workflow::SummaryPhase::Completed;
         state.summary.view = workflow::SummaryView::Discussion;
-        state.current_step = Step::Review;
+        state.unlocked_steps = Step::ALL.to_vec();
         state.viewing_step = Step::Review;
         state.viewing_point_id = None;
         for step in &mut state.steps[1..5] {
@@ -510,7 +531,15 @@ mod tests {
             assert!(workflow::load(&app)
                 .unwrap_err()
                 .contains("changed outside"));
-            assert!(workflow::update(&app, state.revision, Action::Advance).is_err());
+            assert!(workflow::update(
+                &app,
+                state.revision,
+                Action::View {
+                    step: Step::Review,
+                    point_id: None
+                }
+            )
+            .is_err());
             assert_eq!(fs::read_to_string(&document).unwrap(), "External edit");
             fs::remove_file(&document).unwrap();
             assert!(workflow::load(&app)

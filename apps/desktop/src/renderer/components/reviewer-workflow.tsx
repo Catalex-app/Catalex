@@ -30,7 +30,8 @@ import {
   Trash2Icon,
   CheckIcon,
   ChevronRightIcon,
-  ChevronLeftIcon,
+  LockIcon,
+  PencilIcon,
   ChevronDownIcon,
   ListIcon,
   DownloadIcon,
@@ -44,7 +45,10 @@ import type { ReviewerWorkflowController } from "@/hooks/use-reviewer-workflow";
 import {
   REVIEW_STEPS,
   REVIEW_STATUS_LABELS,
+  hasAssistantCheck,
+  isListedPoint,
   isResolvedPoint,
+  reviewStageStatus,
   type ReviewDimension,
   type ReviewStep,
   type ReviewPoint,
@@ -143,21 +147,23 @@ export function ReviewerWorkflowNavigation({
           : "Choose the files to review to begin"}
       </p>
     );
-  const current = REVIEW_STEPS.findIndex(
-    (step) => step.id === workflow.currentStep,
-  );
   const busy = !!running || controller.acting;
   return (
     <nav aria-label="Review steps" className="min-h-0">
-      {REVIEW_STEPS.map((step, index) => {
+      {REVIEW_STEPS.map((step) => {
         const selected = workflow.viewingStep === step.id;
-        const data = workflow.steps.find((item) => item.id === step.id)!;
-        const resolved =
-          step.id === "summary"
-            ? workflow.summary.phase === "completed"
-            : data.skipped ||
-              (data.points.length > 0 && data.points.every(isResolvedPoint));
-        const canAddPoint = multiStep(step.id) && index <= current;
+        const points = workflow.steps
+          .find((item) => item.id === step.id)!
+          .points.filter(isListedPoint);
+        const status = reviewStageStatus(workflow, step.id);
+        const locked = status === "locked";
+        const lockReason = locked
+          ? `Finish ${step.requires
+              .filter((id) => reviewStageStatus(workflow, id) !== "done")
+              .map((id) => REVIEW_STEPS.find((item) => item.id === id)!.label)
+              .join(" and ")} first`
+          : undefined;
+        const canAddPoint = multiStep(step.id) && !locked;
         const pointLabel =
           step.id === "strongPoints"
             ? "Strong point"
@@ -170,75 +176,94 @@ export function ReviewerWorkflowNavigation({
           controller.draft.step === step.id &&
           !controller.draft.pointId;
         const hasChildren =
-          step.id === "assessment" ||
-          step.id === "review" ||
-          (multiStep(step.id) && data.points.length > 0) ||
-          canAddPoint;
+          !locked &&
+          (step.id === "assessment" || step.id === "review" || canAddPoint);
         const isExpanded = expanded[step.id] ?? selected;
-        const disabled = index > current || busy;
+        const disabled = locked || busy;
+        const showCount = status === "inProgress" && points.length > 0;
+        const count = points.filter(isResolvedPoint).length;
+        const statusDescription =
+          lockReason ??
+          (status === "inProgress"
+            ? showCount
+              ? `In progress, ${count} of ${points.length} done`
+              : "In progress"
+            : status === "done"
+              ? "Done"
+              : "Empty");
         const childrenId = `review-children-${step.id}`;
         return (
           <div key={step.id} className="relative">
             {hasChildren && isExpanded && (
               <SidebarTreeGuide depth={0} data-review-tree-guide />
             )}
-            <div className="relative">
-              <SidebarRow
-                className={cn(
-                  "py-1.5",
-                  selected &&
-                    !newPointSelected &&
-                    step.id !== "assessment" &&
-                    step.id !== "review" &&
-                    "bg-sidebar-accent text-sidebar-accent-foreground",
-                )}
-                aria-current={selected ? "step" : undefined}
-                disabled={disabled}
-                onClick={() => {
-                  setExpanded((previous) => ({ ...previous, [step.id]: true }));
-                  fail(controller, () => controller.navigate(step.id));
-                }}
-              >
-                <SidebarRowIcon>
-                  {hasChildren ? (
-                    isExpanded ? (
-                      <ChevronDownIcon className="size-4" />
-                    ) : (
-                      <ChevronRightIcon className="size-4" />
-                    )
-                  ) : index < current && resolved ? (
-                    <CheckIcon className="size-3.5" />
-                  ) : (
-                    <span className="text-[11px] tabular-nums">
-                      {index + 1}
-                    </span>
+            <Hint content={lockReason} side="left">
+              <div className={cn("relative", locked && "cursor-not-allowed")}>
+                <SidebarRow
+                  className={cn(
+                    locked && "pointer-events-none",
+                    selected &&
+                      !newPointSelected &&
+                      step.id !== "assessment" &&
+                      step.id !== "review" &&
+                      "bg-sidebar-accent text-sidebar-accent-foreground",
                   )}
-                </SidebarRowIcon>
-                <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                {step.id !== "summary" && data.points.length > 0 && (
-                  <span className="text-[10px] text-muted-foreground tabular-nums">
-                    {data.points.filter(isResolvedPoint).length}/
-                    {data.points.length}
-                  </span>
-                )}
-              </SidebarRow>
-              {hasChildren && (
-                <button
-                  type="button"
-                  aria-label={`${isExpanded ? "Collapse" : "Expand"} ${step.label}`}
-                  aria-expanded={isExpanded}
-                  aria-controls={childrenId}
+                  aria-current={selected ? "step" : undefined}
+                  aria-description={statusDescription}
                   disabled={disabled}
-                  className="absolute top-2 left-2 flex size-4 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:cursor-not-allowed"
-                  onClick={() =>
+                  onClick={() => {
                     setExpanded((previous) => ({
                       ...previous,
-                      [step.id]: !isExpanded,
-                    }))
-                  }
-                />
-              )}
-            </div>
+                      [step.id]: true,
+                    }));
+                    fail(controller, () => controller.navigate(step.id));
+                  }}
+                >
+                  <SidebarRowIcon>
+                    {hasChildren ? (
+                      isExpanded ? (
+                        <ChevronDownIcon className="size-4" />
+                      ) : (
+                        <ChevronRightIcon className="size-4" />
+                      )
+                    ) : null}
+                  </SidebarRowIcon>
+                  <span className="min-w-0 flex-1 truncate">{step.label}</span>
+                  {(locked || status === "done" || showCount) && (
+                    <span
+                      aria-hidden="true"
+                      className="flex shrink-0 items-center justify-end text-muted-foreground"
+                    >
+                      {locked ? (
+                        <LockIcon className="size-3.5" />
+                      ) : status === "done" ? (
+                        <CheckIcon className="size-3.5" />
+                      ) : (
+                        <span className="text-[10px] tabular-nums">
+                          {count}/{points.length}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </SidebarRow>
+                {hasChildren && (
+                  <button
+                    type="button"
+                    aria-label={`${isExpanded ? "Collapse" : "Expand"} ${step.label}`}
+                    aria-expanded={isExpanded}
+                    aria-controls={childrenId}
+                    disabled={disabled}
+                    className="absolute top-1.5 left-2 flex size-4 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:cursor-not-allowed"
+                    onClick={() =>
+                      setExpanded((previous) => ({
+                        ...previous,
+                        [step.id]: !isExpanded,
+                      }))
+                    }
+                  />
+                )}
+              </div>
+            </Hint>
             {hasChildren && isExpanded && (
               <div id={childrenId}>
                 {step.id === "review" &&
@@ -259,7 +284,6 @@ export function ReviewerWorkflowNavigation({
                           : undefined
                       }
                       className={cn(
-                        "py-1.5",
                         selected &&
                           controller.outputKind === section.id &&
                           "bg-sidebar-accent text-sidebar-accent-foreground",
@@ -294,7 +318,6 @@ export function ReviewerWorkflowNavigation({
                           : undefined
                       }
                       className={cn(
-                        "py-1.5",
                         selected &&
                           controller.assessmentSection === section.id &&
                           "bg-sidebar-accent text-sidebar-accent-foreground",
@@ -324,7 +347,7 @@ export function ReviewerWorkflowNavigation({
                       </span>
                     </SidebarRow>
                   ))}
-                {data.points.map((item, pointIndex) => (
+                {points.map((item, pointIndex) => (
                   <div
                     key={item.id}
                     className="relative overflow-hidden rounded-lg"
@@ -346,7 +369,7 @@ export function ReviewerWorkflowNavigation({
                         `Point ${pointIndex + 1}`
                       }
                       className={cn(
-                        "py-1.5 transition-transform duration-200",
+                        "transition-transform duration-200",
                         canAddPoint && "pr-10",
                         selected &&
                           point?.id === item.id &&
@@ -405,7 +428,6 @@ export function ReviewerWorkflowNavigation({
                   <SidebarRow
                     depth={1}
                     className={cn(
-                      "py-1.5",
                       newPointSelected
                         ? "bg-sidebar-accent text-sidebar-accent-foreground"
                         : "text-muted-foreground",
@@ -565,7 +587,6 @@ export function ReviewerWorkflowPanel({
   const data = workflow?.steps.find((item) => item.id === workflow.viewingStep);
   const isTextStep = !!step && step.id !== "assessment" && step.id !== "review";
   const isSummary = step?.id === "summary";
-  const summaryStarted = isSummary && workflow?.summary.phase !== "writing";
   const summaryDiscussion = isSummary;
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
@@ -601,16 +622,6 @@ export function ReviewerWorkflowPanel({
             >
               <CheckIcon />
               Accept revision
-            </Button>
-          )}
-          {item.proposedBy !== "assistant" && (
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={busy || draft.dirty}
-              onClick={() => resolvePoint("keptOriginal")}
-            >
-              Keep original
             </Button>
           )}
           <Button
@@ -828,71 +839,6 @@ export function ReviewerWorkflowPanel({
     !!(
       exchanges[exchanges.length - 1]?.detail as { error?: string } | undefined
     )?.error;
-  const stageIndex = REVIEW_STEPS.findIndex(
-    (item) => item.id === workflow?.viewingStep,
-  );
-  const isCurrentStage = workflow?.viewingStep === workflow?.currentStep;
-  const canSkip =
-    isCurrentStage &&
-    isTextStep &&
-    !isSummary &&
-    !data?.points.length &&
-    !draft.text.trim();
-  const canAdvance =
-    !!workflow &&
-    (isSummary
-      ? summaryStarted &&
-        !needsRetry &&
-        (!point?.proposedText || resolved) &&
-        !!documentText.trim()
-      : isTextStep
-        ? !!data?.points.length &&
-          data.points.every(isResolvedPoint) &&
-          !draft.dirty
-        : workflow.viewingStep === "assessment" &&
-          workflow.dimensions.every((dimension) =>
-            controller.scores.some(
-              (score) =>
-                score.dimensionId === dimension.id && score.value !== null,
-            ),
-          ));
-  const assessmentIndex = assessmentOnly
-    ? (workflow?.dimensions.findIndex(
-        (dimension) => dimension.id === controller.assessmentSection,
-      ) ?? -1)
-    : -1;
-  const nextDimension =
-    assessmentIndex >= 0
-      ? workflow?.dimensions[assessmentIndex + 1]
-      : undefined;
-  const canAdvanceAssessment =
-    assessmentIndex >= 0 &&
-    (nextDimension
-      ? controller.scores.some(
-          (score) =>
-            score.dimensionId === controller.assessmentSection &&
-            score.value !== null,
-        )
-      : canAdvance);
-  const previousStage = () =>
-    assessmentOnly && assessmentIndex >= 0
-      ? controller.selectAssessmentSection(
-          workflow!.dimensions[assessmentIndex - 1]?.id ?? "scales",
-        )
-      : controller.navigate(REVIEW_STEPS[stageIndex - 1].id);
-  const nextStage = async () => {
-    if (!workflow) return;
-    if (assessmentOnly && nextDimension)
-      return controller.selectAssessmentSection(nextDimension.id);
-    if (isSummary) {
-      if (!resolved || draft.dirty) await controller.resolve("keptOriginal");
-      await controller.completeSummary();
-      return;
-    }
-    if (!isCurrentStage)
-      return controller.navigate(REVIEW_STEPS[stageIndex + 1].id);
-    await controller.advance();
-  };
   const prompts = library
     .filter(
       (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
@@ -946,63 +892,6 @@ export function ReviewerWorkflowPanel({
           ? "Deliberation trace"
           : (step?.label ?? "Review")}
       </span>
-      <div className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-        {canSkip && (
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => fail(controller, controller.skip)}
-          >
-            Skip
-          </Button>
-        )}
-        <Hint
-          content={
-            assessmentOnly && assessmentIndex >= 0
-              ? `Previous: ${workflow!.dimensions[assessmentIndex - 1]?.label ?? "Set scales"}`
-              : stageIndex > 0
-                ? `Previous: ${REVIEW_STEPS[stageIndex - 1].label}`
-                : "Previous stage"
-          }
-        >
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Previous stage"
-            disabled={busy || stageIndex <= 0}
-            onClick={() => fail(controller, previousStage)}
-          >
-            <ChevronLeftIcon className="size-3.5" />
-          </Button>
-        </Hint>
-        <Hint
-          content={
-            assessmentOnly && nextDimension
-              ? `Next: ${nextDimension.label}`
-              : stageIndex >= 0 && stageIndex < REVIEW_STEPS.length - 1
-                ? `Next: ${REVIEW_STEPS[stageIndex + 1].label}`
-                : "Next stage"
-          }
-        >
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Next stage"
-            disabled={
-              busy ||
-              stageIndex < 0 ||
-              stageIndex >= REVIEW_STEPS.length - 1 ||
-              (assessmentOnly
-                ? !canAdvanceAssessment
-                : isCurrentStage && !canAdvance)
-            }
-            onClick={() => fail(controller, nextStage)}
-          >
-            <ChevronRightIcon className="size-3.5" />
-          </Button>
-        </Hint>
-      </div>
     </>
   );
 
@@ -1257,6 +1146,48 @@ export function ReviewerWorkflowPanel({
         value={documentText}
         onChange={controller.setPointText}
         disabled={busy}
+        trailingContent={
+          resolved ? (
+            <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
+              <span className="text-muted-foreground text-xs">
+                {REVIEW_STATUS_LABELS[point.status]}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => fail(controller, controller.reopenPoint)}
+              >
+                <PencilIcon className="size-3.5" />
+                Edit
+              </Button>
+            </div>
+          ) : point?.originalText.trim() && !point.proposedText ? (
+            <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
+              <Hint
+                content={
+                  isSummary && !hasAssistantCheck(point)
+                    ? "Check your summary first"
+                    : "Keep your wording and finish this point"
+                }
+              >
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={
+                    busy ||
+                    draft.dirty ||
+                    (isSummary && !hasAssistantCheck(point))
+                  }
+                  onClick={() => resolvePoint("keptOriginal")}
+                >
+                  <CheckIcon className="size-3.5" />
+                  Mark done
+                </Button>
+              </Hint>
+            </div>
+          ) : undefined
+        }
         review={
           point?.proposedText && !resolved
             ? {

@@ -1,6 +1,129 @@
 import { expect, test, type Locator } from "@playwright/test";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
 
+for (const theme of ["light", "dark"]) {
+  test(`Guided stages unlock and points finish from the editor in ${theme}`, async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("theme", value),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const row = (name: string) =>
+      nav.getByRole("button", { name, exact: true });
+    const title = page.locator("[data-review-stage-title]");
+    const editor = page.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    const toolbar = page.getByTestId("markdown-editor-toolbar");
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const markDone = toolbar.getByRole("button", { name: "Mark done" });
+    const edit = toolbar.getByRole("button", { name: "Edit", exact: true });
+    const stages = [
+      "Summary",
+      "Strong Points",
+      "Weak Points",
+      "Questions",
+      "Feedback",
+      "Assessment",
+      "Review",
+    ];
+    const snapshot = async (state: string) => {
+      await page.mouse.move(5, 5);
+      await page.screenshot({
+        path: testInfo.outputPath(`${state}.png`),
+        animations: "disabled",
+      });
+    };
+
+    for (const name of stages.slice(1)) {
+      await expect(row(name)).toBeDisabled();
+      await expect(row(name)).toHaveAccessibleDescription(
+        "Finish Summary first",
+      );
+    }
+    await row("Weak Points").locator("..").hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Finish Summary first");
+    await snapshot("locked-start");
+
+    await editor.fill(
+      "The paper presents a method for evaluating document analysis.",
+    );
+    await expect(markDone).toBeDisabled();
+    await button("Check summary").click();
+    await expect(button("Accept All")).toBeVisible();
+    await expect(row("Weak Points")).toBeDisabled();
+    await button("Accept All").click();
+    await expect(title).toHaveText("Summary");
+    await expect(row("Summary")).toHaveAccessibleDescription("Done");
+    for (const name of stages.slice(1)) {
+      await expect(row(name)).toBeEnabled();
+      await expect(row(name)).toHaveAccessibleDescription("Empty");
+    }
+    await snapshot("after-summary");
+
+    await row("Weak Points").click();
+    await expect(title).toHaveText("Weak Points");
+    const points = [
+      "The evaluation uses few datasets.",
+      "The baselines need more detail.",
+      "The compute costs are unclear.",
+    ];
+    const combined = points.join(" ");
+    await editor.fill(combined);
+    await expect(row(combined)).toBeVisible();
+    await button("Split").click();
+    await button("Use these points").click();
+    await expect(row(combined)).toHaveCount(0);
+    for (const point of points) await expect(row(point)).toBeVisible();
+    await expect(row("Weak Points")).toHaveAccessibleDescription(
+      "In progress, 0 of 3 done",
+    );
+    for (const name of stages)
+      await expect(row(name)).toBeInViewport({ ratio: 1 });
+    await snapshot("stage-in-progress");
+
+    await markDone.click();
+    await expect(row("Weak Points")).toHaveAccessibleDescription(
+      "In progress, 1 of 3 done",
+    );
+    await expect(
+      toolbar.getByText("Original kept", { exact: true }),
+    ).toBeVisible();
+    await expect(edit).toBeVisible();
+    await snapshot("resolved-point");
+    await edit.click();
+    await expect(markDone).toBeEnabled();
+    await expect(row("Weak Points")).toHaveAccessibleDescription(
+      "In progress, 0 of 3 done",
+    );
+
+    for (const point of points) {
+      await row(point).click();
+      await markDone.click();
+      await expect(edit).toBeVisible();
+    }
+    await expect(row("Weak Points")).toHaveAccessibleDescription("Done");
+    await snapshot("stage-done");
+
+    await row("Summary").click();
+    await edit.click();
+    await expect(row("Summary")).toHaveAccessibleDescription(
+      "In progress, 0 of 1 done",
+    );
+    await row("Weak Points").click();
+    await expect(title).toHaveText("Weak Points");
+  });
+}
+
 test("Guided composer sizes content after drawer and width changes", async ({
   page,
 }) => {
@@ -9,7 +132,8 @@ test("Guided composer sizes content after drawer and width changes", async ({
   await page.waitForFunction(() => !!window.__reviewerHarness);
   await page.evaluate(() => {
     const state: ReviewWorkflow = window.__reviewerHarness!.load();
-    state.currentStep = state.viewingStep = "strongPoints";
+    state.unlockedSteps = state.steps.map(({ id }) => id);
+    state.viewingStep = "strongPoints";
     state.summary = { phase: "completed", view: "discussion" };
     state.steps[1].points = [
       {

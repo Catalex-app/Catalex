@@ -262,9 +262,6 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
             ) {
                 return Err("Only strengths, weaknesses and questions have subpoints".into());
             }
-            if step > workflow.current_step {
-                return Err("Complete the current step first".into());
-            }
             if request.operation == Operation::Split
                 && request
                     .text
@@ -276,6 +273,7 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
             step
         }
     };
+    workflow.reachable(step)?;
     if step >= Step::Assessment {
         return Err("Assessment and final judgments belong to the human reviewer".into());
     }

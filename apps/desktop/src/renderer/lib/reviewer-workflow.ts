@@ -10,10 +10,12 @@ export const REVIEW_STEPS: readonly {
   readonly id: ReviewStep;
   readonly label: string;
   readonly prompt: string;
-}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder }) => ({
+  readonly requires: readonly ReviewStep[];
+}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder, requires }) => ({
   id,
   label,
   prompt: placeholder,
+  requires,
 }));
 export type ReviewResolution =
   | "accepted"
@@ -71,7 +73,7 @@ export interface ReviewWorkflow {
   reviewerProjectId: string;
   mainPdf: string;
   revision: number;
-  currentStep: ReviewStep;
+  unlockedSteps: ReviewStep[];
   viewingStep: ReviewStep;
   viewingPointId: string | null;
   summary: {
@@ -81,7 +83,6 @@ export interface ReviewWorkflow {
   steps: {
     id: ReviewStep;
     points: ReviewPoint[];
-    skipped: boolean;
     conversations?: ReviewConversation[];
     selectedConversationId?: string | null;
   }[];
@@ -115,7 +116,6 @@ export type ReviewAction =
       text: string;
     }
   | { type: "viewSummary"; view: "writing" | "discussion" }
-  | { type: "completeSummary" }
   | { type: "submitPoint"; pointId: string }
   | { type: "setDiscussionDraft"; pointId: string; text: string }
   | { type: "attachEvidence"; pointId: string; evidenceIds: string[] }
@@ -130,8 +130,6 @@ export type ReviewAction =
       resolution: ReviewResolution;
       finalText?: string;
     }
-  | { type: "skipStep"; step: ReviewStep }
-  | { type: "advance" }
   | { type: "configureAssessment"; dimensions: ReviewDimension[] }
   | { type: "setAssessment"; scores: ReviewScore[] }
   | { type: "generateOutputs"; replaceEdited?: boolean }
@@ -141,6 +139,51 @@ export const isResolvedPoint = (point: ReviewPoint) =>
   ["accepted", "keptOriginal", "autoApproved", "skipped", "discarded"].includes(
     point.status,
   );
+
+export const isListedPoint = (point: ReviewPoint) =>
+  point.status !== "skipped" && point.status !== "discarded";
+
+export const hasAssistantCheck = (point: ReviewPoint) =>
+  !!point.aiResponse ||
+  point.discussion.some((message) => message.role === "assistant");
+
+export function reviewStageStatus(
+  workflow: ReviewWorkflow,
+  step: ReviewStep,
+): "locked" | "empty" | "inProgress" | "done" {
+  if (!workflow.unlockedSteps.includes(step)) return "locked";
+  if (step === "summary" && workflow.summary.phase === "completed")
+    return "done";
+  if (step === "review")
+    return workflow.outputs
+      ? workflow.outputs.stale
+        ? "inProgress"
+        : "done"
+      : "empty";
+  if (step === "assessment") {
+    const scores = workflow.assessment;
+    if (
+      workflow.dimensions.every((dimension) =>
+        scores.some(
+          (score) => score.dimensionId === dimension.id && score.value !== null,
+        ),
+      )
+    )
+      return "done";
+    return scores.some(
+      (score) => score.value !== null || score.rationale.trim(),
+    )
+      ? "inProgress"
+      : "empty";
+  }
+  const points = workflow.steps
+    .find((data) => data.id === step)!
+    .points.filter(isListedPoint);
+  if (!points.length) return "empty";
+  return step !== "summary" && points.every(isResolvedPoint)
+    ? "done"
+    : "inProgress";
+}
 
 export const REVIEW_STATUS_LABELS: Record<ReviewPointStatus, string> = {
   drafting: "Draft",

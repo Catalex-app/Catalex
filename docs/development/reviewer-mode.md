@@ -174,8 +174,7 @@ sidebar Files section still lists every project file and badges the files under
 review with Main or their position. Freeform keeps the full file list.
 
 Guided shows the selected file on the left and a stack of review cards on the
-right. The title bar above the stack shows the active review stage and its
-navigation controls. Each stage supplies its own cards: text stages and the
+right. The title bar above the stack shows the active review stage. Each stage supplies its own cards: text stages and the
 generated outputs use one editor card, an assessment dimension uses a rating
 card above its rationale editor card, and Set scales and choosing files
 use one card each. The last stage card fills the remaining height. The review
@@ -232,38 +231,29 @@ file; it does not edit source manuscript buffers or expose the internal file
 structure. Point/review identity and revisions select their durable content.
 
 Switching modes mounts a fresh chat for the Guided workflow controller (the
-docked card) or the Freeform project sessions (the floating drawer). Guided
-keeps its stage controls in the title bar. Expand and Pop out belong to the
-stage's main card. Standalone review pop-outs show the same card stack and
-retain their local Nano, Mini and Half chat sizes.
-Previous/Next navigate reached stages; Next
-advances the current stage only when its HAD requirements are met. Skip appears
-for the current empty optional stage. The initial Check summary and retry actions
-remain available in that title row. Multi-point creation stays with stage tools.
+docked card) or the Freeform project sessions (the floating drawer). Expand and
+Pop out belong to the stage's main card. Standalone review pop-outs show the
+same card stack and retain their local Nano, Mini and Half chat sizes.
 
-Review navigation reuses the file tree's shared rows, chevrons, indentation and
-vertical guide. Entering a stage expands it; its chevron folds/unfolds the child
-list independently of navigation. Strengths, weaknesses and questions expose their
-existing workflow points, including resolution and current-point selection.
-Summary adds Writing and Discussion & refinement views of the same saved text.
-Writing hides the discussion drawer and proposal diff; discussion restores them.
-Discussion becomes available after the first explicit check. Selecting either
-view flushes edits but never requests inference or discards deliberation. The
-chosen Summary view is saved with review-owned workflow state; switching views
-of the same Summary preserves the mounted editor and its history.
+The sidebar Review list opens stages, points, assessment dimensions and
+outputs. It uses the shared file tree rows, chevrons, indentation and vertical
+guide. Entering a stage expands its child rows. Its chevron folds or unfolds
+those rows independently. The Review list takes the space left by Files and
+Outline, which can still be collapsed or resized.
 
-Summary has one authoritative saved progression: Writing, Discussion, Completed.
-Submitting the first explicit check enters Discussion. Accepting or rejecting
-agent wording records a text decision while leaving that phase open. The header's
-Next stage action completes Summary and opens Strong Points. The sidebar count
-and substep checkmarks read this phase directly (0/2, 1/2, 2/2); they no longer
-count the single document's wording decision. Browsing Writing or Discussion
-changes the saved view without changing progress or invoking a provider. Editing
-a completed summary reopens Discussion and blocks final generation until Summary
-is explicitly completed again, while preserving work in later sections. Both
-phase and view live in workflow.json; there is no separate browser progress or
-Summary-view preference. Pre-change development workflows require a fresh review;
-this change adds no migration or automatic deletion.
+Summary opens first. Its first assistant response and a wording decision
+complete it automatically and unlock every other stage while keeping Summary
+open. Accepting a revision, keeping the original, or an assistant auto-approval
+can complete Summary. The order of work after Summary is up to the reviewer.
+The sidebar shows a lock with its prerequisite, a resolved-point count while
+points are in progress, or a check when a stage is done. Empty stages have no
+trailing indicator. Discarded and skipped points stay in the review history
+and are omitted from the sidebar and its counts.
+
+The unlocked stage IDs and selected stage live in workflow.json. Editing
+Summary reopens it and leaves earlier unlocks in place. Older workflow files
+use their previous current stage to restore access to that stage and every
+preceding one, and the saved stage skip flags are removed on load.
 
 Summary begins with the editor card above a Nano chat card, which offers only
 Check summary and the model picker. Checking submits the draft, starts the
@@ -271,8 +261,8 @@ reviewer agent with the internal summary prompt and opens the chat card in Half
 size. Mini uses the same single-row composer as author mode. Proposed
 wording appears in the shared editor diff and Accept All / Reject All controls;
 the saved summary is updated only by a human decision. After either decision,
-the reviewer can edit and continue the conversation, or advance to Strong Points
-from the header. A failed turn can be retried without repeating the message.
+the reviewer can edit and continue the conversation, or open another stage
+from the sidebar. A failed turn can be retried without repeating the message.
 
 Reviewer behavioral instructions follow the author's saving format: a bundled
 TypeScript default (`default-reviewer-agent-prompt.ts`) and a separate string
@@ -295,9 +285,10 @@ in the drawer submits a discussion message about the selected, submitted point;
 editing/autosaving documents does not request assistance. Summary discussion
 submits new wording automatically when the reviewer sends a message. Elsewhere,
 new wording must be submitted before continuing discussion. Suggestions remain
-pending until accepted. Other stages show resolved wording read-only until Edit
-point reopens it. Editing a pending human point does not silently adopt an
-unaccepted AI proposal.
+pending until accepted or rejected in the editor. Mark done in the editor
+toolbar keeps the saved human wording when there is no pending proposal. It
+becomes available for Summary after an assistant response. The toolbar shows
+the saved wording decision and an Edit button that reopens the point.
 
 Point, discussion, assessment and output edits autosave and flush through the
 existing close gate. The first point-ID assignment preserves the mounted editor
@@ -320,8 +311,8 @@ edits author project comments, so reviewer notes cannot be resized yet.
 
 The sequence is Summary, Strong Points, Weak Points, Questions, Feedback,
 Assessment and Review. Summary/Feedback each have one point; strengths,
-weaknesses and questions have independent points. Current progress is separate
-from the viewed step. Earlier material stays editable, and modifying resolved
+weaknesses and questions have independent points. The viewed stage is saved independently
+of its completion. Earlier material stays editable, and modifying resolved
 material makes generated outputs stale without deleting later work or history.
 
 Each point retains the human original, proposed wording, conversation, citation
@@ -343,8 +334,10 @@ and output edits flush through the normal Home/window-close gate; save errors
 keep the workspace open. Provider cancellation participates in native cleanup.
 
 Assessment dimensions are configurable; only human actions set scores and
-rationales. Review generation deterministically assembles resolved material,
-preserving kept originals and omitting skipped/discarded points. A separate
+rationales. Review generation requires a completed Summary, resolved points and
+a human score for every dimension. Empty optional stages are printed as
+“None provided.” Generation assembles resolved wording and omits skipped and
+discarded points. A separate
 trace records original/proposed/final positions, discussions, decisions and
 archived citation details. Both outputs are editable; regeneration requires
 explicit replacement of manual edits. Exports use native Save dialogs and
@@ -359,9 +352,9 @@ stage `id` values in workflow order. Each `label` appears in the sidebar and
 stage title. Each `reviewHeading` supplies the native review and trace headings
 and stage names in agent task text. `kind` distinguishes single-point,
 multi-point, assessment, and output stages. `placeholder` supplies the editor
-hint and `optional` records which stages can be skipped. `requires` lists
-prerequisites for the current linear order. The workflow does not enforce
-`requires` yet.
+hint and `optional` identifies stages that may be left empty. `requires` lists
+the stages that must be complete for the initial unlock. Opening, editing and
+requesting assistance require the target stage to be unlocked.
 
 Guided requests append the current stage's `instructions`, when present, before
 the response protocol. Each stage's `prompts` list contains the built-in prompts

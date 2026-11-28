@@ -194,13 +194,16 @@ async function resolve(name, step, status) {
     `${step}: ${status}`,
   );
 }
-async function next(step) {
-  await button("Next stage").click();
+async function openStage(step, label) {
+  await reviewer
+    .getByRole("navigation", { name: "Review steps" })
+    .getByRole("button", { name: label, exact: true })
+    .click();
   await stepVisible(step);
 }
 
 async function checkPointStageControls(stage, label) {
-  assert.equal(await button("Edit point").count(), 0);
+  assert.equal(await button("Edit").count(), 0);
   assert.equal(await button("Save changes").count(), 0);
   const add = button(`New ${label}`);
   await add.click();
@@ -698,9 +701,11 @@ try {
     await resolve("Accept All", "summary", "accepted");
     assert.equal(
       (await state()).summary.phase,
-      "discussion",
-      "Accepting wording does not complete Summary",
+      "completed",
+      "Accepting wording completes Summary without changing stages",
     );
+    await stepVisible("summary");
+    assert.equal((await state()).unlockedSteps.length, 7);
     const summary = point(await state(), "summary");
     assert.equal(summary.originalText, "Human summary to refine.");
     assert.equal(
@@ -838,7 +843,7 @@ try {
       "Accepted fixture summary grounded in the paper.",
     );
 
-    await next("strongPoints");
+    await openStage("strongPoints", "Strong Points");
     assert.equal((await state()).summary.phase, "completed");
     await button("Session history").click();
     assert.equal(
@@ -855,7 +860,7 @@ try {
         .conversations.length,
       1,
     );
-    assert.equal(await button("Edit point").count(), 0);
+    assert.equal(await button("Edit").count(), 0);
     assert.equal(await button("Save changes").count(), 0);
     assert.equal(await button("New point").count(), 0);
     await button("New Strong point").click();
@@ -879,7 +884,7 @@ try {
         ),
       "discussion response",
     );
-    await resolve("Keep original", "strongPoints", "keptOriginal");
+    await resolve("Reject All", "strongPoints", "keptOriginal");
     const savedStrength = point(await state(), "strongPoints");
     await button("New Strong point").click();
     assert.equal(
@@ -986,7 +991,7 @@ try {
           .points[1].status === "skipped",
       "declined suggestion",
     );
-    await next("weakPoints");
+    await openStage("weakPoints", "Weak Points");
     await checkPointStageControls("weakPoints", "Weak point");
 
     await ask("[fixture-invalid] Check this weak point.");
@@ -1011,7 +1016,7 @@ try {
         { exact: true },
       )
       .waitFor();
-    await next("questions");
+    await openStage("questions", "Questions");
     await checkPointStageControls("questions", "Question");
 
     await ask("[fixture-cancel] Can the method generalize?");
@@ -1033,9 +1038,9 @@ try {
       async () => point(await state(), "questions").status === "aiResponded",
       "question answer",
     );
-    await resolve("Keep original", "questions", "keptOriginal");
-    await next("feedback");
-    assert.equal(await button("Edit point").count(), 0);
+    await resolve("Mark done", "questions", "keptOriginal");
+    await openStage("feedback", "Feedback");
+    assert.equal(await button("Edit").count(), 0);
     assert.equal(await button("Save changes").count(), 0);
     await ask("Please clarify the evaluation details.");
     await waitFor(
@@ -1047,7 +1052,7 @@ try {
       path: path.join(output, "feedback-shared-editor.png"),
     });
     await resolve("Reject All", "feedback", "keptOriginal");
-    await next("assessment");
+    await openStage("assessment", "Assessment");
     assert.equal(
       (await state()).assessment.length,
       0,
@@ -1122,17 +1127,18 @@ try {
       ).rationale,
       overallBefore.rationale,
     );
-    assert.equal(await button("Next stage").isDisabled(), true);
+    assert.equal(
+      await reviewer
+        .getByRole("navigation", { name: "Review steps" })
+        .getByRole("button", { name: "Assessment", exact: true })
+        .getAttribute("aria-description"),
+      "In progress",
+    );
     await reviewer
       .getByRole("group", { name: "Overall Assessment score", exact: true })
       .getByRole("button", { name: "2", exact: true })
       .click();
-    const assessmentSteps = (await state()).dimensions.length;
-    for (let index = 0; index < assessmentSteps; index++) {
-      await button("Next stage").click();
-      await reviewer.waitForTimeout(150);
-    }
-    await stepVisible("review");
+    await openStage("review", "Review");
     await button("Generate review").click();
     await reviewer
       .getByRole("textbox", { name: "Review output", exact: true })
