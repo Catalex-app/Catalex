@@ -7,7 +7,7 @@ import {
 } from "./pdf-file-comments";
 import { PROJECT_COMMENTS_REFRESH_EVENT } from "@/lib/workspace-events";
 import { exportPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
-import { pdfSelectionKey } from "@/lib/chat-context";
+import { pdfSelectionKey, pdfSelectionLabel } from "@/lib/chat-context";
 import { CoalescedScrollTask } from "@/lib/coalesced-scroll-task";
 import { createSourceLineIndex } from "@/lib/source-line-index";
 import { createCompiledPdfMap } from "./pdf-source-map";
@@ -143,17 +143,6 @@ import {
 import type { InlineCommentActions } from "../editor/inline-comments";
 import { PDF_COMMENT_NAVIGATE_EVENT } from "@/lib/workspace-events";
 
-function pdfSelectionFallbackLabel(
-  selection: PdfTextSelection,
-  documentPath: string,
-) {
-  const text = selection.text.replace(/\s+/g, " ").trim();
-  const characters = Array.from(text);
-  const excerpt =
-    characters.length > 32 ? `${characters.slice(0, 32).join("")}…` : text;
-  return `PDF p.${selection.pageNumber} · @${documentPath} · “${excerpt}”`;
-}
-
 type FitMode = "fit-width" | "fit-height" | null;
 const DEFAULT_FIT_MODE: Exclude<FitMode, null> = "fit-width";
 const RECOMPILE_BUTTON_WIDTH = 100;
@@ -175,8 +164,11 @@ export interface PdfAnnotationAdapter {
   context: PdfCommentsContextValue;
   actionsFor: (target: PdfCommentTarget) => InlineCommentActions;
   selectionActions: ToolbarAction[];
-  onSelectionAction: (action: string, selection: PdfTextSelection) => void;
-  navigation?: { id: number; page: number; commentId?: string };
+  onSelectionAction: (
+    action: string,
+    selection: PdfTextSelection,
+  ) => void | "dismiss";
+  navigation?: { id: number; page: number; commentId?: string; y?: number };
   scopeKey?: string;
   comments?: PdfCommentTarget["comment"][];
   onNavigateComment?: (id: string) => void;
@@ -302,7 +294,7 @@ export function PdfPreview({
     const navigation = pdfAnnotations?.navigation;
     if (!navigation || !numPages) return;
     const frame = requestAnimationFrame(() =>
-      scrollToPageRef.current?.(navigation.page),
+      scrollToPageRef.current?.(navigation.page, navigation.y),
     );
     return () => cancelAnimationFrame(frame);
   }, [pdfAnnotations?.navigation, numPages, standalonePdfData]);
@@ -1244,7 +1236,11 @@ export function PdfPreview({
               selection.text,
             ),
             pdf,
-            label: pdfSelectionFallbackLabel(selection, pdfDocumentPath),
+            label: pdfSelectionLabel(
+              selection.pageNumber,
+              pdfDocumentPath,
+              selection.text,
+            ),
             filePath: pdfDocumentPath,
             selectedText: selection.text,
           },
@@ -1361,7 +1357,11 @@ export function PdfPreview({
       if (
         choice &&
         chatContext?.label ===
-          pdfSelectionFallbackLabel(pdfSelection, pdfDocumentPath) &&
+          pdfSelectionLabel(
+            pdfSelection.pageNumber,
+            pdfDocumentPath,
+            pdfSelection.text,
+          ) &&
         chatContext.selectedText === pdfSelection.text
       ) {
         const content = files.find(
@@ -3478,7 +3478,16 @@ export function PdfPreview({
           selectionContext={pdfSelectionContext}
           actions={pdfAnnotations?.selectionActions ?? pdfToolbarActions}
           aiEnabled={aiEnabled}
-          onAction={addCommentAction.run}
+          onAction={(id) => {
+            if (pdfAnnotations) {
+              if (
+                pdfAnnotations.onSelectionAction(id, pdfSelection) === "dismiss"
+              )
+                setPdfSelection(null);
+            } else {
+              addCommentAction.run();
+            }
+          }}
           onDismiss={handlePdfToolbarDismiss}
         />
       )}

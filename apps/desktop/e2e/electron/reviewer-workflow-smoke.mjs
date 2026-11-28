@@ -552,6 +552,22 @@ try {
     const diff = reviewer.locator('[data-proposed-changes-panel="true"]');
     assert.equal(await diff.count(), 0);
     const summaryWorkflow = await state();
+    const summaryExchange = summaryWorkflow.events.findLast(
+      (event) => event.kind === "agentExchange" && event.step === "summary",
+    );
+    assert.equal(
+      summaryExchange.detail.task,
+      "Check my summary against the paper.",
+    );
+    assert.deepEqual(summaryExchange.detail.contexts, [
+      { kind: "reviewText", label: "@Summary", file: "summary" },
+    ]);
+    await reviewer
+      .locator('[data-review-message="human"]')
+      .getByRole("button", {
+        name: "Show file @Summary",
+      })
+      .waitFor();
     const draftRoot = path.join(
       profile,
       "data/projects",
@@ -707,8 +723,7 @@ try {
     await reviewer
       .locator("[data-chat-messages]")
       .getByRole("button", {
-        name: `p.${summaryEvidence.page}`,
-        exact: true,
+        name: `Show selection PDF p.${summaryEvidence.page} · @${summaryEvidence.filePath} · `,
       })
       .last()
       .click();

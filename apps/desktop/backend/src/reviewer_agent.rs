@@ -123,6 +123,31 @@ pub(crate) struct PaperFile {
     pub document_revision: String,
     pub pages: Vec<PaperPage>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ContextKind {
+    ReviewText,
+    ReviewSelection,
+    PaperSelection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewerContext {
+    kind: ContextKind,
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<usize>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
@@ -145,6 +170,23 @@ pub(crate) struct Request {
     pub text: Option<String>,
     pub paper_files: Vec<PaperFile>,
     pub reviewer_prompt: String,
+    #[serde(default)]
+    contexts: Vec<ReviewerContext>,
+}
+
+impl Request {
+    fn recorded_contexts(&self) -> Vec<ReviewerContext> {
+        self.contexts
+            .iter()
+            .cloned()
+            .map(|mut context| {
+                if context.kind == ContextKind::ReviewText {
+                    context.text = None;
+                }
+                context
+            })
+            .collect()
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -209,6 +251,7 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
         }
     }
     validate_paper_files(&request.paper_files, &workflow.main_pdf)?;
+    validate_contexts(&request.contexts)?;
     let step = match request.operation {
         Operation::Discuss if request.point_id.is_none() => {
             let message = request.text.as_deref().unwrap_or_default();
@@ -267,6 +310,38 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
         }
     }
     Ok(step)
+}
+
+fn validate_contexts(contexts: &[ReviewerContext]) -> Result<(), String> {
+    if contexts.len() > 20 {
+        return Err("Too many reviewer contexts (maximum 20)".into());
+    }
+    for context in contexts {
+        reviewer_workflow::text(&context.label, false)?;
+        if let Some(file) = &context.file {
+            reviewer_workflow::text(file, false)?;
+        }
+        if let Some(text) = &context.text {
+            if text.len() > 20_000 {
+                return Err("Reviewer context text exceeds 20,000 bytes".into());
+            }
+            reviewer_workflow::text(text, false)?;
+        }
+        let valid = match context.kind {
+            ContextKind::ReviewText => true,
+            ContextKind::ReviewSelection => {
+                context.text.is_some()
+                    && matches!((context.from, context.to), (Some(from), Some(to)) if from < to)
+            }
+            ContextKind::PaperSelection => {
+                context.text.is_some() && context.file.is_some() && context.page.unwrap_or(0) > 0
+            }
+        };
+        if !valid {
+            return Err("Invalid reviewer selection context".into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_paper_files(files: &[PaperFile], main_pdf: &str) -> Result<(), String> {
@@ -489,14 +564,7 @@ fn committed_point_text(point: &crate::reviewer_workflow::Point) -> Option<&str>
 fn task_message(request: &Request, workflow: &Workflow, step: Step) -> Result<String, String> {
     Ok(match request.operation {
         Operation::Suggest => format!("Find gaps in my {} against the paper.", step.label()),
-        Operation::Critique => format!(
-            "Check my {} against the paper:\n\n{}",
-            step.label(),
-            workflow
-                .find_point(request.point_id.as_deref().ok_or("Missing review point")?)?
-                .1
-                .original_text
-        ),
+        Operation::Critique => format!("Check my {} against the paper.", step.label().to_lowercase()),
         Operation::Discuss if request.point_id.is_none() => {
             request.text.clone().ok_or("Enter a message")?
         }
@@ -571,6 +639,14 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
             {
                 turn["points"] = detail["points"].clone();
             }
+            if let Some(contexts) = detail["contexts"].as_array() {
+                let selections = contexts.iter()
+                    .filter(|context| matches!(context["kind"].as_str(), Some("reviewSelection" | "paperSelection")))
+                    .collect::<Vec<_>>();
+                if !selections.is_empty() {
+                    turn["reviewerContexts"] = json!(selections);
+                }
+            }
             turn
         }).collect::<Vec<_>>();
     let accepted_content = workflow
@@ -596,6 +672,16 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         "paperFiles": paper_files});
     if request.operation == Operation::Discuss && point.is_none() {
         prompt["responseInstructions"] = json!("Answer the reviewer at the stage level. Use verdict answer, proposedText null, and an empty points array. Cite the paper when relevant.");
+    }
+    prompt["reviewerContexts"] = json!(request.contexts.iter().map(|context| {
+        if context.kind == ContextKind::ReviewText {
+            json!({"kind": context.kind})
+        } else {
+            json!(context)
+        }
+    }).collect::<Vec<_>>());
+    if request.contexts.iter().any(|context| context.kind != ContextKind::ReviewText) {
+        prompt["contextInstructions"] = json!("The reviewer attached selections. A reviewSelection narrows the discussion to that part of their text. A paperSelection is evidence the reviewer is pointing to in the material; engage with it directly.");
     }
     serde_json::to_string(&prompt).map_err(|e| e.to_string())
 }
@@ -916,9 +1002,10 @@ pub(crate) async fn start(
     let prompt = build_prompt(&request, &workflow, step)?;
     let task = task_message(&request, &workflow, step)?;
     let system = system_prompt(&request, step);
+    let contexts = request.recorded_contexts();
     let _ = window.emit(
         "reviewer-agent-request",
-        json!({"requestId": request.request_id, "task": task}),
+        json!({"requestId": request.request_id, "task": task, "contexts": contexts}),
     );
     let runtime = window.service.data_dir.join("review-assistance");
     std::fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
@@ -982,7 +1069,7 @@ pub(crate) async fn start(
     };
     let mut detail = json!({
         "conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
-        "response": text, "error": error, "evidenceIds": evidence_ids,
+        "response": text, "error": error, "evidenceIds": evidence_ids, "contexts": contexts,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
         "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(),
     });
@@ -1076,6 +1163,7 @@ mod tests {
             point_revision: Some(point.revision),
             step: None,
             text: None,
+            contexts: vec![],
             paper_files: vec![PaperFile {
                 file: "paper.pdf".into(),
                 document_revision: format!("{:x}", Sha1::digest(bytes)),
@@ -1299,6 +1387,85 @@ mod tests {
         assert!(loaded.steps[2].points.is_empty());
         assert_eq!(loaded.viewing_step, step);
         assert_eq!(loaded.revision, workflow.revision);
+    }
+
+    #[test]
+    fn reviewer_contexts_keep_tasks_short_and_selections_in_the_transcript() {
+        let (_dir, window, mut request, mut workflow) = fixture();
+        request.contexts = serde_json::from_value(json!([
+            {"kind":"reviewText","label":"@Summary","file":"summary","text":"The paper proposes a method."},
+            {"kind":"reviewSelection","label":"@Summary:1:1-1:10","file":"summary","text":"The paper","from":0,"to":9},
+            {"kind":"paperSelection","label":"PDF p.1 · @paper.pdf · “three datasets”","file":"paper.pdf","page":1,"text":"three datasets"}
+        ])).unwrap();
+        assert_eq!(validate_request(&request, &workflow).unwrap(), Step::Summary);
+        let task = task_message(&request, &workflow, Step::Summary).unwrap();
+        assert_eq!(task, "Check my summary against the paper.");
+        let prompt: Value =
+            serde_json::from_str(&build_prompt(&request, &workflow, Step::Summary).unwrap()).unwrap();
+        assert_eq!(prompt["task"], task);
+        assert_eq!(prompt["currentPoint"]["originalText"], "The paper proposes a method.");
+        assert_eq!(prompt["reviewerContexts"][0], json!({"kind":"reviewText"}));
+        assert_eq!(prompt["reviewerContexts"][1]["text"], "The paper");
+        assert_eq!(prompt["reviewerContexts"][2]["text"], "three datasets");
+        assert!(prompt["contextInstructions"].is_string());
+
+        let contexts = request.recorded_contexts();
+        workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::RecordExchange {
+                step: Step::Summary,
+                point_id: request.point_id.clone(),
+                detail: json!({"task":task,"response":"Check the wording.","contexts":contexts}),
+            },
+        ).unwrap();
+        let old_task = "Check my summary against the paper:\n\nAn older submission.";
+        workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::RecordExchange {
+                step: Step::Summary,
+                point_id: request.point_id.clone(),
+                detail: json!({"task":old_task,"response":"Old reply."}),
+            },
+        ).unwrap();
+        let reloaded = reviewer_workflow::load(&window.service).unwrap();
+        assert_eq!(reloaded.events[reloaded.events.len() - 2].detail["contexts"], json!(contexts));
+        assert!(json!(contexts)[0].get("text").is_none());
+        assert_eq!(reloaded.events.last().unwrap().detail["task"], old_task);
+        assert!(reloaded.events.last().unwrap().detail.get("contexts").is_none());
+        request.conversation_id = workflow.steps[0].selected_conversation_id.clone();
+        request.contexts.clear();
+        let prompt: Value =
+            serde_json::from_str(&build_prompt(&request, &reloaded, Step::Summary).unwrap()).unwrap();
+        assert_eq!(prompt["conversation"][0]["reviewerContexts"], json!(contexts[1..]));
+        assert_eq!(prompt["conversation"][1]["task"], old_task);
+        assert!(prompt["conversation"][1].get("reviewerContexts").is_none());
+        assert!(prompt.get("contextInstructions").is_none());
+    }
+
+    #[test]
+    fn reviewer_context_limits_and_selection_fields_are_validated() {
+        let context: ReviewerContext = serde_json::from_value(json!({
+            "kind":"paperSelection","label":"PDF p.1 · @paper.pdf","file":"paper.pdf","page":1,"text":"valid"
+        })).unwrap();
+        assert!(validate_contexts(&vec![context.clone(); 20]).is_ok());
+        assert!(validate_contexts(&vec![context.clone(); 21]).is_err());
+        let mut context = context;
+        context.text = Some("é".repeat(10_000));
+        assert!(validate_contexts(std::slice::from_ref(&context)).is_ok());
+        context.text.as_mut().unwrap().push('x');
+        assert!(validate_contexts(std::slice::from_ref(&context)).is_err());
+        context.text = Some("valid".into());
+        context.page = Some(0);
+        assert!(validate_contexts(std::slice::from_ref(&context)).is_err());
+        context.kind = ContextKind::ReviewSelection;
+        context.from = Some(4);
+        context.to = Some(3);
+        assert!(validate_contexts(&[context]).is_err());
+        assert!(serde_json::from_value::<ReviewerContext>(json!({
+            "kind":"other","label":"unknown"
+        })).is_err());
     }
 
     #[test]

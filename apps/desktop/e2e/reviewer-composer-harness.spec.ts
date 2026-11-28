@@ -23,6 +23,238 @@ async function captureSingleStage(page: Page, theme: string, state: string) {
   });
 }
 
+async function captureGuidedContext(page: Page, theme: string, state: string) {
+  await page.mouse.move(5, 5);
+  await page.screenshot({
+    path: fileURLToPath(
+      new URL(
+        `../../../output/playwright/478/${theme}-${state}.png`,
+        import.meta.url,
+      ),
+    ),
+    animations: "disabled",
+  });
+}
+
+async function enlargeChat(page: Page) {
+  const handle = page.getByRole("button", { name: "Toggle drawer" });
+  await expect(handle).toBeVisible();
+  const box = (await handle.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 170, { steps: 8 });
+  await page.mouse.up();
+}
+
+async function selectReviewRange(editor: Locator, from: number, to: number) {
+  await editor.evaluate(
+    async (element, { from, to }) => {
+      const modulePath = "/node_modules/.vite/deps/@codemirror_view.js";
+      const { EditorView } = await import(modulePath);
+      const view = EditorView.findFromDOM(element);
+      view.dispatch({ selection: { anchor: from, head: to } });
+      view.focus();
+    },
+    { from, to },
+  );
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`Guided shares stage, review range and PDF badges in ${theme}`, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const editor = page.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    const input = page.getByRole("textbox", { name: "Review message" });
+    const drawer = page.locator("[data-chat-drawer-panel]");
+    const nano = drawer.locator("[data-chat-nano]");
+    const composer = drawer.locator("[data-chat-composer-surface]");
+    const messages = drawer.locator("[data-chat-messages]");
+    const lastExchange = () =>
+      page.evaluate(() =>
+        window
+          .__reviewerHarness!.inspect()
+          .workflow.events.findLast((event) => event.kind === "agentExchange"),
+      );
+    const summary =
+      "The paper presents and evaluates a document analysis method.";
+    await editor.fill(summary);
+    await expect(
+      nano.getByRole("button", { name: "Show file @Summary" }),
+    ).toBeVisible();
+    await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(2000));
+    await nano.getByRole("button", { name: "Check summary" }).click();
+    const summaryMessage = messages
+      .locator('[data-review-message="human"]')
+      .filter({
+        hasText: "Check my summary against the paper.",
+      });
+    await expect(
+      summaryMessage.getByText("Check my summary against the paper.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      summaryMessage.getByRole("button", { name: "Show file @Summary" }),
+    ).toBeVisible();
+    await expect(summaryMessage).not.toContainText(summary);
+    expect(await lastExchange()).toBeUndefined();
+    await expect(
+      page.getByRole("button", { name: "Mark done", exact: true }),
+    ).toBeEnabled();
+    expect(await lastExchange()).toMatchObject({
+      detail: {
+        task: "Check my summary against the paper.",
+        contexts: [{ kind: "reviewText", label: "@Summary", file: "summary" }],
+      },
+    });
+    await expect(
+      composer.getByRole("button", { name: "Show file @Summary" }),
+    ).toBeVisible();
+    await captureGuidedContext(page, theme, "stage-text");
+    await page.getByRole("button", { name: "Mark done", exact: true }).click();
+    await page
+      .getByRole("navigation", { name: "Review steps" })
+      .getByRole("button", { name: "Weak Points", exact: true })
+      .click();
+
+    const firstTwoLines = "Small sample.\nLimited baselines.";
+    await editor.fill(`${firstTwoLines}\nNo error bars.`);
+    await expect(
+      nano.getByRole("button", { name: "Show file @Weak Points" }),
+    ).toBeVisible();
+    await selectReviewRange(editor, 0, firstTwoLines.length);
+    const selectionName = "Show selection @Weak Points:1:1-2:19";
+    const live = nano.getByRole("button", { name: selectionName });
+    await expect(live).toHaveAttribute("data-selection-pinned", "false");
+    await live.getByRole("button", { name: "Pin selection" }).click();
+    await selectReviewRange(editor, firstTwoLines.length, firstTwoLines.length);
+    await expect(live).toHaveAttribute("data-selection-pinned", "true");
+    await captureGuidedContext(page, theme, "nano");
+    await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(200));
+    await nano
+      .getByRole("button", { name: "Get feedback", exact: true })
+      .click();
+    const sent = messages.getByRole("button", { name: selectionName });
+    await expect(sent).toBeVisible();
+    await expect(
+      sent.getByRole("button", { name: "Pin selection" }),
+    ).toHaveCount(0);
+    await expect(
+      sent.getByRole("button", { name: "Remove context" }),
+    ).toHaveCount(0);
+    await expect(input).toBeEnabled();
+    await enlargeChat(page);
+    await expect(sent).toBeInViewport({ ratio: 1 });
+    await captureGuidedContext(page, theme, "sent-badges");
+    await sent.click();
+    await expect(editor).toBeFocused();
+    await expect
+      .poll(() => editor.evaluate(() => window.getSelection()?.toString()))
+      .toBe(firstTwoLines);
+    await expect(
+      composer.getByRole("button", { name: selectionName }),
+    ).toBeVisible();
+    await captureGuidedContext(page, theme, "review-selection");
+    await selectReviewRange(editor, 0, 0);
+
+    await composer
+      .getByRole("button", { name: "Show file @Weak Points" })
+      .getByRole("button", { name: "Remove context" })
+      .click();
+    await expect(
+      composer.getByRole("button", { name: "Show file @Weak Points" }),
+    ).toHaveCount(0);
+    await input.fill("How is the evaluation described overall?");
+    await input.press("Enter");
+    await expect(
+      messages.getByText(
+        "The paper compares the method across several datasets.",
+      ),
+    ).toBeVisible();
+    expect(await lastExchange()).toMatchObject({
+      pointId: null,
+      detail: {
+        task: "How is the evaluation described overall?",
+        contexts: [],
+      },
+    });
+
+    const viewedFile = page.getByRole("combobox", { name: "Viewed file" });
+    await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
+    await expect(viewedFile).toContainText("supplement.pdf");
+    const excerpt = page
+      .locator(".mupdf-text-layer text")
+      .filter({ hasText: "Your abstract here." })
+      .first();
+    await expect(excerpt).toBeVisible();
+    await excerpt.evaluate((element) => {
+      const node = element.firstChild!;
+      const offset = node.textContent!.indexOf("Your");
+      window
+        .getSelection()!
+        .setBaseAndExtent(
+          node,
+          offset,
+          node,
+          offset + "Your abstract here.".length,
+        );
+      element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    });
+    const toolbar = page.locator("[data-selection-toolbar]");
+    await expect(
+      toolbar.getByRole("button", { name: "Add comment" }),
+    ).toBeVisible();
+    await toolbar.getByRole("button", { name: "Send to chat" }).click();
+    await expect(toolbar).toBeHidden();
+    const materialName =
+      "Show selection PDF p.1 · @supplement.pdf · “Your abstract here.”";
+    await expect(
+      composer.getByRole("button", { name: materialName }),
+    ).toHaveAttribute("data-selection-pinned", "true");
+    await captureGuidedContext(page, theme, "pdf-selection");
+    await input.fill("Does this passage address the concern?");
+    await input.press("Enter");
+    const materialMessage = messages
+      .locator('[data-review-message="human"]')
+      .filter({ hasText: "Does this passage address the concern?" });
+    await expect(
+      materialMessage.getByRole("button", { name: materialName }),
+    ).toBeVisible();
+    await expect(input).toBeEnabled();
+    expect(await lastExchange()).toMatchObject({
+      detail: {
+        contexts: [
+          { kind: "reviewText", file: "weakPoints" },
+          {
+            kind: "paperSelection",
+            file: "supplement.pdf",
+            page: 1,
+            text: "Your abstract here.",
+          },
+        ],
+      },
+    });
+    await page.locator('[data-sidebar-file-id="paper.pdf"]').click();
+    await expect(viewedFile).toContainText("paper.pdf");
+    await materialMessage.getByRole("button", { name: materialName }).click();
+    await expect(viewedFile).toContainText("supplement.pdf");
+    await expect(excerpt).toBeInViewport();
+  });
+}
+
 for (const theme of ["light", "dark"]) {
   test(`Guided sources highlight the cited PDF in ${theme}`, async ({
     page,
@@ -62,11 +294,21 @@ for (const theme of ["light", "dark"]) {
     await page.getByRole("button", { name: "Check summary" }).click();
     await expect(messages.getByText("Sources", { exact: true })).toBeVisible();
     const mainBadge = messages.getByRole("button", {
-      name: "p.1",
+      name: "Show selection PDF p.1 · @paper.pdf · “Your abstract here.”",
       exact: true,
     });
     await expect(mainBadge).toBeVisible();
+    await expect(mainBadge).toHaveAttribute("data-selection-chip", "true");
+    await enlargeChat(page);
+    await expect(mainBadge).toBeInViewport({ ratio: 1 });
     await snapshot("badges");
+    await page
+      .getByRole("button", { name: "Hide prompt cards", exact: true })
+      .click();
+    await expect(
+      page.getByRole("button", { name: "Show prompt cards", exact: true }),
+    ).toBeVisible();
+    await captureGuidedContext(page, theme, "source-badges");
     await mainBadge.hover();
     await expect(page.getByRole("tooltip")).toHaveText("Your abstract here.");
     await snapshot("tooltip");
@@ -83,7 +325,7 @@ for (const theme of ["light", "dark"]) {
     await input.fill("What does the supplement say?");
     await input.press("Enter");
     const supportingBadge = messages.getByRole("button", {
-      name: "supplement.pdf p.1",
+      name: "Show selection PDF p.1 · @supplement.pdf · “Your abstract here.”",
       exact: true,
     });
     await expect(supportingBadge).toBeVisible();

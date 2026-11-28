@@ -37,7 +37,6 @@ import {
 } from "@dnd-kit/sortable";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { QueuedPromptRow } from "./queued-prompt-row";
-import { ChatImagePreview } from "./chat-image-preview";
 import { getAssetUrl } from "@/lib/project-files";
 import { usePopupExit } from "@/components/ui/use-popup-exit";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
@@ -62,7 +61,11 @@ import {
   createPdfSelectionCommentRecovery,
   type PdfSelectionCommentRanges,
 } from "@/lib/comment-chat-context";
-import { ContextBadgeList, type ChatContextBadge } from "./context-badge-list";
+import {
+  ContextBadge,
+  ContextBadgeList,
+  type ChatContextBadge,
+} from "./context-badge-list";
 import { Hint } from "@/components/ui/tooltip";
 import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -104,7 +107,6 @@ import {
   ImageIcon,
   FileSpreadsheetIcon,
   PaperclipIcon,
-  PinIcon,
   ChevronDownIcon,
   ShieldCheckIcon,
 } from "lucide-react";
@@ -2133,167 +2135,23 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
             ? "Agent proposed · Earlier draft"
             : "Agent proposed"
           : null;
-        const badge = ctx.imageDataUrl ? (
-          <span
-            className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border bg-transparent py-0.5 pr-0.5 pl-1 font-mono text-muted-foreground text-xs transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground"
-            data-attachment-chip="true"
-          >
-            <ChatImagePreview
-              src={ctx.imageDataUrl}
-              sourcePath={ctx.filePath}
-              alt={ctx.label}
-              label={ctx.label}
-              tooltip={ctx.attachment ? ctx.filePath : undefined}
-              thumbnailClassName="size-4 shrink-0 rounded-sm border-0 object-cover"
-            />
-            <button
-              type="button"
-              aria-label="Remove attachment"
-              onMouseDown={handleContextRemoveMouseDown}
-              onClick={() => handlePinnedContextRemove(i)}
-              className="shrink-0 rounded-sm p-0.5 hover:bg-muted-foreground/20"
-            >
-              <XIcon className="size-3" />
-            </button>
-          </span>
-        ) : (
-          <span
-            role="button"
-            tabIndex={0}
-            aria-label={`Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`}
-            data-attachment-chip={ctx.attachment ? "true" : undefined}
-            data-selection-chip={
-              ctx.comment || ctx.attachment ? undefined : "true"
+        return (
+          <ContextBadge
+            context={ctx}
+            draftLabel={draftLabel}
+            onActivate={() => handlePinnedContextActivate(ctx)}
+            onRemove={() => handlePinnedContextRemove(i)}
+            onRemoveMouseDown={handleContextRemoveMouseDown}
+            onPin={() =>
+              setPinnedContexts((prev) =>
+                prev.map((context, index) =>
+                  index === i ? { ...context, selectionPinned: true } : context,
+                ),
+              )
             }
-            data-comment-chip={ctx.comment ? "true" : undefined}
-            data-selection-pinned={Boolean(ctx.selectionPinned)}
-            onMouseDown={(event) => {
-              if (ctx.comment) event.preventDefault();
-            }}
-            onClick={() => handlePinnedContextActivate(ctx)}
-            onKeyDown={(event) => {
-              if (event.target !== event.currentTarget) return;
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              handlePinnedContextActivate(ctx);
-            }}
-            onMouseEnter={() => handlePinnedContextMouseEnter(ctx)}
-            onMouseLeave={handlePinnedContextMouseLeave}
-            onFocus={() => handlePinnedContextMouseEnter(ctx)}
-            onBlur={handlePinnedContextMouseLeave}
-            className={cn(
-              "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm py-0.5 pr-0.5 pl-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2",
-              ctx.attachment
-                ? "border border-border bg-transparent text-muted-foreground hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground focus-visible:ring-ring/50"
-                : "focus-visible:ring-blue-500/50",
-              ctx.attachment
-                ? ""
-                : ctx.comment
-                  ? ctx.comment.agent
-                    ? "bg-[#7252b5] text-white hover:bg-[#62439e]"
-                    : "bg-[#eab308] text-white hover:bg-[#d6a207]"
-                  : "bg-muted text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/40 dark:hover:text-blue-300",
-            )}
-            title={
-              ctx.comment?.text ??
-              (ctx.pdf
-                ? `${ctx.pdf.documentPath} · PDF p.${ctx.pdf.page}\n${ctx.selectedText}`
-                : undefined) ??
-              (ctx.proposedDraft ? ctx.selectedText : undefined)
-            }
-          >
-            {ctx.attachment && (
-              <FileIcon aria-hidden="true" className="size-3 shrink-0" />
-            )}
-            {draftLabel && (
-              <span
-                className="shrink-0 font-sans"
-                data-proposed-draft-context="true"
-              >
-                {draftLabel} ·
-              </span>
-            )}
-            <span data-context-label="true" className="min-w-0 truncate">
-              {ctx.comment ? `@${ctx.label}` : ctx.label}
-              <span data-context-glow="true" aria-hidden="true">
-                {ctx.comment ? `@${ctx.label}` : ctx.label}
-              </span>
-            </span>
-            {(ctx.comment || isSelectionRangeContextLabel(ctx.label)) && (
-              <span className="relative size-4 shrink-0">
-                <PinIcon
-                  aria-hidden="true"
-                  className={cn(
-                    "absolute inset-0.5 size-3 transition-opacity duration-150 motion-reduce:duration-75",
-                    ctx.selectionPinned ? "opacity-0" : "opacity-100",
-                  )}
-                />
-                <PinIcon
-                  aria-label={
-                    ctx.selectionPinned
-                      ? ctx.comment
-                        ? "Pinned comment"
-                        : "Pinned selection"
-                      : undefined
-                  }
-                  aria-hidden={!ctx.selectionPinned || undefined}
-                  className={cn(
-                    "absolute inset-0.5 size-3 fill-current transition-opacity duration-150 motion-reduce:duration-75",
-                    ctx.selectionPinned ? "opacity-100" : "opacity-0",
-                  )}
-                />
-                {!ctx.selectionPinned && (
-                  <Hint
-                    content={
-                      ctx.comment
-                        ? "Keep this comment while selecting others"
-                        : "Keep this selection while selecting more text"
-                    }
-                  >
-                    <button
-                      type="button"
-                      aria-label={ctx.comment ? "Pin comment" : "Pin selection"}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                      }}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setPinnedContexts((prev) =>
-                          prev.map((context, index) =>
-                            index === i
-                              ? { ...context, selectionPinned: true }
-                              : context,
-                          ),
-                        );
-                      }}
-                      className="absolute inset-0 rounded-sm transition-colors hover:bg-muted-foreground/20"
-                    />
-                  </Hint>
-                )}
-              </span>
-            )}
-            <button
-              type="button"
-              aria-label="Remove context"
-              onClick={(event) => {
-                event.stopPropagation();
-                handlePinnedContextRemove(i);
-              }}
-              onMouseDown={(event) => {
-                if (ctx.comment) event.preventDefault();
-                handleContextRemoveMouseDown(event);
-              }}
-              className="rounded-sm p-0.5 transition-colors hover:bg-muted-foreground/20"
-            >
-              <XIcon className="size-3" />
-            </button>
-          </span>
-        );
-        return ctx.attachment && !ctx.imageDataUrl ? (
-          <Hint content={ctx.filePath}>{badge}</Hint>
-        ) : (
-          badge
+            onPreview={() => handlePinnedContextMouseEnter(ctx)}
+            onPreviewEnd={handlePinnedContextMouseLeave}
+          />
         );
       }}
     />

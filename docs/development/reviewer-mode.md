@@ -291,11 +291,21 @@ again after the response or resolve a pending wording proposal.
 **Suggest wording** is available in Nano and can start a chat on saved text. It sends a point discussion message and preserves any unsent
 chat draft. The reviewer can also request wording in a typed message. The
 default instructions ask the assistant to keep the reviewer's position and
-voice in the replacement and put its commentary in chat. Sending a message
-with an unresolved point selected saves edits and submits its current human
-wording before continuing the point discussion. With an empty editor or a
-resolved point selected, a typed message belongs to the stage and the reply
-leaves the points and their wording alone.
+voice in the replacement and put its commentary in chat. Saved, unfinished wording appears as an `@Stage` badge above the Guided input
+or Nano prompts. A typed message with that badge saves edits and continues the
+discussion about the stage text. Remove the badge to ask a stage-level question with your next message.
+A typed message on an empty or finished stage also belongs to the stage.
+**Check summary**, **Get feedback** and **Suggest wording** attach the stage
+text automatically. The reviewer's chat message shows that attachment as a
+badge.
+
+Selecting text in the review editor adds a live range badge. Pin it to keep the
+range while making another selection. In Guided stages with chat, **Send to
+chat** on the PDF selection toolbar pins a material excerpt alongside **Add
+comment**. Both kinds of excerpt can go with a message or a preset. Composer
+attachments reset when switching stages or chats. Sent badges remain with their
+message. Click one to open the stage, select the editor range, or open the PDF
+at its page.
 Editing and autosaving documents never request assistance. Wording proposals
 remain pending until accepted or rejected in the editor. Strong Points, Weak
 Points, Questions and Feedback have a **Discard text** control while their
@@ -410,8 +420,9 @@ use separate provider sessions from Author. The service validates structured
 responses, verifies every supplied PDF's revision before and after the turn,
 and checks each quote against its cited file and page. A citation with no file
 refers to the main paper. Unmatched citations are removed, and the chat reports
-the count under the saved reply. The **Sources** badges open the cited file
-at the passage, with the quote available on hover or keyboard focus.
+the count under the saved reply. The **Sources** row uses the same PDF selection badges, including the page and
+file name. Click a badge to open the cited passage. The full quote appears on
+hover or keyboard focus.
 No provider result can assign human scores or
 resolve a point as accepted. Cancellation/timeout stops the provider process
 tree; partial or invalid responses do not become decisions.

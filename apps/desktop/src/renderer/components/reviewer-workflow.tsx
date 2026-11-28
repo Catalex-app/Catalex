@@ -1,3 +1,8 @@
+import {
+  ContextBadge,
+  ContextBadgeList,
+} from "./agent-chat/context-badge-list";
+import { pdfSelectionLabel, type ChatContextBadge } from "@/lib/chat-context";
 import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
 import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
 import {
@@ -21,7 +26,7 @@ import {
 } from "@/components/agent-chat/chat-messages";
 import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Trash2Icon,
   CheckIcon,
@@ -36,7 +41,11 @@ import {
   Settings2Icon,
   XIcon,
 } from "lucide-react";
-import type { ReviewerWorkflowController } from "@/hooks/use-reviewer-workflow";
+import {
+  reviewContextBadge,
+  type ReviewerContext,
+  type ReviewerWorkflowController,
+} from "@/hooks/use-reviewer-workflow";
 import {
   REVIEW_STEPS,
   REVIEW_STATUS_LABELS,
@@ -376,26 +385,27 @@ export function ReviewerWorkflowPanel({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-muted-foreground text-xs">Sources</span>
               {sources.map((item) => (
-                <Hint key={item.id} content={item.quote}>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    className="max-w-full gap-1 rounded-full focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() =>
-                      onShowEvidence({
-                        ...item,
-                        pointId: pointId || item.pointId,
-                      })
-                    }
-                  >
-                    {item.filePath !== workflow?.mainPdf && (
-                      <span className="max-w-32 truncate">
-                        {item.filePath.split("/").pop()}
-                      </span>
-                    )}
-                    <span>p.{item.page}</span>
-                  </Button>
-                </Hint>
+                <ContextBadge
+                  key={item.id}
+                  tooltip={item.quote}
+                  context={reviewContextBadge({
+                    kind: "paperSelection",
+                    label: pdfSelectionLabel(
+                      item.page,
+                      item.filePath,
+                      item.quote,
+                    ),
+                    file: item.filePath,
+                    page: item.page,
+                    text: item.quote,
+                  })}
+                  onActivate={() =>
+                    onShowEvidence({
+                      ...item,
+                      pointId: pointId || item.pointId,
+                    })
+                  }
+                />
               ))}
             </div>
           );
@@ -500,6 +510,65 @@ export function ReviewerWorkflowPanel({
       Suggested a revision. Review it in the editor.
     </p>
   );
+  const [reveal, setReveal] = useState<{
+    stage: ReviewStep;
+    from: number;
+    to: number;
+  }>();
+  useEffect(() => {
+    setReveal(undefined);
+  }, [step?.id]);
+  const activate = (
+    context: ReviewerContext,
+    requestId?: string,
+    index?: number,
+  ) => {
+    if (context.kind === "paperSelection") {
+      controller.revealPaperContext(context, requestId, index);
+    } else {
+      fail(controller, async () => {
+        const stage = context.file ?? step?.id;
+        if (!stage) return;
+        if (stage !== step?.id) await controller.navigate(stage);
+        if (context.kind === "reviewSelection")
+          setReveal({
+            stage,
+            from: context.from,
+            to: context.to,
+          });
+      });
+    }
+  };
+  const sentContextProps = (
+    contexts: ReviewerContext[] | undefined,
+    requestId: string,
+  ) => {
+    if (!contexts?.length) return {};
+    const badges = contexts.map((context) =>
+      reviewContextBadge(context, step?.id),
+    );
+    return {
+      contexts: badges,
+      onActivateContext: (badge: ChatContextBadge) => {
+        const index = badges.indexOf(badge);
+        const context = contexts[index];
+        if (context) activate(context, requestId, index);
+      },
+    };
+  };
+  const contextBadges = useMemo(
+    () => controller.composerContexts.map(({ badge }) => badge),
+    [controller.composerContexts],
+  );
+  const activateComposerContext = (badge: ChatContextBadge) => {
+    const context = controller.composerContexts.find(
+      (item) => item.badge === badge,
+    );
+    if (context) activate(context.request);
+  };
+  const isLiveContext = (badge: ChatContextBadge) =>
+    !badge.selectionPinned &&
+    badge.selectionKey?.startsWith("review:") === true;
   const items: ControlledChatMessage[] = [];
   for (const event of exchanges) {
     const exchange = event.detail as {
@@ -508,6 +577,7 @@ export function ReviewerWorkflowPanel({
       response: string;
       error: string | null;
       evidenceIds: string[];
+      contexts?: ReviewerContext[];
       droppedEvidence?: number;
       proposedText?: string | null;
       points?: string[];
@@ -529,6 +599,7 @@ export function ReviewerWorkflowPanel({
       id: `task-${exchange.requestId}`,
       role: "human",
       text: exchange.task,
+      ...sentContextProps(exchange.contexts, exchange.requestId),
     });
     items.push({
       id: `stream-${exchange.requestId}`,
@@ -615,6 +686,7 @@ export function ReviewerWorkflowPanel({
       id: `task-${running.requestId}`,
       role: "human",
       text: running.task,
+      ...sentContextProps(running.contexts, running.requestId),
     });
   if (
     running &&
@@ -631,7 +703,7 @@ export function ReviewerWorkflowPanel({
     });
   const latestExchange = exchanges[exchanges.length - 1];
   const latestDetail = latestExchange?.detail as
-    | { error?: string; task?: string }
+    | { error?: string; task?: string; contexts?: ReviewerContext[] }
     | undefined;
   const needsRetry =
     !!point && latestExchange?.pointId === point.id && !!latestDetail?.error;
@@ -679,7 +751,11 @@ export function ReviewerWorkflowPanel({
     ) {
       saveDrawer("half");
       fail(controller, () =>
-        controller.retryResponse(retryOperation, agent.selection),
+        controller.retryResponse(
+          retryOperation,
+          agent.selection,
+          latestDetail?.contexts,
+        ),
       );
     } else if (
       prompt.action === "check-summary" ||
@@ -789,24 +865,40 @@ export function ReviewerWorkflowPanel({
         ),
         composer: ({ open }) =>
           nano ? (
-            <div data-chat-nano className="flex min-w-0 items-center gap-2 p-2">
-              <div className="relative h-[30px] min-w-0 flex-1">
-                <PromptSuggestions
-                  compact
-                  compactExpanded
-                  collapsible={false}
-                  controller={{
-                    prompts,
-                    folded: false,
-                    pinned: false,
-                    setExpanded: setPromptsExpanded,
-                    setPinned: setPromptsPinned,
-                    unavailable: promptUnavailable,
-                    send: sendPrompt,
-                  }}
+            <div data-chat-nano>
+              {!!contextBadges.length && (
+                <ContextBadgeList
+                  contexts={contextBadges}
+                  isLive={isLiveContext}
+                  renderContext={(badge) => (
+                    <ContextBadge
+                      context={badge}
+                      onActivate={() => activateComposerContext(badge)}
+                      onRemove={() => controller.removeContext(badge)}
+                      onPin={() => controller.pinContext(badge)}
+                    />
+                  )}
                 />
+              )}
+              <div className="flex min-w-0 items-center gap-2 p-2">
+                <div className="relative h-[30px] min-w-0 flex-1">
+                  <PromptSuggestions
+                    compact
+                    compactExpanded
+                    collapsible={false}
+                    controller={{
+                      prompts,
+                      folded: false,
+                      pinned: false,
+                      setExpanded: setPromptsExpanded,
+                      setPinned: setPromptsPinned,
+                      unavailable: promptUnavailable,
+                      send: sendPrompt,
+                    }}
+                  />
+                </div>
+                <ChatModelPicker {...agent.picker} className="shrink-0" />
               </div>
-              <ChatModelPicker {...agent.picker} className="shrink-0" />
             </div>
           ) : (
             <ChatComposer
@@ -832,6 +924,11 @@ export function ReviewerWorkflowPanel({
                       />
                     </ChatPromptShelf>
                   ) : undefined,
+                contexts: contextBadges,
+                isLiveContext,
+                onRemoveContext: controller.removeContext,
+                onActivateContext: activateComposerContext,
+                onPinContext: controller.pinContext,
                 value: controller.discussionText,
                 onChange: controller.setDiscussionText,
                 onSubmit: () => ask("discuss"),
@@ -908,6 +1005,10 @@ export function ReviewerWorkflowPanel({
         key={controller.documentKey}
         workspace
         ariaLabel="Review point"
+        onSelectionChange={
+          hasChat && !chatHidden ? controller.setReviewSelection : undefined
+        }
+        revealRange={reveal?.stage === step?.id ? reveal : undefined}
         placeholder={step?.prompt}
         value={documentText}
         onChange={controller.setPointText}

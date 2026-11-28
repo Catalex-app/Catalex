@@ -1,3 +1,4 @@
+import { ContextBadge, type ChatContextBadge } from "./context-badge-list";
 import { createPortal } from "react-dom";
 import {
   PreviewSearchPanel,
@@ -100,6 +101,8 @@ export interface ControlledChatMessage {
   role: "human" | "assistant";
   text: string;
   after?: ReactNode;
+  contexts?: ChatContextBadge[];
+  onActivateContext?: (context: ChatContextBadge) => void;
 }
 type ChatMessageSearch = {
   search?: ReturnType<typeof usePreviewSearch>;
@@ -236,6 +239,8 @@ function ControlledChatMessages({
         <div className="px-4" data-review-message={item.role}>
           <MessageBubble
             stateKey={`${sessionKey}:${item.id}`}
+            contexts={item.contexts}
+            onActivateContext={item.onActivateContext}
             toolResultMap={new Map()}
             message={{
               type: item.role === "human" ? "user" : "assistant",
@@ -862,25 +867,42 @@ const MessageBubble: FC<{
   message: AgentStreamMessage;
   toolResultMap: Map<string, ContentBlock>;
   onFork?: () => void;
-}> = memo(({ message, toolResultMap, onFork, stateKey }) => {
-  if (message.type === "user") {
-    return <UserMessage message={message} />;
-  }
-  if (message.type === "assistant") {
-    return (
-      <AssistantMessage
-        message={message}
-        stateKey={stateKey}
-        toolResultMap={toolResultMap}
-        onFork={onFork}
-      />
-    );
-  }
-  if (message.type === "result") {
-    return <ResultMessage message={message} onFork={onFork} />;
-  }
-  return null;
-});
+  contexts?: ChatContextBadge[];
+  onActivateContext?: (context: ChatContextBadge) => void;
+}> = memo(
+  ({
+    message,
+    toolResultMap,
+    onFork,
+    stateKey,
+    contexts,
+    onActivateContext,
+  }) => {
+    if (message.type === "user") {
+      return (
+        <UserMessage
+          message={message}
+          contexts={contexts}
+          onActivateContext={onActivateContext}
+        />
+      );
+    }
+    if (message.type === "assistant") {
+      return (
+        <AssistantMessage
+          message={message}
+          stateKey={stateKey}
+          toolResultMap={toolResultMap}
+          onFork={onFork}
+        />
+      );
+    }
+    if (message.type === "result") {
+      return <ResultMessage message={message} onFork={onFork} />;
+    }
+    return null;
+  },
+);
 
 // ─── User Message ───
 
@@ -967,7 +989,11 @@ const UserMessageActions: FC<{ sentAt?: number; rawText: string }> = ({
   );
 };
 
-const UserMessage: FC<{ message: AgentStreamMessage }> = ({ message }) => {
+const UserMessage: FC<{
+  message: AgentStreamMessage;
+  contexts?: ChatContextBadge[];
+  onActivateContext?: (context: ChatContextBadge) => void;
+}> = ({ message, contexts, onActivateContext }) => {
   const rawContent = message.message?.content;
   const textContent = Array.isArray(rawContent)
     ? rawContent
@@ -1095,6 +1121,19 @@ const UserMessage: FC<{ message: AgentStreamMessage }> = ({ message }) => {
                   alt={block.alt ?? "Attached image"}
                   sourcePath={block.imageFilePath}
                   thumbnailClassName="max-h-48"
+                />
+              ))}
+            </div>
+          )}
+          {!!contexts?.length && (
+            <div className="mb-1 flex flex-wrap items-center gap-1.5">
+              {contexts.map((context, index) => (
+                <ContextBadge
+                  key={`${context.selectionKey ?? context.label}:${index}`}
+                  context={context}
+                  onActivate={
+                    onActivateContext && (() => onActivateContext(context))
+                  }
                 />
               ))}
             </div>

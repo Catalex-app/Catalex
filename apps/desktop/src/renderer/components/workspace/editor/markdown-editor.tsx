@@ -72,7 +72,15 @@ const markdownEditorTheme = EditorView.theme({
   },
 });
 
+export interface MarkdownSelection {
+  text: string;
+  from: number;
+  to: number;
+}
+
 interface MarkdownEditorProps {
+  onSelectionChange?: (selection: MarkdownSelection | null) => void;
+  revealRange?: { from: number; to: number };
   value: string;
   onChange: (value: string) => void;
   ariaLabel: string;
@@ -107,12 +115,16 @@ export function MarkdownEditor({
   trailingContent,
   placeholder,
   overlayInset = 0,
+  onSelectionChange,
+  revealRange,
   review,
 }: MarkdownEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const syncingValueRef = useRef(false);
+  const selectionChangeRef = useRef(onSelectionChange);
+  selectionChangeRef.current = onSelectionChange;
   const saveRef = useRef(onSave);
   const blurRef = useRef(onBlur);
   saveRef.current = onSave;
@@ -182,7 +194,9 @@ export function MarkdownEditor({
         }
         if (update.selectionSet || update.docChanged) {
           const { from, to } = update.state.selection.main;
-          setSelection(update.state.sliceDoc(from, to));
+          const text = update.state.sliceDoc(from, to);
+          setSelection(text);
+          selectionChangeRef.current?.(from === to ? null : { text, from, to });
         }
       }),
       editable.current.of([
@@ -213,6 +227,7 @@ export function MarkdownEditor({
     return () => {
       view.destroy();
       viewRef.current = null;
+      selectionChangeRef.current?.(null);
     };
   }, [ariaLabel, editorFontSize, resolvedTheme, placeholder]);
 
@@ -271,6 +286,21 @@ export function MarkdownEditor({
     });
     syncingValueRef.current = false;
   }, [value]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !revealRange) return;
+    const from = Math.max(0, Math.min(revealRange.from, view.state.doc.length));
+    const to = Math.max(from, Math.min(revealRange.to, view.state.doc.length));
+    if (from === to) return;
+    view.dispatch({
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(Math.floor((from + to) / 2), {
+        y: "center",
+      }),
+    });
+    view.focus();
+  }, [revealRange]);
 
   const editor = (
     <div

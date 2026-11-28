@@ -1,5 +1,6 @@
+import { SEND_TO_CHAT_LABEL } from "@/components/workspace/editor/selection-toolbar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MessageSquareTextIcon } from "lucide-react";
+import { MessageSquareTextIcon, MessagesSquareIcon } from "lucide-react";
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import {
@@ -62,6 +63,7 @@ export function useReviewerAnnotations({
   source,
   workflowRevision,
   onViewFile,
+  onSendToChat,
   onAttach,
   reviewId,
 }: {
@@ -72,14 +74,20 @@ export function useReviewerAnnotations({
   source: PdfSource | null;
   workflowRevision?: number;
   onViewFile: (path: string) => void;
+  onSendToChat?: (file: string, selection: PdfTextSelection) => void;
   onAttach?: (id: string) => Promise<unknown>;
 }) {
   const [state, setState] = useState<EvidenceState | null>(null);
   const current = useRef<EvidenceState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [visibleRevision, setVisibleRevision] = useState<string | null>(null);
-  const [navigation, setNavigation] =
-    useState<PdfAnnotationAdapter["navigation"]>();
+  const [navigation, setNavigation] = useState<
+    NonNullable<PdfAnnotationAdapter["navigation"]> & { file?: string }
+  >();
+  const showPaperSelection = (file: string, page: number, y?: number) => {
+    onViewFile(file);
+    setNavigation({ id: ++generation.current, file, page, y });
+  };
   const [editing, setEditing] = useState<{
     id: string;
     text: string;
@@ -453,11 +461,30 @@ export function useReviewerAnnotations({
           icon: <MessageSquareTextIcon className="size-3.5" />,
           isAI: false,
         },
+        ...(onSendToChat
+          ? [
+              {
+                id: "send-to-chat",
+                label: SEND_TO_CHAT_LABEL,
+                icon: <MessagesSquareIcon className="size-4" />,
+                isAI: false,
+              },
+            ]
+          : []),
       ],
-      onSelectionAction: (_action, selection) => {
-        void addNote(selection);
+      onSelectionAction: (action, selection) => {
+        if (action === "note") {
+          void addNote(selection);
+        } else if (action === "send-to-chat" && onSendToChat) {
+          onSendToChat(filePath, selection);
+          selection.clear();
+          return "dismiss";
+        }
       },
-      navigation,
+      navigation:
+        !navigation?.file || navigation.file === filePath
+          ? navigation
+          : undefined,
       scopeKey: scopeRoot,
       comments: (state?.anchors ?? [])
         .filter((a) => a.filePath === filePath && !a.deleted && !a.resolved)
@@ -486,6 +513,7 @@ export function useReviewerAnnotations({
       fullWidth,
       setFullWidth,
       onAttach,
+      onSendToChat,
       state,
       filePath,
       showEvidence,
@@ -495,6 +523,7 @@ export function useReviewerAnnotations({
   return {
     pdfAnnotations,
     showEvidence,
+    showPaperSelection,
     evidence: state?.anchors ?? [],
   };
 }

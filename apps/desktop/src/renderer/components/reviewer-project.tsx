@@ -1,3 +1,4 @@
+import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
 import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
 import { SidebarOutline } from "./workspace/sidebar-outline";
 import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
@@ -364,11 +365,20 @@ export function ReviewerProjectScreen({
     [files],
   );
 
+  const revealPaper =
+    useRef<(file: string, page: number, y?: number) => void>(null);
   const workflow = useReviewerWorkflow(
     context?.projectRoot,
     context?.project.review.mainPdf,
     context?.project.review.files,
+    !freeform,
+    (file, page, y) => revealPaper.current?.(file, page, y),
   );
+  const guidedHasChat =
+    !freeform &&
+    REVIEW_STEPS.some(
+      (step) => step.id === workflow.workflow?.viewingStep && step.hasPrompts,
+    );
   const annotations = useReviewerAnnotations({
     reviewId: context?.project.review.id,
     projectRoot: context?.projectRoot,
@@ -377,10 +387,14 @@ export function ReviewerProjectScreen({
     source: pdf,
     workflowRevision: workflow.workflow?.revision,
     onViewFile: viewFile,
+    onSendToChat: guidedHasChat ? workflow.addPaperContext : undefined,
     onAttach:
       workflow.point && !workflow.running && !workflow.acting
         ? (id) => workflow.attachEvidence(workflow.point!.id, [id])
         : undefined,
+  });
+  useLayoutEffect(() => {
+    revealPaper.current = annotations.showPaperSelection;
   });
   const [panelState] = useState(() =>
     createStore<ReviewerPanelSnapshot | null>(() => null),

@@ -56,6 +56,7 @@ for (const theme of ["light", "dark"]) {
   test(`Markdown preview badge updates, pins, clears, and sends rendered text with its file (${theme})`, async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
       (theme) => localStorage.setItem("theme", theme),
       theme,
@@ -90,6 +91,10 @@ for (const theme of ["light", "dark"]) {
     await expect(chips(page)).toHaveCount(1);
     await page.screenshot({
       path: `../../output/playwright/markdown-selection-${theme}.png`,
+      animations: "disabled",
+    });
+    await page.screenshot({
+      path: `../../output/playwright/478/${theme}-author-selection.png`,
       animations: "disabled",
     });
     await selectPreview(page, "p");

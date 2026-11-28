@@ -36,6 +36,8 @@ import { createPortal } from "react-dom";
 const selectionSurfaceClassName =
   "popup-glass rounded-lg border border-[color:var(--popup-surface-border,var(--border))] bg-[var(--popup-surface-background,var(--background))] text-foreground shadow-[0_0_0_transparent,var(--popup-surface-shadow,var(--shadow-xl))]";
 
+export const SEND_TO_CHAT_LABEL = "Send to chat";
+
 export interface ToolbarAction {
   disabled?: boolean;
   busy?: boolean;
@@ -357,7 +359,7 @@ export function SelectionToolbar({
   const sendButton = (
     <button
       ref={sendButtonRef}
-      aria-label="Send to chat"
+      aria-label={SEND_TO_CHAT_LABEL}
       aria-haspopup={targets.length > 1 ? "menu" : undefined}
       onClick={(event) => {
         if (targets.length === 1) sendSelection(targets[0].tab.id);
@@ -379,7 +381,7 @@ export function SelectionToolbar({
         className="transition-opacity duration-200 motion-reduce:transition-none"
         style={{ opacity: expanded ? 1 : 0 }}
       >
-        Send to chat
+        {SEND_TO_CHAT_LABEL}
       </span>
       {targets.length === 1 ? (
         <Badge
@@ -440,7 +442,7 @@ export function SelectionToolbar({
             className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-foreground text-sm transition-colors hover:bg-muted"
           >
             <ChevronLeftIcon className="size-4 shrink-0 text-muted-foreground" />
-            <span>Send to chat</span>
+            <span>{SEND_TO_CHAT_LABEL}</span>
           </button>
           <div role="separator" className="mx-2 my-1 h-px bg-border" />
           <div

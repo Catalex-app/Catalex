@@ -1,3 +1,6 @@
+import { emit } from "@/lib/desktop/event";
+import type { ReviewerContext } from "@/hooks/use-reviewer-workflow";
+import { REVIEW_GUIDANCE_STAGES } from "../../../reviewer-guidance";
 import type { ReviewEvidence } from "@/components/reviewer-annotations";
 import type { ReviewPaper } from "@/lib/reviewer-evidence";
 import {
@@ -517,7 +520,10 @@ export function createReviewerWorkflowFixture({
     return save();
   };
   const agent = async (
-    args: Record<string, any> & { paperFiles: ReviewPaper[] },
+    args: Record<string, any> & {
+      paperFiles: ReviewPaper[];
+      contexts?: ReviewerContext[];
+    },
     addEvidence: (
       anchor: Omit<ReviewEvidence, "id" | "createdAt" | "updatedAt">,
     ) => string,
@@ -545,6 +551,37 @@ export function createReviewerWorkflowFixture({
       )
         throw new Error("Use a preset prompt before sending a message");
     }
+    const contexts = (args.contexts ?? []).map((context) =>
+      context.kind === "reviewText"
+        ? { kind: context.kind, label: context.label, file: context.file }
+        : context,
+    );
+    if (contexts.length > 20)
+      throw new Error("Too many reviewer contexts (maximum 20)");
+    if (
+      contexts.some(
+        (context) =>
+          "text" in context &&
+          new TextEncoder().encode(context.text).length > 20_000,
+      )
+    )
+      throw new Error("Reviewer context text exceeds 20,000 bytes");
+    const heading = REVIEW_GUIDANCE_STAGES.find(
+      (item) => item.id === step,
+    )!.reviewHeading;
+    const task =
+      args.operation === "suggest"
+        ? `Find gaps in my ${heading} against the paper.`
+        : args.operation === "discuss"
+          ? (point?.discussion
+              .filter((message) => message.role === "human")
+              .pop()?.text ?? args.text)
+          : `Check my ${heading.toLowerCase()} against the paper.`;
+    await emit("reviewer-agent-request", {
+      requestId: args.requestId,
+      task,
+      contexts,
+    });
     requestCount++;
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (canceled.delete(args.requestId))
@@ -586,14 +623,8 @@ export function createReviewerWorkflowFixture({
         {
           requestId: args.requestId,
           conversationId: args.conversationId,
-          task:
-            args.operation === "suggest"
-              ? `Find gaps in my ${stage.label.toLowerCase()} against the paper.`
-              : args.operation === "discuss"
-                ? (point?.discussion
-                    .filter((message) => message.role === "human")
-                    .pop()?.text ?? args.text)
-                : `Check my ${stage.label.toLowerCase()} against the paper:\n\n${point?.originalText}`,
+          task,
+          contexts,
           response: result.response,
           proposedText: result.proposedText,
           points: result.points,

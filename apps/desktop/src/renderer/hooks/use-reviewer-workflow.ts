@@ -1,5 +1,12 @@
 import type { ReviewerAgentSelection } from "./use-reviewer-agent-selection";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MarkdownSelection } from "@/components/workspace/editor/markdown-editor";
+import type { PdfTextSelection } from "@/components/workspace/preview/pdf-viewer";
+import {
+  pdfSelectionKey,
+  pdfSelectionLabel,
+  type ChatContextBadge,
+} from "@/lib/chat-context";
 import { invoke } from "@/lib/desktop/core";
 import { useSettingsStore } from "@/stores/settings-store";
 import { listen } from "@/lib/desktop/event";
@@ -8,6 +15,8 @@ import {
   updateReviewWorkflow,
   registerReviewerWorkflowFlush,
   isResolvedPoint,
+  isListedPoint,
+  REVIEW_STEPS,
   type ReviewAction,
   type ReviewDimension,
   type ReviewPoint,
@@ -17,6 +26,61 @@ import {
 } from "@/lib/reviewer-workflow";
 
 type Operation = "critique" | "discuss" | "suggest";
+export type ReviewerContext =
+  | { kind: "reviewText"; label: string; file?: ReviewStep }
+  | ({
+      kind: "reviewSelection";
+      label: string;
+      file?: ReviewStep;
+    } & MarkdownSelection)
+  | {
+      kind: "paperSelection";
+      label: string;
+      file: string;
+      page: number;
+      text: string;
+    };
+
+interface ComposerContext {
+  badge: ChatContextBadge;
+  request: ReviewerContext;
+  paperY?: number;
+}
+
+function stageTextContext(step: ReviewStep): ReviewerContext {
+  const label = REVIEW_STEPS.find((item) => item.id === step)?.label ?? step;
+  return { kind: "reviewText", label: `@${label}`, file: step };
+}
+
+export function reviewContextBadge(
+  context: ReviewerContext,
+  stage?: ReviewStep,
+): ChatContextBadge {
+  const { label, kind } = context;
+  const file = context.file ?? stage ?? "";
+  const text = kind === "reviewText" ? "" : context.text;
+  const pdf =
+    kind === "paperSelection"
+      ? { documentPath: file, kind: "file" as const, page: context.page }
+      : undefined;
+  return {
+    label,
+    filePath: file,
+    selectedText: text,
+    pdf,
+    selectionKey: pdf
+      ? pdfSelectionKey(pdf, 0, 0, text)
+      : kind === "reviewSelection"
+        ? `review:${file}:${context.from}:${context.to}:${text}`
+        : `file:review:${file}`,
+  };
+}
+
+function selectionLineAndColumn(documentText: string, offset: number) {
+  const lines = documentText.slice(0, offset).split("\n");
+  return `${lines.length}:${lines[lines.length - 1].length + 1}`;
+}
+
 interface PointDraft {
   step: ReviewStep;
   pointId: string | null;
@@ -39,6 +103,8 @@ export function useReviewerWorkflow(
   projectRoot?: string,
   mainPdf?: string | null,
   files?: readonly string[],
+  guided = true,
+  onRevealPaper?: (file: string, page: number, y?: number) => void,
 ) {
   const [workflow, setWorkflow] = useState<ReviewWorkflow | null>(null);
   const current = useRef<ReviewWorkflow | null>(null);
@@ -87,10 +153,16 @@ export function useReviewerWorkflow(
     text: string;
     dirty: boolean;
   }>({ pointId: null, text: "", dirty: false });
+  const [reviewSelection, setReviewSelection] =
+    useState<MarkdownSelection | null>(null);
+  const [pinnedContexts, setPinnedContexts] = useState<ComposerContext[]>([]);
+  const [stageTextRemoved, setStageTextRemoved] = useState(false);
+  const paperPositions = useRef(new Map<string, Array<number | undefined>>());
   const [running, setRunning] = useState<{
     requestId: string;
     operation: Operation;
     task?: string;
+    contexts?: ReviewerContext[];
   } | null>(null);
   const runningRef = useRef(running);
   const runningWork = useRef<Promise<void> | null>(null);
@@ -385,6 +457,7 @@ export function useReviewerWorkflow(
     void listen<{
       requestId: string;
       task: string;
+      contexts?: ReviewerContext[];
     }>("reviewer-agent-request", ({ payload }) => {
       if (runningRef.current?.requestId === payload.requestId)
         setRunning((value) => (value ? { ...value, ...payload } : value));
@@ -473,7 +546,12 @@ export function useReviewerWorkflow(
     {
       retry = false,
       promptText,
-    }: { retry?: boolean; promptText?: string } = {},
+      retryContexts,
+    }: {
+      retry?: boolean;
+      promptText?: string;
+      retryContexts?: ReviewerContext[];
+    } = {},
   ) => {
     if (closing.current || runningRef.current || !projectRoot || !mainPdf)
       return;
@@ -527,10 +605,16 @@ export function useReviewerWorkflow(
         const selected = state.steps
           .find((step) => step.id === state.viewingStep)
           ?.points.find((point) => point.id === draftRef.current.pointId);
+        const requiresText =
+          operation === "critique" || promptText !== undefined || retry;
+        const attachText =
+          requiresText || (operation === "discuss" && Boolean(stageText));
         const pointId =
-          operation === "critique" ||
-          (operation === "discuss" && selected && !isResolvedPoint(selected))
-            ? selected?.id
+          attachText &&
+          selected &&
+          isListedPoint(selected) &&
+          !isResolvedPoint(selected)
+            ? selected.id
             : undefined;
         const sendingMessage = operation === "discuss" && !retry;
         if (sendingMessage && !message.trim())
@@ -541,6 +625,21 @@ export function useReviewerWorkflow(
               ? "Write your summary first."
               : "Write your text first.",
           );
+        const contexts =
+          retry && retryContexts
+            ? retryContexts.filter((context) => context.kind !== "reviewText")
+            : selectionContexts.map((context) => context.request);
+        if (pointId) contexts.unshift(stageTextContext(state.viewingStep));
+        if (contexts.length > 20)
+          throw new Error("Too many reviewer contexts (maximum 20)");
+        if (
+          contexts.some(
+            (context) =>
+              context.kind !== "reviewText" &&
+              new TextEncoder().encode(context.text).length > 20_000,
+          )
+        )
+          throw new Error("Reviewer context text exceeds 20,000 bytes");
         const { prepareReviewFiles } = await import("@/lib/reviewer-evidence");
         const paperFiles = await prepareReviewFiles(
           projectRoot,
@@ -575,6 +674,20 @@ export function useReviewerWorkflow(
           .flatMap((step) => step.points)
           .find((point) => point.id === pointId);
         if (canceledRequests.current.has(requestId)) return;
+        // The persisted attachment stores the page. Keep coordinates for
+        // selections made in this window so a badge can also return to the line.
+        if (
+          !retry &&
+          selectionContexts.some((context) => context.paperY !== undefined)
+        ) {
+          paperPositions.current.set(requestId, [
+            ...(point ? [undefined] : []),
+            ...selectionContexts.map((context) => context.paperY),
+          ]);
+        }
+        setStageTextRemoved(false);
+        setReviewSelection(null);
+        setPinnedContexts([]);
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
           requestId,
           conversationId,
@@ -582,6 +695,7 @@ export function useReviewerWorkflow(
           reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
           operation,
           paperFiles,
+          contexts,
           ...(point
             ? { pointId: point.id, pointRevision: point.revision }
             : { step: state.viewingStep }),
@@ -624,6 +738,113 @@ export function useReviewerWorkflow(
   const activeConversation = conversations.find(
     (conversation) => conversation.id === stage?.selectedConversationId,
   );
+  useEffect(() => {
+    setStageTextRemoved(false);
+    setReviewSelection(null);
+    setPinnedContexts([]);
+  }, [guided, workflow?.reviewId, stage?.id, activeConversation?.id]);
+
+  const text = draft.dirty
+    ? draft.text
+    : ((point &&
+        (isResolvedPoint(point) ? point.finalText : point.proposedText)) ??
+      draft.text);
+  const selectionContexts = useMemo<ComposerContext[]>(() => {
+    if (!reviewSelection?.text.trim() || !stage) return pinnedContexts;
+    const { text: excerpt, from, to } = reviewSelection;
+    const documentText = text.replace(/\r\n?/g, "\n");
+    const label = `${stageTextContext(stage.id).label}:${selectionLineAndColumn(documentText, from)}-${selectionLineAndColumn(documentText, to)}`;
+    const request: ReviewerContext = {
+      kind: "reviewSelection",
+      label,
+      file: stage.id,
+      text: excerpt,
+      from,
+      to,
+    };
+    const badge = reviewContextBadge(request);
+    if (
+      pinnedContexts.some(
+        (context) => context.badge.selectionKey === badge.selectionKey,
+      )
+    )
+      return pinnedContexts;
+    return [...pinnedContexts, { request, badge }];
+  }, [reviewSelection, pinnedContexts, text, stage?.id]);
+
+  const stageText = useMemo<ComposerContext | null>(() => {
+    if (
+      !stage ||
+      !point ||
+      !isListedPoint(point) ||
+      isResolvedPoint(point) ||
+      !point.originalText.trim() ||
+      stageTextRemoved
+    )
+      return null;
+    const request = stageTextContext(stage.id);
+    return { request, badge: reviewContextBadge(request) };
+  }, [stage?.id, point, stageTextRemoved]);
+
+  const composerContexts = useMemo(
+    () => (stageText ? [stageText, ...selectionContexts] : selectionContexts),
+    [stageText, selectionContexts],
+  );
+  const addPaperContext = useCallback(
+    (file: string, selection: PdfTextSelection) => {
+      if (!selection.text.trim()) return;
+      const { pageNumber: page, text, pdfX, pdfY } = selection;
+      const request: ReviewerContext = {
+        kind: "paperSelection",
+        label: pdfSelectionLabel(page, file, text),
+        file,
+        page,
+        text,
+      };
+      const badge = reviewContextBadge(request);
+      badge.selectionKey = pdfSelectionKey(badge.pdf!, pdfX, pdfY, text);
+      badge.selectionPinned = true;
+      setPinnedContexts((current) =>
+        current.some(
+          (context) => context.badge.selectionKey === badge.selectionKey,
+        )
+          ? current
+          : [...current, { request, badge, paperY: pdfY }],
+      );
+    },
+    [],
+  );
+  const pinContext = (badge: ChatContextBadge) => {
+    const context = composerContexts.find((item) => item.badge === badge);
+    if (context?.request.kind !== "reviewSelection" || badge.selectionPinned)
+      return;
+    setPinnedContexts((current) => [
+      ...current,
+      { ...context, badge: { ...badge, selectionPinned: true } },
+    ]);
+  };
+  const removeContext = (badge: ChatContextBadge) => {
+    if (badge === stageText?.badge) {
+      setStageTextRemoved(true);
+      return;
+    }
+    // Removing a pinned selection should also dismiss its identical live selection.
+    if (
+      reviewSelection &&
+      composerContexts.some(
+        ({ badge: item, request }) =>
+          item === badge &&
+          request.kind === "reviewSelection" &&
+          request.from === reviewSelection.from &&
+          request.to === reviewSelection.to &&
+          request.text === reviewSelection.text,
+      )
+    )
+      setReviewSelection(null);
+    setPinnedContexts((current) =>
+      current.filter((item) => item.badge !== badge),
+    );
+  };
   // Keep a human action's save and decision together. Otherwise a fast next
   // navigation could change the selected point while resolution awaits a save.
   const perform = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -654,6 +875,22 @@ export function useReviewerWorkflow(
     running,
     stream,
     discussionText,
+    composerContexts,
+    addPaperContext,
+    setReviewSelection,
+    pinContext,
+    removeContext,
+    revealPaperContext: (
+      context: Extract<ReviewerContext, { kind: "paperSelection" }>,
+      requestId?: string,
+      index?: number,
+    ) => {
+      const y =
+        requestId && index !== undefined
+          ? paperPositions.current.get(requestId)?.[index]
+          : composerContexts.find((item) => item.request === context)?.paperY;
+      onRevealPaper?.(context.file, context.page, y);
+    },
     setDiscussionText: (text: string) => {
       discussionDraft.current = {
         pointId: draftRef.current.pointId,
@@ -682,7 +919,14 @@ export function useReviewerWorkflow(
     retryResponse: (
       operation: "critique" | "discuss",
       selection: ReviewerAgentSelection,
-    ) => perform(() => startAgent(operation, selection, { retry: true })),
+      contexts?: ReviewerContext[],
+    ) =>
+      perform(() =>
+        startAgent(operation, selection, {
+          retry: true,
+          retryContexts: contexts,
+        }),
+      ),
     cancel,
     flush,
     generate: (...args: Parameters<typeof generate>) =>

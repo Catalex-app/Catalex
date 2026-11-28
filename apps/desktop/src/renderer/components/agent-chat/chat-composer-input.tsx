@@ -1,4 +1,9 @@
 import {
+  ContextBadge,
+  ContextBadgeList,
+  type ChatContextBadge,
+} from "./context-badge-list";
+import {
   type ComponentProps,
   type ReactNode,
   type Ref,
@@ -384,6 +389,11 @@ export function ChatComposerMiniInput({
   );
 }
 export interface ControlledChatComposerProps {
+  contexts?: ChatContextBadge[];
+  isLiveContext?: (context: ChatContextBadge) => boolean;
+  onRemoveContext?: (context: ChatContextBadge) => void;
+  onActivateContext?: (context: ChatContextBadge) => void;
+  onPinContext?: (context: ChatContextBadge) => void;
   value: string;
   onChange: (text: string) => void;
   onSubmit: () => void;
@@ -403,6 +413,11 @@ export interface ControlledChatComposerProps {
 }
 /** Controlled presentation only: no author chat/session or editing capabilities. */
 export function ControlledChatComposer({
+  contexts,
+  isLiveContext,
+  onRemoveContext,
+  onActivateContext,
+  onPinContext,
   value,
   onChange,
   onSubmit,
@@ -473,6 +488,24 @@ export function ControlledChatComposer({
       {promptBar}
       {notice}
       <ChatComposerSurface className="border-input bg-muted/30 focus-within:border-ring focus-within:bg-background">
+        {!!contexts?.length && (
+          <ContextBadgeList
+            contexts={contexts}
+            maxRows={mini ? 2 : 3}
+            className={mini ? "shrink" : undefined}
+            isLive={isLiveContext ?? (() => false)}
+            renderContext={(context) => (
+              <ContextBadge
+                context={context}
+                onActivate={
+                  onActivateContext && (() => onActivateContext(context))
+                }
+                onRemove={onRemoveContext && (() => onRemoveContext(context))}
+                onPin={onPinContext && (() => onPinContext(context))}
+              />
+            )}
+          />
+        )}
         {mini ? (
           <ChatComposerMiniInput
             {...inputProps}
