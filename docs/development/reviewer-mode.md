@@ -31,20 +31,26 @@ its badge, ownership key and opening action.
 
 Reviewer project metadata lives in `projects/<reviewer-project-id>/project.json`,
 with its default-review pointer in `reviewer.json`. The review lives in
-`reviews/<review-id>/review.json`; `workflow.json` stores HAD progress,
+`reviews/<review-id>/review.json`. Each review ID identifies one Guided attempt.
+Its `workflow.json` stores HAD progress,
 point IDs, decisions, discussion history/drafts, document references and events.
 Stage wording lives in `summary.md`, `strong-points.md`, `weak-points.md`,
 `questions.md` and `feedback.md`. Each file groups original, proposed and final
 wording by stable point UUID. `assessment.json` owns configurable dimensions,
 human scores and rationales. `review.md` and `trace.md` own the editable generated
 outputs (empty until generated). All these files live directly under the same
-review-ID folder, independently of the source project and other reviews;
-`comments/comments.polodb` stores PDF-native comments and citation anchors using
-the existing comment database transaction and docs/rooms/messages layout.
-Existing `evidence.json` records are validated and imported once, retaining the
-original file as a backup. Comment IDs and HAD evidence links stay unchanged.
-Author sessions,
-comments, and manuscripts are not modified by the reviewer module.
+review-ID folder. Guided exchanges store their sources there with the reply,
+including the file, page, exact quote and PDF fingerprint.
+
+Standalone PDF notes, highlights and agent comments use the shared store at
+`projects/<reviewer-project-id>/comments/comments.polodb`. Every review in that
+Reviewer project sees the same comments. The registered context binds the store
+to the Reviewer project and the source path. The Author project has its own
+database for the same source path. Reviewer comment writes use no project history
+checkpoints. Guided citations of the same passage reuse a comment across reviews.
+
+Older development reviews that used the evidence format are not converted.
+Comment databases left under individual review folders are ignored and left on disk.
 
 Workflow disk format 2 references exact UTF-8 byte ranges in the Markdown
 documents and verifies document checksums. Historical submitted wording remains
@@ -64,7 +70,7 @@ for earlier workflow formats. The registry and author storage do not change.
 Reviews saved by the earlier nested layout are promoted on first reviewer open.
 The registry retains the original reviewer UUID and a temporary source-ID pointer
 until directory/manifest/cache moves finish. Interrupted moves resume without
-creating a new review. Existing review IDs, workflow, comments and runtime files
+creating a new review. Existing review IDs, workflow and runtime files
 move together; author data stays in place. This is an on-demand compatibility
 path, not a startup rewrite of all projects.
 
@@ -120,7 +126,7 @@ binds the source root, preventing redirected evidence or provider reads.
 Reviewer opening restores Freeform chats from the Reviewer project’s own
 session storage. It skips author history restoration and author file-watch
 effects. Application draft queues keep the same storage/revision scope across
-roles; their normal application hydration runs once on renderer startup. Reviewer closing flushes its workflow and evidence without
+roles; their normal application hydration runs once on renderer startup. Reviewer closing flushes its workflow and comments without
 saving retained author chat state. Reviewer Freeform uses
 `projects/<reviewer-project-id>/sessions/` for chats and checkpoints, shared
 across the project’s reviews. Guided discussions remain scoped by review UUID. The reviewer sidebar is resizable and can be hidden from its persistent top-right toggle.
@@ -128,11 +134,11 @@ across the project’s reviews. Guided discussions remain scoped by review UUID.
 The registered context has fresh domain service state with data rooted under
 `projects/<reviewer-project-id>/reviews/<review-id>/runtime-data` and a separate
 cache under `projects/<reviewer-project-id>/reviews/<review-id>`.
-Existing session/comment/draft implementations run against these roots. The
-host obtains checkpoint/attachment directories from the selected native context
-through `project_session_storage`, rather than reconstructing author paths.
-Application draft recovery stays in the normal shared application store; review
-drafts and evidence use the review-owned files. Native broadcasts carry their
+The shared comment store uses the Reviewer project's `comments` directory. The
+host obtains checkpoint and attachment directories from the selected native context
+through `project_session_storage`. Application draft recovery stays in the normal
+shared application store. Stage drafts use the review-owned files. Comment drafts,
+history and panel preferences use the Reviewer project scope. Native broadcasts carry their
 storage context so author annotations
 cannot be delivered as reviewer annotation updates or vice versa.
 
@@ -223,11 +229,11 @@ highlight or add a note to it. Highlights count as human comments and appear in
 comment navigation under their human comment number. Human notes without a
 saved color use the same default yellow as Author comments. Assistant citations
 use the shared violet agent styling. Only human annotations can be recolored.
-Comment draft/history/save keys and bar preferences use a review-ID scope, separate from
-the source-project path. Saving failures retain the editable text and block Home
-until saved. Deleted comments disappear from cards and the bar but retain their
-archived anchors for HAD citations. PDF fingerprints prevent highlights from
-reattaching silently after the paper changes.
+Comment drafts, history, pending saves and bar preferences are scoped to the
+review ID. Saving failures keep the edit available and block Home until saved.
+Click a note or highlight to access its range handles. PDF fingerprints keep
+the original positions tied to the paper's exact bytes. Use **Manage comments**
+to see disconnected notes.
 
 The right workspace panel edits the selected Guided stage using the shared
 controlled Markdown editor, formatting toolbar/commands and word counts. Review
@@ -335,8 +341,8 @@ below long drafts, and the model popup stays anchored and is dismissed with
 Escape. Workspace splits keep 280 px panes, and comment bars use the compact
 filters. The native Add Comment menu item adds a reviewer note. Writing
 permission controls stay hidden. Chat Find uses saved session history in Author and Reviewer Freeform;
-Guided workflow exchanges do not show it. Resizing a standalone PDF highlight
-edits author project comments, so reviewer notes cannot be resized yet.
+Guided workflow exchanges do not show it. Standalone PDF range edits
+save in the Reviewer project's comment store.
 
 The sequence is Summary, Strong Points, Weak Points, Questions, Feedback,
 Assessment and Review. Each text stage has one document. The reviewer can
@@ -344,8 +350,8 @@ write multiple strengths, weaknesses or questions as lines or paragraphs within
 the stage's document. The viewed stage is saved independently of its completion. Earlier material stays editable, and modifying resolved
 material makes generated outputs stale without deleting later work or history.
 
-Each point retains the human original, proposed wording, conversation, citation
-IDs and resolution. Accept adopts the proposal, Keep Original preserves the
+Each point retains the human original, proposed wording, conversation and
+resolution. Accept adopts the proposal, Keep Original preserves the
 human text verbatim, and Discuss continues the saved conversation. Find gaps
 suggestions stay in their conversation. The Guided assistant acts as a
 second reader and tests the review for omissions, misreadings, overstatements
@@ -399,13 +405,12 @@ its behavior. Prompts shared by several stages use the same ID in each stage.
 MuPDF extracts page text and glyph geometry from an immutable PDF snapshot.
 The host fingerprints that same snapshot without loading a full PDF in the
 renderer. Notes and citations carry a SHA-1 byte revision, project-relative file,
-one-based page, quote and normalized rectangles. Human selection uses actual
-glyphs; repeated AI quotes stay unlocated until disambiguated. Changed/missing
-PDFs preserve historical anchors and surface their status instead of silently
-moving highlights. The existing selection toolbar, highlight layer and comment
-cards display these PDF anchors without requiring SyncTeX or LaTeX files.
-Human anchors with empty text are highlights. Highlights without a point
-attachment stay out of the deliberation trace.
+one-based page and quote. Comment anchors store their rectangles in page units.
+Human selections use the selected glyphs. An assistant quote that occurs more
+than once keeps its badge without a comment. Changed or missing PDFs preserve
+their original anchors under Manage comments. An unresolved human comment with
+empty text is a highlight. The deliberation trace uses the sources recorded
+with Guided exchanges.
 
 An explicit Send/Retry/Find gaps action sends text from the main paper and
 each available supporting PDF under review, in order, along with relevant saved
@@ -475,19 +480,15 @@ human-decision checks.
 
 Reviewer uses the shared PDF preview, editor toolbars, comment cards, workspace
 panels, drawer, composer inputs and sidebar outline. Keep shared interaction
-fixes in those components; Reviewer supplies its workflow and evidence adapters.
-Freeform chat uses review-owned saved sessions, so shared history, Find, session
-menus and pop-outs operate inside that review's storage context. Guided chat
+fixes in those components. Reviewer supplies Guided composer and source navigation handlers.
+Freeform chat uses Reviewer project sessions, so shared history, Find, session
+menus and pop-outs operate inside the project's storage context. Guided chat
 renders workflow exchanges instead of saved author sessions; saved-session Find,
 archive and pop-out actions do not apply to those controlled exchanges.
 
-Standalone PDF selection badges and selection positioning are shared. Reviewer
-evidence retains its quoted passage, page and PDF revision as a citation record.
-The evidence API supports note editing, resolution, deletion and locating an
-existing quote, but not replacing its quoted range. Consequently the shared PDF
-highlight resize handles remain disabled for the Reviewer evidence adapter;
-resizing Author standalone-PDF comments still uses the shared implementation.
-Do not route evidence edits through the Author comment store to enable handles.
+Standalone PDF selection badges and selection positioning are shared. Clicking
+a Guided source opens the cited file and navigates to its agent comment if
+available. A source without a visible comment opens the cited page.
 
 Application spell-check preferences, personal dictionaries, appearance and native
 menus remain shared. Source editing and formatting follow the mounted editor's
@@ -518,9 +519,12 @@ cards, stage-specific chat, right sidebar and Files to Review flow keep their
 Reviewer layouts. New Project and Configure Project use the shared dialog
 surface and retain their fields and actions.
 
-The shared PDF viewer renders Reviewer highlights, notes and source citations
-with review-scoped actions. Guided's Send to chat and the assistant's source
-badges continue to use the evidence adapter.
+Guided **Send to chat** adds a selection to the Guided composer. Review notes
+can be sent as badges. Freeform uses the shared chat actions. Guided adds a
+violet agent comment when a source quote is located uniquely. Repeated citations
+reuse the existing comment, and deleting it leaves the source badge and trace
+intact. The action for attaching a note to a review point was removed. Older
+point and discussion evidence IDs are ignored on load.
 
 Author retains Antigravity and the new agent and writing permission controls.
 Reviewer chat keeps its read-only policy. Freeform hides those permission

@@ -117,7 +117,10 @@ function PanelContent() {
   useEffect(() => {
     const flush = async () => {
       if (session.reviewer) {
-        await session.reviewer.getState()?.flush();
+        const snapshot = session.reviewer.getState();
+        const scope = snapshot?.paper?.controls.commentScope;
+        if (scope) await flushProjectCommentWrites(scope);
+        await snapshot?.flush();
         return;
       }
       const state = session.document.getState();
@@ -209,8 +212,7 @@ function PanelContent() {
           session.kind === "reviewer-review" && reviewer ? (
             <ReviewerWorkflowPanel
               controller={reviewer.workflow}
-              reviewEvidence={reviewer.evidence}
-              onShowEvidence={reviewer.showEvidence}
+              onShowSource={reviewer.showSource}
             />
           ) : (
             <WorkspacePanel
@@ -221,8 +223,9 @@ function PanelContent() {
                 <PdfPreview
                   standalonePdfData={reviewer.paper.source}
                   standaloneRootFileId={reviewer.paper.filePath}
-                  isolatedSnapshot
-                  pdfAnnotations={reviewer.paper.annotations}
+                  reviewer={reviewer.paper.controls}
+                  aiEnabled={!reviewer.paper.controls.guided}
+                  pageNavigation={reviewer.paper.navigation}
                 />
               ) : null}
             </WorkspacePanel>

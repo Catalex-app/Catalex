@@ -173,7 +173,7 @@ it("uses the shared author counts and violet badge for assistant annotations", (
       to: 7,
       line: 1,
       text: "AI",
-      annotationKind: "assistant",
+      origin: { provider: "codex", sessionId: "review-request" },
     },
   ];
   const container = document.createElement("div");

@@ -89,11 +89,11 @@ for (const theme of ["modern", "classic"]) {
         { theme, appearance },
       );
       const capture = async (state: string) => {
-        if (!process.env.CATALEX_REVIEWER_ANNOTATION_SCREENSHOTS) return;
+        if (!process.env.CATALEX_REVIEWER_COMMENT_SCREENSHOTS) return;
         await page.screenshot({
           path: fileURLToPath(
             new URL(
-              `../../../output/playwright/484/${theme}-${appearance}-${state}.png`,
+              `../../../output/playwright/486/${theme}-${appearance}-${state}.png`,
               import.meta.url,
             ),
           ),
@@ -101,7 +101,14 @@ for (const theme of ["modern", "classic"]) {
         });
       };
 
-      await page.goto("/?debug=reviewer-workspace");
+      await page.goto("/?debug=reviewer-workspace&unlocatedSource");
+      await page.getByRole("combobox", { name: "Viewed file" }).click();
+      await page.getByRole("option", { name: "Configure files" }).click();
+      const files = page.getByRole("dialog", { name: "Files to Review" });
+      await files.getByRole("combobox", { name: "Add file" }).click();
+      await page.getByRole("option", { name: "supplement.pdf" }).click();
+      await files.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(files).toBeHidden();
       const html = page.locator("html");
       await expect(html).toHaveAttribute("data-ui-theme", theme);
       await expect(html).toHaveClass(new RegExp(appearance));
@@ -152,6 +159,7 @@ for (const theme of ["modern", "classic"]) {
       await expect(
         bar.getByRole("button", { name: "Go to comment H-1" }),
       ).toContainText("Highlight");
+      await capture("reviewer-comments-bar");
       await bar.getByRole("button", { name: "Go to comment H-1" }).click();
       await choose("Green");
       await expect(highlight).toHaveCSS("--highlight-stroke", "#32aa7a");
@@ -197,6 +205,49 @@ for (const theme of ["modern", "classic"]) {
       });
       await note.focus();
       await note.press("Enter");
+      const end = page.getByRole("button", { name: "Resize comment end" });
+      await expect(end).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Resize comment start" }),
+      ).toBeVisible();
+      await capture("reviewer-note-resize");
+      const handle = (await end.boundingBox())!;
+      const destination = await page
+        .locator(".mupdf-text-layer text")
+        .filter({ hasText: passage })
+        .first()
+        .evaluate((text) => {
+          const svg = text as SVGTextElement;
+          const glyph = svg.getExtentOfChar(
+            svg.textContent!.indexOf("Your") + 10,
+          );
+          const point = new DOMPoint(
+            glyph.x + glyph.width / 2,
+            glyph.y + glyph.height / 2,
+          ).matrixTransform(svg.getScreenCTM()!);
+          return { x: point.x, y: point.y };
+        });
+      await page.mouse.move(
+        handle.x + handle.width / 2,
+        handle.y + handle.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(destination.x, destination.y, { steps: 8 });
+      await page.mouse.up();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const saved = JSON.parse(
+              localStorage.getItem(
+                "catalex-harness-comments:/tmp/reviewer-workspace-harness",
+              ) ?? "{}",
+            );
+            return saved["supplement.pdf"]?.[0]?.pdf.text.length;
+          }),
+        )
+        .toBeLessThan(passage.length);
+      await note.focus();
+      await note.press("Enter");
       await choose("Yellow");
       await expect(card.locator(".cm-inlineCommentCard")).toHaveCSS(
         "background-color",
@@ -224,27 +275,43 @@ for (const theme of ["modern", "classic"]) {
       });
       await expect(assistant).toBeInViewport();
       await expect(assistant).toHaveCSS("--highlight-stroke", "#7252b5");
-      await assistant.focus();
-      await assistant.press("Enter");
-      await expect(page.locator("[data-comment-toolbar]")).toHaveCount(0);
       await expect(card.locator(".cm-inlineCommentCard")).toHaveCSS(
         "background-color",
         "rgb(114, 82, 181)",
       );
+      const unlocated = page
+        .locator("[data-chat-messages]")
+        .getByRole("button", {
+          name: /Show selection PDF p.1 · @paper.pdf · “A passage without matching glyph/,
+        });
+      await expect(unlocated).toBeVisible();
+      await expect(
+        page.getByRole("button", {
+          name: /Show agent comment: A passage without matching glyphs/,
+        }),
+      ).toHaveCount(0);
       await page.mouse.move(5, 5);
       await capture("reviewer-assistant-source");
-
-      if (process.env.CATALEX_REVIEWER_ANNOTATION_SCREENSHOTS) {
-        await openStandalonePdf(page);
-        await expect(html).toHaveAttribute("data-ui-theme", theme);
-        await expect(html).toHaveClass(new RegExp(appearance));
-        await selectPdfText(page, passage, passage);
-        await choose("Yellow");
-        await expect(action("Highlight")).toBeVisible();
-        await expect(action("Comment")).toBeVisible();
-        await page.mouse.move(5, 5);
-        await capture("author-selection-toolbar");
-      }
+      await card
+        .getByRole("button", { name: "Delete comment", exact: true })
+        .click();
+      await card
+        .getByRole("button", { name: "Confirm delete comment", exact: true })
+        .click();
+      await expect(assistant).toHaveCount(0);
+      await expect(source).toBeVisible();
+      await page.getByRole("combobox", { name: "Viewed file" }).click();
+      await page
+        .getByRole("option", { name: "supplement.pdf", exact: true })
+        .click();
+      await source.click();
+      await expect(
+        page.getByRole("combobox", { name: "Viewed file" }),
+      ).toContainText("paper.pdf");
+      await expect(
+        page.locator('[data-page-number="1"]').first(),
+      ).toBeInViewport();
+      await expect(assistant).toHaveCount(0);
     });
   }
 }

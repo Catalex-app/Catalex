@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 // Start Vite separately and build electron:build plus the native service first.
 const desktop = fileURLToPath(new URL("../..", import.meta.url));
@@ -252,13 +252,15 @@ try {
   );
   const commentPopup = () =>
     reviewer.getByRole("dialog", { name: "PDF comment", exact: true });
-  const activeAnchors = (state) =>
-    state.anchors.filter((anchor) => !anchor.deleted && !anchor.resolved);
-  const evidence = () => rpc(reviewer, "reviewer_evidence_load");
-  const waitForEvidence = async (predicate, description) => {
+  const reviewComments = (page = reviewer) =>
+    rpc(page, "read_project_comments", { projectRoot: source });
+  const allNotes = (files) => Object.values(files).flat();
+  const activeNotes = (files) =>
+    allNotes(files).filter((note) => !note.resolved);
+  const waitForNotes = async (predicate, description) => {
     const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
-      const value = await evidence();
+      const value = await reviewComments();
       if (predicate(value)) return value;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -296,16 +298,16 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Save comment", exact: true })
     .click();
-  let savedComments = await waitForEvidence(
+  let savedComments = await waitForNotes(
     (value) =>
-      activeAnchors(value).some(
+      activeNotes(value).some(
         (anchor) =>
           anchor.text === "Check the abstract against the contribution.",
       ),
     "saved shared PDF comment",
   );
-  const mainCommentId = activeAnchors(savedComments)[0].id;
-  assert.equal(activeAnchors(savedComments)[0].color, "green");
+  const mainCommentId = activeNotes(savedComments)[0].id;
+  assert.equal(activeNotes(savedComments)[0].color, "green");
   const cardStyle = await commentPopup()
     .locator(".cm-inlineCommentCard")
     .evaluate((element) => ({
@@ -323,9 +325,9 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Save comment", exact: true })
     .click();
-  savedComments = await waitForEvidence(
+  savedComments = await waitForNotes(
     (value) =>
-      value.anchors.some(
+      allNotes(value).some(
         (anchor) =>
           anchor.id === mainCommentId &&
           anchor.text ===
@@ -336,7 +338,7 @@ try {
   const commentContext = await rpc(reviewer, "desktop:reviewer:context");
   const commentPreferenceScope = JSON.stringify([
     "reviewer",
-    commentContext.project.review.id,
+    commentContext.project.id,
   ]);
   const authorPreferenceScope = JSON.stringify(commentContext.projectRoot);
   const commentPreferences = () =>
@@ -405,13 +407,13 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Cancel comment", exact: true })
     .click();
-  await waitForEvidence(
-    (value) => activeAnchors(value).length === 1,
+  await waitForNotes(
+    (value) => activeNotes(value).length === 1,
     "empty comment cancellation",
   );
   await summary.waitFor();
 
-  // Shared navigation and resolution hide resolved comments without deleting evidence.
+  // Shared navigation and resolution hide resolved comments and keep their saved state.
   await addPdfComment();
   await commentPopup()
     .getByRole("textbox", { name: "Comment text", exact: true })
@@ -419,11 +421,11 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Save comment", exact: true })
     .click();
-  const twoComments = await waitForEvidence(
-    (value) => activeAnchors(value).length === 2,
+  const twoComments = await waitForNotes(
+    (value) => activeNotes(value).length === 2,
     "second comment",
   );
-  const resolvedId = activeAnchors(twoComments).find(
+  const resolvedId = activeNotes(twoComments).find(
     (anchor) => anchor.text === "Resolved review concern.",
   ).id;
   await reviewer
@@ -463,9 +465,9 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Confirm resolve comment", exact: true })
     .click();
-  await waitForEvidence(
+  await waitForNotes(
     (value) =>
-      value.anchors.some(
+      allNotes(value).some(
         (anchor) => anchor.id === resolvedId && anchor.resolved,
       ),
     "resolved comment archive",
@@ -484,14 +486,14 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Save comment", exact: true })
     .click();
-  const beforeDelete = await waitForEvidence(
+  const beforeDelete = await waitForNotes(
     (value) =>
-      activeAnchors(value).some(
+      activeNotes(value).some(
         (anchor) => anchor.text === "Disposable review comment.",
       ),
     "deletable comment",
   );
-  const deletedId = activeAnchors(beforeDelete).find(
+  const deletedId = activeNotes(beforeDelete).find(
     (anchor) => anchor.text === "Disposable review comment.",
   ).id;
   await commentPopup()
@@ -501,7 +503,7 @@ try {
     .getByRole("button", { name: "Cancel delete", exact: true })
     .click();
   assert.equal(
-    activeAnchors(await evidence()).length,
+    activeNotes(await reviewComments()).length,
     2,
     "Cancelling delete keeps the comment",
   );
@@ -511,22 +513,21 @@ try {
   await commentPopup()
     .getByRole("button", { name: "Confirm delete comment", exact: true })
     .click();
-  const pdfNotes = await waitForEvidence(
-    (value) =>
-      value.anchors.some((anchor) => anchor.id === deletedId && anchor.deleted),
-    "deleted evidence archive",
+  const pdfNotes = await waitForNotes(
+    (value) => !allNotes(value).some((note) => note.id === deletedId),
+    "deleted PDF comment",
   );
-  assert.equal(activeAnchors(pdfNotes).length, 1);
-  const savedComment = pdfNotes.anchors.find(
+  assert.equal(activeNotes(pdfNotes).length, 1);
+  const savedComment = allNotes(pdfNotes).find(
     (anchor) => anchor.id === mainCommentId,
   );
-  assert.equal(savedComment.kind, "human");
-  assert.equal(savedComment.quote, "Your abstract here.");
+  assert.equal(savedComment.origin, undefined);
+  assert.equal(savedComment.pdf.text, "Your abstract here.");
   assert.equal(
     savedComment.text,
     "Check the revised abstract against the contribution.",
   );
-  assert.ok(savedComment.rects.length);
+  assert.ok(savedComment.pdf.regions.length);
   await summary.waitFor();
   await summary.click();
   await commentsPanel
@@ -701,42 +702,73 @@ try {
         window.__reviewerCommentEvents.push(payload.patch.after?.text),
       );
     });
-  const comment = (text) => ({
+  const authorId = randomUUID();
+  const authorNote = {
+    ...savedComment,
+    id: authorId,
+    number: undefined,
+    text: "Author annotation",
+    pdf: {
+      ...savedComment.pdf,
+      fingerprint: createHash("sha1").update(original).digest("hex"),
+    },
+  };
+  await rpc(main, "update_project_comment", {
     projectRoot: source,
     patch: {
-      filePath: "notes.md",
-      id: "comment-shared-id",
+      filePath: "paper.pdf",
+      id: authorId,
       before: null,
-      after: { id: "comment-shared-id", from: 0, to: 1, line: 1, text },
+      after: authorNote,
     },
   });
-  await rpc(main, "update_project_comment", comment("Author annotation"));
-  await rpc(reviewer, "update_project_comment", comment("Reviewer annotation"));
   await main.waitForFunction(() =>
     window.__reviewerCommentEvents.includes("Author annotation"),
-  );
-  await reviewer.waitForFunction(() =>
-    window.__reviewerCommentEvents.includes("Reviewer annotation"),
   );
   assert.deepEqual(await main.evaluate(() => window.__reviewerCommentEvents), [
     "Author annotation",
   ]);
   assert.deepEqual(
     await reviewer.evaluate(() => window.__reviewerCommentEvents),
-    ["Reviewer annotation"],
+    [],
   );
-  assert.equal(
-    (await rpc(main, "read_project_comments", { projectRoot: source }))[
-      "notes.md"
-    ][0].text,
-    "Author annotation",
+  assert.deepEqual(
+    allNotes(await reviewComments(main)).map((note) => note.text),
+    ["Author annotation"],
   );
-  assert.equal(
-    (await rpc(reviewer, "read_project_comments", { projectRoot: source }))[
-      "notes.md"
-    ][0].text,
-    "Reviewer annotation",
+  assert.deepEqual(await reviewComments(), pdfNotes);
+  for (const project of [reviewData, legacyAuthorData])
+    assert.ok(
+      (
+        await fs.stat(path.join(project, "comments/comments.polodb"))
+      ).isDirectory(),
+    );
+  const reviewRoot = path.join(
+    reviewData,
+    "reviews",
+    firstContext.project.review.id,
   );
+  const runtimeProjects = path.join(reviewRoot, "runtime-data", "projects");
+  // Project opening prepares runtime storage for other Reviewer features.
+  // Comments must have created neither a nested comment store nor history.
+  for (const project of await fs.readdir(runtimeProjects).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  })) {
+    for (const directory of ["comments", "history.git"])
+      await assert.rejects(
+        fs.stat(path.join(runtimeProjects, project, directory)),
+        {
+          code: "ENOENT",
+        },
+      );
+  }
+  for (const directory of [
+    path.join(reviewRoot, "comments"),
+    path.join(reviewRoot, "history.git"),
+    path.join(reviewData, "history.git"),
+  ])
+    await assert.rejects(fs.stat(directory), { code: "ENOENT" });
   const checkpoint = (label) => ({ version: 1, tabs: [], activeTabId: label });
   await rpc(main, "desktop:chat:checkpoint-save", {
     projectRoot: source,
@@ -896,10 +928,7 @@ try {
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
     firstContext.project.review,
   );
-  assert.deepEqual(
-    (await rpc(reviewer, "reviewer_evidence_load")).anchors,
-    pdfNotes.anchors,
-  );
+  assert.deepEqual(await reviewComments(), pdfNotes);
   await rpc(main, "desktop:project:release", { token: authorToken });
   await reviewer
     .getByRole("button", { name: "Close project", exact: true })
@@ -952,18 +981,11 @@ try {
     (await rpc(main, "list_shared_sessions", { projectPath: source }))[0].title,
     "Author discussion",
   );
-  assert.equal(
-    (await rpc(main, "read_project_comments", { projectRoot: source }))[
-      "notes.md"
-    ][0].text,
-    "Author annotation",
+  assert.deepEqual(
+    allNotes(await reviewComments(main)).map((note) => note.id),
+    [authorId],
   );
-  assert.equal(
-    (await rpc(reviewer, "read_project_comments", { projectRoot: source }))[
-      "notes.md"
-    ][0].text,
-    "Reviewer annotation",
-  );
+  assert.deepEqual(await reviewComments(), pdfNotes);
   const beforeCrash = await nativeWindows();
   const crashedContentsId = await rendererIdentity(reviewer);
   const crashed = reviewer.waitForEvent("crash");
@@ -985,7 +1007,8 @@ try {
         if (Date.now() > deadline) throw new Error('Recovered PDF did not render');
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      return window.catalex.invoke('reviewer_evidence_load', {});
+      const context = await window.catalex.invoke('desktop:reviewer:context', {});
+      return window.catalex.invoke('read_project_comments', { projectRoot: context.result.projectRoot });
     })()`);
   }, crashedContentsId);
   const afterCrash = await nativeWindows();
@@ -1001,7 +1024,7 @@ try {
         `Crash recovery changed window ${win.id} ${key} beyond native pixel rounding`,
       );
   }
-  assert.deepEqual(restoredNotes.result.anchors, pdfNotes.anchors);
+  assert.deepEqual(restoredNotes.result, pdfNotes);
   await app.evaluate(async ({ webContents }, id) => {
     const contents = webContents.fromId(id);
     await contents.executeJavaScript(
@@ -1015,7 +1038,16 @@ try {
       }
     })()`);
   }, crashedContentsId);
+  assert.deepEqual((await fs.readdir(source)).sort(), [
+    "notes.md",
+    "paper.pdf",
+    "supplement.pdf",
+  ]);
   assert.deepEqual(await fs.readFile(path.join(source, "paper.pdf")), original);
+  assert.deepEqual(
+    await fs.readFile(path.join(source, "supplement.pdf")),
+    original,
+  );
   assert.equal(
     await fs.readFile(path.join(source, "notes.md"), "utf8"),
     "# Supporting notes\n",
@@ -1042,6 +1074,71 @@ try {
   await app.close();
   app = null;
   const resetWindow = await launch();
+  reviewer = await openReviewer(resetWindow);
+  await paperVisible(reviewer, "supplement.pdf");
+  await reviewer.locator(".mupdf-text-layer").first().waitFor();
+  assert.deepEqual(
+    await reviewComments(),
+    pdfNotes,
+    "Review notes survive a full application restart",
+  );
+  const authorWindow = await newAuthorWindow(reviewer);
+  await authorWindow.evaluate(async (root) => {
+    const module = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .find((name) => /\/stores\/document-store\.ts(?:\?|$)/.test(name));
+    const { useDocumentStore } = await import(module);
+    await useDocumentStore.getState().openProject(root, "author");
+    const file = useDocumentStore
+      .getState()
+      .files.find((item) => item.relativePath === "paper.pdf");
+    useDocumentStore.getState().setActiveFile(file.id);
+  }, source);
+  await authorWindow
+    .getByRole("button", {
+      name: "Show human comment: Author annotation",
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await authorWindow
+      .getByRole("button", {
+        name: /Show human comment: Check the revised abstract/,
+      })
+      .count(),
+    0,
+  );
+  await reviewer.getByRole("combobox", { name: "Viewed file" }).click();
+  await reviewer
+    .getByRole("option", { name: "paper.pdf", exact: true })
+    .click();
+  await reviewer
+    .getByRole("button", {
+      name: /Show human comment: Check the revised abstract/,
+    })
+    .waitFor();
+  assert.equal(
+    await reviewer
+      .getByRole("button", {
+        name: "Show human comment: Author annotation",
+        exact: true,
+      })
+      .count(),
+    0,
+  );
+  const authorClosed = authorWindow.waitForEvent("close");
+  const authorNative = await app.browserWindow(authorWindow);
+  await authorNative.evaluate((window) => window.close());
+  await authorClosed;
+  await reviewer
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await resetWindow.getByTestId("welcome-layout").waitFor();
+  assert.deepEqual(
+    allNotes(await reviewComments(resetWindow)).map((note) => note.id),
+    [authorId],
+  );
   const beforeResetRecovery = await rpc(
     resetWindow,
     "desktop:workspace-state:read",

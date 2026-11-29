@@ -634,7 +634,7 @@ async function hostCommand(
   if (panelOwners.get(win.id)?.reviewerId && !reviewer)
     throw new Error("The owning review is no longer available.");
   // Application draft queues remain in the same store across project roles.
-  // Review workflow drafts/evidence use their own service-owned review files.
+  // Review workflow drafts and comments use their own service-owned review files.
   const workspaceState = defaultWorkspaceState;
   if (
     reviewer &&
@@ -1492,7 +1492,7 @@ async function hostCommand(
         throw new Error(`Unknown desktop operation: ${command}`);
       if (
         command.startsWith("reviewer_agent_") ||
-        command.startsWith("reviewer_evidence_")
+        command === "reviewer_comments_locate_sources"
       ) {
         if (!reviewer)
           throw new Error("This action requires a reviewer workspace.");

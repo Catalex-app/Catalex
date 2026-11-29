@@ -20,7 +20,7 @@ mod private_files;
 mod project_files;
 mod project_storage;
 mod reviewer_agent;
-mod reviewer_evidence;
+mod reviewer_pdf;
 mod reviewer_project;
 mod reviewer_workflow;
 mod service;

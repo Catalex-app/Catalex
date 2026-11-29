@@ -16,7 +16,7 @@ import type {
 import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import type { LibraryPrompt } from "../../prompt-library";
-import type { ReviewEvidence } from "./reviewer-annotations";
+import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
@@ -334,9 +334,7 @@ export function ReviewerWorkflowNavigation({
 
 export function ReviewerWorkflowPanel({
   controller,
-  evidence: renderEvidence,
-  reviewEvidence,
-  onShowEvidence,
+  onShowSource,
   chatDisplay,
   chatHidden,
   expansion,
@@ -357,60 +355,9 @@ export function ReviewerWorkflowPanel({
     onChange: (mode: ChatDisplayMode, height?: number) => void;
   };
   controller: ReviewerWorkflowController;
-  evidence?: (ids: string[], pointId: string) => ReactNode;
-  reviewEvidence?: ReviewEvidence[];
-  onShowEvidence?: (item: ReviewEvidence) => void;
+  onShowSource?: (source: ReviewSource) => void;
 }) {
   const { workflow, point, draft, error, running } = controller;
-  const evidence =
-    renderEvidence ??
-    (reviewEvidence && onShowEvidence
-      ? (ids: string[], pointId: string) => {
-          const seen = new Set<string>();
-          const sources = ids.flatMap((id) => {
-            const item = reviewEvidence.find((entry) => entry.id === id);
-            if (!item) return [];
-            const key = JSON.stringify([
-              item.filePath,
-              item.documentRevision,
-              item.page,
-              item.quote.replace(/\s+/g, " ").trim(),
-            ]);
-            if (seen.has(key)) return [];
-            seen.add(key);
-            return [item];
-          });
-          if (!sources.length) return null;
-          return (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-muted-foreground text-xs">Sources</span>
-              {sources.map((item) => (
-                <ContextBadge
-                  key={item.id}
-                  tooltip={item.quote}
-                  context={reviewContextBadge({
-                    kind: "paperSelection",
-                    label: pdfSelectionLabel(
-                      item.page,
-                      item.filePath,
-                      item.quote,
-                    ),
-                    file: item.filePath,
-                    page: item.page,
-                    text: item.quote,
-                  })}
-                  onActivate={() =>
-                    onShowEvidence({
-                      ...item,
-                      pointId: pointId || item.pointId,
-                    })
-                  }
-                />
-              ))}
-            </div>
-          );
-        }
-      : undefined);
   const agent = useReviewerAgentSelection();
   const library = usePromptLibrary("reviewer");
   const [promptsExpanded, setPromptsExpanded] = useState(true);
@@ -576,7 +523,7 @@ export function ReviewerWorkflowPanel({
       task: string;
       response: string;
       error: string | null;
-      evidenceIds: string[];
+      sources?: ReviewSource[];
       contexts?: ReviewerContext[];
       droppedEvidence?: number;
       proposedText?: string | null;
@@ -610,8 +557,29 @@ export function ReviewerWorkflowPanel({
           {exchange.error && (
             <p className="text-destructive text-xs">Failed: {exchange.error}</p>
           )}
-          {!!exchange.evidenceIds.length &&
-            evidence?.(exchange.evidenceIds, event.pointId ?? "")}
+          {!!exchange.sources?.length && onShowSource && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground text-xs">Sources</span>
+              {exchange.sources.map((source) => (
+                <ContextBadge
+                  key={source.id}
+                  tooltip={source.quote}
+                  context={reviewContextBadge({
+                    kind: "paperSelection",
+                    label: pdfSelectionLabel(
+                      source.page,
+                      source.file,
+                      source.quote,
+                    ),
+                    file: source.file,
+                    page: source.page,
+                    text: source.quote,
+                  })}
+                  onActivate={() => onShowSource(source)}
+                />
+              ))}
+            </div>
+          )}
           {!!exchange.droppedEvidence && (
             <p className="text-muted-foreground text-xs">
               {exchange.droppedEvidence === 1
@@ -648,11 +616,7 @@ export function ReviewerWorkflowPanel({
         role: message.role === "human" ? "human" : "assistant",
         text: message.text,
         after: (
-          <>
-            {!!message.evidenceIds.length &&
-              evidence?.(message.evidenceIds, point.id)}
-            {index === lastAssistant && point.proposedText && proposalNotice}
-          </>
+          <>{index === lastAssistant && point.proposedText && proposalNotice}</>
         ),
       });
     }
@@ -663,17 +627,6 @@ export function ReviewerWorkflowPanel({
         text: point.aiResponse,
         after: point.proposedText ? proposalNotice : undefined,
       });
-    const remaining = point.evidenceIds.filter(
-      (id) =>
-        !point.discussion.some((message) => message.evidenceIds.includes(id)),
-    );
-    if (remaining.length && items.length)
-      items[items.length - 1].after = (
-        <>
-          {items[items.length - 1].after}
-          {evidence?.(remaining, point.id)}
-        </>
-      );
   }
   if (
     running?.task &&

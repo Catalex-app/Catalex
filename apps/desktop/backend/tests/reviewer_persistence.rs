@@ -75,7 +75,7 @@ impl Drop for ServiceProcess {
 }
 
 #[test]
-fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
+fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     use sha1::{Digest, Sha1};
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("review-source");
@@ -112,31 +112,37 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
     let added = service.request(5, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":0,"action":{"type":"addPoint","step":"summary","text":"My human summary."}}));
     assert_eq!(added["result"]["revision"], 1, "{added}");
     let point_id = &added["result"]["viewingPointId"];
-    let anchor = json!({"documentRevision":digest,"filePath":"paper.pdf","page":1,"rects":[{"x":0.1,"y":0.1,"width":0.2,"height":0.03}],"quote":"actual paper","kind":"human","text":"My note","pointId":point_id});
-    // Ordinary request arguments cannot select a different source folder.
-    let evidence = service.request(6, "reviewer", "reviewer_evidence_update", json!({"projectRoot":unrelated,"expectedRevision":0,"action":{"type":"add","anchor":anchor}}));
-    assert_eq!(
-        evidence["result"]["anchors"][0]["quote"], "actual paper",
-        "{evidence}"
-    );
-    let id = &evidence["result"]["anchors"][0]["id"];
-    let attached = service.request(7, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":1,"action":{"type":"attachEvidence","pointId":point_id,"evidenceIds":[id]}}));
-    assert_eq!(attached["result"]["revision"], 2, "{attached}");
+    let comment = |text: &str| json!({"filePath":"paper.pdf","id":"same-id","before":null,"after":{
+        "id":"same-id","text":text,"from":0,"to":0,"line":1,"color":"blue",
+        "pdf":{"fingerprint":digest,"text":"actual paper","regions":[{"page":1,"x":15,"y":20,"width":45,"height":10}]}
+    }});
+    let denied = service.request(7, "reviewer", "update_project_comment", json!({"projectRoot":unrelated,"patch":comment("My note")}));
+    assert!(denied["error"].as_str().unwrap().contains("registered reviewer project"));
+    let saved = service.request(9, "reviewer", "update_project_comment", json!({"projectRoot":source,"patch":comment("My note")}));
+    assert_eq!(saved["result"]["after"]["text"], "My note", "{saved}");
+    let author = service.request(10, "author", "read_project_comments", json!({"projectRoot":source}));
+    assert_eq!(author["result"], json!({}));
+    let author = service.request(11, "author", "update_project_comment", json!({"projectRoot":source,"patch":comment("Author note")}));
+    assert_eq!(author["result"]["after"]["text"], "Author note", "{author}");
+    let author_storage = service.request(13, "author", "project_session_storage", json!({"projectRoot":source}));
+    let reviewer = service.request(12, "reviewer", "read_project_comments", json!({"projectRoot":source}));
+    assert_eq!(reviewer["result"]["paper.pdf"][0]["text"], "My note");
+    assert_eq!(reviewer["result"]["paper.pdf"].as_array().unwrap().len(), 1);
     let submitted = service.request(
         80,
         "reviewer",
         "reviewer_workflow_update",
-        json!({"expectedRevision":2,"action":{"type":"submitPoint","pointId":point_id}}),
+        json!({"expectedRevision":1,"action":{"type":"submitPoint","pointId":point_id}}),
     );
     assert_eq!(submitted["result"]["summary"]["phase"], "discussion");
     let resolve = json!({"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"});
-    let premature = service.request(81, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":3,"action":resolve}));
+    let premature = service.request(81, "reviewer", "reviewer_workflow_update", json!({"expectedRevision":2,"action":resolve}));
     assert_eq!(premature["error"], "Check your summary before choosing its wording");
     let checked = service.request(
         82,
         "reviewer",
         "reviewer_workflow_update",
-        json!({"expectedRevision":3,"action":{
+        json!({"expectedRevision":2,"action":{
             "type":"recordAgentResult",
             "pointId":point_id,
             "pointRevision":submitted["result"]["steps"][0]["points"][0]["revision"],
@@ -144,12 +150,12 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
             "verdict":"answer"
         }}),
     );
-    assert_eq!(checked["result"]["revision"], 4, "{checked}");
+    assert_eq!(checked["result"]["revision"], 3, "{checked}");
     let kept = service.request(
         8,
         "reviewer",
         "reviewer_workflow_update",
-        json!({"expectedRevision":4,"action":resolve}),
+        json!({"expectedRevision":3,"action":resolve}),
     );
     assert_eq!(kept["result"]["summary"]["phase"], "completed", "{kept}");
     assert_eq!(
@@ -158,12 +164,22 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
     );
     drop(service);
 
-    let review_root = profile
-        .path()
-        .join("data/projects")
-        .join(registered["result"]["project"]["id"].as_str().unwrap())
+    let projects = profile.path().join("data/projects");
+    let author_project = projects.join(author_storage["result"]["projectId"].as_str().unwrap());
+    let reviewer_project = projects.join(registered["result"]["project"]["id"].as_str().unwrap());
+    let review_root = reviewer_project
         .join("reviews")
         .join(review_id.as_str().unwrap());
+    assert_ne!(author_project, reviewer_project);
+    assert!(author_project.join("comments/comments.polodb").is_dir());
+    assert!(reviewer_project.join("comments/comments.polodb").is_dir());
+    assert!(!review_root.join("comments").exists());
+    assert!(!review_root
+        .join("runtime-data/project-registry.json")
+        .exists());
+    assert!(!review_root.join("runtime-data/projects").exists());
+    assert!(!review_root.join("history.git").exists());
+    assert!(!reviewer_project.join("history.git").exists());
     let workflow_path = review_root.join("workflow.json");
     let metadata: Value = serde_json::from_slice(&std::fs::read(&workflow_path).unwrap()).unwrap();
     assert_eq!(metadata["version"], 2);
@@ -184,24 +200,109 @@ fn had_decisions_and_evidence_survive_restart_with_host_bound_source() {
     assert!(std::fs::read_to_string(review_root.join("summary.md"))
         .unwrap()
         .contains("My human summary."));
-    let restored_evidence = restarted.request(
-        3,
+    let restored = restarted.request(4, "reviewer", "read_project_comments", json!({"projectRoot":source}));
+    assert_eq!(restored["result"], reviewer["result"]);
+
+    // Seed a saved Guided exchange for each attempt and resolve it via the real service.
+    let locate = |service: &mut ServiceProcess, number, window, path: &Path| {
+        let request = uuid::Uuid::new_v4().to_string();
+        let source_id = uuid::Uuid::new_v4().to_string();
+        let mut workflow: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        workflow["events"].as_array_mut().unwrap().push(json!({
+            "id":uuid::Uuid::new_v4().to_string(), "at":"2026-08-01T00:00:00Z",
+            "actor":"assistant", "kind":"agentExchange", "step":"summary", "pointId":null,
+            "detail":{"requestId":request, "sourceOrigin":{"provider":"codex","sessionId":request},
+                "sources":[{"id":source_id,"file":"paper.pdf","page":1,
+                    "quote":"actual paper","documentRevision":digest}]}
+        }));
+        std::fs::write(path, serde_json::to_vec(&workflow).unwrap()).unwrap();
+        let reply = service.request(
+            number,
+            window,
+            "reviewer_comments_locate_sources",
+            json!({
+                "requestId":request,"locations":[{"id":source_id,
+                    "regions":[{"page":1,"x":15,"y":20,"width":45,"height":10}]}]
+            }),
+        );
+        let cited = &reply["result"]["events"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"))
+            .last()
+            .unwrap()["detail"]["sources"][0];
+        assert_eq!(cited["id"], source_id);
+        assert!(cited["commentId"].is_string());
+        cited.clone()
+    };
+    let first_source = locate(&mut restarted, 50, "reviewer", &workflow_path);
+    let shared = restarted.request(
+        51,
         "reviewer",
-        "reviewer_evidence_load",
-        json!({"projectRoot":unrelated}),
-    );
-    assert_eq!(restored_evidence["result"], evidence["result"]);
-    restarted.request(4, "reviewer", "__release_reviewer_context", json!({}));
-    let released = restarted.request(
-        5,
-        "reviewer",
-        "reviewer_evidence_load",
+        "read_project_comments",
         json!({"projectRoot":source}),
     );
-    assert!(released["error"]
-        .as_str()
-        .unwrap()
-        .contains("registered reviewer"));
+    assert_eq!(shared["result"]["paper.pdf"].as_array().unwrap().len(), 2);
+
+    // Only the fixture changes the default review pointer. The first window stays bound.
+    let second_id = uuid::Uuid::new_v4().to_string();
+    let second_root = reviewer_project.join("reviews").join(&second_id);
+    std::fs::create_dir_all(second_root.join("comments")).unwrap();
+    std::fs::write(second_root.join("comments/untouched"), "older data").unwrap();
+    let mut second_review = bound["result"].clone();
+    second_review["id"] = json!(second_id);
+    second_review["revision"] = json!(0);
+    std::fs::write(
+        second_root.join("review.json"),
+        serde_json::to_vec(&second_review).unwrap(),
+    )
+    .unwrap();
+    let manifest_path = reviewer_project.join("reviewer.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["defaultReviewId"] = json!(second_id);
+    std::fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let second = restarted.request(
+        52,
+        "second-review",
+        "__register_reviewer_context",
+        json!({"projectRoot":source}),
+    );
+    assert_eq!(second["result"]["project"]["review"]["id"], second_id);
+    let workflow = restarted.request(53, "second-review", "reviewer_workflow_load", json!({}));
+    assert_eq!(workflow["result"]["revision"], 0);
+    assert_eq!(workflow["result"]["events"], json!([]));
+    let notes = restarted.request(
+        54,
+        "second-review",
+        "read_project_comments",
+        json!({"projectRoot":source}),
+    );
+    assert_eq!(notes["result"], shared["result"]);
+    let second_source = locate(
+        &mut restarted,
+        55,
+        "second-review",
+        &second_root.join("workflow.json"),
+    );
+    assert_ne!(second_source["id"], first_source["id"]);
+    assert_eq!(second_source["commentId"], first_source["commentId"]);
+    let notes = restarted.request(
+        56,
+        "second-review",
+        "read_project_comments",
+        json!({"projectRoot":source}),
+    );
+    assert_eq!(notes["result"], shared["result"]);
+    assert_eq!(
+        std::fs::read_to_string(second_root.join("comments/untouched")).unwrap(),
+        "older data"
+    );
+    assert!(!second_root.join("comments/comments.polodb").exists());
+
+    restarted.request(5, "reviewer", "__release_reviewer_context", json!({}));
+    let released = restarted.request(6, "reviewer", "read_project_comments", json!({"projectRoot":source}));
+    assert_eq!(released["result"]["paper.pdf"][0]["text"], "Author note");
     assert_eq!(std::fs::read(source.join("paper.pdf")).unwrap(), pdf);
     assert_eq!(
         std::fs::read(unrelated.join("paper.pdf")).unwrap(),

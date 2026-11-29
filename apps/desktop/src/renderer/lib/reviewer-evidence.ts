@@ -1,3 +1,4 @@
+import type { PdfCommentAnchor } from "@/components/workspace/editor/inline-comments";
 import { invoke } from "@/lib/desktop/core";
 import { exists } from "@/lib/desktop/fs";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
@@ -33,6 +34,23 @@ interface ExtractedPaper {
 const extracted = new Map<string, ExtractedPaper>();
 const keyFor = (root: string, file: string) => JSON.stringify([root, file]);
 
+async function reviewPdfFingerprint(snapshot: PdfSource) {
+  if (!(snapshot instanceof Uint8Array))
+    return (
+      snapshot.fingerprint ??
+      invoke<string>("desktop:pdf:fingerprint", { id: snapshot.id })
+    );
+  return Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-1",
+        snapshot.slice().buffer as ArrayBuffer,
+      ),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 /** Read one immutable byte snapshot: text, geometry and identity stay together. */
 export async function prepareReviewPaper(
   projectRoot: string,
@@ -40,18 +58,7 @@ export async function prepareReviewPaper(
   source?: PdfSource,
 ): Promise<ReviewPaper> {
   const snapshot = source ?? (await openPdfSource(`${projectRoot}/${file}`));
-  const documentRevision =
-    snapshot instanceof Uint8Array
-      ? Array.from(
-          new Uint8Array(
-            await crypto.subtle.digest(
-              "SHA-1",
-              snapshot.slice().buffer as ArrayBuffer,
-            ),
-          ),
-          (byte) => byte.toString(16).padStart(2, "0"),
-        ).join("")
-      : await invoke<string>("desktop:pdf:fingerprint", { id: snapshot.id });
+  const documentRevision = await reviewPdfFingerprint(snapshot);
   const key = keyFor(projectRoot, file);
   const cached = extracted.get(key);
   if (cached?.paper.documentRevision === documentRevision) return cached.paper;
@@ -215,12 +222,21 @@ export function locateReviewEvidence(
   paper: ReviewPaper,
   page: number,
   quote: string,
-  near?: { x: number; y: number },
-) {
+): PdfCommentAnchor["regions"] | null | undefined {
   const cached = extracted.get(keyFor(projectRoot, paper.file));
   if (!cached || cached.paper.documentRevision !== paper.documentRevision)
-    return null;
+    return undefined;
   const data = cached.pages[page - 1];
   const size = cached.sizes[page - 1];
-  return data && size ? locatePdfQuote(data, size, quote, near) : null;
+  const rects = data && size ? locatePdfQuote(data, size, quote) : null;
+  if (rects && rects.length > 2000) return null;
+  return (
+    rects?.map((rect) => ({
+      page,
+      x: rect.x * size.width,
+      y: rect.y * size.height,
+      width: rect.width * size.width,
+      height: rect.height * size.height,
+    })) ?? null
+  );
 }

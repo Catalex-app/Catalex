@@ -76,17 +76,21 @@ function SelectContent({
         align={align}
         {...props}
       >
-        <SelectScrollUpButton />
+        {/* Radix scroll buttons reveal the focused option when they mount.
+            A pinned footer uses the viewport's own scrollbar to keep its position. */}
+        {!footer && <SelectScrollUpButton />}
         <SelectPrimitive.Viewport
           className={cn(
             "p-1",
+            footer && "app-scrollbar",
             position === "popper" &&
               "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)] scroll-my-1",
           )}
+          style={footer ? { scrollbarWidth: "thin" } : undefined}
         >
           {children}
         </SelectPrimitive.Viewport>
-        <SelectScrollDownButton />
+        {!footer && <SelectScrollDownButton />}
         {footer ? (
           <div data-slot="select-footer" className="shrink-0 px-1 pb-1">
             {/* The list's own bottom padding is the space above this line. */}

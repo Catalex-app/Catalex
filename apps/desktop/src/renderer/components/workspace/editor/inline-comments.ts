@@ -62,7 +62,6 @@ export interface PdfCommentAnchor {
 export interface InlineEditorComment {
   pdf?: PdfCommentAnchor;
   id: string;
-  annotationKind?: "human" | "assistant";
   number?: number;
   expectedNumber?: number;
   // Retained legacy drafts; never displayed or applied automatically.
@@ -218,7 +217,7 @@ const INLINE_COMMENT_CARD_TRANSITION_DURATION_MS = 160;
 const INLINE_COMMENT_LEAVE_DURATION_MS = 120;
 
 export function isAgentComment(comment: InlineEditorComment): boolean {
-  return !!comment.origin || comment.annotationKind === "assistant";
+  return !!comment.origin;
 }
 
 export function commentLabel(comment: InlineEditorComment): string {
@@ -244,7 +243,6 @@ export class InlineCommentCardWidget extends WidgetType {
   eq(other: InlineCommentCardWidget): boolean {
     return (
       other.comment.id === this.comment.id &&
-      other.comment.annotationKind === this.comment.annotationKind &&
       other.comment.from === this.comment.from &&
       other.comment.to === this.comment.to &&
       other.comment.number === this.comment.number &&

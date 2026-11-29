@@ -19,10 +19,14 @@ import {
   isNewCommentDraft,
   mapInlineCommentsThroughChanges,
   resetCommentPosition,
+  saveCommentText,
 } from "./inline-comments";
 import { toast } from "sonner";
 import {
   clearProjectCommentDrafts,
+  getCommentDraft,
+  projectCommentDrafts,
+  setCommentDraft,
   type CommentDraft,
 } from "./comment-draft-history";
 import { invoke } from "@/lib/desktop/core";
@@ -280,6 +284,21 @@ export function beginProjectCommentRefresh(root: string, change: object) {
   });
 }
 
+const REVIEWER_COMMENT_SCOPE_PREFIX = "reviewer-project:";
+
+export function reviewerProjectCommentScope(
+  projectRoot: string,
+  projectId: string,
+) {
+  return `${REVIEWER_COMMENT_SCOPE_PREFIX}${projectId}:${projectRoot}`;
+}
+
+export function commentProjectRoot(scope: string) {
+  return scope.startsWith(REVIEWER_COMMENT_SCOPE_PREFIX)
+    ? scope.slice(scope.indexOf(":", REVIEWER_COMMENT_SCOPE_PREFIX.length) + 1)
+    : scope;
+}
+
 export function invalidateProjectCommentSnapshot(projectRoot: string) {
   snapshotReads.delete(projectRoot);
   // Removing sharing alone cannot revoke a response already in flight. The
@@ -348,7 +367,7 @@ async function readProjectCommentSnapshot(
     disconnected?: InlineCommentsByFile;
     counters: number[];
   }>("read_project_comments_anchored", {
-    projectRoot,
+    projectRoot: commentProjectRoot(projectRoot),
     ...(includeDisconnected ? { includeDisconnected: true } : {}),
   });
   if (
@@ -613,7 +632,9 @@ export async function resolveCommentSaveConflict(
       const snapshot = await invoke<{
         files: InlineCommentsByFile;
         orphanedIds?: string[];
-      }>("read_project_comments_anchored", { projectRoot: root });
+      }>("read_project_comments_anchored", {
+        projectRoot: commentProjectRoot(root),
+      });
       if (keep && snapshot.orphanedIds?.includes(conflict.id))
         throw new Error(
           "This comment is disconnected. Use stored, then relink it in the comment manager.",
@@ -739,6 +760,36 @@ export async function flushProjectCommentWrites(root: string) {
     else await drainCommentSaves(root);
   }
 }
+export async function flushReviewCommentDrafts(scope: string) {
+  await flushProjectCommentWrites(scope);
+  const drafts = projectCommentDrafts(scope, {});
+  if (!Object.keys(drafts).length) return;
+  const { files } = await loadProjectCommentSnapshot(scope);
+  const after = { ...files };
+  const saved = [];
+  for (const [filePath, comments] of Object.entries(drafts)) {
+    for (const { id } of comments) {
+      const draftScope = { root: scope, filePath };
+      const draft = getCommentDraft(draftScope, id);
+      if (!draft || draft.text === draft.comment.text) continue;
+      const current = (after[filePath] ?? []).find(
+        (comment) => comment.id === id,
+      );
+      const next = saveCommentText(current ?? draft.comment, draft.text);
+      if (next === draft.comment || next === current) continue;
+      after[filePath] = [
+        ...(after[filePath] ?? []).filter((comment) => comment.id !== id),
+        next,
+      ];
+      saved.push({ draftScope, id, draft });
+    }
+  }
+  await saveProjectInlineComments(scope, files, after);
+  for (const { draftScope, id, draft } of saved) {
+    if (getCommentDraft(draftScope, id) === draft)
+      setCommentDraft(draftScope, id, null);
+  }
+}
 export function notifyProjectCommentsRestored(root: string) {
   invalidateProjectCommentSnapshot(root);
   clearCommentDocumentModels();
@@ -819,7 +870,10 @@ export async function clearProjectComments(
   const operation = (pending.get(projectRoot) ?? Promise.resolve())
     .catch(() => {})
     .then(async () => {
-      await invoke("clear_project_comments", { projectRoot, agent });
+      await invoke("clear_project_comments", {
+        projectRoot: commentProjectRoot(projectRoot),
+        agent,
+      });
       notifyCommentsCleared(projectRoot, agent);
     });
   pending.set(projectRoot, operation);
@@ -940,7 +994,7 @@ export function saveProjectInlineComments(
         result = await invoke<{ orphanedIds: string[] }>(
           "update_project_comment_anchors",
           {
-            projectRoot,
+            projectRoot: commentProjectRoot(projectRoot),
             source: sources[path],
             patches: indices.map((index) => {
               const patch = patches[index];
@@ -1012,7 +1066,7 @@ export function saveProjectInlineComments(
           const change = await invoke<CommentPatch>(
             "update_project_comment_anchored",
             {
-              projectRoot,
+              projectRoot: commentProjectRoot(projectRoot),
               patch: { ...patch, after },
               source,
             },
@@ -1020,7 +1074,7 @@ export function saveProjectInlineComments(
           acknowledgeCommentSave(projectRoot, patch.after, change?.after);
         } else {
           const change = await invoke<CommentPatch>("update_project_comment", {
-            projectRoot,
+            projectRoot: commentProjectRoot(projectRoot),
             patch,
           });
           acknowledgeCommentSave(projectRoot, patch.after, change?.after);
@@ -1242,7 +1296,7 @@ export function replayProjectComment(
     }
     try {
       result = await invoke<CommentPatch>("replay_project_comment", {
-        projectRoot,
+        projectRoot: commentProjectRoot(projectRoot),
         patch: {
           filePath: resolveCommentPath(projectRoot, patch.id, patch.filePath),
           id: patch.id,

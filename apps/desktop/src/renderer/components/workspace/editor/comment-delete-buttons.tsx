@@ -15,8 +15,13 @@ import { SidebarRow, SidebarRowIcon } from "../sidebar-layout";
 import { CommentFileManager } from "./comment-file-manager";
 import { useProjectComments } from "./use-project-comments";
 
-export function CommentDeleteButtons() {
-  const root = useDocumentStore((state) => state.projectRoot);
+export function CommentDeleteButtons({
+  commentScope,
+}: {
+  commentScope?: string;
+}) {
+  const projectRoot = useDocumentStore((state) => state.projectRoot);
+  const root = commentScope ?? projectRoot;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [files, , , loaded, , disconnected] = useProjectComments(

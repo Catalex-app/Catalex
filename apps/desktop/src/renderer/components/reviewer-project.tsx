@@ -81,14 +81,25 @@ import { useDocumentStore } from "@/stores/document-store";
 import { createFileListSelector } from "@/lib/file-selectors";
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
-import { flushReviewerWorkflowWrites } from "@/lib/reviewer-workflow";
+import {
+  flushReviewerWorkflowWrites,
+  registerReviewerWorkflowFlush,
+  type ReviewSource,
+} from "@/lib/reviewer-workflow";
+import {
+  flushReviewCommentDrafts,
+  reviewerProjectCommentScope,
+} from "@/components/workspace/editor/inline-comment-storage";
+import { CommentDeleteButtons } from "@/components/workspace/editor/comment-delete-buttons";
 import { useReviewerWorkflow } from "@/hooks/use-reviewer-workflow";
-import { useReviewerAnnotations } from "@/components/reviewer-annotations";
 import {
   ReviewerWorkflowNavigation,
   ReviewerWorkflowPanel,
 } from "@/components/reviewer-workflow";
-import { PdfPreview } from "@/components/workspace/preview/pdf-preview";
+import {
+  PdfPreview,
+  type ReviewerPdfControls,
+} from "@/components/workspace/preview/pdf-preview";
 import { ProjectSidebarPanel } from "@/components/workspace/project-sidebar-panel";
 import {
   WorkspacePanel,
@@ -365,44 +376,95 @@ export function ReviewerProjectScreen({
     [files],
   );
 
-  const revealPaper =
-    useRef<(file: string, page: number, y?: number) => void>(null);
+  const projectId = context?.project.id;
+  const reviewId = context?.project.review.id;
+  const sourceRoot = context?.projectRoot;
+  const mainPdf = context?.project.review.mainPdf;
+  const commentScope =
+    projectId && sourceRoot
+      ? reviewerProjectCommentScope(sourceRoot, projectId)
+      : null;
+  useEffect(() => {
+    if (commentScope)
+      return registerReviewerWorkflowFlush(() =>
+        flushReviewCommentDrafts(commentScope),
+      );
+  }, [commentScope]);
+  const [sourceNavigation, setSourceNavigation] = useState<{
+    file: string;
+    id: number;
+    page: number;
+    y?: number;
+    commentId?: string;
+  }>();
+  const navigationId = useRef(0);
+  const revealPaper = useCallback(
+    (file: string, page: number, y?: number, commentId?: string) => {
+      if (
+        !files.some((item) => item.relativePath === file && item.type === "pdf")
+      ) {
+        setError(`Could not open ${file}.`);
+        return;
+      }
+      setError(null);
+      viewFile(file);
+      setOutlineNavigation(undefined);
+      setSourceNavigation({
+        file,
+        page,
+        y,
+        commentId,
+        id: ++navigationId.current,
+      });
+    },
+    [files, viewFile],
+  );
+  const showSource = (source: ReviewSource) =>
+    revealPaper(source.file, source.page, undefined, source.commentId);
   const workflow = useReviewerWorkflow(
-    context?.projectRoot,
-    context?.project.review.mainPdf,
+    sourceRoot,
+    mainPdf,
     context?.project.review.files,
     !freeform,
-    (file, page, y) => revealPaper.current?.(file, page, y),
+    revealPaper,
   );
   const guidedHasChat =
     !freeform &&
     REVIEW_STEPS.some(
       (step) => step.id === workflow.workflow?.viewingStep && step.hasPrompts,
     );
-  const annotations = useReviewerAnnotations({
-    reviewId: context?.project.review.id,
-    projectRoot: context?.projectRoot,
-    mainPdf: context?.project.review.mainPdf,
-    filePath: viewing,
-    source: pdf,
-    workflowRevision: workflow.workflow?.revision,
-    onViewFile: viewFile,
-    onSendToChat: guidedHasChat ? workflow.addPaperContext : undefined,
-    onAttach:
-      workflow.point && !workflow.running && !workflow.acting
-        ? (id) => workflow.attachEvidence(workflow.point!.id, [id])
-        : undefined,
-  });
-  useLayoutEffect(() => {
-    revealPaper.current = annotations.showPaperSelection;
-  });
+  const reviewerPdf: ReviewerPdfControls = {
+    projectId,
+    commentScope,
+    guided: !freeform,
+    onSendSelection: guidedHasChat
+      ? (selection) => workflow.addPaperContext(viewing, selection)
+      : undefined,
+    onSendComment: guidedHasChat
+      ? (comment) => {
+          const region = comment.pdf?.regions[0];
+          if (region)
+            workflow.addPaperContext(viewing, {
+              pageNumber: region.page,
+              pdfX: region.x,
+              pdfY: region.y,
+              text: comment.text || comment.pdf!.text,
+            });
+        }
+      : undefined,
+  };
+  const pdfNavigation =
+    outlineNavigation?.source === pdf
+      ? outlineNavigation
+      : sourceNavigation?.file === viewing
+        ? sourceNavigation
+        : undefined;
   const [panelState] = useState(() =>
     createStore<ReviewerPanelSnapshot | null>(() => null),
   );
   const [expandedPanel, setExpandedPanel] = useState<
     ReviewerPanelKind | "editor" | "preview" | null
   >(null);
-  const reviewId = context?.project.review.id;
   useLayoutEffect(() => {
     if (reviewId)
       panelState.setState(
@@ -411,14 +473,14 @@ export function ReviewerProjectScreen({
             ? {
                 source: pdf,
                 filePath: viewing,
-                annotations: annotations.pdfAnnotations,
+                controls: reviewerPdf,
+                navigation: pdfNavigation,
               }
             : null,
           workflow,
           flush: flushReviewerWorkflowWrites,
           commentDrafts: { getCommentDraft, setCommentDraft },
-          evidence: annotations.evidence,
-          showEvidence: annotations.showEvidence,
+          showSource,
         },
         true,
       );
@@ -460,7 +522,6 @@ export function ReviewerProjectScreen({
     if (mode !== "full") setDrawerMode(mode);
     if (height !== undefined) setDrawerHeight(height);
   };
-  const projectId = context?.project.id;
   useEffect(() => {
     if (!projectId) return;
     localStorage.setItem(
@@ -955,13 +1016,9 @@ export function ReviewerProjectScreen({
               layoutTarget={pdfLayoutTargets?.editor}
               standalonePdfData={pdf}
               standaloneRootFileId={viewing}
-              isolatedSnapshot
-              pdfAnnotations={annotations.pdfAnnotations}
-              pageNavigation={
-                outlineNavigation?.source === pdf
-                  ? outlineNavigation
-                  : undefined
-              }
+              reviewer={reviewerPdf}
+              aiEnabled={freeform}
+              pageNavigation={pdfNavigation}
               onReadingPositionChange={handleOutlinePosition}
             />
           ) : (
@@ -1200,6 +1257,7 @@ export function ReviewerProjectScreen({
                           />
                         ) : (
                           <PdfPreview
+                            isolatedSnapshot
                             editorVisible={showEditor}
                             layoutAnimating={layoutMotion.isAnimating}
                             layoutTarget={pdfLayoutTargets?.pdf}
@@ -1362,6 +1420,11 @@ export function ReviewerProjectScreen({
                       setExpandedPanel(null);
                     if (freeform && !fullChat && drawerPanes.length === 1)
                       selectWorkspaceFileView(drawerPanes[0]);
+                    if (mode === "guided") {
+                      const document = useDocumentStore.getState();
+                      document.setPdfSelectionContext(null);
+                      document.setCommentSelectionContext(null);
+                    }
                     setWorkspaceMode(mode);
                     if (context)
                       localStorage.setItem(
@@ -1500,7 +1563,7 @@ export function ReviewerProjectScreen({
                       )
                         setOutlineNavigation({
                           source: pdf,
-                          id: Date.now(),
+                          id: ++navigationId.current,
                           page: item.page,
                           y: item.y,
                         });
@@ -1508,6 +1571,9 @@ export function ReviewerProjectScreen({
                   />
                 </SidebarSectionFrame>
               </div>
+              {commentScope && (
+                <CommentDeleteButtons commentScope={commentScope} />
+              )}
               <SidebarUtilityControls />
             </aside>
           </ProjectSidebarPanel>
@@ -1544,8 +1610,7 @@ export function ReviewerProjectScreen({
         chatHidden={freeform}
         expansion={panelExpansion("reviewer-review", "Review")}
         setup={discussion ?? (choosePaper || undefined)}
-        reviewEvidence={annotations.evidence}
-        onShowEvidence={annotations.showEvidence}
+        onShowSource={showSource}
         renderWorkspace={renderWorkspace}
       />
     </>

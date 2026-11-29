@@ -212,7 +212,7 @@ pub(crate) struct TurnResult {
     pub operation: Operation,
     pub document_revision: String,
     pub result: AgentResponse,
-    pub evidence_ids: Vec<String>,
+    pub sources: Vec<reviewer_workflow::ExchangeSource>,
     pub workflow: Option<Workflow>,
 }
 
@@ -391,7 +391,7 @@ fn validate_paper_files(files: &[PaperFile], main_pdf: &str) -> Result<(), Strin
 
 fn verify_paper(request: &Request) -> Result<(), String> {
     for paper in &request.paper_files {
-        let current = crate::reviewer_evidence::document_revision(
+        let current = crate::reviewer_pdf::document_revision(
             Path::new(&request.project_root),
             &paper.file,
         )?;
@@ -417,127 +417,50 @@ fn save_response(
     request: &Request,
     response: &AgentResponse,
     started_revision: u64,
-) -> Result<(Option<Workflow>, Vec<String>), String> {
-    use crate::reviewer_evidence::{self as evidence, Action as EvidenceAction, AnchorInput, Kind};
+) -> Result<(Option<Workflow>, Vec<reviewer_workflow::ExchangeSource>), String> {
     let current = reviewer_workflow::load(app)?;
-    if let Some(point_id) = request
-        .point_id
-        .as_ref()
-        .filter(|_| matches!(request.operation, Operation::Critique | Operation::Discuss))
-    {
-        let (_, point) = current.find_point(point_id)?;
-        if Some(point.revision) != request.point_revision {
-            return Err(
-                "The point changed during assistance; no response or citations were saved".into(),
-            );
-        }
-    }
     if request.operation == Operation::Suggest && current.revision != started_revision {
         return Err("The review changed while checking gaps; retry the check".into());
     }
-    let mut ids = Vec::new();
-    let mut created = Vec::new();
-    let save = (|| {
-        if !response.evidence.is_empty() {
-            let mut saved = evidence::load(app, &request.project_root)?;
-            for citation in &response.evidence {
-                let paper = cited_file(request, citation).ok_or("Missing cited paper file")?;
-                if let Some(anchor) = saved.anchors.iter().find(|anchor| {
-                    !anchor.deleted
-                        && anchor.kind == Kind::Assistant
-                        && anchor.document_revision == paper.document_revision
-                        && anchor.file_path == paper.file
-                        && anchor.point_id == request.point_id
-                        && anchor.page == citation.page
-                        && normalized(&anchor.quote) == normalized(&citation.quote)
-                }) {
-                    if !ids.contains(&anchor.id) {
-                        ids.push(anchor.id.clone());
-                    }
-                    continue;
-                }
-                saved = evidence::update(
-                    app,
-                    &request.project_root,
-                    saved.revision,
-                    EvidenceAction::Add {
-                        anchor: AnchorInput {
-                            document_revision: paper.document_revision.clone(),
-                            file_path: paper.file.clone(),
-                            page: citation.page,
-                            rects: vec![],
-                            quote: citation.quote.clone(),
-                            kind: Kind::Assistant,
-                            text: String::new(),
-                            point_id: request.point_id.clone(),
-                        },
-                    },
-                )?;
-                let id = saved
-                    .anchors
-                    .last()
-                    .ok_or("Could not save provider evidence")?
-                    .id
-                    .clone();
-                created.push(id.clone());
-                ids.push(id);
-            }
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    for citation in &response.evidence {
+        let paper = cited_file(request, citation).ok_or("Missing cited paper file")?;
+        if !seen.insert((&paper.file, citation.page, normalized(&citation.quote))) {
+            continue;
         }
-        let current = reviewer_workflow::load(app)?;
-        let action = match request.operation {
-            Operation::Critique | Operation::Discuss => request
-                .point_id
-                .as_ref()
-                .map(|id| {
-                    let (_, point) = current.find_point(id)?;
-                    let mut proposed_text = response.proposed_text.clone();
-                    if proposed_text.is_none()
-                        && request.operation == Operation::Discuss
-                        && point.proposed_by == Speaker::Assistant
-                    {
-                        proposed_text.clone_from(&point.proposed_text);
-                    }
-                    Ok::<_, String>(Action::RecordAgentResult {
-                        point_id: id.clone(),
-                        point_revision: request
-                            .point_revision
-                            .ok_or("Missing review point revision")?,
-                        response: response.response.clone(),
-                        proposed_text,
-                        verdict: response.verdict,
-                        evidence_ids: ids.clone(),
-                    })
-                })
-                .transpose()?,
-            Operation::Suggest => {
-                if current.revision != started_revision {
-                    return Err("The review changed while checking gaps; retry the check".into());
-                }
-                None
-            }
-        };
-        action
-            .map(|action| reviewer_workflow::update(app, current.revision, action))
-            .transpose()
-    })();
-    match save {
-        Ok(workflow) => Ok((workflow, ids)),
-        Err(error) => {
-            // A stale result must not leave newly inserted unattached citations.
-            // Never remove existing evidence or evidence another saved decision adopted.
-            for id in created {
-                if let Ok(saved) = evidence::load(app, &request.project_root) {
-                    let _ = evidence::update(
-                        app,
-                        &request.project_root,
-                        saved.revision,
-                        EvidenceAction::DiscardUnattached { id },
-                    );
-                }
-            }
-            Err(error)
-        }
+        sources.push(reviewer_workflow::ExchangeSource {
+            id: uuid::Uuid::new_v4().to_string(),
+            file: paper.file.clone(),
+            page: citation.page as usize,
+            quote: citation.quote.clone(),
+            document_revision: paper.document_revision.clone(),
+            comment_id: None,
+        });
     }
+    let saved = request.point_id.as_ref()
+        .filter(|_| matches!(request.operation, Operation::Critique | Operation::Discuss))
+        .map(|id| {
+            let (_, point) = current.find_point(id)?;
+            if Some(point.revision) != request.point_revision {
+                return Err("The point changed during assistance; no response or citations were saved".into());
+            }
+            let mut proposed_text = response.proposed_text.clone();
+            if proposed_text.is_none()
+                && request.operation == Operation::Discuss
+                && point.proposed_by == Speaker::Assistant
+            {
+                proposed_text.clone_from(&point.proposed_text);
+            }
+            reviewer_workflow::update(app, current.revision, Action::RecordAgentResult {
+                point_id: id.clone(),
+                point_revision: point.revision,
+                response: response.response.clone(),
+                proposed_text,
+                verdict: response.verdict,
+            })
+        }).transpose()?;
+    Ok((saved, sources))
 }
 
 fn committed_point_text(point: &crate::reviewer_workflow::Point) -> Option<&str> {
@@ -1047,19 +970,19 @@ pub(crate) async fn start(
         }
     };
     let raw = provider_result.as_deref().unwrap_or("");
-    let outcome: Result<(AgentResponse, Vec<String>, usize), String> = (|| {
+    let outcome: Result<(AgentResponse, Vec<reviewer_workflow::ExchangeSource>, usize), String> = (|| {
         let response = provider_result.as_ref().map_err(Clone::clone)?;
         if turn.cancellation.is_cancelled() {
             return Err("Review assistance cancelled".into());
         }
         verify_paper(&request)?;
         let (response, dropped_evidence) = parse_response(response, &request)?;
-        let (_, evidence_ids) =
+        let (_, sources) =
             save_response(&window.service, &request, &response, workflow.revision)?;
-        Ok((response, evidence_ids, dropped_evidence))
+        Ok((response, sources, dropped_evidence))
     })();
     let current = reviewer_workflow::load(&window.service)?;
-    let (text, error, evidence_ids) = match &outcome {
+    let (text, error, sources) = match &outcome {
         Ok((response, ids, _)) => (response.response.clone(), None, ids.clone()),
         Err(error) => (
             response_preview(raw).unwrap_or_else(|| raw.to_string()),
@@ -1069,7 +992,8 @@ pub(crate) async fn start(
     };
     let mut detail = json!({
         "conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
-        "response": text, "error": error, "evidenceIds": evidence_ids, "contexts": contexts,
+        "response": text, "error": error, "sources": sources,
+        "sourceOrigin": {"provider":request.provider,"sessionId":request.request_id,"model":request.model,"thinkingEffort":request.reasoning_effort}, "contexts": contexts,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
         "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(),
     });
@@ -1087,13 +1011,13 @@ pub(crate) async fn start(
             detail,
         },
     )?;
-    let (response, evidence_ids, _) = outcome?;
+    let (response, sources, _) = outcome?;
     Ok(TurnResult {
         request_id: request.request_id,
         operation: request.operation,
         document_revision: request.paper_files[0].document_revision.clone(),
         result: response,
-        evidence_ids,
+        sources,
         workflow: Some(saved),
     })
 }
@@ -1320,7 +1244,7 @@ mod tests {
                 step,
                 point_id: request.point_id.clone(),
                 detail: json!({"conversationId":request.conversation_id, "task":message,
-                    "response":answer.response, "evidenceIds":ids, "system":"omit", "context":"omit"}),
+                    "response":answer.response, "sources":ids, "system":"omit", "context":"omit"}),
             },
         )
         .unwrap();
@@ -1349,7 +1273,6 @@ mod tests {
                 response: "The summary is supported.".into(),
                 proposed_text: None,
                 verdict: Verdict::NoChanges,
-                evidence_ids: vec![],
             },
             Action::ResolvePoint {
                 point_id,
@@ -1638,14 +1561,8 @@ mod tests {
         let (_, ids) =
             save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
         assert_eq!(ids.len(), 1);
-        let saved = crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
-        let anchor = saved
-            .anchors
-            .iter()
-            .find(|anchor| anchor.id == ids[0])
-            .unwrap();
-        assert_eq!(anchor.file_path, appendix.file);
-        assert_eq!(anchor.document_revision, appendix.document_revision);
+        assert_eq!(ids[0].file, appendix.file);
+        assert_eq!(ids[0].document_revision, appendix.document_revision);
     }
 
     #[test]
@@ -1807,15 +1724,14 @@ mod tests {
             .find_point(request.point_id.as_deref().unwrap())
             .unwrap()
             .1;
-        assert_eq!(point.evidence_ids, ids);
-        assert_eq!(point.discussion.last().unwrap().evidence_ids, ids);
         assert!(point.proposed_text.is_none());
-        let anchors =
-            crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
-        assert_eq!(anchors.anchors[0].quote, response.evidence[0].quote);
-        assert!(anchors.anchors[0].rects.is_empty());
+        assert_eq!(ids[0].quote, response.evidence[0].quote);
+        assert!(ids[0].comment_id.is_none());
+        reviewer_workflow::update(&window.service, saved.revision, Action::RecordExchange {
+            step: Step::Summary, point_id: request.point_id.clone(), detail: json!({"sources":ids}),
+        }).unwrap();
         let reopened = reviewer_workflow::load(&window.service).unwrap();
-        assert_eq!(reopened.steps[0].points[0].evidence_ids, ids);
+        assert_eq!(reopened.events.last().unwrap().detail["sources"][0]["quote"], response.evidence[0].quote);
         assert_eq!(reopened.steps[0].points[0].ai_response, response.response);
         assert!(reopened.steps[0].points[0].proposed_text.is_none());
     }
@@ -1860,50 +1776,12 @@ mod tests {
     }
 
     #[test]
-    fn deleted_comment_is_not_reused_for_a_new_assistant_citation() {
-        let (_dir, window, mut request, workflow) = fixture();
-        let (response, _) = parse_response(&response().to_string(), &request).unwrap();
-        let (saved, ids) =
-            save_response(&window.service, &request, &response, workflow.revision).unwrap();
-        let saved = saved.unwrap();
-        let evidence =
-            crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
-        crate::reviewer_evidence::update(
-            &window.service,
-            &request.project_root,
-            evidence.revision,
-            crate::reviewer_evidence::Action::Remove { id: ids[0].clone() },
-        )
-        .unwrap();
-        request.point_revision = Some(
-            saved
-                .find_point(request.point_id.as_deref().unwrap())
-                .unwrap()
-                .1
-                .revision,
-        );
-        let (_, new_ids) =
-            save_response(&window.service, &request, &response, saved.revision).unwrap();
-        assert_ne!(new_ids, ids);
-        let evidence =
-            crate::reviewer_evidence::load(&window.service, &request.project_root).unwrap();
-        assert!(evidence.anchors[0].deleted);
-        assert!(!evidence.anchors[1].deleted);
-    }
-
-    #[test]
     fn stale_and_invalid_results_leave_no_new_citations_or_decisions() {
         let (_dir, window, request, workflow) = fixture();
         let (mut response, _) = parse_response(&response().to_string(), &request).unwrap();
         // A failure in final workflow validation rolls back the newly saved quote.
         response.response.clear();
         assert!(save_response(&window.service, &request, &response, workflow.revision).is_err());
-        assert!(
-            crate::reviewer_evidence::load(&window.service, &request.project_root)
-                .unwrap()
-                .anchors
-                .is_empty()
-        );
         response.response = "Grounded response".into();
         let changed = reviewer_workflow::update(
             &window.service,
@@ -1918,12 +1796,6 @@ mod tests {
             save_response(&window.service, &request, &response, workflow.revision)
                 .unwrap_err()
                 .contains("point changed")
-        );
-        assert!(
-            crate::reviewer_evidence::load(&window.service, &request.project_root)
-                .unwrap()
-                .anchors
-                .is_empty()
         );
         assert_eq!(
             reviewer_workflow::load(&window.service).unwrap().revision,

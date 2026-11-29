@@ -1526,7 +1526,7 @@ export function LatexEditor({
     replayComment,
     inlineCommentsLoaded,
     canReplayComment,
-  ] = useProjectComments(projectRoot, (patch) => {
+  ] = useProjectComments(reviewerSource ? null : projectRoot, (patch) => {
     const view = viewRef.current;
     if (
       view &&

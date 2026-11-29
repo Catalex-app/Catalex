@@ -11,9 +11,7 @@ mod guidance;
 const VERSION: u32 = 1;
 const MAX_TEXT: usize = 200_000;
 const MAX_POINTS: usize = 200;
-// Evidence writes share this lock so attaching a citation and removing an
-// annotation cannot race and leave a dangling deliberation reference.
-pub(crate) static WORKFLOW_LOCK: Mutex<()> = Mutex::new(());
+static WORKFLOW_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,7 +105,6 @@ pub(crate) struct Message {
     pub at: String,
     pub role: Speaker,
     pub text: String,
-    pub evidence_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,7 +123,6 @@ pub(crate) struct Point {
     pub discussion: Vec<Message>,
     #[serde(default)]
     pub discussion_draft: String,
-    pub evidence_ids: Vec<String>,
 }
 
 impl Point {
@@ -164,7 +160,6 @@ impl Point {
                     .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
                 role: Speaker::Human,
                 text: value.clone(),
-                evidence_ids: vec![],
             },
         );
         self.submitted_text = Some(value);
@@ -309,6 +304,7 @@ pub(crate) enum Action {
         conversation_id: String,
         text: String,
     },
+    #[serde(skip_deserializing)]
     RecordExchange {
         step: Step,
         point_id: Option<String>,
@@ -352,12 +348,6 @@ pub(crate) enum Action {
         #[serde(default)]
         proposed_text: Option<String>,
         verdict: Verdict,
-        #[serde(default)]
-        evidence_ids: Vec<String>,
-    },
-    AttachEvidence {
-        point_id: String,
-        evidence_ids: Vec<String>,
     },
     ConfigureAssessment {
         dimensions: Vec<Dimension>,
@@ -527,9 +517,28 @@ pub(crate) fn load(app: &ServiceContext) -> Result<Workflow, String> {
     Ok(workflow)
 }
 
-/// Only evidence persistence calls this while holding WORKFLOW_LOCK.
-pub(crate) fn read_for_evidence(app: &ServiceContext) -> Result<Workflow, String> {
-    load_saved(app).map(|(_, workflow)| workflow)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExchangeSource {
+    pub id: String,
+    pub file: String,
+    pub page: usize,
+    pub quote: String,
+    pub document_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_id: Option<String>,
+}
+
+pub(crate) fn edit_exchange_sources(
+    app: &ServiceContext,
+    edit: impl FnOnce(&mut [Event]) -> Result<bool, String>,
+) -> Result<Workflow, String> {
+    let _guard = WORKFLOW_LOCK.lock().map_err(|_| "HAD workflow lock is poisoned")?;
+    let (path, mut workflow) = load_saved(app)?;
+    if edit(&mut workflow.events)? {
+        save(&path, &workflow)?;
+    }
+    Ok(workflow)
 }
 
 pub(crate) fn update(
@@ -544,23 +553,6 @@ pub(crate) fn update(
     if workflow.revision != expected_revision {
         return Err("The review changed; reload it before saving your changes".into());
     }
-    match &action {
-        Action::RecordAgentResult {
-            point_id,
-            evidence_ids,
-            ..
-        }
-        | Action::AttachEvidence {
-            point_id,
-            evidence_ids,
-        } => {
-            if !evidence_ids.is_empty() {
-                crate::reviewer_evidence::validate_references(app, point_id, evidence_ids)?;
-            }
-        }
-        _ => {}
-    }
-    let generating = matches!(&action, Action::GenerateOutputs { .. });
     workflow.apply(action)?;
     if workflow.finish_summary()? {
         workflow.event(
@@ -572,27 +564,6 @@ pub(crate) fn update(
         );
     }
     workflow.unlock_steps()?;
-    if generating {
-        let mut evidence_ids = Vec::new();
-        for point in workflow.steps.iter().flat_map(|step| &step.points) {
-            for id in point.evidence_ids.iter().chain(
-                point
-                    .discussion
-                    .iter()
-                    .flat_map(|message| &message.evidence_ids),
-            ) {
-                if !evidence_ids.contains(id) {
-                    evidence_ids.push(id.clone());
-                }
-            }
-        }
-        if !evidence_ids.is_empty() {
-            let evidence_trace = crate::reviewer_evidence::trace_entries(app, &evidence_ids)?;
-            if let Some(output) = &mut workflow.outputs {
-                output.trace.push_str(&evidence_trace);
-            }
-        }
-    }
     workflow.revision = workflow
         .revision
         .checked_add(1)
@@ -629,29 +600,6 @@ fn text_with_limit(value: &str, allow_empty: bool, limit: usize) -> Result<(), S
     Ok(())
 }
 
-fn ids(values: &[String]) -> Result<(), String> {
-    ids_with_limit(values, 100)
-}
-
-fn stage_evidence_ids(step: Step, values: &[String]) -> Result<(), String> {
-    let limit = if step.had_separate_points() {
-        100 * MAX_POINTS
-    } else {
-        100
-    };
-    ids_with_limit(values, limit)
-}
-
-fn ids_with_limit(values: &[String], limit: usize) -> Result<(), String> {
-    if values.len() > limit || values.iter().any(|v| v.is_empty() || v.len() > 200) {
-        return Err("Invalid evidence references".into());
-    }
-    let unique: HashSet<_> = values.iter().collect();
-    if unique.len() != values.len() {
-        return Err("Duplicate evidence references".into());
-    }
-    Ok(())
-}
 
 fn dimensions_valid(dimensions: &[Dimension]) -> Result<(), String> {
     if dimensions.is_empty() || dimensions.len() > 20 {
@@ -882,7 +830,6 @@ impl Workflow {
                 };
                 include(&merged);
                 merged.preserve_legacy_submission();
-                let mut evidence = merged.evidence_ids.iter().cloned().collect::<HashSet<_>>();
                 stage.points.retain_mut(|point| {
                     if !point.status.listed() {
                         return true;
@@ -893,12 +840,6 @@ impl Workflow {
                         merged.submitted_text = point.submitted_text.take();
                     }
                     merged.discussion.append(&mut point.discussion);
-                    merged.evidence_ids.extend(
-                        point
-                            .evidence_ids
-                            .drain(..)
-                            .filter(|id| evidence.insert(id.clone())),
-                    );
                     false
                 });
                 merged.original_text = wording.join("\n");
@@ -1011,10 +952,8 @@ impl Workflow {
                 {
                     return Err("Saved original resolution does not preserve the human text".into());
                 }
-                stage_evidence_ids(step.id, &point.evidence_ids)?;
                 for message in &point.discussion {
                     stage_text(step.id, &message.text, false)?;
-                    ids(&message.evidence_ids)?;
                     if message.role == Speaker::System {
                         return Err("Invalid discussion speaker".into());
                     }
@@ -1136,7 +1075,6 @@ impl Workflow {
             final_text: None,
             discussion: vec![],
             discussion_draft: String::new(),
-            evidence_ids: vec![],
         });
         self.event(
             Speaker::Human,
@@ -1241,31 +1179,6 @@ impl Workflow {
                     .map(|point| point.id.clone());
             }
             Action::AddPoint { step, text } => self.add_point(step, text)?,
-            Action::AttachEvidence {
-                point_id,
-                evidence_ids,
-            } => {
-                ids(&evidence_ids)?;
-                let step = self.find_point(&point_id)?.0;
-                let point = self.point_mut(&point_id)?;
-                for id in &evidence_ids {
-                    if !point.evidence_ids.contains(id) {
-                        point.evidence_ids.push(id.clone());
-                    }
-                }
-                stage_evidence_ids(step, &point.evidence_ids)?;
-                point.revision = point
-                    .revision
-                    .checked_add(1)
-                    .ok_or("Point revision overflow")?;
-                self.event(
-                    Speaker::Human,
-                    "evidenceAttached",
-                    Some(step),
-                    Some(point_id),
-                    json!({"evidenceIds":evidence_ids}),
-                );
-            }
             Action::EditPoint {
                 point_id,
                 text: value,
@@ -1320,7 +1233,6 @@ impl Workflow {
                     at: chrono::Utc::now().to_rfc3339(),
                     role: Speaker::Human,
                     text: value.clone(),
-                    evidence_ids: vec![],
                 });
                 point.submitted_text = Some(value.clone());
                 point.revision = point
@@ -1362,7 +1274,6 @@ impl Workflow {
                     at: chrono::Utc::now().to_rfc3339(),
                     role: Speaker::Human,
                     text: value.clone(),
-                    evidence_ids: vec![],
                 });
                 point.status = Status::Discussing;
                 point.final_text = None;
@@ -1447,20 +1358,17 @@ impl Workflow {
                 response,
                 proposed_text,
                 verdict,
-                evidence_ids,
             } => {
                 text(&response, false)?;
                 if let Some(value) = &proposed_text {
                     text(value, false)?;
                 }
-                ids(&evidence_ids)?;
                 let (step, current) = self.find_point(&point_id)?;
                 if current.revision != point_revision {
                     return Err("The point changed while the assistant was responding; its result was not applied".into());
                 }
                 if matches!(verdict, Verdict::NoChanges)
                     && (proposed_text.is_some()
-                        || !evidence_ids.is_empty()
                         || current.proposed_by != Speaker::Human)
                 {
                     return Err(
@@ -1471,18 +1379,11 @@ impl Workflow {
                 let point = self.point_mut(&point_id)?;
                 point.ai_response = response.clone();
                 point.proposed_text = proposed_text.clone();
-                for id in &evidence_ids {
-                    if !point.evidence_ids.contains(id) {
-                        point.evidence_ids.push(id.clone());
-                    }
-                }
-                stage_evidence_ids(step, &point.evidence_ids)?;
                 point.discussion.push(Message {
                     id: uuid::Uuid::new_v4().to_string(),
                     at: chrono::Utc::now().to_rfc3339(),
                     role: Speaker::Assistant,
                     text: response.clone(),
-                    evidence_ids: evidence_ids.clone(),
                 });
                 point.status = Status::AiResponded;
                 point.final_text = None;
@@ -1491,7 +1392,7 @@ impl Workflow {
                     .checked_add(1)
                     .ok_or("Point revision overflow")?;
                 self.event(Speaker::Assistant, "agentResult", Some(step), Some(point_id),
-                    json!({"response":response,"proposedText":proposed_text,"verdict":verdict,"evidenceIds":evidence_ids}));
+                    json!({"response":response,"proposedText":proposed_text,"verdict":verdict}));
             }
             Action::ConfigureAssessment { dimensions } => {
                 self.reachable(Step::Assessment)?;
@@ -1670,21 +1571,10 @@ impl Workflow {
                         message.at,
                         quote(&message.text)
                     ));
-                    if !message.evidence_ids.is_empty() {
-                        out.push_str(&format!(
-                            "\nEvidence: {}\n",
-                            message.evidence_ids.join(", ")
-                        ));
-                    }
+
                 }
                 if let Some(final_text) = &point.final_text {
                     out.push_str(&format!("\nFinal text:\n\n{}\n", quote(final_text)));
-                }
-                if !point.evidence_ids.is_empty() {
-                    out.push_str(&format!(
-                        "\nPoint evidence: {}\n",
-                        point.evidence_ids.join(", ")
-                    ));
                 }
             }
         }
@@ -1694,7 +1584,7 @@ impl Workflow {
                 Some(fields) => {
                     let visible = fields
                         .iter()
-                        .filter(|(key, _)| !matches!(key.as_str(), "system" | "context"))
+                        .filter(|(key, _)| !matches!(key.as_str(), "system" | "context" | "sources" | "sourceOrigin"))
                         .collect::<std::collections::BTreeMap<_, _>>();
                     serde_json::to_string(&visible).expect("event detail contains JSON values")
                 }
@@ -1712,6 +1602,26 @@ impl Workflow {
                     .unwrap_or_default(),
                 quote(&detail)
             ));
+        }
+        let mut seen = HashSet::new();
+        let mut heading = false;
+        for event in self.events.iter().filter(|event| event.kind == "agentExchange") {
+            let Ok(sources) = serde_json::from_value::<Vec<ExchangeSource>>(event.detail["sources"].clone()) else {
+                continue;
+            };
+            for source in sources {
+                if !seen.insert((source.file.clone(), source.page, source.quote.split_whitespace().collect::<Vec<_>>().join(" "), source.document_revision.clone())) {
+                    continue;
+                }
+                if !heading {
+                    out.push_str("\n## PDF evidence\n");
+                    heading = true;
+                }
+                out.push_str(&format!(
+                    "\n### {}\n\nFile: {} · Page: {}\n\nDocument SHA1: {}\n\nOrigin: Assistant\n\n{}\n",
+                    source.id, source.file, source.page, source.document_revision, quote(&source.quote)
+                ));
+            }
         }
         out
     }
@@ -2029,7 +1939,6 @@ mod tests {
                 response: "Clarify the contribution.".into(),
                 proposed_text: Some("Refined summary.".into()),
                 verdict: Verdict::ChangesSuggested,
-                evidence_ids: vec![],
             },
         );
         assert_eq!(state.unlocked_steps, [Step::Summary]);
@@ -2201,7 +2110,6 @@ mod tests {
             response: response.into(),
             proposed_text: proposed.map(String::from),
             verdict,
-            evidence_ids: vec![],
         }
     }
 
@@ -2666,18 +2574,9 @@ mod tests {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         let id = add(&app, &mut state, Step::Summary, "Original.");
-        for (response, proposed_text, evidence_ids) in [
-            ("", None, vec![]),
-            (
-                "The claim holds.",
-                Some("A different claim.".into()),
-                vec![],
-            ),
-            (
-                "The claim holds.",
-                None,
-                vec![uuid::Uuid::new_v4().to_string()],
-            ),
+        for (response, proposed_text) in [
+            ("", None),
+            ("No changes needed.", Some("Proposed text".into())),
         ] {
             let action = Action::RecordAgentResult {
                 point_id: id.clone(),
@@ -2685,7 +2584,6 @@ mod tests {
                 response: response.into(),
                 proposed_text,
                 verdict: Verdict::NoChanges,
-                evidence_ids,
             };
             assert!(update(&app, state.revision, action).is_err());
         }

@@ -111,7 +111,6 @@ it("saves typing that continues during the first write into the same new point",
           finalText: null,
           discussion: [],
           discussionDraft: "",
-          evidenceIds: [],
         });
         saved.viewingPointId = "point-1";
       } else if (action.type === "editPoint") {
@@ -156,7 +155,6 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
     finalText: "Accepted wording",
     discussion: [],
     discussionDraft: "",
-    evidenceIds: [],
   };
   saved.steps[0].points.push(point);
   saved.viewingPointId = point.id;
@@ -258,7 +256,6 @@ it("finishes a resolution before a rapidly requested navigation changes the sele
     finalText: "Original",
     discussion: [],
     discussionDraft: "",
-    evidenceIds: [],
   });
   await act(async () => {
     await controller.reload();

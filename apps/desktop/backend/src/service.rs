@@ -992,17 +992,10 @@ async fn dispatch(
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::load(&service))
         }),
-        "reviewer_evidence_load" => tokio::task::block_in_place(|| {
-            result(reviewer_evidence::load(&service, &argument::<String>(&args, "projectRoot")?))
-        }),
-        "reviewer_evidence_update" => tokio::task::block_in_place(|| {
-            result(reviewer_evidence::update(
-                &service,
-                &argument::<String>(&args, "projectRoot")?,
-                argument(&args, "expectedRevision")?,
-                argument(&args, "action")?,
-            ))
-        }),
+        "reviewer_comments_locate_sources" => {
+            result(comments::locate_exchange_sources(&service, argument(&args, "projectRoot")?,
+                argument(&args, "requestId")?, argument(&args, "locations")?).await)
+        }
         "reviewer_workflow_update" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::update(
                 &service,
@@ -1141,7 +1134,7 @@ pub async fn run() -> Result<(), String> {
                 continue;
             }
         }
-        if request.command.starts_with("reviewer_evidence_") || request.command.starts_with("reviewer_agent_") {
+        if request.command == "reviewer_comments_locate_sources" || request.command.starts_with("reviewer_agent_") {
             let Some(root) = reviewer_sources.get(&request.window_id) else {
                 write_message(&json!({"id": request.id, "error": "Missing host-registered reviewer source"}))?;
                 continue;

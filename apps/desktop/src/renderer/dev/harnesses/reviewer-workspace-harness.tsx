@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
-import type { ReviewEvidence } from "@/components/reviewer-annotations";
+import type { PdfCommentAnchor } from "@/components/workspace/editor/inline-comments";
+import type {
+  CommentPatch,
+  InlineCommentsByFile,
+} from "@/components/workspace/editor/inline-comment-storage";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 import type { ReviewerProject } from "@/lib/reviewer-project";
-import type { ReviewAction } from "@/lib/reviewer-workflow";
+import type { ReviewAction, ReviewSource } from "@/lib/reviewer-workflow";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
 
 declare global {
@@ -38,46 +42,27 @@ export function ReviewerWorkspaceHarness() {
             `supplementary/extra_ablations_router_sparsity_sweep_and_seed_variance_v${index + 1}.pdf`,
         )
       : [];
+    const { reviewerProjectId, reviewId } = fixture.load();
     const project: ReviewerProject = {
-      id: "reviewer-project-fixture",
+      id: reviewerProjectId,
       role: "reviewer",
       review: {
-        id: "review-fixture",
+        id: reviewId,
         version: 1,
-        reviewerProjectId: "reviewer-project-fixture",
+        reviewerProjectId,
         revision: 0,
         ...(query.has("choose")
           ? { mainPdf: null, files: [] }
           : { mainPdf: "paper.pdf", files: ["paper.pdf", ...many] }),
       },
     };
-    let evidenceRevision = 0;
-    let anchors: ReviewEvidence[] = [];
-    const addEvidence = (
-      anchor: Omit<ReviewEvidence, "id" | "createdAt" | "updatedAt">,
-    ) => {
-      const existing = anchors.find(
-        (item) =>
-          !item.deleted &&
-          item.kind === "assistant" &&
-          anchor.kind === "assistant" &&
-          item.filePath === anchor.filePath &&
-          item.documentRevision === anchor.documentRevision &&
-          item.pointId === anchor.pointId &&
-          item.page === anchor.page &&
-          item.quote === anchor.quote,
-      );
-      if (existing) return existing.id;
-      const id = crypto.randomUUID();
-      anchors.push({
-        ...anchor,
-        id,
-        number: anchors.length + 1,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      });
-      evidenceRevision++;
-      return id;
+    // The synthetic root keys the project comment store independently of the review.
+    const argsForComments = { projectRoot: PROJECT_ROOT };
+    const addComment = async (patch: CommentPatch) =>
+      previousInvoke("update_project_comment", { ...argsForComments, patch });
+    const pdfBytes = async () => {
+      const response = await fetch("/examples/paper-standard/main.pdf");
+      return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
       if (command === "reviewer_workflow_load") return fixture.load();
@@ -89,63 +74,57 @@ export function ReviewerWorkspaceHarness() {
         return fixture.update(expectedRevision, action);
       }
       if (command === "reviewer_agent_start")
-        return fixture.agent(
-          args as Parameters<typeof fixture.agent>[0],
-          addEvidence,
-        );
+        return fixture.agent(args as Parameters<typeof fixture.agent>[0]);
       if (command === "reviewer_agent_cancel")
         return fixture.cancel((args as { requestId: string }).requestId);
-      if (
-        command === "reviewer_evidence_load" ||
-        command === "reviewer_evidence_update"
-      ) {
-        if (command.endsWith("update")) {
-          const { expectedRevision, action } = args as {
-            expectedRevision: number;
-            action: {
-              type: string;
-              id: string;
-              text: string;
-              color: ReviewEvidence["color"];
-              resolved: boolean;
-              anchor: ReviewEvidence;
-              rects: ReviewEvidence["rects"];
-            };
-          };
-          if (expectedRevision !== evidenceRevision)
-            throw new Error("Comments changed");
-          if (action.type === "add") addEvidence(action.anchor);
-          else {
-            if (
-              action.type === "setColor" &&
-              anchors.some((a) => a.id === action.id && a.kind === "assistant")
-            )
-              throw new Error("Assistant evidence cannot be recolored");
-            anchors = anchors.map((a) =>
-              a.id !== action.id
-                ? a
-                : action.type === "remove"
-                  ? { ...a, deleted: true }
-                  : action.type === "setResolved"
-                    ? { ...a, resolved: action.resolved }
-                    : action.type === "locateEvidence"
-                      ? { ...a, rects: action.rects }
-                      : action.type === "setColor"
-                        ? { ...a, color: action.color }
-                        : { ...a, text: action.text },
-            );
-            evidenceRevision++;
-          }
-        }
-        return {
-          revision: evidenceRevision,
-          anchors: structuredClone(anchors),
-          documents: anchors.map((a) => ({
-            filePath: a.filePath,
-            currentRevision: a.documentRevision,
-            error: null,
-          })),
+      if (command === "reviewer_comments_locate_sources") {
+        const { requestId, locations } = args as {
+          requestId: string;
+          locations: { id: string; regions: PdfCommentAnchor["regions"] }[];
         };
+        const exchange = fixture
+          .load()
+          .events.find(
+            (event) =>
+              event.kind === "agentExchange" &&
+              (event.detail as { requestId: string }).requestId === requestId,
+          )?.detail as { sources: ReviewSource[] };
+        const files = (await previousInvoke(
+          "read_project_comments",
+          argsForComments,
+        )) as InlineCommentsByFile;
+        const links = new Map<string, string>();
+        for (const { id, regions } of locations) {
+          const cited = exchange.sources.find((source) => source.id === id)!;
+          const existing = files[cited.file]?.find(
+            (comment) =>
+              comment.origin &&
+              comment.pdf?.fingerprint === cited.documentRevision &&
+              comment.line === cited.page &&
+              comment.pdf.text === cited.quote,
+          );
+          if (!existing)
+            await addComment({
+              filePath: cited.file,
+              id,
+              before: null,
+              after: {
+                id,
+                line: cited.page,
+                from: 0,
+                to: 0,
+                text: cited.quote,
+                origin: { provider: "codex", sessionId: requestId },
+                pdf: {
+                  fingerprint: cited.documentRevision,
+                  text: cited.quote,
+                  regions,
+                },
+              },
+            });
+          links.set(id, existing?.id ?? id);
+        }
+        return fixture.linkSourceComments(requestId, links);
       }
       if (command === "desktop:reviewer:export")
         return fixture.export((args as { kind: "review" | "trace" }).kind);
@@ -169,10 +148,7 @@ export function ReviewerWorkspaceHarness() {
             .getState()
             .files.some((file) => file.absolutePath === path);
       }
-      if (command === "plugin:fs|read_file") {
-        const response = await fetch("/examples/paper-standard/main.pdf");
-        return new Uint8Array(await response.arrayBuffer());
-      }
+      if (command === "plugin:fs|read_file") return pdfBytes();
       if (command === "desktop:reviewer:leave") {
         setReady(false);
         return null;

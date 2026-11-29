@@ -749,7 +749,6 @@ test("Guided composer sizes content after drawer and width changes", async ({
         finalText: null,
         discussion: [],
         discussionDraft: "",
-        evidenceIds: [],
       },
     ];
     state.viewingPointId = "strength";

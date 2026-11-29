@@ -86,11 +86,6 @@ export interface PdfCommentTarget {
   sourceContent?: string;
   sourceBefore: string;
   sourceAfter: string;
-  /** PDF-native anchors do not depend on source text offsets or SyncTeX. */
-  pdfAnchor?: {
-    page: number;
-    rects: { x: number; y: number; width: number; height: number }[];
-  };
 }
 
 export function pdfCommentTargets(
@@ -1031,79 +1026,54 @@ export function PdfCommentLayer({
         lastLine: source.slice(0, to - 1).split("\n").length,
       };
     });
-    const nativeRegions: PreviewCommentRegion[] = displayTargets.flatMap(
-      (target) =>
-        target.pdfAnchor?.page === pageNumber
-          ? target.pdfAnchor.rects.map((rect) => ({
-              bounds: {
-                x: rect.x * pageWidth,
-                y: rect.y * pageHeight,
-                w: rect.width * pageWidth,
-                h: rect.height * pageHeight,
-              },
-              ranges: [
-                {
-                  target,
-                  x: rect.x * pageWidth,
-                  width: rect.width * pageWidth,
-                },
-              ],
-            }))
-          : [],
-    );
-    return [
-      ...nativeRegions,
-      ...lines.map((line) => {
-        const targets = displayTargets.filter(
-          (target) =>
-            !target.pdfAnchor &&
-            pdfCommentMatchesSource(target, line, mapped.boxes),
-        );
-        return {
-          bounds: line.bbox,
-          ranges: targets
-            .map((target) => {
-              const range = pdfCommentTextRange(
-                target.sourceText,
-                line.text,
-                target,
-              );
-              if (!range) return null;
-              const { x, width } = pdfCommentBounds(line, range);
-              const source = target.sourceContent;
-              const mappedStart = source
-                ? pdfCommentEndpoint(source, line, 0, target.firstLine)
-                : null;
-              const mappedEnd = source
-                ? pdfCommentEndpoint(
-                    source,
-                    line,
-                    line.text.length,
-                    target.lastLine,
-                  )
-                : null;
-              return {
-                target,
-                x,
-                width,
-                start:
-                  mappedStart !== null &&
-                  mappedEnd !== null &&
-                  target.comment.from >= mappedStart &&
-                  target.comment.from < mappedEnd,
-                end:
-                  mappedStart !== null &&
-                  mappedEnd !== null &&
-                  target.comment.to > mappedStart &&
-                  target.comment.to <= mappedEnd,
-              };
-            })
-            .filter(
-              (range): range is NonNullable<typeof range> => range !== null,
-            ),
-        };
-      }),
-    ];
+    return lines.map((line) => {
+      const targets = displayTargets.filter((target) =>
+        pdfCommentMatchesSource(target, line, mapped.boxes),
+      );
+      return {
+        bounds: line.bbox,
+        ranges: targets
+          .map((target) => {
+            const range = pdfCommentTextRange(
+              target.sourceText,
+              line.text,
+              target,
+            );
+            if (!range) return null;
+            const { x, width } = pdfCommentBounds(line, range);
+            const source = target.sourceContent;
+            const mappedStart = source
+              ? pdfCommentEndpoint(source, line, 0, target.firstLine)
+              : null;
+            const mappedEnd = source
+              ? pdfCommentEndpoint(
+                  source,
+                  line,
+                  line.text.length,
+                  target.lastLine,
+                )
+              : null;
+            return {
+              target,
+              x,
+              width,
+              start:
+                mappedStart !== null &&
+                mappedEnd !== null &&
+                target.comment.from >= mappedStart &&
+                target.comment.from < mappedEnd,
+              end:
+                mappedStart !== null &&
+                mappedEnd !== null &&
+                target.comment.to > mappedStart &&
+                target.comment.to <= mappedEnd,
+            };
+          })
+          .filter(
+            (range): range is NonNullable<typeof range> => range !== null,
+          ),
+      };
+    });
   }, [
     context?.targets,
     context?.lookup,
@@ -1113,8 +1083,6 @@ export function PdfCommentLayer({
     preview,
     filePreview,
     pageNumber,
-    pageWidth,
-    pageHeight,
   ]);
   if (
     !context ||

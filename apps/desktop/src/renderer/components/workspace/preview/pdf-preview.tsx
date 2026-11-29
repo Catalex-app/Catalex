@@ -66,6 +66,7 @@ import {
   FileTextIcon,
   CheckIcon,
   MessageSquareTextIcon,
+  MessagesSquareIcon,
   AlertCircleIcon,
   LoaderIcon,
   RefreshCwIcon,
@@ -120,6 +121,7 @@ import { MERGE_PREVIEW_REFRESH_EVENT } from "@/lib/workspace-events";
 import { ErrorBoundary } from "react-error-boundary";
 import {
   SelectionToolbar,
+  SEND_TO_CHAT_LABEL,
   previewSelectionToolbarAnchor,
   type ToolbarAction,
 } from "@/components/workspace/editor/selection-toolbar";
@@ -148,9 +150,7 @@ import {
   PdfCommentInteraction,
   pdfCommentTargets,
   type PdfCommentTarget,
-  type PdfCommentsContextValue,
 } from "./pdf-comments";
-import type { InlineCommentActions } from "../editor/inline-comments";
 import { PDF_COMMENT_NAVIGATE_EVENT } from "@/lib/workspace-events";
 
 type FitMode = "fit-width" | "fit-height" | null;
@@ -170,19 +170,12 @@ export function clearZoomCache(): void {
   zoomCache.clear();
 }
 
-export interface PdfAnnotationAdapter {
-  context: PdfCommentsContextValue;
-  actionsFor: (target: PdfCommentTarget) => InlineCommentActions;
-  selectionActions: ToolbarAction[];
-  onSelectionAction: (
-    action: string,
-    selection: PdfTextSelection,
-  ) => void | "dismiss";
-  onHighlight?: (selection: PdfTextSelection, color: CommentColor) => void;
-  navigation?: { id: number; page: number; commentId?: string; y?: number };
-  scopeKey?: string;
-  comments?: PdfCommentTarget["comment"][];
-  onNavigateComment?: (id: string) => void;
+export interface ReviewerPdfControls {
+  projectId: string | undefined;
+  commentScope: string | null;
+  guided: boolean;
+  onSendSelection?: (selection: PdfTextSelection) => void;
+  onSendComment?: (comment: PdfCommentTarget["comment"]) => void;
 }
 
 export interface PdfLayoutTarget {
@@ -262,14 +255,14 @@ export function PdfPreview({
   scrollSyncSourceTarget: requestedScrollSyncTarget = null,
   onScrollSyncToEditor,
   onRevealSource,
-  pdfAnnotations,
+  reviewer,
   pageNavigation,
   onReadingPositionChange,
 }: {
   aiEnabled?: boolean;
-  pageNavigation?: { id: number; page: number; y?: number };
+  pageNavigation?: { id: number; page: number; y?: number; commentId?: string };
   onReadingPositionChange?: (position: PdfScrollPosition) => void;
-  pdfAnnotations?: PdfAnnotationAdapter;
+  reviewer?: ReviewerPdfControls;
   onRevealSource?: () => void;
   editorVisible?: boolean;
   layoutAnimating?: boolean;
@@ -296,13 +289,18 @@ export function PdfPreview({
 }) {
   const panelMotion = useWorkspacePanelMotion();
   const layoutAnimating = columnLayoutAnimating || !!panelMotion?.animating;
+  const sourceSyncDisabled = isolatedSnapshot || !!reviewer;
+  const guided = reviewer?.guided ?? false;
   const aiEnabled =
-    requestedAiEnabled && !isolatedSnapshot && !isReferencePanelWindow();
-  const scrollSyncEnabled = requestedScrollSyncEnabled && !isolatedSnapshot;
-  const scrollSyncSourceTarget = isolatedSnapshot
+    requestedAiEnabled &&
+    !guided &&
+    !isolatedSnapshot &&
+    !isReferencePanelWindow();
+  const scrollSyncEnabled = requestedScrollSyncEnabled && !sourceSyncDisabled;
+  const scrollSyncSourceTarget = sourceSyncDisabled
     ? null
     : requestedScrollSyncTarget;
-  const syncNavigationRequest = isolatedSnapshot
+  const syncNavigationRequest = sourceSyncDisabled
     ? null
     : requestedSyncNavigation;
   const globalCompilerBackend = useSettingsStore((s) => s.compilerBackend);
@@ -373,21 +371,6 @@ export function PdfPreview({
     ((page: number, pdfY?: number) => void) | null
   >(null);
 
-  useEffect(() => {
-    const navigation = pdfAnnotations?.navigation;
-    if (!navigation || !numPages) return;
-    const frame = requestAnimationFrame(() =>
-      scrollToPageRef.current?.(navigation.page, navigation.y),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [pdfAnnotations?.navigation, numPages, standalonePdfData]);
-  useEffect(() => {
-    if (!pageNavigation || !numPages) return;
-    const frame = requestAnimationFrame(() =>
-      scrollToPageRef.current?.(pageNavigation.page, pageNavigation.y),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [pageNavigation, numPages, standalonePdfData]);
   const [scale, setScale] = useState<number>(1.0);
   const [{ level: toolbarCompactLevel, findInOverflow }, setToolbarLayout] =
     useState({ level: 0, findInOverflow: false });
@@ -469,7 +452,7 @@ export function PdfPreview({
   const contentGeneration = useDocumentStore((s) => s.contentGeneration);
 
   // Isolation remains active during loading/error states, even with no bytes.
-  const isStandalonePdf = isolatedSnapshot || standalonePdfData != null;
+  const isStandalonePdf = sourceSyncDisabled || standalonePdfData != null;
   const effectiveCompileError = isStandalonePdf ? null : compileError;
   const [pdfFingerprintState, setPdfFingerprintState] = useState<{
     source: PdfSource;
@@ -499,14 +482,19 @@ export function PdfPreview({
       cancelled = true;
     };
   }, [standalonePdfData]);
+  const commentScope = isolatedSnapshot
+    ? null
+    : reviewer
+      ? reviewer.commentScope
+      : projectRoot;
   useEffect(() => {
-    if (pdfFingerprint && projectRoot && !isolatedSnapshot)
+    if (pdfFingerprint && commentScope)
       window.dispatchEvent(
         new CustomEvent(PROJECT_COMMENTS_REFRESH_EVENT, {
-          detail: { projectRoot },
+          detail: { projectRoot: commentScope },
         }),
       );
-  }, [pdfFingerprint, projectRoot, isolatedSnapshot]);
+  }, [pdfFingerprint, commentScope]);
 
   useEffect(() => {
     if (isolatedSnapshot) setPdfError(null);
@@ -643,9 +631,7 @@ export function PdfPreview({
     s.lastCompiledGenerations.get(currentRootFileId),
   );
   const [projectComments, setProjectComments, , commentsLoaded] =
-    useProjectComments(
-      isolatedSnapshot || agentWorkspaceRoot ? null : projectRoot,
-    );
+    useProjectComments(agentWorkspaceRoot ? null : commentScope);
   const pdfCommentsVisible = useSettingsStore(
     (s) => s.displayComments && s.showPdfComments,
   );
@@ -662,8 +648,9 @@ export function PdfPreview({
   const [commentRequestRevision, setCommentRequestRevision] = useState(0);
   const [centerRequestedComment, setCenterRequestedComment] = useState(false);
   const commentNavigationToken = useRef(0);
-  const panelsProjectKey =
-    pdfAnnotations?.scopeKey ?? JSON.stringify(projectRoot);
+  const panelsProjectKey = reviewer?.projectId
+    ? JSON.stringify(["reviewer", reviewer.projectId])
+    : JSON.stringify(projectRoot);
   const commentsPanelOpen = useSettingsStore(
     (s) => s.editorCommentsPanelOpenByProject[panelsProjectKey] ?? false,
   );
@@ -672,19 +659,19 @@ export function PdfPreview({
   );
   const setEditorInfoBar = useSettingsStore((s) => s.setEditorInfoBar);
   const saveCommentFilter = useSettingsStore((s) => s.setEditorCommentFilter);
-  const activeFileComments =
-    pdfAnnotations?.comments ??
-    (activeFile
-      ? (projectComments[activeFile.relativePath] ?? []).filter(
-          (comment) =>
-            !comment.resolved &&
-            (!isStandalonePdf || comment.pdf?.fingerprint === pdfFingerprint),
-        )
-      : []);
+  const commentsPath = reviewer ? pdfDocumentPath : activeFile?.relativePath;
+  const activeFileComments = commentsPath
+    ? (projectComments[commentsPath] ?? []).filter(
+        (comment) =>
+          !comment.resolved &&
+          (!isStandalonePdf || comment.pdf?.fingerprint === pdfFingerprint),
+      )
+    : [];
   const showPdfCommentControls =
     pdfCommentsVisible &&
     !editorVisible &&
-    (pdfAnnotations || (!isolatedSnapshot && !agentWorkspaceRoot)) &&
+    !!commentScope &&
+    !agentWorkspaceRoot &&
     activeFileComments.length > 0;
   const showPdfCommentSummary = showPdfCommentControls && !commentsPanelOpen;
   const selectedChatCommentsJson = useAgentChatStore((state) =>
@@ -764,16 +751,19 @@ export function PdfPreview({
         }));
       };
       return {
-        historyScope: projectRoot
-          ? { root: projectRoot, filePath: target.filePath }
+        historyScope: commentScope
+          ? { root: commentScope, filePath: target.filePath }
           : undefined,
         selectedCommentIds: selectedChatComments
           .filter((comment) => comment.filePath === target.filePath)
           .map((comment) => comment.id),
-        onAttach: aiEnabled
+        onAttach: reviewer?.onSendComment
           ? (comment: PdfCommentTarget["comment"]) =>
-              attachCommentToChat(projectRoot, target.filePath, comment)
-          : undefined,
+              reviewer.onSendComment?.(comment)
+          : aiEnabled
+            ? (comment: PdfCommentTarget["comment"]) =>
+                attachCommentToChat(projectRoot, target.filePath, comment)
+            : undefined,
         onResize: (
           id: string,
           range: { from: number; to: number; line: number },
@@ -814,9 +804,9 @@ export function PdfPreview({
           update((comment) => saveCommentText(comment, text)),
         onEdit: () => {
           update(beginCommentEdit);
-          if (projectRoot && isCommentHighlight(target.comment))
+          if (commentScope && isCommentHighlight(target.comment))
             setCommentDraft(
-              { root: projectRoot, filePath: target.filePath },
+              { root: commentScope, filePath: target.filePath },
               target.comment.id,
               {
                 comment: beginCommentEdit(target.comment),
@@ -849,6 +839,8 @@ export function PdfPreview({
       setProjectComments,
       projectRoot,
       selectedChatComments,
+      commentScope,
+      reviewer?.onSendComment,
       aiEnabled,
       compiledGeneration,
       currentRootFileId,
@@ -911,7 +903,7 @@ export function PdfPreview({
       const target = commentTargets.find(
         (target) =>
           target.comment.id === commentId &&
-          target.filePath === (searchFilePath ?? activeFile?.relativePath),
+          target.filePath === (searchFilePath ?? commentsPath),
       );
       if (!target || !commentLookup) return;
       const reveal = (page: number, y: number) => {
@@ -962,12 +954,42 @@ export function PdfPreview({
     [
       commentTargets,
       commentLookup,
-      activeFile?.relativePath,
+      commentsPath,
       numPages,
       commentActions,
       isStandalonePdf,
     ],
   );
+  const handledPageNavigation = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (
+      !pageNavigation ||
+      !numPages ||
+      handledPageNavigation.current === pageNavigation.id
+    )
+      return;
+    if (pageNavigation.commentId && (!commentsLoaded || !pdfFingerprint))
+      return;
+    const frame = requestAnimationFrame(() => {
+      handledPageNavigation.current = pageNavigation.id;
+      if (
+        commentTargets.some(
+          (target) => target.comment.id === pageNavigation.commentId,
+        )
+      )
+        void navigateCommentInPdf(pageNavigation.commentId!);
+      else scrollToPageRef.current?.(pageNavigation.page, pageNavigation.y);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    pageNavigation,
+    numPages,
+    standalonePdfData,
+    commentTargets,
+    commentsLoaded,
+    pdfFingerprint,
+    navigateCommentInPdf,
+  ]);
   const locateSearchComment = useCallback(
     (commentId: string | null, filePath: string) => {
       if (commentId) void navigateCommentInPdf(commentId, filePath);
@@ -998,6 +1020,7 @@ export function PdfPreview({
     () =>
       pdfCommentsVisible &&
       !isolatedSnapshot &&
+      (!reviewer || !!commentScope) &&
       !agentWorkspaceRoot &&
       (isStandalonePdf
         ? !!pdfFingerprint
@@ -1018,6 +1041,8 @@ export function PdfPreview({
     [
       isStandalonePdf,
       isolatedSnapshot,
+      reviewer,
+      commentScope,
       pdfFingerprint,
       agentWorkspaceRoot,
       isCompiling,
@@ -1294,22 +1319,10 @@ export function PdfPreview({
 
   const handleTextSelect = useCallback(
     (selection: PdfTextSelection | null) => {
-      if (pdfAnnotations) {
-        const annotationSelection = selection && {
-          ...selection,
-          clear: () => {
-            selection.clear();
-            setPdfSelection((active) =>
-              active === annotationSelection ? null : active,
-            );
-          },
-        };
-        setPdfSelection(annotationSelection);
-        return;
-      }
       if (isolatedSnapshot) return;
       setPdfSelection(selection);
       setResolvedSource(null);
+      if (guided) return;
       if (selection) {
         const pdf = {
           documentPath: pdfDocumentPath,
@@ -1354,7 +1367,7 @@ export function PdfPreview({
     },
     [
       isolatedSnapshot,
-      pdfAnnotations,
+      guided,
       pdfDocumentPath,
       pdfDocumentKind,
       agentWorkspaceRoot,
@@ -1516,7 +1529,7 @@ export function PdfPreview({
       ...(pdfCommentsVisible &&
       !isolatedSnapshot &&
       !agentWorkspaceRoot &&
-      projectRoot
+      commentScope
         ? [
             {
               id: "comment",
@@ -1534,11 +1547,22 @@ export function PdfPreview({
             },
           ]
         : []),
+      ...(reviewer?.onSendSelection
+        ? [
+            {
+              id: "send-to-chat",
+              label: SEND_TO_CHAT_LABEL,
+              icon: <MessagesSquareIcon className="size-4" />,
+              isAI: false,
+            },
+          ]
+        : []),
     ],
     [
       isolatedSnapshot,
       agentWorkspaceRoot,
-      projectRoot,
+      commentScope,
+      reviewer?.onSendSelection,
       pdfCommentsVisible,
       commentStatus,
       commentReason,
@@ -1604,8 +1628,8 @@ export function PdfPreview({
           draftComment,
         ],
       }));
-      if (projectRoot && draftComment.isEditing)
-        setCommentDraft({ root: projectRoot, filePath }, id, {
+      if (commentScope && draftComment.isEditing)
+        setCommentDraft({ root: commentScope, filePath }, id, {
           comment: draftComment,
           text: "",
         });
@@ -1648,6 +1672,7 @@ export function PdfPreview({
       setProjectComments,
       commentsLoaded,
       activeFile?.relativePath,
+      commentScope,
       projectRoot,
       onRevealSource,
     ],
@@ -1657,21 +1682,16 @@ export function PdfPreview({
     () => previewContainerRef.current,
     activeFile?.id ?? "",
   );
-  // Reviewer projects route comments through their own annotation adapter.
-  const commentTool = pdfAnnotations
-    ? pdfAnnotations.selectionActions.find((action) => action.id === "comment")
-    : pdfToolbarActions.find((action) => action.id === "comment");
+  const commentTool = pdfToolbarActions.find(
+    (action) => action.id === "comment",
+  );
   const addCommentAction = useAppAction(
     {
       id: "add-comment",
       label: commentTool?.label ?? "Comment",
       visible: !!commentTool,
       enabled: !!pdfSelection && !commentTool?.disabled,
-      run: () => {
-        if (!pdfAnnotations) return void handlePdfToolbarAction();
-        if (pdfSelection && commentTool)
-          pdfAnnotations.onSelectionAction(commentTool.id, pdfSelection);
-      },
+      run: () => handlePdfToolbarAction(),
       menu: { group: "Edit", section: 0, order: 0, submenu: "Comments" },
     },
     commentTarget ? "active" : "inactive",
@@ -1841,7 +1861,7 @@ export function PdfPreview({
   );
 
   const navigateCurrentPageToSource = useCallback(async () => {
-    if (isolatedSnapshot || !projectRoot || currentPage < 1) return;
+    if (sourceSyncDisabled || !projectRoot || currentPage < 1) return;
     const requestId = ++scrollSyncRequestIdRef.current;
     sourceScrollSyncRequestIdRef.current += 1;
     const isCurrentContext = captureCompileContext();
@@ -1860,7 +1880,7 @@ export function PdfPreview({
     setResolvedSource(result);
     navigateSynctexResultToSource(result, "locate");
   }, [
-    isolatedSnapshot,
+    sourceSyncDisabled,
     projectRoot,
     currentPage,
     firstPageSize,
@@ -1870,7 +1890,7 @@ export function PdfPreview({
   const navigateSourcePositionToPdf = useCallback(
     async (position: number, animate: boolean, expectedRequestId?: number) => {
       if (
-        isolatedSnapshot ||
+        sourceSyncDisabled ||
         !projectRoot ||
         (expectedRequestId !== undefined &&
           expectedRequestId !== sourceScrollSyncRequestIdRef.current)
@@ -1925,7 +1945,7 @@ export function PdfPreview({
       };
       readingAnchorRef.current?.align(pdf, animate);
     },
-    [isolatedSnapshot, projectRoot],
+    [sourceSyncDisabled, projectRoot],
   );
 
   const navigateEditorToPdf = useCallback(async () => {
@@ -2744,24 +2764,16 @@ export function PdfPreview({
                       ? undefined
                       : () => setPdfCommentFullWidth(!pdfCommentFullWidth)
                   }
-                  context={
-                    isActive ? (pdfAnnotations?.context ?? pdfComments) : null
-                  }
+                  context={isActive ? pdfComments : null}
                   editorVisible={editorVisible}
                   layoutAnimating={layoutAnimating}
-                  actionsFor={pdfAnnotations?.actionsFor ?? commentActions}
+                  actionsFor={commentActions}
                   pdfSource={
-                    isActive && !isolatedSnapshot && !pdfAnnotations
-                      ? standalonePdfData
-                      : null
+                    isActive && !isolatedSnapshot ? standalonePdfData : null
                   }
-                  onResizePdf={pdfAnnotations ? undefined : resizePdfComment}
-                  requestedCommentId={
-                    pdfAnnotations?.navigation?.commentId ?? newCommentId
-                  }
-                  requestRevision={
-                    pdfAnnotations?.navigation?.id ?? commentRequestRevision
-                  }
+                  onResizePdf={resizePdfComment}
+                  requestedCommentId={newCommentId}
+                  requestRevision={commentRequestRevision}
                   centerRequested={centerRequestedComment}
                   onSearchNavigate={locateSearchComment}
                   searchActive={isActive}
@@ -2773,7 +2785,9 @@ export function PdfPreview({
                     layoutAnimating={layoutAnimating}
                     rootFileId={rootId}
                     isolatedSelection={isolatedSnapshot}
-                    documentReloadRevision={isolatedSnapshot ? pdfRevision : 0}
+                    documentReloadRevision={
+                      sourceSyncDisabled ? pdfRevision : 0
+                    }
                     isActive={isActive}
                     searchAvailable={!editorVisible}
                     infoBarProjectKey={
@@ -2785,17 +2799,17 @@ export function PdfPreview({
                     onLoadSuccess={isActive ? handleLoadSuccess : undefined}
                     onScaleChange={isActive ? handleScaleChange : undefined}
                     onTextClick={
-                      isActive && !isolatedSnapshot
+                      isActive && !sourceSyncDisabled
                         ? handleTextClick
                         : undefined
                     }
                     onSynctexClick={
-                      isActive && !isolatedSnapshot
+                      isActive && !sourceSyncDisabled
                         ? handleSynctexClick
                         : undefined
                     }
                     onTextSelect={
-                      isActive && (!isolatedSnapshot || pdfAnnotations)
+                      isActive && !isolatedSnapshot
                         ? handleTextSelect
                         : undefined
                     }
@@ -2811,7 +2825,7 @@ export function PdfPreview({
                       isActive ? handleCurrentPageChange : undefined
                     }
                     onScrollIntent={
-                      isActive && !isolatedSnapshot
+                      isActive && !sourceSyncDisabled
                         ? handlePdfScrollIntent
                         : undefined
                     }
@@ -2819,7 +2833,7 @@ export function PdfPreview({
                       isActive
                         ? (position) => {
                             onReadingPositionChange?.(position);
-                            if (!isolatedSnapshot)
+                            if (!sourceSyncDisabled)
                               handlePdfScrollPositionChange(position);
                           }
                         : undefined
@@ -3545,38 +3559,27 @@ export function PdfPreview({
           filter={commentFilter}
           onFilter={(filter) => saveCommentFilter(panelsProjectKey, filter)}
           onClose={() => setEditorInfoBar(panelsProjectKey, null)}
-          onNavigate={(comment) =>
-            pdfAnnotations?.onNavigateComment
-              ? pdfAnnotations.onNavigateComment(comment.id)
-              : void navigateCommentInPdf(comment.id)
-          }
+          onNavigate={(comment) => void navigateCommentInPdf(comment.id)}
         />
       </ProblemsMotion>
       {toolbarWidthProbes}
       {renderContent()}
       {/* PDF selection toolbar */}
-      {(!isolatedSnapshot || pdfAnnotations) && pdfSelection && (
+      {!isolatedSnapshot && pdfSelection && (
         <SelectionToolbar
           position={pdfSelection.position}
           getAnchor={getPdfToolbarAnchor}
           contextLabel={pdfContextLabel}
-          selectionContext={pdfSelectionContext}
-          actions={pdfAnnotations?.selectionActions ?? pdfToolbarActions}
+          selectionContext={guided ? null : pdfSelectionContext}
+          actions={pdfToolbarActions}
           aiEnabled={aiEnabled}
           commentColorsDisabled={commentTool?.disabled}
-          onHighlight={
-            pdfAnnotations?.onHighlight
-              ? (color) => pdfAnnotations.onHighlight?.(pdfSelection, color)
-              : !pdfAnnotations && commentTool
-                ? handlePdfToolbarAction
-                : undefined
-          }
+          onHighlight={commentTool ? handlePdfToolbarAction : undefined}
           onAction={(id) => {
-            if (pdfAnnotations) {
-              if (
-                pdfAnnotations.onSelectionAction(id, pdfSelection) === "dismiss"
-              )
-                setPdfSelection(null);
+            if (id === "send-to-chat" && reviewer?.onSendSelection) {
+              reviewer.onSendSelection(pdfSelection);
+              pdfSelection.clear();
+              setPdfSelection(null);
             } else {
               addCommentAction.run();
             }

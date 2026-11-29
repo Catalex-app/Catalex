@@ -183,6 +183,14 @@ fn decode(
             .as_array_mut()
             .ok_or("Invalid review points")?
         {
+            if let Some(record) = point.as_object_mut() {
+                record.remove("evidenceIds");
+                if let Some(messages) = record.get_mut("discussion").and_then(Value::as_array_mut) {
+                    for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+                        message.remove("evidenceIds");
+                    }
+                }
+            }
             for field in ["originalText", "proposedText", "finalText"] {
                 if !point[field].is_null() {
                     point[field] = resolve(&point[field], filename, documents)?;

@@ -48,10 +48,8 @@ export interface ReviewPoint {
     at: string;
     role: "human" | "assistant" | "system";
     text: string;
-    evidenceIds: string[];
   }[];
   discussionDraft: string;
-  evidenceIds: string[];
 }
 export interface ReviewDimension {
   id: string;
@@ -71,6 +69,15 @@ export interface ReviewConversation {
   createdAt: string;
   draft: string;
 }
+export interface ReviewSource {
+  id: string;
+  file: string;
+  page: number;
+  quote: string;
+  documentRevision: string;
+  commentId?: string;
+}
+
 export interface ReviewWorkflow {
   version: 1;
   reviewId: string;
@@ -121,7 +128,6 @@ export type ReviewAction =
   | { type: "viewSummary"; view: "writing" | "discussion" }
   | { type: "submitPoint"; pointId: string }
   | { type: "setDiscussionDraft"; pointId: string; text: string }
-  | { type: "attachEvidence"; pointId: string; evidenceIds: string[] }
   | { type: "view"; step: ReviewStep }
   | { type: "addPoint"; step: ReviewStep; text: string }
   | { type: "editPoint"; pointId: string; text: string }

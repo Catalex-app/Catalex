@@ -45,7 +45,7 @@ it("uses the shared agent card, mark, and superscript for assistant annotations"
     to: 4,
     line: 1,
     text: "Review",
-    annotationKind: "assistant",
+    origin: { provider: "codex", sessionId: "review-request" },
   };
   const editor = createView("text", [comment]);
   const card = document.querySelector<HTMLElement>(".cm-inlineCommentCard")!;
@@ -57,7 +57,7 @@ it("uses the shared agent card, mark, and superscript for assistant annotations"
   ).not.toBeNull();
   const next = {
     ...comment,
-    annotationKind: "human" as const,
+    origin: undefined,
   };
   expect(
     new InlineCommentCardWidget(comment, 0).eq(

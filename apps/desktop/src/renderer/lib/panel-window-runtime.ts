@@ -15,13 +15,11 @@ export interface ReviewerPanelSnapshot {
   paper: {
     source: PdfSource;
     filePath: string;
-    annotations: import("@/components/workspace/preview/pdf-preview").PdfAnnotationAdapter;
+    controls: import("@/components/workspace/preview/pdf-preview").ReviewerPdfControls;
+    navigation?: { id: number; page: number; y?: number; commentId?: string };
   } | null;
   workflow: import("@/hooks/use-reviewer-workflow").ReviewerWorkflowController;
-  evidence: import("@/components/reviewer-annotations").ReviewEvidence[];
-  showEvidence: (
-    item: import("@/components/reviewer-annotations").ReviewEvidence,
-  ) => void;
+  showSource: (source: import("./reviewer-workflow").ReviewSource) => void;
 }
 
 export interface PanelWindowSession {

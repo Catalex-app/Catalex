@@ -3,7 +3,6 @@
 mod paths;
 pub(crate) mod pending;
 mod store;
-pub(crate) use store::{read_review_comments, write_review_comments};
 mod text_changes;
 #[cfg(test)]
 pub(crate) use store::{test_read, test_write};
@@ -266,9 +265,7 @@ fn comment_directory(
     service: &crate::host::ServiceContext,
     project_root: &str,
 ) -> Result<PathBuf, String> {
-    let directory = crate::project_storage::resolve_project_storage(service, project_root)?
-        .data_dir
-        .join("comments");
+    let directory = crate::project_storage::project_comment_storage(service, project_root)?;
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     Ok(directory)
 }
@@ -523,16 +520,27 @@ fn apply_patch_with_source(
     agent_create: bool,
     source: Option<&str>,
 ) -> Result<CommentPatch, String> {
+    apply_patch_in_context(root, storage, patch, agent_create, source, false)
+}
+
+fn apply_patch_in_context(
+    root: &Path,
+    storage: &Path,
+    patch: &CommentPatch,
+    agent_create: bool,
+    source: Option<&str>,
+    reviewer: bool,
+) -> Result<CommentPatch, String> {
     paths::recover_pending(root, storage)?;
     store::transaction(storage, |db| {
         let sides = identity::load_for_write_on(root, storage, db, [(patch.file_path.clone(), Some(patch.id.clone()))])?;
-        apply_patch_on(root, db, patch, agent_create, source, sides)
+        apply_patch_on(root, db, patch, agent_create, source, sides, reviewer)
     })
 }
 
 fn apply_patch_on(
     root: &Path, db: &store::Connection, patch: &CommentPatch, agent_create: bool,
-    source: Option<&str>, sides: [AuthorSnapshot; 2],
+    source: Option<&str>, sides: [AuthorSnapshot; 2], reviewer: bool,
 ) -> Result<CommentPatch, String> {
     let mut patch = patch.clone();
     // Resolve queued writes by comment ID after a filesystem rename.
@@ -570,6 +578,7 @@ fn apply_patch_on(
         agent_create,
         source.zip(hash.as_deref()),
         None,
+        reviewer,
     )?;
     if change.before != change.after {
         identity::remember(root, &mut snapshot, &change.file_path);
@@ -587,6 +596,7 @@ fn apply_patch_to_snapshot(
     agent_create: bool,
     source: Option<(&str, &str)>,
     known_index: Option<usize>,
+    reviewer: bool,
 ) -> Result<CommentPatch, String> {
     if source.is_some_and(|(text, _)| text.len() as u64 > MAX_BYTES) { return Err("Comment source exceeds storage limit".into()); }
     if let Some(pdf) = patch.after.as_ref().and_then(|comment| comment.pdf.as_ref()) {
@@ -635,7 +645,7 @@ fn apply_patch_to_snapshot(
             comment.number = Some(snapshot.counter);
         }
     }
-    let disk_source = if before.is_none() && source.is_none() {
+    let disk_source = if !reviewer && before.is_none() && source.is_none() {
         read_document(root, &relative_path(&patch.file_path)?).ok()
     } else {
         None
@@ -698,6 +708,9 @@ pub async fn read_project_comments(
 
 // Call while holding the comment gate; use the same lock order as agent acceptance.
 fn checkpoint_comments(service: &crate::host::ServiceContext, project: &str, message: String) -> Result<(), String> {
+    if service.reviewer_chat_storage.is_some() {
+        return Ok(());
+    }
     let lock = crate::agent_workspace::project_apply_lock(project)?;
     let _project = lock.lock().map_err(|_| "Project lock unavailable")?;
     let paths = crate::project_storage::resolve_project_storage(service, project)?;
@@ -745,6 +758,18 @@ pub async fn update_project_comment(
     save_project_comment(window, project_root, patch, None).await
 }
 
+fn validate_reviewer_patch(window: &WindowContext, patch: &CommentPatch, source: bool) -> Result<(), String> {
+    if window.service.reviewer_chat_storage.is_some() {
+        crate::reviewer_pdf::relative_pdf(&patch.file_path)?;
+        if source || patch.after.as_ref().is_some_and(|comment|
+            comment.pdf.is_none() || comment.proposal.is_some() || comment.anchor_revision.is_some())
+        {
+            return Err("Reviewer comments require a standalone PDF anchor".into());
+        }
+    }
+    Ok(())
+}
+
 async fn save_project_comment(window: WindowContext, project_root: String, patch: CommentPatch, source: Option<String>) -> Result<CommentPatch, String> {
     let guard = window.service.comments.lock_project(&project_root).await?;
     tokio::task::spawn_blocking(move || {
@@ -753,8 +778,9 @@ async fn save_project_comment(window: WindowContext, project_root: String, patch
         let _guard = guard;
         let storage = comment_directory(&window.service, &project_root)?;
         let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-        let first = first_comment(&root, &storage, &patch)?;
-        let change = apply_patch_with_source(&root, &storage, &patch, false, source.as_deref())?;
+        validate_reviewer_patch(&window, &patch, source.is_some())?;
+        let first = window.service.reviewer_chat_storage.is_none() && first_comment(&root, &storage, &patch)?;
+        let change = apply_patch_in_context(&root, &storage, &patch, false, source.as_deref(), window.service.reviewer_chat_storage.is_some())?;
         checkpoint_first_comment(&window, &project_root, &change.file_path, first, false);
         let _ = window.service.emit("catalex-comments-changed", json!({"projectRoot":project_root,"patch":change}));
         Ok(change)
@@ -916,6 +942,7 @@ fn apply_anchor_batch_on(root: &Path, storage: &Path, db: &store::Connection, pa
             false,
             Some((source, &hash)),
             location.map(|(_, index)| *index),
+            false,
         )?;
         if change.before != change.after {
             changed_paths.insert((agent, change.file_path.clone()));
@@ -943,6 +970,9 @@ pub async fn update_project_comment_anchors(
     let _guard = window.service.comments.lock_project(&project_root).await?;
     let storage = comment_directory(&window.service, &project_root)?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
+    if window.service.reviewer_chat_storage.is_some() {
+        return Err("Reviewer comments do not support source anchors".into());
+    }
     let result =
         tokio::task::spawn_blocking(move || { let _guard = _guard; apply_anchor_batch(&root, &storage, &patches, &source) })
             .await
@@ -1001,6 +1031,7 @@ pub async fn replay_project_comment(
     let _guard = window.service.comments.lock_project(&project_root).await?;
     let storage = comment_directory(&window.service, &project_root)?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
+    validate_reviewer_patch(&window, &patch, false)?;
     let change = replay_patch(&root, &storage, patch)?;
     if let Err(error) = window.service.emit(
         "catalex-comments-changed",
@@ -1309,6 +1340,7 @@ fn manage_comment_on(root: &Path, storage: &Path, db: &store::Connection, sessio
         false,
         None,
         sides,
+        false,
     )?;
     Ok((
         json!({"status":match tool {"edit_comment" => "edited", "resolve_comment" if input.resolved == Some(false) => "reopened", "resolve_comment" => "resolved", _ => "deleted"},
@@ -1787,6 +1819,158 @@ pub async fn create_agent_comment(
     Ok(json!({"status":"created","filePath":input.file_path,"comment":change.after}))
 }
 
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceLocation {
+    id: String,
+    regions: Vec<PdfCommentRegion>,
+}
+
+// Source identities and provenance come from the saved Guided reply. The
+// renderer contributes page geometry from the PDF it located the quote in.
+pub(crate) async fn locate_exchange_sources(
+    service: &crate::host::ServiceContext,
+    project_root: String,
+    request_id: String,
+    locations: Vec<SourceLocation>,
+) -> Result<crate::reviewer_workflow::Workflow, String> {
+    if service.reviewer_chat_storage.is_none() {
+        return Err("Source comments require a registered review".into());
+    }
+    let guard = service.comments.lock_project(&project_root).await?;
+    let service = service.clone();
+    tokio::task::spawn_blocking(move || {
+        use crate::reviewer_workflow::{self, ExchangeSource};
+        let _guard = guard;
+        let storage = comment_directory(&service, &project_root)?;
+        let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
+        let mut patches = Vec::new();
+        let workflow = reviewer_workflow::edit_exchange_sources(&service, |events| {
+            let read_sources = |event: &reviewer_workflow::Event| {
+                serde_json::from_value::<Vec<ExchangeSource>>(event.detail["sources"].clone())
+                    .unwrap_or_default()
+            };
+            let index = events
+                .iter()
+                .position(|e| {
+                    e.kind == "agentExchange" && e.detail["requestId"].as_str() == Some(&request_id)
+                })
+                .ok_or("Guided reply could not be found")?;
+            let mut sources = read_sources(&events[index]);
+            let origin: AgentOrigin =
+                serde_json::from_value(events[index].detail["sourceOrigin"].clone())
+                    .map_err(|e| format!("Invalid Guided request provenance: {e}"))?;
+            let previous: Vec<_> = events
+                .iter()
+                .filter(|e| e.kind == "agentExchange")
+                .flat_map(read_sources)
+                .collect();
+            let created_at = events[index].at.clone();
+            let mut changed = false;
+            store::transaction(&storage, |db| {
+                for location in locations {
+                    let source = sources
+                        .iter_mut()
+                        .find(|source| source.id == location.id)
+                        .ok_or("Source does not belong to the Guided reply")?;
+                    if source.comment_id.is_some() {
+                        continue;
+                    }
+                    if location
+                        .regions
+                        .iter()
+                        .any(|region| region.page != source.page)
+                    {
+                        return Err("Source geometry must use the cited page".into());
+                    }
+                    let quote =
+                        |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let quoted = quote(&source.quote);
+                    let prior_ids: std::collections::BTreeSet<_> = previous
+                        .iter()
+                        .filter(|prior| {
+                            prior.file == source.file
+                                && prior.page == source.page
+                                && prior.document_revision == source.document_revision
+                                && quote(&prior.quote) == quoted
+                        })
+                        .filter_map(|prior| prior.comment_id.as_deref())
+                        .collect();
+                    let sides = identity::load_for_write_on(
+                        &root,
+                        &storage,
+                        db,
+                        [(source.file.clone(), None)],
+                    )?;
+                    if let Some(comment) = sides[1]
+                        .files
+                        .get(&source.file)
+                        .into_iter()
+                        .flatten()
+                        .find(|comment| {
+                            comment.id == source.id
+                                || prior_ids.contains(comment.id.as_str())
+                                || comment.pdf.as_ref().is_some_and(|pdf| {
+                                    pdf.fingerprint == source.document_revision
+                                        && comment.line == source.page
+                                        && quote(&pdf.text) == quoted
+                                })
+                        })
+                    {
+                        source.comment_id = Some(comment.id.clone());
+                        changed = true;
+                        continue;
+                    }
+                    let patch = CommentPatch {
+                        file_path: source.file.clone(),
+                        id: source.id.clone(),
+                        before: None,
+                        after: Some(Comment {
+                            pdf: Some(PdfCommentAnchor {
+                                fingerprint: source.document_revision.clone(),
+                                text: source.quote.clone(),
+                                regions: location.regions,
+                            }),
+                            id: source.id.clone(),
+                            number: None,
+                            anchor_revision: None,
+                            position_reset: false,
+                            removed_anchor: None,
+                            from: source.page,
+                            to: source.page + 1,
+                            line: source.page,
+                            text: source.quote.clone(),
+                            color: None,
+                            created_at: Some(created_at.clone()),
+                            resolved: false,
+                            proposal: None,
+                            origin: Some(origin.clone()),
+                        }),
+                    };
+                    let change = apply_patch_on(&root, db, &patch, true, None, sides, true)?;
+                    source.comment_id = Some(change.id.clone());
+                    patches.push(change);
+                    changed = true;
+                }
+                Ok(())
+            })?;
+            if changed {
+                events[index].detail["sources"] = json!(sources);
+            }
+            Ok(changed)
+        })?;
+        if let Some(first) = patches.first() {
+            let _ = service.emit(
+                "catalex-comments-changed",
+                json!({"projectRoot":project_root,"patch":first,"patches":patches}),
+            );
+        }
+        Ok(workflow)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
 fn list_comments_input() -> Value {
     json!({"type": "object", "properties": {"filePath": {"type": "string", "description": "Project-relative source document path. Omit to list the whole project."}}, "additionalProperties": false})

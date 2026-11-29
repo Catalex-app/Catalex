@@ -72,6 +72,9 @@ const rpc = async (page, command, args = {}) => {
   return reply.result;
 };
 const state = () => rpc(reviewer, "reviewer_workflow_load");
+const comments = () =>
+  rpc(reviewer, "read_project_comments", { projectRoot: source });
+const allNotes = (files) => Object.values(files).flat();
 const point = (workflow, step) =>
   workflow.steps
     .find((item) => item.id === step)
@@ -451,7 +454,7 @@ try {
       await closed;
       if (label === "PDF") {
         assert.ok(
-          (await rpc(reviewer, "reviewer_evidence_load")).anchors.some(
+          allNotes(await comments()).some(
             (anchor) => anchor.text === "Note entered from the PDF pop-out.",
           ),
         );
@@ -713,31 +716,52 @@ try {
     const summary = point(await state(), "summary");
     assert.equal(summary.originalText, originalSummary);
     assert.equal(summary.finalText, rewrittenSummary);
-    assert.equal(summary.evidenceIds.length, 1);
-    let evidence = await rpc(reviewer, "reviewer_evidence_load");
-    const summaryEvidence = evidence.anchors.find(
-      (anchor) => anchor.id === summary.evidenceIds[0],
-    );
-    assert.ok(summaryEvidence);
-    assert.equal(summaryEvidence.kind, "assistant");
-    assert.ok(summaryEvidence.quote.length >= 20);
+    const summarySource = (await state()).events
+      .filter(
+        (event) => event.kind === "agentExchange" && event.step === "summary",
+      )
+      .flatMap((event) => event.detail.sources ?? [])
+      .find((source) => source.commentId);
+    assert.ok(summarySource);
+    assert.ok(summarySource.quote.length >= 20);
     await reviewer
       .locator("[data-chat-messages]")
       .getByRole("button", {
-        name: `Show selection PDF p.${summaryEvidence.page} · @${summaryEvidence.filePath} · `,
+        name: `Show selection PDF p.${summarySource.page} · @${summarySource.file} · `,
       })
       .last()
       .click();
-    await waitFor(
-      async () =>
-        (await rpc(reviewer, "reviewer_evidence_load")).anchors.find(
-          (anchor) => anchor.id === summaryEvidence.id,
-        ).rects.length > 0,
-      "exact citation geometry",
-    );
+    await waitFor(async () => {
+      const comment = (await comments())[summarySource.file]?.find(
+        (note) => note.id === summarySource.commentId,
+      );
+      return comment?.origin && comment.pdf.regions.length > 0;
+    }, "exact citation geometry and agent provenance");
     await reviewer.screenshot({
       path: path.join(output, "summary-evidence.png"),
     });
+    const citationCard = reviewer.getByRole("dialog", {
+      name: "PDF comment",
+      exact: true,
+    });
+    await citationCard
+      .getByRole("button", { name: "Delete comment", exact: true })
+      .click();
+    await citationCard
+      .getByRole("button", { name: "Confirm delete comment", exact: true })
+      .click();
+    await waitFor(
+      async () =>
+        !allNotes(await comments()).some(
+          (note) => note.id === summarySource.commentId,
+        ),
+      "ordinary agent comment deletion",
+    );
+    assert.ok(
+      (await state()).events.some((event) =>
+        event.detail.sources?.some((source) => source.id === summarySource.id),
+      ),
+    );
     await displayChat("Collapsed");
     await reviewer.locator("[data-chat-composer-mini]").waitFor();
     const miniBar = reviewer.locator("[data-mini-chat-bar]");
@@ -841,7 +865,7 @@ try {
         exchange.pointId === null &&
         exchange.detail.proposedText === null &&
         exchange.detail.points.length === 0 &&
-        exchange.detail.evidenceIds.length === 1 &&
+        exchange.detail.sources.length === 1 &&
         exchange.detail.droppedEvidence === 1
       );
     }, "stage discussion of a resolved summary");
@@ -1157,7 +1181,7 @@ try {
       ),
     );
     assert.ok(generated.trace.includes("KeptOriginal"));
-    assert.ok(generated.trace.includes(summary.evidenceIds[0]));
+    assert.ok(generated.trace.includes(summarySource.id));
     assert.ok(!generated.trace.includes("UNSENT PRIVATE DRAFT"));
 
     const edited = `${generated.review}\n\nHuman final edit survives restart.\n`;
@@ -1173,17 +1197,35 @@ try {
       "edited review save",
     );
     const savedWorkflow = await state();
-    const reviewDirectory = path.join(
+    const reviewerProjectDirectory = path.join(
       profile,
       "data/projects",
       savedWorkflow.reviewerProjectId,
+    );
+    const reviewDirectory = path.join(
+      reviewerProjectDirectory,
       "reviews",
       savedWorkflow.reviewId,
     );
+    assert.ok(
+      (
+        await fs.stat(
+          path.join(reviewerProjectDirectory, "comments/comments.polodb"),
+        )
+      ).isDirectory(),
+    );
+    await assert.rejects(fs.stat(path.join(reviewDirectory, "comments")), {
+      code: "ENOENT",
+    });
     const diskWorkflow = JSON.parse(
       await fs.readFile(path.join(reviewDirectory, "workflow.json"), "utf8"),
     );
     assert.equal(diskWorkflow.version, 2);
+    assert.ok(
+      diskWorkflow.events.some((event) =>
+        event.detail.sources?.some((source) => source.id === summarySource.id),
+      ),
+    );
     assert.equal(
       diskWorkflow.steps[0].points[0].originalText.document,
       "summary.md",
@@ -1244,7 +1286,7 @@ try {
     });
     const beforeRestart = await state();
     assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
-    evidence = await rpc(reviewer, "reviewer_evidence_load");
+    const beforeComments = await comments();
     const callsBeforeRestart = await fs.readFile(fixtureLog, "utf8");
     const turns = callsBeforeRestart
       .trim()
@@ -1268,10 +1310,7 @@ try {
       "half",
       "The saved drawer size is restored when returning to a prompted stage",
     );
-    assert.deepEqual(
-      (await rpc(reviewer, "reviewer_evidence_load")).anchors,
-      evidence.anchors,
-    );
+    assert.deepEqual(await comments(), beforeComments);
     assert.equal(
       await fs.readFile(fixtureLog, "utf8"),
       callsBeforeRestart,

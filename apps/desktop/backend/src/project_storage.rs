@@ -95,6 +95,33 @@ pub(crate) fn project_session_storage(
     resolve_project_storage(app, project_root).map(|paths| (paths.project_id, paths.sessions_dir))
 }
 
+pub(crate) fn project_comment_storage(
+    app: &ServiceContext,
+    project_root: &str,
+) -> Result<PathBuf, String> {
+    if app.reviewer_chat_storage.is_some() {
+        let (project_id, _) = project_session_storage(app, project_root)?;
+        let review = app.data_dir.parent().ok_or("Missing review storage")?;
+        let reviews = review.parent().ok_or("Missing review collection")?;
+        let reviewer_project = reviews.parent().ok_or("Missing reviewer project storage")?;
+        if reviewer_project.file_name() != Some(std::ffi::OsStr::new(&project_id))
+            || reviews.file_name() != Some(std::ffi::OsStr::new("reviews"))
+        {
+            return Err("Reviewer comment storage must use its registered directories".into());
+        }
+        let comments = reviewer_project.join("comments");
+        for directory in [reviewer_project, reviews, review, comments.as_path()] {
+            match fs::symlink_metadata(directory) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == ErrorKind::NotFound && directory == comments => {}
+                _ => return Err("Reviewer comment storage must use its registered directories".into()),
+            }
+        }
+        return Ok(comments);
+    }
+    Ok(resolve_project_storage(app, project_root)?.data_dir.join("comments"))
+}
+
 pub fn resolve_project_storage_for_role(
     app: &ServiceContext,
     project_root: &str,

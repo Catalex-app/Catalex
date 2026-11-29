@@ -1,7 +1,6 @@
 import { emit } from "@/lib/desktop/event";
 import type { ReviewerContext } from "@/hooks/use-reviewer-workflow";
 import { REVIEW_GUIDANCE_STAGES } from "../../../reviewer-guidance";
-import type { ReviewEvidence } from "@/components/reviewer-annotations";
 import type { ReviewPaper } from "@/lib/reviewer-evidence";
 import {
   REVIEW_STEPS,
@@ -12,6 +11,7 @@ import {
   type ReviewAction,
   type ReviewPoint,
   type ReviewStep,
+  type ReviewSource,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
 
@@ -113,7 +113,6 @@ export function createReviewerWorkflowFixture({
           finalText: text,
           discussion: [],
           discussionDraft: "",
-          evidenceIds: [],
         },
       ];
       initial.events.push({
@@ -129,7 +128,6 @@ export function createReviewerWorkflowFixture({
           task: `Check my ${label.toLowerCase()} against the paper.`,
           response: data.points[0].aiResponse,
           error: null,
-          evidenceIds: [],
         },
       });
     }
@@ -231,7 +229,6 @@ export function createReviewerWorkflowFixture({
       finalText: null,
       discussion: [],
       discussionDraft: "",
-      evidenceIds: [],
     };
     const data = state.steps.find((item) => item.id === step)!;
     if (data.points.some(isListedPoint))
@@ -334,7 +331,6 @@ export function createReviewerWorkflowFixture({
             at: new Date().toISOString(),
             role: "human",
             text: point.originalText,
-            evidenceIds: [],
           });
           point.revision++;
         }
@@ -342,9 +338,6 @@ export function createReviewerWorkflowFixture({
       }
       case "setDiscussionDraft":
         find(action.pointId).discussionDraft = action.text;
-        break;
-      case "attachEvidence":
-        find(action.pointId).evidenceIds.push(...action.evidenceIds);
         break;
       case "view": {
         state.viewingStep = action.step;
@@ -390,7 +383,6 @@ export function createReviewerWorkflowFixture({
           at: new Date().toISOString(),
           role: "human",
           text: action.text,
-          evidenceIds: [],
         });
         point.revision++;
         point.status = "discussing";
@@ -524,9 +516,6 @@ export function createReviewerWorkflowFixture({
       paperFiles: ReviewPaper[];
       contexts?: ReviewerContext[];
     },
-    addEvidence: (
-      anchor: Omit<ReviewEvidence, "id" | "createdAt" | "updatedAt">,
-    ) => string,
   ) => {
     const point = args.pointId ? find(args.pointId) : undefined;
     const step = args.step ?? state.viewingStep;
@@ -598,24 +587,27 @@ export function createReviewerWorkflowFixture({
       points: [] as string[],
       evidence: [] as { file: string; page: number; quote: string }[],
     };
-    const evidenceIds: string[] = [];
+    const sources: ReviewSource[] = [];
     const cite = (paper: ReviewPaper) => {
       const quote = "Your abstract here.";
       const page = paper.pages.find(({ text }) => text.includes(quote));
       if (!page) throw new Error("The fixture source must be in the PDF");
       result.evidence.push({ file: paper.file, page: page.page, quote });
-      evidenceIds.push(
-        addEvidence({
+      sources.push({
+        id: crypto.randomUUID(),
+        documentRevision: paper.documentRevision,
+        file: paper.file,
+        page: page.page,
+        quote,
+      });
+      if (new URLSearchParams(window.location.search).has("unlocatedSource"))
+        sources.push({
+          id: crypto.randomUUID(),
           documentRevision: paper.documentRevision,
-          filePath: paper.file,
+          file: paper.file,
           page: page.page,
-          quote,
-          rects: [],
-          kind: "assistant",
-          text: "",
-          pointId: point?.id ?? null,
-        }),
-      );
+          quote: "A passage without matching glyphs.",
+        });
     };
     const record = () =>
       event(
@@ -628,7 +620,7 @@ export function createReviewerWorkflowFixture({
           response: result.response,
           proposedText: result.proposedText,
           points: result.points,
-          evidenceIds,
+          sources,
           error: null,
         },
         args.pointId,
@@ -690,13 +682,11 @@ export function createReviewerWorkflowFixture({
       point.status = "aiResponded";
       point.finalText = null;
       point.revision++;
-      point.evidenceIds = [...new Set([...point.evidenceIds, ...evidenceIds])];
       point.discussion.push({
         id: crypto.randomUUID(),
         at: new Date().toISOString(),
         role: "assistant",
         text: result.response,
-        evidenceIds,
       });
     }
     record();
@@ -705,12 +695,28 @@ export function createReviewerWorkflowFixture({
     finishSummary();
     unlockSteps();
     state.revision++;
-    return { requestId: args.requestId, workflow: save(), result, evidenceIds };
+    return { requestId: args.requestId, workflow: save(), result, sources };
+  };
+  const linkSourceComments = (
+    requestId: string,
+    links: Map<string, string>,
+  ) => {
+    const detail = state.events.find(
+      (event) =>
+        event.kind === "agentExchange" &&
+        (event.detail as { requestId: string }).requestId === requestId,
+    )?.detail as { sources: ReviewSource[] } | undefined;
+    for (const source of detail?.sources ?? []) {
+      const id = links.get(source.id);
+      if (id) source.commentId = id;
+    }
+    return save();
   };
   return {
     load: clone,
     update,
     agent,
+    linkSourceComments,
     setMainPdf: (file: string) => {
       state.mainPdf = file;
     },
