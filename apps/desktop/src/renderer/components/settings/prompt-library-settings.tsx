@@ -45,8 +45,7 @@ import { SettingsSwitch } from "./settings-switch";
 
 const ICONS_PER_PAGE = 36;
 
-export function PromptLibrarySettings() {
-  const [mode, setMode] = useState<PromptMode>("author");
+export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
   const prompts = usePromptLibrary(mode);
   const save = (prompt: LibraryPrompt) =>
     void updatePromptLibrary(mode, { id: prompt.id, enabled: prompt.enabled });
@@ -102,20 +101,6 @@ export function PromptLibrarySettings() {
 
   return (
     <div data-settings-row-id="agent-prompt-library" className="scroll-mt-4">
-      <SettingsRow title="Prompt mode">
-        <SettingsDropdown
-          ariaLabel="Prompt mode"
-          value={mode}
-          onChange={(value) => {
-            setMode(value as PromptMode);
-            setDraft(null);
-          }}
-          options={[
-            { value: "author", label: "Author" },
-            { value: "reviewer", label: "Reviewer" },
-          ]}
-        />
-      </SettingsRow>
       <SettingsGroup
         title="Prompt Library"
         titleAction={

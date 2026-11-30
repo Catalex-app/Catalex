@@ -351,12 +351,12 @@ material makes generated outputs stale without deleting later work or history.
 Each point retains the human original, proposed wording, conversation and
 resolution. Accept adopts the proposal, Keep Original preserves the
 human text verbatim, and Discuss continues the saved conversation. Find gaps
-suggestions stay in their conversation. The Guided assistant acts as a
+suggestions stay in their conversation. The Reviewer assistant acts as a
 second reader and tests the review for omissions, misreadings, overstatements
 and unsupported claims. It leads with its strongest concern and grounds each
 factual challenge in an exact sentence from a file under review with its path
-and one-based page number. A `noChanges` reply briefly explains what the assistant
-checked and leaves the point awaiting the reviewer's **Mark done** decision. Previously
+and one-based page number. A Guided `noChanges` reply briefly explains what the
+assistant checked and leaves the point awaiting the reviewer's **Mark done** decision. Previously
 saved `autoApproved` points still count as resolved. Exact copies of earlier
 bundled reviewer prompts refresh to these instructions. Custom reviewer and
 author prompts are preserved.
@@ -392,9 +392,11 @@ hint and `optional` identifies stages that may be left empty. `requires` lists
 the stages that must be complete for the initial unlock. Opening, editing and
 requesting assistance require the target stage to be unlocked.
 
-Guided requests append the current stage's `instructions`, when present, before
-the response protocol. Each stage's `prompts` list contains the built-in prompts
-available there. A prompt's `id` identifies saved preferences, `title` and
+Guided requests begin with the Reviewer Global Instructions, then append the
+current stage's `instructions` when present, followed by the fixed reply format.
+The fixed format includes the critique, discussion, suggestion and citation rules.
+Each stage's `prompts` list contains the built-in prompts available there.
+A prompt's `id` identifies saved preferences, `title` and
 `icon` identify it in the UI, `prompt` supplies its text, and `action` routes
 its behavior. Prompts shared by several stages use the same ID in each stage.
 
@@ -522,9 +524,12 @@ open.
 Reviewer chats are offered only the tools whose `ToolDef` sets `reviewer`
 (`read_pdf`, `ask_user`, `list_comments`). The MCP catalog, dispatch guard and
 the Claude and Codex permission lists all derive from that flag. Settings →
-Agent → App instructions has an Author/Reviewer picker; Reviewer shows the
-session text Freeform chats receive and the response format Guided requests
-append after the Reviewer instructions.
+Agent → App instructions has an Author/Reviewer picker that also selects the
+editable Global Instructions. Reviewer shows the Freeform role text and the fixed
+Guided reply format. Reviewer Global Instructions default to the second-reader
+stance. Guided uses the current text on every request. Claude, Codex and Pi Freeform
+receive the selected role’s Global Instructions after the role session text on the
+first turn of a new provider session. Resumed provider sessions keep their history.
 
 ### Catalex 0.4.0
 

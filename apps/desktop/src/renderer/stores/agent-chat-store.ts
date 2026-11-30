@@ -2551,7 +2551,9 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Instruction edits affect new sessions, never an existing conversation.
     const providerSessionId =
       selectedProvider === "codex" ? codexThreadId : sessionId;
-    const globalPrompt = settings.globalAgentPrompt.trim();
+    const globalPrompt = (
+      isReviewer ? settings.reviewerAgentPrompt : settings.globalAgentPrompt
+    ).trim();
     if (!providerSessionId && globalPrompt) {
       prompt = [
         "[Agent instructions]",

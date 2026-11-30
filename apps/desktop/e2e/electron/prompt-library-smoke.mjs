@@ -92,8 +92,10 @@ try {
       });
     const expected = await saved(main);
     const reviewerBefore = await saved(main, "reviewer");
-    await editor.getByRole("combobox", { name: "Prompt mode" }).click();
-    await editor.getByRole("option", { name: "Reviewer", exact: true }).click();
+    await editor
+      .getByRole("tablist", { name: "Instructions role" })
+      .getByRole("tab", { name: "Reviewer", exact: true })
+      .click();
     await library.getByRole("switch", { name: "Enable Find gaps" }).click();
     await expect
       .poll(
@@ -169,8 +171,10 @@ try {
       .toMatchObject({ id: "review-and-comment", enabled: false });
     const expected = await saved(main);
     const reviewerBefore = await saved(main, "reviewer");
-    await editor.getByRole("combobox", { name: "Prompt mode" }).click();
-    await editor.getByRole("option", { name: "Reviewer", exact: true }).click();
+    await editor
+      .getByRole("tablist", { name: "Instructions role" })
+      .getByRole("tab", { name: "Reviewer", exact: true })
+      .click();
     await library.getByRole("switch", { name: "Enable Find gaps" }).click();
     await expect
       .poll(

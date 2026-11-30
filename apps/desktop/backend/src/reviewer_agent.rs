@@ -211,8 +211,12 @@ pub(crate) const RESPONSE_PROTOCOL: &str = r#"Return exactly one JSON object wit
 {"response":"concise feedback","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[]}
 Put references only in response. Copy passages exactly from the supplied paperFiles pages and use the file path exactly as supplied. Follow JSON string escaping for the response field."#;
 
+const GUIDED_REPLY_MECHANICS: &str = "Use only the supplied paper pages. You have no tools.
+For critique and discussion, address the specified point, or the reviewer's message when no point is given. Check it against the paper first: is it accurate, is it complete, does it claim more than the paper supports, and does the paper contain counter-evidence the reviewer has not addressed? When you find a problem, explain it and cite it after the final punctuation of the supporting sentence in response, and use verdict=changesSuggested. Do not rewrite the reviewer's text: keep proposedText=null unless the reviewer's message explicitly asks you to reword, rewrite or suggest wording. When they ask, proposedText is the complete replacement for that point, written as the reviewer's own review text, in their voice and keeping their position. It must not contain your commentary, questions to the reviewer, or notes about what you changed; put those in response. If, after a real check, nothing needs to change, say in one or two sentences what you checked and that it holds, and use verdict=noChanges, proposedText=null, points=[], and no references. Never use noChanges while raising a concern. Use verdict=answer for a reply that neither raises a concern nor confirms the wording. Your agreement does not settle a point; the reviewer decides.
+For suggestion identify up to three missing points for this stage without repeating what the reviewer already wrote. Put each in points as one or two sentences, with verdict=changesSuggested, and say in response why they matter. They are suggestions for the reviewer to consider and write in their own words; they are not added to the review. Empty points is valid when nothing is missing.";
+
 pub(crate) fn guided_response_protocol() -> String {
-    format!("{RESPONSE_PROTOCOL}\n{}", crate::agent_prompt::REFERENCE_RULE)
+    format!("{RESPONSE_PROTOCOL}\n\n{GUIDED_REPLY_MECHANICS}\n\n{}", crate::agent_prompt::REFERENCE_RULE)
 }
 
 fn system_prompt(request: &Request, step: Step) -> String {
@@ -1549,6 +1553,26 @@ mod tests {
         assert!(validate_request(&request, &workflow)
             .unwrap_err()
             .contains("instructions"));
+    }
+
+    #[test]
+    fn reviewer_stance_precedes_stage_guidance_and_fixed_guided_mechanics() {
+        let reviewer_prompt = "Act as a second reader. Challenge claims with evidence.";
+        let (_dir, _window, mut request, workflow) = fixture();
+        request.reviewer_prompt = reviewer_prompt.into();
+        let step = validate_request(&request, &workflow).unwrap();
+        let prompt = system_prompt(&request, step);
+        assert_eq!(
+            prompt,
+            format!(
+                "{reviewer_prompt}\n\n{}\n\n{RESPONSE_PROTOCOL}\n\n{GUIDED_REPLY_MECHANICS}\n\n{}",
+                step.instructions(),
+                crate::agent_prompt::REFERENCE_RULE
+            )
+        );
+        for instruction in GUIDED_REPLY_MECHANICS.lines() {
+            assert_eq!(prompt.matches(instruction).count(), 1);
+        }
     }
 
     #[test]

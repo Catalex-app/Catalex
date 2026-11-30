@@ -2045,6 +2045,7 @@ describe("Multi-tab merge triggers", () => {
       useAgentChatStore.getState().setProvider(provider);
       useSettingsStore.setState({
         globalAgentPrompt: "Keep theorem labels stable.",
+        reviewerAgentPrompt: "Read the results closely.",
         ...{ useGlobalAgentPrompt: false },
       });
       await useAgentChatStore.getState().sendPrompt("First ask");
@@ -2096,6 +2097,54 @@ describe("Multi-tab merge triggers", () => {
         expect.objectContaining({
           prompt: expect.stringContaining("[Global]\nChanged instructions."),
         }),
+      );
+    });
+
+    it.each([
+      "claude",
+      "codex",
+      "pi",
+    ] as const)("sends Reviewer Global Instructions only on the first %s turn", async (provider) => {
+      vi.mocked(useDocumentStore.getState).mockReturnValue({
+        ...useDocumentStore.getState(),
+        projectRole: "reviewer",
+      });
+      useAgentChatStore.getState().setProvider(provider);
+      useSettingsStore.setState({
+        globalAgentPrompt: "Author only.",
+        reviewerAgentPrompt: "Read the results closely.",
+      });
+      const roleText =
+        "You are helping review this project. Read the project files as needed and discuss your findings in chat. Do not make changes.";
+      await useAgentChatStore.getState().sendPrompt("First ask");
+      expect(invoke).toHaveBeenCalledWith(
+        `execute_${provider}_code`,
+        expect.objectContaining({
+          prompt: `${roleText}\n\n[Agent instructions]\n\n[Global]\nRead the results closely.\n\n[User/context prompt]\n\nFirst ask`,
+        }),
+      );
+
+      useAgentChatStore
+        .getState()
+        ._setSessionId("tab-default", "native-session");
+      useAgentChatStore.getState()._setStreaming("tab-default", false);
+      useAgentChatStore.getState()._markProviderSynced("tab-default", provider);
+      useSettingsStore.setState({
+        reviewerAgentPrompt: "Updated instructions.",
+      });
+      await useAgentChatStore.getState().sendPrompt("Follow-up");
+      expect(invoke).toHaveBeenCalledWith(
+        `resume_${provider}_code`,
+        expect.objectContaining({ prompt: `${roleText}\n\nFollow-up` }),
+      );
+
+      useAgentChatStore.getState()._setStreaming("tab-default", false);
+      useAgentChatStore.getState().createTab();
+      useSettingsStore.setState({ reviewerAgentPrompt: "" });
+      await useAgentChatStore.getState().sendPrompt("New chat");
+      expect(invoke).toHaveBeenCalledWith(
+        `execute_${provider}_code`,
+        expect.objectContaining({ prompt: `${roleText}\n\nNew chat` }),
       );
     });
 

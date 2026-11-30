@@ -300,18 +300,21 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await text.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/app-instructions-open.png" });
 
-  const role = row.getByRole("combobox", { name: "App instructions role" });
-  await expect(role).toContainText("Author");
-  await role.click();
-  await page.getByRole("option", { name: "Reviewer", exact: true }).click();
+  const roles = page.getByRole("tablist", { name: "Instructions role" });
+  const author = roles.getByRole("tab", { name: "Author" });
+  const reviewer = roles.getByRole("tab", { name: "Reviewer" });
+  await expect(author).toHaveAttribute("aria-selected", "true");
+  await author.press("ArrowRight");
+  await expect(reviewer).toBeFocused();
+  await expect(reviewer).toHaveAttribute("aria-selected", "true");
   await expect(text).toHaveValue(
     /^Demo Reviewer app instructions for claude\./,
   );
   await page.screenshot({
     path: "test-results/app-instructions-reviewer.png",
   });
-  await role.click();
-  await page.getByRole("option", { name: "Author", exact: true }).click();
+  await reviewer.press("Home");
+  await expect(author).toBeFocused();
   await expect(text).toHaveValue(/^Demo app instructions for claude\./);
 
   await row
@@ -320,4 +323,125 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await expect(text).toHaveCount(0);
   await row.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/app-instructions-closed.png" });
+});
+
+test("Global Instructions and the Prompt Library follow the shared role tabs", async ({
+  page,
+}) => {
+  await page.goto("/?debug=markdown-settings&section=agent");
+  const roles = page.getByRole("tablist", { name: "Instructions role" });
+  const selectRole = (name: "Author" | "Reviewer") =>
+    roles.getByRole("tab", { name, exact: true }).click();
+  const library = page.locator('[data-settings-row-id="agent-prompt-library"]');
+  const instructions = page.getByLabel("Global agent instructions");
+  const edit = page.getByRole("button", { name: "Edit global instructions" });
+  const save = page.getByRole("button", { name: "Save global instructions" });
+  const reset = page
+    .locator('[data-settings-row-id="agent-global-instructions"]')
+    .locator("../..")
+    .getByRole("button", { name: "Reset", exact: true });
+
+  await expect(instructions).toHaveValue("");
+  await expect(
+    library.getByText("Improve writing", { exact: true }),
+  ).toBeVisible();
+  await edit.click();
+  await instructions.fill("Keep Author terminology.");
+  await selectRole("Reviewer");
+  await expect(instructions).toHaveValue(/You are the second reader/);
+  await expect(library.getByText("Find gaps", { exact: true })).toBeVisible();
+  await expect(
+    library.getByText("Improve writing", { exact: true }),
+  ).toHaveCount(0);
+  const reviewerDefault = await instructions.inputValue();
+  await page.getByRole("button", { name: "About global instructions" }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Used in Guided requests and new Freeform chats.",
+  );
+  await edit.click();
+  await instructions.fill("Check the paper's results first.");
+  await save.click();
+
+  await selectRole("Author");
+  await expect(instructions).toHaveValue("Keep Author terminology.");
+  await save.click();
+  await selectRole("Reviewer");
+  await expect(instructions).toHaveValue("Check the paper's results first.");
+  await edit.click();
+  await reset.click();
+  await expect(instructions).toHaveValue(reviewerDefault);
+  await save.click();
+  await selectRole("Author");
+  await expect(instructions).toHaveValue("Keep Author terminology.");
+  await edit.click();
+  await reset.click();
+  await expect(instructions).toHaveValue("");
+  await save.click();
+
+  await selectRole("Reviewer");
+  await page.reload();
+  await expect(instructions).toHaveValue("");
+  await expect(
+    roles.getByRole("tab", { name: "Author", selected: true }),
+  ).toBeVisible();
+  await expect(
+    library.getByText("Improve writing", { exact: true }),
+  ).toBeVisible();
+  await selectRole("Reviewer");
+  await expect(instructions).toHaveValue(reviewerDefault);
+  await page.screenshot({
+    path: "test-results/reviewer-global-instructions.png",
+  });
+});
+
+test("the Prompts tabs and library stay available with all agents disabled", async ({
+  page,
+}) => {
+  await page.goto("/?debug=markdown-settings&section=agent");
+  await page.evaluate(async () => {
+    const { useSettingsStore } = await import(
+      "/src/renderer/stores/settings-store.ts"
+    );
+    useSettingsStore.setState({
+      enabledProviders: {
+        claude: false,
+        codex: false,
+        pi: false,
+        antigravity: false,
+      },
+    });
+  });
+  const roles = page.getByRole("tablist", { name: "Instructions role" });
+  await expect(
+    page.locator("main").getByText("Prompts", { exact: true }),
+  ).toBeVisible();
+  await roles.getByRole("tab", { name: "Reviewer" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Reviewer" });
+  await expect(panel.getByRole("status")).toHaveText("No agent is enabled.");
+  await expect(
+    panel.getByText("App instructions", { exact: true }),
+  ).toBeHidden();
+  await expect(
+    panel.getByText("Global Instructions", { exact: true }),
+  ).toBeHidden();
+  await expect(panel.getByText("Find gaps", { exact: true })).toBeVisible();
+});
+
+test("Settings search jumps to each Prompts row", async ({ page }) => {
+  await page.goto("/?debug=markdown-settings&section=agent");
+  const search = page.getByRole("searchbox", { name: "Search settings" });
+  for (const [label, id] of [
+    ["App instructions", "agent-app-instructions"],
+    ["Global Instructions", "agent-global-instructions"],
+    ["Prompt Library", "agent-prompt-library"],
+  ]) {
+    await search.fill(label);
+    await page
+      .getByRole("navigation")
+      .getByRole("button", { name: new RegExp(`^${label}`) })
+      .click();
+    await expect(
+      page.locator(`[data-settings-row-id="${id}"]`),
+    ).toBeInViewport();
+  }
 });
