@@ -190,6 +190,16 @@ Assessment and Review give the full stage height to their cards. Cards share the
 workspace panel surface and the 8 px pane gap. The Guided sidebar contains review
 navigation and files. Editor and Preview remain available for files with both views.
 
+Guided stage text, assessment rationales, and generated outputs share Author's
+Markdown editor surface, syntax color settings, line numbers, and minimap.
+The minimap fits each card and stays above the chat drawer when one is open.
+Suggested wording uses the shared diff colors and change gutter. The editor
+header, Review draft row, and text area follow the same order as in Author.
+Formatting is disabled while Guided shows a read-only proposal.
+Find searches the open stage, rationale, or generated document. Use the editor
+header button or the usual Find shortcut. Replace is available for editable
+text. A pending suggestion supports Find while its wording is read-only.
+
 Both Reviewer modes show an Outline below Files for the open PDF. It reuses the
 Author outline tree, folding, and resizable section presentation, reading PDF
 bookmarks through the existing MuPDF worker/cache. Selecting a bookmark moves

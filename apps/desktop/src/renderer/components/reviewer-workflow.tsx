@@ -895,7 +895,6 @@ export function ReviewerWorkflowPanel({
     >
       <MarkdownEditor
         key={controller.documentKey}
-        workspace
         ariaLabel="Review point"
         overlayInset={showDrawer ? drawerInset : 0}
         onSelectionChange={
@@ -1217,7 +1216,6 @@ function ReviewerAssessment({
         >
           <MarkdownEditor
             key={dimension.id}
-            workspace
             ariaLabel={`${dimension.label} rationale`}
             placeholder="Your rationale…"
             value={score?.rationale ?? ""}
@@ -1398,7 +1396,6 @@ function ReviewerOutputs({
       )}
       <MarkdownEditor
         key={kind}
-        workspace
         trailingContent={
           <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
             <Hint

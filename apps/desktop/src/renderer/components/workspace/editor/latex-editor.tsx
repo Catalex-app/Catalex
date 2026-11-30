@@ -1,5 +1,4 @@
 import { formatMarkdownInline, formatMarkdownBlock } from "./markdown-editor";
-import type { SearchScope } from "@/lib/preview-search";
 import { useAppAction, useAppActions } from "@/hooks/use-app-actions";
 import { saveFile } from "@/lib/save-file";
 import { useActionTarget } from "@/hooks/use-action-target";
@@ -32,6 +31,7 @@ import {
   type GitLineChangeKind,
 } from "./git-line-changes";
 import { EditorMinimap, editorMinimapUpdateListener } from "./editor-minimap";
+import { EditorPanelContent, EditorTextHost } from "./editor-panel-content";
 import {
   cancelReviewViewport,
   captureReviewViewport,
@@ -119,23 +119,16 @@ import {
   EditorSelection,
   Prec,
   RangeSetBuilder,
-  StateField,
   Transaction,
   type Extension,
 } from "@codemirror/state";
 import {
   Decoration,
-  type DecorationSet,
   EditorView,
   GutterMarker,
-  type ViewUpdate,
   ViewPlugin,
   gutter,
   keymap,
-  lineNumbers,
-  highlightActiveLine,
-  highlightActiveLineGutter,
-  scrollPastEnd,
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -150,12 +143,9 @@ import {
 } from "@codemirror/commands";
 import { useTheme } from "next-themes";
 import {
-  search,
-  SearchQuery,
+  type SearchQuery,
   getSearchQuery,
   setSearchQuery as setSearchQueryEffect,
-  replaceNext,
-  replaceAll,
 } from "@codemirror/search";
 import {
   unifiedMergeView,
@@ -212,7 +202,35 @@ import {
 import { ProposedChangesPanel } from "@/components/agent-chat/proposed-changes-panel";
 import { GitConflictPanel } from "./git-conflict-panel";
 import { ImagePreview } from "./image-preview";
-import { SearchPanel } from "./search-panel";
+import { EditorSearchBar, useEditorSearchBarMotion } from "./search-panel";
+import {
+  buildSearchQuery,
+  countSearchMatches,
+  createSelectionCaseAwareHighlights,
+  DEFAULT_SEARCH_STATE,
+  editorFindSignature,
+  editorSearchActions,
+  editorSearchExtensions,
+  editorSearchShortcut,
+  EMPTY_SEARCH_QUERY,
+  focusEditorSearchInput,
+  getCurrentMatchIndex,
+  getNextMatch,
+  getPreviousMatch,
+  getSearchHistoryStep,
+  normalizeSearchSeed,
+  pushHistoryEntry,
+  replaceAllEditorSearchMatches,
+  replaceEditorSearchMatch,
+  searchSelectionField,
+  SEARCH_SELECTION_SEED_WINDOW_MS,
+  selectClosestEditorSearchMatch,
+  selectSearchMatch,
+  type EditorSearchState,
+  type HistoryDirection,
+  type HistoryField,
+  type SearchRange,
+} from "./editor-search";
 import {
   ProblemsPanel,
   ProblemsSummaryButton,
@@ -241,9 +259,9 @@ import {
   createEditorColorSchemeExtensions,
   createEditorFontSizeTheme,
   createEditorLanguageExtension,
-  createEditorSurfaceExtensions,
+  editorLineExtensions,
+  editorTextSurfaceExtensions,
   editorDiffExtensions,
-  editorSelectionTheme,
   type EditorResolvedTheme,
 } from "./editor-appearance";
 import { MERGE_PREVIEW_REFRESH_EVENT } from "@/lib/workspace-events";
@@ -351,43 +369,6 @@ function renderGitConflictControl(
   return button;
 }
 
-interface SearchRange {
-  from: number;
-  to: number;
-}
-
-interface EditorSearchState {
-  findText: string;
-  replaceText: string;
-  caseSensitive: boolean;
-  wholeWord: boolean;
-  useRegex: boolean;
-  showReplace: boolean;
-  preserveCase: boolean;
-  findInSelection: boolean;
-  scope: SearchScope;
-}
-
-type HistoryField = "find" | "replace";
-type HistoryDirection = "up" | "down";
-
-const SEARCH_HISTORY_LIMIT = 20;
-const SEARCH_SELECTION_SEED_WINDOW_MS = 1000;
-const SEARCH_SELECTION_SEED_MAX_CHARS = 200;
-const SEARCH_FOCUS_VIEWPORT_RATIO = 0.38;
-const DEFAULT_SEARCH_STATE: EditorSearchState = {
-  findText: "",
-  replaceText: "",
-  caseSensitive: false,
-  wholeWord: false,
-  useRegex: false,
-  showReplace: false,
-  preserveCase: false,
-  findInSelection: false,
-  scope: "all",
-};
-const EMPTY_SEARCH_QUERY = new SearchQuery({ search: "" });
-
 const gitGutterMarkerClasses: Record<GitLineChangeKind, string> = {
   add: "cm-gitLineAdd",
   delete: "cm-gitLineDelete",
@@ -437,120 +418,6 @@ function createGitLineChangeGutter(changes: GitLineChange[]) {
   });
 }
 
-function buildSearchQuery(
-  state: EditorSearchState,
-  selectionScope: SearchRange | null,
-): SearchQuery {
-  const scope =
-    state.findInSelection && selectionScope
-      ? {
-          from: Math.min(selectionScope.from, selectionScope.to),
-          to: Math.max(selectionScope.from, selectionScope.to),
-        }
-      : null;
-
-  return new SearchQuery({
-    search: state.findText,
-    replace: state.replaceText,
-    caseSensitive: state.caseSensitive,
-    wholeWord: state.wholeWord,
-    regexp: state.useRegex,
-    literal: !state.useRegex,
-    test: scope
-      ? (_match, _state, from, to) => from >= scope.from && to <= scope.to
-      : undefined,
-  });
-}
-
-function countSearchMatches(
-  editorState: EditorState,
-  query: SearchQuery,
-): number {
-  let count = 0;
-  const cursor = query.getCursor(editorState);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    count += 1;
-  }
-  return count;
-}
-
-function getCurrentMatchIndex(
-  editorState: EditorState,
-  query: SearchQuery,
-  selection: { from: number; to: number },
-): number {
-  let index = 0;
-  const cursor = query.getCursor(editorState);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const match = step.value;
-    index += 1;
-    if (match.from === selection.from && match.to === selection.to)
-      return index;
-  }
-  return 0;
-}
-
-function getNextMatch(
-  editorState: EditorState,
-  query: SearchQuery,
-  startPos: number,
-): { from: number; to: number } | null {
-  const cursor = query.getCursor(editorState, startPos);
-  const step = cursor.next();
-  if (!step.done) return step.value;
-  if (startPos > 0) {
-    const wrappedCursor = query.getCursor(editorState, 0, startPos);
-    const wrappedStep = wrappedCursor.next();
-    if (!wrappedStep.done) return wrappedStep.value;
-  }
-  return null;
-}
-
-function getPreviousMatch(
-  editorState: EditorState,
-  query: SearchQuery,
-  startPos: number,
-): { from: number; to: number } | null {
-  const cursor = query.getCursor(editorState);
-  let previous: { from: number; to: number } | null = null;
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const match = step.value;
-    if (match.to <= startPos) {
-      previous = match;
-      continue;
-    }
-    break;
-  }
-  if (previous) return previous;
-
-  const wrapCursor = query.getCursor(editorState);
-  let last: { from: number; to: number } | null = null;
-  for (let step = wrapCursor.next(); !step.done; step = wrapCursor.next()) {
-    last = step.value;
-  }
-  return last;
-}
-
-function scrollSearchFocusIntoView(view: EditorView, pos: number): void {
-  const scroll = view.scrollDOM;
-  const maxScrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
-
-  const apply = () => {
-    const block = view.lineBlockAt(pos);
-    const desiredTop =
-      block.top -
-      scroll.clientHeight * SEARCH_FOCUS_VIEWPORT_RATIO +
-      block.height / 2;
-    const nextScrollTop = Math.max(0, Math.min(maxScrollTop, desiredTop));
-    scroll.scrollTop = nextScrollTop;
-  };
-
-  requestAnimationFrame(() => {
-    apply();
-    requestAnimationFrame(apply);
-  });
-}
-
 function centerInlineCommentCard(view: EditorView, commentId: string): boolean {
   const card = Array.from(
     view.dom.querySelectorAll<HTMLElement>(".cm-inlineCommentCard"),
@@ -572,71 +439,6 @@ function centerInlineCommentCard(view: EditorView, commentId: string): boolean {
   return true;
 }
 
-const searchSelection = Annotation.define<boolean>();
-// Keep the selection's origin when the editor regains focus without a new selection.
-const searchSelectionField = StateField.define<boolean>({
-  create: () => false,
-  update(previous, transaction) {
-    if (!transaction.selection) return previous;
-    return (
-      transaction.annotation(searchSelection) === true ||
-      transaction.isUserEvent("input.replace")
-    );
-  },
-});
-
-function selectSearchMatch(
-  view: EditorView,
-  match: { from: number; to: number },
-) {
-  view.dispatch({
-    selection: { anchor: match.from, head: match.to },
-    annotations: searchSelection.of(true),
-  });
-  scrollSearchFocusIntoView(view, match.from);
-}
-
-function pushHistoryEntry(entries: string[], nextValue: string): string[] {
-  const trimmed = nextValue.trim();
-  if (!trimmed) return entries;
-  const deduped = [trimmed, ...entries.filter((entry) => entry !== trimmed)];
-  return deduped.slice(0, SEARCH_HISTORY_LIMIT);
-}
-
-function normalizeSearchSeed(value: string): string {
-  if (!value) return "";
-  if (value.trim().length === 0) return "";
-  if (value.length > SEARCH_SELECTION_SEED_MAX_CHARS) return "";
-  return value;
-}
-
-function applyPreserveCase(matchText: string, replaceText: string): string {
-  if (!replaceText) return replaceText;
-  if (matchText.toUpperCase() === matchText && /[A-Z]/i.test(matchText)) {
-    return replaceText.toUpperCase();
-  }
-  if (matchText.toLowerCase() === matchText && /[A-Z]/i.test(matchText)) {
-    return replaceText.toLowerCase();
-  }
-  if (/^[A-Z][a-z0-9]+$/.test(matchText)) {
-    return (
-      replaceText.charAt(0).toUpperCase() + replaceText.slice(1).toLowerCase()
-    );
-  }
-  return replaceText;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-const selectionExactHighlight = Decoration.mark({ class: "cm-selectionMatch" });
-const selectionActiveHighlight = Decoration.mark({
-  class: "cm-selectionMatchActive",
-});
-const selectionVariantHighlight = Decoration.mark({
-  class: "cm-selectionMatchVariant",
-});
 const selectionChipPreviewHighlight = Decoration.mark({
   class: "cm-selectionChipPreview",
 });
@@ -652,116 +454,6 @@ function createSelectionChipPreviewHighlight(
   const builder = new RangeSetBuilder<Decoration>();
   builder.add(from, to, selectionChipPreviewHighlight);
   return EditorView.decorations.of(builder.finish());
-}
-
-function buildSelectionHighlights(
-  state: EditorState,
-  includeActiveSelection: boolean,
-  useSearchQuery: boolean,
-): DecorationSet {
-  if (useSearchQuery) {
-    const query = getSearchQuery(state);
-    if (!query.search || !query.valid) {
-      return Decoration.none;
-    }
-
-    const selection = state.selection.main;
-    const builder = new RangeSetBuilder<Decoration>();
-    const cursor = query.getCursor(state);
-
-    for (let step = cursor.next(); !step.done; step = cursor.next()) {
-      const match = step.value;
-      const isActiveSelection =
-        match.from === selection.from && match.to === selection.to;
-      if (!includeActiveSelection && isActiveSelection) {
-        continue;
-      }
-      builder.add(
-        match.from,
-        match.to,
-        isActiveSelection ? selectionActiveHighlight : selectionExactHighlight,
-      );
-    }
-
-    return builder.finish();
-  }
-
-  const selection = state.selection.main;
-  if (selection.empty || state.selection.ranges.length !== 1) {
-    return Decoration.none;
-  }
-
-  const selectedText = state.sliceDoc(selection.from, selection.to);
-  if (!selectedText || selectedText.length > 200) {
-    return Decoration.none;
-  }
-  if (!/[\p{L}\p{N}]/u.test(selectedText)) {
-    return Decoration.none;
-  }
-
-  const pattern = new RegExp(escapeRegExp(selectedText), "gi");
-  const docText = state.doc.toString();
-  const builder = new RangeSetBuilder<Decoration>();
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(docText))) {
-    const from = match.index;
-    const to = from + match[0].length;
-    const isActiveSelection = from === selection.from && to === selection.to;
-    if (!includeActiveSelection && isActiveSelection) {
-      continue;
-    }
-    const isExactCase = match[0] === selectedText;
-    const decoration = isActiveSelection
-      ? selectionActiveHighlight
-      : isExactCase
-        ? selectionExactHighlight
-        : selectionVariantHighlight;
-    builder.add(from, to, decoration);
-
-    // Guard against zero-length regex loops.
-    if (match[0].length === 0) {
-      pattern.lastIndex += 1;
-    }
-  }
-
-  return builder.finish();
-}
-
-function createSelectionCaseAwareHighlights(
-  includeActiveSelection: boolean,
-  useSearchQuery: boolean,
-): Extension {
-  return ViewPlugin.fromClass(
-    class {
-      decorations: DecorationSet;
-
-      constructor(view: EditorView) {
-        this.decorations = buildSelectionHighlights(
-          view.state,
-          includeActiveSelection,
-          useSearchQuery,
-        );
-      }
-
-      update(update: ViewUpdate) {
-        if (
-          update.docChanged ||
-          update.selectionSet ||
-          update.transactions.length
-        ) {
-          this.decorations = buildSelectionHighlights(
-            update.state,
-            includeActiveSelection,
-            useSearchQuery,
-          );
-        }
-      }
-    },
-    {
-      decorations: (value) => value.decorations,
-    },
-  );
 }
 
 function isInScrollbarGutter(event: MouseEvent, view: EditorView): boolean {
@@ -929,177 +621,6 @@ function getActiveFileContent(): string {
   const activeFile = state.files.find((f) => f.id === state.activeFileId);
   return activeFile?.content ?? "";
 }
-
-const editorInteractionTheme = EditorView.theme({
-  ".cm-searchMatch": {
-    backgroundColor: "#facc15 !important",
-    color: "#000 !important",
-    borderRadius: "2px",
-    boxShadow: "0 0 0 1px #eab308",
-  },
-  ".cm-searchMatch-selected": {
-    backgroundColor: "#f97316 !important",
-    color: "#fff !important",
-    borderRadius: "2px",
-    boxShadow: "0 0 0 2px #ea580c",
-  },
-  ".cm-selectionMatch": {
-    backgroundColor: "rgba(250, 204, 21, 0.55)",
-    borderRadius: "2px",
-    boxShadow: "0 0 0 1px rgba(234, 179, 8, 0.9)",
-  },
-  ".cm-selectionMatchActive": {
-    backgroundColor: "transparent",
-    borderRadius: "2px",
-    boxShadow: "0 0 0 1px rgba(234, 179, 8, 0.9)",
-  },
-  ".cm-selectionMatchVariant": {
-    backgroundColor: "rgba(250, 204, 21, 0.28)",
-    borderRadius: "2px",
-    boxShadow: "0 0 0 1px rgba(234, 179, 8, 0.45)",
-  },
-  ".cm-selectionChipPreview": {
-    backgroundColor: "rgba(59, 130, 246, 0.18)",
-    borderRadius: "2px",
-    boxShadow:
-      "0 0 0 1px rgba(59, 130, 246, 0.7), inset 0 -1px 0 rgba(59, 130, 246, 0.45)",
-  },
-  ".cm-activeLine, .cm-activeLineGutter": {
-    backgroundColor: "transparent !important",
-  },
-  ".cm-content ::selection": {
-    backgroundColor: "transparent !important",
-  },
-  ".cm-content ::-moz-selection": {
-    backgroundColor: "transparent !important",
-  },
-  ".cm-chunkButtons, .cm-deletedChunk .cm-chunkButtons": {
-    position: "absolute",
-    insetInlineEnd: "0",
-    top: "2px",
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    transform: "translateY(calc(-100% - 4px))",
-    zIndex: "10",
-  },
-  ".cm-chunkButtons button": {
-    border: "none",
-    cursor: "pointer",
-    color: "white",
-    margin: "0",
-    borderRadius: "3px",
-    padding: "2px 8px",
-    fontSize: "12px",
-    lineHeight: "1.4",
-  },
-  ".cm-chunkButtons button[name=accept]": {
-    backgroundColor: "#36ad5e",
-  },
-  ".cm-chunkButtons button[name=reject]": {
-    backgroundColor: "#ef4444",
-    order: "-1",
-  },
-  "&.cm-gitConflictMerge .cm-chunkButtons button[name=accept]": {
-    backgroundColor: "#7c3aed",
-  },
-  "&.cm-gitConflictMerge .cm-chunkButtons button[name=reject]": {
-    backgroundColor: "#2563eb",
-    order: "-1",
-  },
-  ".cm-gitLineAdd": {
-    backgroundColor: "#22c55e !important",
-  },
-  ".cm-gitLineDelete": {
-    backgroundColor: "#ef4444 !important",
-  },
-  ".cm-gitLineModify": {
-    backgroundColor: "#3b82f6 !important",
-  },
-  ".cm-tooltip.cm-tooltip-lint, .cm-tooltip:has(.cm-tooltip-lint)": {
-    width: "min(420px, calc(100vw - 24px))",
-    maxWidth: "420px",
-    border: "1px solid var(--popup-surface-border, var(--border))",
-    borderRadius: "var(--radius)",
-    backgroundColor: "var(--popup-surface-background, var(--popover))",
-    backdropFilter: "var(--popup-surface-filter, none)",
-    color: "var(--popover-foreground)",
-    fontFamily: "var(--font-sans, system-ui, sans-serif)",
-    fontSize: "13px",
-    lineHeight: "1.5",
-    boxShadow:
-      "var(--popup-surface-shadow, 0 4px 16px rgb(0 0 0 / 0.12), 0 1px 3px rgb(0 0 0 / 0.08))",
-    overflow: "hidden",
-  },
-  ".cm-tooltip-below.cm-tooltip-lint, .cm-tooltip-below:has(.cm-tooltip-lint)":
-    {
-      marginTop: "6px",
-    },
-  ".cm-tooltip-above.cm-tooltip-lint, .cm-tooltip-above:has(.cm-tooltip-lint)":
-    {
-      marginTop: "-6px",
-    },
-  ".cm-tooltip.cm-tooltip-lint.cm-tooltip-below, .cm-tooltip.cm-tooltip-lint.cm-tooltip-above":
-    {
-      marginTop: "0",
-    },
-  ".cm-tooltip-lint": {
-    maxHeight: "min(320px, calc(100vh - 32px))",
-    overflowY: "auto",
-    overflowX: "hidden",
-  },
-  ".cm-tooltip-lint .cm-diagnostic": {
-    padding: "10px 12px",
-    marginLeft: "0",
-    borderLeftWidth: "3px",
-    overflowWrap: "anywhere",
-  },
-  ".cm-tooltip-lint .cm-diagnostic + .cm-diagnostic": {
-    position: "relative",
-    paddingTop: "11px",
-  },
-  // Keep both dividers inside the colored stripe, with identical geometry.
-  ".cm-tooltip-lint .cm-diagnostic + .cm-diagnostic::before, .cm-tooltip-lint .cm-diagnosticChatFooter::before":
-    {
-      content: '""',
-      position: "absolute",
-      top: "0",
-      left: "0",
-      right: "0",
-      borderTop: "1px solid var(--border)",
-      pointerEvents: "none",
-    },
-  ".cm-tooltip-lint .cm-diagnostic-error": {
-    borderLeftColor: "var(--color-red-600)",
-  },
-  ".cm-tooltip-lint .cm-diagnostic-warning": {
-    borderLeftColor: "var(--color-amber-500)",
-  },
-  ".cm-tooltip-lint .cm-diagnosticSource": {
-    marginTop: "6px",
-    fontSize: "11px",
-    lineHeight: "1.4",
-    color: "var(--muted-foreground)",
-    opacity: "1",
-  },
-  ".cm-diagnosticAction": {
-    display: "inline-block",
-    padding: "4px 12px",
-    borderRadius: "6px",
-    fontSize: "12px",
-    fontWeight: "500",
-    cursor: "pointer",
-    backgroundColor: "var(--muted, rgba(255,255,255,0.08))",
-    color: "var(--foreground, #e5e5e5)",
-    border: "1px solid var(--border, rgba(255,255,255,0.1))",
-    marginTop: "8px",
-    transition: "background-color 0.15s, border-color 0.15s",
-  },
-  ".cm-diagnosticAction:hover": {
-    backgroundColor: "var(--accent, rgba(255,255,255,0.15))",
-    borderColor: "var(--foreground, rgba(255,255,255,0.3))",
-  },
-});
 
 interface CachedEditorState extends EditorScrollPosition {
   document?: string;
@@ -1778,11 +1299,7 @@ export function LatexEditor({
     searchAvailableRef.current = searchAvailable;
   }, [searchAvailable]);
   const focusSearchInput = useCallback(() => {
-    const input = searchPanelRef.current?.querySelector<HTMLInputElement>(
-      'input[aria-label="Search"]',
-    );
-    input?.focus({ preventScroll: true });
-    input?.select();
+    focusEditorSearchInput(searchPanelRef.current);
   }, []);
   const openSearch = useCallback(
     (showReplace = false, seedFindText?: string) => {
@@ -1872,58 +1389,23 @@ export function LatexEditor({
 
   const navigateHistory = useCallback(
     (field: HistoryField, direction: HistoryDirection) => {
-      const history = field === "find" ? findHistory : replaceHistory;
-      if (history.length === 0) return;
-
-      const index = field === "find" ? findHistoryIndex : replaceHistoryIndex;
-      const currentValue =
-        field === "find" ? searchState.findText : searchState.replaceText;
-
-      if (direction === "up") {
-        const nextIndex =
-          index < 0 ? 0 : Math.min(index + 1, history.length - 1);
-        if (index < 0) {
-          if (field === "find") {
-            findHistoryDraftRef.current = currentValue;
-          } else {
-            replaceHistoryDraftRef.current = currentValue;
-          }
-        }
-        const nextValue = history[nextIndex] ?? currentValue;
-        if (field === "find") {
-          setFindHistoryIndex(nextIndex);
-          setSearchState((prev) => ({ ...prev, findText: nextValue }));
-        } else {
-          setReplaceHistoryIndex(nextIndex);
-          setSearchState((prev) => ({ ...prev, replaceText: nextValue }));
-        }
-        return;
-      }
-
-      if (index < 0) return;
-      if (index === 0) {
-        const draft =
-          field === "find"
-            ? findHistoryDraftRef.current
-            : replaceHistoryDraftRef.current;
-        if (field === "find") {
-          setFindHistoryIndex(-1);
-          setSearchState((prev) => ({ ...prev, findText: draft }));
-        } else {
-          setReplaceHistoryIndex(-1);
-          setSearchState((prev) => ({ ...prev, replaceText: draft }));
-        }
-        return;
-      }
-
-      const nextIndex = index - 1;
-      const nextValue = history[nextIndex] ?? currentValue;
-      if (field === "find") {
-        setFindHistoryIndex(nextIndex);
-        setSearchState((prev) => ({ ...prev, findText: nextValue }));
+      const find = field === "find";
+      const draft = find ? findHistoryDraftRef : replaceHistoryDraftRef;
+      const step = getSearchHistoryStep(
+        find ? findHistory : replaceHistory,
+        find ? findHistoryIndex : replaceHistoryIndex,
+        draft.current,
+        find ? searchState.findText : searchState.replaceText,
+        direction,
+      );
+      if (!step) return;
+      draft.current = step.draft;
+      if (find) {
+        setFindHistoryIndex(step.index);
+        setSearchState((prev) => ({ ...prev, findText: step.value }));
       } else {
-        setReplaceHistoryIndex(nextIndex);
-        setSearchState((prev) => ({ ...prev, replaceText: nextValue }));
+        setReplaceHistoryIndex(step.index);
+        setSearchState((prev) => ({ ...prev, replaceText: step.value }));
       }
     },
     [
@@ -2641,26 +2123,7 @@ export function LatexEditor({
   }, [searchQueryObject]);
 
   const previousFindSignatureRef = useRef<string>("");
-  const findSignature = useMemo(
-    () =>
-      JSON.stringify({
-        findText: searchState.findText,
-        caseSensitive: searchState.caseSensitive,
-        wholeWord: searchState.wholeWord,
-        useRegex: searchState.useRegex,
-        findInSelection: searchState.findInSelection,
-        scopeFrom: searchScopeRange?.from ?? null,
-        scopeTo: searchScopeRange?.to ?? null,
-      }),
-    [
-      searchState.findText,
-      searchState.caseSensitive,
-      searchState.wholeWord,
-      searchState.useRegex,
-      searchState.findInSelection,
-      searchScopeRange,
-    ],
-  );
+  const findSignature = editorFindSignature(searchState, searchScopeRange);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -2673,27 +2136,7 @@ export function LatexEditor({
       if (previousFindSignatureRef.current !== findSignature) {
         previousFindSignatureRef.current = findSignature;
         ignoreScrollSyncUntilRef.current = 0;
-        const selected = view.state.selection.main;
-        const currentIndex = getCurrentMatchIndex(
-          view.state,
-          searchQueryObject,
-          {
-            from: selected.from,
-            to: selected.to,
-          },
-        );
-        if (currentIndex > 0) {
-          scrollSearchFocusIntoView(view, selected.from);
-        } else {
-          const nextMatch = getNextMatch(
-            view.state,
-            searchQueryObject,
-            view.state.selection.main.to,
-          );
-          if (nextMatch) {
-            selectSearchMatch(view, nextMatch);
-          }
-        }
+        selectClosestEditorSearchMatch(view, searchQueryObject);
       }
     } else {
       previousFindSignatureRef.current = "";
@@ -2712,23 +2155,14 @@ export function LatexEditor({
   }, [activeFileContent, searchQueryObject, updateSearchMetrics]);
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!searchAvailable || !(e.metaKey || e.ctrlKey)) return;
-      const target = e.target;
-      if (!(target instanceof Element)) return;
-      // Chat shares the drawer host with the editor. Scope shortcuts to the
-      // actual editor/search controls, not their common workspace ancestor.
-      const inEditor = viewRef.current?.dom.contains(target);
-      const inSearch =
-        isSearchOpenRef.current && searchPanelRef.current?.contains(target);
-      if (!inEditor && !inSearch) return;
-      if (e.key === "f") {
-        e.preventDefault();
-        openSearch(false);
-      } else if (e.key === "h") {
-        e.preventDefault();
-        openSearch(true);
-      }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!searchAvailable) return;
+      editorSearchShortcut(
+        event,
+        viewRef.current,
+        isSearchOpenRef.current ? searchPanelRef.current : null,
+        openSearch,
+      );
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -2786,40 +2220,13 @@ export function LatexEditor({
     pushFindHistory(searchState.findText);
     pushReplaceHistory(searchState.replaceText);
 
-    if (!searchState.preserveCase || searchState.useRegex) {
-      replaceNext(view);
-      updateSearchMetrics(view, searchQueryObject);
-      view.focus();
-      return;
-    }
-
-    const match = getNextMatch(
-      view.state,
-      searchQueryObject,
-      view.state.selection.main.to,
-    );
-    if (!match) {
-      updateSearchMetrics(view, searchQueryObject);
-      view.focus();
-      return;
-    }
-    const matchedText = view.state.sliceDoc(match.from, match.to);
-    const replacement = applyPreserveCase(matchedText, searchState.replaceText);
-    const anchor = match.from + replacement.length;
-    view.dispatch({
-      changes: { from: match.from, to: match.to, insert: replacement },
-      selection: { anchor, head: anchor },
-    });
-    scrollSearchFocusIntoView(view, anchor);
+    replaceEditorSearchMatch(view, searchQueryObject, searchState);
     updateSearchMetrics(view, searchQueryObject);
     view.focus();
   }, [
     pushFindHistory,
     pushReplaceHistory,
-    searchState.findText,
-    searchState.replaceText,
-    searchState.preserveCase,
-    searchState.useRegex,
+    searchState,
     searchQueryObject,
     updateSearchMetrics,
   ]);
@@ -2830,44 +2237,13 @@ export function LatexEditor({
     pushFindHistory(searchState.findText);
     pushReplaceHistory(searchState.replaceText);
 
-    if (!searchState.preserveCase || searchState.useRegex) {
-      replaceAll(view);
-      updateSearchMetrics(view, searchQueryObject);
-      view.focus();
-      return;
-    }
-
-    const matches: Array<{ from: number; to: number }> = [];
-    const cursor = searchQueryObject.getCursor(view.state);
-    for (let step = cursor.next(); !step.done; step = cursor.next()) {
-      matches.push(step.value);
-    }
-    if (matches.length === 0) {
-      updateSearchMetrics(view, searchQueryObject);
-      view.focus();
-      return;
-    }
-    const changes = matches
-      .slice()
-      .reverse()
-      .map((match) => {
-        const matchedText = view.state.sliceDoc(match.from, match.to);
-        return {
-          from: match.from,
-          to: match.to,
-          insert: applyPreserveCase(matchedText, searchState.replaceText),
-        };
-      });
-    view.dispatch({ changes });
+    replaceAllEditorSearchMatches(view, searchQueryObject, searchState);
     updateSearchMetrics(view, searchQueryObject);
     view.focus();
   }, [
     pushFindHistory,
     pushReplaceHistory,
-    searchState.findText,
-    searchState.replaceText,
-    searchState.preserveCase,
-    searchState.useRegex,
+    searchState,
     searchQueryObject,
     updateSearchMetrics,
   ]);
@@ -3469,9 +2845,7 @@ export function LatexEditor({
       extensions: [
         compileKeymap,
         isMarkdownDocument ? markdownFileDrop : [],
-        lineNumbers(),
-        highlightActiveLine(),
-        highlightActiveLineGutter(),
+        editorLineExtensions,
         historyCompartmentRef.current.of(history()),
         commentHistory((patch) => replayCommentRef.current(patch)),
         readOnlyCompartmentRef.current.of([
@@ -3502,8 +2876,7 @@ export function LatexEditor({
         fontSizeCompartmentRef.current.of(
           createEditorFontSizeTheme(editorFontSize),
         ),
-        search(),
-        searchSelectionField,
+        editorSearchExtensions,
         selectionHighlightsCompartmentRef.current.of(
           createSelectionCaseAwareHighlights(isSearchOpen, isSearchOpen),
         ),
@@ -3517,10 +2890,7 @@ export function LatexEditor({
         ),
         updateListener,
         editorMinimapUpdateListener,
-        createEditorSurfaceExtensions(),
-        scrollPastEnd(),
-        editorInteractionTheme,
-        editorSelectionTheme,
+        editorTextSurfaceExtensions,
       ],
     });
 
@@ -5660,26 +5030,12 @@ export function LatexEditor({
   });
   const editorFindAvailable = searchAvailable && editorActionsAvailable;
   const [findAction] = useAppActions(
-    [
-      {
-        id: "find",
-        label: "Find…",
-        run: () => openSearch(false),
-        visible: searchAvailable,
-        enabled: editorFindAvailable,
-        shortcut: "Mod+KeyF",
-        menu: { group: "Edit", section: 1, order: 0 },
-      },
-      {
-        id: "replace",
-        label: "Find and Replace…",
-        run: () => openSearch(true),
-        visible: searchAvailable,
-        enabled: editorFindAvailable && isTextEditorEditable,
-        shortcut: "Mod+Alt+KeyF",
-        menu: { group: "Edit", section: 1, order: 1 },
-      },
-    ],
+    editorSearchActions(
+      openSearch,
+      searchAvailable,
+      editorFindAvailable,
+      editorFindAvailable && isTextEditorEditable,
+    ),
     editorActionTarget ? "active" : "fallback",
   );
   const addCommentAction = useAppAction(
@@ -5733,40 +5089,12 @@ export function LatexEditor({
   const showInfoBar =
     (canShowProblems && problemsPanelOpen) ||
     (canShowComments && commentsPanelOpen);
-  const [retainSearchBar, setRetainSearchBar] = useState(false);
-  const renderSearchBar = showSearchBar || (retainSearchBar && !showInfoBar);
-  useLayoutEffect(() => {
-    if (showSearchBar) {
-      setRetainSearchBar(true);
-      focusSearchInput();
-      return;
-    }
-
-    // Keep Search mounted through the shared bar's exit, then release its highlights.
-    const motion = searchPanelRef.current?.closest(
-      '[data-problems-motion="bar"]',
-    );
-    const transition = motion
-      ?.getAnimations()
-      .find(
-        (animation) =>
-          animation instanceof CSSTransition &&
-          animation.transitionProperty === "height",
-      );
-    if (!transition) {
-      setRetainSearchBar(false);
-      return;
-    }
-
-    let cancelled = false;
-    const release = () => {
-      if (!cancelled) setRetainSearchBar(false);
-    };
-    void transition.finished.then(release, release);
-    return () => {
-      cancelled = true;
-    };
-  }, [focusSearchInput, showInfoBar, showSearchBar]);
+  const renderSearchBar = useEditorSearchBarMotion(
+    showSearchBar,
+    showInfoBar,
+    searchPanelRef,
+    focusSearchInput,
+  );
 
   const problemsSummary = (
     <div className="flex shrink-0 items-center">
@@ -5837,437 +5165,457 @@ export function LatexEditor({
           showToolbar && !useGlobalToolbar ? "mt-2" : ""
         }`}
       >
-        {activeFile?.externalChange &&
-          !activeFileChange &&
-          !activeGitConflict && (
-            <div
-              data-external-file-review="true"
-              className="flex flex-wrap items-center gap-2 border-border border-b bg-muted/50 px-3 py-2 text-sm"
-            >
-              <span className="mr-auto font-medium">
-                {activeFile.externalChange.disk === null
-                  ? "File deleted on disk"
-                  : "File changed on disk"}
-              </span>
-              <span className="text-muted-foreground text-xs">
-                Your text is preserved. Autosave is paused.
-              </span>
-              <button
-                type="button"
-                disabled={isResolvingGitConflict}
-                className="rounded border px-2 py-1 hover:bg-background"
-                onClick={() => void settleExternal(activeFile.content ?? "")}
+        <EditorPanelContent
+          beforeHeader={
+            activeFile?.externalChange &&
+            !activeFileChange &&
+            !activeGitConflict && (
+              <div
+                data-external-file-review="true"
+                className="flex flex-wrap items-center gap-2 border-border border-b bg-muted/50 px-3 py-2 text-sm"
               >
-                {activeFile.externalChange.disk === null
-                  ? "Restore my file"
-                  : "Keep my version"}
-              </button>
-              <button
-                type="button"
-                disabled={isResolvingGitConflict}
-                className="rounded border px-2 py-1 hover:bg-background"
-                onClick={() =>
-                  void settleExternal(activeFile.externalChange!.disk)
-                }
-              >
-                {activeFile.externalChange.disk === null
-                  ? "Close deleted file"
-                  : "Use disk version"}
-              </button>
-              {activeFile.externalChange.disk !== null && (
+                <span className="mr-auto font-medium">
+                  {activeFile.externalChange.disk === null
+                    ? "File deleted on disk"
+                    : "File changed on disk"}
+                </span>
+                <span className="text-muted-foreground text-xs">
+                  Your text is preserved. Autosave is paused.
+                </span>
                 <button
                   type="button"
                   disabled={isResolvingGitConflict}
-                  className="rounded bg-primary px-2 py-1 text-primary-foreground"
-                  onClick={() =>
-                    void settleExternal(
-                      viewRef.current?.state.doc.toString() ??
-                        activeFile.content ??
-                        "",
-                    )
-                  }
+                  className="rounded border px-2 py-1 hover:bg-background"
+                  onClick={() => void settleExternal(activeFile.content ?? "")}
                 >
-                  Save reviewed version
+                  {activeFile.externalChange.disk === null
+                    ? "Restore my file"
+                    : "Keep my version"}
                 </button>
-              )}
-              {gitConflictError && (
-                <span role="alert" className="w-full text-destructive text-xs">
-                  {gitConflictError}
-                </span>
-              )}
-            </div>
-          )}
-        {isMarkdownDocument && !reviewingSnapshot && !reviewerSource ? (
-          <MarkdownEditorHeader
-            selectedWords={editorTextStatistics.selectedWords}
-            selectedCharacters={editorTextStatistics.selectedCharacters}
-            wordCount={editorTextStatistics.wordCount}
-            characterCount={editorTextStatistics.characterCount}
-            trailingContent={problemsSummary}
-            findAction={editorFindAvailable ? findAction.run : undefined}
-            findOpen={showSearchBar}
-            actionTarget={editorActionTarget}
-            actionsEnabled={isTextEditorEditable}
-            onInlineFormat={applyMarkdownInlineFormat}
-            onBlockFormat={applyMarkdownBlockFormat}
-          />
-        ) : null}
-        {isLatexDocument && !reviewingSnapshot && !reviewerSource ? (
-          <LatexEditorHeader
-            selectedWords={editorTextStatistics.selectedWords}
-            selectedCharacters={editorTextStatistics.selectedCharacters}
-            wordCount={editorTextStatistics.wordCount}
-            characterCount={editorTextStatistics.characterCount}
-            trailingContent={problemsSummary}
-            findAction={editorFindAvailable ? findAction.run : undefined}
-            findOpen={showSearchBar}
-            actionTarget={editorActionTarget}
-            actionsEnabled={isTextEditorEditable}
-            onInlineFormat={applyLatexInlineFormat}
-            onBlockFormat={applyLatexBlockFormat}
-          />
-        ) : null}
-        {!isPdf &&
-          !isFilePreview &&
-          !isWholeFileReview &&
-          (!(isMarkdownDocument || isLatexDocument) ||
-            reviewingSnapshot ||
-            reviewerSource) && (
-            <FilePanelHeader
-              textEditor
-              findAction={editorFindAvailable ? findAction.run : undefined}
-              findOpen={showSearchBar}
-              fileName={activeFile?.name}
-              textStatistics={
-                isTextFile && !isLargeFileNotLoaded
-                  ? editorTextStatistics
-                  : undefined
-              }
-            >
-              {problemsSummary}
-            </FilePanelHeader>
-          )}
-
-        {/* Text-editor-only panels */}
-        {!isPdf &&
-          !isFilePreview &&
-          !isLargeFileNotLoaded &&
-          reviewingSnapshot && (
-            <div
-              data-editor-history-bar=""
-              className="flex h-9 shrink-0 items-center justify-between border-border border-b bg-amber-500/10 px-3"
-            >
-              <div className="flex items-center gap-2 text-xs">
-                <RotateCcwIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
-                <span className="font-medium text-amber-700 dark:text-amber-300">
-                  Reviewing history
-                </span>
-                <span className="text-muted-foreground">
-                  {reviewingSnapshot.message.replace(/^\[.*?\]\s*/, "")}{" "}
-                  &middot; {reviewingSnapshot.id.slice(0, 7)}
-                </span>
+                <button
+                  type="button"
+                  disabled={isResolvingGitConflict}
+                  className="rounded border px-2 py-1 hover:bg-background"
+                  onClick={() =>
+                    void settleExternal(activeFile.externalChange!.disk)
+                  }
+                >
+                  {activeFile.externalChange.disk === null
+                    ? "Close deleted file"
+                    : "Use disk version"}
+                </button>
+                {activeFile.externalChange.disk !== null && (
+                  <button
+                    type="button"
+                    disabled={isResolvingGitConflict}
+                    className="rounded bg-primary px-2 py-1 text-primary-foreground"
+                    onClick={() =>
+                      void settleExternal(
+                        viewRef.current?.state.doc.toString() ??
+                          activeFile.content ??
+                          "",
+                      )
+                    }
+                  >
+                    Save reviewed version
+                  </button>
+                )}
+                {gitConflictError && (
+                  <span
+                    role="alert"
+                    className="w-full text-destructive text-xs"
+                  >
+                    {gitConflictError}
+                  </span>
+                )}
               </div>
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 gap-1 px-2 text-xs"
-                  onClick={handleHistoryRestore}
-                >
-                  <RotateCcwIcon className="size-3" />
-                  Restore
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 gap-1 px-2 text-xs"
-                  onClick={() => {
-                    setHistoryLabelDialogOpen(true);
-                    setHistoryLabelValue("");
-                  }}
-                >
-                  <TagIcon className="size-3" />
-                  Label
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 gap-1 px-2 text-xs"
-                  onClick={handleHistoryCopySha}
-                >
-                  <CopyIcon className="size-3" />
-                  SHA
-                </Button>
-                <div className="mx-0.5 h-4 w-px bg-border" />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-6"
-                  onClick={handleHistoryClose}
-                >
-                  <XIcon className="size-3.5" />
-                </Button>
-              </div>
-            </div>
-          )}
-        {!isPdf &&
-          !isFilePreview &&
-          !isLargeFileNotLoaded &&
-          (activeGitConflict || activeGitDeletionConflict) && (
-            <GitConflictPanel
-              threeWay={!!activeGitConflict?.conflictContents}
-              ancestorContent={
-                activeGitConflict
-                  ? activeGitConflict.ancestorContent
-                  : (activeGitDeletionConflict?.ancestor?.text ?? undefined)
-              }
-              onUseStarting={
-                activeGitConflict?.conflictContents
-                  ? useStartingRegions
-                  : activeGitConflict
-                    ? useGitStartingFile
-                    : activeGitDeletionConflict
-                      ? () => void resolveGitDeletionConflict("ancestor")
-                      : undefined
-              }
-              currentDeleted={
-                activeGitDeletionConflict
-                  ? !activeGitDeletionConflict.current
-                  : false
-              }
-              incomingDeleted={
-                activeGitDeletionConflict
-                  ? !activeGitDeletionConflict.incoming
-                  : false
-              }
-              mergeChunkInfo={
-                activeGitDeletionConflict
-                  ? { total: 0, current: 0 }
-                  : mergeChunkInfo
-              }
-              resolving={isResolvingGitConflict}
-              error={gitConflictError}
-              onPreviousChunk={() =>
-                goToChunk(
-                  mergeChunkInfo.current <= 1
-                    ? mergeChunkInfo.total - 1
-                    : mergeChunkInfo.current - 2,
-                )
-              }
-              onNextChunk={() =>
-                goToChunk(
-                  mergeChunkInfo.current >= mergeChunkInfo.total
-                    ? 0
-                    : mergeChunkInfo.current,
-                )
-              }
-              onAcceptIncoming={() => handleKeepAllRef.current()}
-              onKeepCurrent={() => handleUndoAllRef.current()}
-            />
-          )}
-        {!isWholeFileReview &&
-          !isPdf &&
-          !isFilePreview &&
-          !isLargeFileNotLoaded &&
-          !activeGitConflict &&
-          activeFileChange &&
-          renderReviewToolbar(
-            <ProposedChangesPanel
-              disabled={isReviewApplying}
-              threeWay={!!activeFileChange.conflictContents}
-              onUseStarting={useStartingRegions}
-              showChunkNavigation={!reviewToolbarTarget}
-              change={activeFileChange}
-              mergeChunkInfo={mergeChunkInfo}
-              onPreviousChunk={() =>
-                goToChunk(
-                  mergeChunkInfo.current <= 1
-                    ? mergeChunkInfo.total - 1
-                    : mergeChunkInfo.current - 2,
-                )
-              }
-              onNextChunk={() =>
-                goToChunk(
-                  mergeChunkInfo.current >= mergeChunkInfo.total
-                    ? 0
-                    : mergeChunkInfo.current,
-                )
-              }
-              onKeep={() => handleKeepAllRef.current()}
-              onUndo={() => handleUndoAllRef.current()}
-              settlementError={workspaceSettlementError}
-            />,
-          )}
-        <ProblemsMotion kind="bar" open={showInfoBar || showSearchBar}>
-          <div>
-            <div hidden={renderSearchBar || commentsPanelOpen}>
-              <ProblemsPanel
-                navigationSelection={
-                  minimapProblemSelection?.fileId === activeFileId
-                    ? minimapProblemSelection
-                    : undefined
-                }
-                onClose={() => setEditorInfoBar(panelsProjectKey, null)}
-                diagnostics={problemDiagnostics}
-                onFixAllWithChat={
-                  showSidecarUi
-                    ? (filteredDiagnostics) => {
-                        const fileName = activeFile?.relativePath ?? "main.tex";
-                        const problems = filteredDiagnostics
-                          .map(
-                            (diagnostic) =>
-                              `- ${fileName}${diagnostic.line === null ? " (last compile)" : `:${diagnostic.line}`} — ${diagnostic.message}`,
-                          )
-                          .join("\n");
-                        useAgentChatStore
-                          .getState()
-                          .sendPrompt(
-                            `[Problems in ${fileName}]\n${problems}\n\nFix all these problems.`,
-                          );
-                      }
-                    : undefined
-                }
-                fileName={activeFile?.relativePath ?? "main.tex"}
-                onNavigate={(from) => {
-                  const view = viewRef.current;
-                  if (!view) return;
-                  view.dispatch({
-                    selection: { anchor: from },
-                    effects: EditorView.scrollIntoView(from, { y: "center" }),
-                  });
-                  view.focus();
-                }}
-              />
-            </div>
-            <div hidden={renderSearchBar || !commentsPanelOpen}>
-              <CommentsPanel
-                navigationSelection={
-                  commentNavigationSelection?.fileId === activeFileId
-                    ? commentNavigationSelection
-                    : undefined
-                }
-                key={activeFile?.relativePath}
-                comments={allActiveFileInlineComments}
-                filter={commentFilter}
-                onFilter={setCommentFilter}
-                onClose={() => setEditorInfoBar(panelsProjectKey, null)}
-                onNavigate={(comment) => {
-                  const view = viewRef.current;
-                  if (!view) return;
-                  if (selectionAiEnabled && activeFile && !comment.isEditing) {
-                    attachCommentToChat(
-                      projectRoot,
-                      activeFile.relativePath,
-                      comment,
-                    );
-                  }
-                  const from = Math.max(
-                    0,
-                    Math.min(comment.from, view.state.doc.length),
-                  );
-                  scrollToEditorPosition(view, from, { commentId: comment.id });
-                }}
-              />
-            </div>
-            {renderSearchBar && (
-              <div
-                ref={searchPanelRef}
-                data-editor-search-bar=""
-                className="shrink-0"
-              >
-                <SearchPanel
-                  findText={searchState.findText}
-                  replaceText={searchState.replaceText}
-                  isReplaceOpen={searchState.showReplace}
-                  isCaseSensitive={searchState.caseSensitive}
-                  isWholeWord={searchState.wholeWord}
-                  isRegex={searchState.useRegex}
-                  scope={searchState.scope}
-                  preserveCase={searchState.preserveCase}
-                  findInSelection={searchState.findInSelection}
-                  canEnableFindInSelection={canToggleFindInSelection}
-                  isQueryValid={findQuery.valid}
-                  canReplace={canReplace}
-                  onFindTextChange={(findText) => {
-                    setFindHistoryIndex(-1);
-                    findHistoryDraftRef.current = "";
-                    setSearchState((prev) => ({ ...prev, findText }));
-                  }}
-                  onReplaceTextChange={(replaceText) => {
-                    setReplaceHistoryIndex(-1);
-                    replaceHistoryDraftRef.current = "";
-                    setSearchState((prev) => ({ ...prev, replaceText }));
-                  }}
-                  onToggleReplace={() =>
-                    setSearchState((prev) => ({
-                      ...prev,
-                      showReplace: !prev.showReplace,
-                    }))
-                  }
-                  onToggleCaseSensitive={() =>
-                    setSearchState((prev) => ({
-                      ...prev,
-                      caseSensitive: !prev.caseSensitive,
-                    }))
-                  }
-                  onToggleWholeWord={() =>
-                    setSearchState((prev) => ({
-                      ...prev,
-                      wholeWord: !prev.wholeWord,
-                    }))
-                  }
-                  onToggleRegex={() =>
-                    setSearchState((prev) => ({
-                      ...prev,
-                      useRegex: !prev.useRegex,
-                    }))
-                  }
-                  onTogglePreserveCase={() =>
-                    setSearchState((prev) => ({
-                      ...prev,
-                      preserveCase: !prev.preserveCase,
-                    }))
-                  }
-                  onToggleFindInSelection={() => {
-                    setSearchState((prev) => {
-                      if (prev.findInSelection) {
-                        setSearchScopeRange(null);
-                        return { ...prev, findInSelection: false };
-                      }
-                      if (!selectionRangeForSearch) return prev;
-                      setSearchScopeRange(selectionRangeForSearch);
-                      return { ...prev, findInSelection: true };
-                    });
-                  }}
-                  onScopeChange={(scope) =>
-                    setSearchState((prev) => ({ ...prev, scope }))
-                  }
-                  onHistoryNavigate={navigateHistory}
-                  onClose={closeSearch}
-                  onFindNext={handleFindNext}
-                  onFindPrevious={handleFindPrevious}
-                  onFindCurrent={() => {
-                    const view = viewRef.current;
-                    if (view)
-                      navigateSearchMatch(view, view.state.selection.main);
-                  }}
-                  onReplaceNext={handleReplaceNext}
-                  onReplaceAll={handleReplaceAll}
-                  commentRange={searchScopeRange}
-                  matchCount={matchCount}
-                  currentMatch={currentMatch}
+            )
+          }
+          header={
+            <>
+              {isMarkdownDocument && !reviewingSnapshot && !reviewerSource ? (
+                <MarkdownEditorHeader
+                  selectedWords={editorTextStatistics.selectedWords}
+                  selectedCharacters={editorTextStatistics.selectedCharacters}
+                  wordCount={editorTextStatistics.wordCount}
+                  characterCount={editorTextStatistics.characterCount}
+                  trailingContent={problemsSummary}
+                  findAction={editorFindAvailable ? findAction.run : undefined}
+                  findOpen={showSearchBar}
+                  actionTarget={editorActionTarget}
+                  actionsEnabled={isTextEditorEditable}
+                  onInlineFormat={applyMarkdownInlineFormat}
+                  onBlockFormat={applyMarkdownBlockFormat}
                 />
+              ) : null}
+              {isLatexDocument && !reviewingSnapshot && !reviewerSource ? (
+                <LatexEditorHeader
+                  selectedWords={editorTextStatistics.selectedWords}
+                  selectedCharacters={editorTextStatistics.selectedCharacters}
+                  wordCount={editorTextStatistics.wordCount}
+                  characterCount={editorTextStatistics.characterCount}
+                  trailingContent={problemsSummary}
+                  findAction={editorFindAvailable ? findAction.run : undefined}
+                  findOpen={showSearchBar}
+                  actionTarget={editorActionTarget}
+                  actionsEnabled={isTextEditorEditable}
+                  onInlineFormat={applyLatexInlineFormat}
+                  onBlockFormat={applyLatexBlockFormat}
+                />
+              ) : null}
+              {!isPdf &&
+                !isFilePreview &&
+                !isWholeFileReview &&
+                (!(isMarkdownDocument || isLatexDocument) ||
+                  reviewingSnapshot ||
+                  reviewerSource) && (
+                  <FilePanelHeader
+                    textEditor
+                    findAction={
+                      editorFindAvailable ? findAction.run : undefined
+                    }
+                    findOpen={showSearchBar}
+                    fileName={activeFile?.name}
+                    textStatistics={
+                      isTextFile && !isLargeFileNotLoaded
+                        ? editorTextStatistics
+                        : undefined
+                    }
+                  >
+                    {problemsSummary}
+                  </FilePanelHeader>
+                )}
+            </>
+          }
+          beforeReview={
+            <>
+              {!isPdf &&
+                !isFilePreview &&
+                !isLargeFileNotLoaded &&
+                reviewingSnapshot && (
+                  <div
+                    data-editor-history-bar=""
+                    className="flex h-9 shrink-0 items-center justify-between border-border border-b bg-amber-500/10 px-3"
+                  >
+                    <div className="flex items-center gap-2 text-xs">
+                      <RotateCcwIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
+                      <span className="font-medium text-amber-700 dark:text-amber-300">
+                        Reviewing history
+                      </span>
+                      <span className="text-muted-foreground">
+                        {reviewingSnapshot.message.replace(/^\[.*?\]\s*/, "")}{" "}
+                        &middot; {reviewingSnapshot.id.slice(0, 7)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 gap-1 px-2 text-xs"
+                        onClick={handleHistoryRestore}
+                      >
+                        <RotateCcwIcon className="size-3" />
+                        Restore
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 gap-1 px-2 text-xs"
+                        onClick={() => {
+                          setHistoryLabelDialogOpen(true);
+                          setHistoryLabelValue("");
+                        }}
+                      >
+                        <TagIcon className="size-3" />
+                        Label
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 gap-1 px-2 text-xs"
+                        onClick={handleHistoryCopySha}
+                      >
+                        <CopyIcon className="size-3" />
+                        SHA
+                      </Button>
+                      <div className="mx-0.5 h-4 w-px bg-border" />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-6"
+                        onClick={handleHistoryClose}
+                      >
+                        <XIcon className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              {!isPdf &&
+                !isFilePreview &&
+                !isLargeFileNotLoaded &&
+                (activeGitConflict || activeGitDeletionConflict) && (
+                  <GitConflictPanel
+                    threeWay={!!activeGitConflict?.conflictContents}
+                    ancestorContent={
+                      activeGitConflict
+                        ? activeGitConflict.ancestorContent
+                        : (activeGitDeletionConflict?.ancestor?.text ??
+                          undefined)
+                    }
+                    onUseStarting={
+                      activeGitConflict?.conflictContents
+                        ? useStartingRegions
+                        : activeGitConflict
+                          ? useGitStartingFile
+                          : activeGitDeletionConflict
+                            ? () => void resolveGitDeletionConflict("ancestor")
+                            : undefined
+                    }
+                    currentDeleted={
+                      activeGitDeletionConflict
+                        ? !activeGitDeletionConflict.current
+                        : false
+                    }
+                    incomingDeleted={
+                      activeGitDeletionConflict
+                        ? !activeGitDeletionConflict.incoming
+                        : false
+                    }
+                    mergeChunkInfo={
+                      activeGitDeletionConflict
+                        ? { total: 0, current: 0 }
+                        : mergeChunkInfo
+                    }
+                    resolving={isResolvingGitConflict}
+                    error={gitConflictError}
+                    onPreviousChunk={() =>
+                      goToChunk(
+                        mergeChunkInfo.current <= 1
+                          ? mergeChunkInfo.total - 1
+                          : mergeChunkInfo.current - 2,
+                      )
+                    }
+                    onNextChunk={() =>
+                      goToChunk(
+                        mergeChunkInfo.current >= mergeChunkInfo.total
+                          ? 0
+                          : mergeChunkInfo.current,
+                      )
+                    }
+                    onAcceptIncoming={() => handleKeepAllRef.current()}
+                    onKeepCurrent={() => handleUndoAllRef.current()}
+                  />
+                )}
+            </>
+          }
+          review={
+            !isWholeFileReview &&
+            !isPdf &&
+            !isFilePreview &&
+            !isLargeFileNotLoaded &&
+            !activeGitConflict &&
+            activeFileChange &&
+            renderReviewToolbar(
+              <ProposedChangesPanel
+                disabled={isReviewApplying}
+                threeWay={!!activeFileChange.conflictContents}
+                onUseStarting={useStartingRegions}
+                showChunkNavigation={!reviewToolbarTarget}
+                change={activeFileChange}
+                mergeChunkInfo={mergeChunkInfo}
+                onPreviousChunk={() =>
+                  goToChunk(
+                    mergeChunkInfo.current <= 1
+                      ? mergeChunkInfo.total - 1
+                      : mergeChunkInfo.current - 2,
+                  )
+                }
+                onNextChunk={() =>
+                  goToChunk(
+                    mergeChunkInfo.current >= mergeChunkInfo.total
+                      ? 0
+                      : mergeChunkInfo.current,
+                  )
+                }
+                onKeep={() => handleKeepAllRef.current()}
+                onUndo={() => handleUndoAllRef.current()}
+                settlementError={workspaceSettlementError}
+              />,
+            )
+          }
+          afterReview={
+            <ProblemsMotion kind="bar" open={showInfoBar || showSearchBar}>
+              <div>
+                <div hidden={renderSearchBar || commentsPanelOpen}>
+                  <ProblemsPanel
+                    navigationSelection={
+                      minimapProblemSelection?.fileId === activeFileId
+                        ? minimapProblemSelection
+                        : undefined
+                    }
+                    onClose={() => setEditorInfoBar(panelsProjectKey, null)}
+                    diagnostics={problemDiagnostics}
+                    onFixAllWithChat={
+                      showSidecarUi
+                        ? (filteredDiagnostics) => {
+                            const fileName =
+                              activeFile?.relativePath ?? "main.tex";
+                            const problems = filteredDiagnostics
+                              .map(
+                                (diagnostic) =>
+                                  `- ${fileName}${diagnostic.line === null ? " (last compile)" : `:${diagnostic.line}`} — ${diagnostic.message}`,
+                              )
+                              .join("\n");
+                            useAgentChatStore
+                              .getState()
+                              .sendPrompt(
+                                `[Problems in ${fileName}]\n${problems}\n\nFix all these problems.`,
+                              );
+                          }
+                        : undefined
+                    }
+                    fileName={activeFile?.relativePath ?? "main.tex"}
+                    onNavigate={(from) => {
+                      const view = viewRef.current;
+                      if (!view) return;
+                      view.dispatch({
+                        selection: { anchor: from },
+                        effects: EditorView.scrollIntoView(from, {
+                          y: "center",
+                        }),
+                      });
+                      view.focus();
+                    }}
+                  />
+                </div>
+                <div hidden={renderSearchBar || !commentsPanelOpen}>
+                  <CommentsPanel
+                    navigationSelection={
+                      commentNavigationSelection?.fileId === activeFileId
+                        ? commentNavigationSelection
+                        : undefined
+                    }
+                    key={activeFile?.relativePath}
+                    comments={allActiveFileInlineComments}
+                    filter={commentFilter}
+                    onFilter={setCommentFilter}
+                    onClose={() => setEditorInfoBar(panelsProjectKey, null)}
+                    onNavigate={(comment) => {
+                      const view = viewRef.current;
+                      if (!view) return;
+                      if (
+                        selectionAiEnabled &&
+                        activeFile &&
+                        !comment.isEditing
+                      ) {
+                        attachCommentToChat(
+                          projectRoot,
+                          activeFile.relativePath,
+                          comment,
+                        );
+                      }
+                      const from = Math.max(
+                        0,
+                        Math.min(comment.from, view.state.doc.length),
+                      );
+                      scrollToEditorPosition(view, from, {
+                        commentId: comment.id,
+                      });
+                    }}
+                  />
+                </div>
+                {renderSearchBar && (
+                  <EditorSearchBar
+                    ref={searchPanelRef}
+                    findText={searchState.findText}
+                    replaceText={searchState.replaceText}
+                    isReplaceOpen={searchState.showReplace}
+                    isCaseSensitive={searchState.caseSensitive}
+                    isWholeWord={searchState.wholeWord}
+                    isRegex={searchState.useRegex}
+                    scope={searchState.scope}
+                    preserveCase={searchState.preserveCase}
+                    findInSelection={searchState.findInSelection}
+                    canEnableFindInSelection={canToggleFindInSelection}
+                    isQueryValid={findQuery.valid}
+                    canReplace={canReplace}
+                    onFindTextChange={(findText) => {
+                      setFindHistoryIndex(-1);
+                      findHistoryDraftRef.current = "";
+                      setSearchState((prev) => ({ ...prev, findText }));
+                    }}
+                    onReplaceTextChange={(replaceText) => {
+                      setReplaceHistoryIndex(-1);
+                      replaceHistoryDraftRef.current = "";
+                      setSearchState((prev) => ({ ...prev, replaceText }));
+                    }}
+                    onToggleReplace={() =>
+                      setSearchState((prev) => ({
+                        ...prev,
+                        showReplace: !prev.showReplace,
+                      }))
+                    }
+                    onToggleCaseSensitive={() =>
+                      setSearchState((prev) => ({
+                        ...prev,
+                        caseSensitive: !prev.caseSensitive,
+                      }))
+                    }
+                    onToggleWholeWord={() =>
+                      setSearchState((prev) => ({
+                        ...prev,
+                        wholeWord: !prev.wholeWord,
+                      }))
+                    }
+                    onToggleRegex={() =>
+                      setSearchState((prev) => ({
+                        ...prev,
+                        useRegex: !prev.useRegex,
+                      }))
+                    }
+                    onTogglePreserveCase={() =>
+                      setSearchState((prev) => ({
+                        ...prev,
+                        preserveCase: !prev.preserveCase,
+                      }))
+                    }
+                    onToggleFindInSelection={() => {
+                      setSearchState((prev) => {
+                        if (prev.findInSelection) {
+                          setSearchScopeRange(null);
+                          return { ...prev, findInSelection: false };
+                        }
+                        if (!selectionRangeForSearch) return prev;
+                        setSearchScopeRange(selectionRangeForSearch);
+                        return { ...prev, findInSelection: true };
+                      });
+                    }}
+                    onScopeChange={(scope) =>
+                      setSearchState((prev) => ({ ...prev, scope }))
+                    }
+                    onHistoryNavigate={navigateHistory}
+                    onClose={closeSearch}
+                    onFindNext={handleFindNext}
+                    onFindPrevious={handleFindPrevious}
+                    onFindCurrent={() => {
+                      const view = viewRef.current;
+                      if (view)
+                        navigateSearchMatch(view, view.state.selection.main);
+                    }}
+                    onReplaceNext={handleReplaceNext}
+                    onReplaceAll={handleReplaceAll}
+                    commentRange={searchScopeRange}
+                    matchCount={matchCount}
+                    currentMatch={currentMatch}
+                  />
+                )}
               </div>
-            )}
-          </div>
-        </ProblemsMotion>
-        {/* Main content area */}
-        <div
-          ref={
+            </ProblemsMotion>
+          }
+          bodyRef={
             isWholeFileReview || isPdf || isFilePreview ? undefined : parentRef
           }
-          data-drawer-host="true"
-          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+          drawerHost
         >
           {isWholeFileReview && agentFileReviewContent}
           {activeGitFileConflict && currentConflictContent}
@@ -6334,62 +5682,61 @@ export function LatexEditor({
             !isFilePreview &&
             !isLargeFileNotLoaded && (
               <>
-                <div
-                  ref={containerRef}
-                  className={
-                    reviewingSnapshot
-                      ? "hidden"
-                      : showEditorMinimap && viewRef.current
-                        ? "editor-with-minimap absolute inset-0"
-                        : "absolute inset-0"
+                <EditorTextHost
+                  hostRef={containerRef}
+                  hidden={!!reviewingSnapshot}
+                  minimap={
+                    showEditorMinimap &&
+                    !reviewingSnapshot &&
+                    viewRef.current && (
+                      <EditorMinimap
+                        key={`${activeFileId}:${editorReadyRevision}`}
+                        view={viewRef.current}
+                        gitChanges={gitLineChanges}
+                        gitHeadContent={gitHeadContent}
+                        comments={
+                          activeMergeChange ? [] : allActiveFileInlineComments
+                        }
+                        diagnostics={problemDiagnostics}
+                        isConflict={
+                          !!activeGitConflict || !!activeGitDeletionConflict
+                        }
+                        onNavigateMarkers={(markers) => {
+                          const commentMarker = markers.find((marker) => {
+                            const comment = allActiveFileInlineComments.find(
+                              (item) => item.id === marker.commentId,
+                            );
+                            return (
+                              comment &&
+                              (commentFilter === "all" ||
+                                (commentFilter === "agent") ===
+                                  !!comment.origin)
+                            );
+                          });
+                          if (commentMarker?.commentId) {
+                            setCommentNavigationSelection({
+                              fileId: activeFileId,
+                              id: commentMarker.commentId,
+                            });
+                          }
+                          const diagnostics = markers.flatMap((marker) => {
+                            const diagnostic =
+                              marker.diagnosticIndex === undefined
+                                ? undefined
+                                : problemDiagnostics[marker.diagnosticIndex];
+                            return diagnostic ? [diagnostic] : [];
+                          });
+                          if (diagnostics.length) {
+                            setMinimapProblemSelection({
+                              fileId: activeFileId,
+                              diagnostics,
+                            });
+                          }
+                        }}
+                      />
+                    )
                   }
                 />
-                {showEditorMinimap && !reviewingSnapshot && viewRef.current && (
-                  <EditorMinimap
-                    key={`${activeFileId}:${editorReadyRevision}`}
-                    view={viewRef.current}
-                    gitChanges={gitLineChanges}
-                    gitHeadContent={gitHeadContent}
-                    comments={
-                      activeMergeChange ? [] : allActiveFileInlineComments
-                    }
-                    diagnostics={problemDiagnostics}
-                    isConflict={
-                      !!activeGitConflict || !!activeGitDeletionConflict
-                    }
-                    onNavigateMarkers={(markers) => {
-                      const commentMarker = markers.find((marker) => {
-                        const comment = allActiveFileInlineComments.find(
-                          (item) => item.id === marker.commentId,
-                        );
-                        return (
-                          comment &&
-                          (commentFilter === "all" ||
-                            (commentFilter === "agent") === !!comment.origin)
-                        );
-                      });
-                      if (commentMarker?.commentId) {
-                        setCommentNavigationSelection({
-                          fileId: activeFileId,
-                          id: commentMarker.commentId,
-                        });
-                      }
-                      const diagnostics = markers.flatMap((marker) => {
-                        const diagnostic =
-                          marker.diagnosticIndex === undefined
-                            ? undefined
-                            : problemDiagnostics[marker.diagnosticIndex];
-                        return diagnostic ? [diagnostic] : [];
-                      });
-                      if (diagnostics.length) {
-                        setMinimapProblemSelection({
-                          fileId: activeFileId,
-                          diagnostics,
-                        });
-                      }
-                    }}
-                  />
-                )}
                 {reviewingSnapshot && historyDiffResult && (
                   <HistoryDiffView diffs={historyDiffResult} />
                 )}
@@ -6443,7 +5790,7 @@ export function LatexEditor({
                   )}
               </>
             )}
-        </div>
+        </EditorPanelContent>
       </WorkspacePanel>
       {/* History label dialog */}
       <Dialog

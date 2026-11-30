@@ -5,7 +5,14 @@ import {
   dismissSearchComment,
 } from "./search-comments";
 import { Hint } from "@/components/ui/tooltip";
-import { useEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -47,6 +54,7 @@ interface SearchPanelProps {
   canEnableFindInSelection: boolean;
   isQueryValid: boolean;
   canReplace: boolean;
+  replaceAvailable?: boolean;
   onFindTextChange: (query: string) => void;
   onReplaceTextChange: (value: string) => void;
   onToggleReplace: () => void;
@@ -156,6 +164,7 @@ export function SearchPanel({
   canEnableFindInSelection,
   isQueryValid,
   canReplace,
+  replaceAvailable = true,
   onFindTextChange,
   onReplaceTextChange,
   onToggleReplace,
@@ -368,7 +377,7 @@ export function SearchPanel({
             label="Search options"
             className={preview ? "flex-[1_1_9rem]" : "flex-[1_1_11rem]"}
           >
-            {preview ? null : isReplaceOpen ? (
+            {preview || !replaceAvailable ? null : isReplaceOpen ? (
               <div className="ml-1 size-6 shrink-0" aria-hidden="true" />
             ) : (
               <Hint content="Toggle Replace">
@@ -391,7 +400,10 @@ export function SearchPanel({
               onKeyDown={handleFindKeyDown}
               aria-label="Search"
               placeholder="Search..."
-              className={cn(searchInputClassName, !preview && "pl-0")}
+              className={cn(
+                searchInputClassName,
+                !preview && replaceAvailable && "pl-0",
+              )}
             />
             <ToggleButton
               active={isCaseSensitive}
@@ -474,7 +486,7 @@ export function SearchPanel({
         </div>
       </div>
 
-      {isReplaceOpen ? (
+      {replaceAvailable && isReplaceOpen ? (
         <div className={searchRowClassName}>
           <div className={cn(searchControlsClassName, "col-start-2")}>
             <SearchField label="Replace options" className="flex-[1_1_7rem]">
@@ -530,4 +542,55 @@ export function SearchPanel({
       ) : null}
     </div>
   );
+}
+
+export function EditorSearchBar({
+  ref,
+  ...props
+}: SearchPanelProps & { ref?: Ref<HTMLDivElement> }) {
+  return (
+    <div ref={ref} data-editor-search-bar="" className="shrink-0">
+      <SearchPanel {...props} />
+    </div>
+  );
+}
+
+export function useEditorSearchBarMotion(
+  open: boolean,
+  showInfoBar: boolean,
+  barRef: RefObject<HTMLDivElement | null>,
+  focusSearchInput: () => void,
+) {
+  const [retain, setRetain] = useState(false);
+  useLayoutEffect(() => {
+    if (open) {
+      setRetain(true);
+      focusSearchInput();
+      return;
+    }
+
+    // Keep Search mounted through the bar's exit.
+    const motion = barRef.current?.closest('[data-problems-motion="bar"]');
+    const transition = motion
+      ?.getAnimations()
+      .find(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.transitionProperty === "height",
+      );
+    if (!transition) {
+      setRetain(false);
+      return;
+    }
+
+    let cancelled = false;
+    const release = () => {
+      if (!cancelled) setRetain(false);
+    };
+    void transition.finished.then(release, release);
+    return () => {
+      cancelled = true;
+    };
+  }, [barRef, focusSearchInput, open]);
+  return open || (retain && !showInfoBar);
 }

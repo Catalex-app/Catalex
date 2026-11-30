@@ -1,5 +1,23 @@
 import { spellCheckExtension } from "@/lib/spelling/extension";
-import { createEditorFontSizeTheme } from "./editor-appearance";
+import {
+  createEditorColorSchemeExtensions,
+  createEditorFontSizeTheme,
+  createEditorLanguageExtension,
+  editorDiffExtensions,
+  editorLineExtensions,
+  editorTextSurfaceExtensions,
+} from "./editor-appearance";
+import { EditorMinimap, editorMinimapUpdateListener } from "./editor-minimap";
+import { EditorPanelContent, EditorTextHost } from "./editor-panel-content";
+import {
+  createSelectionCaseAwareHighlights,
+  editorSearchActions,
+  editorSearchExtensions,
+  searchSelectionField,
+} from "./editor-search";
+import { EditorSearchBar } from "./search-panel";
+import { ProblemsMotion } from "./problems-motion";
+import { useGuidedEditorSearch } from "./use-guided-editor-search";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   MarkdownEditorHeader,
@@ -12,65 +30,27 @@ import {
   useDocumentStatistics,
 } from "./use-document-statistics";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
-import {
-  defaultHighlightStyle,
-  syntaxHighlighting,
-} from "@codemirror/language";
 import {
   Compartment,
   EditorState,
   Transaction,
   type Extension,
 } from "@codemirror/state";
-import { oneDark } from "@codemirror/theme-one-dark";
 import {
-  drawSelection,
   EditorView,
-  highlightActiveLine,
-  highlightActiveLineGutter,
   keymap,
-  lineNumbers,
   placeholder as editorPlaceholder,
 } from "@codemirror/view";
 import { useTheme } from "next-themes";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings-store";
-import { modelBackedCopyExtension } from "./editor-clipboard";
+import { useActionTarget } from "@/hooks/use-action-target";
+import { useAppActions } from "@/hooks/use-app-actions";
 import { unifiedMergeView } from "@codemirror/merge";
 import { ProposedChangesPanel } from "@/components/agent-chat/proposed-changes-panel";
 
-const markdownEditorTheme = EditorView.theme({
-  "&": {
-    height: "100%",
-    color: "var(--foreground)",
-    backgroundColor: "var(--background)",
-  },
-  ".cm-scroller": {
-    overflow: "auto",
-    scrollbarWidth: "thin",
-  },
-  ".cm-content": {
-    minHeight: "100%",
-    padding: "8px 12px",
-    fontFamily:
-      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
-  },
-  ".cm-gutters": {
-    backgroundColor: "var(--muted)",
-    color: "var(--muted-foreground)",
-    borderRight: "1px solid var(--border)",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "color-mix(in oklch, var(--accent) 35%, transparent)",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "color-mix(in oklch, var(--accent) 45%, transparent)",
-  },
-  "&.cm-focused": {
-    outline: "none",
-  },
-});
+const noMinimapMarkers: never[] = [];
+const ignoreMinimapMarkers = () => {};
 
 export interface MarkdownSelection {
   text: string;
@@ -86,7 +66,6 @@ interface MarkdownEditorProps {
   ariaLabel: string;
   className?: string;
   disabled?: boolean;
-  workspace?: boolean;
   onSave?: () => void;
   onBlur?: () => void;
   trailingContent?: ReactNode;
@@ -109,7 +88,6 @@ export function MarkdownEditor({
   ariaLabel,
   className,
   disabled = false,
-  workspace = false,
   onSave,
   onBlur,
   trailingContent,
@@ -119,6 +97,7 @@ export function MarkdownEditor({
   revealRange,
   review,
 }: MarkdownEditorProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -131,12 +110,41 @@ export function MarkdownEditor({
   blurRef.current = onBlur;
   const editable = useRef(new Compartment());
   const merge = useRef(new Compartment());
+  const theme = useRef(new Compartment());
+  const fontSize = useRef(new Compartment());
+  const scrollMargins = useRef(new Compartment());
+  const searchHighlights = useRef(new Compartment());
+  const [view, setView] = useState<EditorView | null>(null);
+  const [editorState, setEditorState] = useState<EditorState | null>(null);
   const reviewRef = useRef(review);
   reviewRef.current = review;
   const [selection, setSelection] = useState("");
   const statistics = useDocumentStatistics(value);
   const { resolvedTheme } = useTheme();
+  const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
+  const editableText = !disabled && !review;
+  const find = useGuidedEditorSearch(
+    view,
+    editorState,
+    editableText,
+    overlayInset,
+  );
+  const searchActionTarget = useActionTarget(
+    () => panelRef.current,
+    view,
+    undefined,
+    true,
+  );
+  const [findAction] = useAppActions(
+    editorSearchActions(
+      find.openSearch,
+      !!view,
+      !!view,
+      !!view && editableText,
+    ),
+    searchActionTarget ? "active" : "inactive",
+  );
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -146,9 +154,7 @@ export function MarkdownEditor({
     if (!containerRef.current) return;
 
     const extensions: Extension[] = [
-      lineNumbers(),
-      highlightActiveLine(),
-      highlightActiveLineGutter(),
+      editorLineExtensions,
       history(),
       keymap.of([
         {
@@ -177,13 +183,14 @@ export function MarkdownEditor({
         ...defaultKeymap,
         ...historyKeymap,
       ]),
-      markdown(),
+      createEditorLanguageExtension("document.md"),
       placeholder ? editorPlaceholder(placeholder) : [],
       spellCheckExtension("document.md"),
-      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-      drawSelection(),
-      modelBackedCopyExtension(),
-      EditorView.lineWrapping,
+      theme.current.of([]),
+      fontSize.current.of([]),
+      scrollMargins.current.of([]),
+      editorSearchExtensions,
+      searchHighlights.current.of([]),
       EditorView.updateListener.of((update) => {
         if (
           update.docChanged &&
@@ -195,8 +202,13 @@ export function MarkdownEditor({
         if (update.selectionSet || update.docChanged) {
           const { from, to } = update.state.selection.main;
           const text = update.state.sliceDoc(from, to);
+          setEditorState(update.state);
           setSelection(text);
-          selectionChangeRef.current?.(from === to ? null : { text, from, to });
+          selectionChangeRef.current?.(
+            from === to || update.state.field(searchSelectionField)
+              ? null
+              : { text, from, to },
+          );
         }
       }),
       editable.current.of([
@@ -209,10 +221,12 @@ export function MarkdownEditor({
           blurRef.current?.();
         },
       }),
-      EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
-      markdownEditorTheme,
-      createEditorFontSizeTheme(editorFontSize),
-      resolvedTheme === "dark" ? oneDark : [],
+      EditorView.contentAttributes.of({
+        "aria-label": ariaLabel,
+        tabindex: "0",
+      }),
+      editorMinimapUpdateListener,
+      editorTextSurfaceExtensions,
     ];
 
     const view = new EditorView({
@@ -223,13 +237,23 @@ export function MarkdownEditor({
       }),
     });
     viewRef.current = view;
+    setView(view);
+    setEditorState(view.state);
 
     return () => {
       view.destroy();
       viewRef.current = null;
       selectionChangeRef.current?.(null);
     };
-  }, [ariaLabel, editorFontSize, resolvedTheme, placeholder]);
+  }, [ariaLabel, placeholder]);
+
+  useEffect(() => {
+    view?.dispatch({
+      effects: searchHighlights.current.reconfigure(
+        find.open ? createSelectionCaseAwareHighlights(true, true) : [],
+      ),
+    });
+  }, [view, find.open]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -238,23 +262,49 @@ export function MarkdownEditor({
         EditorView.editable.of(!disabled && !review),
       ]),
     });
-  }, [disabled, !!review]);
+  }, [view, disabled, !!review]);
 
   useEffect(() => {
-    const view = viewRef.current;
+    view?.dispatch({
+      effects: theme.current.reconfigure(
+        createEditorColorSchemeExtensions(
+          editorColorScheme,
+          resolvedTheme === "dark" ? "dark" : "light",
+        ),
+      ),
+    });
+  }, [view, editorColorScheme, resolvedTheme]);
+
+  useEffect(() => {
+    view?.dispatch({
+      effects: fontSize.current.reconfigure(
+        createEditorFontSizeTheme(editorFontSize),
+      ),
+    });
+  }, [view, editorFontSize]);
+
+  useEffect(() => {
     if (!view) return;
-    view.contentDOM.style.paddingBottom = `${overlayInset + 12}px`;
-    view.scrollDOM.style.scrollPaddingBottom = `${overlayInset}px`;
-  }, [overlayInset]);
+    view.scrollDOM.style.scrollPaddingBottom = overlayInset
+      ? `${overlayInset}px`
+      : "";
+    view.dispatch({
+      effects: scrollMargins.current.reconfigure(
+        overlayInset
+          ? EditorView.scrollMargins.of(() => ({ bottom: overlayInset }))
+          : [],
+      ),
+    });
+  }, [view, overlayInset]);
 
   useEffect(() => {
-    const view = viewRef.current;
     if (!view) return;
     syncingValueRef.current = true;
     view.dispatch({
       effects: merge.current.reconfigure(
         review
           ? [
+              editorDiffExtensions,
               unifiedMergeView({
                 original: review.original,
                 highlightChanges: true,
@@ -273,7 +323,7 @@ export function MarkdownEditor({
       annotations: Transaction.addToHistory.of(false),
     });
     syncingValueRef.current = false;
-  }, [review?.id, review?.original, review?.proposed]);
+  }, [view, review?.id, review?.original, review?.proposed]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -288,7 +338,6 @@ export function MarkdownEditor({
   }, [value]);
 
   useEffect(() => {
-    const view = viewRef.current;
     if (!view || !revealRange) return;
     const from = Math.max(0, Math.min(revealRange.from, view.state.doc.length));
     const to = Math.max(from, Math.min(revealRange.to, view.state.doc.length));
@@ -300,59 +349,83 @@ export function MarkdownEditor({
       }),
     });
     view.focus();
-  }, [revealRange]);
+  }, [view, revealRange]);
 
-  const editor = (
+  return (
     <div
-      className={cn(
-        workspace
-          ? "min-h-0 flex-1 overflow-hidden bg-background"
-          : "overflow-hidden rounded-md border border-input bg-background shadow-xs",
-        !workspace && disabled && "opacity-50",
-        !workspace && className,
-      )}
-      ref={containerRef}
-    />
-  );
-  return workspace ? (
-    <div className={cn("flex h-full min-h-0 flex-col", className)}>
-      {review && (
-        <ProposedChangesPanel
-          change={{
-            id: review.id,
-            filePath: review.filename,
-            absolutePath: "",
-            oldContent: review.original,
-            newContent: review.proposed,
-            toolName: "Edit",
-            timestamp: 0,
-            workspaceSessionId: review.id,
-            workspaceChangeKind: "modified",
-          }}
-          showChunkNavigation={false}
-          disabled={review.disabled}
-          onKeep={review.onAccept}
-          onUndo={review.onReject}
+      ref={panelRef}
+      className={cn("flex h-full min-h-0 flex-col", className)}
+    >
+      <EditorPanelContent
+        header={
+          <MarkdownEditorHeader
+            {...statistics}
+            actionsEnabled={!disabled && !review}
+            findAction={findAction.enabled ? findAction.run : undefined}
+            findOpen={find.open}
+            selectedWords={countMarkdownWords(selection)}
+            selectedCharacters={countMarkdownCharacters(selection)}
+            trailingContent={trailingContent}
+            onInlineFormat={(format) => {
+              if (!disabled && !review && viewRef.current)
+                formatMarkdownInline(viewRef.current, format);
+            }}
+            onBlockFormat={(format) => {
+              if (!disabled && !review && viewRef.current)
+                formatMarkdownBlock(viewRef.current, format);
+            }}
+          />
+        }
+        review={
+          review && (
+            <ProposedChangesPanel
+              change={{
+                id: review.id,
+                filePath: review.filename,
+                absolutePath: "",
+                oldContent: review.original,
+                newContent: review.proposed,
+                toolName: "Edit",
+                timestamp: 0,
+                workspaceSessionId: review.id,
+                workspaceChangeKind: "modified",
+              }}
+              showChunkNavigation={false}
+              disabled={review.disabled}
+              onKeep={review.onAccept}
+              onUndo={review.onReject}
+            />
+          )
+        }
+        afterReview={
+          <ProblemsMotion kind="bar" open={find.open}>
+            {find.renderBar && <EditorSearchBar {...find.barProps} />}
+          </ProblemsMotion>
+        }
+      >
+        <EditorTextHost
+          hostRef={containerRef}
+          minimap={
+            view && (
+              <div
+                className="pointer-events-none absolute inset-x-0 top-0 [&_[data-editor-minimap]]:pointer-events-auto"
+                style={{ bottom: overlayInset }}
+              >
+                <EditorMinimap
+                  view={view}
+                  gitChanges={noMinimapMarkers}
+                  gitHeadContent={null}
+                  comments={noMinimapMarkers}
+                  diagnostics={noMinimapMarkers}
+                  isConflict={false}
+                  onNavigateMarkers={ignoreMinimapMarkers}
+                />
+              </div>
+            )
+          }
         />
-      )}
-      <MarkdownEditorHeader
-        {...statistics}
-        selectedWords={countMarkdownWords(selection)}
-        selectedCharacters={countMarkdownCharacters(selection)}
-        trailingContent={trailingContent}
-        onInlineFormat={(format) => {
-          if (!disabled && !review && viewRef.current)
-            formatMarkdownInline(viewRef.current, format);
-        }}
-        onBlockFormat={(format) => {
-          if (!disabled && !review && viewRef.current)
-            formatMarkdownBlock(viewRef.current, format);
-        }}
-      />
-      {editor}
+      </EditorPanelContent>
     </div>
-  ) : (
-    editor
   );
 }
 

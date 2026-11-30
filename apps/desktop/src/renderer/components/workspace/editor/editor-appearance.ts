@@ -13,7 +13,11 @@ import {
   ViewPlugin,
   type ViewUpdate,
   drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
   layer,
+  lineNumbers,
+  scrollPastEnd,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { latex } from "codemirror-lang-latex";
@@ -422,6 +426,192 @@ export function createEditorSurfaceExtensions(): Extension[] {
     editorSurfaceTheme,
   ];
 }
+
+const editorInteractionTheme = EditorView.theme({
+  ".cm-searchMatch": {
+    backgroundColor: "#facc15 !important",
+    color: "#000 !important",
+    borderRadius: "2px",
+    boxShadow: "0 0 0 1px #eab308",
+  },
+  ".cm-searchMatch-selected": {
+    backgroundColor: "#f97316 !important",
+    color: "#fff !important",
+    borderRadius: "2px",
+    boxShadow: "0 0 0 2px #ea580c",
+  },
+  ".cm-selectionMatch": {
+    backgroundColor: "rgba(250, 204, 21, 0.55)",
+    borderRadius: "2px",
+    boxShadow: "0 0 0 1px rgba(234, 179, 8, 0.9)",
+  },
+  ".cm-selectionMatchActive": {
+    backgroundColor: "transparent",
+    borderRadius: "2px",
+    boxShadow: "0 0 0 1px rgba(234, 179, 8, 0.9)",
+  },
+  ".cm-selectionMatchVariant": {
+    backgroundColor: "rgba(250, 204, 21, 0.28)",
+    borderRadius: "2px",
+    boxShadow: "0 0 0 1px rgba(234, 179, 8, 0.45)",
+  },
+  ".cm-selectionChipPreview": {
+    backgroundColor: "rgba(59, 130, 246, 0.18)",
+    borderRadius: "2px",
+    boxShadow:
+      "0 0 0 1px rgba(59, 130, 246, 0.7), inset 0 -1px 0 rgba(59, 130, 246, 0.45)",
+  },
+  ".cm-activeLine, .cm-activeLineGutter": {
+    backgroundColor: "transparent !important",
+  },
+  ".cm-content ::selection": {
+    backgroundColor: "transparent !important",
+  },
+  ".cm-content ::-moz-selection": {
+    backgroundColor: "transparent !important",
+  },
+  ".cm-chunkButtons, .cm-deletedChunk .cm-chunkButtons": {
+    position: "absolute",
+    insetInlineEnd: "0",
+    top: "2px",
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    transform: "translateY(calc(-100% - 4px))",
+    zIndex: "10",
+  },
+  ".cm-chunkButtons button": {
+    border: "none",
+    cursor: "pointer",
+    color: "white",
+    margin: "0",
+    borderRadius: "3px",
+    padding: "2px 8px",
+    fontSize: "12px",
+    lineHeight: "1.4",
+  },
+  ".cm-chunkButtons button[name=accept]": {
+    backgroundColor: "#36ad5e",
+  },
+  ".cm-chunkButtons button[name=reject]": {
+    backgroundColor: "#ef4444",
+    order: "-1",
+  },
+  "&.cm-gitConflictMerge .cm-chunkButtons button[name=accept]": {
+    backgroundColor: "#7c3aed",
+  },
+  "&.cm-gitConflictMerge .cm-chunkButtons button[name=reject]": {
+    backgroundColor: "#2563eb",
+    order: "-1",
+  },
+  ".cm-gitLineAdd": {
+    backgroundColor: "#22c55e !important",
+  },
+  ".cm-gitLineDelete": {
+    backgroundColor: "#ef4444 !important",
+  },
+  ".cm-gitLineModify": {
+    backgroundColor: "#3b82f6 !important",
+  },
+  ".cm-tooltip.cm-tooltip-lint, .cm-tooltip:has(.cm-tooltip-lint)": {
+    width: "min(420px, calc(100vw - 24px))",
+    maxWidth: "420px",
+    border: "1px solid var(--popup-surface-border, var(--border))",
+    borderRadius: "var(--radius)",
+    backgroundColor: "var(--popup-surface-background, var(--popover))",
+    backdropFilter: "var(--popup-surface-filter, none)",
+    color: "var(--popover-foreground)",
+    fontFamily: "var(--font-sans, system-ui, sans-serif)",
+    fontSize: "13px",
+    lineHeight: "1.5",
+    boxShadow:
+      "var(--popup-surface-shadow, 0 4px 16px rgb(0 0 0 / 0.12), 0 1px 3px rgb(0 0 0 / 0.08))",
+    overflow: "hidden",
+  },
+  ".cm-tooltip-below.cm-tooltip-lint, .cm-tooltip-below:has(.cm-tooltip-lint)":
+    {
+      marginTop: "6px",
+    },
+  ".cm-tooltip-above.cm-tooltip-lint, .cm-tooltip-above:has(.cm-tooltip-lint)":
+    {
+      marginTop: "-6px",
+    },
+  ".cm-tooltip.cm-tooltip-lint.cm-tooltip-below, .cm-tooltip.cm-tooltip-lint.cm-tooltip-above":
+    {
+      marginTop: "0",
+    },
+  ".cm-tooltip-lint": {
+    maxHeight: "min(320px, calc(100vh - 32px))",
+    overflowY: "auto",
+    overflowX: "hidden",
+  },
+  ".cm-tooltip-lint .cm-diagnostic": {
+    padding: "10px 12px",
+    marginLeft: "0",
+    borderLeftWidth: "3px",
+    overflowWrap: "anywhere",
+  },
+  ".cm-tooltip-lint .cm-diagnostic + .cm-diagnostic": {
+    position: "relative",
+    paddingTop: "11px",
+  },
+  // Keep both dividers inside the colored stripe, with identical geometry.
+  ".cm-tooltip-lint .cm-diagnostic + .cm-diagnostic::before, .cm-tooltip-lint .cm-diagnosticChatFooter::before":
+    {
+      content: '""',
+      position: "absolute",
+      top: "0",
+      left: "0",
+      right: "0",
+      borderTop: "1px solid var(--border)",
+      pointerEvents: "none",
+    },
+  ".cm-tooltip-lint .cm-diagnostic-error": {
+    borderLeftColor: "var(--color-red-600)",
+  },
+  ".cm-tooltip-lint .cm-diagnostic-warning": {
+    borderLeftColor: "var(--color-amber-500)",
+  },
+  ".cm-tooltip-lint .cm-diagnosticSource": {
+    marginTop: "6px",
+    fontSize: "11px",
+    lineHeight: "1.4",
+    color: "var(--muted-foreground)",
+    opacity: "1",
+  },
+  ".cm-diagnosticAction": {
+    display: "inline-block",
+    padding: "4px 12px",
+    borderRadius: "6px",
+    fontSize: "12px",
+    fontWeight: "500",
+    cursor: "pointer",
+    backgroundColor: "var(--muted, rgba(255,255,255,0.08))",
+    color: "var(--foreground, #e5e5e5)",
+    border: "1px solid var(--border, rgba(255,255,255,0.1))",
+    marginTop: "8px",
+    transition: "background-color 0.15s, border-color 0.15s",
+  },
+  ".cm-diagnosticAction:hover": {
+    backgroundColor: "var(--accent, rgba(255,255,255,0.15))",
+    borderColor: "var(--foreground, rgba(255,255,255,0.3))",
+  },
+});
+
+export const editorLineExtensions = [
+  lineNumbers(),
+  highlightActiveLine(),
+  highlightActiveLineGutter(),
+];
+
+export const editorTextSurfaceExtensions = [
+  createEditorSurfaceExtensions(),
+  scrollPastEnd(),
+  editorInteractionTheme,
+  editorSelectionTheme,
+];
+
+export const editorMinimapHostClass = "editor-with-minimap absolute inset-0";
 
 /** LaTeX linting belongs to the live editor controller, never a snapshot. */
 export function createEditorLanguageExtension(

@@ -338,6 +338,45 @@ try {
     );
   } else {
     await selectMainPaper();
+    const findEditor = reviewer.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    await findEditor.focus();
+    await app.evaluate(({ app, BrowserWindow }, url) => {
+      // The smoke keeps native windows in the background.
+      const window = BrowserWindow.getAllWindows().find(
+        (item) => item.webContents.getURL() === url,
+      );
+      app.emit("browser-window-focus", {}, window);
+    }, reviewer.url());
+    await waitFor(
+      () =>
+        app.evaluate(({ Menu }) => {
+          const find = Menu.getApplicationMenu().getMenuItemById("find");
+          return find?.enabled && /\+F$/i.test(find.accelerator ?? "");
+        }),
+      "Guided editor's native Find accelerator",
+    );
+    await app.evaluate(({ Menu, BrowserWindow }, url) => {
+      const window = BrowserWindow.getAllWindows().find(
+        (item) => item.webContents.getURL() === url,
+      );
+      Menu.getApplicationMenu()
+        .getMenuItemById("find")
+        .click(undefined, window);
+    }, reviewer.url());
+    const findBar = reviewer
+      .locator('[data-review-card="editor"]')
+      .getByTestId("editor-search-panel");
+    await findBar.waitFor({ state: "visible" });
+    await findBar.getByRole("button", { name: "Close", exact: true }).click();
+    await findBar.waitFor({ state: "hidden" });
+    assert.equal(
+      await findEditor.evaluate((node) => node === document.activeElement),
+      true,
+    );
+
     const promptBar = reviewer.locator('[data-prompt-suggestions="compact"]');
     await promptBar.waitFor({ state: "visible" });
     assert.equal(

@@ -1591,17 +1591,24 @@ for (const theme of ["light", "dark"]) {
     );
     const checkLastLine = () =>
       expect(async () => {
-        await editor.locator("..").evaluate((scroller) => {
+        const scroller = editor.locator("..");
+        const lastLine = editor.getByText("Last line of the summary.", {
+          exact: true,
+        });
+        await scroller.evaluate((scroller) => {
           scroller.scrollTop = scroller.scrollHeight;
         });
-        const [line, chat, scroller] = await Promise.all([
-          editor
-            .getByText("Last line of the summary.", { exact: true })
-            .boundingBox(),
+        // Scroll-past-end aligns the last visual row at the very end of the
+        // scroll range. Bring the whole line into view when it wraps.
+        await lastLine.evaluate((line) =>
+          line.scrollIntoView({ block: "start" }),
+        );
+        const [line, chat, viewport] = await Promise.all([
+          lastLine.boundingBox(),
           drawer.boundingBox(),
-          editor.locator("..").boundingBox(),
+          scroller.boundingBox(),
         ]);
-        expect(line!.y).toBeGreaterThanOrEqual(scroller!.y);
+        expect(line!.y).toBeGreaterThanOrEqual(viewport!.y - 1);
         expect(line!.y + line!.height).toBeLessThan(chat!.y);
       }).toPass();
     await checkLastLine();
