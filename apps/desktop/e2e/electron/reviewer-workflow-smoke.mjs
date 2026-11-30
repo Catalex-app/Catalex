@@ -86,6 +86,19 @@ const stepVisible = (step) =>
   reviewer
     .locator(`[data-review-step="${step}"]`)
     .waitFor({ state: "visible" });
+const drawerIsInsideEditor = (page) =>
+  page.locator('[data-review-card="editor"]').evaluate((editor) => {
+    const drawer = editor.querySelector("[data-chat-drawer-panel]");
+    if (!drawer) return false;
+    const outer = editor.getBoundingClientRect();
+    const inner = drawer.getBoundingClientRect();
+    return (
+      inner.left > outer.left &&
+      inner.right < outer.right &&
+      inner.top > outer.top &&
+      inner.bottom < outer.bottom
+    );
+  });
 async function waitFor(test, description) {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
@@ -168,11 +181,11 @@ async function displayChat(value) {
   const expected = value === "Expanded" ? "half" : "mini";
   const drawer = reviewer.locator("[data-chat-drawer-panel]");
   const current = await drawer.getAttribute("data-chat-drawer-mode");
-  // The docked handle sits in the gap above the chat card and toggles its size.
-  if (current !== expected)
-    await reviewer
-      .getByRole("button", { name: "Toggle drawer" })
-      .press("Space");
+  if (current === "mini" && expected === "half") {
+    await drawer.getByRole("button", { name: "Toggle drawer" }).press("Enter");
+  } else if (current !== expected) {
+    await drawer.locator(`[data-chat-display="${value}"]`).click();
+  }
   await waitFor(
     async () =>
       (await reviewer
@@ -236,18 +249,8 @@ async function checkPointStageControls(stage, label) {
     0,
   );
   await waitFor(
-    async () =>
-      reviewer.evaluate(() => {
-        const editor = document.querySelector(".cm-editor");
-        const drawer = document.querySelector("[data-chat-drawer-panel]");
-        return (
-          !!editor &&
-          !!drawer &&
-          editor.getBoundingClientRect().bottom <=
-            drawer.getBoundingClientRect().top
-        );
-      }),
-    `${stage}: editor card sits above the chat card`,
+    () => drawerIsInsideEditor(reviewer),
+    `${stage}: drawer floats inside the editor card`,
   );
   await reviewer.screenshot({
     path: path.join(output, `${stage}-controls.png`),
@@ -432,6 +435,36 @@ try {
           await panel.locator("[data-review-stage-title]").count(),
           0,
         );
+        const floatingDrawer = panel
+          .locator('[data-review-card="editor"]')
+          .locator("[data-chat-drawer-panel]");
+        assert.equal(
+          await floatingDrawer.getAttribute("data-chat-drawer-mode"),
+          "nano",
+        );
+        assert.equal(await drawerIsInsideEditor(panel), true);
+        assert.equal(
+          await floatingDrawer.locator("[data-chat-display]").count(),
+          0,
+        );
+        assert.equal(
+          await floatingDrawer
+            .getByRole("button", { name: "Toggle drawer" })
+            .count(),
+          0,
+        );
+        assert.equal(
+          await floatingDrawer
+            .getByRole("textbox", { name: "Review message" })
+            .count(),
+          0,
+        );
+        assert.equal(
+          await floatingDrawer
+            .getByRole("button", { name: "Model settings" })
+            .isVisible(),
+          true,
+        );
         const point = panel.getByRole("textbox", {
           name: "Review point",
           exact: true,
@@ -564,12 +597,13 @@ try {
     assert.deepEqual(summaryExchange.detail.contexts, [
       { kind: "reviewText", label: "@Summary", file: "summary" },
     ]);
-    await reviewer
-      .locator('[data-review-message="human"]')
-      .getByRole("button", {
-        name: "Show file @Summary",
-      })
-      .waitFor();
+    assert.equal(
+      await reviewer
+        .locator('[data-review-message="human"]')
+        .getByRole("button", { name: "Show file @Summary" })
+        .count(),
+      0,
+    );
     const draftRoot = path.join(
       profile,
       "data/projects",
@@ -771,18 +805,13 @@ try {
       1,
     );
     assert.equal(await miniBar.locator("[data-prompt-suggestions]").count(), 1);
-    await waitFor(
-      async () =>
-        reviewer.evaluate(() => {
-          const row = document
-            .querySelector("[data-mini-chat-bar]")
-            .getBoundingClientRect();
-          const input = document
-            .querySelector("[data-chat-composer-surface]")
-            .getBoundingClientRect();
-          return Math.abs(input.top - row.bottom) < 1;
-        }),
-      "settled Mini composer sits directly under the session row",
+    assert.equal(await drawerIsInsideEditor(reviewer), true);
+    assert.equal(
+      await reviewer
+        .locator("[data-chat-drawer-panel] [data-chat-composer-surface]")
+        .evaluate((input) => getComputedStyle(input).borderTopWidth),
+      "1px",
+      "Mini uses the outlined composer",
     );
     await reviewer.screenshot({
       path: path.join(output, "summary-mini-sessions.png"),

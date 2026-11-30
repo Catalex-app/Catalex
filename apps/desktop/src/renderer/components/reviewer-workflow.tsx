@@ -1,7 +1,3 @@
-import {
-  ContextBadge,
-  ContextBadgeList,
-} from "./agent-chat/context-badge-list";
 import type { ChatContextBadge } from "@/lib/chat-context";
 import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
 import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
@@ -9,10 +5,6 @@ import {
   SessionSelector,
   type SessionNavigationController,
 } from "./agent-chat/session-selector";
-import type {
-  ChatDisplayMode,
-  ChatDrawerController,
-} from "./agent-chat/agent-chat-drawer";
 import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import type { LibraryPrompt } from "../../prompt-library";
@@ -24,7 +16,12 @@ import {
   ChatMessages,
   type ControlledChatMessage,
 } from "@/components/agent-chat/chat-messages";
-import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
+import {
+  AgentChatDrawer,
+  ChatDisplayControl,
+  type ChatDisplayMode,
+  type ChatDrawerController,
+} from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -342,7 +339,7 @@ export function ReviewerWorkflowPanel({
 }: {
   /** Places the card stack and the stage header inside the project workspace. */
   renderWorkspace?: (cards: ReactNode, header: ReactNode) => ReactNode;
-  /** Unmounts the chat card while another workspace mode owns the chat. */
+  /** Unmounts the drawer while another workspace mode owns the chat. */
   chatHidden?: boolean;
   /** Expand and pop-out controls for the main card of the current stage. */
   expansion?: WorkspacePanelExpansion;
@@ -379,17 +376,19 @@ export function ReviewerWorkflowPanel({
       ? point
       : undefined;
   const hasHistory = exchanges.length > 0 || !!legacyPoint;
-  const [localDrawerMode, setDrawerMode] = useState<ChatDisplayMode>("mini");
-  const drawerMode =
-    hasChat && !running && !hasHistory
-      ? "mini"
-      : (chatDisplay?.mode ?? localDrawerMode);
-  const nano = hasChat && drawerMode === "mini" && !running && !hasHistory;
+  // A first turn needs a predefined prompt. Once started, Half exposes Stop.
+  const promptOnly = !running && !hasHistory;
+  const showPrompts = promptOnly || promptsPinned || promptsExpanded;
+  const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
+  const drawerMode: "mini" | "half" =
+    (chatDisplay?.mode ?? localDrawerMode) === "mini" ? "mini" : "half";
   // A drag that opens the chat reports its height through an earlier render.
   const drawerModeRef = useRef(drawerMode);
   drawerModeRef.current = drawerMode;
   const assessmentOnly = workflow?.viewingStep === "assessment";
-  const drawerOpen = !nano && drawerMode !== "mini";
+  const drawerOpen = !promptOnly && drawerMode === "half";
+  const [drawerInset, setDrawerInset] = useState(0);
+  const showDrawer = hasChat && !chatHidden && !setup;
   const [localDrawerHeight, setDrawerHeight] = useState<number>();
   const drawerHeight = chatDisplay ? chatDisplay.height : localDrawerHeight;
   const preferenceKey =
@@ -401,11 +400,7 @@ export function ReviewerWorkflowPanel({
     try {
       const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? "null");
       setDrawerMode(
-        saved?.mode === "full"
-          ? "full"
-          : saved?.mode === "half"
-            ? "half"
-            : "mini",
+        saved?.mode === "full" || saved?.mode === "half" ? "half" : "mini",
       );
       setDrawerHeight(
         typeof saved?.height === "number" ? saved.height : undefined,
@@ -414,7 +409,7 @@ export function ReviewerWorkflowPanel({
       setDrawerMode("mini");
     }
   }, [preferenceKey]);
-  const saveDrawer = (mode: ChatDisplayMode, height = drawerHeight) => {
+  const saveDrawer = (mode: "mini" | "half", height = drawerHeight) => {
     if (chatDisplay) {
       chatDisplay.onChange(mode, height);
       return;
@@ -442,7 +437,6 @@ export function ReviewerWorkflowPanel({
     operation: "critique" | "discuss" | "suggest",
     promptText?: string,
   ) => {
-    if (operation !== "discuss" || nano) saveDrawer("half");
     fail(controller, () =>
       controller.startAgent(operation, agent.selection, { promptText }),
     );
@@ -489,21 +483,29 @@ export function ReviewerWorkflowPanel({
     requestId: string,
   ) => {
     if (!contexts?.length) return {};
-    const badges = contexts.map((context) =>
-      reviewContextBadge(context, step?.id),
+    const visibleContexts = contexts.flatMap((context, index) =>
+      context.kind === "reviewText" && (context.file ?? step?.id) === step?.id
+        ? []
+        : [{ badge: reviewContextBadge(context, step?.id), context, index }],
     );
     return {
-      contexts: badges,
+      contexts: visibleContexts.map(({ badge }) => badge),
       onActivateContext: (badge: ChatContextBadge) => {
-        const index = badges.indexOf(badge);
-        const context = contexts[index];
-        if (context) activate(context, requestId, index);
+        const entry = visibleContexts.find((entry) => entry.badge === badge);
+        if (entry) activate(entry.context, requestId, entry.index);
       },
     };
   };
   const contextBadges = useMemo(
-    () => controller.composerContexts.map(({ badge }) => badge),
-    [controller.composerContexts],
+    () =>
+      controller.composerContexts
+        .filter(
+          ({ request }) =>
+            request.kind !== "reviewText" ||
+            (request.file ?? step?.id) !== step?.id,
+        )
+        .map(({ badge }) => badge),
+    [controller.composerContexts, step?.id],
   );
   const activateComposerContext = (badge: ChatContextBadge) => {
     const context = controller.composerContexts.find(
@@ -674,12 +676,12 @@ export function ReviewerWorkflowPanel({
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
-    if (!nano && !promptsPinned) setPromptsExpanded(false);
+    if (!promptOnly && !promptsPinned) setPromptsExpanded(false);
+    saveDrawer("half");
     if (
       prompt.action === "retry" ||
       (prompt.action === "check-summary" && needsRetry)
     ) {
-      saveDrawer("half");
       fail(controller, () =>
         controller.retryResponse(
           retryOperation,
@@ -725,42 +727,94 @@ export function ReviewerWorkflowPanel({
       <PlusIcon className="size-3.5" />
     </Button>
   );
-  const chatController: ChatDrawerController = workflow
-    ? {
-        contentKey:
+  const chatController: ChatDrawerController = {
+    nano: promptOnly,
+    contentKey:
+      controller.activeConversation?.id ??
+      `${workflow?.reviewId}:${draft.step}`,
+    headerLeading: <SessionSelector controller={sessions} />,
+    headerTrailing: newChatButton,
+    header: ({ open, sessionsInHeader }) =>
+      open ? (
+        <ChatTabBar
+          controller={sessions}
+          insetDivider
+          showSessionSelector={!sessionsInHeader}
+          showNewChatButton={!sessionsInHeader}
+        />
+      ) : (
+        <div className={promptOnly ? "@container/mini-composer" : "contents"}>
+          <ChatMiniBar
+            className={promptOnly ? "py-3" : undefined}
+            controller={sessions}
+            title={controller.activeConversation?.title ?? "New chat"}
+            onNew={sessions.onNew}
+            presentationKey={JSON.stringify([
+              controller.activeConversation?.id,
+              promptsPinned,
+              promptsExpanded,
+            ])}
+          >
+            {running && (
+              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
+            )}
+            <div className="relative h-full min-w-0 flex-1">
+              <PromptSuggestions
+                compact
+                compactExpanded={showPrompts}
+                collapsible={!promptOnly}
+                controller={{
+                  prompts,
+                  folded: !showPrompts,
+                  pinned: promptsPinned,
+                  setExpanded: setPromptsExpanded,
+                  setPinned: setPromptsPinned,
+                  unavailable: promptUnavailable,
+                  send: sendPrompt,
+                }}
+              />
+            </div>
+            {promptOnly && (
+              <ChatModelPicker {...agent.picker} compact className="shrink-0" />
+            )}
+          </ChatMiniBar>
+        </div>
+      ),
+    messages: (
+      <ChatMessages
+        reservePromptSpace={!showPrompts}
+        items={items}
+        reviewerReferences
+        sessionKey={
           controller.activeConversation?.id ??
-          `${workflow.reviewId}:${draft.step}`,
-        headerLeading: <SessionSelector controller={sessions} />,
-        headerTrailing: newChatButton,
-        header: ({ open, sessionsInHeader }) =>
-          open ? (
-            <ChatTabBar
-              controller={sessions}
-              insetDivider
-              showSessionSelector={!sessionsInHeader}
-              showNewChatButton={!sessionsInHeader}
-            />
-          ) : (
-            <ChatMiniBar
-              controller={sessions}
-              title={controller.activeConversation?.title ?? "New chat"}
-              onNew={sessions.onNew}
-              presentationKey={JSON.stringify([
-                controller.activeConversation?.id,
-                promptsPinned,
-                promptsExpanded,
-              ])}
+          `${workflow?.reviewId}:${draft.step}`
+        }
+        footer={
+          running &&
+          !controller.stream && (
+            <div
+              role="status"
+              className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
             >
-              {running && (
-                <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
-              )}
-              <div className="relative h-full min-w-0 flex-1">
+              <LoaderCircleIcon className="size-3.5 animate-spin" />
+              Reading and discussing…
+            </div>
+          )
+        }
+      />
+    ),
+    composer: ({ open }) => (
+      <ChatComposer
+        controller={{
+          promptBar:
+            open && prompts.length ? (
+              <ChatPromptShelf expanded={showPrompts} full={false}>
                 <PromptSuggestions
-                  compact
-                  compactExpanded={promptsPinned || promptsExpanded}
+                  foldedPlacement="half"
+                  compactExpanded={showPrompts}
                   controller={{
                     prompts,
-                    folded: !promptsPinned && !promptsExpanded,
+                    folded: !showPrompts,
                     pinned: promptsPinned,
                     setExpanded: setPromptsExpanded,
                     setPinned: setPromptsPinned,
@@ -768,148 +822,55 @@ export function ReviewerWorkflowPanel({
                     send: sendPrompt,
                   }}
                 />
-              </div>
-            </ChatMiniBar>
-          ),
-        messages: (
-          <ChatMessages
-            reservePromptSpace={!promptsPinned && !promptsExpanded}
-            items={items}
-            reviewerReferences
-            sessionKey={
-              controller.activeConversation?.id ??
-              `${workflow.reviewId}:${draft.step}`
-            }
-            footer={
-              running &&
-              !controller.stream && (
-                <div
-                  role="status"
-                  className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
-                >
-                  <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  Reading and discussing…
-                </div>
-              )
-            }
-          />
-        ),
-        composer: ({ open }) =>
-          nano ? (
-            <div data-chat-nano>
-              {!!contextBadges.length && (
-                <ContextBadgeList
-                  contexts={contextBadges}
-                  isLive={isLiveContext}
-                  renderContext={(badge) => (
-                    <ContextBadge
-                      context={badge}
-                      onActivate={() => activateComposerContext(badge)}
-                      onRemove={() => controller.removeContext(badge)}
-                      onPin={() => controller.pinContext(badge)}
-                    />
-                  )}
-                />
+              </ChatPromptShelf>
+            ) : undefined,
+          contexts: contextBadges,
+          isLiveContext,
+          onRemoveContext: controller.removeContext,
+          onActivateContext: activateComposerContext,
+          onPinContext: controller.pinContext,
+          value: controller.discussionText,
+          onChange: controller.setDiscussionText,
+          onSubmit: () => ask("discuss"),
+          onStop: () => fail(controller, controller.cancel),
+          onBlur: () => fail(controller, controller.flush),
+          label: "Review message",
+          mini: !open,
+          inputDisabled: busy || !agent.ready,
+          hideInput: promptOnly,
+          placeholder: "Message the assistant…",
+          busy: !!running,
+          disabled: busy || !agent.ready,
+          controls: <ChatModelPicker {...agent.picker} compact={!open} />,
+          notice: !agent.ready ? (
+            <div className="px-2 pt-2 text-muted-foreground text-xs">
+              {agent.checking ? (
+                "Loading assistant…"
+              ) : (
+                <>
+                  {agent.error ?? "Choose an available assistant."}{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() =>
+                      fail(controller, () =>
+                        invoke("open_settings_window", {
+                          section: "agent",
+                          provider: agent.selection.provider,
+                        }),
+                      )
+                    }
+                  >
+                    Settings
+                  </button>
+                </>
               )}
-              <div className="flex min-w-0 items-center gap-2 p-2">
-                <div className="relative h-[30px] min-w-0 flex-1">
-                  <PromptSuggestions
-                    compact
-                    compactExpanded
-                    collapsible={false}
-                    controller={{
-                      prompts,
-                      folded: false,
-                      pinned: false,
-                      setExpanded: setPromptsExpanded,
-                      setPinned: setPromptsPinned,
-                      unavailable: promptUnavailable,
-                      send: sendPrompt,
-                    }}
-                  />
-                </div>
-                <ChatModelPicker {...agent.picker} className="shrink-0" />
-              </div>
             </div>
-          ) : (
-            <ChatComposer
-              controller={{
-                promptBar:
-                  open && prompts.length ? (
-                    <ChatPromptShelf
-                      expanded={promptsPinned || promptsExpanded}
-                      full={false}
-                    >
-                      <PromptSuggestions
-                        foldedPlacement="half"
-                        compactExpanded={promptsPinned || promptsExpanded}
-                        controller={{
-                          prompts,
-                          folded: !promptsPinned && !promptsExpanded,
-                          pinned: promptsPinned,
-                          setExpanded: setPromptsExpanded,
-                          setPinned: setPromptsPinned,
-                          unavailable: promptUnavailable,
-                          send: sendPrompt,
-                        }}
-                      />
-                    </ChatPromptShelf>
-                  ) : undefined,
-                contexts: contextBadges,
-                isLiveContext,
-                onRemoveContext: controller.removeContext,
-                onActivateContext: activateComposerContext,
-                onPinContext: controller.pinContext,
-                value: controller.discussionText,
-                onChange: controller.setDiscussionText,
-                onSubmit: () => ask("discuss"),
-                onStop: () => fail(controller, controller.cancel),
-                onBlur: () => fail(controller, controller.flush),
-                label: "Review message",
-                mini: !open,
-                inputDisabled: busy || !agent.ready,
-                placeholder: "Message the assistant…",
-                busy: !!running,
-                disabled: busy || !agent.ready,
-                controls: <ChatModelPicker {...agent.picker} compact={!open} />,
-                notice: !agent.ready ? (
-                  <div className="px-2 pt-2 text-muted-foreground text-xs">
-                    {agent.checking ? (
-                      "Loading assistant…"
-                    ) : (
-                      <>
-                        {agent.error ?? "Choose an available assistant."}{" "}
-                        <button
-                          type="button"
-                          className="underline"
-                          onClick={() =>
-                            fail(controller, () =>
-                              invoke("open_settings_window", {
-                                section: "agent",
-                                provider: agent.selection.provider,
-                              }),
-                            )
-                          }
-                        >
-                          Settings
-                        </button>
-                      </>
-                    )}
-                  </div>
-                ) : undefined,
-              }}
-            />
-          ),
-      }
-    : {
-        header: () => null,
-        composer: () => (
-          <p className="p-2 text-muted-foreground text-sm">
-            Choose the files to review to start a review chat.
-          </p>
-        ),
-        messages: null,
-      };
+          ) : undefined,
+        }}
+      />
+    ),
+  };
   const card = "flex min-h-0 flex-1 flex-col";
   const stageCards = !workflow ? (
     <WorkspacePanel className={card}>
@@ -929,13 +890,14 @@ export function ReviewerWorkflowPanel({
   ) : isTextStep ? (
     <WorkspacePanel
       expansion={expansion}
-      className={card}
+      className={cn(card, "relative")}
       data-review-card="editor"
     >
       <MarkdownEditor
         key={controller.documentKey}
         workspace
         ariaLabel="Review point"
+        overlayInset={showDrawer ? drawerInset : 0}
         onSelectionChange={
           hasChat && !chatHidden ? controller.setReviewSelection : undefined
         }
@@ -1018,6 +980,23 @@ export function ReviewerWorkflowPanel({
         onSave={() => fail(controller, controller.flush)}
         onBlur={() => fail(controller, controller.flush)}
       />
+      {showDrawer && (
+        <AgentChatDrawer
+          displayControl={
+            <ChatDisplayControl
+              mode={drawerMode}
+              modes={["mini", "half"]}
+              onChange={(mode) => saveDrawer(mode === "mini" ? "mini" : "half")}
+            />
+          }
+          open={drawerOpen}
+          onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
+          preferredHeight={drawerHeight}
+          onHeightChange={(height) => saveDrawer(drawerModeRef.current, height)}
+          onOccupiedHeightChange={setDrawerInset}
+          controller={chatController}
+        />
+      )}
     </WorkspacePanel>
   ) : assessmentOnly ? (
     <ReviewerAssessment controller={controller} expansion={expansion} />
@@ -1037,14 +1016,13 @@ export function ReviewerWorkflowPanel({
       />
     </WorkspacePanel>
   );
-  // Prompted stages dock the chat below their stage cards.
   const cards = (
     <div
       className="flex h-full min-h-0 flex-col gap-2"
       data-review-step={workflow?.viewingStep}
       data-reviewer-editor-workspace="true"
       data-reviewer-chat-mode={
-        hasChat ? (nano ? "nano" : drawerMode) : undefined
+        showDrawer ? (promptOnly ? "nano" : drawerMode) : undefined
       }
     >
       {error && (
@@ -1064,17 +1042,6 @@ export function ReviewerWorkflowPanel({
         </WorkspacePanel>
       )}
       {setup ?? stageCards}
-      {!chatHidden && hasChat && (
-        <AgentChatDrawer
-          docked
-          nano={nano}
-          open={drawerOpen}
-          onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
-          preferredHeight={drawerHeight}
-          onHeightChange={(height) => saveDrawer(drawerModeRef.current, height)}
-          controller={chatController}
-        />
-      )}
     </div>
   );
   return (

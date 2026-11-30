@@ -491,6 +491,7 @@ export function ChatMiniBar({
   onNew,
   showNew = true,
   presentationKey,
+  className,
   children,
 }: {
   title?: string;
@@ -498,6 +499,7 @@ export function ChatMiniBar({
   onNew: () => void;
   showNew?: boolean;
   presentationKey: string;
+  className?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -521,7 +523,10 @@ export function ChatMiniBar({
     <div
       ref={ref}
       data-mini-chat-bar
-      className="@container/mini-bar flex items-center gap-1 px-3 pt-1 pb-0.5"
+      className={cn(
+        "@container/mini-bar flex items-center gap-1 px-3 pt-1 pb-0.5",
+        className,
+      )}
     >
       <div className="flex shrink-0 items-center gap-1">
         <SessionSelector

@@ -36,24 +36,6 @@ const DISPLAY_CONTROL_EXTRA_HEIGHT = 24;
 const HANDLE_HOVER_SHOW_MS = 50;
 const HANDLE_HOVER_HIDE_MS = 150;
 const DRAWER_CORNER_RADIUS = 16;
-// A docked chat is a workspace card. Rows use the 8px inset of panel headers.
-// The input has no box of its own: like a comment card in edit mode, its area
-// runs edge to edge and is told apart by a fill alone. The card's outline is
-// an inset shadow under the content with 1px of padding in its place, so the
-// fill can cover it: around the input the fill itself is the card's edge.
-// The prompt box keeps the drawer's own styling.
-const DOCKED_CARD_CLASS_NAME = [
-  "border-0! p-px shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--border)_70%,transparent)]",
-  "[&_[data-mini-chat-bar]]:p-2",
-  "[&_[data-chat-tab-row]]:px-2 [&_[data-chat-tab-row]]:pt-1 [&_[data-chat-tab-row]]:pb-1 [&_[data-chat-tab-row]]:before:inset-x-2",
-  "[&_[data-review-message]]:px-2 [&_[data-chat-messages-footer]]:px-2",
-  "[&_[data-chat-composer-frame]]:p-0",
-  "[&_[data-chat-composer-surface]]:rounded-none [&_[data-chat-composer-surface]]:border-0 [&_[data-chat-composer-surface]]:bg-muted/55!",
-  // Reach over the card's outline while keeping the content where it was.
-  "[&_[data-chat-composer-surface]]:-mx-px [&_[data-chat-composer-surface]]:-mb-px [&_[data-chat-composer-surface]]:w-[calc(100%+2px)] [&_[data-chat-composer-surface]]:px-px [&_[data-chat-composer-surface]]:pb-px",
-  "[&_[data-chat-composer-mini]]:py-1.5",
-  "[&_[data-prompt-shelf]]:mx-2 [&_[data-prompt-shelf=expanded]]:mt-2",
-].join(" ");
 
 export type ChatDisplayMode = "mini" | "half" | "full";
 
@@ -145,6 +127,7 @@ interface DrawerPresentation {
 }
 
 export interface ChatDrawerController {
+  nano?: boolean;
   header: (presentation: DrawerPresentation) => ReactNode;
   composer: (presentation: DrawerPresentation) => ReactNode;
   messages: ReactNode;
@@ -160,10 +143,6 @@ export interface ChatDrawerController {
 }
 
 interface AgentChatDrawerProps {
-  /** Workflow-only presentation; never exposed in the manual mode switch. */
-  nano?: boolean;
-  /** Lays the chat out as the bottom card of a column instead of floating over it. */
-  docked?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   preferredHeight?: number;
@@ -252,8 +231,6 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
 }
 
 function ChatDrawerSurface({
-  nano = false,
-  docked = false,
   open,
   onOpenChange,
   preferredHeight,
@@ -268,6 +245,7 @@ function ChatDrawerSurface({
   controller,
   onOccupiedHeightChange,
 }: AgentChatDrawerProps & { controller: ChatDrawerController }) {
+  const nano = controller.nano ?? false;
   const heightRatio = controller.maxHeightRatio ?? DRAWER_HEIGHT_RATIO;
   const drawerCollapseRequestNonce = controller.collapseRequestNonce ?? 0;
   const drawerOpenRequested = controller.openRequested;
@@ -294,17 +272,14 @@ function ChatDrawerSurface({
     }
   }, []);
   useEffect(() => clearHandleHoverTimer, [clearHandleHoverTimer]);
-  // Docked has no size switch: its handle is dragged or clicked directly, and
-  // morphs into a Mini label while releasing the drag would collapse the chat.
   const showDisplayControl =
     !nano &&
-    !docked &&
     Boolean(displayControl) &&
     !transitionMorphActive &&
     (isOpen || isHandleHovered || isHandleFocused || isDragging);
-  const snapToMini = docked && isDragging && isCollapsePreview;
-  const displayControlExtraHeight =
-    showDisplayControl && !docked ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0;
+  const displayControlExtraHeight = showDisplayControl
+    ? DISPLAY_CONTROL_EXTRA_HEIGHT
+    : 0;
   const containerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -395,8 +370,7 @@ function ChatDrawerSurface({
               Math.max(minOpenHeight, visibleHeight - historyHeight),
             )
           : minOpenHeight;
-      const dragExtraHeight =
-        displayControl && !docked ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0;
+      const dragExtraHeight = displayControl ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0;
       let openedFromCollapsedDrag = false;
       let collapseOnRelease = false;
 
@@ -490,7 +464,6 @@ function ChatDrawerSurface({
       transitionMorphActive,
       onHeightChange,
       displayControl,
-      docked,
     ],
   );
 
@@ -505,22 +478,19 @@ function ChatDrawerSurface({
     if (!isOpen) {
       // Let flex layout shrink the options, not a measured height feeding back
       // into itself whenever the composer is constrained.
-      return docked
-        ? { maxHeight: maxOpenHeight + displayControlExtraHeight }
-        : {
-            maxHeight: `calc(${heightRatio * 100}% + ${displayControlExtraHeight}px)`,
-            maxWidth: DRAWER_MAX_WIDTH,
-            borderRadius: DRAWER_CORNER_RADIUS,
-          };
+      return {
+        maxHeight: `calc(${heightRatio * 100}% + ${displayControlExtraHeight}px)`,
+        maxWidth: DRAWER_MAX_WIDTH,
+        borderRadius: DRAWER_CORNER_RADIUS,
+      };
     }
     const requestedHeight = isDragging
       ? "var(--drawer-drag-height)"
       : `${restingHeight + displayControlExtraHeight}px`;
     return {
       height: `calc-size(auto, min(max(size, ${requestedHeight}), ${maxOpenHeight + displayControlExtraHeight}px))`,
-      ...(docked
-        ? {}
-        : { maxWidth: DRAWER_MAX_WIDTH, borderRadius: DRAWER_CORNER_RADIUS }),
+      maxWidth: DRAWER_MAX_WIDTH,
+      borderRadius: DRAWER_CORNER_RADIUS,
     };
   };
 
@@ -545,7 +515,7 @@ function ChatDrawerSurface({
   }, [drawerOpenRequested, setDrawerOpen, controller.onOpenRequestHandled]);
 
   const showFullChatContent = !nano && (isOpen || transitionMorphActive);
-  const sessionsInHeader = isOpen && !transitionMorphActive && !docked;
+  const sessionsInHeader = isOpen && !transitionMorphActive;
   const presentation = {
     open: isOpen,
     showMessages: showFullChatContent,
@@ -559,30 +529,28 @@ function ChatDrawerSurface({
     : undefined;
 
   useEffect(() => {
-    if (!transitionMorphActive) return;
+    if (!transitionMorphActive && !nano) return;
     clearHandleHoverTimer();
     setIsHandleHovered(false);
-  }, [transitionMorphActive, clearHandleHoverTimer]);
+    if (nano) {
+      dragCleanupRef.current?.();
+      setIsDragging(false);
+      setIsCollapsePreview(false);
+      setIsHandleFocused(false);
+    }
+  }, [transitionMorphActive, nano, clearHandleHoverTimer]);
 
   const handle = (
     <div
       className={cn(
-        "mx-auto flex w-64 max-w-full items-center justify-center",
-        docked
-          ? // Fills the 16px gap above the chat card.
-            "pointer-events-auto absolute inset-x-0 -top-4 z-20 h-4"
-          : "relative transition-[height] ease-out",
+        "relative mx-auto flex w-64 max-w-full items-center justify-center transition-[height] ease-out",
         sessionsInHeader &&
           "col-start-2 w-auto @max-[280px]/chat-drawer:[&_[data-chat-display]_svg]:hidden",
       )}
-      style={
-        docked
-          ? undefined
-          : {
-              height: 16 + displayControlExtraHeight,
-              transitionDuration: `${panelTransitionMs}ms`,
-            }
-      }
+      style={{
+        height: 16 + displayControlExtraHeight,
+        transitionDuration: `${panelTransitionMs}ms`,
+      }}
       onMouseEnter={() => {
         clearHandleHoverTimer();
         handleHoverTimerRef.current = setTimeout(() => {
@@ -633,68 +601,32 @@ function ChatDrawerSurface({
         tabIndex={showDisplayControl ? -1 : 0}
         className={cn(
           "absolute inset-0 flex items-center justify-center",
-          docked && "cursor-row-resize",
           showDisplayControl && "pointer-events-none",
         )}
       >
-        {docked ? (
-          // The handle itself grows into the outline of the Mini label.
-          <span
-            data-drag-snap-target={snapToMini ? "mini" : undefined}
-            className={cn(
-              // One inset stroke at every size: it fills the 3px pill and
-              // thins to half that width as the label's outline, so nothing
-              // swaps mid-morph. The pill's stroke overlaps itself so it stays
-              // solid on 1x displays. The radius stays a real length; "full"
-              // would not interpolate.
-              "flex shrink-0 items-center justify-center overflow-hidden bg-background text-foreground ring-muted-foreground/30 ring-inset transition-[width,height,border-radius,box-shadow] duration-200 ease-out motion-reduce:transition-none",
-              snapToMini
-                ? "h-7 w-[68px] rounded-lg ring-[1.5px]"
-                : "h-[3px] w-10 rounded-[1.5px] ring-2",
-            )}
-          >
-            <span
-              aria-hidden={!snapToMini}
-              className={cn(
-                "flex items-center gap-1 whitespace-nowrap font-medium text-xs transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none [&_svg]:size-3",
-                snapToMini
-                  ? "scale-100 opacity-100 delay-75"
-                  : "scale-50 opacity-0",
-              )}
-            >
-              <ChatDisplayIcon mode="mini" />
-              Mini
-            </span>
-          </span>
-        ) : (
-          <span
-            className="h-[3px] w-10 rounded-full bg-muted-foreground/30 transition-opacity duration-150 motion-reduce:transition-none"
-            style={{
-              opacity: showDisplayControl ? 0 : 1,
-            }}
-          />
-        )}
+        <span
+          className="h-[3px] w-10 rounded-full bg-muted-foreground/30 transition-opacity duration-150 motion-reduce:transition-none"
+          style={{
+            opacity: showDisplayControl ? 0 : 1,
+          }}
+        />
       </button>
-      {!docked && (
-        <div
-          inert={!showDisplayControl}
-          data-drag-snap-target={
-            isDragging && isCollapsePreview ? "mini" : undefined
-          }
-          className={cn(
-            "relative transition-opacity duration-150 motion-reduce:transition-none",
-            showDisplayControl
-              ? "opacity-100"
-              : "pointer-events-none opacity-0",
-            "[&_[data-chat-display=Expanded]]:cursor-row-resize",
-            isDragging &&
-              isCollapsePreview &&
-              "[&_[data-chat-display=Collapsed]]:bg-primary/5 [&_[data-chat-display=Collapsed]]:text-primary [&_[data-chat-display=Collapsed]]:ring-1 [&_[data-chat-display=Collapsed]]:ring-primary/40 [&_[data-chat-display=Collapsed]]:ring-inset dark:[&_[data-chat-display=Collapsed]]:bg-primary/10",
-          )}
-        >
-          {displayControl}
-        </div>
-      )}
+      <div
+        inert={!showDisplayControl}
+        data-drag-snap-target={
+          isDragging && isCollapsePreview ? "mini" : undefined
+        }
+        className={cn(
+          "relative transition-opacity duration-150 motion-reduce:transition-none",
+          showDisplayControl ? "opacity-100" : "pointer-events-none opacity-0",
+          "[&_[data-chat-display=Expanded]]:cursor-row-resize",
+          isDragging &&
+            isCollapsePreview &&
+            "[&_[data-chat-display=Collapsed]]:bg-primary/5 [&_[data-chat-display=Collapsed]]:text-primary [&_[data-chat-display=Collapsed]]:ring-1 [&_[data-chat-display=Collapsed]]:ring-primary/40 [&_[data-chat-display=Collapsed]]:ring-inset dark:[&_[data-chat-display=Collapsed]]:bg-primary/10",
+        )}
+      >
+        {displayControl}
+      </div>
     </div>
   );
 
@@ -702,12 +634,8 @@ function ChatDrawerSurface({
     <div
       ref={containerRef}
       className={cn(
-        "pointer-events-none flex items-end justify-center transition-[padding] duration-300 ease-out",
-        // Docked, the margin widens the card gap to 16px for the handle.
-        docked ? "relative mt-2 shrink-0" : "absolute inset-0 z-10",
-        transitionMorphActive
-          ? "items-stretch justify-stretch p-0"
-          : !docked && "p-4",
+        "pointer-events-none absolute inset-0 z-10 flex items-end justify-center transition-[padding] duration-300 ease-out",
+        transitionMorphActive ? "items-stretch justify-stretch p-0" : "p-4",
       )}
       style={{
         transitionDuration: `${transitionMorphActive || isComposerTransferActive ? MORPH_TRANSITION_MS : panelTransitionMs}ms`,
@@ -723,9 +651,7 @@ function ChatDrawerSurface({
           transitionMorphActive ? "pointer-events-none" : "pointer-events-auto",
           transitionMorphActive
             ? "border-border/70 bg-card shadow-none"
-            : docked
-              ? cn("rounded-panel border-border/70", DOCKED_CARD_CLASS_NAME)
-              : "border-border shadow-2xl",
+            : "border-border shadow-2xl",
           "scale-100 opacity-100",
           isDragging && "!transition-none",
         )}
@@ -743,20 +669,20 @@ function ChatDrawerSurface({
         }}
       >
         {/* Header with drag handle, tab bar, and session selector */}
-        {!nano && (
-          <div
-            className="@container/chat-drawer shrink-0 transition-[opacity,transform,max-height] duration-200 ease-out"
-            style={{
-              opacity: transitionMorphActive ? (morphToPanel ? 0 : 1) : 1,
-              transform:
-                transitionMorphActive && morphToPanel
-                  ? "translate3d(0, -8px, 0)"
-                  : "translate3d(0, 0, 0)",
-              maxHeight: transitionMorphActive && morphToPanel ? 0 : 160,
-              transition: chromeTransition,
-              pointerEvents: transitionMorphActive ? "none" : undefined,
-            }}
-          >
+        <div
+          className="@container/chat-drawer shrink-0 transition-[opacity,transform,max-height] duration-200 ease-out"
+          style={{
+            opacity: transitionMorphActive ? (morphToPanel ? 0 : 1) : 1,
+            transform:
+              transitionMorphActive && morphToPanel
+                ? "translate3d(0, -8px, 0)"
+                : "translate3d(0, 0, 0)",
+            maxHeight: transitionMorphActive && morphToPanel ? 0 : 160,
+            transition: chromeTransition,
+            pointerEvents: transitionMorphActive ? "none" : undefined,
+          }}
+        >
+          {!nano && (
             <div
               className={cn(
                 "relative",
@@ -764,7 +690,7 @@ function ChatDrawerSurface({
                   "grid grid-cols-[minmax(2.75rem,1fr)_auto_minmax(2.75rem,1fr)]",
               )}
             >
-              {!docked && handle}
+              {handle}
               {sessionsInHeader && (
                 <>
                   <div className="absolute inset-y-0 left-2 flex items-center">
@@ -776,9 +702,9 @@ function ChatDrawerSurface({
                 </>
               )}
             </div>
-            {controller.header(presentation)}
-          </div>
-        )}
+          )}
+          {controller.header(presentation)}
+        </div>
 
         {/* History fills the remaining space without increasing the autofit height. */}
         {showFullChatContent && (
@@ -829,7 +755,6 @@ function ChatDrawerSurface({
           {controller.composer(presentation)}
         </div>
       </div>
-      {docked && !nano && handle}
     </div>
   );
 }

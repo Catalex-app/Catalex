@@ -37,15 +37,27 @@ async function captureGuidedContext(page: Page, theme: string, state: string) {
 }
 
 async function enlargeChat(page: Page) {
-  const handle = page.getByRole("button", { name: "Toggle drawer" });
-  await expect(handle).toBeVisible();
-  const box = (await handle.boundingBox())!;
+  const half = page.getByRole("button", { name: "Half", exact: true });
+  await expect(half).toHaveAttribute("aria-pressed", "true");
+  const box = (await half.boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x, y - 170, { steps: 8 });
   await page.mouse.up();
+}
+
+async function selectDrawerSize(drawer: Locator, size: "Mini" | "Half") {
+  await drawer
+    .getByRole("button", { name: "Toggle drawer" })
+    .locator("..")
+    .hover();
+  await drawer.getByRole("button", { name: size, exact: true }).click();
+  await expect(drawer).toHaveAttribute(
+    "data-chat-drawer-mode",
+    size.toLowerCase(),
+  );
 }
 
 async function selectReviewRange(editor: Locator, from: number, to: number) {
@@ -79,7 +91,6 @@ for (const theme of ["light", "dark"]) {
     });
     const input = page.getByRole("textbox", { name: "Review message" });
     const drawer = page.locator("[data-chat-drawer-panel]");
-    const nano = drawer.locator("[data-chat-nano]");
     const composer = drawer.locator("[data-chat-composer-surface]");
     const messages = drawer.locator("[data-chat-messages]");
     const lastExchange = () =>
@@ -92,10 +103,10 @@ for (const theme of ["light", "dark"]) {
       "The paper presents and evaluates a document analysis method.";
     await editor.fill(summary);
     await expect(
-      nano.getByRole("button", { name: "Show file @Summary" }),
-    ).toBeVisible();
+      drawer.getByRole("button", { name: "Show file @Summary" }),
+    ).toHaveCount(0);
     await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(2000));
-    await nano.getByRole("button", { name: "Check summary" }).click();
+    await drawer.getByRole("button", { name: "Check summary" }).click();
     const summaryMessage = messages
       .locator('[data-review-message="human"]')
       .filter({
@@ -108,7 +119,7 @@ for (const theme of ["light", "dark"]) {
     ).toBeVisible();
     await expect(
       summaryMessage.getByRole("button", { name: "Show file @Summary" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(summaryMessage).not.toContainText(summary);
     expect(await lastExchange()).toBeUndefined();
     await expect(
@@ -122,7 +133,7 @@ for (const theme of ["light", "dark"]) {
     });
     await expect(
       composer.getByRole("button", { name: "Show file @Summary" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await captureGuidedContext(page, theme, "stage-text");
     await page.getByRole("button", { name: "Mark done", exact: true }).click();
     await page
@@ -133,18 +144,18 @@ for (const theme of ["light", "dark"]) {
     const firstTwoLines = "Small sample.\nLimited baselines.";
     await editor.fill(`${firstTwoLines}\nNo error bars.`);
     await expect(
-      nano.getByRole("button", { name: "Show file @Weak Points" }),
-    ).toBeVisible();
+      drawer.getByRole("button", { name: "Show file @Weak Points" }),
+    ).toHaveCount(0);
     await selectReviewRange(editor, 0, firstTwoLines.length);
     const selectionName = "Show selection @Weak Points:1:1-2:19";
-    const live = nano.getByRole("button", { name: selectionName });
+    const live = drawer.getByRole("button", { name: selectionName });
     await expect(live).toHaveAttribute("data-selection-pinned", "false");
     await live.getByRole("button", { name: "Pin selection" }).click();
     await selectReviewRange(editor, firstTwoLines.length, firstTwoLines.length);
     await expect(live).toHaveAttribute("data-selection-pinned", "true");
     await captureGuidedContext(page, theme, "nano");
     await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(200));
-    await nano
+    await drawer
       .getByRole("button", { name: "Get feedback", exact: true })
       .click();
     const sent = messages.getByRole("button", { name: selectionName });
@@ -170,25 +181,24 @@ for (const theme of ["light", "dark"]) {
     await captureGuidedContext(page, theme, "review-selection");
     await selectReviewRange(editor, 0, 0);
 
-    await composer
-      .getByRole("button", { name: "Show file @Weak Points" })
-      .getByRole("button", { name: "Remove context" })
-      .click();
     await expect(
       composer.getByRole("button", { name: "Show file @Weak Points" }),
     ).toHaveCount(0);
-    await input.fill("How is the evaluation described overall?");
+    const discussion = "How is the evaluation described overall?";
+    await input.fill(discussion);
     await input.press("Enter");
+    const discussionMessage = messages
+      .locator('[data-review-message="human"]')
+      .filter({ hasText: discussion });
+    await expect(discussionMessage).toBeVisible();
     await expect(
-      messages.getByText(
-        "The paper compares the method across several datasets.",
-      ),
-    ).toBeVisible();
+      discussionMessage.getByRole("button", { name: "Show file @Weak Points" }),
+    ).toHaveCount(0);
+    await expect(input).toBeEnabled();
     expect(await lastExchange()).toMatchObject({
-      pointId: null,
       detail: {
-        task: "How is the evaluation described overall?",
-        contexts: [],
+        task: discussion,
+        contexts: [{ kind: "reviewText", file: "weakPoints" }],
       },
     });
 
@@ -478,6 +488,7 @@ for (const theme of ["light", "dark"]) {
       exact: true,
     });
     if (await hidePrompts.isVisible()) await hidePrompts.click();
+    await page.mouse.move(5, 5);
     await verifyInlineReferences(page, reply, "guided", theme);
   });
 
@@ -518,6 +529,7 @@ for (const theme of ["light", "dark"]) {
 for (const theme of ["light", "dark"]) {
   test(`Guided stages unlock and keep one document per text stage in ${theme}`, async ({
     page,
+    context,
   }, testInfo) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -615,7 +627,20 @@ for (const theme of ["light", "dark"]) {
     await expect(editor.locator(".cm-placeholder")).toHaveText(
       "What should be improved or clarified? One point per line or paragraph.",
     );
-    await editor.fill(points.join("\n"));
+    if (theme === "light") {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await page.evaluate(
+        (text) => navigator.clipboard.writeText(text),
+        points.join("\n"),
+      );
+      await editor.press("ControlOrMeta+v");
+    } else {
+      await editor.fill(points[0]);
+      for (const line of points.slice(1)) {
+        await editor.press("Enter");
+        await page.keyboard.insertText(line);
+      }
+    }
     await expect(markDone).toBeEnabled();
     await expect(button("Discard text")).toBeVisible();
     await expect(editorLines).toHaveText(points);
@@ -932,20 +957,12 @@ test("Guided composer sizes content after drawer and width changes", async ({
   });
   await page.getByRole("button", { name: "Get feedback", exact: true }).click();
   await expect(input).toBeEnabled();
-  await page
-    .getByRole("button", { name: "Toggle drawer", exact: true })
-    .click();
-  await expect(page.locator("[data-reviewer-chat-mode]")).toHaveAttribute(
-    "data-reviewer-chat-mode",
-    "mini",
-  );
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  await selectDrawerSize(drawer, "Mini");
   const height = () =>
     input.evaluate((element) => element.getBoundingClientRect().height);
   const change = async (mode: "mini" | "half") => {
-    // Guided has no size switch; its handle toggles Mini and Half.
-    await page
-      .getByRole("button", { name: "Toggle drawer", exact: true })
-      .click();
+    await selectDrawerSize(drawer, mode === "mini" ? "Mini" : "Half");
     await page.waitForFunction(
       (mode) =>
         document
@@ -1410,16 +1427,7 @@ test("Guided keeps review writing and its drawer together on the right", async (
 
   const drawer = page.locator('[data-chat-drawer-panel="true"]');
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
-  const handle = (await button("Toggle drawer").boundingBox())!;
-  const x = handle.x + handle.width / 2;
-  const y = handle.y + handle.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x, y - 110, { steps: 10 });
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
-  await page.mouse.up();
-  await page.mouse.move(8, 8);
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await selectDrawerSize(drawer, "Half");
 
   await expect(button("Session history")).toBeVisible();
   const input = page.getByRole("textbox", { name: "Review message" });
@@ -1428,128 +1436,270 @@ test("Guided keeps review writing and its drawer together on the right", async (
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
 });
 
-test("Guided stacks stage cards above a docked chat card", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 760 });
-  await page.goto("/?debug=reviewer-workspace");
-  const pane = page.locator('[data-reviewer-workspace="discussion"]');
-  const chat = page.locator("[data-chat-drawer-panel]");
-  const box = async (locator: Locator) => (await locator.boundingBox())!;
-  // Polls, because opening or collapsing the chat animates the cards above it.
-  // The chat card keeps a wider gap for its handle.
-  const stacked = (
-    upper: Locator,
-    lower: Locator,
-    gap = lower === chat ? 16 : 8,
-  ) =>
-    expect(async () => {
-      const [above, below, bounds] = await Promise.all([
-        box(upper),
-        box(lower),
-        box(pane),
+for (const theme of ["light", "dark"]) {
+  test(`Guided floats the shared drawer inside its editor in ${theme}`, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&freeformReferences");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const pane = page.locator('[data-reviewer-workspace="discussion"]');
+    const card = pane.locator('[data-review-card="editor"]');
+    const drawer = page.locator("[data-chat-drawer-panel]");
+    const editor = card.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    const input = drawer.getByRole("textbox", { name: "Review message" });
+    const capture = async (state: string) => {
+      await expect(
+        page
+          .getByTestId("pdf-scroll-container")
+          .locator("canvas[data-pdf-rendered-scale]")
+          .first(),
+      ).toBeVisible({ timeout: 20_000 });
+      await page.mouse.move(5, 5);
+      await page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/worker-reports/487/${theme}-${state}.png`,
+            import.meta.url,
+          ),
+        ),
+        animations: "disabled",
+      });
+    };
+
+    const checkPlacement = async () => {
+      await expect(card.locator("[data-chat-drawer-panel]")).toBeVisible();
+      return expect(async () => {
+        const [editorBox, drawerBox, paneBox] = await Promise.all([
+          card.boundingBox(),
+          drawer.boundingBox(),
+          pane.boundingBox(),
+        ]);
+        expect(editorBox).toEqual(paneBox);
+        expect(drawerBox!.x).toBeGreaterThan(editorBox!.x);
+        expect(drawerBox!.y).toBeGreaterThan(editorBox!.y);
+        expect(drawerBox!.x + drawerBox!.width).toBeLessThan(
+          editorBox!.x + editorBox!.width,
+        );
+        expect(drawerBox!.y + drawerBox!.height).toBeLessThan(
+          editorBox!.y + editorBox!.height,
+        );
+      }).toPass();
+    };
+
+    const prompt = drawer.getByRole("button", { name: "Check summary" });
+    const model = drawer.getByRole("button", {
+      name: "Model settings",
+      exact: true,
+    });
+    const modelLabel = model.locator("span.truncate");
+    const bottomGap = () =>
+      drawer.evaluate((panel) => {
+        const card = panel.closest('[data-review-card="editor"]')!;
+        return Math.round(
+          card.getBoundingClientRect().bottom -
+            panel.getBoundingClientRect().bottom,
+        );
+      });
+    const checkNano = async () => {
+      await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+      await expect(input).toHaveCount(0);
+      await expect(
+        drawer.getByRole("button", { name: "Toggle drawer" }),
+      ).toHaveCount(0);
+      await expect(drawer.locator("[data-chat-display]")).toHaveCount(0);
+      await expect(model).toBeVisible();
+      await expect(prompt).toBeVisible();
+      await expect(
+        drawer.getByRole("button", { name: "New chat" }),
+      ).toBeVisible();
+      const [promptsBox, modelBox] = await Promise.all([
+        drawer.locator('[data-prompt-suggestions="compact"]').boundingBox(),
+        model.boundingBox(),
       ]);
-      expect(below.y - (above.y + above.height)).toBeCloseTo(gap, 0);
-      for (const card of [above, below]) {
-        expect(card.x).toBeCloseTo(bounds.x, 0);
-        expect(card.width).toBeCloseTo(bounds.width, 0);
-      }
-      expect(below.y + below.height).toBeLessThanOrEqual(
-        bounds.y + bounds.height + 1,
+      expect(modelBox!.x).toBeGreaterThanOrEqual(
+        promptsBox!.x + promptsBox!.width,
       );
-    }).toPass({ timeout: 5000 });
+      expect(modelBox!.y).toBeGreaterThanOrEqual(promptsBox!.y);
+      expect(modelBox!.y + modelBox!.height).toBeLessThanOrEqual(
+        promptsBox!.y + promptsBox!.height,
+      );
+      await checkPlacement();
+      const spacing = await model.evaluate((button) => {
+        const bar = button.closest("[data-mini-chat-bar]")!;
+        const style = getComputedStyle(bar);
+        return {
+          top: style.paddingTop,
+          right: style.paddingRight,
+          bottom: style.paddingBottom,
+          left: style.paddingLeft,
+          rowHeight: button.parentElement!.getBoundingClientRect().height,
+        };
+      });
+      expect(spacing).toEqual({
+        top: "12px",
+        right: "12px",
+        bottom: "12px",
+        left: "12px",
+        rowHeight: 30,
+      });
+      const gap = await bottomGap();
+      console.log(
+        `Nano ${theme} ${page.viewportSize()!.width}px ${JSON.stringify({ ...spacing, editorBottomGap: gap })}`,
+      );
+      return gap;
+    };
 
-  // A new Summary offers only its prompt in the bottom card.
-  const editor = pane.locator('[data-review-card="editor"]');
-  await expect(chat).toHaveAttribute("data-chat-drawer-mode", "nano");
-  await expect(chat.locator("[data-chat-nano]")).toBeVisible();
-  await stacked(editor, chat);
-  await page
-    .getByRole("textbox", { name: "Review point", exact: true })
-    .fill("A human summary.");
-  await page.getByRole("button", { name: "Check summary" }).click();
-  await expect(chat).toHaveAttribute("data-chat-drawer-mode", "half");
-  await stacked(editor, chat);
-  // The input has no box: its filled area runs to the card's outer edge and
-  // covers the outline there. The prompt box stays on the header inset.
-  expect(
-    await chat.evaluate((card) => {
-      const outer = card.getBoundingClientRect();
-      const input = card.querySelector("[data-chat-composer-surface]")!;
-      const bounds = input.getBoundingClientRect();
-      const style = getComputedStyle(input);
-      const prompts = card
-        .querySelector("[data-prompt-suggestions]")!
-        .getBoundingClientRect();
-      const header = document.querySelector("[data-workspace-panel-header]")!;
-      return {
-        input: [
-          bounds.left - outer.left,
-          outer.right - bounds.right,
-          outer.bottom - bounds.bottom,
-        ],
-        box: [style.borderTopWidth, style.borderRadius],
-        prompts: [prompts.left - outer.left, outer.right - prompts.right],
-        header: 1 + Number.parseFloat(getComputedStyle(header).paddingLeft),
-      };
-    }),
-  ).toEqual({
-    input: [0, 0, 0],
-    box: ["0px", "0px"],
-    prompts: [9, 9],
-    header: 9,
+    const wideGap = await checkNano();
+    await editor.fill(
+      "The paper presents and evaluates a document analysis method.",
+    );
+    await expect(
+      drawer.getByRole("button", { name: "Suggest wording" }),
+    ).toBeEnabled();
+    await expect(modelLabel).toBeVisible();
+    await capture("guided-nano");
+
+    await page.setViewportSize({ width: 920, height: 660 });
+    const narrowGap = await checkNano();
+    await expect(modelLabel).toBeHidden();
+    await expect(model.locator("svg.lucide-bot-message-square")).toBeVisible();
+    await capture("guided-narrow-nano");
+    await model.click();
+    const modelSettings = page.getByRole("dialog", { name: "Model settings" });
+    await expect(modelSettings).toBeVisible();
+    await modelSettings.press("Escape");
+    await expect(modelSettings).toBeHidden();
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await editor.fill(
+      [
+        ...Array.from(
+          { length: 69 },
+          (_, index) => `Summary line ${index + 1}.`,
+        ),
+        "Last line of the summary.",
+      ].join("\n"),
+    );
+    const checkLastLine = () =>
+      expect(async () => {
+        await editor.locator("..").evaluate((scroller) => {
+          scroller.scrollTop = scroller.scrollHeight;
+        });
+        const [line, chat, scroller] = await Promise.all([
+          editor
+            .getByText("Last line of the summary.", { exact: true })
+            .boundingBox(),
+          drawer.boundingBox(),
+          editor.locator("..").boundingBox(),
+        ]);
+        expect(line!.y).toBeGreaterThanOrEqual(scroller!.y);
+        expect(line!.y + line!.height).toBeLessThan(chat!.y);
+      }).toPass();
+    await checkLastLine();
+    const nanoCard = await card.boundingBox();
+    await prompt.click();
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    await expect(
+      drawer.getByRole("button", { name: "Half", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(drawer.locator('[data-chat-display="Workspace"]')).toHaveCount(
+      0,
+    );
+    await checkPlacement();
+    expect(await card.boundingBox()).toEqual(nanoCard);
+    const reply = drawer.locator('[data-review-message="assistant"]');
+    await expect(reply).toBeVisible();
+    await expect(
+      drawer.getByRole("button", { name: "Session history" }),
+    ).toBeVisible();
+    await expect(
+      drawer.getByRole("button", { name: "New chat" }),
+    ).toBeVisible();
+    await expect(drawer.locator("[data-chat-composer-surface]")).toHaveCSS(
+      "border-top-width",
+      "1px",
+    );
+    await selectDrawerSize(drawer, "Mini");
+    await expect(input).toBeEnabled();
+    expect(await bottomGap()).toBe(wideGap);
+    await expect(
+      drawer.getByRole("button", { name: "Show file @Summary" }),
+    ).toHaveCount(0);
+    await checkLastLine();
+    await capture("guided-conversation-mini");
+    await selectDrawerSize(drawer, "Half");
+    await checkLastLine();
+    await expect
+      .poll(() => drawer.evaluate((panel) => panel.getAnimations().length))
+      .toBe(0);
+    await expect(reply).toBeInViewport();
+    await capture("guided-half");
+
+    await page.setViewportSize({ width: 920, height: 660 });
+    await checkPlacement();
+    await checkLastLine();
+    await selectDrawerSize(drawer, "Mini");
+    expect(await bottomGap()).toBe(narrowGap);
+    const narrowMini = await card.boundingBox();
+    await checkPlacement();
+    await selectDrawerSize(drawer, "Half");
+    await checkPlacement();
+    expect(await card.boundingBox()).toEqual(narrowMini);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    await expect(
+      page.locator("[data-workspace-layout-animating]"),
+    ).toHaveAttribute("data-workspace-layout-animating", "false");
+    await expect(drawer.locator('[data-chat-display="Workspace"]')).toHaveCount(
+      1,
+    );
   });
-  const half = (await box(editor)).height;
-  // The handle sits in the gap and is dragged directly; it shows no size
-  // switch on hover, only a Mini indicator once releasing would collapse.
-  const handle = page.getByRole("button", { name: "Toggle drawer" });
-  await expect(async () => {
-    const before = await box(chat);
-    await page.waitForTimeout(150);
-    expect(await box(chat)).toEqual(before);
-  }).toPass({ timeout: 5000 });
-  const gap = await Promise.all([box(editor), box(handle), box(chat)]);
-  expect(gap[1].y + gap[1].height / 2).toBeCloseTo(
-    (gap[0].y + gap[0].height + gap[2].y) / 2,
-    0,
-  );
-  const indicator = page.locator('[data-drag-snap-target="mini"]');
-  await handle.hover();
-  await expect(page.locator("[data-chat-display]")).toHaveCount(0);
-  const x = gap[1].x + gap[1].width / 2;
-  const y = gap[1].y + gap[1].height / 2;
-  await page.mouse.down();
-  await page.mouse.move(x, y + 40, { steps: 5 });
-  await expect(indicator).toHaveCount(0);
-  await page.mouse.move(x, y + 500, { steps: 10 });
-  await expect(indicator.getByText("Mini")).toBeVisible();
-  await expect(chat).toHaveAttribute("data-chat-drawer-mode", "half");
-  await page.mouse.up();
-  await expect(indicator).toHaveCount(0);
-  await expect(chat).toHaveAttribute("data-chat-drawer-mode", "mini");
-  await expect
-    .poll(async () => (await box(editor)).height)
-    .toBeGreaterThan(half);
-  await stacked(editor, chat);
+}
 
+test("Guided assessment keeps the rating and rationale cards", async ({
+  page,
+}) => {
   await page.goto("/?debug=reviewer-workspace&demo=all");
   const nav = page.getByRole("navigation", { name: "Review steps" });
   await nav.getByRole("button", { name: /^Assessment/ }).click();
   await page.getByRole("button", { name: "Apply scales" }).click();
+  const pane = page.locator('[data-reviewer-workspace="discussion"]');
   const rating = pane.locator('[data-review-card="rating"]');
   const rationale = pane.locator('[data-review-card="rationale"]');
+  const drawer = page.locator("[data-chat-drawer-panel]");
   await expect(
     rating.getByRole("group", { name: "Overall Assessment score" }),
   ).toBeVisible();
   await expect(
     rationale.getByRole("textbox", { name: "Overall Assessment rationale" }),
   ).toBeVisible();
-  await stacked(rating, rationale);
-  await expect(chat).toHaveCount(0);
+  await expect(drawer).toHaveCount(0);
   await expect(async () => {
-    const [lower, bounds] = await Promise.all([box(rationale), box(pane)]);
-    expect(lower.y + lower.height).toBeCloseTo(bounds.y + bounds.height, 0);
-  }).toPass({ timeout: 5000 });
+    const [above, below, bounds] = await Promise.all([
+      rating.boundingBox(),
+      rationale.boundingBox(),
+      pane.boundingBox(),
+    ]);
+    expect(below!.y - (above!.y + above!.height)).toBeCloseTo(8, 0);
+    for (const card of [above!, below!]) {
+      expect(card.x).toBeCloseTo(bounds!.x, 0);
+      expect(card.width).toBeCloseTo(bounds!.width, 0);
+    }
+    expect(below!.y + below!.height).toBeCloseTo(bounds!.y + bounds!.height, 0);
+  }).toPass();
 
   await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-  await expect(chat).toHaveCount(1);
+  await expect(drawer).toHaveCount(1);
   await expect(pane).toHaveCount(0);
 });

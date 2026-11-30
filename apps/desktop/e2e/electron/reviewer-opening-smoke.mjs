@@ -233,9 +233,15 @@ try {
   });
   assert.match(appInstructions, /Reviewer project/);
   assert.match(appInstructions, /Read the cited page with read_pdf/);
-  assert.match(
-    appInstructions,
-    /<ref file="paper.pdf" page="4">exact passage<\/ref>/,
+  assert.ok(
+    appInstructions.includes(
+      "Write a complete sentence and put the tag directly after its final punctuation as a paper citation.",
+    ),
+  );
+  assert.ok(
+    appInstructions.includes(
+      'The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>',
+    ),
   );
   assert.doesNotMatch(appInstructions, /Drafts:|Editing:|create_comment/);
   // A new review opens the Files to Review popup.

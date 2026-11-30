@@ -32,6 +32,7 @@ it("keeps reviewer content independent of author state while switching Mini/Half
   const root = createRoot(container);
   function Reviewer() {
     const [open, setOpen] = useState(false);
+    const [nano, setNano] = useState(true);
     return (
       <AgentChatDrawer
         open={open}
@@ -44,13 +45,26 @@ it("keeps reviewer content independent of author state while switching Mini/Half
           />
         }
         controller={{
-          header: () => <span>Point discussion</span>,
-          composer: () => (
-            <textarea
-              aria-label="Review discussion"
-              defaultValue="Unsent reply"
-            />
-          ),
+          nano,
+          header: ({ sessionsInHeader }) =>
+            nano ? (
+              <button type="button" onClick={() => setNano(false)}>
+                Check summary
+              </button>
+            ) : (
+              <span>
+                {sessionsInHeader ? "Point discussion" : "Mini session"}
+              </span>
+            ),
+          headerLeading: <button type="button">Session history</button>,
+          headerTrailing: <button type="button">New chat</button>,
+          composer: () =>
+            nano ? null : (
+              <textarea
+                aria-label="Review discussion"
+                defaultValue="Unsent reply"
+              />
+            ),
           messages: <p>Reviewer response</p>,
         }}
       />
@@ -58,8 +72,17 @@ it("keeps reviewer content independent of author state while switching Mini/Half
   }
   try {
     act(() => root.render(<Reviewer />));
+    expect(
+      container.querySelector('[data-chat-drawer-mode="nano"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[aria-label="Toggle drawer"]')).toBeNull();
+    expect(container.querySelector("[data-chat-display]")).toBeNull();
+    expect(container.querySelector("textarea")).toBeNull();
+    act(() => container.querySelector("button")!.click());
     const composer = container.querySelector("textarea")!;
     expect(composer.value).toBe("Unsent reply");
+    expect(container.textContent).toContain("Mini session");
+    expect(container.textContent).not.toContain("Session history");
     expect(container.textContent).not.toContain("Reviewer response");
     const toggle = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Toggle drawer"]',
@@ -69,6 +92,9 @@ it("keeps reviewer content independent of author state while switching Mini/Half
       container.querySelector('[data-chat-drawer-mode="half"]'),
     ).not.toBeNull();
     expect(container.textContent).toContain("Reviewer response");
+    expect(container.textContent).toContain("Point discussion");
+    expect(container.textContent).toContain("Session history");
+    expect(container.textContent).toContain("New chat");
     expect(container.querySelector("textarea")).toBe(composer);
     expect(
       container.querySelector('[data-chat-display="Workspace"]'),

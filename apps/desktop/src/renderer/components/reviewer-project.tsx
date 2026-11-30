@@ -1063,7 +1063,7 @@ export function ReviewerProjectScreen({
     />
   );
   const renderWorkspace = (cards: ReactNode, reviewHeader: ReactNode) => {
-    // Guided docks its chat under the review cards; Freeform floats the drawer.
+    // Guided mounts its drawer inside the stage editor card.
     const drawer = freeform && !fullChat && (
       <AgentChatDrawer
         displayControl={chatDisplayControls}

@@ -183,24 +183,12 @@ right. The title bar above the stack shows the active review stage. Each stage s
 generated outputs use one editor card, an assessment dimension uses a rating
 card above its rationale editor card, and Set scales and choosing files
 use one card each. The last stage card fills the remaining height. In stages
-with predefined prompts, the review chat docks below the stage cards in
-Nano, Mini or Half. Assessment and Review give their full height to the stage
-cards. Cards share the workspace panel surface and the
-8 px pane gap; the chat card reuses the shared drawer with its docked layout,
-so it resizes the cards above instead of covering them. Its drag handle sits in
-the gap above the chat card, which is 16 px to give the handle room; Guided has no Mini/Half switch. Clicking the
-handle toggles the two sizes and dragging it opens or resizes the chat. While a
-drag from Half is close enough to collapse, the handle becomes a Mini indicator
-so releasing there is predictable. The session selector and New chat stay in
-the chat's tab row. As a card, the docked chat insets its rows by
-the 8 px used by workspace panel headers. Its input has no box of its own: like a
-comment card in edit mode, the input area runs edge to edge across the bottom
-of the card and is told apart by its faint fill alone, with no divider. The
-card's outline is drawn under the content and stops where that fill begins, so
-the fill itself is the card's edge there, as it already appears in dark mode. The
-prompt box keeps the drawer's styling. The floating Freeform and Author drawers keep their outlined input. The Guided sidebar
-contains review navigation and files. Editor and Preview remain available for files with
-both views.
+with predefined prompts, the shared chat drawer floats over the bottom of the
+editor card, within the card's edges. The editor can scroll its last lines above
+the drawer. Guided offers Mini and Half using the shared display control.
+Assessment and Review give the full stage height to their cards. Cards share the
+workspace panel surface and the 8 px pane gap. The Guided sidebar contains review
+navigation and files. Editor and Preview remain available for files with both views.
 
 Both Reviewer modes show an Outline below Files for the open PDF. It reuses the
 Author outline tree, folding, and resizable section presentation, reading PDF
@@ -240,10 +228,11 @@ score/rationale form. Each text stage opens its one saved text or an empty
 editor with a stage-specific hint. The editor uses the stage Markdown file in
 review storage, separate from the source manuscript.
 
-Switching modes mounts a fresh chat for the Guided workflow controller (the
-docked card) or the Freeform project sessions (the floating drawer). Expand and
-Pop out belong to the stage's main card. Standalone review pop-outs show the
-same card stack and retain their local Nano, Mini and Half chat sizes.
+Switching modes mounts a fresh drawer for the Guided workflow controller or the
+Freeform project sessions. Guided puts the session selector and New chat in
+the shared drawer header. Expand and Pop out belong to the stage's main card.
+Standalone review pop-outs use the same card stack and editor drawer, with
+local Mini and Half preferences.
 
 The sidebar Review list opens stages, assessment dimensions and outputs. The
 Assessment and Review stages expand to show their child rows and can be folded
@@ -269,10 +258,11 @@ otherwise. The merged text is human-authored and counts as **Original kept**
 if every item was resolved. Otherwise it opens as a draft. Discarded and
 skipped entries and recorded events remain in the review history.
 
-An empty conversation in a prompted stage starts in Nano with that stage's
-predefined prompts and the model picker. New chat starts another Nano
-conversation. Using a prompt opens the chat in Half. After the first exchange,
-the composer accepts free messages. Mini uses the same single-row composer as
+An empty conversation in a prompted stage starts in Nano. Its floating drawer
+shows sessions, predefined prompts and the model picker on one row. The input
+and size controls appear after a prompt opens Half. After the first exchange,
+the composer accepts free messages. New chat returns the drawer to Nano.
+Mini uses the same single-row composer as
 author mode. Proposed wording appears in the shared editor diff and Accept
 All / Reject All controls. The chat shows a short notice when a reply includes
 a revision. **Find gaps** is available even on an empty stage and shows a
@@ -297,16 +287,16 @@ record a concern without a proposal.
 **Get feedback** and **Suggest wording** reopen finished text with its saved
 final wording before sending the request. The reviewer can mark the text done
 again after the response or resolve a pending wording proposal.
-**Suggest wording** is available in Nano and can start a chat on saved text. It sends a point discussion message and preserves any unsent
-chat draft. The reviewer can also request wording in a typed message. The
-default instructions ask the assistant to keep the reviewer's position and
-voice in the replacement and put its commentary in chat. Saved, unfinished wording appears as an `@Stage` badge above the Guided input
-or Nano prompts. A typed message with that badge saves edits and continues the
-discussion about the stage text. Remove the badge to ask a stage-level question with your next message.
+**Suggest wording** is available in an empty chat and can use saved text. It
+sends a point discussion message and preserves any unsent chat draft. The
+reviewer can also request wording in a typed message. The default instructions
+ask the assistant to keep the reviewer's position and voice in the replacement
+and put its commentary in chat. A typed message on a stage with saved,
+unfinished wording saves edits and continues the discussion about that text.
 A typed message on an empty or finished stage also belongs to the stage.
 **Check summary**, **Get feedback** and **Suggest wording** attach the stage
-text automatically. The reviewer's chat message shows that attachment as a
-badge.
+text automatically. The open stage's text is implicit in the composer and sent
+message. Selected passages and other explicit attachments appear as badges.
 
 Selecting text in the review editor adds a live range badge. Pin it to keep the
 range while making another selection. In Guided stages with chat, **Send to

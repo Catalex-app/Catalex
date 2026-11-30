@@ -404,6 +404,7 @@ export interface ControlledChatComposerProps {
   busy: boolean;
   disabled?: boolean;
   inputDisabled?: boolean;
+  hideInput?: boolean;
   controls: ReactNode;
   leading?: ReactNode;
   notice?: ReactNode;
@@ -428,6 +429,7 @@ export function ControlledChatComposer({
   busy,
   disabled,
   inputDisabled,
+  hideInput = false,
   controls,
   leading,
   notice,
@@ -483,29 +485,32 @@ export function ControlledChatComposer({
       }
     },
   };
+  const contextRow = contexts?.length ? (
+    <ContextBadgeList
+      contexts={contexts}
+      maxRows={mini ? 2 : 3}
+      className={mini ? "shrink" : undefined}
+      isLive={isLiveContext ?? (() => false)}
+      renderContext={(context) => (
+        <ContextBadge
+          context={context}
+          onActivate={onActivateContext && (() => onActivateContext(context))}
+          onRemove={onRemoveContext && (() => onRemoveContext(context))}
+          onPin={onPinContext && (() => onPinContext(context))}
+        />
+      )}
+    />
+  ) : null;
+  if (hideInput)
+    return (
+      contextRow && <ChatComposerContainer>{contextRow}</ChatComposerContainer>
+    );
   return (
     <ChatComposerContainer>
       {promptBar}
       {notice}
       <ChatComposerSurface className="border-input bg-muted/30 focus-within:border-ring focus-within:bg-background">
-        {!!contexts?.length && (
-          <ContextBadgeList
-            contexts={contexts}
-            maxRows={mini ? 2 : 3}
-            className={mini ? "shrink" : undefined}
-            isLive={isLiveContext ?? (() => false)}
-            renderContext={(context) => (
-              <ContextBadge
-                context={context}
-                onActivate={
-                  onActivateContext && (() => onActivateContext(context))
-                }
-                onRemove={onRemoveContext && (() => onRemoveContext(context))}
-                onPin={onPinContext && (() => onPinContext(context))}
-              />
-            )}
-          />
-        )}
+        {contextRow}
         {mini ? (
           <ChatComposerMiniInput
             {...inputProps}
