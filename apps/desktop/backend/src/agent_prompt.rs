@@ -63,23 +63,46 @@ pub(crate) fn system_prompt(provider: Provider) -> &'static str {
     })
 }
 
+pub(crate) const REFERENCE_RULE: &str = r#"The tag appears as a small numbered marker. Its passage is not shown in the reply. Write a complete sentence and put the tag directly after its final punctuation as a paper citation. Never put the tag after a colon or use it to introduce or stand in for a quotation. If the exact words matter, quote them in the sentence and cite at the end. Use the reviewed file's project-relative path, one-based page, and literal passage. Use one reference per passage.
+The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>"#;
+
+pub(crate) fn reviewer_system_prompt(provider: Provider) -> &'static str {
+    static TEXTS: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
+    TEXTS[provider as usize].get_or_init(|| {
+        let tools = crate::workspace_mcp::tool_names_for(true).join(", ");
+        format!(
+            "You are inside {PRODUCT_NAME} in a Reviewer project, helping a human review a paper. You have read-only access.
+Tools: {tools}. Ask through ask_user{}.
+Read the cited page with read_pdf before citing it. {REFERENCE_RULE}",
+            provider.own_question_tool()
+        )
+    })
+}
+
+pub(crate) fn session_prompt(provider: Provider, reviewer: bool) -> &'static str {
+    if reviewer {
+        reviewer_system_prompt(provider)
+    } else {
+        system_prompt(provider)
+    }
+}
+
 /// The session text for a provider named by the renderer, shown read-only in
 /// Settings so the user sees what every chat already gets.
 pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<String, String> {
-    let text = match provider {
-        "claude" => system_prompt(Provider::Claude),
-        "codex" => system_prompt(Provider::Codex),
-        "pi" => system_prompt(Provider::Pi),
-        "antigravity" => system_prompt(Provider::Antigravity),
+    let provider = match provider {
+        "claude" => Provider::Claude,
+        "codex" => Provider::Codex,
+        "pi" => Provider::Pi,
+        "antigravity" => Provider::Antigravity,
         other => return Err(format!("Unknown agent provider: {other}")),
     };
     match role.unwrap_or("author") {
-        "author" => Ok(text.to_string()),
-        // Freeform chats start from the same session text with read-only tools;
-        // Guided requests append stage guidance and the response format.
+        "author" => Ok(system_prompt(provider).to_string()),
         "reviewer" => Ok(format!(
             "Freeform chats (read-only tools):\n\n{text}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
-            crate::reviewer_agent::RESPONSE_PROTOCOL
+            crate::reviewer_agent::guided_response_protocol(),
+            text = reviewer_system_prompt(provider),
         )),
         other => Err(format!("Unknown project role: {other}")),
     }
@@ -107,6 +130,43 @@ mod tests {
     }
 
     #[test]
+    fn freeform_reviewer_instructions_describe_the_read_only_role_for_each_provider() {
+        for provider in [Provider::Claude, Provider::Codex, Provider::Pi] {
+            let text = reviewer_system_prompt(provider);
+            assert!(text.len() < 1500);
+            for word in ["draft", "edit", "create_comment", "LaTeX"] {
+                assert!(!text.contains(word));
+            }
+            for tool in crate::workspace_mcp::tool_names_for(true) {
+                assert!(text.contains(tool));
+            }
+            assert!(text.contains("Read the cited page with read_pdf"));
+            assert!(text.contains(REFERENCE_RULE));
+            assert!(text.contains(provider.own_question_tool()));
+        }
+        assert!(!crate::reviewer_agent::guided_response_protocol().contains("read_pdf"));
+    }
+
+    #[test]
+    fn reference_rule_describes_the_marker_and_cites_after_punctuation() {
+        for instructions in [
+            reviewer_system_prompt(Provider::Codex).to_owned(),
+            crate::reviewer_agent::guided_response_protocol(),
+        ] {
+            for phrase in [
+                "small numbered marker",
+                "not shown in the reply",
+                "directly after its final punctuation",
+                "Never put the tag after a colon",
+                "quote them in the sentence",
+                "datasets.<ref file=",
+            ] {
+                assert!(instructions.contains(phrase), "{phrase}");
+            }
+        }
+    }
+
+    #[test]
     fn settings_show_author_and_reviewer_instructions() {
         assert_eq!(app_instructions("claude", None).unwrap(), system_prompt(Provider::Claude));
         assert_eq!(app_instructions("codex", Some("author")).unwrap(), system_prompt(Provider::Codex));
@@ -114,9 +174,9 @@ mod tests {
         assert_eq!(app_instructions("antigravity", None).unwrap(), system_prompt(Provider::Antigravity));
         assert!(app_instructions("other", None).is_err());
         let reviewer = app_instructions("claude", Some("reviewer")).unwrap();
-        assert!(reviewer.contains(system_prompt(Provider::Claude)));
+        assert!(reviewer.contains(reviewer_system_prompt(Provider::Claude)));
         assert!(reviewer.contains("instructions for the current stage"));
-        assert!(reviewer.contains(crate::reviewer_agent::RESPONSE_PROTOCOL));
+        assert!(reviewer.contains(&crate::reviewer_agent::guided_response_protocol()));
         assert!(app_instructions("claude", Some("editor")).is_err());
     }
 }

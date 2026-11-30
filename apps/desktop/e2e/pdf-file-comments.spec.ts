@@ -261,57 +261,47 @@ for (const theme of ["modern", "classic"]) {
       await page
         .getByRole("button", { name: "Check summary", exact: true })
         .click();
-      const source = page.locator("[data-chat-messages]").getByRole("button", {
-        name: `Show selection PDF p.1 · @paper.pdf · “${passage}”`,
+      const messages = page.locator("[data-chat-messages]");
+      const source = messages.getByRole("button", {
+        name: "Show reference 1",
         exact: true,
       });
-      await source.click();
-      await expect(
-        page.getByRole("combobox", { name: "Viewed file" }),
-      ).toContainText("paper.pdf");
-      const assistant = page.getByRole("button", {
-        name: `Show agent comment: ${passage}`,
-        exact: true,
-      });
-      await expect(assistant).toBeInViewport();
-      await expect(assistant).toHaveCSS("--highlight-stroke", "#7252b5");
-      await expect(card.locator(".cm-inlineCommentCard")).toHaveCSS(
-        "background-color",
-        "rgb(114, 82, 181)",
-      );
-      const unlocated = page
-        .locator("[data-chat-messages]")
-        .getByRole("button", {
-          name: /Show selection PDF p.1 · @paper.pdf · “A passage without matching glyph/,
+      const viewed = page.getByRole("combobox", { name: "Viewed file" });
+      const temporary = page.locator("[data-pdf-reference-highlight]");
+      const commentCount = () =>
+        page.evaluate(() => {
+          const saved = JSON.parse(
+            localStorage.getItem(
+              "catalex-harness-comments:/tmp/reviewer-workspace-harness",
+            ) ?? "{}",
+          ) as Record<string, unknown[]>;
+          return Object.values(saved).flat().length;
         });
-      await expect(unlocated).toBeVisible();
-      await expect(
-        page.getByRole("button", {
-          name: /Show agent comment: A passage without matching glyphs/,
-        }),
-      ).toHaveCount(0);
+      const savedCount = await commentCount();
+      await source.click();
+      await expect(viewed).toContainText("paper.pdf");
+      await expect(temporary).toBeInViewport();
+      expect(await commentCount()).toBe(savedCount);
+      await expect(card).toHaveCount(0);
       await page.mouse.move(5, 5);
       await capture("reviewer-assistant-source");
-      await card
-        .getByRole("button", { name: "Delete comment", exact: true })
-        .click();
-      await card
-        .getByRole("button", { name: "Confirm delete comment", exact: true })
-        .click();
-      await expect(assistant).toHaveCount(0);
-      await expect(source).toBeVisible();
-      await page.getByRole("combobox", { name: "Viewed file" }).click();
+
+      await viewed.click();
       await page
         .getByRole("option", { name: "supplement.pdf", exact: true })
         .click();
-      await source.click();
-      await expect(
-        page.getByRole("combobox", { name: "Viewed file" }),
-      ).toContainText("paper.pdf");
+      await expect(temporary).toHaveCount(0);
+      const unlocated = messages.getByRole("button", {
+        name: "Show reference 2",
+        exact: true,
+      });
+      await unlocated.click();
+      await expect(viewed).toContainText("paper.pdf");
       await expect(
         page.locator('[data-page-number="1"]').first(),
       ).toBeInViewport();
-      await expect(assistant).toHaveCount(0);
+      await expect(temporary).toHaveCount(0);
+      expect(await commentCount()).toBe(savedCount);
     });
   }
 }

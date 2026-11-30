@@ -75,7 +75,6 @@ export interface ReviewSource {
   page: number;
   quote: string;
   documentRevision: string;
-  commentId?: string;
 }
 
 export interface ReviewWorkflow {

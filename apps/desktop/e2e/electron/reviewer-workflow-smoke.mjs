@@ -548,9 +548,7 @@ try {
       "The check leaves the wording decision to the reviewer",
     );
     await reviewer
-      .getByText("The stated contribution can be made more precise.", {
-        exact: true,
-      })
+      .getByText("The stated contribution can be made more precise.")
       .waitFor();
     assert.equal(point(await state(), "summary").proposedText, null);
     const diff = reviewer.locator('[data-proposed-changes-panel="true"]');
@@ -721,42 +719,42 @@ try {
         (event) => event.kind === "agentExchange" && event.step === "summary",
       )
       .flatMap((event) => event.detail.sources ?? [])
-      .find((source) => source.commentId);
+      .find((source) => source.file === "paper.pdf");
     assert.ok(summarySource);
     assert.ok(summarySource.quote.length >= 20);
-    await reviewer
-      .locator("[data-chat-messages]")
+    assert.equal(summarySource.documentRevision.length, 40);
+    assert.equal(summarySource.commentId, undefined);
+    const savedComments = await comments();
+    const messages = reviewer.locator("[data-chat-messages]");
+    assert.equal(
+      await messages.getByText("Sources", { exact: true }).count(),
+      0,
+    );
+    await messages
+      .getByRole("group", { name: "References", exact: true })
       .getByRole("button", {
-        name: `Show selection PDF p.${summarySource.page} · @${summarySource.file} · `,
+        name: `Show selection PDF p.${summarySource.page} · @${summarySource.file} ·`,
       })
       .last()
       .click();
-    await waitFor(async () => {
-      const comment = (await comments())[summarySource.file]?.find(
-        (note) => note.id === summarySource.commentId,
-      );
-      return comment?.origin && comment.pdf.regions.length > 0;
-    }, "exact citation geometry and agent provenance");
+    const highlight = reviewer
+      .locator("[data-pdf-reference-highlight]")
+      .first();
+    await highlight.waitFor({ state: "visible" });
+    assert.deepEqual(await comments(), savedComments);
+    assert.equal(
+      await reviewer
+        .getByRole("dialog", { name: "PDF comment", exact: true })
+        .count(),
+      0,
+    );
     await reviewer.screenshot({
       path: path.join(output, "summary-evidence.png"),
     });
-    const citationCard = reviewer.getByRole("dialog", {
-      name: "PDF comment",
-      exact: true,
-    });
-    await citationCard
-      .getByRole("button", { name: "Delete comment", exact: true })
-      .click();
-    await citationCard
-      .getByRole("button", { name: "Confirm delete comment", exact: true })
-      .click();
-    await waitFor(
-      async () =>
-        !allNotes(await comments()).some(
-          (note) => note.id === summarySource.commentId,
-        ),
-      "ordinary agent comment deletion",
-    );
+    await reviewer
+      .getByTestId("pdf-scroll-container")
+      .click({ position: { x: 8, y: 12 } });
+    await highlight.waitFor({ state: "detached" });
     assert.ok(
       (await state()).events.some((event) =>
         event.detail.sources?.some((source) => source.id === summarySource.id),
@@ -860,8 +858,10 @@ try {
       );
       return (
         exchange?.detail.task === "Please reconsider this summary." &&
-        exchange.detail.response ===
-          "The paper compares the method across several datasets." &&
+        exchange.detail.response.startsWith(
+          "The paper compares the method across several datasets. <ref",
+        ) &&
+        !exchange.detail.response.includes("unknown.pdf") &&
         exchange.pointId === null &&
         exchange.detail.proposedText === null &&
         exchange.detail.points.length === 0 &&
@@ -896,9 +896,7 @@ try {
       "strength response",
     );
     await reviewer
-      .getByText("Consider narrowing the strength to the evaluated setting.", {
-        exact: true,
-      })
+      .getByText("Consider narrowing the strength to the evaluated setting.")
       .waitFor();
     assert.equal(await diff.count(), 0);
     assert.equal(point(await state(), "strongPoints").proposedText, null);
@@ -1060,7 +1058,6 @@ try {
     await reviewer
       .getByText(
         "The feedback would be more actionable with a specific request.",
-        { exact: true },
       )
       .waitFor();
     assert.equal(await diff.count(), 0);

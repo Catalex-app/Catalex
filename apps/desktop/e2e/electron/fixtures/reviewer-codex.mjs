@@ -86,7 +86,6 @@ function review(params) {
       verdict: "changesSuggested",
       proposedText: "Accepted fixture summary grounded in the paper.",
       points: [],
-      evidence: [{ file: paper.file, page: page.page, quote }],
     };
     if (context.operation === "suggest") {
       result.response = "One additional point may be worth considering.";
@@ -94,7 +93,6 @@ function review(params) {
       result.points = [
         "Discarded fixture suggestion must not enter the review.",
       ];
-      result.evidence = [];
     } else if (
       context.operation === "discuss" &&
       context.currentPoint === null
@@ -103,7 +101,6 @@ function review(params) {
         "The paper compares the method across several datasets.";
       result.verdict = "answer";
       result.proposedText = null;
-      result.evidence.push({ file: "unknown.pdf", page: page.page, quote });
     } else if (context.operation === "discuss") {
       result.response =
         "The caveat remains, while your original point is reasonable.";
@@ -127,7 +124,6 @@ function review(params) {
         "This is a fair limitation supported by the paper; I have no changes to suggest.";
       result.verdict = "noChanges";
       result.proposedText = null;
-      result.evidence = [];
     } else if (context.step === "feedback") {
       result.response =
         "The feedback would be more actionable with a specific request.";
@@ -138,6 +134,11 @@ function review(params) {
         "The paper partially addresses the question in this passage.";
       result.verdict = "answer";
       result.proposedText = null;
+    }
+    if (context.operation !== "suggest" && result.verdict !== "noChanges") {
+      result.response += ` <ref file="${paper.file}" page="${page.page}">${quote}</ref>`;
+      if (context.operation === "discuss" && context.currentPoint === null)
+        result.response += ` <ref file="unknown.pdf" page="${page.page}">${quote}</ref>`;
     }
     finish(JSON.stringify(result));
   }

@@ -47,10 +47,9 @@ Standalone PDF notes, highlights and agent comments use the shared store at
 Reviewer project sees the same comments. The registered context binds the store
 to the Reviewer project and the source path. The Author project has its own
 database for the same source path. Reviewer comment writes use no project history
-checkpoints. Guided citations of the same passage reuse a comment across reviews.
+checkpoints. The comment store contains annotations made with the comment tools and UI.
 
-Older development reviews that used the evidence format are not converted.
-Comment databases left under individual review folders are ignored and left on disk.
+Earlier saved reviews still open. Sources from exchanges before inline references remain in the saved records and trace. Comment databases left under individual review folders stay on disk.
 
 Workflow disk format 2 references exact UTF-8 byte ranges in the Markdown
 documents and verifies document checksums. Historical submitted wording remains
@@ -227,8 +226,7 @@ select **Highlight** to mark a passage or **Comment** to open a note. Click a sa
 highlight or note to recolor it. The highlight toolbar also lets you remove a
 highlight or add a note to it. Highlights count as human comments and appear in
 comment navigation under their human comment number. Human notes without a
-saved color use the same default yellow as Author comments. Assistant citations
-use the shared violet agent styling. Only human annotations can be recolored.
+saved color use the same default yellow as Author comments. Saved agent comments use violet styling. Only human annotations can be recolored.
 Comment drafts, history, pending saves and bar preferences are scoped to the
 review ID. Saving failures keep the edit available and block Home until saved.
 Click a note or highlight to access its range handles. PDF fingerprints keep
@@ -404,13 +402,17 @@ its behavior. Prompts shared by several stages use the same ID in each stage.
 
 MuPDF extracts page text and glyph geometry from an immutable PDF snapshot.
 The host fingerprints that same snapshot without loading a full PDF in the
-renderer. Notes and citations carry a SHA-1 byte revision, project-relative file,
-one-based page and quote. Comment anchors store their rectangles in page units.
-Human selections use the selected glyphs. An assistant quote that occurs more
-than once keeps its badge without a comment. Changed or missing PDFs preserve
-their original anchors under Manage comments. An unresolved human comment with
-empty text is a highlight. The deliberation trace uses the sources recorded
-with Guided exchanges.
+renderer. Saved PDF notes and Guided references carry a SHA-1 byte revision,
+project-relative file, one-based page and quote. Comment anchors store their
+rectangles in page units.
+Human selections use the selected glyphs. Inline references use the first matching
+passage on the page. Matching folds whitespace and accepts a word broken across
+a line with or without its line-end hyphen. The app computes rectangles from
+the open PDF when the reviewer clicks a number or chip. A reference opens the
+cited page alone when its passage cannot be located or a Guided fingerprint differs.
+Changed or missing PDFs preserve saved comment anchors under Manage comments.
+An unresolved human comment with empty text is a highlight. The deliberation
+trace uses the sources recorded with Guided exchanges.
 
 An explicit Send/Retry/Find gaps action sends text from the main paper and
 each available supporting PDF under review, in order, along with relevant saved
@@ -430,11 +432,22 @@ with an empty tool registry. All Guided turns, including Summary, use a fresh
 review-owned temporary directory that is removed after the turn. Guided turns
 use separate provider sessions from Author. The service validates structured
 responses, verifies every supplied PDF's revision before and after the turn,
-and checks each quote against its cited file and page. A citation with no file
-refers to the main paper. Unmatched citations are removed, and the chat reports
-the count under the saved reply. The **Sources** row uses the same PDF selection badges, including the page and
-file name. Click a badge to open the cited passage. The full quote appears on
-hover or keyboard focus.
+and checks each inline reference against its cited file and page. Guided
+copies exact passages from the supplied pages. Freeform reads the page with
+`read_pdf` before citing. Both put the tag directly after the final punctuation
+of a complete sentence. The reply displays its number, and the passage appears
+in the reference tooltip. Quote important wording in the sentence itself.
+For example, `The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>`.
+The service removes invalid Guided references and reports the count beneath the
+saved reply. Valid references appear as inline numbers in order of first use.
+Numbering starts at 1 for each answer and continues across assistant messages
+separated by tool calls. Repeated citations of the same file, page and passage
+reuse their number. After the last assistant message, the References panel shows
+each distinct reference on its own line, in order, as a violet PDF selection
+badge. Fold the list to show just the clickable numbers beside the References
+heading. Hover or focus an inline or folded number to see its file, page, and
+passage. Hover or focus an expanded badge to see the passage. Either action
+marks the matching controls within that answer.
 No provider result can assign human scores or
 resolve a point as accepted. Cancellation/timeout stops the provider process
 tree; partial or invalid responses do not become decisions.
@@ -487,8 +500,10 @@ renders workflow exchanges instead of saved author sessions; saved-session Find,
 archive and pop-out actions do not apply to those controlled exchanges.
 
 Standalone PDF selection badges and selection positioning are shared. Clicking
-a Guided source opens the cited file and navigates to its agent comment if
-available. A source without a visible comment opens the cited page.
+an inline reference number or its badge opens the cited PDF page and temporarily
+underlines the passage in violet. The corresponding number and badge stay
+marked while the underline is visible. Clicking elsewhere in the PDF, choosing
+another reference, or changing files clears the mark.
 
 Application spell-check preferences, personal dictionaries, appearance and native
 menus remain shared. Source editing and formatting follow the mounted editor's
@@ -520,11 +535,11 @@ Reviewer layouts. New Project and Configure Project use the shared dialog
 surface and retain their fields and actions.
 
 Guided **Send to chat** adds a selection to the Guided composer. Review notes
-can be sent as badges. Freeform uses the shared chat actions. Guided adds a
-violet agent comment when a source quote is located uniquely. Repeated citations
-reuse the existing comment, and deleting it leaves the source badge and trace
-intact. The action for attaching a note to a review point was removed. Older
-point and discussion evidence IDs are ignored on load.
+can be sent as badges. Freeform uses the shared chat actions. Guided and
+Freeform share inline reference numbers, the References row and temporary PDF
+underlines.
+The action for attaching a note to a review point was removed. Older point and
+discussion evidence IDs are ignored on load.
 
 Author retains Antigravity and the new agent and writing permission controls.
 Reviewer chat keeps its read-only policy. Freeform hides those permission

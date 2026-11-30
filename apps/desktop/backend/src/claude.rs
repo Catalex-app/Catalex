@@ -858,8 +858,8 @@ struct ClaudeAgentControlRequest {
     message_type: &'static str,
 }
 
-fn claude_system_prompt() -> &'static str {
-    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Claude)
+fn claude_system_prompt(reviewer: bool) -> &'static str {
+    crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Claude, reviewer)
 }
 
 fn serialize_sidecar_request<T: serde::Serialize>(request: &T) -> Result<Vec<u8>, String> {
@@ -1073,7 +1073,7 @@ async fn send_claude_agent_turn(
         } else {
             permission.unwrap_or_default().sdk_mode()
         },
-        system_prompt: claude_system_prompt(),
+        system_prompt: claude_system_prompt(window.service.reviewer_chat_storage.is_some()),
         tools: crate::workspace_mcp::tool_names_for(window.service.reviewer_chat_storage.is_some()),
         resume_session_id,
         continue_session,
@@ -2339,7 +2339,7 @@ mod tests {
             model: Some("opus".to_string()),
             effort: Some("medium".to_string()),
             permission_mode: ClaudePermission::Cli.sdk_mode(),
-            system_prompt: claude_system_prompt(),
+            system_prompt: claude_system_prompt(false),
             tools: crate::workspace_mcp::tool_names(),
             resume_session_id: Some("session-1".to_string()),
             continue_session: false,
@@ -2363,11 +2363,25 @@ mod tests {
             assert_eq!(serde_json::to_value(&request).unwrap()["permissionMode"], expected);
         }
         assert!(serde_json::from_value::<ClaudePermission>(serde_json::json!("bypassPermissions")).is_err());
+
+        request.reviewer_freeform = true;
+        request.permission_mode = None;
+        request.system_prompt = claude_system_prompt(request.reviewer_freeform);
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["reviewerFreeform"], true);
+        let prompt = value["systemPrompt"].as_str().unwrap();
+        assert_eq!(prompt, crate::agent_prompt::reviewer_system_prompt(
+            crate::agent_prompt::Provider::Claude,
+        ));
+        let lower = prompt.to_lowercase();
+        for phrase in ["draft", "make every edit"] {
+            assert!(!lower.contains(phrase), "Unexpected Reviewer wording: {phrase}");
+        }
     }
 
     #[test]
     fn test_agent_system_prompt_mentions_catalex_and_latex() {
-        let prompt = claude_system_prompt();
+        let prompt = claude_system_prompt(false);
         assert!(prompt.contains("Catalex"));
         assert!(prompt.contains("LaTeX"));
     }

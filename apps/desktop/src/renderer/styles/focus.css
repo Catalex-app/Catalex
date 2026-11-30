@@ -33,6 +33,15 @@
   outline: none;
 }
 
+:root:not([data-input-modality="pointer"]) button.reviewer-reference-disclosure:focus-visible {
+  outline-width: 1px;
+  outline-offset: 1px;
+
+  @media (forced-colors: none) {
+    outline-color: var(--ring);
+  }
+}
+
 @media (forced-colors: active) {
   :root :is(
     button,

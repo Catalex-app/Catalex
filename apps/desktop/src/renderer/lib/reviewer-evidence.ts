@@ -1,3 +1,5 @@
+import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
+import type { ReviewerReference } from "./reviewer-references";
 import type { PdfCommentAnchor } from "@/components/workspace/editor/inline-comments";
 import { invoke } from "@/lib/desktop/core";
 import { exists } from "@/lib/desktop/fs";
@@ -26,12 +28,7 @@ export interface ReviewRect {
   height: number;
 }
 
-interface ExtractedPaper {
-  paper: ReviewPaper;
-  sizes: PageSize[];
-  pages: StructuredTextData[];
-}
-const extracted = new Map<string, ExtractedPaper>();
+const extracted = new Map<string, ReviewPaper>();
 const keyFor = (root: string, file: string) => JSON.stringify([root, file]);
 
 async function reviewPdfFingerprint(snapshot: PdfSource) {
@@ -61,7 +58,7 @@ export async function prepareReviewPaper(
   const documentRevision = await reviewPdfFingerprint(snapshot);
   const key = keyFor(projectRoot, file);
   const cached = extracted.get(key);
-  if (cached?.paper.documentRevision === documentRevision) return cached.paper;
+  if (cached?.documentRevision === documentRevision) return cached;
   const client = getMupdfClient();
   const doc = await client.openDocument(pdfOpenArgument(snapshot));
   try {
@@ -80,7 +77,7 @@ export async function prepareReviewPaper(
       })),
     };
     if (extracted.size >= 4) extracted.delete(extracted.keys().next().value!);
-    extracted.set(key, { paper, sizes, pages });
+    extracted.set(key, paper);
     return paper;
   } finally {
     await client.closeDocument(doc);
@@ -106,7 +103,6 @@ export function locatePdfQuote(
   data: StructuredTextData,
   size: PageSize,
   quote: string,
-  near?: { x: number; y: number },
 ): ReviewRect[] | null {
   if (!(size.width > 0 && size.height > 0)) return null;
   const chars: { glyph: StructuredTextChar; line: number }[] = [];
@@ -114,7 +110,7 @@ export function locatePdfQuote(
   const offsets: number[] = [];
   const append = (value: string, index: number) => {
     for (const char of value) {
-      if (/\s/u.test(char)) {
+      if (/\p{White_Space}/u.test(char)) {
         if (!normalized || normalized.endsWith(" ")) continue;
         normalized += " ";
         offsets.push(index);
@@ -125,32 +121,64 @@ export function locatePdfQuote(
       }
     }
   };
+  const joins = new Set<number>();
+  let previousLine = false;
   data.blocks
     .flatMap((block) => block.lines)
     .forEach((line, lineIndex) => {
       if (!line.chars?.length) {
         // Unmapped text must not be bridged into a false contiguous highlight.
         append("\u0000", -1);
+        previousLine = false;
         return;
       }
+      const first = line.chars.find((glyph) =>
+        /[^\p{White_Space}]/u.test(glyph.c),
+      );
+      if (
+        previousLine &&
+        first &&
+        /^\p{White_Space}*\p{Alphabetic}/u.test(first.c) &&
+        /\p{Alphabetic}- $/u.test(normalized.slice(-4))
+      )
+        joins.add(normalized.length - 2);
       for (const glyph of line.chars) {
         chars.push({ glyph, line: lineIndex });
         append(glyph.c, chars.length - 1);
       }
       append(" ", -1);
+      previousLine = Boolean(first);
     });
-  const target = quote.replace(/\s+/gu, " ").trim();
+
+  const target = quote
+    .replace(/\p{White_Space}+/gu, " ")
+    .replace(/^ | $/gu, "");
   if (!target) return null;
-  const matches: ReviewRect[][] = [];
-  let position = normalized.indexOf(target);
-  while (position >= 0) {
+  for (
+    let start = normalized.indexOf(target[0]);
+    start >= 0;
+    start = normalized.indexOf(target[0], start + 1)
+  ) {
+    let end = start;
+    let matched = 0;
+    while (matched < target.length && end < normalized.length) {
+      if (joins.has(end)) {
+        if (target[matched] === "-") {
+          matched++;
+          if (target[matched] === " ") matched++;
+        }
+        end += 2;
+      } else if (normalized[end] === target[matched]) {
+        end++;
+        matched++;
+      } else break;
+    }
+    if (matched !== target.length) continue;
     const lines = new Map<
       number,
       { left: number; top: number; right: number; bottom: number }
     >();
-    for (const index of new Set(
-      offsets.slice(position, position + target.length),
-    )) {
+    for (const index of new Set(offsets.slice(start, end))) {
       const char = chars[index];
       if (!char) continue;
       const quad = char.glyph.quad;
@@ -188,55 +216,34 @@ export function locatePdfQuote(
         };
       })
       .filter((rect) => rect.width > 0 && rect.height > 0);
-    if (rects.length) matches.push(rects);
-    position = normalized.indexOf(target, position + 1);
+    return rects.length ? rects : null;
   }
-  if (matches.length === 1) return matches[0];
-  // Repeated passages require the human selection location. AI citations with
-  // ambiguous matches keep their quote/page without inventing a highlight.
-  if (!near || !matches.length) return null;
-  return [...matches].sort((a, b) => {
-    const distance = (rects: ReviewRect[]) =>
-      Math.min(
-        ...rects.map((rect) =>
-          Math.hypot(
-            Math.max(
-              rect.x * size.width - near.x,
-              0,
-              near.x - (rect.x + rect.width) * size.width,
-            ),
-            Math.max(
-              rect.y * size.height - near.y,
-              0,
-              near.y - (rect.y + rect.height) * size.height,
-            ),
-          ),
-        ),
-      );
-    return distance(a) - distance(b);
-  })[0];
+  return null;
 }
 
-export function locateReviewEvidence(
-  projectRoot: string,
-  paper: ReviewPaper,
-  page: number,
-  quote: string,
-): PdfCommentAnchor["regions"] | null | undefined {
-  const cached = extracted.get(keyFor(projectRoot, paper.file));
-  if (!cached || cached.paper.documentRevision !== paper.documentRevision)
-    return undefined;
-  const data = cached.pages[page - 1];
-  const size = cached.sizes[page - 1];
-  const rects = data && size ? locatePdfQuote(data, size, quote) : null;
-  if (rects && rects.length > 2000) return null;
-  return (
-    rects?.map((rect) => ({
+export async function locateReviewEvidence(
+  snapshot: PdfSource,
+  reference: ReviewerReference,
+): Promise<PdfCommentAnchor | null> {
+  const fingerprint = await reviewPdfFingerprint(snapshot);
+  if (reference.documentRevision && reference.documentRevision !== fingerprint)
+    return null;
+  const { docId, pageSizes } = await getOrOpenDocument(snapshot);
+  const page = reference.page;
+  const size = pageSizes[page - 1];
+  if (!size) return null;
+  const data = await getMupdfClient().getPageText(docId, page - 1);
+  const rects = locatePdfQuote(data, size, reference.quote);
+  if (!rects || rects.length > 2000) return null;
+  return {
+    fingerprint,
+    text: reference.quote,
+    regions: rects.map((rect) => ({
       page,
       x: rect.x * size.width,
       y: rect.y * size.height,
       width: rect.width * size.width,
       height: rect.height * size.height,
-    })) ?? null
-  );
+    })),
+  };
 }

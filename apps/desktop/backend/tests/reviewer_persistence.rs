@@ -203,45 +203,20 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     let restored = restarted.request(4, "reviewer", "read_project_comments", json!({"projectRoot":source}));
     assert_eq!(restored["result"], reviewer["result"]);
 
-    // Seed a saved Guided exchange for each attempt and resolve it via the real service.
-    let locate = |service: &mut ServiceProcess, number, window, path: &Path| {
-        let request = uuid::Uuid::new_v4().to_string();
-        let source_id = uuid::Uuid::new_v4().to_string();
-        let mut workflow: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        workflow["events"].as_array_mut().unwrap().push(json!({
-            "id":uuid::Uuid::new_v4().to_string(), "at":"2026-08-01T00:00:00Z",
-            "actor":"assistant", "kind":"agentExchange", "step":"summary", "pointId":null,
-            "detail":{"requestId":request, "sourceOrigin":{"provider":"codex","sessionId":request},
-                "sources":[{"id":source_id,"file":"paper.pdf","page":1,
-                    "quote":"actual paper","documentRevision":digest}]}
-        }));
-        std::fs::write(path, serde_json::to_vec(&workflow).unwrap()).unwrap();
-        let reply = service.request(
-            number,
-            window,
-            "reviewer_comments_locate_sources",
-            json!({
-                "requestId":request,"locations":[{"id":source_id,
-                    "regions":[{"page":1,"x":15,"y":20,"width":45,"height":10}]}]
-            }),
-        );
-        let cited = &reply["result"]["events"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{reply}"))
-            .last()
-            .unwrap()["detail"]["sources"][0];
-        assert_eq!(cited["id"], source_id);
-        assert!(cited["commentId"].is_string());
-        cited.clone()
-    };
-    let first_source = locate(&mut restarted, 50, "reviewer", &workflow_path);
-    let shared = restarted.request(
-        51,
-        "reviewer",
-        "read_project_comments",
-        json!({"projectRoot":source}),
-    );
-    assert_eq!(shared["result"]["paper.pdf"].as_array().unwrap().len(), 2);
+    // Earlier reviews can still load source records with the old comment link.
+    let mut workflow: Value = serde_json::from_slice(&std::fs::read(&workflow_path).unwrap()).unwrap();
+    workflow["events"].as_array_mut().unwrap().push(json!({
+        "id":uuid::Uuid::new_v4().to_string(), "at":"2026-08-01T00:00:00Z",
+        "actor":"assistant", "kind":"agentExchange", "step":"summary", "pointId":null,
+        "detail":{"requestId":uuid::Uuid::new_v4().to_string(), "response":"A legacy response.",
+            "sources":[{"id":uuid::Uuid::new_v4().to_string(),"file":"paper.pdf","page":1,
+                "quote":"actual paper","documentRevision":digest,"commentId":"legacy"}]}
+    }));
+    std::fs::write(&workflow_path, serde_json::to_vec(&workflow).unwrap()).unwrap();
+    let loaded = restarted.request(50, "reviewer", "reviewer_workflow_load", json!({}));
+    assert_eq!(loaded["result"]["events"].as_array().unwrap().last().unwrap()["detail"]["response"], "A legacy response.");
+    let shared = restarted.request(51, "reviewer", "read_project_comments", json!({"projectRoot":source}));
+    assert_eq!(shared["result"], reviewer["result"]);
 
     // Only the fixture changes the default review pointer. The first window stays bound.
     let second_id = uuid::Uuid::new_v4().to_string();
@@ -274,21 +249,6 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     assert_eq!(workflow["result"]["events"], json!([]));
     let notes = restarted.request(
         54,
-        "second-review",
-        "read_project_comments",
-        json!({"projectRoot":source}),
-    );
-    assert_eq!(notes["result"], shared["result"]);
-    let second_source = locate(
-        &mut restarted,
-        55,
-        "second-review",
-        &second_root.join("workflow.json"),
-    );
-    assert_ne!(second_source["id"], first_source["id"]);
-    assert_eq!(second_source["commentId"], first_source["commentId"]);
-    let notes = restarted.request(
-        56,
         "second-review",
         "read_project_comments",
         json!({"projectRoot":source}),

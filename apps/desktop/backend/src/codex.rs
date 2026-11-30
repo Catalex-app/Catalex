@@ -340,8 +340,8 @@ fn build_augmented_path(program: &str) -> String {
     current_path
 }
 
-fn codex_system_prompt() -> &'static str {
-    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex)
+fn codex_system_prompt(reviewer: bool) -> &'static str {
+    crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Codex, reviewer)
 }
 
 fn is_image_path(path: &std::path::Path) -> bool {
@@ -1335,7 +1335,7 @@ fn codex_thread_start_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
-    sandbox: &str,
+    reviewer: bool,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1343,11 +1343,11 @@ fn codex_thread_start_params(
         "modelProvider": null,
         "serviceTier": null,
         "cwd": project_path,
-        "sandbox": sandbox,
+        "sandbox": if reviewer { "read-only" } else { "workspace-write" },
         "config": { "model_reasoning_effort": reasoning_effort },
         "serviceName": null,
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(),
+        "developerInstructions": codex_system_prompt(reviewer),
         "personality": null,
         "ephemeral": false,
         "sessionStartSource": null,
@@ -1361,7 +1361,7 @@ fn codex_thread_resume_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
-    sandbox: &str,
+    reviewer: bool,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1372,10 +1372,10 @@ fn codex_thread_resume_params(
         "modelProvider": null,
         "serviceTier": null,
         "cwd": project_path,
-        "sandbox": sandbox,
+        "sandbox": if reviewer { "read-only" } else { "workspace-write" },
         "config": { "model_reasoning_effort": reasoning_effort },
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(),
+        "developerInstructions": codex_system_prompt(reviewer),
         "personality": null,
         "excludeTurns": true,
         "persistExtendedHistory": false
@@ -1515,7 +1515,6 @@ async fn ensure_codex_thread(
         }
         params
     };
-    let sandbox = if reviewer { "read-only" } else { "workspace-write" };
     let result = if let Some(thread_id) = requested_thread_id {
         app_server_request(
             handle,
@@ -1525,7 +1524,8 @@ async fn ensure_codex_thread(
                 project_path,
                 model,
                 reasoning_effort,
-                sandbox, permission,
+                reviewer,
+                permission,
             )),
             Duration::from_secs(30),
         )
@@ -1535,7 +1535,7 @@ async fn ensure_codex_thread(
             handle,
             "thread/start",
             configure(codex_thread_start_params(
-                project_path, model, reasoning_effort, sandbox, permission,
+                project_path, model, reasoning_effort, reviewer, permission,
             )),
             Duration::from_secs(30),
         )
@@ -3262,8 +3262,8 @@ mod tests {
 
     #[test]
     fn cli_policy_omits_overrides_and_keeps_workspace_write() {
-        let start = codex_thread_start_params("/draft", "model", "low", "workspace-write", CodexPermission::Cli);
-        let resume = codex_thread_resume_params("thread", "/draft", "model", "low", "workspace-write", CodexPermission::Cli);
+        let start = codex_thread_start_params("/draft", "model", "low", false, CodexPermission::Cli);
+        let resume = codex_thread_resume_params("thread", "/draft", "model", "low", false, CodexPermission::Cli);
         let turn = codex_turn_start_params("thread", "/draft", "hello", "model", "low", false, None, CodexPermission::Cli);
         for params in [&start, &resume, &turn] {
             assert!(params.get("approvalPolicy").is_none());
@@ -3273,6 +3273,33 @@ mod tests {
         assert_eq!(resume["sandbox"], "workspace-write");
         assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
         assert!(serde_json::from_value::<CodexPermission>(json!("danger-full-access")).is_err());
+    }
+
+    #[test]
+    fn reviewer_freeform_instructions_are_used_on_thread_start_and_resume() {
+        for params in [
+            codex_thread_start_params("/paper", "model", "low", true, CodexPermission::Never),
+            codex_thread_resume_params(
+                "thread",
+                "/paper",
+                "model",
+                "low",
+                true,
+                CodexPermission::Never,
+            ),
+        ] {
+            assert_eq!(params["sandbox"], "read-only");
+            assert_eq!(params["baseInstructions"], Value::Null);
+            let prompt = params["developerInstructions"].as_str().unwrap();
+            assert_eq!(
+                prompt,
+                crate::agent_prompt::reviewer_system_prompt(crate::agent_prompt::Provider::Codex),
+            );
+            let lower = prompt.to_lowercase();
+            for phrase in ["draft", "make every edit"] {
+                assert!(!lower.contains(phrase), "Unexpected Reviewer wording: {phrase}");
+            }
+        }
     }
 
     #[test]
@@ -3341,7 +3368,7 @@ mod tests {
             Some(root),
         );
         assert_eq!(both.len(), 3);
-        assert!(codex_system_prompt().contains("$review-document"));
+        assert!(codex_system_prompt(false).contains("$review-document"));
     }
 
     #[test]
@@ -3407,7 +3434,7 @@ mod tests {
         ] {
             assert!(skill.contains(required), "missing skill rule: {required}");
         }
-        assert!(codex_system_prompt().contains(CATALEX_VERIFY_SKILL_MARKER));
+        assert!(codex_system_prompt(false).contains(CATALEX_VERIFY_SKILL_MARKER));
     }
 
     #[test]
@@ -3425,7 +3452,7 @@ mod tests {
             assert_eq!(config["catalex"]["tools"][tool]["approval_mode"], "approve");
         }
         assert!(config["catalex"].get("default_tools_approval_mode").is_none());
-        let start = codex_thread_start_params("/draft", "gpt-5.5", "medium", "workspace-write", CodexPermission::Never);
+        let start = codex_thread_start_params("/draft", "gpt-5.5", "medium", false, CodexPermission::Never);
         assert!(start.get("dynamicTools").is_none());
         assert_eq!(start["approvalPolicy"], "never");
     }

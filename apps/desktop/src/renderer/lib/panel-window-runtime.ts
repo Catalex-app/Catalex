@@ -16,10 +16,9 @@ export interface ReviewerPanelSnapshot {
     source: PdfSource;
     filePath: string;
     controls: import("@/components/workspace/preview/pdf-preview").ReviewerPdfControls;
-    navigation?: { id: number; page: number; y?: number; commentId?: string };
+    navigation?: import("@/components/workspace/preview/pdf-preview").PdfPageNavigation;
   } | null;
   workflow: import("@/hooks/use-reviewer-workflow").ReviewerWorkflowController;
-  showSource: (source: import("./reviewer-workflow").ReviewSource) => void;
 }
 
 export interface PanelWindowSession {

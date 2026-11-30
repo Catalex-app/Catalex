@@ -1,4 +1,9 @@
+import {
+  REVIEWER_REFERENCE_EVENT,
+  type ReviewerReferenceRequest,
+} from "@/lib/reviewer-references";
 import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
+import { ReferenceLinks } from "./agent-chat/markdown-renderer";
 import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
 import { SidebarOutline } from "./workspace/sidebar-outline";
 import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
@@ -84,7 +89,6 @@ import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
 import {
   flushReviewerWorkflowWrites,
   registerReviewerWorkflowFlush,
-  type ReviewSource,
 } from "@/lib/reviewer-workflow";
 import {
   flushReviewCommentDrafts,
@@ -395,14 +399,25 @@ export function ReviewerProjectScreen({
     id: number;
     page: number;
     y?: number;
-    commentId?: string;
+    reference?: ReviewerReferenceRequest;
   }>();
+  useEffect(() => {
+    setSourceNavigation((navigation) =>
+      navigation?.file === viewing ? navigation : undefined,
+    );
+  }, [viewing]);
   const navigationId = useRef(0);
   const revealPaper = useCallback(
-    (file: string, page: number, y?: number, commentId?: string) => {
+    (
+      file: string,
+      page: number,
+      y?: number,
+      reference?: ReviewerReferenceRequest,
+    ) => {
       if (
         !files.some((item) => item.relativePath === file && item.type === "pdf")
       ) {
+        setSourceNavigation(undefined);
         setError(`Could not open ${file}.`);
         return;
       }
@@ -413,14 +428,21 @@ export function ReviewerProjectScreen({
         file,
         page,
         y,
-        commentId,
+        reference,
         id: ++navigationId.current,
       });
     },
     [files, viewFile],
   );
-  const showSource = (source: ReviewSource) =>
-    revealPaper(source.file, source.page, undefined, source.commentId);
+  useEffect(() => {
+    const showReference = (event: Event) => {
+      const reference = (event as CustomEvent<ReviewerReferenceRequest>).detail;
+      revealPaper(reference.file, reference.page, undefined, reference);
+    };
+    window.addEventListener(REVIEWER_REFERENCE_EVENT, showReference);
+    return () =>
+      window.removeEventListener(REVIEWER_REFERENCE_EVENT, showReference);
+  }, [revealPaper]);
   const workflow = useReviewerWorkflow(
     sourceRoot,
     mainPdf,
@@ -480,7 +502,6 @@ export function ReviewerProjectScreen({
           workflow,
           flush: flushReviewerWorkflowWrites,
           commentDrafts: { getCommentDraft, setCommentDraft },
-          showSource,
         },
         true,
       );
@@ -1592,7 +1613,7 @@ export function ReviewerProjectScreen({
     </WorkspacePanel>
   );
   return (
-    <>
+    <ReferenceLinks reviewId={reviewId}>
       <ReviewFilesDialog
         open={filesDialogOpen && !!context}
         pdfs={pdfs.map((file) => file.relativePath)}
@@ -1610,9 +1631,8 @@ export function ReviewerProjectScreen({
         chatHidden={freeform}
         expansion={panelExpansion("reviewer-review", "Review")}
         setup={discussion ?? (choosePaper || undefined)}
-        onShowSource={showSource}
         renderWorkspace={renderWorkspace}
       />
-    </>
+    </ReferenceLinks>
   );
 }

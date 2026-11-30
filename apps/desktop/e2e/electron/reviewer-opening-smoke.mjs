@@ -227,6 +227,17 @@ try {
       .count(),
     0,
   );
+  const appInstructions = await rpc(reviewer, "agent_app_instructions", {
+    provider: "codex",
+    role: "reviewer",
+  });
+  assert.match(appInstructions, /Reviewer project/);
+  assert.match(appInstructions, /Read the cited page with read_pdf/);
+  assert.match(
+    appInstructions,
+    /<ref file="paper.pdf" page="4">exact passage<\/ref>/,
+  );
+  assert.doesNotMatch(appInstructions, /Drafts:|Editing:|create_comment/);
   // A new review opens the Files to Review popup.
   const reviewFiles = reviewer.getByRole("dialog", { name: "Files to Review" });
   await reviewFiles.waitFor({ state: "visible" });

@@ -525,20 +525,6 @@ pub(crate) struct ExchangeSource {
     pub page: usize,
     pub quote: String,
     pub document_revision: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comment_id: Option<String>,
-}
-
-pub(crate) fn edit_exchange_sources(
-    app: &ServiceContext,
-    edit: impl FnOnce(&mut [Event]) -> Result<bool, String>,
-) -> Result<Workflow, String> {
-    let _guard = WORKFLOW_LOCK.lock().map_err(|_| "HAD workflow lock is poisoned")?;
-    let (path, mut workflow) = load_saved(app)?;
-    if edit(&mut workflow.events)? {
-        save(&path, &workflow)?;
-    }
-    Ok(workflow)
 }
 
 pub(crate) fn update(

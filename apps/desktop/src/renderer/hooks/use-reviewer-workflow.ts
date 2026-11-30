@@ -21,7 +21,6 @@ import {
   type ReviewDimension,
   type ReviewPoint,
   type ReviewScore,
-  type ReviewSource,
   type ReviewStep,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
@@ -90,7 +89,6 @@ interface PointDraft {
   generation: number;
 }
 interface AgentReply {
-  sources?: ReviewSource[];
   workflow: ReviewWorkflow | null;
 }
 const emptyDraft: PointDraft = {
@@ -703,47 +701,7 @@ export function useReviewerWorkflow(
             : { step: state.viewingStep }),
           ...(sendingMessage && !point ? { text: message } : {}),
         });
-        const locations = [];
-        const papers = new Map(paperFiles.map((paper) => [paper.file, paper]));
-        for (const source of reply.sources ?? []) {
-          let paper = papers.get(source.file);
-          if (!paper || paper.documentRevision !== source.documentRevision)
-            continue;
-          let regions = paperEvidence.locateReviewEvidence(
-            projectRoot,
-            paper,
-            source.page,
-            source.quote,
-          );
-          if (regions === undefined) {
-            // Geometry for a supporting file can fall out of the bounded cache.
-            try {
-              paper = await paperEvidence.prepareReviewPaper(
-                projectRoot,
-                source.file,
-              );
-            } catch {
-              continue;
-            }
-            papers.set(source.file, paper);
-            if (paper.documentRevision === source.documentRevision)
-              regions = paperEvidence.locateReviewEvidence(
-                projectRoot,
-                paper,
-                source.page,
-                source.quote,
-              );
-          }
-          if (regions) locations.push({ id: source.id, regions });
-        }
-        if (locations.length)
-          apply(
-            await invoke<ReviewWorkflow>("reviewer_comments_locate_sources", {
-              requestId,
-              locations,
-            }),
-          );
-        else if (reply.workflow) apply(reply.workflow);
+        if (reply.workflow) apply(reply.workflow);
       } catch (error) {
         await reload().catch(() => {});
         setError(String(error));

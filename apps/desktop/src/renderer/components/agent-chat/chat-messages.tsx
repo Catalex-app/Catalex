@@ -1,3 +1,9 @@
+import { useDocumentStore } from "@/stores/document-store";
+import {
+  type ParsedReviewerReferences,
+  parseReviewerReferences,
+} from "@/lib/reviewer-references";
+import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { ContextBadge, type ChatContextBadge } from "./context-badge-list";
 import { createPortal } from "react-dom";
 import {
@@ -41,12 +47,147 @@ import {
   type AgentStreamMessage,
   type ContentBlock,
 } from "@/stores/agent-chat-store";
-import { MarkdownRenderer } from "./markdown-renderer";
+import {
+  MarkdownRenderer,
+  ReferenceLinks,
+  ReviewerReferencePanel,
+} from "./markdown-renderer";
 import { ChatImagePreview } from "./chat-image-preview";
 import { ThinkingWidget, ToolWidget } from "./tool-widgets";
 import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 
 const HISTORY_WINDOW_SIZE = 600;
+
+type ResponseReferences = {
+  parsed: ParsedReviewerReferences;
+  blockOffset: number;
+  showPanel: boolean;
+  responseKey: string;
+};
+
+function assistantTextBlocks(content: ContentBlock[]) {
+  return content.map((block) =>
+    block.type === "text" ? (block.text ?? "") : "",
+  );
+}
+
+function hasRenderableAssistantContent(content: ContentBlock[]) {
+  return content.some(
+    (block) =>
+      (block.type === "text" && block.text) ||
+      (block.type === "image" && block.imageDataUrl) ||
+      (block.type === "thinking" && block.thinking) ||
+      (block.type === "tool_use" && block.id),
+  );
+}
+
+function resultMessageText(message: AgentStreamMessage) {
+  return message.errors?.length ? message.errors.join("\n") : message.result;
+}
+
+function isResultError(message: AgentStreamMessage) {
+  return message.is_error || message.subtype === "error";
+}
+
+function isUserPrompt(message: AgentStreamMessage) {
+  const content = message.message?.content;
+  return (
+    message.type === "user" &&
+    (!Array.isArray(content) ||
+      !content.every((block) => block.type === "tool_result"))
+  );
+}
+
+function assistantTextSet(messages: readonly AgentStreamMessage[]) {
+  return new Set(
+    messages.flatMap((message) => {
+      const content = message.message?.content;
+      return message.type === "assistant" && Array.isArray(content)
+        ? content.flatMap((block) =>
+            block.type === "text" && block.text ? [block.text.trim()] : [],
+          )
+        : [];
+    }),
+  );
+}
+
+async function readResponseEdge(
+  readPage: (start: number, count: number) => Promise<AgentStreamMessage[]>,
+  start: number,
+  end: number,
+  before: boolean,
+  signal: AbortSignal,
+) {
+  let messages: AgentStreamMessage[] = [];
+  while (start < end && !signal.aborted) {
+    const from = before ? Math.max(start, end - HISTORY_WINDOW_SIZE) : start;
+    const to = before ? end : Math.min(end, start + HISTORY_WINDOW_SIZE);
+    const page = await readPage(from, to - from);
+    if (before) {
+      let prompt = page.length - 1;
+      while (prompt >= 0 && !isUserPrompt(page[prompt])) prompt--;
+      messages = [...page.slice(prompt + 1), ...messages];
+      if (prompt !== -1) break;
+      end = from;
+    } else {
+      const prompt = page.findIndex(isUserPrompt);
+      messages = [
+        ...messages,
+        ...page.slice(0, prompt === -1 ? undefined : prompt),
+      ];
+      if (prompt !== -1) break;
+      start = to;
+    }
+  }
+  return messages;
+}
+
+function groupResponseReferences(
+  chatKey: string,
+  rows: readonly { message: AgentStreamMessage; messageIndex: number }[],
+  streaming: boolean,
+  incompleteStart: boolean,
+  incompleteEnd: boolean,
+) {
+  const byMessage = new Map<number, ResponseReferences>();
+  let response: { messageIndex: number; blocks: string[] }[] = [];
+  function finishResponse(streaming: boolean, incomplete: boolean) {
+    if (!response.length) return;
+    const parsed = parseReviewerReferences(
+      response.flatMap(({ blocks }) => blocks),
+      streaming,
+      incomplete ? [] : undefined,
+    );
+    let blockOffset = 0;
+    const responseKey = `freeform:${chatKey}:${response[0].messageIndex}`;
+    response.forEach(({ messageIndex, blocks }, index) => {
+      byMessage.set(messageIndex, {
+        parsed,
+        blockOffset,
+        showPanel: index === response.length - 1,
+        responseKey,
+      });
+      blockOffset += blocks.length;
+    });
+    response = [];
+  }
+
+  for (const { message, messageIndex } of rows) {
+    if (isUserPrompt(message)) {
+      finishResponse(false, incompleteStart);
+      incompleteStart = false;
+    } else if (message.type === "assistant") {
+      const content = message.message?.content ?? [];
+      if (hasRenderableAssistantContent(content))
+        response.push({ messageIndex, blocks: assistantTextBlocks(content) });
+    } else if (message.type === "result" && !isResultError(message)) {
+      const text = resultMessageText(message);
+      if (text) response.push({ messageIndex, blocks: [text] });
+    }
+  }
+  finishResponse(streaming, incompleteStart || incompleteEnd);
+  return byMessage;
+}
 
 export interface ChatReadingPosition {
   start: number;
@@ -118,6 +259,8 @@ export interface ControlledChatMessage {
   role: "human" | "assistant";
   text: string;
   after?: ReactNode;
+  referenceSources?: readonly ReviewSource[];
+  streaming?: boolean;
   contexts?: ChatContextBadge[];
   onActivateContext?: (context: ChatContextBadge) => void;
 }
@@ -135,6 +278,7 @@ export function ChatMessages(
     | {
         reservePromptSpace?: boolean;
         items: ControlledChatMessage[];
+        reviewerReferences?: boolean;
         sessionKey: string;
         activeGroupId?: string;
         footer?: ReactNode;
@@ -148,6 +292,7 @@ export function ChatMessages(
 }
 function ControlledChatMessages({
   items,
+  reviewerReferences,
   sessionKey,
   activeGroupId,
   reservePromptSpace = false,
@@ -155,6 +300,7 @@ function ControlledChatMessages({
 }: {
   reservePromptSpace?: boolean;
   items: ControlledChatMessage[];
+  reviewerReferences?: boolean;
   sessionKey: string;
   activeGroupId?: string;
   footer?: ReactNode;
@@ -195,7 +341,7 @@ function ControlledChatMessages({
     if (index >= 0)
       list.current?.scrollToIndex({ index, align: "start", behavior: "auto" });
   }, [activeGroupId, sessionKey]);
-  return (
+  const messagesView = (
     <Virtuoso
       key={sessionKey}
       ref={list}
@@ -259,6 +405,9 @@ function ControlledChatMessages({
             contexts={item.contexts}
             onActivateContext={item.onActivateContext}
             toolResultMap={new Map()}
+            reviewerReferences={reviewerReferences}
+            referenceSources={item.referenceSources}
+            streaming={item.streaming}
             message={{
               type: item.role === "human" ? "user" : "assistant",
               uuid: item.id,
@@ -269,6 +418,11 @@ function ControlledChatMessages({
         </div>
       )}
     />
+  );
+  return reviewerReferences ? (
+    <ReferenceLinks key={sessionKey}>{messagesView}</ReferenceLinks>
+  ) : (
+    messagesView
   );
 }
 const AuthorChatMessages: FC<
@@ -332,6 +486,9 @@ const ChatMessagesForTab: FC<
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
   const conversationMessages = useAgentChatStore((s) => s.messages);
   const isStreaming = useAgentChatStore((s) => s.isStreaming);
+  const reviewerReferences = useDocumentStore(
+    (s) => s.projectRole === "reviewer",
+  );
   const isPaused = useAgentChatStore(
     (s) =>
       s.tabs.find((tab) => tab.id === s.activeTabId)?.pauseState === "paused",
@@ -546,16 +703,7 @@ const ChatMessagesForTab: FC<
       agyGroups,
     );
     // Collect all assistant text for dedup against result
-    const assistantTexts = new Set<string>();
-    for (const msg of messages) {
-      if (msg.type === "assistant" && Array.isArray(msg.message?.content)) {
-        for (const block of msg.message.content) {
-          if (block.type === "text" && block.text) {
-            assistantTexts.add(block.text.trim());
-          }
-        }
-      }
-    }
+    const assistantTexts = assistantTextSet(messages);
 
     return messages
       .map((message, messageIndex) => ({
@@ -571,20 +719,96 @@ const ChatMessagesForTab: FC<
           msg.type !== "result"
         )
           return false;
-        if (msg.type === "user" && msg.message?.content) {
-          if (Array.isArray(msg.message.content)) {
-            const hasOnlyToolResults = msg.message.content.every(
-              (b: any) => b.type === "tool_result",
-            );
-            if (hasOnlyToolResults) return false;
-          }
-        }
+        if (msg.type === "user" && !isUserPrompt(msg)) return false;
         if (msg.type === "result" && msg.result) {
           if (assistantTexts.has(msg.result.trim())) return false;
         }
         return true;
       });
   }, [messages, history?.start, agyGroups]);
+  const first = displayMessages[0]?.message;
+  const last = displayMessages[displayMessages.length - 1]?.message;
+  const start = history?.start ?? 0;
+  const end = start + messages.length;
+  const before =
+    reviewerReferences && first && !isUserPrompt(first) ? start : 0;
+  const after =
+    reviewerReferences &&
+    last &&
+    !isUserPrompt(last) &&
+    end < (history?.total ?? 0)
+      ? end
+      : 0;
+  const total = after ? history!.total : 0;
+  const [referenceEdges, setReferenceEdges] = useState<{
+    before: number;
+    after: number;
+    older: AgentStreamMessage[];
+    newer: AgentStreamMessage[];
+  }>();
+  // Paging can cut through an answer. Read its missing messages for numbering
+  // without expanding the visible history window or moving the scroll position.
+  useEffect(() => {
+    if (!projectRoot || (!before && !after)) return;
+    const controller = new AbortController();
+    const readPage = (start: number, count: number) =>
+      readChatHistoryWindow(projectRoot, activeTabId, start, count);
+    void Promise.all([
+      readResponseEdge(readPage, 0, before, true, controller.signal),
+      readResponseEdge(readPage, after, total, false, controller.signal),
+    ])
+      .then(([older, newer]) => {
+        if (!controller.signal.aborted)
+          setReferenceEdges({ before, after, older, newer });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setReferenceEdges(undefined);
+      });
+    return () => controller.abort();
+  }, [projectRoot, activeTabId, before, after, total]);
+  const responseReferences = useMemo(() => {
+    if (!reviewerReferences) return;
+    const older =
+      referenceEdges?.before === before ? referenceEdges.older : undefined;
+    const newer =
+      referenceEdges?.after === after ? referenceEdges.newer : undefined;
+    const assistantTexts =
+      newer?.length || older?.length
+        ? assistantTextSet([...(older ?? []), ...messages, ...(newer ?? [])])
+        : undefined;
+    const isDistinct = ({ message }: { message: AgentStreamMessage }) =>
+      message.type !== "result" ||
+      !assistantTexts?.has(message.result?.trim() ?? "");
+    return groupResponseReferences(
+      positionKey,
+      [
+        ...(older ?? [])
+          .map((message, i, all) => ({
+            message,
+            messageIndex: start - all.length + i,
+          }))
+          .filter(isDistinct),
+        ...displayMessages,
+        ...(newer ?? [])
+          .map((message, i) => ({ message, messageIndex: end + i }))
+          .filter(isDistinct),
+      ],
+      isStreaming && !after,
+      Boolean(before && !older),
+      Boolean(after && !newer),
+    );
+  }, [
+    reviewerReferences,
+    positionKey,
+    messages,
+    displayMessages,
+    referenceEdges,
+    start,
+    end,
+    before,
+    after,
+    isStreaming,
+  ]);
 
   const beforeSearchScroll = useCallback(() => {
     userScrolled.current = true;
@@ -735,7 +959,7 @@ const ChatMessagesForTab: FC<
         ) : null}
       </div>,
     );
-  return withSearchBar(
+  const messagesView = (
     <Virtuoso
       key={activeTabId}
       ref={listRef}
@@ -929,6 +1153,7 @@ const ChatMessagesForTab: FC<
               message={message}
               stateKey={`${positionKey}:${messageIndex}`}
               toolResultMap={toolResultMap}
+              responseReferences={responseReferences?.get(messageIndex)}
               onFork={
                 endsAssistantResponse
                   ? () => {
@@ -942,7 +1167,14 @@ const ChatMessagesForTab: FC<
           </div>
         );
       }}
-    />,
+    />
+  );
+  return withSearchBar(
+    reviewerReferences ? (
+      <ReferenceLinks>{messagesView}</ReferenceLinks>
+    ) : (
+      messagesView
+    ),
   );
 };
 
@@ -953,6 +1185,10 @@ const MessageBubble: FC<{
   message: AgentStreamMessage;
   toolResultMap: Map<string, ContentBlock>;
   onFork?: () => void;
+  reviewerReferences?: boolean;
+  responseReferences?: ResponseReferences;
+  referenceSources?: readonly ReviewSource[];
+  streaming?: boolean;
   contexts?: ChatContextBadge[];
   onActivateContext?: (context: ChatContextBadge) => void;
 }> = memo(
@@ -963,6 +1199,10 @@ const MessageBubble: FC<{
     stateKey,
     contexts,
     onActivateContext,
+    reviewerReferences,
+    responseReferences,
+    referenceSources,
+    streaming,
   }) => {
     if (message.type === "user") {
       return (
@@ -980,11 +1220,21 @@ const MessageBubble: FC<{
           stateKey={stateKey}
           toolResultMap={toolResultMap}
           onFork={onFork}
+          reviewerReferences={reviewerReferences}
+          responseReferences={responseReferences}
+          referenceSources={referenceSources}
+          streaming={streaming}
         />
       );
     }
     if (message.type === "result") {
-      return <ResultMessage message={message} onFork={onFork} />;
+      return (
+        <ResultMessage
+          message={message}
+          onFork={onFork}
+          responseReferences={responseReferences}
+        />
+      );
     }
     return null;
   },
@@ -1248,19 +1498,36 @@ const AssistantMessage: FC<{
   message: AgentStreamMessage;
   toolResultMap: Map<string, ContentBlock>;
   onFork?: () => void;
-}> = ({ message, toolResultMap, onFork, stateKey }) => {
+  reviewerReferences?: boolean;
+  responseReferences?: ResponseReferences;
+  referenceSources?: readonly ReviewSource[];
+  streaming?: boolean;
+}> = ({
+  message,
+  toolResultMap,
+  onFork,
+  stateKey,
+  reviewerReferences,
+  responseReferences,
+  referenceSources,
+  streaming,
+}) => {
   const content = message.message?.content;
-  if (!Array.isArray(content) || content.length === 0) return null;
+  if (!Array.isArray(content) || !hasRenderableAssistantContent(content))
+    return null;
 
-  const hasRenderableContent = content.some(
-    (block) =>
-      (block.type === "text" && block.text) ||
-      (block.type === "image" && block.imageDataUrl) ||
-      (block.type === "thinking" && block.thinking) ||
-      (block.type === "tool_use" && block.id),
-  );
-
-  if (!hasRenderableContent) return null;
+  const parsed =
+    responseReferences?.parsed ??
+    (reviewerReferences
+      ? parseReviewerReferences(
+          assistantTextBlocks(content),
+          Boolean(streaming),
+          referenceSources,
+        )
+      : undefined);
+  const blockOffset = responseReferences?.blockOffset ?? 0;
+  const referenceResponseKey =
+    responseReferences?.responseKey ?? `guided:${stateKey}`;
 
   return (
     <div className="w-full py-1.5">
@@ -1280,7 +1547,9 @@ const AssistantMessage: FC<{
             return (
               <MarkdownRenderer
                 key={idx}
-                content={block.text}
+                content={parsed?.text[blockOffset + idx] ?? block.text}
+                reviewerReferences={parsed}
+                referenceResponseKey={referenceResponseKey}
                 className="chat-markdown"
               />
             );
@@ -1309,6 +1578,13 @@ const AssistantMessage: FC<{
           }
           return null;
         })}
+        {parsed && (responseReferences?.showPanel ?? true) && (
+          <ReviewerReferencePanel
+            key={referenceResponseKey}
+            references={parsed.uniqueReferences}
+            responseKey={referenceResponseKey}
+          />
+        )}
       </div>
       <ResponseActions
         onFork={onFork}
@@ -1328,13 +1604,14 @@ const AssistantMessage: FC<{
 const ResultMessage: FC<{
   message: AgentStreamMessage;
   onFork?: () => void;
-}> = ({ message, onFork }) => {
-  const isError = message.is_error || message.subtype === "error";
-  const resultText = message.errors?.length
-    ? message.errors.join("\n")
-    : message.result;
+  responseReferences?: ResponseReferences;
+}> = ({ message, onFork, responseReferences }) => {
+  const isError = isResultError(message);
+  const resultText = resultMessageText(message);
 
   if (!resultText) return null;
+  const parsed = responseReferences?.parsed;
+  const blockOffset = responseReferences?.blockOffset ?? 0;
 
   return (
     <div className="w-full py-1.5">
@@ -1347,7 +1624,19 @@ const ResultMessage: FC<{
             {resultText}
           </div>
         ) : (
-          <MarkdownRenderer content={resultText} className="chat-markdown" />
+          <MarkdownRenderer
+            content={parsed?.text[blockOffset] ?? resultText}
+            reviewerReferences={parsed}
+            referenceResponseKey={responseReferences?.responseKey}
+            className="chat-markdown"
+          />
+        )}
+        {responseReferences?.showPanel && (
+          <ReviewerReferencePanel
+            key={responseReferences.responseKey}
+            references={responseReferences.parsed.uniqueReferences}
+            responseKey={responseReferences.responseKey}
+          />
         )}
       </div>
       {message.cost_usd != null && (

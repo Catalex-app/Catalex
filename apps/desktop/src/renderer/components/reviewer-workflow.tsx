@@ -2,7 +2,7 @@ import {
   ContextBadge,
   ContextBadgeList,
 } from "./agent-chat/context-badge-list";
-import { pdfSelectionLabel, type ChatContextBadge } from "@/lib/chat-context";
+import type { ChatContextBadge } from "@/lib/chat-context";
 import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
 import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
 import {
@@ -334,7 +334,6 @@ export function ReviewerWorkflowNavigation({
 
 export function ReviewerWorkflowPanel({
   controller,
-  onShowSource,
   chatDisplay,
   chatHidden,
   expansion,
@@ -355,7 +354,6 @@ export function ReviewerWorkflowPanel({
     onChange: (mode: ChatDisplayMode, height?: number) => void;
   };
   controller: ReviewerWorkflowController;
-  onShowSource?: (source: ReviewSource) => void;
 }) {
   const { workflow, point, draft, error, running } = controller;
   const agent = useReviewerAgentSelection();
@@ -552,33 +550,11 @@ export function ReviewerWorkflowPanel({
       id: `stream-${exchange.requestId}`,
       role: "assistant",
       text,
+      referenceSources: exchange.error ? [] : (exchange.sources ?? []),
       after: (
         <>
           {exchange.error && (
             <p className="text-destructive text-xs">Failed: {exchange.error}</p>
-          )}
-          {!!exchange.sources?.length && onShowSource && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-muted-foreground text-xs">Sources</span>
-              {exchange.sources.map((source) => (
-                <ContextBadge
-                  key={source.id}
-                  tooltip={source.quote}
-                  context={reviewContextBadge({
-                    kind: "paperSelection",
-                    label: pdfSelectionLabel(
-                      source.page,
-                      source.file,
-                      source.quote,
-                    ),
-                    file: source.file,
-                    page: source.page,
-                    text: source.quote,
-                  })}
-                  onActivate={() => onShowSource(source)}
-                />
-              ))}
-            </div>
           )}
           {!!exchange.droppedEvidence && (
             <p className="text-muted-foreground text-xs">
@@ -653,6 +629,7 @@ export function ReviewerWorkflowPanel({
       id: `stream-${running.requestId}`,
       role: "assistant",
       text: controller.stream,
+      streaming: true,
     });
   const latestExchange = exchanges[exchanges.length - 1];
   const latestDetail = latestExchange?.detail as
@@ -798,6 +775,7 @@ export function ReviewerWorkflowPanel({
           <ChatMessages
             reservePromptSpace={!promptsPinned && !promptsExpanded}
             items={items}
+            reviewerReferences
             sessionKey={
               controller.activeConversation?.id ??
               `${workflow.reviewId}:${draft.step}`

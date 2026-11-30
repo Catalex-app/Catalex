@@ -279,6 +279,7 @@ export function ContextBadge({
   draftLabel,
   commentColor,
   tooltip,
+  className,
 }: {
   context: ChatContextBadge;
   pinned?: boolean;
@@ -291,6 +292,7 @@ export function ContextBadge({
   draftLabel?: string | null;
   commentColor?: string;
   tooltip?: string;
+  className?: string;
 }) {
   const showPin =
     (onPin || onRemove) &&
@@ -368,6 +370,7 @@ export function ContextBadge({
                 ? "bg-[var(--comment-chip-color)] text-white hover:bg-[color-mix(in_srgb,var(--comment-chip-color)_92%,black)]"
                 : "bg-[#eab308] text-white hover:bg-[#d6a207]"
             : "bg-muted text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/40 dark:hover:text-blue-300",
+        className,
       )}
       title={
         tooltip !== undefined

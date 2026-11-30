@@ -190,20 +190,11 @@ impl Request {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Citation {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    pub page: u32,
-    pub quote: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentResponse {
     pub response: String,
     pub verdict: Verdict,
     pub proposed_text: Option<String>,
     pub points: Vec<String>,
-    pub evidence: Vec<Citation>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,16 +208,21 @@ pub(crate) struct TurnResult {
 }
 
 pub(crate) const RESPONSE_PROTOCOL: &str = r#"Return exactly one JSON object with required keys and no other keys:
-{"response":"concise feedback","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[],"evidence":[{"file":"paper.pdf","page":1,"quote":"exact complete sentence from that page"}]}
-For each citation, use the file path exactly as supplied in paperFiles and the one-based page number. Omitting file cites the main paper."#;
+{"response":"concise feedback","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[]}
+Put references only in response. Copy passages exactly from the supplied paperFiles pages and use the file path exactly as supplied. Follow JSON string escaping for the response field."#;
+
+pub(crate) fn guided_response_protocol() -> String {
+    format!("{RESPONSE_PROTOCOL}\n{}", crate::agent_prompt::REFERENCE_RULE)
+}
 
 fn system_prompt(request: &Request, step: Step) -> String {
     let reviewer_prompt = request.reviewer_prompt.trim();
     let instructions = step.instructions();
+    let protocol = guided_response_protocol();
     if instructions.is_empty() {
-        format!("{reviewer_prompt}\n\n{RESPONSE_PROTOCOL}")
+        format!("{reviewer_prompt}\n\n{protocol}")
     } else {
-        format!("{reviewer_prompt}\n\n{instructions}\n\n{RESPONSE_PROTOCOL}")
+        format!("{reviewer_prompt}\n\n{instructions}\n\n{protocol}")
     }
 }
 
@@ -405,38 +401,15 @@ fn verify_paper(request: &Request) -> Result<(), String> {
     Ok(())
 }
 
-fn cited_file<'a>(request: &'a Request, citation: &Citation) -> Option<&'a PaperFile> {
-    match citation.file.as_deref() {
-        Some(path) => request.paper_files.iter().find(|paper| paper.file == path),
-        None => request.paper_files.first(),
-    }
-}
-
 fn save_response(
     app: &ServiceContext,
     request: &Request,
     response: &AgentResponse,
     started_revision: u64,
-) -> Result<(Option<Workflow>, Vec<reviewer_workflow::ExchangeSource>), String> {
+) -> Result<Option<Workflow>, String> {
     let current = reviewer_workflow::load(app)?;
     if request.operation == Operation::Suggest && current.revision != started_revision {
         return Err("The review changed while checking gaps; retry the check".into());
-    }
-    let mut sources = Vec::new();
-    let mut seen = HashSet::new();
-    for citation in &response.evidence {
-        let paper = cited_file(request, citation).ok_or("Missing cited paper file")?;
-        if !seen.insert((&paper.file, citation.page, normalized(&citation.quote))) {
-            continue;
-        }
-        sources.push(reviewer_workflow::ExchangeSource {
-            id: uuid::Uuid::new_v4().to_string(),
-            file: paper.file.clone(),
-            page: citation.page as usize,
-            quote: citation.quote.clone(),
-            document_revision: paper.document_revision.clone(),
-            comment_id: None,
-        });
     }
     let saved = request.point_id.as_ref()
         .filter(|_| matches!(request.operation, Operation::Critique | Operation::Discuss))
@@ -460,7 +433,7 @@ fn save_response(
                 verdict: response.verdict,
             })
         }).transpose()?;
-    Ok((saved, sources))
+    Ok(saved)
 }
 
 fn committed_point_text(point: &crate::reviewer_workflow::Point) -> Option<&str> {
@@ -608,8 +581,124 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
     }
     serde_json::to_string(&prompt).map_err(|e| e.to_string())
 }
-fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+// Keep line-end hyphens available for literal matches, but allow the join
+// without the hyphen or without the line break. Try starts in page order.
+fn first_passage(page: &str, target: &str) -> Option<usize> {
+    let mut text: Vec<char> = Vec::new();
+    let mut joins = HashSet::new();
+    let mut previous_line = false;
+    for line in page.split('\n') {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = line.chars();
+        let Some(first) = chars.next() else {
+            previous_line = false;
+            continue;
+        };
+        if let [.., before, '-'] = text.as_slice() {
+            if previous_line && before.is_alphabetic() && first.is_alphabetic() {
+                joins.insert(text.len() - 1);
+            }
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push(first);
+        text.extend(chars);
+        previous_line = true;
+    }
+
+    let target: Vec<_> = target.chars().collect();
+    let first = *target.first()?;
+    text.iter().enumerate().find_map(|(start, &character)| {
+        if character != first {
+            return None;
+        }
+        let (mut source, mut matched) = (start, 0);
+        while matched < target.len() && source < text.len() {
+            if joins.contains(&source) {
+                if target[matched] == '-' {
+                    matched += 1;
+                    if target.get(matched) == Some(&' ') {
+                        matched += 1;
+                    }
+                }
+                source += 2;
+            } else if text[source] == target[matched] {
+                source += 1;
+                matched += 1;
+            } else {
+                return None;
+            }
+        }
+        (matched == target.len()).then_some(start)
+    })
+}
+
+fn reference_parts(tag: &str) -> Option<(&str, u32, &str)> {
+    let (file, rest) = tag.strip_prefix(r#"<ref file=""#)?.split_once('"')?;
+    let (page, quote) = rest.strip_prefix(r#" page=""#)?.split_once(r#"">"#)?;
+    if file.is_empty() || !page.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((file, page.parse().ok()?, quote.strip_suffix("</ref>")?))
+}
+
+fn extract_references(
+    response: &str,
+    request: &Request,
+) -> Result<(String, Vec<reviewer_workflow::ExchangeSource>, usize), String> {
+    let mut clean = String::with_capacity(response.len());
+    let mut sources = Vec::new();
+    let mut seen = HashSet::new();
+    let mut dropped = 0;
+    let mut count = 0;
+    let mut remaining = response;
+    while let Some(start) = remaining.find("<ref") {
+        clean.push_str(&remaining[..start]);
+        remaining = &remaining[start..];
+        if remaining[4..].starts_with(|c: char| !c.is_whitespace() && c != '>') {
+            clean.push_str("<ref");
+            remaining = &remaining[4..];
+            continue;
+        }
+        count += 1;
+        if count > 50 {
+            return Err("Provider returned too many review references".into());
+        }
+        let Some(end) = remaining.find("</ref>") else {
+            dropped += 1;
+            remaining = "";
+            break;
+        };
+        let (tag, rest) = remaining.split_at(end + "</ref>".len());
+        remaining = rest;
+        let valid = reference_parts(tag).and_then(|(file, page, quote)| {
+            let normalized = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+            if normalized.chars().count() < 12 || normalized.len() > 10_000 {
+                return None;
+            }
+            let paper = request.paper_files.iter().find(|paper| paper.file == file)?;
+            let cited = paper.pages.iter().find(|entry| entry.page == page)?;
+            first_passage(&cited.text, &normalized)?;
+            Some((paper, page, quote))
+        });
+        if let Some((paper, page, quote)) = valid {
+            clean.push_str(tag);
+            if seen.insert((&paper.file, page, quote)) {
+                sources.push(reviewer_workflow::ExchangeSource {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    file: paper.file.clone(),
+                    page: page as usize,
+                    quote: quote.to_string(),
+                    document_revision: paper.document_revision.clone(),
+                });
+            }
+        } else {
+            dropped += 1;
+        }
+    }
+    clean.push_str(remaining);
+    Ok((clean, sources, dropped))
 }
 
 /// Keep the structured verdict private until validation, streaming only prose.
@@ -674,7 +763,10 @@ impl ReviewTextStream {
     }
 }
 
-fn parse_response(text: &str, request: &Request) -> Result<(AgentResponse, usize), String> {
+fn parse_response(
+    text: &str,
+    request: &Request,
+) -> Result<(AgentResponse, Vec<reviewer_workflow::ExchangeSource>, usize), String> {
     if text.len() > MAX_RESPONSE {
         return Err("Provider response exceeded the review limit".into());
     }
@@ -701,14 +793,18 @@ fn parse_response(text: &str, request: &Request) -> Result<(AgentResponse, usize
             .points
             .iter()
             .any(|s| s.trim().is_empty() || s.len() > 200_000)
-        || response.evidence.len() > 50
     {
+        return Err("Provider returned invalid review text".into());
+    }
+    let (clean, sources, dropped) = extract_references(&response.response, request)?;
+    if clean.trim().is_empty() {
         return Err("Provider returned invalid review text".into());
     }
     if matches!(response.verdict, Verdict::NoChanges)
         && (response.proposed_text.is_some()
             || !response.points.is_empty()
-            || !response.evidence.is_empty())
+            || clean != response.response
+            || !sources.is_empty())
     {
         return Err(
             "Provider claimed no changes while returning substantive feedback; retry the point"
@@ -730,17 +826,8 @@ fn parse_response(text: &str, request: &Request) -> Result<(AgentResponse, usize
         }
         _ => {}
     }
-    let evidence_count = response.evidence.len();
-    response.evidence.retain(|evidence| {
-        let quote = normalized(&evidence.quote);
-        quote.chars().count() >= 12
-            && quote.len() <= 10_000
-            && cited_file(request, evidence)
-                .and_then(|paper| paper.pages.iter().find(|page| page.page == evidence.page))
-                .is_some_and(|page| normalized(&page.text).contains(&quote))
-    });
-    let dropped_evidence = evidence_count - response.evidence.len();
-    Ok((response, dropped_evidence))
+    response.response = clean;
+    Ok((response, sources, dropped))
 }
 
 fn emit_delta(window: &WindowContext, request: &Request, text: &str) {
@@ -976,9 +1063,8 @@ pub(crate) async fn start(
             return Err("Review assistance cancelled".into());
         }
         verify_paper(&request)?;
-        let (response, dropped_evidence) = parse_response(response, &request)?;
-        let (_, sources) =
-            save_response(&window.service, &request, &response, workflow.revision)?;
+        let (response, sources, dropped_evidence) = parse_response(response, &request)?;
+        save_response(&window.service, &request, &response, workflow.revision)?;
         Ok((response, sources, dropped_evidence))
     })();
     let current = reviewer_workflow::load(&window.service)?;
@@ -993,7 +1079,7 @@ pub(crate) async fn start(
     let mut detail = json!({
         "conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
         "response": text, "error": error, "sources": sources,
-        "sourceOrigin": {"provider":request.provider,"sessionId":request.request_id,"model":request.model,"thinkingEffort":request.reasoning_effort}, "contexts": contexts,
+        "contexts": contexts,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
         "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(),
     });
@@ -1108,10 +1194,16 @@ mod tests {
         )
     }
 
+    const EVALUATION: &str = "The evaluation uses three independent datasets.";
+
+    fn citation(file: &str, page: u32, quote: &str) -> String {
+        format!(r#"<ref file="{file}" page="{page}">{quote}</ref>"#)
+    }
+
     fn response() -> Value {
-        json!({"response":"Mention the evaluation scope.","verdict":"changesSuggested",
-            "proposedText":"The paper proposes and evaluates a method on three datasets.","points":[],
-            "evidence":[{"page":1,"quote":"The evaluation uses three independent datasets."}]})
+        json!({"response":format!("Mention the evaluation scope. {}", citation("paper.pdf", 1, EVALUATION)),
+            "verdict":"changesSuggested",
+            "proposedText":"The paper proposes and evaluates a method on three datasets.","points":[]})
     }
 
     fn add_supporting_paper(request: &mut Request) {
@@ -1230,9 +1322,9 @@ mod tests {
             .unwrap_err()
             .contains("stage discussion"));
         answer["points"] = json!([]);
-        let (answer, dropped) = parse_response(&answer.to_string(), &request).unwrap();
+        let (answer, ids, dropped) = parse_response(&answer.to_string(), &request).unwrap();
         assert_eq!(dropped, 0);
-        let (updated, ids) =
+        let updated =
             save_response(&window.service, &request, &answer, workflow.revision).unwrap();
         assert!(updated.is_none());
         assert_eq!(ids.len(), 1);
@@ -1291,19 +1383,18 @@ mod tests {
         request.point_revision = None;
         request.conversation_id = workflow.steps[2].selected_conversation_id.clone();
         let step = validate_request(&request, &workflow).unwrap();
-        let (answer, _) = parse_response(
+        let (answer, _, _) = parse_response(
             &json!({
                 "response":"Explain the effect of the datasets on generality.",
                 "verdict":"changesSuggested",
                 "proposedText":null,
-                "points":["The evaluation uses only three datasets."],
-                "evidence":[]
+                "points":["The evaluation uses only three datasets."]
             })
             .to_string(),
             &request,
         )
         .unwrap();
-        let (saved, _) =
+        let saved =
             save_response(&window.service, &request, &answer, workflow.revision).unwrap();
         assert!(saved.is_none());
         let loaded = reviewer_workflow::load(&window.service).unwrap();
@@ -1441,17 +1532,18 @@ mod tests {
         let step = validate_request(&request, &workflow).unwrap();
         assert_eq!(step, Step::Summary);
         assert!(!step.instructions().is_empty());
+        let protocol = guided_response_protocol();
         assert_eq!(
             system_prompt(&request, step),
             format!(
-                "Custom reviewer instructions A\n\n{}\n\n{RESPONSE_PROTOCOL}",
+                "Custom reviewer instructions A\n\n{}\n\n{protocol}",
                 step.instructions()
             )
         );
         request.reviewer_prompt = "Custom reviewer instructions B".into();
         assert_eq!(
             system_prompt(&request, Step::Assessment),
-            format!("Custom reviewer instructions B\n\n{RESPONSE_PROTOCOL}")
+            format!("Custom reviewer instructions B\n\n{protocol}")
         );
         request.reviewer_prompt = "x".repeat(200_001);
         assert!(validate_request(&request, &workflow)
@@ -1513,19 +1605,21 @@ mod tests {
         let (_dir, window, mut request, workflow) = fixture();
         add_supporting_paper(&mut request);
         let mut mixed = response();
-        mixed["evidence"].as_array_mut().unwrap().extend([
-            json!({"file":"unknown.pdf","page":1,"quote":"The evaluation uses three independent datasets."}),
-            json!({"file":"appendix/study.pdf","page":1,"quote":"The evaluation uses three independent datasets."}),
-            json!({"page":2,"quote":"The evaluation uses three independent datasets."}),
-        ]);
-        let (parsed, dropped) = parse_response(&mixed.to_string(), &request).unwrap();
-        assert_eq!(dropped, 3);
-        assert_eq!(parsed.response, mixed["response"]);
+        let original = mixed["response"].as_str().unwrap();
+        mixed["response"] = json!(format!("{original}{}{}{}{}{}",
+            citation("unknown.pdf", 1, EVALUATION),
+            citation("appendix/study.pdf", 1, EVALUATION),
+            citation("paper.pdf", 2, EVALUATION),
+            citation("paper.pdf", 1, "short"),
+            citation("paper.pdf", 1, &"a".repeat(10_001)),
+        ));
+        let (parsed, ids, dropped) = parse_response(&mixed.to_string(), &request).unwrap();
+        assert_eq!(dropped, 5);
+        assert_eq!(parsed.response, response()["response"]);
         assert!(parsed.proposed_text.is_none());
-        assert_eq!(parsed.evidence.len(), 1);
-        let (saved, ids) =
-            save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
         assert_eq!(ids.len(), 1);
+        let saved =
+            save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
         assert_eq!(
             saved.unwrap().steps[0].points[0].ai_response,
             parsed.response
@@ -1534,7 +1628,7 @@ mod tests {
 
     #[test]
     fn saves_supporting_file_citation_with_its_own_path_and_revision() {
-        let (_dir, window, mut request, workflow) = fixture();
+        let (_dir, _window, mut request, workflow) = fixture();
         add_supporting_paper(&mut request);
         let appendix = &request.paper_files[1];
         assert_eq!(
@@ -1551,18 +1645,37 @@ mod tests {
             json!({"file": appendix.file, "pages": appendix.pages})
         );
         let mut reply = response();
-        reply["evidence"][0] = json!({
-            "file": appendix.file, "page": 1, "quote": appendix.pages[0].text
-        });
-        let duplicate = reply["evidence"][0].clone();
-        reply["evidence"].as_array_mut().unwrap().push(duplicate);
-        let (parsed, dropped) = parse_response(&reply.to_string(), &request).unwrap();
+        let reference = citation(&appendix.file, 1, &appendix.pages[0].text);
+        reply["response"] = json!(format!("Supporting evidence. {reference} {reference}"));
+        let (parsed, ids, dropped) = parse_response(&reply.to_string(), &request).unwrap();
         assert_eq!(dropped, 0);
-        let (_, ids) =
-            save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
+        assert_eq!(parsed.response, reply["response"]);
         assert_eq!(ids.len(), 1);
         assert_eq!(ids[0].file, appendix.file);
         assert_eq!(ids[0].document_revision, appendix.document_revision);
+    }
+
+    #[test]
+    fn references_keep_literal_body_and_match_the_first_discretionary_hyphen() {
+        let (_dir, _window, mut request, _workflow) = fixture();
+        let page = "The \"x < y\" eval-\nuation uses independent bench-\nmarks. The \"x < y\" evaluation uses independent benchmarks.";
+        request.paper_files[0].pages[0].text = page.into();
+        for quote in [
+            r#"The "x < y" evaluation uses independent benchmarks."#,
+            r#"The "x < y" eval-uation uses independent benchmarks."#,
+            r#"The "x < y" evaluation uses independent bench-marks."#,
+        ] {
+            assert_eq!(first_passage(page, quote), Some(0));
+            let mut reply = response();
+            reply["response"] = json!(format!("Grounded. {}", citation("paper.pdf", 1, quote)));
+            let (answer, ids, dropped) = parse_response(&reply.to_string(), &request).unwrap();
+            assert_eq!(answer.response, reply["response"]);
+            assert_eq!(ids[0].quote, quote);
+            assert_eq!(dropped, 0);
+        }
+        assert_eq!(first_passage("A hard-hyphen stays.", "hardhyphen"), None);
+        assert_eq!(first_passage(page, "eval uation"), None);
+        assert_eq!(first_passage("Prefix. Same passage. Same passage.", "Same passage."), Some(8));
     }
 
     #[test]
@@ -1617,12 +1730,12 @@ mod tests {
             "This is clear and consistent with the paper; I have no changes to suggest.",
             "This is a reasonable question that the paper does not answer.",
         ] {
-            let approved = json!({"response":agreement,"verdict":"noChanges","proposedText":null,"points":[],"evidence":[]});
+            let approved = json!({"response":agreement,"verdict":"noChanges","proposedText":null,"points":[]});
             assert!(parse_response(&approved.to_string(), &request).is_ok());
             for (key, value) in [
                 ("proposedText", json!("A new draft.")),
                 ("points", json!(["An additional point."])),
-                ("evidence", json!([{"page":1,"quote":"A citation."}])),
+                ("response", json!(format!("Agreed. {}", citation("paper.pdf", 1, EVALUATION)))),
             ] {
                 let mut contradictory = approved.clone();
                 contradictory[key] = value;
@@ -1713,10 +1826,10 @@ mod tests {
     #[test]
     fn response_and_grounded_citation_survive_reload_without_invented_rectangles() {
         let (_dir, window, request, workflow) = fixture();
-        let (response, _) = parse_response(&response().to_string(), &request).unwrap();
+        let (response, ids, _) = parse_response(&response().to_string(), &request).unwrap();
         assert!(matches!(response.verdict, Verdict::ChangesSuggested));
         assert!(response.proposed_text.is_none());
-        let (saved, ids) =
+        let saved =
             save_response(&window.service, &request, &response, workflow.revision).unwrap();
         assert_eq!(ids.len(), 1);
         let saved = saved.unwrap();
@@ -1725,13 +1838,12 @@ mod tests {
             .unwrap()
             .1;
         assert!(point.proposed_text.is_none());
-        assert_eq!(ids[0].quote, response.evidence[0].quote);
-        assert!(ids[0].comment_id.is_none());
+        assert_eq!(ids[0].quote, EVALUATION);
         reviewer_workflow::update(&window.service, saved.revision, Action::RecordExchange {
             step: Step::Summary, point_id: request.point_id.clone(), detail: json!({"sources":ids}),
         }).unwrap();
         let reopened = reviewer_workflow::load(&window.service).unwrap();
-        assert_eq!(reopened.events.last().unwrap().detail["sources"][0]["quote"], response.evidence[0].quote);
+        assert_eq!(reopened.events.last().unwrap().detail["sources"][0]["quote"], EVALUATION);
         assert_eq!(reopened.steps[0].points[0].ai_response, response.response);
         assert!(reopened.steps[0].points[0].proposed_text.is_none());
     }
@@ -1764,8 +1876,8 @@ mod tests {
             Step::Summary
         );
 
-        let (response, _) = parse_response(&response().to_string(), &request).unwrap();
-        let (saved, _) =
+        let (response, _, _) = parse_response(&response().to_string(), &request).unwrap();
+        let saved =
             save_response(&window.service, &request, &response, workflow.revision).unwrap();
         let saved = saved.unwrap();
         let (_, point) = saved.find_point(&point_id).unwrap();
@@ -1778,7 +1890,7 @@ mod tests {
     #[test]
     fn stale_and_invalid_results_leave_no_new_citations_or_decisions() {
         let (_dir, window, request, workflow) = fixture();
-        let (mut response, _) = parse_response(&response().to_string(), &request).unwrap();
+        let (mut response, _, _) = parse_response(&response().to_string(), &request).unwrap();
         // A failure in final workflow validation rolls back the newly saved quote.
         response.response.clear();
         assert!(save_response(&window.service, &request, &response, workflow.revision).is_err());

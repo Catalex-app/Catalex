@@ -1,3 +1,5 @@
+import { locateReviewEvidence } from "@/lib/reviewer-evidence";
+import type { ReviewerReferenceRequest } from "@/lib/reviewer-references";
 import { useActionTarget } from "@/hooks/use-action-target";
 import { useAppAction } from "@/hooks/use-app-actions";
 import {
@@ -32,6 +34,7 @@ import {
   isCommentHighlight,
   isNewCommentDraft,
   saveCommentText,
+  type PdfCommentAnchor,
 } from "../editor/inline-comments";
 import { storedCommentColor, type CommentColor } from "@/lib/comment-colors";
 import {
@@ -236,6 +239,13 @@ export function revealPdfSource(
   };
 }
 
+export type PdfPageNavigation = {
+  id: number;
+  page: number;
+  y?: number;
+  reference?: ReviewerReferenceRequest;
+};
+
 export function PdfPreview({
   aiEnabled: requestedAiEnabled = false,
   editorVisible = false,
@@ -260,7 +270,7 @@ export function PdfPreview({
   onReadingPositionChange,
 }: {
   aiEnabled?: boolean;
-  pageNavigation?: { id: number; page: number; y?: number; commentId?: string };
+  pageNavigation?: PdfPageNavigation;
   onReadingPositionChange?: (position: PdfScrollPosition) => void;
   reviewer?: ReviewerPdfControls;
   onRevealSource?: () => void;
@@ -961,6 +971,24 @@ export function PdfPreview({
     ],
   );
   const handledPageNavigation = useRef<number | undefined>(undefined);
+  const [referenceHighlight, setReferenceHighlight] = useState<{
+    anchor: PdfCommentAnchor;
+    source: PdfSource;
+    id: number;
+  } | null>(null);
+  const [dismissedReference, setDismissedReference] = useState<number>();
+  const activeReferenceHighlight =
+    referenceHighlight?.source === standalonePdfData &&
+    referenceHighlight?.id === pageNavigation?.id &&
+    referenceHighlight?.id !== dismissedReference
+      ? (referenceHighlight?.anchor ?? null)
+      : null;
+  const onReferenceMarkChange = pageNavigation?.reference?.onMarkChange;
+  useEffect(() => {
+    if (!activeReferenceHighlight || !onReferenceMarkChange) return;
+    onReferenceMarkChange(true);
+    return () => onReferenceMarkChange(false);
+  }, [activeReferenceHighlight, onReferenceMarkChange]);
   useEffect(() => {
     if (
       !pageNavigation ||
@@ -968,28 +996,34 @@ export function PdfPreview({
       handledPageNavigation.current === pageNavigation.id
     )
       return;
-    if (pageNavigation.commentId && (!commentsLoaded || !pdfFingerprint))
-      return;
+    let cancelled = false;
     const frame = requestAnimationFrame(() => {
       handledPageNavigation.current = pageNavigation.id;
+      scrollToPageRef.current?.(pageNavigation.page, pageNavigation.y);
       if (
-        commentTargets.some(
-          (target) => target.comment.id === pageNavigation.commentId,
-        )
+        !pageNavigation.reference ||
+        !standalonePdfData ||
+        dismissedReference === pageNavigation.id
       )
-        void navigateCommentInPdf(pageNavigation.commentId!);
-      else scrollToPageRef.current?.(pageNavigation.page, pageNavigation.y);
+        return;
+      void locateReviewEvidence(standalonePdfData, pageNavigation.reference)
+        .then((anchor) => {
+          if (cancelled || !anchor) return;
+          setReferenceHighlight({
+            anchor,
+            source: standalonePdfData,
+            id: pageNavigation.id,
+          });
+          const region = anchor.regions[0];
+          scrollToPageRef.current?.(region.page, region.y);
+        })
+        .catch(() => {}); // The page remains open if geometry is unavailable.
     });
-    return () => cancelAnimationFrame(frame);
-  }, [
-    pageNavigation,
-    numPages,
-    standalonePdfData,
-    commentTargets,
-    commentsLoaded,
-    pdfFingerprint,
-    navigateCommentInPdf,
-  ]);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [pageNavigation, numPages, standalonePdfData, dismissedReference]);
   const locateSearchComment = useCallback(
     (commentId: string | null, filePath: string) => {
       if (commentId) void navigateCommentInPdf(commentId, filePath);
@@ -2751,6 +2785,27 @@ export function PdfPreview({
               }
             >
               <div
+                onPointerDownCapture={
+                  isActive && pageNavigation?.reference
+                    ? (event) => {
+                        const onReference = [
+                          ...event.currentTarget.querySelectorAll(
+                            "[data-pdf-reference-highlight]",
+                          ),
+                        ].some((element) => {
+                          const rect = element.getBoundingClientRect();
+                          return (
+                            event.clientX >= rect.left &&
+                            event.clientX <= rect.right &&
+                            event.clientY >= rect.top &&
+                            event.clientY <= rect.bottom
+                          );
+                        });
+                        if (!onReference)
+                          setDismissedReference(pageNavigation.id);
+                      }
+                    : undefined
+                }
                 className={
                   isActive
                     ? "absolute inset-0 flex flex-col"
@@ -2765,6 +2820,9 @@ export function PdfPreview({
                       : () => setPdfCommentFullWidth(!pdfCommentFullWidth)
                   }
                   context={isActive ? pdfComments : null}
+                  temporaryReference={
+                    isActive ? activeReferenceHighlight : null
+                  }
                   editorVisible={editorVisible}
                   layoutAnimating={layoutAnimating}
                   actionsFor={commentActions}

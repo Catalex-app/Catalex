@@ -210,10 +210,7 @@ function PanelContent() {
       <div className="min-h-0 flex-1 px-2 pb-2">
         {session.reviewer ? (
           session.kind === "reviewer-review" && reviewer ? (
-            <ReviewerWorkflowPanel
-              controller={reviewer.workflow}
-              onShowSource={reviewer.showSource}
-            />
+            <ReviewerWorkflowPanel controller={reviewer.workflow} />
           ) : (
             <WorkspacePanel
               className="h-full"
@@ -221,6 +218,7 @@ function PanelContent() {
             >
               {reviewer?.paper ? (
                 <PdfPreview
+                  key={reviewer.paper.filePath}
                   standalonePdfData={reviewer.paper.source}
                   standaloneRootFileId={reviewer.paper.filePath}
                   reviewer={reviewer.paper.controls}

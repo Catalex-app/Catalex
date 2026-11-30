@@ -820,6 +820,22 @@ fn update_session_cwd(path: &Path, cwd: &str) -> Result<(), String> {
         .map_err(|error| format!("Could not update Pi session cwd: {error}"))
 }
 
+fn pi_session_prompt(reviewer: bool, working_directory: &Path, source_project_path: &str) -> String {
+    let session = crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Pi, reviewer);
+    if reviewer {
+        format!(
+            "{session}\n\nYour current working directory is {}. Use it for read-only review.",
+            working_directory.display(),
+        )
+    } else {
+        format!(
+            "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
+            working_directory.display(),
+            source_project_path,
+        )
+    }
+}
+
 pub async fn start_pi_turn(
     window: WindowContext,
     config: PiConfig,
@@ -923,11 +939,10 @@ pub async fn start_pi_turn(
     if reviewer.is_none() {
         cmd.arg("--skill").arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
     }
-    cmd.arg("--append-system-prompt").arg(format!(
-        "{}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
-        crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi),
-        working_directory.display(),
-        source_project_path,
+    cmd.arg("--append-system-prompt").arg(pi_session_prompt(
+        reviewer.is_some(),
+        &working_directory,
+        &source_project_path,
     ));
     let mut rpc = Rpc::spawn(cmd)?;
     rpc.events = Some((window.clone(), tab_id.clone()));
@@ -1254,6 +1269,27 @@ mod tests {
         let loop_link = aliases.join("loop");
         symlink("loop", &loop_link).unwrap();
         assert_eq!(launcher_paths(&loop_link).len(), 1);
+    }
+
+    #[test]
+    fn reviewer_freeform_instructions_use_a_read_only_working_directory() {
+        let prompt = pi_session_prompt(true, Path::new("/paper"), "/paper");
+        assert!(prompt.starts_with(crate::agent_prompt::reviewer_system_prompt(
+            crate::agent_prompt::Provider::Pi,
+        )));
+        assert!(prompt.ends_with(
+            "Your current working directory is /paper. Use it for read-only review."
+        ));
+        let lower = prompt.to_lowercase();
+        for phrase in ["draft", "make every edit"] {
+            assert!(!lower.contains(phrase), "Unexpected Reviewer wording: {phrase}");
+        }
+
+        let author = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi);
+        assert_eq!(
+            pi_session_prompt(false, Path::new("/workspace"), "/paper"),
+            format!("{author}\n\nYour current working directory is /workspace. It is the draft: make every edit there. Do not modify the original project at /paper directly."),
+        );
     }
 
     #[test]

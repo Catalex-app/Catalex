@@ -1,17 +1,12 @@
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
-import type { PdfCommentAnchor } from "@/components/workspace/editor/inline-comments";
-import type {
-  CommentPatch,
-  InlineCommentsByFile,
-} from "@/components/workspace/editor/inline-comment-storage";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 import type { ReviewerProject } from "@/lib/reviewer-project";
-import type { ReviewAction, ReviewSource } from "@/lib/reviewer-workflow";
+import type { ReviewAction } from "@/lib/reviewer-workflow";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
 
 declare global {
@@ -56,10 +51,6 @@ export function ReviewerWorkspaceHarness() {
           : { mainPdf: "paper.pdf", files: ["paper.pdf", ...many] }),
       },
     };
-    // The synthetic root keys the project comment store independently of the review.
-    const argsForComments = { projectRoot: PROJECT_ROOT };
-    const addComment = async (patch: CommentPatch) =>
-      previousInvoke("update_project_comment", { ...argsForComments, patch });
     const pdfBytes = async () => {
       const response = await fetch("/examples/paper-standard/main.pdf");
       return new Uint8Array(await response.arrayBuffer());
@@ -77,55 +68,6 @@ export function ReviewerWorkspaceHarness() {
         return fixture.agent(args as Parameters<typeof fixture.agent>[0]);
       if (command === "reviewer_agent_cancel")
         return fixture.cancel((args as { requestId: string }).requestId);
-      if (command === "reviewer_comments_locate_sources") {
-        const { requestId, locations } = args as {
-          requestId: string;
-          locations: { id: string; regions: PdfCommentAnchor["regions"] }[];
-        };
-        const exchange = fixture
-          .load()
-          .events.find(
-            (event) =>
-              event.kind === "agentExchange" &&
-              (event.detail as { requestId: string }).requestId === requestId,
-          )?.detail as { sources: ReviewSource[] };
-        const files = (await previousInvoke(
-          "read_project_comments",
-          argsForComments,
-        )) as InlineCommentsByFile;
-        const links = new Map<string, string>();
-        for (const { id, regions } of locations) {
-          const cited = exchange.sources.find((source) => source.id === id)!;
-          const existing = files[cited.file]?.find(
-            (comment) =>
-              comment.origin &&
-              comment.pdf?.fingerprint === cited.documentRevision &&
-              comment.line === cited.page &&
-              comment.pdf.text === cited.quote,
-          );
-          if (!existing)
-            await addComment({
-              filePath: cited.file,
-              id,
-              before: null,
-              after: {
-                id,
-                line: cited.page,
-                from: 0,
-                to: 0,
-                text: cited.quote,
-                origin: { provider: "codex", sessionId: requestId },
-                pdf: {
-                  fingerprint: cited.documentRevision,
-                  text: cited.quote,
-                  regions,
-                },
-              },
-            });
-          links.set(id, existing?.id ?? id);
-        }
-        return fixture.linkSourceComments(requestId, links);
-      }
       if (command === "desktop:reviewer:export")
         return fixture.export((args as { kind: "review" | "trace" }).kind);
       if (command === "desktop:reviewer:context")
@@ -186,6 +128,59 @@ export function ReviewerWorkspaceHarness() {
     useAgentChatStore
       .getState()
       .restoreProjectTabs(PROJECT_ROOT, undefined, undefined, "reviewer");
+    if (query.has("freeformReferences")) {
+      const chat = useAgentChatStore.getState();
+      const tab = chat.activeTabId ?? chat.createTab();
+      chat._appendMessage(tab, {
+        type: "user",
+        uuid: "reviewer-freeform-question",
+        message: {
+          content: [{ type: "text", text: "What do the abstracts say?" }],
+        },
+      });
+      chat._appendMessage(tab, {
+        type: "assistant",
+        uuid: "reviewer-freeform-references-first",
+        message: {
+          content: [
+            {
+              type: "text",
+              text: 'The paper leaves the abstract as a placeholder. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
+            },
+            {
+              type: "tool_use",
+              id: "read-supplement",
+              name: "read_pdf",
+              input: { file: "supplement.pdf", page: 1 },
+            },
+          ],
+        },
+      });
+      chat._appendMessage(tab, {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "read-supplement",
+              content: "Your abstract here.",
+            },
+          ],
+        },
+      });
+      chat._appendMessage(tab, {
+        type: "assistant",
+        uuid: "reviewer-freeform-references-last",
+        message: {
+          content: [
+            {
+              type: "text",
+              text: 'The supplement has the same placeholder. <ref file="supplement.pdf" page="1">Your abstract here.</ref> The main paper still needs an abstract. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
+            },
+          ],
+        },
+      });
+    }
     setReady(true);
     return () => {
       harness.invoke = previousInvoke;

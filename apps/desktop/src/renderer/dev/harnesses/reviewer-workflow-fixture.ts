@@ -585,14 +585,14 @@ export function createReviewerWorkflowFixture({
       verdict: "changesSuggested",
       proposedText: null as string | null,
       points: [] as string[],
-      evidence: [] as { file: string; page: number; quote: string }[],
     };
     const sources: ReviewSource[] = [];
     const cite = (paper: ReviewPaper) => {
       const quote = "Your abstract here.";
       const page = paper.pages.find(({ text }) => text.includes(quote));
       if (!page) throw new Error("The fixture source must be in the PDF");
-      result.evidence.push({ file: paper.file, page: page.page, quote });
+      const reference = `<ref file="${paper.file}" page="${page.page}">${quote}</ref>`;
+      result.response += ` ${reference}`;
       sources.push({
         id: crypto.randomUUID(),
         documentRevision: paper.documentRevision,
@@ -600,14 +600,18 @@ export function createReviewerWorkflowFixture({
         page: page.page,
         quote,
       });
-      if (new URLSearchParams(window.location.search).has("unlocatedSource"))
+      if (new URLSearchParams(window.location.search).has("unlocatedSource")) {
+        const missing = "A passage without matching glyphs.";
+        result.response += ` <ref file="${paper.file}" page="${page.page}">${missing}</ref>`;
         sources.push({
           id: crypto.randomUUID(),
           documentRevision: paper.documentRevision,
           file: paper.file,
           page: page.page,
-          quote: "A passage without matching glyphs.",
+          quote: missing,
         });
+      }
+      return reference;
     };
     const record = () =>
       event(
@@ -651,7 +655,16 @@ export function createReviewerWorkflowFixture({
           "The paper describes a method for evaluating document analysis. Your summary captures that contribution.";
         result.verdict = "noChanges";
       } else if (args.operation === "critique") {
-        cite(args.paperFiles[0]);
+        const firstReference = cite(args.paperFiles[0]);
+        if (args.paperFiles[1]) {
+          result.response +=
+            " The supplement also leaves the abstract as a placeholder.";
+          cite(args.paperFiles[1]);
+        }
+        if (
+          new URLSearchParams(window.location.search).has("repeatedReference")
+        )
+          result.response += ` The main paper still needs an abstract. ${firstReference}`;
       } else if (
         /^(?:Suggest improved wording|(?:Please )?(?:reword|rewrite))\b/i.test(
           point.discussion[point.discussion.length - 1]?.text ?? "",
@@ -697,26 +710,10 @@ export function createReviewerWorkflowFixture({
     state.revision++;
     return { requestId: args.requestId, workflow: save(), result, sources };
   };
-  const linkSourceComments = (
-    requestId: string,
-    links: Map<string, string>,
-  ) => {
-    const detail = state.events.find(
-      (event) =>
-        event.kind === "agentExchange" &&
-        (event.detail as { requestId: string }).requestId === requestId,
-    )?.detail as { sources: ReviewSource[] } | undefined;
-    for (const source of detail?.sources ?? []) {
-      const id = links.get(source.id);
-      if (id) source.commentId = id;
-    }
-    return save();
-  };
   return {
     load: clone,
     update,
     agent,
-    linkSourceComments,
     setMainPdf: (file: string) => {
       state.mainPdf = file;
     },

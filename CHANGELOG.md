@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Open paper passages from linked violet references in Guided and Freeform Reviewer replies. Click an inline number or its References badge to open the cited page and temporarily underline the passage.
 - Review several files in a Reviewer project, such as the paper, its appendix and its supplementary material. A new review opens the **Files to Review** popup to add files with a searchable **Add file** box and drag them into order; the first is the main paper and carries a **Main** tag. In Guided, the file list shows only these files, the main file first, with **Configure files** pinned at the bottom to change or reorder them later, which was not possible for the single main PDF before. Guided assistance still reads the main paper only.
 - Limit the width of the title-bar file list so long paths are cut short, and inset its dividers like those of other menus.
 - Show **Folder not found** in Projects for a project whose folder was renamed, moved or deleted outside the app, checked when Welcome appears and when the window regains focus. Selecting it opens **Configure Project** to choose where the folder is now, instead of failing to open.

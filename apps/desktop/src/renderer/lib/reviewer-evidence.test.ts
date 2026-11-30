@@ -95,14 +95,31 @@ describe("review PDF evidence", () => {
     }
   });
 
-  it("refuses ambiguous AI evidence but uses a human selection's location", () => {
+  it("uses the first occurrence of a repeated passage", () => {
     const data = page(line("Same passage", 20), line("Same passage", 80));
-    expect(locatePdfQuote(data, size, "Same passage")).toBeNull();
-    const selected = locatePdfQuote(data, size, "Same passage", {
-      x: 12,
-      y: 85,
-    });
-    expect(selected?.[0].y).toBe(80 / 300);
+    expect(locatePdfQuote(data, size, "Same passage")?.[0].y).toBe(20 / 300);
+  });
+
+  it("matches independent line-end hyphens with or without the hyphen", () => {
+    const data = page(
+      line("The eval-", 10),
+      line("uation uses bench-", 30),
+      line("marks.", 50),
+      line("The evaluation uses benchmarks.", 70),
+    );
+    for (const quote of [
+      "The evaluation uses benchmarks.",
+      "The eval-uation uses benchmarks.",
+      "The evaluation uses bench-marks.",
+      "The eval-\nuation uses bench-\nmarks.",
+    ]) {
+      const rects = locatePdfQuote(data, size, quote);
+      expect(rects?.map(({ y }) => y)).toEqual([10 / 300, 30 / 300, 50 / 300]);
+    }
+    expect(locatePdfQuote(data, size, "eval uation")).toBeNull();
+    expect(
+      locatePdfQuote(page(line("hard-hyphen", 10)), size, "hardhyphen"),
+    ).toBeNull();
   });
 
   it("does not bridge unlocatable text or silently accept invalid glyph geometry", () => {

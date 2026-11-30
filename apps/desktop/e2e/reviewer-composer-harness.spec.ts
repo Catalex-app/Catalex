@@ -255,31 +255,208 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+const referenceAppearance =
+  process.env.CATALEX_REFERENCE_APPEARANCE === "classic" ? "classic" : "modern";
+
+async function openReferenceHarness(page: Page, theme: string, url: string) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(
+    ({ appearance, scheme }) => {
+      localStorage.setItem("theme", scheme);
+      localStorage.setItem(
+        "catalex-settings",
+        JSON.stringify({
+          state: { modeThemes: { duet: appearance, artisan: appearance } },
+          version: 0,
+        }),
+      );
+    },
+    { appearance: referenceAppearance, scheme: theme },
+  );
+  await page.goto(url);
+  const html = page.locator("html");
+  await expect(html).toHaveClass(new RegExp(theme), { timeout: 30_000 });
+  await expect(html).toHaveAttribute("data-ui-theme", referenceAppearance);
+}
+
+function referenceScreenshot(
+  page: Page,
+  mode: string,
+  theme: string,
+  state: string,
+) {
+  const file =
+    state === "hover-link" || state === "panel-folded"
+      ? `${state}-${theme}.png`
+      : `${mode}-${theme}-${state}.png`;
+  return page.screenshot({
+    path:
+      referenceAppearance === "classic"
+        ? test.info().outputPath(file)
+        : fileURLToPath(
+            new URL(
+              `../../../output/worker-reports/477/${file}`,
+              import.meta.url,
+            ),
+          ),
+    animations: "disabled",
+  });
+}
+
+async function verifyInlineReferences(
+  page: Page,
+  reply: Locator,
+  mode: string,
+  theme: string,
+) {
+  const markers = reply.locator(".chat-markdown p").getByRole("button", {
+    name: /^Show reference \d+$/,
+  });
+  const first = markers.first();
+  const second = markers.nth(1);
+  const panel = reply.getByRole("group", { name: "References", exact: true });
+  const disclosure = panel.getByRole("button", {
+    name: "References",
+    exact: true,
+  });
+  const chips = panel.getByRole("button", { name: /^Show selection PDF p\./ });
+  const firstEntry = panel.locator('[data-reference-entry="1"]');
+  const secondEntry = panel.locator('[data-reference-entry="2"]');
+  const repeated = markers.last();
+  const secondChip = chips.nth(1);
+  const highlight = page.locator("[data-pdf-reference-highlight]");
+  const pdf = page.getByTestId("pdf-scroll-container");
+  const count = () =>
+    page.evaluate(() => {
+      const saved = JSON.parse(
+        localStorage.getItem(
+          "catalex-harness-comments:/tmp/reviewer-workspace-harness",
+        ) ?? "{}",
+      ) as Record<string, unknown[]>;
+      return Object.values(saved).flat().length;
+    });
+  const initialComments = await count();
+  await expect(markers).toHaveText(["1", "2", "1"]);
+  await expect(panel).toBeInViewport();
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    panel.locator("[data-reference-entry] > span:first-child"),
+  ).toHaveText(["1", "2"]);
+  await expect(chips).toHaveCount(2);
+  const header = await disclosure.boundingBox();
+  const [firstRow, secondRow] = await panel
+    .locator("[data-reference-entry]")
+    .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().y));
+  expect(firstRow).toBeGreaterThan(header!.y);
+  expect(secondRow).toBeGreaterThan(firstRow);
+  for (const [index, file] of ["paper.pdf", "supplement.pdf"].entries()) {
+    const chip = chips.nth(index);
+    await expect(chip).toHaveAccessibleName(
+      `Show selection PDF p.1 · @${file} · “Your abstract here.”`,
+    );
+    await expect(chip).toHaveAttribute("data-selection-chip", "true");
+    await expect(chip).toHaveClass(/bg-\[#7252b5\]\/15/);
+  }
+  for (const marker of await markers.all())
+    await expect(marker).toBeInViewport();
+  await expect(
+    pdf.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible({ timeout: 20_000 });
+  await referenceScreenshot(page, mode, theme, "chips");
+
+  await disclosure.press("Enter");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await expect(chips).toHaveCount(0);
+  const foldedPills = panel.getByRole("button", {
+    name: /^Show reference \d+$/,
+  });
+  await expect(foldedPills).toHaveText(["1", "2"]);
+  if (mode === "freeform")
+    await referenceScreenshot(page, mode, theme, "panel-folded");
+  const firstFolded = foldedPills.first();
+  await firstFolded.hover();
+  await expect(first).toHaveAttribute("data-reference-marked", "true");
+  await expect(repeated).toHaveAttribute("data-reference-marked", "true");
+  await expect(page.getByRole("tooltip")).toHaveText(
+    /^PDF p\.1 · @paper\.pdf\s*Your abstract here\.$/,
+  );
+  await firstFolded.click();
+  await expect(highlight).toBeInViewport();
+  await page.mouse.move(5, 5);
+  await expect(firstFolded).toHaveAttribute("data-reference-marked", "true");
+  await pdf.click({ position: { x: 8, y: 12 } });
+  await expect(highlight).toHaveCount(0);
+  await disclosure.press("Space");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(chips).toHaveCount(2);
+
+  await first.hover();
+  const tooltip = page
+    .getByRole("tooltip")
+    .filter({ hasText: "Your abstract here." });
+  await expect(tooltip).toHaveText(
+    /^PDF p\.1 · @paper\.pdf\s*Your abstract here\.$/,
+  );
+  await expect(firstEntry).toHaveAttribute("data-reference-marked", "true");
+  if (mode === "freeform")
+    await referenceScreenshot(page, mode, theme, "hover-link");
+  await first.click();
+  await expect(highlight).toBeInViewport();
+  await expect(highlight).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(highlight).toHaveCSS("border-bottom-color", "rgb(114, 82, 181)");
+  await expect(highlight).toHaveCSS("border-bottom-width", "2px");
+  await expect(highlight).toHaveCSS("border-top-width", "0px");
+  await expect(highlight.locator("..").locator("..")).toHaveAttribute(
+    "data-pdf-comment-page",
+    "1",
+  );
+  await page.mouse.move(5, 5);
+  await expect(firstEntry).toHaveAttribute("data-reference-marked", "true");
+  await expect(repeated).toHaveAttribute("data-reference-marked", "true");
+  await referenceScreenshot(page, mode, theme, "highlight");
+
+  await secondChip.hover();
+  await expect(second).toHaveAttribute("data-reference-marked", "true");
+  await expect(page.getByRole("tooltip")).toHaveText("Your abstract here.");
+  await secondChip.click();
+  await expect(
+    page.locator('[data-sidebar-file-id="supplement.pdf"]'),
+  ).toHaveAttribute("aria-current", "true");
+  await expect(highlight).toHaveCount(1);
+  await expect(highlight).toBeInViewport();
+  await expect(firstEntry).not.toHaveAttribute("data-reference-marked", "true");
+  await expect(page.locator("[data-pdf-comment-highlight]")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "PDF comment" })).toHaveCount(
+    0,
+  );
+  expect(await count()).toBe(initialComments);
+
+  await pdf.click({ position: { x: 8, y: 12 } });
+  await expect(highlight).toHaveCount(0);
+  await expect(secondEntry).not.toHaveAttribute(
+    "data-reference-marked",
+    "true",
+  );
+  expect(await count()).toBe(initialComments);
+  await second.click();
+  await expect(highlight).toBeVisible();
+  await page.locator('[data-sidebar-file-id="paper.pdf"]').click();
+  await expect(highlight).toHaveCount(0);
+  await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
+  await expect(highlight).toHaveCount(0);
+}
+
 for (const theme of ["light", "dark"]) {
-  test(`Guided sources highlight the cited PDF in ${theme}`, async ({
+  test(`Guided reply references open temporary PDF highlights in ${theme}`, async ({
     page,
   }) => {
     test.setTimeout(60_000);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.addInitScript(
-      (value) => localStorage.setItem("theme", value),
+    await openReferenceHarness(
+      page,
       theme,
+      "/?debug=reviewer-workspace&repeatedReference",
     );
-    await page.goto("/?debug=reviewer-workspace");
-    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
-    const snapshot = (state: string) =>
-      page.screenshot({
-        path: fileURLToPath(
-          new URL(
-            `../../../output/playwright/473/${theme}-${state}.png`,
-            import.meta.url,
-          ),
-        ),
-        animations: "disabled",
-      });
-
-    const viewedFile = page.getByRole("combobox", { name: "Viewed file" });
-    await viewedFile.click();
+    await page.getByRole("combobox", { name: "Viewed file" }).click();
     await page.getByRole("option", { name: "Configure files" }).click();
     const files = page.getByRole("dialog", { name: "Files to Review" });
     await files.getByRole("combobox", { name: "Add file" }).click();
@@ -287,61 +464,54 @@ for (const theme of ["light", "dark"]) {
     await files.getByRole("button", { name: "Save", exact: true }).click();
     await expect(files).toBeHidden();
 
-    const messages = page.locator("[data-chat-messages]");
     await page
       .getByRole("textbox", { name: "Review point", exact: true })
       .fill("The paper presents and evaluates a document analysis method.");
     await page.getByRole("button", { name: "Check summary" }).click();
-    await expect(messages.getByText("Sources", { exact: true })).toBeVisible();
-    const mainBadge = messages.getByRole("button", {
-      name: "Show selection PDF p.1 · @paper.pdf · “Your abstract here.”",
-      exact: true,
-    });
-    await expect(mainBadge).toBeVisible();
-    await expect(mainBadge).toHaveAttribute("data-selection-chip", "true");
-    await enlargeChat(page);
-    await expect(mainBadge).toBeInViewport({ ratio: 1 });
-    await snapshot("badges");
-    await page
-      .getByRole("button", { name: "Hide prompt cards", exact: true })
-      .click();
+    const reply = page.locator('[data-review-message="assistant"]');
     await expect(
-      page.getByRole("button", { name: "Show prompt cards", exact: true }),
+      reply.getByRole("button", { name: "Show reference 2", exact: true }),
     ).toBeVisible();
-    await captureGuidedContext(page, theme, "source-badges");
-    await mainBadge.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Your abstract here.");
-    await snapshot("tooltip");
-    await mainBadge.focus();
-    await page.keyboard.press("Enter");
-    const highlight = page.locator("[data-pdf-comment-highlight]").first();
-    await expect(highlight).toBeVisible();
-    await expect(highlight).toBeInViewport();
-    await snapshot("highlight");
-    const mainId = await highlight.getAttribute("data-pdf-comment-id");
-
-    await page.getByRole("button", { name: "Mark done", exact: true }).click();
-    const input = page.getByRole("textbox", { name: "Review message" });
-    await input.fill("What does the supplement say?");
-    await input.press("Enter");
-    const supportingBadge = messages.getByRole("button", {
-      name: "Show selection PDF p.1 · @supplement.pdf · “Your abstract here.”",
+    await enlargeChat(page);
+    const hidePrompts = page.getByRole("button", {
+      name: "Hide prompt cards",
       exact: true,
     });
-    await expect(supportingBadge).toBeVisible();
-    const stageReply = await page.evaluate(() =>
-      window
-        .__reviewerHarness!.inspect()
-        .workflow.events.findLast((event) => event.kind === "agentExchange"),
+    if (await hidePrompts.isVisible()) await hidePrompts.click();
+    await verifyInlineReferences(page, reply, "guided", theme);
+  });
+
+  test(`Freeform reply references open temporary PDF highlights in ${theme}`, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await openReferenceHarness(
+      page,
+      theme,
+      "/?debug=reviewer-workspace&freeformReferences",
     );
-    expect(stageReply?.pointId).toBeNull();
-    await expect(viewedFile).toContainText("paper.pdf");
-    await supportingBadge.click();
-    await expect(viewedFile).toContainText("supplement.pdf");
-    await expect(highlight).toBeVisible();
-    await expect(highlight).toBeInViewport();
-    await expect(highlight).not.toHaveAttribute("data-pdf-comment-id", mainId!);
-    await snapshot("supporting-highlight");
+    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Toggle drawer", exact: true })
+      .locator("..")
+      .hover();
+    await page.getByRole("button", { name: "Full", exact: true }).click();
+    const messages = page.locator("[data-message-index]");
+    const first = messages.filter({
+      hasText: "The paper leaves the abstract as a placeholder.",
+    });
+    const last = messages.filter({
+      hasText: "The supplement has the same placeholder.",
+    });
+    await expect(
+      first.getByRole("button", { name: "Show reference 1" }),
+    ).toHaveCount(1);
+    await expect(first.getByRole("group", { name: "References" })).toHaveCount(
+      0,
+    );
+    await expect(last.getByRole("group", { name: "References" })).toBeVisible();
+    const reply = first.or(last);
+    await verifyInlineReferences(page, reply, "freeform", theme);
   });
 }
 
@@ -493,7 +663,6 @@ for (const theme of ["light", "dark"]) {
     await expect(
       drawer.getByText(
         "The point is clear. Consider making the reasoning more specific.",
-        { exact: true },
       ),
     ).toBeVisible();
     await expect(weakPointsRow).toHaveAccessibleDescription("");
@@ -593,7 +762,7 @@ for (const theme of ["light", "dark"]) {
     await button("Check summary").click();
     const checkReply =
       "The point is clear. Consider making the reasoning more specific.";
-    await expect(messages.getByText(checkReply, { exact: true })).toBeVisible();
+    await expect(messages.getByText(checkReply)).toBeVisible();
     await expect(diff).toHaveCount(0);
     await expect(editor).toHaveText(summary);
     await captureWordingCheck(page, theme, "summary-check");
@@ -625,7 +794,7 @@ for (const theme of ["light", "dark"]) {
       "Suggested a revision. Review it in the editor.",
       { exact: true },
     );
-    await expect(messages.getByText(checkReply, { exact: true })).toBeVisible();
+    await expect(messages.getByText(checkReply)).toBeVisible();
     await expect(diff).toHaveCount(0);
     await expect(editor).toHaveText(strength);
     await captureWordingCheck(page, theme, "feedback-check");
@@ -664,7 +833,6 @@ for (const theme of ["light", "dark"]) {
     await expect(
       messages.getByText(
         "The paper compares the method across several datasets.",
-        { exact: true },
       ),
     ).toBeVisible();
     await expect(button("Accept All")).toHaveCount(0);
@@ -701,7 +869,7 @@ for (const theme of ["light", "dark"]) {
     await expect(button("Mark done")).toBeEnabled();
     await expect(discard).toBeVisible();
     await button("Get feedback").click();
-    await expect(messages.getByText(checkReply, { exact: true })).toBeVisible();
+    await expect(messages.getByText(checkReply)).toBeVisible();
     await expect(diff).toHaveCount(0);
     await input.fill("Please reword this feedback in my voice.");
     await input.press("Enter");
