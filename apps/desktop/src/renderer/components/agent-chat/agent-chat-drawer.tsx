@@ -144,6 +144,7 @@ export interface ChatDrawerController {
 
 interface AgentChatDrawerProps {
   open?: boolean;
+  onOpenFile?: (id: string) => void;
   onOpenChange?: (open: boolean) => void;
   preferredHeight?: number;
   onHeightChange?: (height: number) => void;
@@ -224,7 +225,9 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
           />
         ),
         notice: <AgentDraftNotice />,
-        composer: ({ showMessages }) => <ChatComposer isOpen={showMessages} />,
+        composer: ({ showMessages }) => (
+          <ChatComposer isOpen={showMessages} onOpenFile={props.onOpenFile} />
+        ),
       }}
     />
   );

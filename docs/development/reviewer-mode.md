@@ -178,8 +178,15 @@ paper after the first choice, or when the viewed file left the review. The
 sidebar Files section still lists every project file and badges the files under
 review with Main or their position. Freeform keeps the full file list.
 
-Guided shows the selected file on the left and a stack of review cards on the
-right. The title bar above the stack shows the active review stage. Each stage supplies its own cards: text stages and the
+Both modes start in Split, with a reading pane on the left and a writing pane on
+the right. The title-bar switch shows Paper, Split, or Review and remembers the
+choice per project. The reading pane remembers its own file and defaults to the
+main PDF.
+
+Guided opens every file in the reading pane. Text opens as read-only plain text
+with line numbers, a minimap, and Find. PDFs and images use their existing
+viewers. Guided shows the active review stage above the writing pane. Each
+stage supplies its own cards: text stages and the
 generated outputs use one editor card, an assessment dimension uses a rating
 card above its rationale editor card, and Set scales and choosing files
 use one card each. The last stage card fills the remaining height. In stages
@@ -188,10 +195,7 @@ editor card, within the card's edges. The editor can scroll its last lines above
 the drawer. Guided offers Mini and Half using the shared display control.
 Assessment and Review give the full stage height to their cards. Cards share the
 workspace panel surface and the 8 px pane gap. The Guided sidebar contains review
-navigation and files. Both Reviewer modes open source text files in the plain-text
-editor with syntax highlighting, including LaTeX, Markdown and CSV. PDFs and
-images open in their viewers. The source editor has no file-view switch,
-compilation, or source-to-preview navigation.
+navigation and files.
 
 Guided stage text, assessment rationales, and generated outputs share Author's
 Markdown editor surface, syntax color settings, line numbers, and minimap.
@@ -211,14 +215,12 @@ position. Supporting PDFs have their own outlines without changing the main
 paper or review progress. PDFs without bookmarks show an empty state; broken
 or external destinations remain visible without navigation.
 
-Freeform shows one file pane. Mini and Half use the title-bar file tabs for all
-files. Full puts chat on the right and uses the title bar to select a file on
-the left. Files stays in the sidebar and Sessions opens above it in Full.
-Sidebar sections use the shared
-height transition on mode changes. Switching modes preserves the selected file
-and drawer size. If Freeform was in Full, Guided uses the last drawer size and
-returning to Freeform restores Full. Selecting a file never changes the
-main-paper binding.
+Freeform opens PDFs and images in the reading pane and other text files in the
+writing pane. The writing editor remains read-only. The sidebar and the single
+title-bar tab strip open files in the same way and show the selection in each
+visible pane. Selecting a file keeps the main-paper binding. The writing pane
+hosts the Mini and Half chat drawer and hides it in Paper view. A saved Full
+preference opens as Half. Sidebar sections still animate on mode changes.
 
 Guided and Freeform share the Author PDF selection toolbar, highlight layer,
 comment cards, summary, filters and navigation. Choose one of the six colors and

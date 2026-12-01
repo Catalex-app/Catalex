@@ -16,6 +16,7 @@ import {
 } from "./workspace/workspace-chat-transfer";
 import {
   WorkspaceChatTitle,
+  WorkspaceContentSwitch,
   WorkspaceFileSwitcher,
   useWorkspaceFileGroups,
   WorkspaceHeaderColumns,
@@ -41,7 +42,11 @@ import {
   type ChatDisplayMode,
 } from "./agent-chat/agent-chat-drawer";
 import { LatexEditor } from "./workspace/editor/latex-editor";
-import { EditorToolbar } from "./workspace/editor/editor-toolbar";
+import { WorkspaceFileTabs } from "./workspace/editor/editor-toolbar";
+import { FilePreview } from "./workspace/editor/file-preview";
+import { ImagePreview } from "./workspace/editor/image-preview";
+import { MarkdownEditor } from "./workspace/editor/markdown-editor";
+import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
 import {
   getCommentDraft,
   setCommentDraft,
@@ -62,7 +67,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ListIcon, PanelRightIcon, Settings2Icon } from "lucide-react";
+import {
+  FileTextIcon,
+  ListIcon,
+  PanelRightIcon,
+  Settings2Icon,
+  SplitSquareHorizontalIcon,
+} from "lucide-react";
 import { Panel, type ImperativePanelGroupHandle } from "react-resizable-panels";
 import {
   useWorkspaceLayoutAnimation,
@@ -127,6 +138,13 @@ const reviewerWorkspaceModes = [
 ] as const;
 
 type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
+const reviewerContentViews = [
+  { value: "paper", label: "Paper", icon: PdfFileIcon },
+  { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
+  { value: "review", label: "Review", icon: FileTextIcon },
+] as const;
+type ReviewerContentView = (typeof reviewerContentViews)[number]["value"];
+const noReviewPaths: string[] = [];
 type ReviewerHeaderLayout = [reviewWidth: number, chatWidth: number];
 
 function reviewerHeaderLayout(layout: number[]): ReviewerHeaderLayout {
@@ -154,6 +172,10 @@ export function ReviewerProjectScreen({
   const chatDisplayMode = freeform ? chatPreference : drawerMode;
   const [drawerHeight, setDrawerHeight] = useState<number>();
   const [context, setContext] = useState<ReviewerContext | null>(null);
+  const [readingFile, setReadingFile] = useState<string | null>(null);
+  const viewing = readingFile ?? context?.project.review.mainPdf ?? "";
+  const [contentView, setContentView] = useState<ReviewerContentView>("split");
+  const [imageScale, setImageScale] = useState(1);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [loadedPdf, setLoadedPdf] = useState<{
     file: string;
@@ -301,9 +323,26 @@ export function ReviewerProjectScreen({
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
   const files = useDocumentStore(useMemo(createFileListSelector, []));
   const fileGroups = useWorkspaceFileGroups(files);
-  const documentFileId = useDocumentStore((state) => state.activeFileId);
-  const viewing =
-    files.find((file) => file.id === documentFileId)?.relativePath ?? "";
+  const readEntry = useDocumentStore((state) =>
+    state.files.find((file) => file.relativePath === viewing),
+  );
+  const writeEntry = useDocumentStore((state) =>
+    state.files.find((file) => file.id === state.activeFileId),
+  );
+  const openFileIds = useDocumentStore((state) => state.openFileIds);
+  const closeOpenFile = useDocumentStore((state) => state.closeOpenFile);
+  const reviewPaths = context?.project.review.files ?? noReviewPaths;
+  const opensForWriting = useCallback(
+    (file: NonNullable<typeof writeEntry>) =>
+      freeform &&
+      file.type !== "pdf" &&
+      file.type !== "image" &&
+      !file.isBinary &&
+      !reviewPaths.includes(file.relativePath),
+    [freeform, reviewPaths],
+  );
+  const writeFile =
+    writeEntry && opensForWriting(writeEntry) ? writeEntry : null;
   const pdf = loadedPdf?.file === viewing ? loadedPdf.source : null;
   const pdfOutline = useMemo(
     () => (outlineState?.source === pdf ? outlineState.items : []),
@@ -357,10 +396,24 @@ export function ReviewerProjectScreen({
   }, [handleOutlinePosition]);
   const viewFile = useCallback(
     (path: string) => {
-      const file = files.find((item) => item.relativePath === path);
-      if (file) useDocumentStore.getState().setActiveFile(file.id);
+      const documents = useDocumentStore.getState();
+      const file = documents.files.find((item) => item.relativePath === path);
+      if (!file) return;
+      if (opensForWriting(file)) {
+        if (documents.activeFileId !== file.id)
+          documents.setActiveFile(file.id);
+        setContentView((view) => (view === "paper" ? "split" : view));
+      } else {
+        if (viewing !== file.relativePath) {
+          documents.setCommentSelectionContext(null);
+          setImageScale(1);
+          setReadingFile(file.relativePath);
+        }
+        documents.openFileInBackground(file.id);
+        setContentView((view) => (view === "review" ? "split" : view));
+      }
     },
-    [files],
+    [opensForWriting, viewing],
   );
 
   const projectId = context?.project.id;
@@ -641,18 +694,21 @@ export function ReviewerProjectScreen({
           .openProject(next.projectRoot, "reviewer");
       if (cancelled) return;
       const documents = useDocumentStore.getState();
-      const savedFileId =
-        localStorage.getItem(`catalex-reviewer-file:${next.project.id}`) ??
-        documents.files.find(
-          (file) => file.relativePath === next.project.review.mainPdf,
-        )?.id;
-      if (
-        savedFileId &&
-        documents.activeFileId !== savedFileId &&
-        documents.files.some((file) => file.id === savedFileId)
-      ) {
-        documents.setActiveFile(savedFileId);
-      }
+      const savedFile = localStorage.getItem(
+        `catalex-reviewer-file:${next.project.id}`,
+      );
+      const savedEntry = documents.files.find(
+        (file) => file.relativePath === savedFile || file.id === savedFile,
+      );
+      const readId = savedEntry?.id ?? next.project.review.mainPdf;
+      if (readId) documents.openFileInBackground(readId);
+      setReadingFile(savedEntry?.relativePath ?? null);
+      const savedView = localStorage.getItem(
+        `catalex-reviewer-content-view:${next.project.id}`,
+      );
+      setContentView(
+        savedView === "paper" || savedView === "review" ? savedView : "split",
+      );
       setContext(next);
       // A new review starts by choosing what to review.
       setFilesDialogOpen(next.project.review.files.length === 0);
@@ -668,7 +724,6 @@ export function ReviewerProjectScreen({
       );
       let mode: unknown = saved;
       let height: unknown;
-      let savedDrawerMode: unknown;
       if (saved !== "mini" && saved !== "half" && saved !== "full") {
         try {
           const display = JSON.parse(
@@ -680,15 +735,13 @@ export function ReviewerProjectScreen({
           );
           mode = display?.mode;
           height = display?.height;
-          savedDrawerMode = display?.drawerMode;
         } catch {
           // A missing or invalid layout preference uses the Mini default.
         }
       }
-      setChatPreference(mode === "half" || mode === "full" ? mode : "mini");
-      setDrawerMode(
-        (mode === "full" ? savedDrawerMode : mode) === "half" ? "half" : "mini",
-      );
+      const drawer = mode === "half" || mode === "full" ? "half" : "mini";
+      setChatPreference(drawer);
+      setDrawerMode(drawer);
       setDrawerHeight(
         typeof height === "number" && Number.isFinite(height)
           ? height
@@ -703,13 +756,13 @@ export function ReviewerProjectScreen({
   }, [attempt]);
 
   useEffect(() => {
-    if (context && documentFileId) {
-      localStorage.setItem(
-        `catalex-reviewer-file:${context.project.id}`,
-        documentFileId,
-      );
-    }
-  }, [context, documentFileId]);
+    if (!projectId) return;
+    localStorage.setItem(`catalex-reviewer-file:${projectId}`, viewing);
+    localStorage.setItem(
+      `catalex-reviewer-content-view:${projectId}`,
+      contentView,
+    );
+  }, [projectId, viewing, contentView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -757,9 +810,7 @@ export function ReviewerProjectScreen({
     };
   }, [context?.projectRoot, viewing]);
 
-  const activeFile = files.find((file) => file.relativePath === viewing);
   const pdfs = files.filter((file) => file.type === "pdf");
-  const reviewPaths = context?.project.review.files ?? [];
   // Guided lists the main file, then the other files under review in their
   // order, then the viewed file when it is supporting material opened from
   // the sidebar.
@@ -780,8 +831,7 @@ export function ReviewerProjectScreen({
     },
     {
       label: "Viewed file",
-      files:
-        activeFile && !reviewFiles.includes(activeFile) ? [activeFile] : [],
+      files: readEntry && !reviewPaths.includes(viewing) ? [readEntry] : [],
     },
   ].filter((group) => group.files.length > 0);
   const saveReviewFiles = async (paths: string[]) => {
@@ -799,11 +849,12 @@ export function ReviewerProjectScreen({
       (reviewPaths.includes(viewing) && !review.files.includes(viewing))
     ) {
       const main = files.find((file) => file.relativePath === review.mainPdf);
-      if (main) useDocumentStore.getState().setActiveFile(main.id);
+      if (main) viewFile(main.relativePath);
     }
   };
   const reviewFilesBusy = busy || !!workflow.running || !!workflow.acting;
-  const standalonePdf = activeFile?.type === "pdf";
+  const standalonePdf = viewing.toLowerCase().endsWith(".pdf");
+  // Workspace chat and its composer transfer remain available for future use.
   const selectChatDisplay = (mode: ChatDisplayMode) => {
     if (
       transferPhase !== "idle" ||
@@ -837,16 +888,17 @@ export function ReviewerProjectScreen({
       },
     });
   };
-  const showReview = !freeform;
-  const visibleColumns = [true, showReview, fullChat];
+  const showRead = fullChat || contentView !== "review";
+  const showReview = !fullChat && contentView !== "paper";
+  const visibleColumns = [showRead, showReview, fullChat];
   const layoutTarget = useMemo(
     () =>
       layoutWorkspaceColumns(
-        [true, showReview, fullChat],
+        [showRead, showReview, fullChat],
         splitRatio.current,
         25,
       ),
-    [showReview, fullChat],
+    [showRead, showReview, fullChat],
   );
   useLayoutEffect(() => {
     const group = panels.current;
@@ -861,9 +913,8 @@ export function ReviewerProjectScreen({
     appliedLayout.current = layoutTarget;
   }, [layoutTarget, layoutMotion.animate, layoutMotion.applyOpacity]);
   useLayoutEffect(() => {
-    if (fullChat) return;
     const parent = workspaceBody.current;
-    const anchor = showReview ? reviewSurface.current : fileSurface.current;
+    const anchor = reviewSurface.current;
     if (!parent || !anchor) return;
     const measure = () => {
       if (drawerMotion.current) return;
@@ -880,7 +931,7 @@ export function ReviewerProjectScreen({
     observer.observe(parent);
     observer.observe(anchor);
     return () => observer.disconnect();
-  }, [fullChat, showReview]);
+  }, []);
   const rememberSplitRatio = () => {
     const occupied = panels.current?.getLayout().filter((size) => size > 0.01);
     if (occupied?.length === 2) splitRatio.current = occupied[0];
@@ -901,13 +952,13 @@ export function ReviewerProjectScreen({
         : 25
       : 0;
   const [reviewHeaderWidth, chatHeaderWidth] = headerLayout;
-  const rightHeaderShare = reviewHeaderWidth + chatHeaderWidth;
-  const rightHeaderWidth = Math.max(
-    0,
-    headerSize.row -
-      headerSize.body +
-      ((headerSize.body - 8) * rightHeaderShare) / 100,
+  const rightHeaderShare = (freeform ? 0 : reviewHeaderWidth) + chatHeaderWidth;
+  const rightHeaderWidth = Math.min(
+    Math.max(0, headerSize.row - trafficLightInset - 245),
+    Math.max(0, ((headerSize.body - 8) * rightHeaderShare) / 100),
   );
+  const readSelection = showRead ? readEntry?.id : undefined;
+  const writeSelection = showReview ? writeFile?.id : undefined;
   const selectFile = (id: string) => {
     const file = files.find((file) => file.id === id);
     if (file) {
@@ -966,10 +1017,43 @@ export function ReviewerProjectScreen({
               pageNavigation={pdfNavigation}
               onReadingPositionChange={handleOutlinePosition}
             />
+          ) : readEntry?.type === "image" ? (
+            <ImagePreview
+              key={readEntry.id}
+              file={readEntry}
+              scale={imageScale}
+              onScaleChange={setImageScale}
+            />
+          ) : readEntry?.isBinary ? (
+            <FilePreview file={readEntry} />
+          ) : readEntry?.content !== undefined && !standalonePdf ? (
+            <MarkdownEditor
+              key={readEntry.id}
+              ariaLabel={readEntry.relativePath}
+              value={readEntry.content}
+              onChange={() => {}}
+              plainText
+              disabled
+            />
           ) : (
             !error && (
               <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
-                Opening PDF…
+                {standalonePdf ? (
+                  "Opening PDF…"
+                ) : readEntry ? (
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      void useDocumentStore
+                        .getState()
+                        .loadFileContent(readEntry.id)
+                    }
+                  >
+                    Open Anyway
+                  </Button>
+                ) : (
+                  "Open a file to read."
+                )}
               </div>
             )
           )}
@@ -981,7 +1065,7 @@ export function ReviewerProjectScreen({
   const chatDisplayControls = (
     <ChatDisplayControl
       mode={chatDisplayMode}
-      modes={freeform ? undefined : ["mini", "half"]}
+      modes={["mini", "half"]}
       disabled={transferPhase !== "idle"}
       onChange={selectChatDisplay}
     />
@@ -991,6 +1075,7 @@ export function ReviewerProjectScreen({
     const drawer = freeform && !fullChat && (
       <AgentChatDrawer
         displayControl={chatDisplayControls}
+        onOpenFile={selectFile}
         composerTransferPhase={
           transferPhase === "drawer_exit" ||
           transferPhase === "drawer_enter_prep" ||
@@ -1022,10 +1107,10 @@ export function ReviewerProjectScreen({
               documentWidth={Math.max(0, headerSize.row - rightHeaderWidth - 8)}
               chat={
                 <div className="relative h-full w-full min-w-0">
-                  {(!freeform || reviewHeaderWidth > 0) && (
+                  {!freeform && (
                     <div
                       className="absolute inset-0 flex min-w-0 items-center px-2"
-                      inert={freeform}
+                      inert={!showReview}
                       style={{
                         opacity: reviewHeaderWidth / (rightHeaderShare || 1),
                       }}
@@ -1053,6 +1138,17 @@ export function ReviewerProjectScreen({
                 <TrafficLightSafeHeader
                   className="min-w-0"
                   trafficLightInset={trafficLightInset}
+                  trailing={
+                    <WorkspaceContentSwitch
+                      options={reviewerContentViews}
+                      selected={contentView}
+                      onChange={setContentView}
+                      workspaceView={{
+                        assistantMode: workspaceMode,
+                        chatLayout: "drawer",
+                      }}
+                    />
+                  }
                 >
                   <div className="mr-2 flex shrink-0 items-center gap-0.5">
                     <ProjectHomeButton
@@ -1063,12 +1159,19 @@ export function ReviewerProjectScreen({
                   <div className="flex h-full min-w-0 flex-auto items-center gap-2">
                     {showFileTabs ? (
                       <div className="h-full min-w-0 flex-1">
-                        <EditorToolbar />
+                        <WorkspaceFileTabs
+                          files={files}
+                          activeFileId={writeSelection ?? readSelection ?? ""}
+                          secondaryActiveFileId={readSelection}
+                          openFileIds={openFileIds}
+                          onSelectFile={selectFile}
+                          onCloseFile={closeOpenFile}
+                        />
                       </div>
                     ) : (
                       <div className="@container/file-switcher w-[280px] min-w-0 shrink overflow-hidden">
                         <WorkspaceFileSwitcher
-                          fileId={activeFile?.id}
+                          fileId={readEntry?.id}
                           files={
                             freeform
                               ? files
@@ -1166,30 +1269,17 @@ export function ReviewerProjectScreen({
                   <div
                     ref={fileSurface}
                     className="relative h-full min-h-0"
+                    hidden={!showRead && !layoutMotion.isAnimating}
+                    inert={!showRead}
                     data-workspace-column={standalonePdf ? "preview" : "editor"}
                   >
-                    {standalonePdf || !activeFile ? (
-                      paper
-                    ) : (
-                      <LatexEditor
-                        expansion={
-                          showFileTabs
-                            ? expandPanel("editor", "Editor")
-                            : undefined
-                        }
-                        assistantMode="duet"
-                        chatLayout={showFileTabs ? "drawer" : "workspace"}
-                        suppressToolbar
-                        layoutAnimating={layoutMotion.isAnimating}
-                        selectionAiEnabled={freeform}
-                      />
-                    )}
+                    {paper}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle
                   {...resizeHandleEvents}
                   aria-label="Resize review writing pane"
-                  collapsed={!(showReview || fullChat)}
+                  collapsed={!(showRead && (showReview || fullChat))}
                   disabled={layoutMotion.isAnimating}
                 />
                 <Panel
@@ -1204,10 +1294,26 @@ export function ReviewerProjectScreen({
                     hidden={!showReview && !layoutMotion.isAnimating}
                     inert={!showReview}
                     data-reviewer-workspace={
-                      showReview ? "discussion" : undefined
+                      freeform ? "writing" : "discussion"
                     }
+                    data-workspace-column={freeform ? "editor" : undefined}
                   >
-                    {cards}
+                    {!freeform ? (
+                      cards
+                    ) : writeFile ? (
+                      <LatexEditor
+                        expansion={expandPanel("editor", "Editor")}
+                        assistantMode="duet"
+                        chatLayout="drawer"
+                        suppressToolbar
+                        layoutAnimating={layoutMotion.isAnimating}
+                        selectionAiEnabled
+                      />
+                    ) : (
+                      <WorkspacePanel className="grid h-full place-items-center text-muted-foreground text-sm">
+                        Open a file to write your review.
+                      </WorkspacePanel>
+                    )}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle
@@ -1251,6 +1357,8 @@ export function ReviewerProjectScreen({
               {drawer && (
                 <div
                   className="pointer-events-none absolute inset-y-0 z-20"
+                  hidden={!showReview}
+                  inert={!showReview}
                   style={drawerBounds ?? { left: 0, width: "100%" }}
                 >
                   {drawer}
@@ -1358,8 +1466,17 @@ export function ReviewerProjectScreen({
                 >
                   <SidebarFiles
                     files={files}
-                    activeFileId={activeFile?.id ?? ""}
+                    activeFileId={readSelection ?? writeSelection ?? ""}
                     onSelectFile={selectFile}
+                    fileRowProps={(file) =>
+                      readSelection && file.id === writeSelection
+                        ? {
+                            "aria-current": "true",
+                            className:
+                              "bg-sidebar-accent text-sidebar-accent-foreground",
+                          }
+                        : {}
+                    }
                     emptyState="No project files"
                     className={
                       !freeform || sidebarSessionsActive
@@ -1408,7 +1525,7 @@ export function ReviewerProjectScreen({
                       )
                     }
                     emptyState={
-                      !viewing.toLowerCase().endsWith(".pdf")
+                      !standalonePdf
                         ? "Open a PDF to view its outline"
                         : outlineState?.source === pdf
                           ? (outlineState?.error ?? "No bookmarks found")
@@ -1422,13 +1539,17 @@ export function ReviewerProjectScreen({
                         pdf &&
                         item?.page !== null &&
                         item?.page !== undefined
-                      )
+                      ) {
+                        setContentView((view) =>
+                          view === "review" ? "split" : view,
+                        );
                         setOutlineNavigation({
                           source: pdf,
                           id: ++navigationId.current,
                           page: item.page,
                           y: item.y,
                         });
+                      }
                     }}
                   />
                 </SidebarSectionFrame>

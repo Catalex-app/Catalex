@@ -48,6 +48,7 @@ import { useActionTarget } from "@/hooks/use-action-target";
 import { useAppActions } from "@/hooks/use-app-actions";
 import { unifiedMergeView } from "@codemirror/merge";
 import { ProposedChangesPanel } from "@/components/agent-chat/proposed-changes-panel";
+import { WorkspacePanelHeader } from "../workspace-panel";
 
 const noMinimapMarkers: never[] = [];
 const ignoreMinimapMarkers = () => {};
@@ -66,6 +67,7 @@ interface MarkdownEditorProps {
   ariaLabel: string;
   className?: string;
   disabled?: boolean;
+  plainText?: boolean;
   onSave?: () => void;
   onBlur?: () => void;
   trailingContent?: ReactNode;
@@ -88,6 +90,7 @@ export function MarkdownEditor({
   ariaLabel,
   className,
   disabled = false,
+  plainText = false,
   onSave,
   onBlur,
   trailingContent,
@@ -183,9 +186,9 @@ export function MarkdownEditor({
         ...defaultKeymap,
         ...historyKeymap,
       ]),
-      createEditorLanguageExtension("document.md"),
+      plainText ? [] : createEditorLanguageExtension("document.md"),
       placeholder ? editorPlaceholder(placeholder) : [],
-      spellCheckExtension("document.md"),
+      plainText ? [] : spellCheckExtension("document.md"),
       theme.current.of([]),
       fontSize.current.of([]),
       scrollMargins.current.of([]),
@@ -245,7 +248,7 @@ export function MarkdownEditor({
       viewRef.current = null;
       selectionChangeRef.current?.(null);
     };
-  }, [ariaLabel, placeholder]);
+  }, [ariaLabel, placeholder, plainText]);
 
   useEffect(() => {
     view?.dispatch({
@@ -351,6 +354,13 @@ export function MarkdownEditor({
     view.focus();
   }, [view, revealRange]);
 
+  const plainTextHeader = plainText ? (
+    <WorkspacePanelHeader
+      findAction={findAction.enabled ? findAction.run : undefined}
+      findOpen={find.open}
+    />
+  ) : null;
+
   return (
     <div
       ref={panelRef}
@@ -358,23 +368,25 @@ export function MarkdownEditor({
     >
       <EditorPanelContent
         header={
-          <MarkdownEditorHeader
-            {...statistics}
-            actionsEnabled={!disabled && !review}
-            findAction={findAction.enabled ? findAction.run : undefined}
-            findOpen={find.open}
-            selectedWords={countMarkdownWords(selection)}
-            selectedCharacters={countMarkdownCharacters(selection)}
-            trailingContent={trailingContent}
-            onInlineFormat={(format) => {
-              if (!disabled && !review && viewRef.current)
-                formatMarkdownInline(viewRef.current, format);
-            }}
-            onBlockFormat={(format) => {
-              if (!disabled && !review && viewRef.current)
-                formatMarkdownBlock(viewRef.current, format);
-            }}
-          />
+          plainTextHeader ?? (
+            <MarkdownEditorHeader
+              {...statistics}
+              actionsEnabled={!disabled && !review}
+              findAction={findAction.enabled ? findAction.run : undefined}
+              findOpen={find.open}
+              selectedWords={countMarkdownWords(selection)}
+              selectedCharacters={countMarkdownCharacters(selection)}
+              trailingContent={trailingContent}
+              onInlineFormat={(format) => {
+                if (!disabled && !review && viewRef.current)
+                  formatMarkdownInline(viewRef.current, format);
+              }}
+              onBlockFormat={(format) => {
+                if (!disabled && !review && viewRef.current)
+                  formatMarkdownBlock(viewRef.current, format);
+              }}
+            />
+          )
         }
         review={
           review && (

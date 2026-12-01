@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
 
@@ -367,8 +368,11 @@ async function verifyInlineReferences(
     await expect(chip).toHaveAttribute("data-selection-chip", "true");
     await expect(chip).toHaveClass(/bg-\[#7252b5\]\/15/);
   }
-  for (const marker of await markers.all())
+  for (const marker of await markers.all()) {
+    await marker.scrollIntoViewIfNeeded();
     await expect(marker).toBeInViewport();
+  }
+  await panel.scrollIntoViewIfNeeded();
   await expect(
     pdf.locator("canvas[data-pdf-rendered-scale]").first(),
   ).toBeVisible({ timeout: 20_000 });
@@ -502,11 +506,13 @@ for (const theme of ["light", "dark"]) {
       "/?debug=reviewer-workspace&freeformReferences",
     );
     await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-    await page
-      .getByRole("button", { name: "Toggle drawer", exact: true })
-      .locator("..")
-      .hover();
-    await page.getByRole("button", { name: "Full", exact: true }).click();
+    await page.locator('[data-sidebar-file-id="notes.md"]').click();
+    const writing = page.locator('[data-reviewer-workspace="writing"]');
+    await expect(writing.locator(".cm-content")).toContainText(
+      "Supporting notes",
+    );
+    await selectDrawerSize(page.locator("[data-chat-drawer-panel]"), "Half");
+    await enlargeChat(page);
     const messages = page.locator("[data-message-index]");
     const first = messages.filter({
       hasText: "The paper leaves the abstract as a placeholder.",
@@ -523,6 +529,9 @@ for (const theme of ["light", "dark"]) {
     await expect(last.getByRole("group", { name: "References" })).toBeVisible();
     const reply = first.or(last);
     await verifyInlineReferences(page, reply, "freeform", theme);
+    await expect(writing.locator(".cm-content")).toContainText(
+      "Supporting notes",
+    );
   });
 }
 
@@ -1007,367 +1016,300 @@ test("Guided composer sizes content after drawer and width changes", async ({
   await expect.poll(height).toBe(40);
 });
 
-test("Reviewer mode switches remount the drawer and preserve the document and chat size", async ({
+test("Reviewer mode switches retain the reading file, sidebar and drawer size", async ({
   page,
 }) => {
   await page.goto("/?debug=reviewer-workspace&demo=all");
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
-  const button = (name: string) =>
-    page.getByRole("button", { name, exact: true });
-  const layout = page.locator("[data-workspace-layout-animating]");
-  const titlebar = page.locator("[data-workspace-titlebar]");
-  const writing = page.locator('[data-reviewer-workspace="discussion"]');
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+  const notes = sidebar.getByRole("button", { name: "notes.md", exact: true });
+  const reading = page.locator('[data-reviewer-workspace="paper"]');
+  const stage = page.locator('[data-reviewer-workspace="discussion"]');
+  const writing = page.locator('[data-reviewer-workspace="writing"]');
   const reviewSection = page.locator('[data-sidebar-section="review"]');
   const sessions = page.locator('[data-sidebar-section="sessions"]');
   const drawer = page.locator("[data-chat-drawer-panel]");
-  const editor = page.locator('[data-workspace-column="editor"] .cm-content');
-
-  await button("notes.md").click();
-  await expect(editor).toContainText("Supporting notes");
-  const retained = await Promise.all([
-    titlebar.elementHandle(),
-    editor.elementHandle(),
-    reviewSection.elementHandle(),
-    sessions.elementHandle(),
-  ]);
+  await notes.click();
+  await expect(reading.locator(".cm-content")).toContainText(
+    "Supporting notes",
+  );
+  const leftEditor = await reading.locator(".cm-content").elementHandle();
+  const retainedSidebar = await reviewSection.elementHandle();
   const guidedDrawer = await drawer.elementHandle();
+
   await tab("Freeform").click();
-  await expect(writing).toHaveCount(0);
+  await expect(stage).toHaveCount(0);
   await expect(reviewSection).toBeHidden();
   await expect(reviewSection).toHaveAttribute("inert", "");
   await expect(sessions).toBeHidden();
-  await expect(editor).toContainText("Supporting notes");
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+  await expect(writing).toHaveText("Open a file to write your review.");
+  await selectDrawerSize(drawer, "Half");
   expect(await guidedDrawer!.evaluate((element) => element.isConnected)).toBe(
     false,
   );
-  for (const node of retained)
-    expect(await node!.evaluate((element) => element.isConnected)).toBe(true);
-
-  await button("Toggle drawer").locator("..").hover();
-  await button("Half").click();
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  expect(await leftEditor!.evaluate((element) => element.isConnected)).toBe(
+    true,
+  );
+  expect(
+    await retainedSidebar!.evaluate((element) => element.isConnected),
+  ).toBe(true);
   const freeformDrawer = await drawer.elementHandle();
+
   await tab("Guided").click();
+  await expect(stage).toBeVisible();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
   expect(await freeformDrawer!.evaluate((element) => element.isConnected)).toBe(
     false,
   );
-  await expect(writing).toBeVisible();
-  await expect(sessions).toBeHidden();
-  await expect(sessions).toHaveAttribute("inert", "");
+  await expect(page.getByRole("combobox", { name: "Viewed file" })).toHaveText(
+    "notes.md",
+  );
   await tab("Freeform").click();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
-
-  await button("Toggle drawer").locator("..").hover();
-  await button("Full").click();
-  await expect(button("Full")).toHaveAttribute("aria-pressed", "true");
-  await expect(sessions).toBeVisible();
-  await expect(layout).toHaveAttribute(
-    "data-workspace-layout-animating",
-    "false",
-  );
-  const picker = titlebar.getByRole("combobox", { name: "Viewed file" });
-  await expect(picker).toHaveText("notes.md");
-
-  await tab("Guided").click();
-  await expect(button("Full")).toHaveCount(0);
-  await expect(page.locator('[data-chat-drawer-mode="half"]')).toBeVisible();
-  await expect(writing).toBeVisible();
-  await expect(picker).toHaveText("notes.md");
-  await expect(titlebar.locator("[data-editor-toolbar]")).toHaveCount(0);
-  await expect(editor).toContainText("Supporting notes");
-
-  await tab("Freeform").click();
-  await expect(button("Full")).toHaveAttribute("aria-pressed", "true");
-  await expect(editor).toContainText("Supporting notes");
 });
 
-test("Freeform uses the same file tabs for PDFs and text files and shows Sessions in Full", async ({
+test("both Reviewer modes share the persisted Paper, Split, and Review layout", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-  const titlebar = page.locator("[data-workspace-titlebar]");
-  const toolbar = titlebar.locator("[data-editor-toolbar]");
-  const sidebar = page.locator("[data-sidebar-content-stack]");
-  const files = sidebar.locator('[data-sidebar-section="files"]');
-  const sessions = sidebar.locator('[data-sidebar-section="sessions"]');
-  const pdf = page.getByTestId("pdf-scroll-container");
-  await expect(pdf).toBeVisible();
-  await expect(
-    toolbar.getByRole("button", { name: "paper.pdf", exact: true }),
-  ).toBeVisible();
-  const fileTabs = await toolbar.elementHandle();
-  await expect(sidebar).toHaveAttribute("data-sidebar-content-stack", "files");
-  await expect(sessions).toBeHidden();
-
-  await files.getByRole("button", { name: "notes.md", exact: true }).click();
-  await expect(
-    toolbar.getByRole("button", { name: "notes.md", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.locator('[data-workspace-column="editor"] .cm-content'),
-  ).toContainText("Supporting notes");
-  await toolbar.getByRole("button", { name: "paper.pdf", exact: true }).click();
-  await expect(pdf).toBeVisible();
-  expect(await fileTabs!.evaluate((element) => element.isConnected)).toBe(true);
-
-  await page
-    .getByRole("button", { name: "Toggle drawer", exact: true })
-    .locator("..")
-    .hover();
-  await page.getByRole("button", { name: "Full", exact: true }).click();
-  await expect(sidebar).toHaveAttribute(
-    "data-sidebar-content-stack",
-    "sessions",
-  );
-  await expect(sessions).toBeVisible();
-  await expect(
-    files.getByRole("button", { name: "notes.md", exact: true }),
-  ).toBeVisible();
-  const sessionsToggle = sessions.getByRole("button", {
-    name: "Sessions",
-    exact: true,
-  });
-  await sessionsToggle.click();
-  await expect(sessionsToggle).toHaveAttribute("aria-expanded", "false");
-  await expect(sessions).toHaveCSS("height", "32px");
-  await expect(
-    files.getByRole("button", { name: "notes.md", exact: true }),
-  ).toBeVisible();
-  await sessionsToggle.click();
-  await expect(sessionsToggle).toHaveAttribute("aria-expanded", "true");
-
-  await page.getByRole("button", { name: "Half", exact: true }).click();
-  await expect(page.locator('[data-chat-drawer-mode="half"]')).toBeVisible();
-  await expect(sidebar).toHaveAttribute("data-sidebar-content-stack", "files");
-  await expect(sessions).toBeHidden();
-  await expect(
-    files.getByRole("button", { name: "notes.md", exact: true }),
-  ).toBeVisible();
-});
-
-type PaneFrame = {
-  moving: boolean;
-  pdfWidth: number;
-  viewport: number;
-  chatWidth: number;
-  reviewWidth: number;
-  headerWidth: number;
-  openPanes: number;
-  chatMounted: boolean;
-  reviewSectionHeight: number;
-  sessionsSectionHeight: number;
-  filesSectionTop: number;
-};
-
-function recordPaneMotion(group: Locator) {
-  return group.evaluate(
-    (group) =>
-      new Promise<PaneFrame[]>((resolve) => {
-        const samples: PaneFrame[] = [];
-        const header = document.querySelector("[data-workspace-header]")!;
-        const reviewSection = document.querySelector(
-          '[data-sidebar-section="review"]',
-        )!;
-        const sessionsSection = document.querySelector(
-          '[data-sidebar-section="sessions"]',
-        )!;
-        const filesSection = document.querySelector(
-          '[data-sidebar-section="files"]',
-        )!;
-        const start = performance.now();
-        const sample = () => {
-          const pdf = group.querySelector(
-            '[data-testid="pdf-scroll-container"]',
-          );
-          const chat = group.querySelector('[data-panel-id="reviewer-chat"]')!;
-          samples.push({
-            moving:
-              group.getAttribute("data-workspace-layout-animating") === "true",
-            pdfWidth:
-              pdf?.querySelector(".mupdf-page")?.getBoundingClientRect()
-                .width ?? 0,
-            viewport: pdf?.clientWidth ?? 0,
-            chatWidth: chat.clientWidth,
-            chatMounted: !!chat.querySelector("[data-workspace-panel-screen]"),
-            reviewWidth: group.querySelector(
-              '[data-panel-id="reviewer-discussion"]',
-            )!.clientWidth,
-            headerWidth: header.lastElementChild!.clientWidth,
-            reviewSectionHeight: reviewSection.clientHeight,
-            sessionsSectionHeight: sessionsSection.clientHeight,
-            filesSectionTop: Math.round(
-              filesSection.getBoundingClientRect().top,
-            ),
-            openPanes: [
-              ...group.querySelectorAll(":scope > [data-panel]"),
-            ].filter((pane) => pane.clientWidth > 1).length,
-          });
-          if (performance.now() - start < 950) requestAnimationFrame(sample);
-          else resolve(samples);
-        };
-        sample();
-      }),
-  );
-}
-
-test("Guided transitions animate the sidebar, title bar, and workspace panes", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 760 });
-  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const views = page.getByRole("tablist", { name: "Workspace view mode" });
+  const view = (name: string) => views.getByRole("tab", { name, exact: true });
+  const read = page.locator('[data-reviewer-workspace="paper"]');
+  const write = page.locator('[data-panel-id="reviewer-discussion"] > div');
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  const files = page.locator('[data-sidebar-section="files"]');
   const layout = page.locator("[data-workspace-layout-animating]");
-  const switchMode = async (name: "Guided" | "Freeform") => {
+  const capture = async (name: string) => {
     await expect(layout).toHaveAttribute(
       "data-workspace-layout-animating",
       "false",
     );
-    const motion = recordPaneMotion(layout);
-    await page.getByRole("tab", { name, exact: true }).click();
-    const frames = await motion;
-    expect(frames.some((frame) => frame.moving)).toBe(true);
-    expect(frames.at(-1)!.openPanes).toBeLessThanOrEqual(2);
-    expect(
-      new Set(frames.map((frame) => frame.reviewSectionHeight)).size,
-    ).toBeGreaterThan(2);
-    expect(
-      new Set(frames.map((frame) => frame.filesSectionTop)).size,
-    ).toBeGreaterThan(2);
-    return frames;
+    const canvas = read.locator("canvas[data-pdf-page-canvas]").first();
+    if (await canvas.isVisible()) {
+      const zoom = read.getByRole("textbox", { name: "Zoom percentage" });
+      await expect
+        .poll(async () => {
+          const drawn = Number(
+            await canvas.getAttribute("data-pdf-rendered-scale"),
+          );
+          return Math.abs(
+            drawn * 100 - Number.parseFloat(await zoom.inputValue()),
+          );
+        })
+        .toBeLessThan(2);
+    }
+    await page.mouse.move(5, 5);
+    await page.screenshot({
+      path: `../../output/worker-reports/504/${name}.png`,
+      animations: "disabled",
+    });
   };
-  await expect(page.getByTestId("pdf-scroll-container")).toBeVisible();
-  for (const mode of ["Freeform", "Guided"] as const) {
-    const frames = await switchMode(mode);
-    expect(frames.every((frame) => frame.openPanes <= 2)).toBe(true);
-    expect(
-      new Set(frames.map((frame) => frame.reviewWidth)).size,
-    ).toBeGreaterThan(4);
-    expect(
-      new Set(frames.map((frame) => frame.headerWidth)).size,
-    ).toBeGreaterThan(2);
-    for (const frame of frames)
-      expect(Math.abs(frame.headerWidth - frame.reviewWidth)).toBeLessThan(8);
-  }
 
-  await page.getByRole("button", { name: "notes.md", exact: true }).click();
-  for (const mode of ["Freeform", "Guided"] as const) {
-    const frames = await switchMode(mode);
-    expect(frames.at(-1)!.openPanes).toBe(mode === "Freeform" ? 1 : 2);
-    expect(
-      new Set(frames.map((frame) => frame.reviewWidth)).size,
-    ).toBeGreaterThan(4);
-    expect(
-      new Set(frames.map((frame) => frame.headerWidth)).size,
-    ).toBeGreaterThan(2);
-  }
-
-  await switchMode("Freeform");
-  await page
-    .getByRole("button", { name: "Toggle drawer", exact: true })
-    .locator("..")
-    .hover();
-  const full = page.getByRole("button", { name: "Full", exact: true });
-  await full.click();
-  await expect(full).toHaveAttribute("aria-pressed", "true");
+  await expect(views.getByRole("tab")).toHaveCount(3);
+  await expect(view("Split")).toHaveAttribute("aria-selected", "true");
   for (const mode of ["Guided", "Freeform"] as const) {
-    const frames = await switchMode(mode);
-    expect(
-      new Set(frames.map((frame) => frame.sessionsSectionHeight)).size,
-    ).toBeGreaterThan(2);
-    expect(frames.at(-1)!.openPanes).toBe(2);
-    expect(
-      new Set(frames.map((frame) => frame.reviewWidth)).size,
-    ).toBeGreaterThan(4);
-    expect(
-      new Set(frames.map((frame) => frame.chatWidth)).size,
-    ).toBeGreaterThan(4);
-    expect(
-      frames
-        .filter((frame) => frame.chatWidth > 1)
-        .every((frame) => frame.chatMounted),
-    ).toBe(true);
-    expect(new Set(frames.map((frame) => frame.headerWidth)).size).toBe(1);
+    await page.getByRole("tab", { name: mode, exact: true }).click();
+    if (mode === "Freeform") {
+      await files
+        .getByRole("button", { name: "notes.md", exact: true })
+        .click();
+      await expect(write.locator(".cm-content")).toContainText(
+        "Supporting notes",
+      );
+      await expect(write.locator(".cm-content")).toHaveAttribute(
+        "contenteditable",
+        "false",
+      );
+    }
+    for (const name of ["Split", "Paper", "Review"] as const) {
+      await view(name).click();
+      await expect(view(name)).toHaveAttribute("aria-selected", "true");
+      if (name === "Review") await expect(read).toBeHidden();
+      else
+        await expect(
+          read.locator("canvas[data-pdf-rendered-scale]").first(),
+        ).toBeVisible();
+      if (name === "Paper") {
+        await expect(write).toBeHidden();
+        await expect(drawer).toBeHidden();
+      } else {
+        await expect(write).toBeVisible();
+        await expect(drawer).toBeVisible();
+      }
+      await capture(`${mode.toLowerCase()}-${name.toLowerCase()}`);
+    }
+    await page.reload();
+    await expect(view("Review")).toHaveAttribute("aria-selected", "true");
+    await expect(read).toBeHidden();
+    await view("Split").click();
   }
-  await expect(full).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("tab", { name: "Guided", exact: true }).click();
+  await files.getByRole("button", { name: "notes.md", exact: true }).click();
+  await expect(read.locator(".cm-content")).toHaveAttribute(
+    "contenteditable",
+    "false",
+  );
+  await expect(read.locator(".cm-content")).toContainText("# Supporting notes");
+  await expect(read.locator(".cm-lineNumbers")).toContainText("3");
+  await expect(read.locator("[data-editor-minimap]")).toBeVisible();
+  await capture("guided-split-text");
+  await read.getByRole("button", { name: "Find", exact: true }).click();
+  const search = read.getByTestId("editor-search-panel");
+  await search
+    .getByRole("textbox", { name: "Search", exact: true })
+    .fill("preview");
+  await expect(search.getByRole("status")).toHaveText("1/1");
+  await expect(
+    search.getByRole("button", { name: "Toggle Replace" }),
+  ).toHaveCount(0);
+  await page.reload();
+  await expect(read.locator(".cm-content")).toContainText("# Supporting notes");
 });
 
-test("Freeform Full animates pane geometry and keeps PDF fit when returning from text files", async ({
+test("Freeform file tabs open the same slots as sidebar rows", async ({
   page,
 }) => {
-  await page.goto("/?debug=reviewer-workspace");
+  await page.goto("/?debug=reviewer-workspace&demo=all");
   await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-  const pdfPage = page
-    .getByTestId("pdf-scroll-container")
-    .locator(".mupdf-page")
-    .first();
-  await expect(pdfPage).toBeVisible();
-
-  const layout = page.locator("[data-workspace-layout-animating]");
-  await page
-    .getByRole("button", { name: "Toggle drawer", exact: true })
-    .locator("..")
-    .hover();
-  const handoff = recordPaneMotion(layout);
-  await page.getByRole("button", { name: "Full", exact: true }).click();
-  const frames = await handoff;
-  const settled = frames.at(-1)!;
-  const largestStep = Math.max(
-    ...frames
-      .slice(1)
-      .map((frame, index) =>
-        Math.abs(frame.chatWidth - frames[index].chatWidth),
-      ),
-  );
-  expect(largestStep).toBeLessThan(settled.chatWidth * 0.45);
-  const moving = frames.filter((frame) => frame.moving && frame.pdfWidth > 0);
-  expect(
-    new Set(moving.map((frame) => Math.round(frame.pdfWidth))).size,
-  ).toBeGreaterThan(3);
-  for (const frame of moving) {
-    expect(
-      Math.abs(
-        frame.viewport - frame.pdfWidth - (settled.viewport - settled.pdfWidth),
-      ),
-    ).toBeLessThan(4);
-  }
-
   const files = page.locator('[data-sidebar-section="files"]');
-  const editor = page.locator('[data-workspace-column="editor"] .cm-content');
-  const chat = page.locator('[data-panel-id="reviewer-chat"]');
-  const chatWidth = await chat.evaluate((panel) => panel.clientWidth);
+  const tabs = page.locator("[data-editor-file-tab]");
+  const writing = page.locator('[data-reviewer-workspace="writing"]');
+  const pdf = page.getByTestId("pdf-scroll-container");
+  await expect(pdf).toBeVisible();
   await files.getByRole("button", { name: "notes.md", exact: true }).click();
-  await expect(editor).toContainText("Supporting notes");
-  await files.getByRole("button", { name: "paper.pdf", exact: true }).click();
-  await expect(pdfPage).toBeVisible();
-  await expect(layout).toHaveAttribute(
-    "data-workspace-layout-animating",
-    "false",
+  await expect(writing.locator(".cm-content")).toContainText(
+    "Supporting notes",
   );
-  expect(await chat.evaluate((panel) => panel.clientWidth)).toBe(chatWidth);
-  await expect
-    .poll(async () => (await pdfPage.boundingBox())?.width)
-    .toBeCloseTo(settled.pdfWidth, 0);
+  await expect(pdf).toBeVisible();
+  for (const path of ["paper.pdf", "notes.md"]) {
+    await expect(
+      tabs.filter({
+        has: page.getByRole("button", { name: path, exact: true }),
+      }),
+    ).toHaveAttribute("data-active", "true");
+    await expect(
+      files.locator(`[data-sidebar-file-id="${path}"]`),
+    ).toHaveAttribute("aria-current", "true");
+  }
+  await files
+    .getByRole("button", { name: "supplement.pdf", exact: true })
+    .click();
+  await tabs.getByRole("button", { name: "paper.pdf", exact: true }).click();
+  await expect(
+    files.locator('[data-sidebar-file-id="paper.pdf"]'),
+  ).toHaveAttribute("aria-current", "true");
+  await files.getByRole("button", { name: "appendix.md", exact: true }).click();
+  await tabs.getByRole("button", { name: "notes.md", exact: true }).click();
+  await expect(writing.locator(".cm-content")).toContainText(
+    "Supporting notes",
+  );
+  await expect(pdf).toBeVisible();
+  await expect(page.locator('[data-sidebar-section="sessions"]')).toBeHidden();
+});
 
-  await page.getByRole("button", { name: "Half", exact: true }).click();
-  await expect(page.locator('[data-chat-drawer-mode="half"]')).toBeVisible();
-  await files.getByRole("button", { name: "notes.md", exact: true }).click();
-  await expect(editor).toContainText("Supporting notes");
+test("Freeform reads PDF bookmarks beside a different active file", async ({
+  page,
+}) => {
+  const { PDFDocument } = await import("mupdf");
+  const fixture = await readFile(
+    new URL(
+      "../src/renderer/dev/fixtures/pdf-comments/multipage.pdf",
+      import.meta.url,
+    ),
+  );
+  const document = new PDFDocument(fixture);
+  const outline = document.outlineIterator();
+  outline.insert({ title: "Second page bookmark", uri: "#page=2", open: true });
+  outline.destroy();
+  const data = document.saveToBuffer();
+  const pdf = Buffer.from(data.asUint8Array());
+  data.destroy();
+  document.destroy();
+  await page.route("**/examples/paper-standard/main.pdf", (route) =>
+    route.fulfill({ body: pdf, contentType: "application/pdf" }),
+  );
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await page.locator('[data-sidebar-file-id="notes.md"]').click();
+  const writing = page.locator(
+    '[data-reviewer-workspace="writing"] .cm-content',
+  );
+  await expect(writing).toContainText("Supporting notes");
+  const bookmark = page.getByRole("button", {
+    name: "Second page bookmark",
+    exact: true,
+  });
+  await bookmark.click();
+  await expect(bookmark).toHaveAttribute("aria-current", "location");
+  await expect(writing).toContainText("Supporting notes");
+});
+
+test("a saved Full preference opens as Half and the drawer offers Mini and Half", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  await expect(drawer).toBeVisible();
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((key) =>
+      key.startsWith("catalex-reviewer-chat-layout:"),
+    )!;
+    localStorage.setItem(
+      key,
+      JSON.stringify({ mode: "full", drawerMode: "mini" }),
+    );
+  });
+  await page.reload();
+  for (const mode of ["Guided", "Freeform"]) {
+    await page.getByRole("tab", { name: mode, exact: true }).click();
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    await drawer
+      .getByRole("button", { name: "Toggle drawer" })
+      .locator("..")
+      .hover();
+    await expect(
+      drawer.getByRole("group", { name: "Chat display" }).getByRole("button"),
+    ).toHaveText(["Mini", "Half"]);
+  }
+});
+
+test("Freeform animates the writing pane and restores the resized split", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  const layout = page.locator("[data-workspace-layout-animating]");
+  const read = page.locator('[data-panel-id="reviewer-file"]');
+  const handle = page.getByRole("separator", {
+    name: "Resize review writing pane",
+  });
+  const bounds = (await handle.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x - 55, bounds.y + 200, { steps: 6 });
+  await page.mouse.up();
+  const readWidth = (await read.boundingBox())!.width;
+  const views = page.getByRole("tablist", { name: "Workspace view mode" });
+  await views.getByRole("tab", { name: "Paper" }).click();
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "true",
+  );
   await expect(layout).toHaveAttribute(
     "data-workspace-layout-animating",
     "false",
   );
-  const textHandoff = recordPaneMotion(layout);
-  await page.getByRole("button", { name: "Full", exact: true }).click();
-  const textFrames = await textHandoff;
-  expect(
-    new Set(
-      textFrames
-        .filter((frame) => frame.moving)
-        .map((frame) => frame.chatWidth),
-    ).size,
-  ).toBeGreaterThan(3);
+  expect((await read.boundingBox())!.width).toBeGreaterThan(readWidth);
+  await views.getByRole("tab", { name: "Split" }).click();
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "false",
+  );
+  expect((await read.boundingBox())!.width).toBeCloseTo(readWidth, 0);
 });
 
 test("Guided keeps review writing and its drawer together on the right", async ({
@@ -1387,7 +1329,7 @@ test("Guided keeps review writing and its drawer together on the right", async (
   await expect(writing.locator("[data-review-stage-title]")).toHaveCount(0);
   await expect(
     titlebar.getByRole("tablist", { name: "Workspace view mode" }),
-  ).toHaveCount(0);
+  ).toBeVisible();
   await expect(page.locator('[data-sidebar-section="sessions"]')).toBeHidden();
   await expect(page.locator('[data-chat-display="Workspace"]')).toHaveCount(0);
 
@@ -1651,7 +1593,7 @@ for (const theme of ["light", "dark"]) {
       page.locator("[data-workspace-layout-animating]"),
     ).toHaveAttribute("data-workspace-layout-animating", "false");
     await expect(drawer.locator('[data-chat-display="Workspace"]')).toHaveCount(
-      1,
+      0,
     );
   });
 }

@@ -1714,7 +1714,7 @@ export function PdfPreview({
 
   const commentTarget = useActionTarget(
     () => previewContainerRef.current,
-    activeFile?.id ?? "",
+    reviewer ? pdfDocumentPath : (activeFile?.id ?? ""),
   );
   const commentTool = pdfToolbarActions.find(
     (action) => action.id === "comment",
@@ -2843,9 +2843,7 @@ export function PdfPreview({
                     layoutAnimating={layoutAnimating}
                     rootFileId={rootId}
                     isolatedSelection={isolatedSnapshot}
-                    documentReloadRevision={
-                      sourceSyncDisabled ? pdfRevision : 0
-                    }
+                    documentReloadRevision={isolatedSnapshot ? pdfRevision : 0}
                     isActive={isActive}
                     searchAvailable={!editorVisible}
                     infoBarProjectKey={

@@ -408,12 +408,14 @@ for (const theme of ["modern", "classic"]) {
 
       await page.getByRole("tab", { name: "Freeform", exact: true }).click();
       await page.locator('[data-sidebar-file-id="notes.md"]').click();
-      for (const mode of ["Editor", "Split"]) {
+      for (const mode of ["Review", "Split"]) {
         await page
           .getByRole("tablist", { name: "Workspace view mode" })
           .getByRole("tab", { name: mode, exact: true })
           .click();
-        const freeformScope = page.locator('[data-workspace-column="editor"]');
+        const freeformScope = page.locator(
+          '[data-reviewer-workspace="writing"]',
+        );
         const freeformEditor = await editorSurface(freeformScope);
         await expect(freeformEditor.locator(".cm-content")).toHaveAttribute(
           "contenteditable",

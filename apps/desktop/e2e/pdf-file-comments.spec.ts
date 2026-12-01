@@ -174,6 +174,11 @@ for (const theme of ["modern", "classic"]) {
       ).toHaveCSS("--highlight-stroke", "#32aa7a");
 
       await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+      await page.locator('[data-sidebar-file-id="notes.md"]').click();
+      const writing = page.locator('[data-reviewer-workspace="writing"]');
+      await expect(writing.locator(".cm-content")).toContainText(
+        "Supporting notes",
+      );
       await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
       await expect(card).toHaveCount(0);
       await selectPdfText(page, passage, passage);
@@ -193,6 +198,9 @@ for (const theme of ["modern", "classic"]) {
       await card.getByRole("button", { name: "Save comment" }).click();
       await expect(card).toContainText(
         "Check this result against the supplement.",
+      );
+      await expect(writing.locator(".cm-content")).toContainText(
+        "Supporting notes",
       );
       await expect(card.locator(".cm-inlineCommentCard")).toHaveCSS(
         "background-color",
