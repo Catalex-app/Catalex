@@ -313,9 +313,7 @@ try {
     path: path.join(output, "choose-review-files.png"),
   });
   await reviewFiles.getByRole("combobox", { name: "Add file" }).click();
-  await reviewer
-    .getByRole("option", { name: "paper.pdf", exact: true })
-    .click();
+  await reviewer.getByRole("option", { name: /paper\.pdf/ }).click();
   await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
   await reviewFiles.waitFor({ state: "hidden" });
   await paperVisible(reviewer);
@@ -683,6 +681,17 @@ try {
   const reviewerHome = await reviewer
     .getByRole("button", { name: "Close project", exact: true })
     .boundingBox();
+  const reviewerTitlebar = await reviewer
+    .locator("[data-workspace-titlebar]")
+    .boundingBox();
+  assert.ok(
+    Math.abs(
+      reviewerHome.x +
+        reviewerHome.width -
+        reviewerTitlebar.x -
+        reviewerTitlebar.width,
+    ) <= 1,
+  );
   main = await newAuthorWindow(reviewer);
   await main.getByTestId("welcome-new-project-trigger").click();
   await main
@@ -703,7 +712,12 @@ try {
     exact: true,
   });
   await authorHomeControl.waitFor({ state: "visible" });
-  assert.deepEqual(await authorHomeControl.boundingBox(), reviewerHome);
+  const authorHome = await authorHomeControl.boundingBox();
+  assert.ok(authorHome.x < reviewerHome.x);
+  assert.deepEqual(
+    [authorHome.y, authorHome.width, authorHome.height],
+    [reviewerHome.y, reviewerHome.width, reviewerHome.height],
+  );
   await assertCollision(main);
   await authorHomeControl.click();
   await main
@@ -1008,23 +1022,19 @@ try {
   const reference = treeItem(reviewer, "file", "reference.pdf");
   await reference.click();
   await expect(reference).toHaveAttribute("aria-current", "true");
-  await expect(treeItem(reviewer, "file", "paper.pdf")).not.toHaveAttribute(
+  await expect(treeItem(reviewer, "file", "paper.pdf")).toHaveAttribute(
     "aria-current",
     "true",
   );
   await expect(
-    reviewer
-      .locator("[data-editor-file-tab-list]")
-      .getByRole("button", { name: "reference.pdf", exact: true }),
-  ).toBeVisible();
+    reviewer.getByRole("combobox", { name: "Writing file" }),
+  ).toHaveText("reference.pdf");
   await renameTreeItem(reviewer, reference, "renamed-reference.pdf");
   const renamedReference = treeItem(reviewer, "file", "renamed-reference.pdf");
   await expect(renamedReference).toHaveAttribute("aria-current", "true");
   await expect(
-    reviewer
-      .locator("[data-editor-file-tab-list]")
-      .getByRole("button", { name: "renamed-reference.pdf", exact: true }),
-  ).toBeVisible();
+    reviewer.getByRole("combobox", { name: "Writing file" }),
+  ).toHaveText("renamed-reference.pdf");
   await fs.access(path.join(source, "renamed-reference.pdf"));
   await trashTreeItem(reviewer, renamedReference);
   await assert.rejects(fs.access(path.join(source, "renamed-reference.pdf")), {
@@ -1039,10 +1049,17 @@ try {
   const writingPane = () =>
     reviewer.locator('[data-reviewer-workspace="writing"]');
   const notesEditor = () => writingPane().locator(".cm-content");
-  const notesTab = () =>
-    reviewer
-      .locator("[data-editor-file-tab-list]")
-      .getByRole("button", { name: "notes.md", exact: true });
+  const notesDirty = () =>
+    reviewer.evaluate(async () => {
+      const specifier = performance
+        .getEntriesByType("resource")
+        .map((entry) => entry.name)
+        .find((name) => /\/stores\/document-store\.ts(?:\?|$)/.test(name));
+      const { useDocumentStore } = await import(specifier);
+      return useDocumentStore
+        .getState()
+        .files.find((file) => file.id === "notes.md")?.isDirty;
+    });
   const selectNotes = () =>
     reviewer
       .getByRole("complementary", { name: "Review sidebar" })
@@ -1057,7 +1074,7 @@ try {
   assert.equal(await notesEditor().getAttribute("contenteditable"), "true");
   const manualText = "Reviewer manual checkpoint";
   await notesEditor().fill(manualText);
-  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await expect.poll(notesDirty).toBe(true);
   await reviewer.screenshot({ path: path.join(output, "freeform-dirty.png") });
   await notesEditor().press(
     process.platform === "darwin" ? "Meta+s" : "Control+s",
@@ -1088,7 +1105,7 @@ try {
   await fs.writeFile(notesPath, externalText);
   const conflict = writingPane().locator('[data-external-file-review="true"]');
   await conflict.getByText("File changed on disk", { exact: true }).waitFor();
-  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await expect.poll(notesDirty).toBe(true);
   const failedSave = await reviewer.evaluate(async () => {
     const specifier = performance
       .getEntriesByType("resource")
@@ -1116,15 +1133,12 @@ try {
   let expectedNotes = "Reviewer autosave";
   await notesEditor().fill(expectedNotes);
   await expect.poll(() => fs.readFile(notesPath, "utf8")).toBe(expectedNotes);
-  await notesTab().filter({ hasText: /\*/ }).waitFor({ state: "detached" });
+  await expect.poll(notesDirty).toBe(false);
 
   const beforeReload = await nativeWindows();
   await reviewer.reload();
   await ready(reviewer);
-  await reviewer
-    .locator("[data-workspace-titlebar]")
-    .getByRole("button", { name: "paper.pdf", exact: true })
-    .waitFor();
+  await reviewer.getByRole("combobox", { name: "Viewed file" }).waitFor();
   assert.deepEqual(await nativeWindows(), beforeReload);
   await reviewer
     .getByRole("tab", { name: "Freeform", selected: true })
@@ -1148,7 +1162,7 @@ try {
     .getByRole("combobox", { name: "Viewed file", exact: true })
     .click();
   await reviewer
-    .getByRole("option", { name: "paper.pdf", exact: true })
+    .getByRole("option", { name: /paper\.pdf/ })
     .waitFor({ state: "visible" });
   assert.equal(
     await reviewer
@@ -1165,11 +1179,16 @@ try {
     (await rpc(reviewer, "desktop:reviewer:context")).project.review.files,
     ["paper.pdf"],
   );
-  await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await expect(
+    reviewer.getByRole("tab", { name: "Freeform", selected: true }),
+  ).toBeVisible();
+  await expect(
+    reviewer.getByRole("combobox", { name: "Writing file" }),
+  ).toHaveText("supplement.pdf");
   await selectNotes();
   expectedNotes = "Reviewer project close flush";
   await notesEditor().fill(expectedNotes);
-  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await expect.poll(notesDirty).toBe(true);
   await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
   const beforeHome = await nativeWindows();
   assert.notEqual(await fs.readFile(notesPath, "utf8"), expectedNotes);
@@ -1188,7 +1207,7 @@ try {
     "Home must preserve the application's recovery scope",
   );
   reviewer = await openReviewer(welcome);
-  await paperVisible(reviewer, "supplement.pdf");
+  await paperVisible(reviewer);
   assert.deepEqual(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
     firstContext.project.review,
@@ -1232,7 +1251,7 @@ try {
   await selectNotes();
   expectedNotes = "Reviewer window quit flush";
   await notesEditor().fill(expectedNotes);
-  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await expect.poll(notesDirty).toBe(true);
   await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
   assert.notEqual(await fs.readFile(notesPath, "utf8"), expectedNotes);
   await app.close();
@@ -1240,7 +1259,7 @@ try {
   main = await launch();
   welcome = main;
   reviewer = await openReviewer(main);
-  await paperVisible(reviewer, "supplement.pdf");
+  await paperVisible(reviewer);
   main = await newAuthorWindow(reviewer);
   assert.deepEqual(
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
@@ -1349,7 +1368,7 @@ try {
   app = null;
   const resetWindow = await launch();
   reviewer = await openReviewer(resetWindow);
-  await paperVisible(reviewer, "supplement.pdf");
+  await paperVisible(reviewer);
   await reviewer.locator(".mupdf-text-layer").first().waitFor();
   assert.deepEqual(
     await reviewComments(),
@@ -1384,9 +1403,7 @@ try {
     0,
   );
   await reviewer.getByRole("combobox", { name: "Viewed file" }).click();
-  await reviewer
-    .getByRole("option", { name: "paper.pdf", exact: true })
-    .click();
+  await reviewer.getByRole("option", { name: /paper\.pdf/ }).click();
   await reviewer
     .getByRole("button", {
       name: /Show human comment: Check the revised abstract/,

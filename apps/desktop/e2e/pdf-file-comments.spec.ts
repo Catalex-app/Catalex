@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
 async function openStandalonePdf(page: Page) {
@@ -35,7 +35,7 @@ async function openStandalonePdf(page: Page) {
 }
 
 async function selectPdfText(
-  page: Page,
+  page: Page | Locator,
   passage: string,
   selectedText?: string,
 ) {
@@ -331,9 +331,7 @@ for (const theme of ["modern", "classic"]) {
       await capture("reviewer-assistant-source");
 
       await viewed.click();
-      await page
-        .getByRole("option", { name: "supplement.pdf", exact: true })
-        .click();
+      await page.getByRole("option", { name: /supplement\.pdf/ }).click();
       await expect(temporary).toHaveCount(0);
       const unlocated = messages.getByRole("button", {
         name: "Show reference 2",
@@ -349,6 +347,136 @@ for (const theme of ["modern", "classic"]) {
     });
   }
 }
+
+test("Reviewer keeps both PDFs live and scopes selections and comments to each file", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace");
+  const read = page.locator('[data-panel-id="reviewer-file"]');
+  const write = page.locator('[data-panel-id="reviewer-discussion"]');
+  const passage = "Your abstract here.";
+  const layer = (pane: Locator) =>
+    pane.locator(".mupdf-text-layer text").filter({ hasText: passage }).first();
+  await expect(layer(read)).toBeVisible();
+  const original = await page.evaluate(async () => {
+    const docPath = "/src/renderer/stores/document-store.ts";
+    const cachePath = "/src/renderer/lib/mupdf/pdf-doc-cache.ts";
+    const { useDocumentStore } = await import(docPath);
+    const { getCachedDocument } = await import(cachePath);
+    const state = useDocumentStore.getState();
+    const paper = state.files.find((file: any) => file.id === "paper.pdf");
+    const bytes = new Uint8Array(
+      await (await fetch("/examples/paper-standard/main.pdf")).arrayBuffer(),
+    );
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke.bind(host);
+    const pdfs = Array.from(
+      { length: 7 },
+      (_, index) => `working-${index + 1}.pdf`,
+    );
+    host.invoke = (command: string, args: any, ...rest: any[]) => {
+      const index = pdfs.indexOf(args?.path?.split("/").at(-1));
+      if (command === "plugin:fs|read_file" && index !== -1) {
+        const distinct = new Uint8Array(bytes.length + index + 1);
+        distinct.set(bytes);
+        distinct.fill(32, bytes.length);
+        return Promise.resolve(distinct);
+      }
+      return invoke(command, args, ...rest);
+    };
+    const files = pdfs.map((name) => ({
+      ...paper,
+      id: name,
+      name,
+      relativePath: name,
+      absolutePath: `${state.projectRoot}/${name}`,
+    }));
+    const image = {
+      ...files[0],
+      id: "figure.svg",
+      name: "figure.svg",
+      relativePath: "figure.svg",
+      type: "image",
+      dataUrl:
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='40'%3E%3Crect width='60' height='40' fill='navy'/%3E%3C/svg%3E",
+    };
+    useDocumentStore.setState({ files: [...state.files, ...files, image] });
+    const inspect = {
+      paperId: () => getCachedDocument(bytes)?.docId,
+      rightId: (index: number) => {
+        const data = new Uint8Array(bytes.length + index);
+        data.set(bytes);
+        data.fill(32, bytes.length);
+        return getCachedDocument(data)?.docId;
+      },
+    };
+    (window as any).dualPdf = inspect;
+    return inspect.paperId();
+  });
+  expect(original).toBeDefined();
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  const switcher = page.getByRole("combobox", { name: "Writing file" });
+  const open = async (name: string) => {
+    await switcher.click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  await open("figure.svg");
+  const image = write.getByRole("img", { name: "figure.svg" });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate((element) => (element as HTMLImageElement).naturalWidth),
+    )
+    .toBe(60);
+  for (let index = 1; index <= 7; index++) {
+    await open(`working-${index}.pdf`);
+    await expect(layer(write)).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (index) => !!(window as any).dualPdf.rightId(index),
+          index,
+        ),
+      )
+      .toBe(true);
+  }
+  expect(await page.evaluate(() => (window as any).dualPdf.paperId())).toBe(
+    original,
+  );
+  await expect(layer(read)).toBeVisible();
+  await expect(layer(write)).toBeVisible();
+
+  const selection = () =>
+    page.evaluate(async () => {
+      const path = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(path);
+      const state = useDocumentStore.getState();
+      return {
+        pdf: state.pdfSelectionContext?.pdf?.documentPath,
+        comment: state.commentSelectionContext?.filePath,
+      };
+    });
+  for (const [pane, other, path, note] of [
+    [read, write, "paper.pdf", "Left note"],
+    [write, read, "working-7.pdf", "Right note"],
+  ] as const) {
+    await selectPdfText(pane, passage);
+    await expect.poll(async () => (await selection()).pdf).toBe(path);
+    await saveSelectedPdfComment(page, note);
+    await expect(
+      pane.getByTestId("pdf-scroll-container").getByText(note, { exact: true }),
+    ).toBeVisible();
+    await expect(other.getByText(note, { exact: true })).toHaveCount(0);
+    const highlight = pane.locator("[data-pdf-comment-highlight]").first();
+    await highlight.evaluate((element) => (element as HTMLElement).click());
+    await expect.poll(async () => (await selection()).comment).toBe(path);
+  }
+  await selectPdfText(read, passage);
+  await expect.poll(async () => (await selection()).pdf).toBe("paper.pdf");
+  await expect.poll(async () => (await selection()).comment).toBeUndefined();
+});
 
 test("a standalone PDF highlight can be resized and retains color when its note is removed", async ({
   page,

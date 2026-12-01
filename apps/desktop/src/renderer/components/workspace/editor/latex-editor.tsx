@@ -95,6 +95,7 @@ import {
 import { useFileCompileDiagnostics } from "@/hooks/use-file-compile-diagnostics";
 import type { PromptDiagnostic } from "@/lib/prompt-library";
 import { FilePreview } from "./file-preview";
+import { useFileDecisionShortcut } from "./agent-file-review";
 import {
   type ConflictFile,
   type ConflictOverview,
@@ -248,6 +249,7 @@ import { documentLinter } from "./document-linter";
 import {
   PdfPreview,
   type PdfLayoutTarget,
+  type ReviewerPdfControls,
 } from "@/components/workspace/preview/pdf-preview";
 import type { PdfReadingAnchorControl } from "@/components/workspace/preview/pdf-reading-anchor";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
@@ -702,6 +704,9 @@ interface LatexEditorProps {
   fileConflict?: ConflictFile | null;
   currentConflictContent?: ReactNode;
   agentFileReviewContent?: ReactNode;
+  reviewer?: ReviewerPdfControls & {
+    textDecisionShortcut?: (target: EventTarget | null) => boolean;
+  };
   useGlobalToolbar?: boolean;
   globalToolbarTarget?: HTMLElement | null;
   reviewToolbarTarget?: HTMLElement | null;
@@ -784,6 +789,7 @@ export function LatexEditor({
   fileConflict = null,
   currentConflictContent,
   agentFileReviewContent,
+  reviewer,
   useGlobalToolbar = false,
   globalToolbarTarget = null,
   reviewToolbarTarget = null,
@@ -5064,6 +5070,14 @@ export function LatexEditor({
 
   const isWholeFileReview =
     !!activeFileChange && (activeFileChange.binary || !isTextFile);
+  useFileDecisionShortcut(
+    !!reviewer?.textDecisionShortcut &&
+      !!activeFileChange &&
+      !isWholeFileReview &&
+      !isReviewApplying,
+    (accept) => (accept ? handleKeepAllRef : handleUndoAllRef).current(),
+    reviewer?.textDecisionShortcut,
+  );
   const isPdf = activeFile?.type === "pdf";
   const isImage = activeFile?.type === "image";
   const isFilePreview = !isTextFile && !isPdf && !!activeFile;
@@ -5634,6 +5648,7 @@ export function LatexEditor({
                 file={activeFile}
                 aiEnabled={selectionAiEnabled}
                 pdfAnchorRef={pdfAnchorRef}
+                reviewer={reviewer}
               />
             )}
           {/* Image content */}
@@ -5844,8 +5859,10 @@ function InlinePdfContent({
   layoutAnimating,
   layoutTarget,
   pdfAnchorRef,
+  reviewer,
 }: {
   file: ProjectFile;
+  reviewer?: ReviewerPdfControls;
   aiEnabled: boolean;
   layoutAnimating: boolean;
   layoutTarget?: PdfLayoutTarget;
@@ -5879,6 +5896,7 @@ function InlinePdfContent({
           layoutAnimating={layoutAnimating}
           layoutTarget={layoutTarget}
           aiEnabled={aiEnabled}
+          reviewer={reviewer}
           standalonePdfData={pdfData}
           standaloneRootFileId={file.id}
           panelReadingAnchorRef={pdfAnchorRef}

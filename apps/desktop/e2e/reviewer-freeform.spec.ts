@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { resolve } from "node:path";
 import type {
   AgentWorkspaceChange,
@@ -144,6 +144,75 @@ for (const theme of ["light", "dark"] as const) {
       ).getByText("2", { exact: true }),
     ).toBeVisible();
   });
+
+  test(`Files list tints selected and hovered reviewed rows in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (appearance) => localStorage.setItem("theme", appearance),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-ui-theme",
+      "modern",
+    );
+    await page.getByRole("combobox", { name: "Viewed file" }).click();
+    await page.getByRole("option", { name: "Configure files" }).click();
+    const dialog = page.getByRole("dialog", { name: "Files to Review" });
+    await dialog.getByRole("combobox", { name: "Add file" }).click();
+    await page
+      .getByRole("option", { name: "supplement.pdf", exact: true })
+      .click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    const paper = page.locator('[data-sidebar-file-id="paper.pdf"]');
+    const supplement = page.locator('[data-sidebar-file-id="supplement.pdf"]');
+    const notes = page.locator('[data-sidebar-file-id="notes.md"]');
+    await notes.click();
+    await expect(paper).toHaveAttribute("aria-current", "true");
+    await expect(supplement).not.toHaveAttribute("aria-current", "true");
+    await expect(notes).toHaveClass(/\bbg-sidebar-accent\b/);
+
+    const [selected, edge, hovered] = await page.evaluate(
+      (color) => {
+        const sample = document.createElement("span");
+        document.body.append(sample);
+        const colors = [10, 28, 6].map((alpha) => {
+          sample.style.color = `color-mix(in srgb, ${color} ${alpha}%, transparent)`;
+          return getComputedStyle(sample).color;
+        });
+        sample.remove();
+        return colors;
+      },
+      theme === "light" ? "#0369a1" : "#38bdf8",
+    );
+    const paint = (row: Locator, property: string) =>
+      row.evaluate(
+        (element, property) =>
+          getComputedStyle(element, "::before").getPropertyValue(property),
+        property,
+      );
+    expect(await paint(notes, "background-color")).not.toBe(selected);
+    expect(await paint(paper, "border-radius")).toBe(
+      await paint(notes, "border-radius"),
+    );
+    await paper.hover();
+    await expect.poll(() => paint(paper, "background-color")).toBe(selected);
+    await expect.poll(() => paint(paper, "border-top-color")).toBe(edge);
+    expect(await paint(paper, "border-top-width")).toBe("1px");
+    await supplement.hover();
+    await expect
+      .poll(() => paint(supplement, "background-color"))
+      .toBe(hovered);
+    await expect.poll(() => paint(paper, "background-color")).toBe(selected);
+    await page.screenshot({
+      path: resolve("../../output/worker-reports/508", `files-${theme}.png`),
+      animations: "disabled",
+    });
+  });
 }
 
 test("Freeform uses Author permissions, reviews draft files in their slots, and sends review notices once", async ({
@@ -177,6 +246,9 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
     const { useProposedChangesStore } = await load(
       "stores/proposed-changes-store",
     );
+    const { useAgentReviewQueueStore } = await load(
+      "stores/agent-review-queue-store",
+    );
     const { emit } = await load("lib/desktop/event");
     const { useSettingsStore } = await load("stores/settings-store");
     useSettingsStore.getState().setProviderEnabled("claude", true);
@@ -189,6 +261,7 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
       ["notes.md", "# Original notes\n"],
       ["appendix.md", "# Original appendix\n"],
       ["paper.pdf", "original PDF"],
+      ["proofs.pdf", "original proofs"],
     ]);
     const reports: { prompt: string; permission: string; mode: string }[] = [];
     let reviewed: [string, string][] = [["paper.pdf", "one"]];
@@ -313,6 +386,13 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
             settling: tab.isSettling,
           })),
         originals: () => Object.fromEntries(originals),
+        settled: () =>
+          !useAgentReviewQueueStore
+            .getState()
+            .entries.some(
+              (entry: { session: AgentWorkspaceSession }) =>
+                entry.session.projectRoot === source,
+            ),
         send: async (
           file: string,
           fingerprint: string,
@@ -352,6 +432,9 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
     failSend = false,
     extra?: string,
   ) => {
+    await expect
+      .poll(() => page.evaluate(() => (window as any).draftTest.settled()))
+      .toBe(true);
     const count = await page.evaluate(
       () => (window as any).draftTest.reports.length,
     );
@@ -420,6 +503,20 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
   await send("", "two", false, "supplement.pdf");
   expect((await reports()).at(-1).prompt).not.toContain("[Files under review");
 
+  await send("proofs.pdf", "two", false, "supplement.pdf");
+  await openDraft();
+  await expect(
+    write.getByRole("button", { name: "Accept", exact: true }),
+  ).toBeVisible();
+  await expect(
+    read.getByRole("button", { name: "Accept", exact: true }),
+  ).toHaveCount(0);
+  await write.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Review draft/ })).toHaveCount(
+    0,
+  );
+  expect((await contents())["proofs.pdf"]).toBe("original proofs");
+
   await permission.click();
   await writing.getByRole("button", { name: "Auto-apply" }).click();
   await page.keyboard.press("Escape");
@@ -445,4 +542,45 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
   await expect(page.getByRole("button", { name: /Review draft/ })).toHaveCount(
     0,
   );
+});
+
+test("whole-file shortcuts follow Reviewer pane focus and default to the right", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace");
+  await page.locator('[data-sidebar-file-id="proofs.pdf"]').click();
+  await page.getByRole("combobox", { name: "Writing file" }).waitFor();
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/proposed-changes-store.ts";
+    const { useProposedChangesStore } = await import(path);
+    const decisions: string[] = [];
+    (window as any).paneDecisions = decisions;
+    useProposedChangesStore.setState({
+      changes: ["paper.pdf", "proofs.pdf"].map((filePath) => ({
+        id: filePath,
+        filePath,
+        absolutePath: `/tmp/reviewer-workspace-harness/${filePath}`,
+        oldContent: "",
+        newContent: "",
+        binary: true,
+        toolName: "Edit",
+        timestamp: 0,
+      })),
+      undoChange: async (id: string) => {
+        decisions.push(id);
+      },
+    });
+  });
+  const decision = (id: string) =>
+    page
+      .locator(`[data-panel-id="${id}"]`)
+      .getByRole("button", { name: "Reject", exact: true });
+  await expect(decision("reviewer-discussion")).toBeVisible();
+  await decision("reviewer-file").focus();
+  await page.keyboard.press("ControlOrMeta+n");
+  const decisions = () => page.evaluate(() => (window as any).paneDecisions);
+  await expect.poll(decisions).toEqual(["paper.pdf"]);
+  await page.getByRole("tab", { name: "Split", exact: true }).focus();
+  await page.keyboard.press("ControlOrMeta+n");
+  await expect.poll(decisions).toEqual(["paper.pdf", "proofs.pdf"]);
 });

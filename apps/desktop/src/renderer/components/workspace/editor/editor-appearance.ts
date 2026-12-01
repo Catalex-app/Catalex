@@ -796,6 +796,11 @@ const EDITOR_COLOR_SCHEME_PALETTES: Record<
   },
 };
 
+export const oceanKeywordColors = {
+  light: EDITOR_COLOR_SCHEME_PALETTES.ocean.light.keyword,
+  dark: EDITOR_COLOR_SCHEME_PALETTES.ocean.dark.keyword,
+};
+
 function createEditorSyntaxHighlightStyle(
   scheme: Exclude<EditorColorScheme, "default">,
   theme: EditorResolvedTheme,

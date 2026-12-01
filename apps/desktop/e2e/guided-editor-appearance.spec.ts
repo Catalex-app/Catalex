@@ -419,7 +419,7 @@ for (const theme of ["modern", "classic"]) {
         const freeformEditor = await editorSurface(freeformScope);
         await expect(freeformEditor.locator(".cm-content")).toHaveAttribute(
           "contenteditable",
-          "false",
+          "true",
         );
         await compare(freeformEditor);
       }

@@ -44,16 +44,53 @@ function AssetPane({
   );
 }
 
+export function useFileDecisionShortcut(
+  enabled: boolean,
+  decide: (accept: boolean) => void,
+  shouldHandle?: (target: EventTarget | null) => boolean,
+) {
+  useEffect(() => {
+    if (!enabled) return;
+    const handle = (event: KeyboardEvent) => {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.repeat
+      )
+        return;
+      if (
+        (event.target instanceof Element &&
+          event.target.closest(
+            'input, textarea, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]',
+          )) ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
+      )
+        return;
+      if (shouldHandle && !shouldHandle(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key !== "n" && key !== "y") return;
+      event.preventDefault();
+      event.stopPropagation();
+      void decide(key === "y");
+    };
+    window.addEventListener("keydown", handle, true);
+    return () => window.removeEventListener("keydown", handle, true);
+  }, [enabled, decide, shouldHandle]);
+}
+
 /** Whole-file decisions use the same atomic draft transaction as text edits. */
 export function AgentFileReview({
   file,
   change,
   viewer,
   children,
+  shouldHandleShortcut,
 }: {
   file: ProjectFile | null;
   change: ProposedChange | null;
   viewer?: ReactNode;
+  shouldHandleShortcut?: (target: EventTarget | null) => boolean;
   children?: (panes: { current: ReactNode; incoming: ReactNode }) => ReactNode;
 }) {
   const review = useProposedChangesStore((s) => s.workspaceReview);
@@ -77,33 +114,11 @@ export function AgentFileReview({
       setPending(false);
     }
   };
-  useEffect(() => {
-    if (!change || pending || review?.isApplying) return;
-    const handle = (event: KeyboardEvent) => {
-      if (
-        !(event.metaKey || event.ctrlKey) ||
-        event.altKey ||
-        event.shiftKey ||
-        event.repeat
-      )
-        return;
-      if (
-        (event.target instanceof Element &&
-          event.target.closest(
-            'input, textarea, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]',
-          )) ||
-        document.querySelector('[role="dialog"], [role="alertdialog"]')
-      )
-        return;
-      const key = event.key.toLowerCase();
-      if (key !== "n" && key !== "y") return;
-      event.preventDefault();
-      event.stopPropagation();
-      void decide(key === "y");
-    };
-    window.addEventListener("keydown", handle, true);
-    return () => window.removeEventListener("keydown", handle, true);
-  }, [change, pending, review?.isApplying, decide]);
+  useFileDecisionShortcut(
+    !!change && !pending && !review?.isApplying,
+    decide,
+    shouldHandleShortcut,
+  );
   const currentPath =
     change?.sourceAbsolutePath ??
     `${review?.session.projectRoot}/${change?.oldFilePath ?? change?.filePath}`;

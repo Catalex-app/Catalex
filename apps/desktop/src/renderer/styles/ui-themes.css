@@ -141,6 +141,25 @@
   border-right-width: 0;
 }
 
+[data-sidebar-reviewed-file] {
+  --review-row-color: var(--review-light);
+  --review-row-fill: color-mix(in srgb, var(--review-row-color) 6%, transparent);
+
+  &[aria-current="true"] {
+    --review-row-fill: color-mix(in srgb, var(--review-row-color) 10%, transparent);
+    --review-row-edge: color-mix(in srgb, var(--review-row-color) 28%, transparent);
+  }
+}
+
+:root.dark [data-sidebar-reviewed-file] {
+  --review-row-color: var(--review-dark);
+}
+
+:root:not([data-ui-theme="modern"]) [data-sidebar-reviewed-file]:is(:hover, [aria-current="true"]) {
+  background-color: var(--review-row-fill);
+  box-shadow: inset 0 0 0 1px var(--review-row-edge, transparent);
+}
+
 :root[data-ui-theme="modern"] [data-project-sidebar] [data-sidebar-row] {
   position: relative;
   isolation: isolate;
@@ -175,6 +194,13 @@
 
   &.bg-emerald-100 { --sidebar-row-fill: var(--color-emerald-100); }
   &.bg-violet-100 { --sidebar-row-fill: var(--color-violet-100); }
+
+  &[data-sidebar-reviewed-file]:is(:hover, [data-state="open"], [aria-current="true"]) {
+    --sidebar-row-fill: var(--review-row-fill);
+  }
+  &[data-sidebar-reviewed-file][aria-current="true"] {
+    --sidebar-row-edge: var(--review-row-edge);
+  }
 
   /* The row supplies the fill and edge. Child controls keep their focus rings. */
   & :is([data-outline-line], .hover\:bg-sidebar-accent:hover:not([data-outline-disclosure])) {

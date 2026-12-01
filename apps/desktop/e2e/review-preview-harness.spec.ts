@@ -118,7 +118,7 @@ for (const kind of ["markdown", "pdf"] as const) {
 }
 
 for (const mode of ["Guided", "Freeform"] as const) {
-  test(`Reviewer ${mode} opens Markdown, LaTeX and CSV as plain text`, async ({
+  test(`Reviewer opens Markdown, LaTeX and CSV as editable source from ${mode}`, async ({
     page,
   }) => {
     const latex =
@@ -179,10 +179,7 @@ for (const mode of ["Guided", "Freeform"] as const) {
       await files.getByRole("button", { name: file, exact: true }).click();
       await expect(editor).toBeVisible();
       await expect(editor).toContainText(rawText);
-      await expect(editor).toHaveAttribute(
-        "contenteditable",
-        mode === "Freeform" ? "true" : "false",
-      );
+      await expect(editor).toHaveAttribute("contenteditable", "true");
       await expect(page.getByTestId("markdown-preview")).toHaveCount(0);
       await expect(page.getByTestId("csv-table")).toHaveCount(0);
       await expect(source.getByTestId("pdf-scroll-container")).toHaveCount(0);
@@ -191,8 +188,8 @@ for (const mode of ["Guided", "Freeform"] as const) {
         0,
       );
       await expect(
-        page.locator("[data-reviewer-layout-controls]").getByRole("tablist"),
-      ).toHaveCount(0);
+        page.locator("[data-reviewer-layout-controls]").getByRole("tab"),
+      ).toHaveCount(3);
       await expect(
         source.getByRole("button", { name: /show problems/i }),
       ).toHaveCount(0);
@@ -230,7 +227,6 @@ for (const mode of ["Guided", "Freeform"] as const) {
     await files.getByRole("button", { name: "paper.pdf", exact: true }).click();
     await expect(paper.locator("canvas").first()).toBeVisible();
     await expect(paper.locator('[contenteditable="true"]')).toHaveCount(0);
-    if (mode === "Freeform") await expect(editor).toContainText("label,value");
-    else await expect(editor).toHaveCount(0);
+    await expect(editor).toContainText("label,value");
   });
 }

@@ -121,18 +121,10 @@ test("a new review adds and orders its files in one popup", async ({
   await switcher.click();
   const options = page.getByRole("option");
   await expect(options).toHaveText([
-    "paper.pdf",
-    "proofs.pdf",
+    "paper.pdfMain",
+    "proofs.pdf2",
     "Configure files",
   ]);
-  // The main file has its own group above the other files.
-  await expect(
-    page.getByRole("group", { name: "Main file" }).getByRole("option"),
-  ).toHaveText(["paper.pdf"]);
-  await expect(
-    page.getByRole("group", { name: "Other files" }).getByRole("option"),
-  ).toHaveText(["proofs.pdf"]);
-  await expect(page.locator('[data-slot="select-separator"]')).toHaveCount(1);
   await expect(page.getByRole("listbox")).toHaveCSS("opacity", "1");
   await page.screenshot({ path: `${shots}/guided-list.png` });
   await options.filter({ hasText: "proofs.pdf" }).click();
@@ -161,22 +153,26 @@ test("closing the first popup leaves a way back to it", async ({ page }) => {
   await expect(dialog).toBeVisible();
 });
 
-test("supporting material opened from the sidebar stays reachable", async ({
+test("opening supporting material in Guided routes it to the Freeform editor", async ({
   page,
 }) => {
   await open(page);
-  await expect(
-    page.getByRole("dialog", { name: "Files to Review" }),
-  ).toBeHidden();
+  await page.getByRole("tab", { name: "Paper", exact: true }).click();
   await page.locator('[data-sidebar-file-id="notes.md"]').click();
-  const switcher = page.getByRole("combobox", { name: "Viewed file" });
-  await expect(switcher).toContainText("notes.md");
-  await switcher.click();
-  await expect(page.getByRole("option")).toHaveText([
-    "paper.pdf",
+  await expect(
+    page.getByRole("tab", { name: "Freeform", selected: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("tab", { name: "Split", selected: true }),
+  ).toBeVisible();
+  const read = page.getByRole("combobox", { name: "Viewed file" });
+  await expect(read).toContainText("paper.pdf");
+  await expect(page.getByRole("combobox", { name: "Writing file" })).toHaveText(
     "notes.md",
-    "Configure files",
-  ]);
+  );
+  await expect(
+    page.locator('[data-reviewer-workspace="writing"] .cm-content'),
+  ).toHaveAttribute("contenteditable", "true");
 });
 
 test("a long file name is cut short instead of widening the popup", async ({

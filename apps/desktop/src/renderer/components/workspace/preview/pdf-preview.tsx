@@ -9,6 +9,7 @@ import {
 } from "./pdf-file-comments";
 import { PROJECT_COMMENTS_REFRESH_EVENT } from "@/lib/workspace-events";
 import { exportPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
+import { retainPdfDocument } from "@/lib/mupdf/pdf-doc-cache";
 import { pdfSelectionKey, pdfSelectionLabel } from "@/lib/chat-context";
 import { CoalescedScrollTask } from "@/lib/coalesced-scroll-task";
 import { createSourceLineIndex } from "@/lib/source-line-index";
@@ -301,6 +302,11 @@ export function PdfPreview({
   const layoutAnimating = columnLayoutAnimating || !!panelMotion?.animating;
   const sourceSyncDisabled = isolatedSnapshot || !!reviewer;
   const guided = reviewer?.guided ?? false;
+  const scopedSelection = !!reviewer;
+  useLayoutEffect(() => {
+    if (scopedSelection && standalonePdfData)
+      return retainPdfDocument(standalonePdfData);
+  }, [scopedSelection, standalonePdfData]);
   const aiEnabled =
     requestedAiEnabled &&
     !guided &&
@@ -635,6 +641,14 @@ export function PdfPreview({
   );
   const currentRootFile = files.find((file) => file.id === currentRootFileId);
   const pdfDocumentPath = currentRootFile?.relativePath ?? currentRootFileId;
+  const clearPdfSelection = useCallback(() => {
+    const store = useDocumentStore.getState();
+    if (
+      !scopedSelection ||
+      store.pdfSelectionContext?.pdf?.documentPath === pdfDocumentPath
+    )
+      store.setPdfSelectionContext(null);
+  }, [scopedSelection, pdfDocumentPath]);
   const pdfDocumentKind = isStandalonePdf ? "file" : "compiled";
   const agentWorkspaceRoot = useDocumentStore((s) => s.agentWorkspaceRoot);
   const compiledGeneration = useDocumentStore((s) =>
@@ -1067,7 +1081,11 @@ export function PdfPreview({
             selectionEnabled: aiEnabled,
             clearSelection: () => {
               const store = useDocumentStore.getState();
-              if (store.commentSelectionContext)
+              if (
+                store.commentSelectionContext &&
+                (!scopedSelection ||
+                  store.commentSelectionContext.filePath === pdfDocumentPath)
+              )
                 store.setCommentSelectionContext(null);
             },
           }
@@ -1087,6 +1105,8 @@ export function PdfPreview({
       pdfCommentsVisible,
       navigateComment,
       aiEnabled,
+      scopedSelection,
+      pdfDocumentPath,
     ],
   );
   const detectedRootEngine = useMemo(
@@ -1396,7 +1416,7 @@ export function PdfPreview({
           anchor,
         );
       } else {
-        useDocumentStore.getState().setPdfSelectionContext(null);
+        clearPdfSelection();
       }
     },
     [
@@ -1407,6 +1427,7 @@ export function PdfPreview({
       agentWorkspaceRoot,
       pdfFingerprint,
       standalonePdfData,
+      clearPdfSelection,
     ],
   );
 
@@ -1693,7 +1714,7 @@ export function PdfPreview({
       const sel = pdfSelection;
       setPdfSelection(null);
       sel.clear();
-      if (fileComment) document.setPdfSelectionContext(null);
+      if (fileComment) clearPdfSelection();
     },
     [
       pdfSelection,
@@ -1705,6 +1726,7 @@ export function PdfPreview({
       currentRootFileId,
       setProjectComments,
       commentsLoaded,
+      clearPdfSelection,
       activeFile?.relativePath,
       commentScope,
       projectRoot,
@@ -1735,11 +1757,11 @@ export function PdfPreview({
     (reason?: "outside" | "escape") => {
       if (reason !== "outside") {
         pdfSelection?.clear();
-        useDocumentStore.getState().setPdfSelectionContext(null);
+        clearPdfSelection();
       }
       setPdfSelection(null);
     },
-    [pdfSelection],
+    [pdfSelection, clearPdfSelection],
   );
 
   const getPdfToolbarAnchor = useCallback(() => {
@@ -2843,6 +2865,7 @@ export function PdfPreview({
                     layoutAnimating={layoutAnimating}
                     rootFileId={rootId}
                     isolatedSelection={isolatedSnapshot}
+                    scopedSelection={scopedSelection}
                     documentReloadRevision={isolatedSnapshot ? pdfRevision : 0}
                     isActive={isActive}
                     searchAvailable={!editorVisible}
@@ -3626,7 +3649,13 @@ export function PdfPreview({
           position={pdfSelection.position}
           getAnchor={getPdfToolbarAnchor}
           contextLabel={pdfContextLabel}
-          selectionContext={guided ? null : pdfSelectionContext}
+          selectionContext={
+            guided ||
+            (scopedSelection &&
+              pdfSelectionContext?.pdf?.documentPath !== pdfDocumentPath)
+              ? null
+              : pdfSelectionContext
+          }
           actions={pdfToolbarActions}
           aiEnabled={aiEnabled}
           commentColorsDisabled={commentTool?.disabled}

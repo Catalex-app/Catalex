@@ -438,7 +438,6 @@ export interface AuthorChatComposerProps {
   isOpen?: boolean;
   isExpanded?: boolean;
   acceptPendingAttachments?: boolean;
-  onOpenFile?: (id: string) => void;
 }
 export function ChatComposer(
   props: AuthorChatComposerProps | { controller: ControlledChatComposerProps },
@@ -453,7 +452,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   isOpen,
   isExpanded,
   acceptPendingAttachments = true,
-  onOpenFile,
 }) => {
   const isCollapsed = !isOpen && !isExpanded;
   const renderErrorPreview = useContext(ComposerErrorPreviewContext);
@@ -1762,13 +1760,13 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         const file = files.find(
           (file) => file.relativePath === context.filePath,
         );
-        if (file) (onOpenFile ?? setActiveFile)(file.id);
+        if (file) setActiveFile(file.id);
         return;
       }
       const target = resolveSelectionContextTarget(context, files);
       if (!target) return;
       if (target.fileId !== activeFileId) {
-        (onOpenFile ?? setActiveFile)(target.fileId);
+        setActiveFile(target.fileId);
       }
       setSelectionPreviewRange(null);
       setSelectionRange({ start: target.start, end: target.end });
@@ -1777,7 +1775,6 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     [
       activeFileId,
       files,
-      onOpenFile,
       requestJumpToSelectionRange,
       setActiveFile,
       setSelectionPreviewRange,

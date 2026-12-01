@@ -49,14 +49,12 @@ export const WORKSPACE_FILE_SWITCHER_CLASS_NAME =
 export function WorkspaceFileTabs({
   files,
   activeFileId,
-  secondaryActiveFileId,
   openFileIds,
   onSelectFile,
   onCloseFile,
 }: {
   files: readonly FileListEntry[];
   activeFileId: string;
-  secondaryActiveFileId?: string;
   openFileIds: readonly string[];
   onSelectFile: (fileId: string) => void;
   onCloseFile: (fileId: string) => void;
@@ -141,8 +139,7 @@ export function WorkspaceFileTabs({
             className="flex min-w-max items-center gap-1 pr-2"
           >
             {tabs.map((file) => {
-              const isActive =
-                file.id === activeFileId || file.id === secondaryActiveFileId;
+              const isActive = file.id === activeFileId;
               const showClose = tabs.length > 1;
               const TabTypeIcon =
                 file.type === "image"

@@ -37,6 +37,16 @@ async function captureGuidedContext(page: Page, theme: string, state: string) {
   });
 }
 
+async function addReviewedPdf(page: Page, file: string) {
+  await page.getByRole("combobox", { name: "Viewed file" }).click();
+  await page.getByRole("option", { name: "Configure files" }).click();
+  const dialog = page.getByRole("dialog", { name: "Files to Review" });
+  await dialog.getByRole("combobox", { name: "Add file" }).click();
+  await page.getByRole("option", { name: file, exact: true }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
+
 async function enlargeChat(page: Page) {
   const half = page.getByRole("button", { name: "Half", exact: true });
   await expect(half).toHaveAttribute("aria-pressed", "true");
@@ -204,6 +214,7 @@ for (const theme of ["light", "dark"]) {
     });
 
     const viewedFile = page.getByRole("combobox", { name: "Viewed file" });
+    await addReviewedPdf(page, "supplement.pdf");
     await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
     await expect(viewedFile).toContainText("supplement.pdf");
     const excerpt = page
@@ -470,13 +481,7 @@ for (const theme of ["light", "dark"]) {
       theme,
       "/?debug=reviewer-workspace&repeatedReference",
     );
-    await page.getByRole("combobox", { name: "Viewed file" }).click();
-    await page.getByRole("option", { name: "Configure files" }).click();
-    const files = page.getByRole("dialog", { name: "Files to Review" });
-    await files.getByRole("combobox", { name: "Add file" }).click();
-    await page.getByRole("option", { name: "supplement.pdf" }).click();
-    await files.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(files).toBeHidden();
+    await addReviewedPdf(page, "supplement.pdf");
 
     await page
       .getByRole("textbox", { name: "Review point", exact: true })
@@ -505,6 +510,7 @@ for (const theme of ["light", "dark"]) {
       theme,
       "/?debug=reviewer-workspace&freeformReferences",
     );
+    await addReviewedPdf(page, "supplement.pdf");
     await page.getByRole("tab", { name: "Freeform", exact: true }).click();
     await page.locator('[data-sidebar-file-id="notes.md"]').click();
     const writing = page.locator('[data-reviewer-workspace="writing"]');
@@ -1022,18 +1028,19 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   await page.goto("/?debug=reviewer-workspace&demo=all");
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
   const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
-  const notes = sidebar.getByRole("button", { name: "notes.md", exact: true });
   const reading = page.locator('[data-reviewer-workspace="paper"]');
   const stage = page.locator('[data-reviewer-workspace="discussion"]');
   const writing = page.locator('[data-reviewer-workspace="writing"]');
   const reviewSection = page.locator('[data-sidebar-section="review"]');
   const sessions = page.locator('[data-sidebar-section="sessions"]');
   const drawer = page.locator("[data-chat-drawer-panel]");
-  await notes.click();
-  await expect(reading.locator(".cm-content")).toContainText(
-    "Supporting notes",
-  );
-  const leftEditor = await reading.locator(".cm-content").elementHandle();
+  await addReviewedPdf(page, "supplement.pdf");
+  await sidebar
+    .getByRole("button", { name: "supplement.pdf", exact: true })
+    .click();
+  const pdf = reading.getByTestId("pdf-scroll-container");
+  await expect(pdf).toBeVisible();
+  const leftPdf = await pdf.elementHandle();
   const retainedSidebar = await reviewSection.elementHandle();
   const guidedDrawer = await drawer.elementHandle();
 
@@ -1047,9 +1054,7 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   expect(await guidedDrawer!.evaluate((element) => element.isConnected)).toBe(
     false,
   );
-  expect(await leftEditor!.evaluate((element) => element.isConnected)).toBe(
-    true,
-  );
+  expect(await leftPdf!.evaluate((element) => element.isConnected)).toBe(true);
   expect(
     await retainedSidebar!.evaluate((element) => element.isConnected),
   ).toBe(true);
@@ -1061,9 +1066,9 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   expect(await freeformDrawer!.evaluate((element) => element.isConnected)).toBe(
     false,
   );
-  await expect(page.getByRole("combobox", { name: "Viewed file" })).toHaveText(
-    "notes.md",
-  );
+  await expect(
+    page.getByRole("combobox", { name: "Viewed file" }),
+  ).toContainText("supplement.pdf");
   await tab("Freeform").click();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
 });
@@ -1148,66 +1153,69 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
 
   await page.getByRole("tab", { name: "Guided", exact: true }).click();
   await files.getByRole("button", { name: "notes.md", exact: true }).click();
-  await expect(read.locator(".cm-content")).toHaveAttribute(
+  await expect(write.locator(".cm-content")).toHaveAttribute(
     "contenteditable",
-    "false",
+    "true",
   );
-  await expect(read.locator(".cm-content")).toContainText("# Supporting notes");
-  await expect(read.locator(".cm-lineNumbers")).toContainText("3");
-  await expect(read.locator("[data-editor-minimap]")).toBeVisible();
-  await capture("guided-split-text");
-  await read.getByRole("button", { name: "Find", exact: true }).click();
-  const search = read.getByTestId("editor-search-panel");
-  await search
-    .getByRole("textbox", { name: "Search", exact: true })
-    .fill("preview");
-  await expect(search.getByRole("status")).toHaveText("1/1");
-  await expect(
-    search.getByRole("button", { name: "Toggle Replace" }),
-  ).toHaveCount(0);
-  await page.reload();
-  await expect(read.locator(".cm-content")).toContainText("# Supporting notes");
+  await expect(write.locator(".cm-content")).toContainText(
+    "# Supporting notes",
+  );
+  await expect(read.getByTestId("pdf-scroll-container")).toBeVisible();
 });
 
-test("Freeform file tabs open the same slots as sidebar rows", async ({
+test("Reviewer file switches list their pane's files and restore the main paper", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "catalex-reviewer-file:reviewer-project-fixture",
+      "notes.md",
+    );
+  });
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-  const files = page.locator('[data-sidebar-section="files"]');
-  const tabs = page.locator("[data-editor-file-tab]");
+  const read = page.getByRole("combobox", { name: "Viewed file" });
+  const write = page.getByRole("combobox", { name: "Writing file" });
+  const options = page.getByRole("option");
   const writing = page.locator('[data-reviewer-workspace="writing"]');
-  const pdf = page.getByTestId("pdf-scroll-container");
-  await expect(pdf).toBeVisible();
-  await files.getByRole("button", { name: "notes.md", exact: true }).click();
+  const files = page.locator('[data-sidebar-section="files"]');
+  const view = (name: string) => page.getByRole("tab", { name, exact: true });
+  await expect(read).toContainText("paper.pdf");
+  await addReviewedPdf(page, "supplement.pdf");
+  for (const mode of ["Guided", "Freeform"]) {
+    await view(mode).click();
+    await read.click();
+    await expect(options).toHaveText([
+      "paper.pdfMain",
+      "supplement.pdf2",
+      "Configure files",
+    ]);
+    await options.filter({ hasText: "supplement.pdf" }).click();
+    await expect(read).toContainText("supplement.pdf");
+    await files.getByRole("button", { name: "paper.pdf", exact: true }).click();
+    await expect(read).toContainText("paper.pdf");
+  }
+  await write.click();
+  await expect(options).toHaveText(["proofs.pdf", "notes.md", "appendix.md"]);
+  await options.getByText("notes.md").click();
   await expect(writing.locator(".cm-content")).toContainText(
     "Supporting notes",
   );
-  await expect(pdf).toBeVisible();
-  for (const path of ["paper.pdf", "notes.md"]) {
-    await expect(
-      tabs.filter({
-        has: page.getByRole("button", { name: path, exact: true }),
-      }),
-    ).toHaveAttribute("data-active", "true");
+  await expect(writing.locator(".cm-content")).toHaveAttribute(
+    "contenteditable",
+    "true",
+  );
+  await expect(page.locator("[data-editor-file-tab]")).toHaveCount(0);
+  for (const path of ["paper.pdf", "notes.md"])
     await expect(
       files.locator(`[data-sidebar-file-id="${path}"]`),
     ).toHaveAttribute("aria-current", "true");
-  }
+  await view("Review").click();
+  await expect(read).toBeHidden();
   await files
     .getByRole("button", { name: "supplement.pdf", exact: true })
     .click();
-  await tabs.getByRole("button", { name: "paper.pdf", exact: true }).click();
-  await expect(
-    files.locator('[data-sidebar-file-id="paper.pdf"]'),
-  ).toHaveAttribute("aria-current", "true");
-  await files.getByRole("button", { name: "appendix.md", exact: true }).click();
-  await tabs.getByRole("button", { name: "notes.md", exact: true }).click();
-  await expect(writing.locator(".cm-content")).toContainText(
-    "Supporting notes",
-  );
-  await expect(pdf).toBeVisible();
-  await expect(page.locator('[data-sidebar-section="sessions"]')).toBeHidden();
+  await expect(read).toContainText("supplement.pdf");
+  await expect(view("Split")).toHaveAttribute("aria-selected", "true");
 });
 
 test("Freeform reads PDF bookmarks beside a different active file", async ({
@@ -1321,7 +1329,6 @@ test("Guided keeps review writing and its drawer together on the right", async (
   const title = titlebar.locator("[data-review-stage-title]");
   const writing = page.locator('[data-reviewer-workspace="discussion"]');
   const nav = page.getByRole("navigation", { name: "Review steps" });
-  const files = page.locator('[data-sidebar-section="files"]');
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
 
@@ -1335,12 +1342,10 @@ test("Guided keeps review writing and its drawer together on the right", async (
 
   await nav.getByRole("button", { name: /^Strong Points/ }).click();
   await expect(title).toHaveText("Strong Points");
-  await files.getByRole("button", { name: "notes.md", exact: true }).click();
-  const editor = page.locator('[data-workspace-column="editor"]');
-  await expect(editor.locator(".cm-content")).toContainText("Supporting notes");
   await expect(writing).toBeVisible();
+  const paper = page.locator('[data-reviewer-workspace="paper"]');
   const [fileBounds, reviewBounds, titleBounds] = await Promise.all([
-    editor.boundingBox(),
+    paper.boundingBox(),
     writing.boundingBox(),
     title.boundingBox(),
   ]);
@@ -1633,4 +1638,169 @@ test("Guided assessment keeps the rating and rationale cards", async ({
   await page.getByRole("tab", { name: "Freeform", exact: true }).click();
   await expect(drawer).toHaveCount(1);
   await expect(pane).toHaveCount(0);
+});
+
+test("Reviewer titles follow the panes and the mirrored controls stay at the edges", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const header = page.locator("[data-workspace-titlebar]");
+  const view = (name: string) => page.getByRole("tab", { name, exact: true });
+  const read = header.getByRole("combobox", { name: "Viewed file" });
+  const write = header.getByRole("combobox", { name: "Writing file" });
+  const stage = header.locator("[data-review-stage-title]");
+  const left = page.locator('[data-panel-id="reviewer-file"]');
+  const right = page.locator('[data-panel-id="reviewer-discussion"]');
+  const layout = page.locator("[data-workspace-layout-animating]");
+  const shots = "../../output/worker-reports/508";
+  const capture = async (name: string) => {
+    if (await read.isVisible()) {
+      const canvas = left.locator("canvas[data-pdf-rendered-scale]").first();
+      const zoom = left.getByRole("textbox", { name: "Zoom percentage" });
+      await expect(canvas).toBeVisible();
+      await expect
+        .poll(async () => {
+          const rendered = Number(
+            await canvas.getAttribute("data-pdf-rendered-scale"),
+          );
+          return Math.abs(rendered * 100 - parseFloat(await zoom.inputValue()));
+        })
+        .toBeLessThan(2);
+    }
+    await page.mouse.move(5, 5);
+    await page.screenshot({
+      path: `${shots}/${name}.png`,
+      animations: "disabled",
+    });
+  };
+  const edge = async (locator: Locator) => {
+    const box = await locator.boundingBox();
+    return box ? box.x + box.width : Number.NaN;
+  };
+  const alignment = async (
+    title: Locator,
+    panel: Locator,
+    visible: boolean,
+  ) => {
+    if (visible) {
+      await expect(title).toBeVisible();
+      await expect
+        .poll(async () => Math.abs((await edge(title)) - (await edge(panel))))
+        .toBeLessThanOrEqual(1);
+    } else await expect(title).toBeHidden();
+  };
+  const drag = (locator: Locator) =>
+    locator.evaluate((node) =>
+      getComputedStyle(node).getPropertyValue("-webkit-app-region"),
+    );
+  await addReviewedPdf(page, "supplement.pdf");
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+  const paperRow = sidebar.locator('[data-sidebar-file-id="paper.pdf"]');
+  const supplementRow = sidebar.locator(
+    '[data-sidebar-file-id="supplement.pdf"]',
+  );
+  const verifyFileColors = async (color: string) => {
+    for (const [row, marker, name] of [
+      [paperRow, "Main", "paper"],
+      [supplementRow, "2", "supplement"],
+    ] as const) {
+      await expect(row.locator("svg").first()).toHaveCSS("color", color);
+      await expect(row.getByText(marker, { exact: true })).toHaveCSS(
+        "color",
+        color,
+      );
+      await expect(row.getByText(name, { exact: true })).toHaveCSS(
+        "color",
+        color,
+      );
+      await expect(row.getByText(".pdf", { exact: true })).toHaveCSS(
+        "color",
+        color,
+      );
+      await row.hover();
+      await expect(row.getByText(name, { exact: true })).toHaveCSS(
+        "color",
+        color,
+      );
+    }
+  };
+  await verifyFileColors("rgb(3, 105, 161)");
+
+  for (const mode of ["Guided", "Freeform"]) {
+    await view(mode).click();
+    if (mode === "Freeform")
+      await sidebar
+        .getByRole("button", { name: "notes.md", exact: true })
+        .click();
+    for (const width of [1440, 1140]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const collapsed of [false, true]) {
+        if (collapsed)
+          await header
+            .getByRole("button", { name: "Hide right sidebar" })
+            .click();
+        for (const name of ["Split", "Paper", "Review"]) {
+          await view(name).click();
+          await expect(layout).toHaveAttribute(
+            "data-workspace-layout-animating",
+            "false",
+          );
+          await alignment(read, left, name !== "Review");
+          await alignment(
+            mode === "Guided" ? stage : write,
+            right,
+            name !== "Paper",
+          );
+          const switchBox = await view("Paper").boundingBox();
+          const headerBox = await header.boundingBox();
+          expect(switchBox!.x - headerBox!.x).toBeLessThan(100);
+          const home = header.getByRole("button", { name: "Close project" });
+          expect(
+            Math.abs((await edge(home)) - (await edge(header))),
+          ).toBeLessThanOrEqual(1);
+          expect(await drag(header)).toBe("drag");
+          expect(await drag(view("Paper"))).toBe("no-drag");
+          expect(await drag(home)).toBe("no-drag");
+          if (
+            width === 1440 &&
+            (!collapsed || (mode === "Freeform" && name === "Split"))
+          ) {
+            await capture(
+              `${mode.toLowerCase()}-${name.toLowerCase()}${collapsed ? "-collapsed" : ""}`,
+            );
+          }
+        }
+        if (collapsed)
+          await header
+            .getByRole("button", { name: "Show right sidebar" })
+            .click();
+      }
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await view("Split").click();
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "false",
+  );
+  for (const [name, switcher] of [
+    ["read-dropdown", read],
+    ["write-dropdown", write],
+  ] as const) {
+    await switcher.click();
+    await expect(page.getByRole("listbox")).toBeVisible();
+    await capture(name);
+    await page.keyboard.press("Escape");
+  }
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur();
+    document.documentElement.classList.replace("light", "dark");
+    localStorage.setItem("theme", "dark");
+  });
+  await verifyFileColors("rgb(56, 189, 248)");
+  await capture("freeform-split-dark");
 });

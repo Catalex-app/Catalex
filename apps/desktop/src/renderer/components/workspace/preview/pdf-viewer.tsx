@@ -98,6 +98,7 @@ interface PdfViewerProps {
   isCompiling?: boolean;
   /** Keep native selection local to a historical preview. */
   isolatedSelection?: boolean;
+  scopedSelection?: boolean;
   /** Reopen owned snapshot bytes after a live compile resets the MuPDF worker. */
   documentReloadRevision?: number;
   onError?: (error: string) => void;
@@ -139,6 +140,7 @@ export function PdfViewer({
   isActive = true,
   isCompiling = false,
   isolatedSelection = false,
+  scopedSelection = false,
   documentReloadRevision = 0,
   onError,
   onLoadSuccess,
@@ -767,8 +769,11 @@ export function PdfViewer({
           : null;
       retainSelectionPages(retainedSelection.current);
       if (changed && !isolatedSelection)
-        window.dispatchEvent(
-          new CustomEvent(SELECTION_OWNER_EVENT, { detail: "pdf" }),
+        (scopedSelection ? container : window).dispatchEvent(
+          new CustomEvent(SELECTION_OWNER_EVENT, {
+            detail: "pdf",
+            bubbles: scopedSelection,
+          }),
         );
     };
 
@@ -835,7 +840,17 @@ export function PdfViewer({
     };
     const clearForEditorSelection = (event: Event) => {
       const owner = (event as CustomEvent).detail;
-      if (owner !== "editor" && owner !== "markdown" && owner !== "none")
+      const otherPdf =
+        scopedSelection &&
+        owner === "pdf" &&
+        event.target instanceof HTMLElement &&
+        event.target !== container;
+      if (
+        !otherPdf &&
+        owner !== "editor" &&
+        owner !== "markdown" &&
+        owner !== "none"
+      )
         return;
       cancelPendingSelection();
       clearSelection();
@@ -985,6 +1000,7 @@ export function PdfViewer({
     };
   }, [
     isolatedSelection,
+    scopedSelection,
     retainSelectionPages,
     dataSource.kind === "standalone" ? dataSource.data : null,
   ]);

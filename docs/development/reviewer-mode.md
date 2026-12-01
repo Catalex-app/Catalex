@@ -213,21 +213,22 @@ Find searches the open stage, rationale, or generated document. Use the editor
 header button or the usual Find shortcut. Replace is available for editable
 text. A pending suggestion supports Find while its wording is read-only.
 
-Both Reviewer modes show an Outline below Files for the open PDF. It reuses the
-Author outline tree, folding, and resizable section presentation, reading PDF
+Both Reviewer modes show an Outline below Files for the PDF in the left pane.
+It reuses the Author outline tree, folding, and resizable section presentation, reading PDF
 bookmarks through the existing MuPDF worker/cache. Selecting a bookmark moves
 to its page and destination; the highlighted heading follows the reading
-position. Supporting PDFs have their own outlines without changing the main
-paper or review progress. PDFs without bookmarks show an empty state; broken
-or external destinations remain visible without navigation.
+position. PDFs without bookmarks show an empty state. Broken or external
+destinations remain visible without navigation.
 
-Freeform opens reviewed files, PDFs, images, and binaries in the reading pane.
-Use the writing pane to edit and save other text files. Agent proposals use
-inline decisions in the writing pane and whole-file decisions in the reading pane. The sidebar and the single
-title-bar tab strip open files in the same way and show the selection in each
-visible pane. Selecting a file keeps the main-paper binding. The writing pane
-hosts the Mini and Half chat drawer and hides it in Paper view. A saved Full
-preference opens as Half. Sidebar sections still animate on mode changes.
+The left file switch lists the PDFs under review in review-list order, with
+Main and numbered markers. The Files list shows reviewed PDF names, icons,
+and markers in Ocean blue, with a matching tint on selection and hover.
+Opening any other file switches to Freeform and opens it on the right,
+where a second file switch lists those files. Text is
+editable and PDFs, images, and binary files use the Author viewers. Each
+panel title follows its pane through Paper, Split, and Review. Reviewed PDF
+proposals have a whole-file decision on the left. All other proposals appear
+on the right. Mini and Half chat remain on the right and hide in Paper view.
 
 Guided and Freeform share the Author PDF selection toolbar, highlight layer,
 comment cards, summary, filters and navigation. Choose one of the six colors and

@@ -1,4 +1,5 @@
 import { SidebarOutline } from "./sidebar-outline";
+import { oceanKeywordColors } from "./editor/editor-appearance";
 import { useAppAction } from "@/hooks/use-app-actions";
 import "./sidebar-status-motion.css";
 import {
@@ -48,6 +49,7 @@ import {
 import { useFileCompileDiagnostics } from "@/hooks/use-file-compile-diagnostics";
 import {
   memo,
+  type CSSProperties,
   useState,
   useCallback,
   useMemo,
@@ -3374,6 +3376,7 @@ function FileTreeNode({
           <ContextMenuTrigger asChild>
             <SidebarRow
               data-sidebar-file-id={encodeURIComponent(file.id)}
+              data-sidebar-reviewed-file={underReview ? "" : undefined}
               data-middle-click-tab
               aria-label={node.name}
               aria-current={
@@ -3384,20 +3387,30 @@ function FileTreeNode({
               }
               data-pending-ai-review={isPendingAIReview ? "true" : undefined}
               data-git-conflicted={isConflicted ? "true" : undefined}
+              style={
+                underReview
+                  ? ({
+                      "--review-light": oceanKeywordColors.light,
+                      "--review-dark": oceanKeywordColors.dark,
+                    } as CSSProperties)
+                  : undefined
+              }
               className={cn(
                 "py-1.5",
-                file.id === activeFileId || file.id === writeFileId
-                  ? isConflicted
-                    ? CONFLICT_SELECTED_CLASS
-                    : isPendingAIReview
-                      ? PENDING_AI_REVIEW_SELECTED_CLASS
-                      : "bg-sidebar-accent text-sidebar-accent-foreground"
-                  : "hover:bg-sidebar-accent/50",
+                underReview
+                  ? "text-[color:var(--review-row-color)] [&_*]:text-inherit"
+                  : file.id === activeFileId || file.id === writeFileId
+                    ? isConflicted
+                      ? CONFLICT_SELECTED_CLASS
+                      : isPendingAIReview
+                        ? PENDING_AI_REVIEW_SELECTED_CLASS
+                        : "bg-sidebar-accent text-sidebar-accent-foreground"
+                    : "hover:bg-sidebar-accent/50",
               )}
               trailing={
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                   {reviewIndex >= 0 && (
-                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                    <span className="text-[11px] tabular-nums">
                       {reviewIndex === 0 ? "Main" : reviewIndex + 1}
                     </span>
                   )}

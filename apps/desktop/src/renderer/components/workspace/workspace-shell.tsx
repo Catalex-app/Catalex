@@ -39,13 +39,17 @@ import type { ChatProvider } from "@/stores/agent-chat-store";
 export function WorkspaceTitlebar({
   className,
   workspaceChat,
+  dragRegion = workspaceChat,
   ...props
-}: ComponentPropsWithRef<"div"> & { workspaceChat: boolean }) {
+}: ComponentPropsWithRef<"div"> & {
+  workspaceChat: boolean;
+  dragRegion?: boolean;
+}) {
   return (
     <div
       {...props}
       data-workspace-titlebar=""
-      data-window-drag-region={workspaceChat ? "" : undefined}
+      data-window-drag-region={dragRegion ? "" : undefined}
       className={cn(
         "relative flex h-10 shrink-0 items-center gap-2 overflow-hidden",
         className,
@@ -198,13 +202,24 @@ export function useWorkspaceFileGroups(
   }, [files, recentFiles]);
 }
 
-function WorkspaceFileOption({ file }: { file: FileListEntry }) {
+function WorkspaceFileOption({
+  file,
+  marker,
+}: {
+  file: FileListEntry;
+  marker?: string;
+}) {
   return (
     // The text may shrink, so a long path is cut short at the list's width.
     <SelectItem value={file.id} className="*:[span]:last:min-w-0">
       <div className="flex min-w-0 items-center gap-2">
         {getWorkspaceChatFileIcon(file)}
         <span className="truncate">{file.relativePath}</span>
+        {marker && (
+          <span className="shrink-0 text-muted-foreground text-xs">
+            {marker}
+          </span>
+        )}
       </div>
     </SelectItem>
   );
@@ -218,6 +233,7 @@ export function WorkspaceFileSwitcher({
   files,
   groups,
   label,
+  marker,
   action,
   onSelect,
 }: {
@@ -226,6 +242,7 @@ export function WorkspaceFileSwitcher({
   /** Labelled sections, such as recent files above the remaining files. */
   groups?: readonly WorkspaceFileGroup[];
   label?: string;
+  marker?: (file: FileListEntry) => string;
   /** A command kept in view below the files, such as configuring the list. */
   action?: {
     label: string;
@@ -281,12 +298,20 @@ export function WorkspaceFileSwitcher({
               <SelectGroup key={group.label} aria-label={group.label}>
                 {index > 0 && <SelectSeparator />}
                 {group.files.map((file) => (
-                  <WorkspaceFileOption key={file.id} file={file} />
+                  <WorkspaceFileOption
+                    key={file.id}
+                    file={file}
+                    marker={marker?.(file)}
+                  />
                 ))}
               </SelectGroup>
             ))
           : files.map((file) => (
-              <WorkspaceFileOption key={file.id} file={file} />
+              <WorkspaceFileOption
+                key={file.id}
+                file={file}
+                marker={marker?.(file)}
+              />
             ))}
       </SelectContent>
     </Select>
