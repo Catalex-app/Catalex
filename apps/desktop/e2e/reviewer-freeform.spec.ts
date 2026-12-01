@@ -575,7 +575,7 @@ test("whole-file shortcuts follow Reviewer pane focus and default to the right",
     page
       .locator(`[data-panel-id="${id}"]`)
       .getByRole("button", { name: "Reject", exact: true });
-  await expect(decision("reviewer-discussion")).toBeVisible();
+  await expect(decision("reviewer-editor")).toBeVisible();
   await decision("reviewer-file").focus();
   await page.keyboard.press("ControlOrMeta+n");
   const decisions = () => page.evaluate(() => (window as any).paneDecisions);

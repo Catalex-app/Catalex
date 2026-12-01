@@ -1,0 +1,382 @@
+import { expect, type Page, test } from "@playwright/test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+const modeButton = (page: Page, name: string) =>
+  page.getByRole("tab", { name, exact: true });
+const pane = (page: Page, id: string) =>
+  page.locator(`[data-panel-id="reviewer-${id}"]`);
+const title = (page: Page, mode: "guided" | "freeform") =>
+  mode === "guided"
+    ? page.locator("[data-workspace-titlebar] [data-review-stage-title]")
+    : page.getByRole("combobox", { name: "Writing file" });
+
+async function openReviewer(page: Page, demo = false) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(`/?debug=reviewer-workspace${demo ? "&demo=all" : ""}`);
+  await expect(modeButton(page, "Guided")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.locator("[data-chat-drawer-panel]")).toBeVisible();
+}
+
+async function resizeSplit(page: Page, delta: number) {
+  const handle = page.getByRole("separator", {
+    name: "Resize review writing pane",
+  });
+  const bounds = (await handle.boundingBox())!;
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + 160;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + delta, y, { steps: 6 });
+  await page.mouse.up();
+}
+
+async function sampleSwitch(
+  page: Page,
+  mode: "guided" | "freeform",
+  tryReversing = false,
+) {
+  return page.evaluate(
+    async ({ mode, tryReversing }) => {
+      const workspace = document.querySelector<HTMLElement>(
+        '[data-testid="reviewer-project"]',
+      )!;
+      const option = (name: string) =>
+        workspace.querySelector<HTMLButtonElement>(
+          `[data-assistant-mode-option="${name}"]`,
+        )!;
+      const rect = (name: string) =>
+        workspace
+          .querySelector(`[data-panel-id="reviewer-${name}"]`)!
+          .getBoundingClientRect();
+      const sample = () => {
+        const drawer = workspace.querySelector<HTMLElement>(
+          "[data-chat-drawer-panel]",
+        );
+        const composer = drawer?.querySelector("[data-chat-composer-shell]");
+        const style = drawer ? getComputedStyle(drawer) : null;
+        const paper = rect("file");
+        return {
+          time: (performance.timeOrigin + performance.now()) / 1000,
+          phase: workspace.dataset.reviewerModeTransition!,
+          selected: option(mode).getAttribute("aria-selected") === "true",
+          disabled: option(mode).disabled,
+          drawerAnimation: style?.animationName,
+          drawerVisibility: style?.visibility,
+          drawerOpacity: Number(style?.opacity),
+          composerPhase: composer?.getAttribute("data-composer-transfer-phase"),
+          composerY: composer
+            ? new DOMMatrixReadOnly(getComputedStyle(composer).transform).m42
+            : 0,
+          left: paper.left,
+          paper: paper.width,
+          editor: rect("editor").width,
+          guided: rect("discussion").width,
+        };
+      };
+      const frames = [sample()];
+      option(mode).click();
+      const deadline = performance.now() + 10_000;
+      do {
+        await new Promise(requestAnimationFrame);
+        const frame = sample();
+        frames.push(frame);
+        if (tryReversing && frame.phase === "reveal")
+          option(mode === "guided" ? "freeform" : "guided").click();
+        if (frame.phase === "idle" && frame.selected) return frames;
+      } while (performance.now() < deadline);
+      throw new Error(
+        `Mode switch did not settle. ${JSON.stringify(frames.at(-1))}`,
+      );
+    },
+    { mode, tryReversing },
+  );
+}
+
+type Frames = Awaited<ReturnType<typeof sampleSwitch>>;
+
+function assertHandoff(frames: Frames, direction: "editor" | "guided") {
+  const source = direction === "editor" ? "guided" : "editor";
+  const phases = [...new Set(frames.map(({ phase }) => phase))];
+  expect(phases).toEqual(["idle", "exit", "panels", "reveal", "composer"]);
+  expect(
+    frames
+      .filter(({ phase }) => phase !== "idle")
+      .every(({ disabled }) => disabled),
+  ).toBe(true);
+  expect(
+    frames.some(
+      ({ phase, drawerAnimation, drawerOpacity }) =>
+        phase === "exit" &&
+        drawerAnimation === "workspace-drawer-tv-off" &&
+        drawerOpacity > 0 &&
+        drawerOpacity < 1,
+    ),
+  ).toBe(true);
+  expect(
+    frames.some(
+      ({ phase, drawerVisibility, ...frame }) =>
+        phase === "panels" &&
+        frame[source] > 1 &&
+        frame[direction] > 1 &&
+        drawerVisibility === "hidden",
+    ),
+  ).toBe(true);
+  expect(
+    frames
+      .filter(({ phase }) => phase === "reveal")
+      .every(
+        (frame) =>
+          frame[source] <= 1 &&
+          frame[direction] > 1 &&
+          frame.drawerAnimation === "drawer-opacity-reveal" &&
+          frame.composerPhase === "drawer_enter_prep",
+      ),
+  ).toBe(true);
+  expect(
+    frames.some(
+      ({ phase, drawerOpacity }) =>
+        phase === "reveal" && drawerOpacity > 0 && drawerOpacity < 1,
+    ),
+  ).toBe(true);
+  expect(
+    frames.some(
+      ({ composerPhase, composerY }) =>
+        composerPhase === "drawer_enter" && composerY > 1,
+    ),
+  ).toBe(true);
+  for (const frame of frames) {
+    expect(Math.abs(frame.left - frames[0].left)).toBeLessThan(1);
+    expect(Math.abs(frame.paper - frames[0].paper)).toBeLessThan(1);
+    if (frame.phase === "exit") expect(frame.selected).toBe(false);
+    if (frame.phase === "panels") expect(frame.selected).toBe(true);
+  }
+  expect(frames.at(-1)![source]).toBeLessThan(1);
+  expect(frames.at(-1)![direction]).toBeCloseTo(frames[0][source], 0);
+}
+
+async function assertTitle(page: Page, mode: "guided" | "freeform") {
+  const header = title(page, mode);
+  const panel = pane(page, mode === "guided" ? "discussion" : "editor");
+  const right = async (element: typeof header) => {
+    const { x, width } = (await element.boundingBox())!;
+    return x + width;
+  };
+  await expect(header).toBeVisible();
+  await expect
+    .poll(async () => Math.abs((await right(header)) - (await right(panel))))
+    .toBeLessThanOrEqual(1);
+}
+
+async function captureSplit(page: Page) {
+  if (!process.env.CATALEX_CAPTURE_REVIEWER_MODE)
+    return sampleSwitch(page, "freeform", true);
+  const cdp = await page.context().newCDPSession(page);
+  const images: { time: number; data: string }[] = [];
+  cdp.on("Page.screencastFrame", ({ metadata, data, sessionId }) => {
+    if (metadata.timestamp) images.push({ time: metadata.timestamp, data });
+    void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+  });
+  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 96 });
+  const frames = await sampleSwitch(page, "freeform", true);
+  await cdp.send("Page.stopScreencast");
+  await cdp.detach();
+  const directory = resolve("../../output/worker-reports/509");
+  await mkdir(directory, { recursive: true });
+  const targets = [
+    ["01-guided", frames[0]],
+    [
+      "02-drawer-exit",
+      frames.find(
+        (frame) =>
+          frame.phase === "exit" &&
+          frame.drawerOpacity < 0.85 &&
+          frame.drawerOpacity > 0.3,
+      ),
+    ],
+    [
+      "03-panels-start",
+      frames.find((frame) => frame.phase === "panels" && frame.editor > 45),
+    ],
+    [
+      "04-panels-expand",
+      frames.find(
+        (frame) =>
+          frame.phase === "panels" &&
+          frame.editor > frame.guided &&
+          frame.guided > 20,
+      ),
+    ],
+    [
+      "05-drawer-reveal",
+      frames.find(
+        (frame) =>
+          frame.phase === "reveal" &&
+          frame.drawerOpacity > 0.35 &&
+          frame.drawerOpacity < 0.8,
+      ),
+    ],
+    [
+      "06-composer-enter",
+      frames.find(
+        (frame) => frame.phase === "composer" && frame.composerY > 10,
+      ),
+    ],
+  ] as const;
+  for (const [name, target] of targets) {
+    expect(target, name).toBeDefined();
+    const nearest = images.reduce((closest, frame) =>
+      Math.abs(frame.time - target!.time) <
+      Math.abs(closest.time - target!.time)
+        ? frame
+        : closest,
+    );
+    await writeFile(
+      resolve(directory, `${name}.jpg`),
+      Buffer.from(nearest.data, "base64"),
+    );
+  }
+  await page.screenshot({ path: resolve(directory, "07-freeform.png") });
+  return frames;
+}
+
+test("Split uses drawer exit, shared pane motion, and drawer reveal in both directions", async ({
+  page,
+}) => {
+  await openReviewer(page);
+  await expect(page.locator('[data-chat-drawer-mode="nano"]')).toBeVisible();
+  await expect(
+    page
+      .locator(".mupdf-text-layer text")
+      .filter({
+        hasText: "Your abstract here.",
+      })
+      .first(),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    useDocumentStore.getState().setActiveFile("notes.md");
+  });
+  const before = (await pane(page, "file").boundingBox())!.width;
+  await resizeSplit(page, -30);
+  const resized = (await pane(page, "file").boundingBox())!.width;
+  expect(resized).toBeLessThan(before - 20);
+  assertHandoff(await captureSplit(page), "editor");
+  await assertTitle(page, "freeform");
+  await expect(title(page, "freeform")).toContainText("notes.md");
+  assertHandoff(await sampleSwitch(page, "guided"), "guided");
+  await assertTitle(page, "guided");
+  expect((await pane(page, "file").boundingBox())!.width).toBeCloseTo(
+    resized,
+    0,
+  );
+});
+
+test("Split keeps the reading pane fixed in a narrow window after resizing", async ({
+  page,
+}) => {
+  await openReviewer(page);
+  await resizeSplit(page, 90);
+  const readWidth = async () => (await pane(page, "file").boundingBox())!.width;
+  const wideWidth = await readWidth();
+  await page.setViewportSize({ width: 800, height: 800 });
+  await expect.poll(readWidth).toBeLessThan(wideWidth - 100);
+  assertHandoff(await sampleSwitch(page, "freeform"), "editor");
+});
+
+test("opening a supporting file during Guided entry survives the mode lock", async ({
+  page,
+}) => {
+  await openReviewer(page);
+  await sampleSwitch(page, "freeform");
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const workspace = document.querySelector<HTMLElement>(
+          '[data-testid="reviewer-project"]',
+        )!;
+        const observer = new MutationObserver(() => {
+          if (workspace.dataset.reviewerModeTransition !== "reveal") return;
+          observer.disconnect();
+          workspace
+            .querySelector<HTMLElement>('[data-sidebar-file-id="notes.md"]')!
+            .click();
+          resolve();
+        });
+        observer.observe(workspace, {
+          attributes: true,
+          attributeFilter: ["data-reviewer-mode-transition"],
+        });
+        workspace
+          .querySelector<HTMLButtonElement>(
+            '[data-assistant-mode-option="guided"]',
+          )!
+          .click();
+      }),
+  );
+  await expect(title(page, "freeform")).toContainText("notes.md");
+  await expect(page.getByTestId("reviewer-project")).toHaveAttribute(
+    "data-reviewer-mode-transition",
+    "idle",
+  );
+});
+
+test("Review animates the write panels and skips a missing drawer", async ({
+  page,
+}) => {
+  await openReviewer(page, true);
+  await modeButton(page, "Review").click();
+  await expect(
+    page.locator("[data-workspace-layout-animating]"),
+  ).toHaveAttribute("data-workspace-layout-animating", "false");
+  assertHandoff(await sampleSwitch(page, "freeform"), "editor");
+  assertHandoff(await sampleSwitch(page, "guided"), "guided");
+  await page.getByRole("button", { name: /^Assessment/ }).click();
+  await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
+  const frames = await sampleSwitch(page, "freeform");
+  expect([...new Set(frames.map(({ phase }) => phase))]).toEqual([
+    "idle",
+    "panels",
+    "reveal",
+    "composer",
+  ]);
+  expect(
+    frames.some(
+      ({ phase, editor, guided }) =>
+        phase === "panels" && editor > 1 && guided > 1,
+    ),
+  ).toBe(true);
+  await assertTitle(page, "freeform");
+});
+
+test("Paper and reduced motion commit without animating", async ({ page }) => {
+  await openReviewer(page);
+  await modeButton(page, "Paper").click();
+  const layout = page.locator("[data-workspace-layout-animating]");
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "false",
+  );
+  let frames = await sampleSwitch(page, "freeform");
+  expect(
+    frames.every(
+      ({ phase, editor, guided }) =>
+        phase === "idle" && editor < 1 && guided < 1,
+    ),
+  ).toBe(true);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await modeButton(page, "Split").click();
+  frames = await sampleSwitch(page, "guided");
+  expect(frames.every(({ phase }) => phase === "idle")).toBe(true);
+  expect(frames.at(-1)!.guided).toBeGreaterThan(1);
+  expect(frames.at(-1)!.editor).toBeLessThan(1);
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "false",
+  );
+});

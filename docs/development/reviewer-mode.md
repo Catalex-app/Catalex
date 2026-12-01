@@ -230,6 +230,12 @@ panel title follows its pane through Paper, Split, and Review. Reviewed PDF
 proposals have a whole-file decision on the left. All other proposals appear
 on the right. Mini and Half chat remain on the right and hide in Paper view.
 
+Guided and Freeform use separate write panels. Switching modes closes the
+outgoing drawer when present, moves the write panels with the shared pane
+animation, and reveals the incoming drawer when its pane settles. The sidebar
+changes at the mode commit. The reading pane stays fixed in Split and keeps its
+width across the switch. Paper view and reduced motion commit immediately.
+
 Guided and Freeform share the Author PDF selection toolbar, highlight layer,
 comment cards, summary, filters and navigation. Choose one of the six colors and
 select **Highlight** to mark a passage or **Comment** to open a note. Click a saved

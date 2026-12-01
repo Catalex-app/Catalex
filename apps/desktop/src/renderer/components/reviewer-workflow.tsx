@@ -336,6 +336,7 @@ export function ReviewerWorkflowPanel({
   controller,
   chatDisplay,
   chatHidden,
+  drawerMotion,
   expansion,
   setup,
   renderWorkspace,
@@ -344,6 +345,13 @@ export function ReviewerWorkflowPanel({
   renderWorkspace?: (cards: ReactNode, header: ReactNode) => ReactNode;
   /** Unmounts the drawer while another workspace mode owns the chat. */
   chatHidden?: boolean;
+  drawerMotion?: Pick<
+    React.ComponentProps<typeof AgentChatDrawer>,
+    | "isExiting"
+    | "introPreparing"
+    | "introRevealActive"
+    | "composerTransferPhase"
+  >;
   /** Expand and pop-out controls for the main card of the current stage. */
   expansion?: WorkspacePanelExpansion;
   /** Replaces the stage cards until the review can start. */
@@ -984,6 +992,7 @@ export function ReviewerWorkflowPanel({
       />
       {showDrawer && (
         <AgentChatDrawer
+          {...drawerMotion}
           displayControl={
             <ChatDisplayControl
               mode={drawerMode}

@@ -10,10 +10,12 @@ export function AssistantModeSwitch<
   Mode extends string = WorkspaceAssistantMode,
 >({
   assistantMode,
+  disabled,
   onAssistantModeChange,
   options,
 }: {
   assistantMode: Mode;
+  disabled?: boolean;
   onAssistantModeChange?: (mode: Mode) => void;
   options?: readonly { id: Mode; label: string }[];
 }) {
@@ -33,6 +35,7 @@ export function AssistantModeSwitch<
             type="button"
             role="tab"
             aria-selected={isActive}
+            disabled={disabled}
             data-assistant-mode-option={option.id}
             className={cn(
               "assistant-mode-tab flex h-7 w-full items-center justify-center rounded-md px-3 font-medium text-xs",

@@ -158,6 +158,7 @@ interface AgentChatDrawerProps {
     | "drawer_enter_prep"
     | "drawer_enter";
   introRevealActive?: boolean;
+  introPreparing?: boolean;
   controller?: ChatDrawerController;
   onOccupiedHeightChange?: (height: number) => void;
 }
@@ -242,6 +243,7 @@ function ChatDrawerSurface({
   morphToPanel = false,
   composerTransferPhase = "idle",
   introRevealActive = false,
+  introPreparing = false,
   controller,
   onOccupiedHeightChange,
 }: AgentChatDrawerProps & { controller: ChatDrawerController }) {
@@ -638,6 +640,7 @@ function ChatDrawerSurface({
         transitionMorphActive ? "items-stretch justify-stretch p-0" : "p-4",
       )}
       style={{
+        visibility: introPreparing ? "hidden" : undefined,
         transitionDuration: `${transitionMorphActive || isComposerTransferActive ? MORPH_TRANSITION_MS : panelTransitionMs}ms`,
       }}
     >

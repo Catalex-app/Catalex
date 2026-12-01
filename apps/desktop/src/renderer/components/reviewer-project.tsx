@@ -135,6 +135,15 @@ const reviewerWorkspaceModes = [
 ] as const;
 
 type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
+type ModeMotion = "idle" | "exit" | "panels" | "reveal" | "composer";
+
+function workspaceMotionEnabled() {
+  return (
+    !document.hidden &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 const reviewerContentViews = [
   { value: "paper", label: "Paper", icon: PdfFileIcon },
   { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
@@ -159,6 +168,9 @@ export function ReviewerProjectScreen({
   useAgentEvents();
   const [workspaceMode, setWorkspaceMode] =
     useState<ReviewerWorkspaceMode>("guided");
+  const [modeMotion, setModeMotion] = useState<ModeMotion>("idle");
+  const pendingModeCommit = useRef<(() => void) | null>(null);
+  const pendingWriteFile = useRef<string | null>(null);
   const freeform = workspaceMode === "freeform";
   const [chatPreference, setChatPreference] = useState<ChatDisplayMode>("mini");
   const [drawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
@@ -202,6 +214,7 @@ export function ReviewerProjectScreen({
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitRatio = useRef(55);
   const fileSurface = useRef<HTMLDivElement>(null);
+  const editorSurface = useRef<HTMLDivElement>(null);
   const reviewSurface = useRef<HTMLDivElement>(null);
   const chatSurface = useRef<HTMLDivElement>(null);
   const appliedLayout = useRef<number[] | null>(null);
@@ -209,8 +222,9 @@ export function ReviewerProjectScreen({
   const animatedPanels = useMemo(
     () => [
       { index: 0, ref: fileSurface },
-      { index: 1, ref: reviewSurface },
-      { index: 2, ref: chatSurface },
+      { index: 1, ref: editorSurface },
+      { index: 2, ref: reviewSurface },
+      { index: 3, ref: chatSurface },
     ],
     [],
   );
@@ -221,7 +235,7 @@ export function ReviewerProjectScreen({
     frame: updatePdfMotion,
   } = useWorkspacePdfLayoutTargets({
     pdf: { index: 0, ref: fileSurface },
-    editor: { index: 1, ref: reviewSurface },
+    editor: { index: 1, ref: editorSurface },
   });
   const workspaceBody = useRef<HTMLDivElement>(null);
   const viewSwitch = useRef<HTMLDivElement>(null);
@@ -243,14 +257,14 @@ export function ReviewerProjectScreen({
   const onAnimationStart = useCallback(
     (from: number[], to: number[]) => {
       startPdfMotion(from, to);
-      closingChat.current = from[2] > 0 && to[2] === 0;
+      closingChat.current = from[3] > 0 && to[3] === 0;
       const fromDrawer = drawerBoundsRef.current;
       const nextAnchor = to.map((size) => size > 0.01).lastIndexOf(true);
       // A different rightmost pane inherits the drawer's rendered position.
       if (
         fromDrawer &&
-        from[2] <= 0.01 &&
-        to[2] === 0 &&
+        from[3] <= 0.01 &&
+        to[3] === 0 &&
         nextAnchor !== from.map((size) => size > 0.01).lastIndexOf(true)
       ) {
         drawerMotion.current = {
@@ -282,13 +296,16 @@ export function ReviewerProjectScreen({
     drawerMotion.current = null;
     closingChat.current = false;
   }, []);
+  const finishLayoutMotion = useCallback(() => {
+    setModeMotion((phase) => (phase === "panels" ? "reveal" : phase));
+  }, []);
   const layoutMotion = useWorkspaceLayoutAnimation({
     groupRef: panels,
     panels: animatedPanels,
     onStart: onAnimationStart,
     onFrame: onAnimationFrame,
     onStop: stopLayoutMotion,
-    onComplete: stopLayoutMotion,
+    onComplete: finishLayoutMotion,
   });
   const trafficLightInset = useTrafficLightInset();
   const sidebarStack = useSidebarStackHeight();
@@ -453,15 +470,18 @@ export function ReviewerProjectScreen({
         setReadingFile(file.relativePath);
       }
       setContentView((view) => (view === "review" ? "split" : view));
-    } else {
-      if (!freeform) {
-        if (expandedPanel === "reviewer-review") setExpandedPanel(null);
-        setWorkspaceMode("freeform");
-      }
-      if (fullChat) selectChatDisplay("half");
-      if (documents.activeFileId !== file.id) documents.setActiveFile(file.id);
-      setContentView((view) => (view === "paper" ? "split" : view));
-    }
+    } else if (
+      !freeform &&
+      (pendingModeCommit.current || modeMotion !== "idle")
+    ) {
+      pendingWriteFile.current = file.id;
+    } else
+      selectWorkspaceMode("freeform", () => {
+        if (fullChat) selectChatDisplay("half");
+        if (documents.activeFileId !== file.id)
+          documents.setActiveFile(file.id);
+        setContentView((view) => (view === "paper" ? "split" : view));
+      });
   };
   const openFileRef = useRef(openFile);
   openFileRef.current = openFile;
@@ -635,7 +655,7 @@ export function ReviewerProjectScreen({
   }, []);
   const fullChat = chatDisplayMode === "full";
   const renderWorkspaceChat =
-    fullChat || closingChat.current || !!appliedLayout.current?.[2];
+    fullChat || closingChat.current || !!appliedLayout.current?.[3];
   // Like Author, update the sidebar when the composer starts its handoff.
   const sidebarSessionsActive =
     freeform &&
@@ -929,27 +949,121 @@ export function ReviewerProjectScreen({
   };
   const showRead = fullChat || contentView !== "review";
   const showReview = !fullChat && contentView !== "paper";
-  const visibleColumns = [showRead, showReview, fullChat];
+  const showEditor = showReview && freeform;
+  const showGuided = showReview && !freeform;
+  const visibleColumns = [showRead, showEditor, showGuided, fullChat];
   const layoutTarget = useMemo(
     () =>
       layoutWorkspaceColumns(
-        [showRead, showReview, fullChat],
+        [showRead, showEditor, showGuided, fullChat],
         splitRatio.current,
         25,
       ),
-    [showRead, showReview, fullChat],
+    [showRead, showEditor, showGuided, fullChat],
   );
   useLayoutEffect(() => {
     const group = panels.current;
     if (!group) return;
-    if (!appliedLayout.current) {
+    if (!appliedLayout.current || !workspaceMotionEnabled()) {
+      if (layoutMotion.isAnimatingRef.current) layoutMotion.stop();
       group.setLayout(layoutTarget);
       layoutMotion.applyOpacity(layoutTarget);
+      finishLayoutMotion();
     } else {
       layoutMotion.animate(group.getLayout(), layoutTarget);
     }
     appliedLayout.current = layoutTarget;
-  }, [layoutTarget, layoutMotion.animate, layoutMotion.applyOpacity]);
+  }, [
+    layoutTarget,
+    layoutMotion.animate,
+    layoutMotion.applyOpacity,
+    layoutMotion.isAnimatingRef,
+    layoutMotion.stop,
+    finishLayoutMotion,
+  ]);
+
+  const selectWorkspaceMode = (
+    mode: ReviewerWorkspaceMode,
+    onCommit?: () => void,
+  ) => {
+    if (mode === workspaceMode) {
+      onCommit?.();
+      return;
+    }
+    if (pendingModeCommit.current || modeMotion !== "idle") return;
+    const commit = () => {
+      transferId.current++;
+      for (const timer of transferTimers.current) clearTimeout(timer);
+      transferTimers.current = [];
+      setTransferPhase("idle");
+      setHidePanelComposer(false);
+      if (expandedPanel === "reviewer-review") setExpandedPanel(null);
+      if (mode === "guided") {
+        const document = useDocumentStore.getState();
+        document.setPdfSelectionContext(null);
+        document.setCommentSelectionContext(null);
+      }
+      setWorkspaceMode(mode);
+      onCommit?.();
+    };
+    if (!showReview || !workspaceMotionEnabled()) {
+      commit();
+    } else if (
+      workspaceBody.current?.querySelector("[data-chat-drawer-panel]")
+    ) {
+      pendingModeCommit.current = commit;
+      setModeMotion("exit");
+    } else {
+      commit();
+      setModeMotion("panels");
+    }
+  };
+
+  useEffect(() => {
+    if (modeMotion === "idle") {
+      const file = pendingWriteFile.current;
+      pendingWriteFile.current = null;
+      if (file) openFileRef.current(file);
+      return;
+    }
+    if (modeMotion === "panels") return;
+    const drawer = workspaceBody.current?.querySelector(
+      "[data-chat-drawer-panel]",
+    );
+    const layer =
+      modeMotion === "composer"
+        ? drawer?.querySelector("[data-chat-composer-shell]")
+        : drawer;
+    let cancelled = false;
+    const animations = layer?.getAnimations?.() ?? [];
+    void Promise.allSettled(
+      animations.map((animation) => animation.finished),
+    ).then(() => {
+      if (cancelled) return;
+      if (modeMotion === "exit") {
+        pendingModeCommit.current?.();
+        pendingModeCommit.current = null;
+        setModeMotion("panels");
+      } else {
+        setModeMotion(modeMotion === "reveal" && drawer ? "composer" : "idle");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [modeMotion]);
+
+  const drawerPhase = {
+    isExiting: modeMotion === "exit",
+    introPreparing: modeMotion === "panels",
+    introRevealActive: modeMotion === "reveal",
+    composerTransferPhase:
+      modeMotion === "composer"
+        ? "drawer_enter"
+        : modeMotion === "panels" || modeMotion === "reveal"
+          ? "drawer_enter_prep"
+          : "idle",
+  } as const;
   const rememberSplitRatio = () => {
     const occupied = panels.current?.getLayout().filter((size) => size > 0.01);
     if (occupied?.length === 2) splitRatio.current = occupied[0];
@@ -960,9 +1074,12 @@ export function ReviewerProjectScreen({
     },
     onKeyUp: rememberSplitRatio,
   };
+  const layoutSettled =
+    !layoutMotion.isAnimating && appliedLayout.current === layoutTarget;
+  const maximumPanelSize = (index: number) =>
+    layoutSettled && !visibleColumns[index] ? 0 : 100;
   const minimumPanelSize = (index: number) =>
-    !layoutMotion.isAnimating &&
-    appliedLayout.current === layoutTarget &&
+    layoutSettled &&
     visibleColumns[index] &&
     visibleColumns.filter(Boolean).length > 1
       ? headerLayout.body
@@ -970,7 +1087,7 @@ export function ReviewerProjectScreen({
         : 25
       : 0;
   const readSelection = showRead ? readEntry?.id : undefined;
-  const writeSelection = showReview ? writeFile?.id : undefined;
+  const writeSelection = showEditor ? writeFile?.id : undefined;
   const readOwnsShortcut = (target: EventTarget | null) =>
     showRead &&
     (!showReview ||
@@ -1051,13 +1168,15 @@ export function ReviewerProjectScreen({
     // Guided mounts its drawer inside the stage editor card.
     const drawer = freeform && !fullChat && (
       <AgentChatDrawer
+        {...drawerPhase}
         displayControl={chatDisplayControls}
         composerTransferPhase={
-          transferPhase === "drawer_exit" ||
-          transferPhase === "drawer_enter_prep" ||
-          transferPhase === "drawer_enter"
+          modeMotion === "idle" &&
+          (transferPhase === "drawer_exit" ||
+            transferPhase === "drawer_enter_prep" ||
+            transferPhase === "drawer_enter")
             ? transferPhase
-            : "idle"
+            : drawerPhase.composerTransferPhase
         }
         open={chatDisplayMode === "half"}
         onOpenChange={(open) => changeChatDisplay(open ? "half" : "mini")}
@@ -1070,6 +1189,7 @@ export function ReviewerProjectScreen({
       <main
         className="flex h-full flex-col pr-3 pl-2"
         data-testid="reviewer-project"
+        data-reviewer-mode-transition={modeMotion}
       >
         <WorkspaceTitlebar
           workspaceChat={fullChat}
@@ -1102,12 +1222,12 @@ export function ReviewerProjectScreen({
                 }}
                 inert={!visible}
               >
-                {index === 2 ? (
+                {index === 3 ? (
                   <WorkspaceChatTitle
                     title={activeChatTitle}
                     provider={activeChatProvider}
                   />
-                ) : !read && !freeform ? (
+                ) : index === 2 ? (
                   <div className="flex min-w-0 max-w-full items-center">
                     {reviewHeader}
                   </div>
@@ -1232,71 +1352,89 @@ export function ReviewerProjectScreen({
                   disabled={layoutMotion.isAnimating}
                 />
                 <Panel
-                  id="reviewer-discussion"
+                  id="reviewer-editor"
                   order={1}
                   minSize={minimumPanelSize(1)}
+                  maxSize={maximumPanelSize(1)}
                   defaultSize={layoutTarget[1]}
                 >
                   <div
-                    ref={reviewSurface}
-                    className="relative h-full min-h-0"
-                    hidden={!showReview && !layoutMotion.isAnimating}
-                    inert={!showReview}
-                    data-reviewer-workspace={
-                      freeform ? "writing" : "discussion"
-                    }
+                    ref={editorSurface}
+                    className="relative h-full min-h-0 overflow-hidden"
+                    hidden={!showEditor && !layoutMotion.isAnimating}
+                    inert={!showEditor}
+                    data-reviewer-workspace={freeform ? "writing" : undefined}
                     data-workspace-column={freeform ? "editor" : undefined}
                   >
-                    {!freeform ? (
-                      cards
-                    ) : writeFile ? (
-                      <AgentFileReview
-                        file={writeFile}
-                        change={
-                          showReview &&
-                          (writeProposal?.binary ||
-                            writeFile.isBinary ||
-                            writeFile.type === "image" ||
-                            writeFile.type === "pdf")
-                            ? (writeProposal ?? null)
-                            : null
-                        }
-                        shouldHandleShortcut={(target) =>
-                          !readProposal || !readOwnsShortcut(target)
-                        }
-                      >
-                        {({ current, incoming }) => (
-                          <LatexEditor
-                            expansion={expandPanel("editor", "Editor")}
-                            assistantMode="duet"
-                            chatLayout="drawer"
-                            suppressToolbar
-                            layoutAnimating={layoutMotion.isAnimating}
-                            layoutTarget={pdfLayoutTargets?.editor}
-                            reviewer={{
-                              projectId,
-                              commentScope,
-                              guided: false,
-                              textDecisionShortcut:
-                                showRead && showReview && readProposal
-                                  ? (target) => !readOwnsShortcut(target)
-                                  : undefined,
-                            }}
-                            agentFileReviewContent={
-                              <div className="grid h-full auto-rows-fr">
-                                {current}
-                                {incoming}
-                              </div>
-                            }
-                            selectionAiEnabled
-                          />
-                        )}
-                      </AgentFileReview>
-                    ) : (
-                      <WorkspacePanel className="grid h-full place-items-center text-muted-foreground text-sm">
-                        Open a file to write your review.
-                      </WorkspacePanel>
-                    )}
+                    {(freeform || modeMotion === "panels") &&
+                      (writeFile ? (
+                        <AgentFileReview
+                          file={writeFile}
+                          change={
+                            showEditor &&
+                            (writeProposal?.binary ||
+                              writeFile.isBinary ||
+                              writeFile.type === "image" ||
+                              writeFile.type === "pdf")
+                              ? (writeProposal ?? null)
+                              : null
+                          }
+                          shouldHandleShortcut={(target) =>
+                            !readProposal || !readOwnsShortcut(target)
+                          }
+                        >
+                          {({ current, incoming }) => (
+                            <LatexEditor
+                              expansion={expandPanel("editor", "Editor")}
+                              assistantMode="duet"
+                              chatLayout="drawer"
+                              suppressToolbar
+                              layoutAnimating={layoutMotion.isAnimating}
+                              layoutTarget={pdfLayoutTargets?.editor}
+                              reviewer={{
+                                projectId,
+                                commentScope,
+                                guided: false,
+                                textDecisionShortcut:
+                                  showRead && showEditor && readProposal
+                                    ? (target) => !readOwnsShortcut(target)
+                                    : undefined,
+                              }}
+                              agentFileReviewContent={
+                                <div className="grid h-full auto-rows-fr">
+                                  {current}
+                                  {incoming}
+                                </div>
+                              }
+                              selectionAiEnabled
+                            />
+                          )}
+                        </AgentFileReview>
+                      ) : (
+                        <WorkspacePanel className="grid h-full place-items-center text-muted-foreground text-sm">
+                          Open a file to write your review.
+                        </WorkspacePanel>
+                      ))}
+                  </div>
+                </Panel>
+                <WorkspacePanelResizeHandle collapsed />
+                <Panel
+                  id="reviewer-discussion"
+                  order={2}
+                  minSize={minimumPanelSize(2)}
+                  maxSize={maximumPanelSize(2)}
+                  defaultSize={layoutTarget[2]}
+                >
+                  <div
+                    ref={reviewSurface}
+                    className="relative h-full min-h-0 overflow-hidden"
+                    hidden={!showGuided && !layoutMotion.isAnimating}
+                    inert={!showGuided}
+                    data-reviewer-workspace={
+                      freeform ? undefined : "discussion"
+                    }
+                  >
+                    {(!freeform || modeMotion === "panels") && cards}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle
@@ -1307,9 +1445,10 @@ export function ReviewerProjectScreen({
                 />
                 <Panel
                   id="reviewer-chat"
-                  order={2}
-                  minSize={minimumPanelSize(2)}
-                  defaultSize={layoutTarget[2]}
+                  order={3}
+                  minSize={minimumPanelSize(3)}
+                  maxSize={maximumPanelSize(3)}
+                  defaultSize={layoutTarget[3]}
                 >
                   <div
                     ref={chatSurface}
@@ -1363,23 +1502,8 @@ export function ReviewerProjectScreen({
               <div className="shrink-0 py-1.5">
                 <AssistantModeSwitch
                   assistantMode={workspaceMode}
-                  onAssistantModeChange={(mode) => {
-                    if (mode === workspaceMode) return;
-                    transferId.current++;
-                    for (const timer of transferTimers.current)
-                      clearTimeout(timer);
-                    transferTimers.current = [];
-                    setTransferPhase("idle");
-                    setHidePanelComposer(false);
-                    if (expandedPanel === "reviewer-review")
-                      setExpandedPanel(null);
-                    if (mode === "guided") {
-                      const document = useDocumentStore.getState();
-                      document.setPdfSelectionContext(null);
-                      document.setCommentSelectionContext(null);
-                    }
-                    setWorkspaceMode(mode);
-                  }}
+                  onAssistantModeChange={selectWorkspaceMode}
+                  disabled={modeMotion !== "idle"}
                   options={reviewerWorkspaceModes}
                 />
               </div>
@@ -1550,6 +1674,7 @@ export function ReviewerProjectScreen({
           onChange: changeChatDisplay,
         }}
         chatHidden={freeform}
+        drawerMotion={drawerPhase}
         expansion={panelExpansion("reviewer-review", "Review")}
         setup={discussion ?? (choosePaper || undefined)}
         renderWorkspace={renderWorkspace}

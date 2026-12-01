@@ -1082,7 +1082,9 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
   const views = page.getByRole("tablist", { name: "Workspace view mode" });
   const view = (name: string) => views.getByRole("tab", { name, exact: true });
   const read = page.locator('[data-reviewer-workspace="paper"]');
-  const write = page.locator('[data-panel-id="reviewer-discussion"] > div');
+  const write = page.locator(
+    '[data-reviewer-workspace="discussion"], [data-reviewer-workspace="writing"]',
+  );
   const drawer = page.locator("[data-chat-drawer-panel]");
   const files = page.locator('[data-sidebar-section="files"]');
   const layout = page.locator("[data-workspace-layout-animating]");
@@ -1115,7 +1117,9 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
   await expect(views.getByRole("tab")).toHaveCount(3);
   await expect(view("Split")).toHaveAttribute("aria-selected", "true");
   for (const mode of ["Guided", "Freeform"] as const) {
-    await page.getByRole("tab", { name: mode, exact: true }).click();
+    const modeTab = page.getByRole("tab", { name: mode, exact: true });
+    await modeTab.click();
+    await expect(modeTab).toBeEnabled();
     if (mode === "Freeform") {
       await files
         .getByRole("button", { name: "notes.md", exact: true })
@@ -1151,7 +1155,9 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
     await view("Split").click();
   }
 
-  await page.getByRole("tab", { name: "Guided", exact: true }).click();
+  const guided = page.getByRole("tab", { name: "Guided", exact: true });
+  await guided.click();
+  await expect(guided).toBeEnabled();
   await files.getByRole("button", { name: "notes.md", exact: true }).click();
   await expect(write.locator(".cm-content")).toHaveAttribute(
     "contenteditable",
@@ -1289,7 +1295,9 @@ test("Freeform animates the writing pane and restores the resized split", async 
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  const freeform = page.getByRole("tab", { name: "Freeform", exact: true });
+  await freeform.click();
+  await expect(freeform).toBeEnabled();
   const layout = page.locator("[data-workspace-layout-animating]");
   const read = page.locator('[data-panel-id="reviewer-file"]');
   const handle = page.getByRole("separator", {
@@ -1653,7 +1661,12 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
   const write = header.getByRole("combobox", { name: "Writing file" });
   const stage = header.locator("[data-review-stage-title]");
   const left = page.locator('[data-panel-id="reviewer-file"]');
-  const right = page.locator('[data-panel-id="reviewer-discussion"]');
+  const right = (mode: string) =>
+    page.locator(
+      mode === "Guided"
+        ? '[data-panel-id="reviewer-discussion"]'
+        : '[data-panel-id="reviewer-editor"]',
+    );
   const layout = page.locator("[data-workspace-layout-animating]");
   const shots = "../../output/worker-reports/508";
   const capture = async (name: string) => {
@@ -1731,6 +1744,7 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
 
   for (const mode of ["Guided", "Freeform"]) {
     await view(mode).click();
+    await expect(view(mode)).toBeEnabled();
     if (mode === "Freeform")
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
@@ -1751,7 +1765,7 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
           await alignment(read, left, name !== "Review");
           await alignment(
             mode === "Guided" ? stage : write,
-            right,
+            right(mode),
             name !== "Paper",
           );
           const switchBox = await view("Paper").boundingBox();

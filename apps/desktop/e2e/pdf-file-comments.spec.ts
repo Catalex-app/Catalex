@@ -355,7 +355,7 @@ test("Reviewer keeps both PDFs live and scopes selections and comments to each f
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace");
   const read = page.locator('[data-panel-id="reviewer-file"]');
-  const write = page.locator('[data-panel-id="reviewer-discussion"]');
+  const write = page.locator('[data-panel-id="reviewer-editor"]');
   const passage = "Your abstract here.";
   const layer = (pane: Locator) =>
     pane.locator(".mupdf-text-layer text").filter({ hasText: passage }).first();
