@@ -70,6 +70,7 @@ interface HistoryState {
   restoreSnapshot: (
     projectRoot: string,
     snapshotId: string,
+    commentScope?: string,
   ) => Promise<SnapshotInfo>;
   addLabel: (
     projectRoot: string,
@@ -301,13 +302,17 @@ export const useHistoryStore = create<HistoryState>()((set, get) => ({
     });
   },
 
-  restoreSnapshot: async (projectRoot, snapshotId) => {
+  restoreSnapshot: async (
+    projectRoot,
+    snapshotId,
+    commentScope = projectRoot,
+  ) => {
     log.info(`Restoring snapshot: ${snapshotId.slice(0, 8)}`);
     const owns = ownsWorkspace(projectRoot);
     if (owns()) set({ isRestoring: true });
     let applied = false;
     try {
-      const result = await restoreWithProjectComments(projectRoot, () =>
+      const result = await restoreWithProjectComments(commentScope, () =>
         useDocumentStore
           .getState()
           .runGitOperation(projectRoot, {}, async () => {
@@ -324,7 +329,7 @@ export const useHistoryStore = create<HistoryState>()((set, get) => ({
       return result;
     } catch (error) {
       // Native restoration can succeed even if reloading the workspace fails.
-      if (applied) notifyProjectCommentsRestored(projectRoot);
+      if (applied) notifyProjectCommentsRestored(commentScope);
       throw error;
     } finally {
       if (owns()) set({ isRestoring: false });

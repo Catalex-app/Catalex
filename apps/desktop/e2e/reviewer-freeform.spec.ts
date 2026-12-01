@@ -358,6 +358,18 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
       }
       if (command === "discard_agent_workspace" || command === "history_init")
         return null;
+      if (command === "history_list")
+        return [
+          {
+            id: "draft-guard-checkpoint",
+            message: "[manual] Save",
+            timestamp: 1,
+            labels: [],
+            changed_files: ["notes.md"],
+          },
+        ];
+      if (command === "history_snapshot_files") return ["notes.md"];
+      if (command === "history_file_at") return originals.get("notes.md");
       if (
         command === "plugin:fs|read_dir" &&
         (path === source || path === draft?.candidateRoot)
@@ -476,6 +488,17 @@ test("Freeform uses Author permissions, reviews draft files in their slots, and 
   await expect(write.locator(".cm-content").first()).toContainText(
     "Proposed appendix",
   );
+  await page.getByRole("button", { name: "Rewind", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "Project rewind" });
+  await expect(history.getByTestId("history-file-notes.md")).toBeVisible();
+  await expect(
+    history.getByRole("button", { name: "Restore project version" }),
+  ).toBeDisabled();
+  await expect(history.getByRole("alert")).toHaveText(
+    "Review the pending agent changes before restoring this project.",
+  );
+  await history.getByRole("button", { name: "Back to present" }).click();
+  await expect(history).toBeHidden();
   await page.screenshot({
     path: resolve(screenshots, "write-slot-proposal.png"),
     animations: "disabled",

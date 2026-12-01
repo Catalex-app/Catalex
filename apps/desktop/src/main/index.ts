@@ -651,7 +651,7 @@ async function hostCommand(
     reviewer &&
     ((command.startsWith("git_") &&
       !["git_panel_status", "git_panel_conflicts"].includes(command)) ||
-      ["export_markdown_pdf_native", "history_restore"].includes(command))
+      command === "export_markdown_pdf_native")
   )
     throw new Error("Source editing is unavailable in reviewer mode.");
   if (command.startsWith("desktop:fs:")) {

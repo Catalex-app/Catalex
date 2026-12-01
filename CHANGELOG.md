@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Use Rewind and save local checkpoints from the Reviewer title bar in Guided and Freeform.
+
 - Open a folder in one window at a time. When it is open in the other role, Projects shows **Currently open as Author** or **Currently open as Reviewer** and offers **Go to window**.
 
 - Use the same editable Files sidebar in Author and Reviewer. Reviewer can create, rename, move and trash items, with reviewed PDFs and their parent folders protected in the tree. Reviewer also uses the shared Comments section and standard-height Guided stage rows.

@@ -429,10 +429,6 @@ try {
           .locator("canvas[data-pdf-rendered-scale]")
           .first()
           .waitFor();
-        await assert.rejects(
-          rpc(panel, "history_restore"),
-          /Source editing is unavailable in reviewer mode/,
-        );
         assert.equal(await panel.locator(".cm-content").count(), 0);
         const passage = panel
           .locator(".mupdf-text-layer text")

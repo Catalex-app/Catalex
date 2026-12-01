@@ -1672,6 +1672,13 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   const home = header.getByRole("button", { name: "Close project" });
   const switcher = header.getByRole("tablist", { name: "Workspace view mode" });
   const openIn = header.locator(".external-app-selector");
+  const historyControls = header.getByRole("group", {
+    name: "Project history",
+  });
+  const rewind = historyControls.getByRole("button", {
+    name: "Rewind",
+    exact: true,
+  });
   const chooseEditor = openIn.getByRole("button", {
     name: "Choose editor app",
   });
@@ -1767,7 +1774,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   const animateSidebar = async (action: "Hide" | "Show") => {
     const frames = await header.evaluate(async (bar, action) => {
       const control = bar.querySelector('[aria-label="Workspace view mode"]')!;
-      const rightGroup = bar.querySelector(".external-app-selector")!;
+      const rightGroup = bar.querySelector(".workspace-history-group")!;
       const layout = document.querySelector(
         "[data-workspace-layout-animating]",
       )!;
@@ -1790,12 +1797,10 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
       } while (performance.now() < end);
       return frames;
     }, action);
-    const starts = Math.min(frames[0].switchEnd, frames.at(-1)!.switchEnd);
-    const ends = Math.max(frames[0].switchEnd, frames.at(-1)!.switchEnd);
+    const starts = Math.min(frames[0].edge, frames.at(-1)!.edge);
+    const ends = Math.max(frames[0].edge, frames.at(-1)!.edge);
     expect(
-      frames.filter(
-        ({ switchEnd }) => switchEnd > starts + 5 && switchEnd < ends - 5,
-      ).length,
+      frames.filter(({ edge }) => edge > starts + 5 && edge < ends - 5).length,
     ).toBeGreaterThan(1);
     for (const { edge, switchEnd, limit } of frames) {
       expect(Math.abs(switchEnd - Math.min(edge, limit))).toBeLessThanOrEqual(
@@ -1807,6 +1812,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   for (const mode of ["Guided", "Freeform"]) {
     await view(mode).click();
     await expect(view(mode)).toBeEnabled();
+    await expect(rewind).toBeVisible();
     if (mode === "Freeform")
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
@@ -1843,6 +1849,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
             const [
               homeBox,
               viewBox,
+              historyBox,
               openBox,
               sidebarBox,
               headerBox,
@@ -1851,6 +1858,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
             ] = await Promise.all([
               home.boundingBox(),
               switcher.boundingBox(),
+              historyControls.boundingBox(),
               openIn.boundingBox(),
               sidebarToggle.boundingBox(),
               header.boundingBox(),
@@ -1879,12 +1887,17 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
               expect(
                 Math.abs(width - workspaceEnd - headerBox!.x),
               ).toBeLessThanOrEqual(1);
-              expect(Math.abs(openBox!.x - viewEnd - 8)).toBeLessThanOrEqual(1);
+              expect(Math.abs(historyBox!.x - viewEnd - 8)).toBeLessThanOrEqual(
+                1,
+              );
             } else {
               expect(Math.abs(viewEnd - workspaceEnd)).toBeLessThanOrEqual(1);
             }
             expect(viewBox!.width).toBe(switchWidth);
-            expect(viewEnd).toBeLessThan(openBox!.x);
+            expect(viewEnd).toBeLessThan(historyBox!.x);
+            expect(
+              Math.abs(openBox!.x - historyBox!.x - historyBox!.width - 8),
+            ).toBeLessThanOrEqual(1);
             expect(
               Math.abs(sidebarBox!.x - openBox!.x - openBox!.width - 8),
             ).toBeLessThanOrEqual(1);
@@ -1912,6 +1925,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
           expect(await drag(header)).toBe("drag");
           expect(await drag(view("Paper"))).toBe("no-drag");
           expect(await drag(home)).toBe("no-drag");
+          expect(await drag(rewind)).toBe("no-drag");
           expect(await drag(chooseEditor)).toBe("no-drag");
           expect(await drag(finder)).toBe("no-drag");
           expect(await drag(sidebarToggle)).toBe("no-drag");

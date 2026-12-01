@@ -97,9 +97,12 @@ import {
   registerReviewerWorkflowFlush,
 } from "@/lib/reviewer-workflow";
 import {
+  COMMENTS_RESTORED_EVENT,
   flushReviewCommentDrafts,
   reviewerProjectCommentScope,
 } from "@/components/workspace/editor/inline-comment-storage";
+import { HistoryWorkspace } from "@/components/workspace/history-workspace";
+import { WorkspaceHistoryControl } from "@/components/workspace/workspace-history-control";
 import {
   COMMENT_PATHS_CHANGED_EVENT,
   remapCommentPath,
@@ -434,6 +437,18 @@ export function ReviewerProjectScreen({
       );
   }, [commentScope]);
   useEffect(() => {
+    if (!commentScope) return;
+    const restored = (event: Event) => {
+      if (
+        (event as CustomEvent<{ projectRoot: string }>).detail.projectRoot ===
+        commentScope
+      )
+        setPdfRefresh((value) => value + 1);
+    };
+    window.addEventListener(COMMENTS_RESTORED_EVENT, restored);
+    return () => window.removeEventListener(COMMENTS_RESTORED_EVENT, restored);
+  }, [commentScope]);
+  useEffect(() => {
     if (!sourceRoot) return;
     const pathsChanged = (event: Event) => {
       const { projectRoot, changes } = (
@@ -766,6 +781,7 @@ export function ReviewerProjectScreen({
         bounds.width,
         controls.getBoundingClientRect().left - bounds.left - 8,
       );
+      control.style.right = `calc(100% - ${switchEnd}px)`;
       setHeaderLayout({
         body: bounds.width,
         homeEnd: home.getBoundingClientRect().right - bounds.left,
@@ -1317,11 +1333,7 @@ export function ReviewerProjectScreen({
               </div>
             );
           })}
-          <div
-            ref={viewSwitch}
-            className="absolute z-10 w-max"
-            style={{ right: `calc(100% - ${headerLayout.switchEnd}px)` }}
-          >
+          <div ref={viewSwitch} className="absolute z-10 w-max">
             <WorkspaceContentSwitch
               options={reviewerContentViews}
               selected={contentView}
@@ -1336,6 +1348,7 @@ export function ReviewerProjectScreen({
             ref={rightControls}
             className="ml-auto flex h-full shrink-0 items-center gap-2"
           >
+            <WorkspaceHistoryControl />
             <ExternalAppSelector
               size="compact"
               filePath={writeFile?.relativePath}
@@ -1727,7 +1740,7 @@ export function ReviewerProjectScreen({
       </section>
     </WorkspacePanel>
   );
-  return (
+  const workspace = (
     <ReferenceLinks reviewId={reviewId}>
       <ReviewFilesDialog
         open={filesDialogOpen && !!context}
@@ -1750,5 +1763,10 @@ export function ReviewerProjectScreen({
         renderWorkspace={renderWorkspace}
       />
     </ReferenceLinks>
+  );
+  return (
+    <HistoryWorkspace commentScope={commentScope ?? undefined}>
+      {workspace}
+    </HistoryWorkspace>
   );
 }

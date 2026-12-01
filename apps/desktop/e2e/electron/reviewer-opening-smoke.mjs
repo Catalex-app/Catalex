@@ -17,8 +17,10 @@ const output = path.resolve(
   desktop,
   "../../output/playwright/electron/reviewer-opening",
 );
+const rewindOutput = path.resolve(desktop, "../../output/worker-reports/507");
 await fs.mkdir(source);
 await fs.mkdir(output, { recursive: true });
+await fs.mkdir(rewindOutput, { recursive: true });
 await fs.copyFile(
   path.join(desktop, "public/examples/paper-standard/main.pdf"),
   path.join(source, "paper.pdf"),
@@ -338,6 +340,7 @@ try {
   await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
   await reviewFiles.waitFor({ state: "hidden" });
   await paperVisible(reviewer);
+  await expect(reviewer.getByRole("button", { name: "Rewind" })).toBeVisible();
   await reviewer
     .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
     .first()
@@ -1085,28 +1088,111 @@ try {
   await notesEditor().fill(manualText);
   await expect.poll(notesDirty).toBe(true);
   await reviewer.screenshot({ path: path.join(output, "freeform-dirty.png") });
-  await notesEditor().press(
-    process.platform === "darwin" ? "Meta+s" : "Control+s",
-  );
-  await expect
-    .poll(
-      async () => {
-        const [snapshot] = await rpc(reviewer, "history_list", historyArgs);
-        if (snapshot?.message !== "[manual] Save") return null;
-        return rpc(reviewer, "history_file_at", {
-          projectRoot: canonicalRoot,
-          snapshotId: snapshot.id,
-          filePath: "notes.md",
-        });
-      },
-      { timeout: 8000 },
-    )
-    .toBe(manualText);
+  const saveCheckpoint = async (content) => {
+    await notesEditor().press(
+      process.platform === "darwin" ? "Meta+s" : "Control+s",
+    );
+    let snapshotId;
+    await expect
+      .poll(
+        async () => {
+          const [snapshot] = await rpc(reviewer, "history_list", historyArgs);
+          if (snapshot?.message !== "[manual] Save") return null;
+          snapshotId = snapshot.id;
+          return rpc(reviewer, "history_file_at", {
+            projectRoot: canonicalRoot,
+            snapshotId,
+            filePath: "notes.md",
+          });
+        },
+        { timeout: 8000 },
+      )
+      .toBe(content);
+    return snapshotId;
+  };
+  const firstCheckpoint = await saveCheckpoint(manualText);
   assert.equal(await fs.readFile(notesPath, "utf8"), manualText);
   assert.deepEqual(
     await rpc(main, "history_list", historyArgs),
     authorBeforeSave,
   );
+
+  const managedFiles = async () =>
+    Object.fromEntries(
+      await Promise.all(
+        (await fs.readdir(reviewRoot, { withFileTypes: true }))
+          .filter((entry) => entry.isFile())
+          .map(async ({ name }) => [
+            name,
+            await fs.readFile(path.join(reviewRoot, name)),
+          ]),
+      ),
+    );
+  const beforeRestore = await managedFiles();
+  assert.ok(beforeRestore["workflow.json"]);
+  assert.ok(beforeRestore["summary.md"]);
+  const paperPath = path.join(source, "paper.pdf");
+  await fs.copyFile(
+    path.join(desktop, "src/renderer/dev/fixtures/pdf-comments/hyperlinks.pdf"),
+    paperPath,
+  );
+  await expect(
+    paperPane.locator(".mupdf-text-layer text", {
+      hasText: "First page comment target.",
+    }),
+  ).toBeVisible();
+  await waitForNotes((value) => !allNotes(value).length, "disconnected note");
+  const secondText = "Reviewer second checkpoint";
+  await notesEditor().fill(secondText);
+  assert.notEqual(await saveCheckpoint(secondText), firstCheckpoint);
+  const rewind = reviewer.getByRole("button", { name: "Rewind", exact: true });
+  await rewind.waitFor();
+  await reviewer.mouse.move(5, 5);
+  await reviewer.locator("[data-workspace-titlebar]").screenshot({
+    path: path.join(rewindOutput, "reviewer-title-bar.png"),
+    animations: "disabled",
+  });
+  await rewind.click();
+  const history = reviewer.getByRole("dialog", { name: "Project rewind" });
+  await history.getByTestId(`history-snapshot-${firstCheckpoint}`).click();
+  const historyCard = history.getByTestId("history-front-card");
+  await historyCard.getByTestId("history-file-notes.md").click();
+  await expect(historyCard.locator(".cm-content").first()).toContainText(
+    manualText,
+  );
+  await reviewer.mouse.move(5, 5);
+  await reviewer.screenshot({
+    path: path.join(rewindOutput, "reviewer-history.png"),
+    animations: "disabled",
+  });
+  await historyCard.getByTestId("history-file-paper.pdf").click();
+  const savedPaper = historyCard.getByTestId("history-recorded-asset");
+  await expect(savedPaper.locator(".mupdf-text-layer").first()).toContainText(
+    "Your abstract here.",
+    { timeout: 15000 },
+  );
+  await historyCard
+    .getByRole("button", { name: "Restore project version" })
+    .click();
+  await historyCard
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await history.waitFor({ state: "hidden" });
+  assert.equal(await fs.readFile(notesPath, "utf8"), manualText);
+  assert.deepEqual(await fs.readFile(paperPath), original);
+  await expect(notesEditor()).toHaveText(manualText);
+  await expect(
+    paperPane
+      .locator(".mupdf-text-layer text", { hasText: "Your abstract here." })
+      .first(),
+  ).toBeVisible();
+  await expect(
+    reviewer.getByRole("button", {
+      name: /Show human comment: Check the revised abstract/,
+    }),
+  ).toBeVisible();
+  assert.deepEqual(await reviewComments(), pdfNotes);
+  assert.deepEqual(await managedFiles(), beforeRestore);
 
   const dirtyText = "Reviewer edit to preserve during a conflict";
   const externalText = "External disk change";
@@ -1245,6 +1331,7 @@ try {
     .waitFor();
   assert.equal(await rendererIdentity(welcome), initialRenderer);
   assert.equal(await welcome.getByTestId("reviewer-project").count(), 0);
+  await expect(welcome.getByRole("button", { name: "Rewind" })).toBeVisible();
   assert.deepEqual(
     await rpc(welcome, "desktop:workspace-state:read", { key: recoveryKey }),
     appRecovery,
