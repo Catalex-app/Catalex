@@ -13,16 +13,24 @@ afterEach(async () => {
 });
 
 describe("project ownership", () => {
-  it("allows author and reviewer windows for one folder while reserving each role", async () => {
+  it("blocks other windows across roles and frees the folder on release", async () => {
     const registry = new ProjectOwnership();
-    await registry.acquire(root, "author");
-    await registry.acquire(root, "reviewer", undefined, "reviewer");
-    expect(await registry.owner(root)).toBe("author");
-    expect(await registry.owner(root, "reviewer")).toBe("reviewer");
+    const authorLease = await registry.acquire(root, "author");
     await expect(
-      registry.acquire(root, "second-reviewer", undefined, "reviewer"),
-    ).rejects.toThrow("another window");
-    registry.releaseWindow("author");
+      registry.acquire(root, "reviewer", undefined, "reviewer"),
+    ).rejects.toThrow(
+      "This folder is open as an Author project in another window. Use Go to window in Projects.",
+    );
+    await expect(registry.acquire(root, "second-author")).rejects.toThrow(
+      "This project is open in another window. Use Go to window in Projects.",
+    );
+    registry.release(authorLease, "author");
+    await registry.acquire(root, "reviewer", undefined, "reviewer");
+    expect(await registry.owner(root)).toBeNull();
+    expect(await registry.owner(root, "reviewer")).toBe("reviewer");
+    await expect(registry.acquire(root, "author")).rejects.toThrow(
+      "This folder is open as a Reviewer project in another window. Use Go to window in Projects.",
+    );
     await expect(registry.trash(root, async () => {})).rejects.toThrow(
       "Close this project",
     );
@@ -30,7 +38,7 @@ describe("project ownership", () => {
       registry.withStorageMaintenance([root], async () => {}),
     ).rejects.toThrow("Close this project");
   });
-  it("admits exactly one competing window, including a symlink alias", async () => {
+  it("admits exactly one competing window across roles, including a symlink alias", async () => {
     const project = path.join(root, "project");
     const alias = path.join(root, "alias");
     await fs.mkdir(project);
@@ -42,7 +50,7 @@ describe("project ownership", () => {
     const registry = new ProjectOwnership();
     const results = await Promise.allSettled([
       registry.acquire(project, "one"),
-      registry.acquire(alias, "two"),
+      registry.acquire(alias, "two", undefined, "reviewer"),
     ]);
     expect(
       results.filter((result) => result.status === "fulfilled"),
@@ -51,6 +59,9 @@ describe("project ownership", () => {
       results.filter((result) => result.status === "rejected"),
     ).toHaveLength(1);
     expect(await registry.owner(project)).toBe(await registry.owner(alias));
+    expect(await registry.owner(project, "reviewer")).toBe(
+      await registry.owner(alias, "reviewer"),
+    );
   });
 
   it("keeps ownership while the same window replaces its active lease", async () => {

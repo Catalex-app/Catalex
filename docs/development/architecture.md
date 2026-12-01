@@ -384,6 +384,7 @@ its own project UUID and storage root, even when both point to the same folder.
 Missing legacy roles mean Author; unknown roles are rejected. Reviewer records
 live under their own `projects/<id>/reviews/<review-id>` tree. Roles do not change
 in place; users add the folder again with the other role from Welcome.
+Electron grants window ownership by canonical folder across both roles.
 
 Set `CATALEX_USER_DATA_DIR` for automated checks; Electron then keeps its
 browser profile and the service's `data/` and `project-cache/` under that isolated root.

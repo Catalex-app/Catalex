@@ -850,6 +850,60 @@ test("marks the role a folder is already listed under", async ({ page }) => {
   });
 });
 
+for (const [rowRole, ownerRole, status] of [
+  ["author", "reviewer", "Open as Reviewer"],
+  ["reviewer", "author", "Open as Author"],
+] as const) {
+  test(`project-picker routes an occupied ${rowRole} row to its ${ownerRole} window`, async ({
+    page,
+  }) => {
+    await openWelcome(page);
+    const projectPath = "/tmp/papers/shared-paper";
+    await page.evaluate(
+      async ({ projectPath, rowRole, ownerRole }) => {
+        const [{ useProjectStore }, { projectKey }] = await Promise.all([
+          import("/src/renderer/stores/project-store.ts"),
+          import("/src/project-role.ts"),
+        ]);
+        const owners = { [projectKey(projectPath, ownerRole)]: "other-window" };
+        window.catalex = {
+          windowId: "this-window",
+          platform: "darwin",
+          listen: () => () => {},
+          emit: async () => {},
+          getPathForFile: () => "",
+          async invoke<T>(command: string, args?: Record<string, unknown>) {
+            if (command === "desktop:project:owners")
+              return { result: owners as T };
+            if (command === "desktop:project:focus") {
+              const { path, role } = args as {
+                path: string;
+                role: "author" | "reviewer";
+              };
+              const target = owners[projectKey(path, role)] ?? "";
+              document.documentElement.dataset.focusedProjectWindow = target;
+              return { result: Boolean(target) as T };
+            }
+            return { result: undefined };
+          },
+        };
+        useProjectStore.getState().addRecentProject(projectPath, rowRole);
+      },
+      { projectPath, rowRole, ownerRole },
+    );
+    const row = page.locator(`[data-project-role="${rowRole}"]`);
+    await expect(row.getByText(status, { exact: true })).toBeVisible();
+    await expect(row).toHaveAttribute("data-occupied", "true");
+    await expect(row.getByRole("button", { name: /^Remove / })).toBeDisabled();
+    await expect(row.getByRole("button", { name: /to Trash$/ })).toBeDisabled();
+    await row.getByRole("button", { name: "Go to window" }).click();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-focused-project-window",
+      "other-window",
+    );
+  });
+}
+
 test("configures a project: name, role, folder and stored data", async ({
   page,
 }) => {

@@ -1189,20 +1189,22 @@ async function hostCommand(
           ))
       )
         throw new Error("Project identities are required.");
+      for (const { role } of args.projects ?? []) projectRole(role);
+      const paths = args.projects
+        ? args.projects.map((entry: { path: string }) => entry.path)
+        : args.paths;
       const owners = await Promise.all(
-        (args.projects ?? args.paths.map((path: string) => ({ path }))).map(
-          async (entry: { path: string; role?: unknown }) => [
-            projectKey(entry.path, projectRole(entry.role)),
-            await files
-              .check(entry.path)
-              .then((checked) =>
-                projectOwnership.owner(checked, projectRole(entry.role)),
-              )
-              .catch(() => null),
-          ],
-        ),
+        Array.from(new Set<string>(paths), async (path) => {
+          const checked = await files.check(path).catch(() => null);
+          return Promise.all(
+            (["author", "reviewer"] as const).map(async (role) => [
+              projectKey(path, role),
+              checked ? await projectOwnership.owner(checked, role) : null,
+            ]),
+          );
+        }),
       );
-      return { result: Object.fromEntries(owners) };
+      return { result: Object.fromEntries(owners.flat()) };
     }
     case "desktop:project:focus": {
       const owner = await projectOwnership.owner(

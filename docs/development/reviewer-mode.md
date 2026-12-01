@@ -100,9 +100,11 @@ than promising cross-process storage coordination.
 
 New folders opened from the project picker offer Author or Reviewer. Recent
 entries retain that role; old entries without a role remain author entries and
-keep their existing storage keys. Ownership is exclusive per canonical folder
-and role, so one author and one reviewer window may use the same source folder.
-Trashing source folders and storage maintenance still consider both roles.
+keep their existing storage keys. Only one window can open a source folder at
+a time. Projects shows **Open as Author** or **Open as Reviewer** when the
+folder is open in the other role. **Go to window** brings that workspace forward.
+Close the open project before opening the folder in the other role.
+Trashing source folders and storage maintenance consider both roles.
 
 Both roles open through `documentStore.openProject(path, role)` in the existing
 renderer and native window. React replaces Welcome with the selected workspace;

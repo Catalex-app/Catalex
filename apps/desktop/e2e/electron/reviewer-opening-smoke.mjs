@@ -107,6 +107,27 @@ async function newAuthorWindow(page) {
   await rpc(page, "create_new_window");
   return ready(await next);
 }
+async function closeWindow(page) {
+  const closed = page.waitForEvent("close");
+  const native = await app.browserWindow(page);
+  await native.evaluate((window) => window.close());
+  await closed;
+}
+async function chooseProjectFolder(page, role) {
+  await page.getByTestId("welcome-new-project-trigger").click();
+  await page
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "New Project" });
+  await dialog
+    .getByRole("group", { name: "Role" })
+    .getByRole("button", { name: new RegExp(`^${role}`) })
+    .click();
+  return dialog;
+}
+const projectRow = (page, role) =>
+  page.locator(`tr[data-project-role="${role}"]`).filter({ hasText: source });
 async function nativeWindows() {
   return app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().map((win) => ({
@@ -693,18 +714,12 @@ try {
     ) <= 1,
   );
   main = await newAuthorWindow(reviewer);
-  await main.getByTestId("welcome-new-project-trigger").click();
-  await main
-    .getByTestId("new-project-folder-box")
-    .getByRole("button", { name: "Add Folder", exact: true })
+  await reviewer
+    .getByRole("button", { name: "Close project", exact: true })
     .click();
-  await main
-    .getByRole("dialog", { name: "New Project" })
-    .getByRole("group", { name: "Role" })
-    .getByRole("button", { name: /^Author/ })
-    .click();
-  await main
-    .getByRole("dialog", { name: "New Project" })
+  await welcome.getByTestId("welcome-layout").waitFor();
+  const authorDialog = await chooseProjectFolder(main, "Author");
+  await authorDialog
     .getByRole("button", { name: "Open Project", exact: true })
     .click();
   const authorHomeControl = main.getByRole("button", {
@@ -719,10 +734,29 @@ try {
     [reviewerHome.y, reviewerHome.width, reviewerHome.height],
   );
   await assertCollision(main);
-  await authorHomeControl.click();
-  await main
-    .getByTestId("welcome-new-project-trigger")
-    .waitFor({ state: "visible" });
+  assert.equal((await rpc(main, "desktop:project:context")).role, "author");
+  const reviewerRow = projectRow(welcome, "reviewer");
+  await expect(reviewerRow).toHaveAttribute("data-occupied", "true");
+  await expect(reviewerRow.getByText("Open as Author")).toBeVisible();
+  const reviewerDialog = await chooseProjectFolder(welcome, "Reviewer");
+  await reviewerDialog
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
+  await expect(
+    reviewerDialog.getByText(
+      "This folder is open as an Author project in another window. Use Go to window in Projects.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  assert.equal((await rpc(welcome, "desktop:project:context")).role, "author");
+  await welcome.keyboard.press("Escape");
+  await expect(reviewerDialog).toBeHidden();
+  await closeWindow(main);
+  await expect(reviewerRow).toHaveAttribute("data-occupied", "false");
+  await reviewerRow.getByRole("button").first().click();
+  await expect(reviewer.getByTestId("reviewer-project")).toBeVisible();
+  await paperVisible(reviewer);
+  main = await newAuthorWindow(reviewer);
   // Rendering and opening use the same missing-role fallback for old recents.
   await main.evaluate(async () => {
     const specifier = performance
@@ -738,24 +772,17 @@ try {
       }),
     }));
   });
-  const recentAuthor = main
-    .locator('tr[data-project-role="author"]')
-    .filter({ hasText: source });
+  const recentAuthor = projectRow(main, "author");
   await recentAuthor.getByText("Author", { exact: true }).waitFor();
-  const recentReviewer = main
-    .locator('tr[data-project-role="reviewer"]')
-    .filter({ hasText: source });
-  await recentReviewer.getByText("Reviewer", { exact: true }).waitFor();
-  await main.screenshot({ path: path.join(output, "project-roles.png") });
-  await recentAuthor.getByRole("button").first().click();
-  await main
-    .getByRole("button", { name: "Close project", exact: true })
-    .waitFor();
-  assert.equal((await rpc(main, "desktop:project:context")).role, "author");
-  await main
-    .getByRole("button", { name: "Close project", exact: true })
-    .click();
-  await main.getByTestId("welcome-layout").waitFor();
+  await expect(recentAuthor.getByText("Open as Reviewer")).toBeVisible();
+  await expect(recentAuthor).toHaveAttribute("data-occupied", "true");
+  await expect(
+    projectRow(main, "reviewer").getByText("Currently open"),
+  ).toBeVisible();
+  await main.screenshot({
+    path: path.join(output, "project-roles.png"),
+    animations: "disabled",
+  });
   const authorPdfComments = await rpc(main, "read_project_comments", {
     projectRoot: source,
   });
@@ -764,17 +791,11 @@ try {
     [],
     "Shared PDF comment cards must persist inside reviewer storage, never author comments",
   );
-  const authorToken = await rpc(main, "desktop:project:acquire", {
-    path: source,
-  });
   const owners = await rpc(main, "desktop:project:owners", {
     paths: [source],
-    projects: [{ path: source }, { path: source, role: "reviewer" }],
+    projects: [{ path: source }],
   });
-  assert.equal(
-    owners[source],
-    await main.evaluate(() => window.catalex.windowId),
-  );
+  assert.equal(owners[source], null);
   assert.equal(
     owners[`reviewer:${source}`],
     `reviewer-${firstContext.project.id}`,
@@ -1213,7 +1234,6 @@ try {
     firstContext.project.review,
   );
   assert.deepEqual(await reviewComments(), pdfNotes);
-  await rpc(main, "desktop:project:release", { token: authorToken });
   await reviewer
     .getByRole("button", { name: "Close project", exact: true })
     .click();
@@ -1375,6 +1395,26 @@ try {
     pdfNotes,
     "Review notes survive a full application restart",
   );
+  await reviewer.getByRole("combobox", { name: "Viewed file" }).click();
+  await reviewer.getByRole("option", { name: /paper\.pdf/ }).click();
+  await reviewer
+    .getByRole("button", {
+      name: /Show human comment: Check the revised abstract/,
+    })
+    .waitFor();
+  assert.equal(
+    await reviewer
+      .getByRole("button", {
+        name: "Show human comment: Author annotation",
+        exact: true,
+      })
+      .count(),
+    0,
+  );
+  await reviewer
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await resetWindow.getByTestId("welcome-layout").waitFor();
   const authorWindow = await newAuthorWindow(reviewer);
   await authorWindow.evaluate(async (root) => {
     const module = performance
@@ -1402,30 +1442,7 @@ try {
       .count(),
     0,
   );
-  await reviewer.getByRole("combobox", { name: "Viewed file" }).click();
-  await reviewer.getByRole("option", { name: /paper\.pdf/ }).click();
-  await reviewer
-    .getByRole("button", {
-      name: /Show human comment: Check the revised abstract/,
-    })
-    .waitFor();
-  assert.equal(
-    await reviewer
-      .getByRole("button", {
-        name: "Show human comment: Author annotation",
-        exact: true,
-      })
-      .count(),
-    0,
-  );
-  const authorClosed = authorWindow.waitForEvent("close");
-  const authorNative = await app.browserWindow(authorWindow);
-  await authorNative.evaluate((window) => window.close());
-  await authorClosed;
-  await reviewer
-    .getByRole("button", { name: "Close project", exact: true })
-    .click();
-  await resetWindow.getByTestId("welcome-layout").waitFor();
+  await closeWindow(authorWindow);
   assert.deepEqual(
     allNotes(await reviewComments(resetWindow)).map((note) => note.id),
     [authorId],
@@ -1491,7 +1508,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: role navigation, PDF annotations and source protection, Freeform editing, dirty state, autosave, isolated Cmd+S checkpoint, external conflict, project close and window quit saves, session isolation, and restart recovery.",
+    "PASS: folder ownership across roles, role navigation, PDF annotations and source protection, Freeform editing, dirty state, autosave, isolated Cmd+S checkpoint, external conflict, project close and window quit saves, session isolation, and restart recovery.",
   );
 } catch (error) {
   for (const [index, page] of (app?.windows() ?? []).entries()) {

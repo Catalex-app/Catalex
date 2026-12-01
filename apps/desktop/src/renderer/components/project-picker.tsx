@@ -550,13 +550,18 @@ export function ProjectPicker() {
                       {sortedProjects.map((project) => {
                         const role = projectRole(project.role);
                         const missing = missingFolders.has(project.path);
-                        const occupied =
-                          !!projectOwners[
-                            projectKey(project.path, project.role)
-                          ] &&
-                          projectOwners[
-                            projectKey(project.path, project.role)
-                          ] !== window.catalex?.windowId;
+                        const otherRole: ProjectRole =
+                          role === "author" ? "reviewer" : "author";
+                        const ownerRole = [role, otherRole].find(
+                          (candidate) => {
+                            const owner =
+                              projectOwners[
+                                projectKey(project.path, candidate)
+                              ];
+                            return owner && owner !== window.catalex?.windowId;
+                          },
+                        );
+                        const occupied = ownerRole !== undefined;
                         return (
                           <tr
                             key={projectKey(project.path, project.role)}
@@ -606,7 +611,7 @@ export function ProjectPicker() {
                                       "desktop:project:focus",
                                       {
                                         path: project.path,
-                                        role,
+                                        role: ownerRole,
                                       },
                                     )
                                       .then((focused) => {
@@ -632,7 +637,11 @@ export function ProjectPicker() {
                             <td className="flex items-center border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">
                               {occupied ? (
                                 <span className="text-orange-600 dark:text-orange-400">
-                                  Currently open
+                                  {ownerRole === role
+                                    ? "Currently open"
+                                    : ownerRole === "author"
+                                      ? "Open as Author"
+                                      : "Open as Reviewer"}
                                 </span>
                               ) : missing ? (
                                 <span className="text-orange-600 dark:text-orange-400">

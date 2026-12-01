@@ -51,11 +51,13 @@ export class ProjectOwnership {
     if (this.generation(windowId) !== generation)
       throw new Error("The requesting window has closed.");
     const owner = [...this.leases.values()].find(
-      (lease) => lease.project === project && lease.role === role,
+      (lease) => lease.project === project && lease.windowId !== windowId,
     );
-    if (owner && owner.windowId !== windowId)
+    if (owner)
       throw new Error(
-        "This project is open in another window. Use Go to window in Projects.",
+        owner.role === role
+          ? "This project is open in another window. Use Go to window in Projects."
+          : `This folder is open as ${owner.role === "author" ? "an Author" : "a Reviewer"} project in another window. Use Go to window in Projects.`,
       );
     // No await between checking ownership and reserving it. Separate leases let
     // a window reload its own project without exposing an ownership gap.
