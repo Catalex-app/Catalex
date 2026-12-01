@@ -1009,7 +1009,7 @@ export function LatexEditor({
       (activeGitDeletionConflict &&
         activeGitDeletionConflict.document_path === activeFile?.relativePath),
   );
-  const suppressSyntaxDiagnostics = isReviewDisplay;
+  const suppressSyntaxDiagnostics = isReviewDisplay || reviewerSource;
   const compileDiagnostics = useFileCompileDiagnostics(activeFileId);
   const [unlocatedCompileDiagnostics, setUnlocatedCompileDiagnostics] =
     useState<CompileDiagnostic[]>([]);
@@ -1033,7 +1033,9 @@ export function LatexEditor({
     (diagnostic) => diagnostic.severity === "error",
   );
   const problemsPanelOpen =
-    !commentsPanelOpen && (problemsPanelPreference ?? hasProblemErrors);
+    !reviewerSource &&
+    !commentsPanelOpen &&
+    (problemsPanelPreference ?? hasProblemErrors);
 
   suppressSyntaxDiagnosticsRef.current = suppressSyntaxDiagnostics;
   const lintCompartmentRef = useRef(new Compartment());
@@ -2704,7 +2706,7 @@ export function LatexEditor({
         {
           key: "Mod-Enter",
           run: () => {
-            if (isMarkdownDocument) return false;
+            if (reviewerSource || isMarkdownDocument) return false;
             compileRef.current();
             return true;
           },
@@ -2800,20 +2802,22 @@ export function LatexEditor({
         {
           key: "Mod-b",
           run: (view) =>
-            isMarkdownDocument
+            !reviewerSource &&
+            (isMarkdownDocument
               ? wrapMarkdownSelection(view, "**")
-              : wrapSelection(view, "textbf"),
+              : wrapSelection(view, "textbf")),
         },
         {
           key: "Mod-i",
           run: (view) =>
-            isMarkdownDocument
+            !reviewerSource &&
+            (isMarkdownDocument
               ? wrapMarkdownSelection(view, "_")
-              : wrapSelection(view, "textit"),
+              : wrapSelection(view, "textit")),
         },
         {
           key: "Mod-/",
-          run: toggleComment,
+          run: (view) => !reviewerSource && toggleComment(view),
         },
       ]),
     );
@@ -2844,7 +2848,7 @@ export function LatexEditor({
       doc: currentContent,
       extensions: [
         compileKeymap,
-        isMarkdownDocument ? markdownFileDrop : [],
+        isMarkdownDocument && !reviewerSource ? markdownFileDrop : [],
         editorLineExtensions,
         historyCompartmentRef.current.of(history()),
         commentHistory((patch) => replayCommentRef.current(patch)),
@@ -3217,6 +3221,7 @@ export function LatexEditor({
     activeFileId,
     editorCacheKey,
     isTextFile,
+    reviewerSource,
     activeGitFileConflict,
     isLargeFileNotLoaded,
     setContent,

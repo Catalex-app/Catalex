@@ -311,6 +311,7 @@ export async function compileWorkspace(options: Options = {}) {
   const state = useDocumentStore.getState();
   if (
     !state.projectRoot ||
+    state.projectRole === "reviewer" ||
     state.isGitOperationRunning ||
     state.isApplyingAgentDraft
   )

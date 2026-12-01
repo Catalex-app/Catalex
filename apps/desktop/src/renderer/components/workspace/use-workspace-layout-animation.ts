@@ -28,9 +28,13 @@ const pdfPaneWidth = (total: number, percent: number) =>
 
 /** Fit standalone and compiled PDFs to their own pane on each animation frame. */
 export function useWorkspacePdfLayoutTargets({
-  editor: { index: editorIndex, ref: editor },
-  pdf: { index: pdfIndex, ref: preview },
-}: Record<"editor" | "pdf", AnimatedPanel>) {
+  pdf,
+  editor: { index: editorIndex, ref: editor } = pdf,
+}: {
+  editor?: AnimatedPanel;
+  pdf: AnimatedPanel;
+}) {
+  const { index: pdfIndex, ref: preview } = pdf;
   const [targets, setTargets] =
     useState<Record<"editor" | "pdf", PdfLayoutTarget>>();
   const measureWidth = useCallback(() => {

@@ -188,7 +188,10 @@ editor card, within the card's edges. The editor can scroll its last lines above
 the drawer. Guided offers Mini and Half using the shared display control.
 Assessment and Review give the full stage height to their cards. Cards share the
 workspace panel surface and the 8 px pane gap. The Guided sidebar contains review
-navigation and files. Editor and Preview remain available for files with both views.
+navigation and files. Both Reviewer modes open source text files in the plain-text
+editor with syntax highlighting, including LaTeX, Markdown and CSV. PDFs and
+images open in their viewers. The source editor has no file-view switch,
+compilation, or source-to-preview navigation.
 
 Guided stage text, assessment rationales, and generated outputs share Author's
 Markdown editor surface, syntax color settings, line numbers, and minimap.
@@ -208,11 +211,10 @@ position. Supporting PDFs have their own outlines without changing the main
 paper or review progress. PDFs without bookmarks show an empty state; broken
 or external destinations remain visible without navigation.
 
-Freeform uses Author’s Editor, Split, and Preview layouts for the selected file.
-Split puts preview on the left and read-only source on the right. Mini and Half
-use the same title-bar file tabs for PDFs and split files. Full puts chat on the
-right and uses the title bar to select a file on the left. Files stays in the
-sidebar and Sessions opens above it in Full. Sidebar sections use the shared
+Freeform shows one file pane. Mini and Half use the title-bar file tabs for all
+files. Full puts chat on the right and uses the title bar to select a file on
+the left. Files stays in the sidebar and Sessions opens above it in Full.
+Sidebar sections use the shared
 height transition on mode changes. Switching modes preserves the selected file
 and drawer size. If Freeform was in Full, Guided uses the last drawer size and
 returning to Freeform restores Full. Selecting a file never changes the

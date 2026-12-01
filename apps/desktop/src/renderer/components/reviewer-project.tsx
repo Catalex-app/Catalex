@@ -15,9 +15,7 @@ import {
   type ComposerTransferPhase,
 } from "./workspace/workspace-chat-transfer";
 import {
-  getWorkspaceViewOptions,
   WorkspaceChatTitle,
-  WorkspaceContentSwitch,
   WorkspaceFileSwitcher,
   useWorkspaceFileGroups,
   WorkspaceHeaderColumns,
@@ -28,10 +26,6 @@ import {
   layoutWorkspaceColumns,
   getSplitMinSize,
   WORKSPACE_SPLIT_HANDLE_WIDTH,
-  resolveFileWorkspacePanes,
-  resolveWorkspacePanes,
-  type WorkspaceContentMode,
-  type WorkspaceViewMode,
 } from "./workspace/workspace-layout-state";
 import {
   lastCommunicationProvider,
@@ -48,9 +42,6 @@ import {
 } from "./agent-chat/agent-chat-drawer";
 import { LatexEditor } from "./workspace/editor/latex-editor";
 import { EditorToolbar } from "./workspace/editor/editor-toolbar";
-import { MarkdownPreview } from "./workspace/preview/markdown-preview";
-import { CsvTable } from "./workspace/preview/csv-table";
-import { isMarkdownPath } from "@/lib/markdown";
 import {
   getCommentDraft,
   setCommentDraft,
@@ -136,11 +127,10 @@ const reviewerWorkspaceModes = [
 ] as const;
 
 type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
-type ReviewerPane = WorkspaceContentMode | "review" | "chat";
 type ReviewerHeaderLayout = [reviewWidth: number, chatWidth: number];
 
 function reviewerHeaderLayout(layout: number[]): ReviewerHeaderLayout {
-  return [layout[2], layout[3]];
+  return [layout[1], layout[2]];
 }
 
 interface ReviewerContext {
@@ -163,10 +153,6 @@ export function ReviewerProjectScreen({
   const [drawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const chatDisplayMode = freeform ? chatPreference : drawerMode;
   const [drawerHeight, setDrawerHeight] = useState<number>();
-  const [drawerView, setDrawerView] = useState<WorkspaceViewMode>("split");
-  const [workspaceFileViews, setWorkspaceFileViews] = useState<
-    Record<string, WorkspaceContentMode>
-  >({});
   const [context, setContext] = useState<ReviewerContext | null>(null);
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [loadedPdf, setLoadedPdf] = useState<{
@@ -197,18 +183,16 @@ export function ReviewerProjectScreen({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitRatio = useRef(55);
-  const paperSurface = useRef<HTMLDivElement>(null);
-  const editorSurface = useRef<HTMLDivElement>(null);
+  const fileSurface = useRef<HTMLDivElement>(null);
   const reviewSurface = useRef<HTMLDivElement>(null);
   const chatSurface = useRef<HTMLDivElement>(null);
   const appliedLayout = useRef<number[] | null>(null);
   const closingChat = useRef(false);
   const animatedPanels = useMemo(
     () => [
-      { index: 0, ref: paperSurface },
-      { index: 1, ref: editorSurface },
-      { index: 2, ref: reviewSurface },
-      { index: 3, ref: chatSurface },
+      { index: 0, ref: fileSurface },
+      { index: 1, ref: reviewSurface },
+      { index: 2, ref: chatSurface },
     ],
     [],
   );
@@ -218,8 +202,7 @@ export function ReviewerProjectScreen({
     start: startPdfMotion,
     frame: updatePdfMotion,
   } = useWorkspacePdfLayoutTargets({
-    editor: { index: 1, ref: editorSurface },
-    pdf: { index: 0, ref: paperSurface },
+    pdf: { index: 0, ref: fileSurface },
   });
   const workspaceBody = useRef<HTMLDivElement>(null);
   const headerColumns = useRef<HTMLDivElement>(null);
@@ -246,7 +229,7 @@ export function ReviewerProjectScreen({
   const onAnimationStart = useCallback(
     (from: number[], to: number[]) => {
       startPdfMotion(from, to);
-      closingChat.current = from[3] > 0 && to[3] === 0;
+      closingChat.current = from[2] > 0 && to[2] === 0;
       const fromHeader = headerLayoutRef.current;
       const toHeader = reviewerHeaderLayout(to);
       if (fromHeader[0] !== toHeader[0] || fromHeader[1] !== toHeader[1])
@@ -256,8 +239,8 @@ export function ReviewerProjectScreen({
       // A different rightmost pane inherits the drawer's rendered position.
       if (
         fromDrawer &&
-        from[3] <= 0.01 &&
-        to[3] === 0 &&
+        from[2] <= 0.01 &&
+        to[2] === 0 &&
         nextAnchor !== from.map((size) => size > 0.01).lastIndexOf(true)
       ) {
         drawerMotion.current = {
@@ -485,7 +468,7 @@ export function ReviewerProjectScreen({
     createStore<ReviewerPanelSnapshot | null>(() => null),
   );
   const [expandedPanel, setExpandedPanel] = useState<
-    ReviewerPanelKind | "editor" | "preview" | null
+    ReviewerPanelKind | "editor" | null
   >(null);
   useLayoutEffect(() => {
     if (reviewId)
@@ -569,8 +552,8 @@ export function ReviewerProjectScreen({
   }, []);
   const fullChat = chatDisplayMode === "full";
   const renderWorkspaceChat =
-    fullChat || closingChat.current || !!appliedLayout.current?.[3];
-  const singleFileWorkspace = !freeform || fullChat;
+    fullChat || closingChat.current || !!appliedLayout.current?.[2];
+  const showFileTabs = freeform && !fullChat;
   // Like Author, update the sidebar when the composer starts its handoff.
   const sidebarSessionsActive =
     freeform &&
@@ -820,48 +803,7 @@ export function ReviewerProjectScreen({
     }
   };
   const reviewFilesBusy = busy || !!workflow.running || !!workflow.acting;
-  const markdownDocument = isMarkdownPath(activeFile?.relativePath ?? "");
-  const csvDocument = activeFile?.type === "csv";
-  const splitDocument =
-    markdownDocument || csvDocument || activeFile?.type === "tex";
   const standalonePdf = activeFile?.type === "pdf";
-  // Like Author, the file pane owns single-view files, including standalone PDFs.
-  const documentPane = activeFile && !splitDocument ? "editor" : "pdf";
-  const fileView = (view: WorkspaceContentMode) =>
-    splitDocument && view === "editor" ? "editor" : documentPane;
-  const workspaceFileView = documentFileId
-    ? workspaceFileViews[documentFileId]
-    : undefined;
-  const selectedFileView = fileView(workspaceFileView ?? "pdf");
-  const drawerPanes = freeform
-    ? resolveFileWorkspacePanes({
-        view: drawerView,
-        editorSide: "right",
-        singlePane: splitDocument ? undefined : documentPane,
-      })
-    : ([selectedFileView, "review"] as const);
-  const openPanes: readonly ReviewerPane[] = fullChat
-    ? resolveWorkspacePanes<ReviewerPane>({
-        content: selectedFileView,
-        chat: { pane: "chat", side: "right" },
-      })
-    : drawerPanes;
-  const selectWorkspaceFileView = (view: WorkspaceContentMode) => {
-    if (splitDocument && documentFileId) {
-      setWorkspaceFileViews((current) =>
-        current[documentFileId] === view
-          ? current
-          : { ...current, [documentFileId]: view },
-      );
-    }
-  };
-  const selectView = (view: WorkspaceViewMode) => {
-    if (singleFileWorkspace) {
-      if (view !== "split") selectWorkspaceFileView(view);
-    } else {
-      setDrawerView(view);
-    }
-  };
   const selectChatDisplay = (mode: ChatDisplayMode) => {
     if (
       transferPhase !== "idle" ||
@@ -885,11 +827,7 @@ export function ReviewerProjectScreen({
       delay,
       phase: setTransferPhase,
       hidePanel: setHidePanelComposer,
-      commit: () => {
-        if (mode === "full" && drawerPanes.length === 1)
-          selectWorkspaceFileView(drawerPanes[0]);
-        changeChatDisplay(mode);
-      },
+      commit: () => changeChatDisplay(mode),
       enterDrawer: () => {
         setTransferPhase("drawer_enter");
         delay(() => {
@@ -899,26 +837,16 @@ export function ReviewerProjectScreen({
       },
     });
   };
-  const showPreview = openPanes.includes("pdf");
-  const showEditor = openPanes.includes("editor");
-  const showReview = openPanes.includes("review");
-  const visibleColumns = [showPreview, showEditor, showReview, fullChat];
-  const [editorView, splitView, previewView] = getWorkspaceViewOptions({
-    isMarkdownDocument: markdownDocument,
-    isCsvDocument: csvDocument,
-  });
-  const fileViewOptions = [editorView, previewView];
-  const contentOptions = singleFileWorkspace
-    ? fileViewOptions
-    : [editorView, splitView, previewView];
+  const showReview = !freeform;
+  const visibleColumns = [true, showReview, fullChat];
   const layoutTarget = useMemo(
     () =>
       layoutWorkspaceColumns(
-        [showPreview, showEditor, showReview, fullChat],
+        [true, showReview, fullChat],
         splitRatio.current,
         25,
       ),
-    [showPreview, showEditor, showReview, fullChat],
+    [showReview, fullChat],
   );
   useLayoutEffect(() => {
     const group = panels.current;
@@ -935,11 +863,7 @@ export function ReviewerProjectScreen({
   useLayoutEffect(() => {
     if (fullChat) return;
     const parent = workspaceBody.current;
-    const anchor = showReview
-      ? reviewSurface.current
-      : showEditor
-        ? editorSurface.current
-        : paperSurface.current;
+    const anchor = showReview ? reviewSurface.current : fileSurface.current;
     if (!parent || !anchor) return;
     const measure = () => {
       if (drawerMotion.current) return;
@@ -956,7 +880,7 @@ export function ReviewerProjectScreen({
     observer.observe(parent);
     observer.observe(anchor);
     return () => observer.disconnect();
-  }, [fullChat, showEditor, showReview]);
+  }, [fullChat, showReview]);
   const rememberSplitRatio = () => {
     const occupied = panels.current?.getLayout().filter((size) => size > 0.01);
     if (occupied?.length === 2) splitRatio.current = occupied[0];
@@ -1034,7 +958,7 @@ export function ReviewerProjectScreen({
             <PdfPreview
               layoutAnimating={layoutMotion.isAnimating}
               key={viewing}
-              layoutTarget={pdfLayoutTargets?.editor}
+              layoutTarget={pdfLayoutTargets?.pdf}
               standalonePdfData={pdf}
               standaloneRootFileId={viewing}
               reviewer={reviewerPdf}
@@ -1137,7 +1061,7 @@ export function ReviewerProjectScreen({
                     />
                   </div>
                   <div className="flex h-full min-w-0 flex-auto items-center gap-2">
-                    {!singleFileWorkspace ? (
+                    {showFileTabs ? (
                       <div className="h-full min-w-0 flex-1">
                         <EditorToolbar />
                       </div>
@@ -1175,19 +1099,6 @@ export function ReviewerProjectScreen({
             className="ml-auto flex h-full shrink-0 items-center gap-2"
             data-reviewer-layout-controls
           >
-            {splitDocument && (
-              <WorkspaceContentSwitch
-                label={freeform ? undefined : "File view"}
-                selected={singleFileWorkspace ? selectedFileView : drawerView}
-                onChange={selectView}
-                options={contentOptions}
-                workspaceView={
-                  singleFileWorkspace
-                    ? undefined
-                    : { assistantMode: workspaceMode, chatLayout: "drawer" }
-                }
-              />
-            )}
             <Hint
               content={
                 sidebarCollapsed ? "Show right sidebar" : "Hide right sidebar"
@@ -1247,113 +1158,45 @@ export function ReviewerProjectScreen({
                 }}
               >
                 <Panel
-                  id="reviewer-paper"
+                  id="reviewer-file"
                   order={0}
                   minSize={minimumPanelSize(0)}
                   defaultSize={layoutTarget[0]}
                 >
                   <div
-                    ref={paperSurface}
+                    ref={fileSurface}
                     className="relative h-full min-h-0"
-                    inert={!visibleColumns[0]}
+                    data-workspace-column={standalonePdf ? "preview" : "editor"}
                   >
-                    {splitDocument ? (
-                      <WorkspacePanel
+                    {standalonePdf || !activeFile ? (
+                      paper
+                    ) : (
+                      <LatexEditor
                         expansion={
-                          !singleFileWorkspace
-                            ? expandPanel("preview", previewView.label)
+                          showFileTabs
+                            ? expandPanel("editor", "Editor")
                             : undefined
                         }
-                        className="h-full"
-                        data-workspace-column={
-                          showPreview ? "preview" : undefined
-                        }
-                      >
-                        {csvDocument ? (
-                          <CsvTable />
-                        ) : markdownDocument ? (
-                          <MarkdownPreview
-                            editorVisible={showEditor}
-                            layoutAnimating={layoutMotion.isAnimating}
-                          />
-                        ) : (
-                          <PdfPreview
-                            isolatedSnapshot
-                            editorVisible={showEditor}
-                            layoutAnimating={layoutMotion.isAnimating}
-                            layoutTarget={pdfLayoutTargets?.pdf}
-                          />
-                        )}
-                      </WorkspacePanel>
-                    ) : (
-                      <div
-                        className="h-full"
-                        data-workspace-column={
-                          showPreview ? "preview" : undefined
-                        }
-                      >
-                        {!activeFile && paper}
-                      </div>
+                        assistantMode="duet"
+                        chatLayout={showFileTabs ? "drawer" : "workspace"}
+                        suppressToolbar
+                        layoutAnimating={layoutMotion.isAnimating}
+                        selectionAiEnabled={freeform}
+                      />
                     )}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle
                   {...resizeHandleEvents}
-                  aria-label="Resize document panes"
-                  collapsed={
-                    !showPreview || !(showEditor || showReview || fullChat)
-                  }
-                  disabled={layoutMotion.isAnimating}
-                />
-                <Panel
-                  id="reviewer-editor"
-                  order={1}
-                  minSize={minimumPanelSize(1)}
-                  defaultSize={layoutTarget[1]}
-                >
-                  <div
-                    ref={editorSurface}
-                    className="relative h-full min-h-0"
-                    inert={!showEditor}
-                    data-workspace-column={
-                      showEditor
-                        ? standalonePdf
-                          ? "preview"
-                          : "editor"
-                        : undefined
-                    }
-                  >
-                    {standalonePdf
-                      ? paper
-                      : activeFile && (
-                          <LatexEditor
-                            expansion={
-                              !singleFileWorkspace
-                                ? expandPanel("editor", editorView.label)
-                                : undefined
-                            }
-                            assistantMode="duet"
-                            chatLayout={
-                              singleFileWorkspace ? "workspace" : "drawer"
-                            }
-                            suppressToolbar
-                            layoutAnimating={layoutMotion.isAnimating}
-                            selectionAiEnabled={freeform}
-                          />
-                        )}
-                  </div>
-                </Panel>
-                <WorkspacePanelResizeHandle
-                  {...resizeHandleEvents}
                   aria-label="Resize review writing pane"
-                  collapsed={!showEditor || !(showReview || fullChat)}
+                  collapsed={!(showReview || fullChat)}
                   disabled={layoutMotion.isAnimating}
                 />
                 <Panel
                   id="reviewer-discussion"
-                  order={2}
-                  minSize={minimumPanelSize(2)}
-                  defaultSize={layoutTarget[2]}
+                  order={1}
+                  minSize={minimumPanelSize(1)}
+                  defaultSize={layoutTarget[1]}
                 >
                   <div
                     ref={reviewSurface}
@@ -1375,9 +1218,9 @@ export function ReviewerProjectScreen({
                 />
                 <Panel
                   id="reviewer-chat"
-                  order={3}
-                  minSize={minimumPanelSize(3)}
-                  defaultSize={layoutTarget[3]}
+                  order={2}
+                  minSize={minimumPanelSize(2)}
+                  defaultSize={layoutTarget[2]}
                 >
                   <div
                     ref={chatSurface}
@@ -1439,8 +1282,6 @@ export function ReviewerProjectScreen({
                     setHidePanelComposer(false);
                     if (expandedPanel === "reviewer-review")
                       setExpandedPanel(null);
-                    if (freeform && !fullChat && drawerPanes.length === 1)
-                      selectWorkspaceFileView(drawerPanes[0]);
                     if (mode === "guided") {
                       const document = useDocumentStore.getState();
                       document.setPdfSelectionContext(null);
