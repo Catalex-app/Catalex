@@ -10,6 +10,7 @@
 
 - In Reviewer, switch between the PDFs under review on the left. Open other files on the right in Freeform, with editable text and the same file viewers as Author. Paper, Split, and Review remember their setting per project.
 - Switching between Guided and Freeform animates the right pane. The chat drawer closes before the pane changes. When the new view is ready, the drawer rises and fades in before the composer enters. Author uses the same entrance when switching from Artisan to Duet.
+- Suggested prompts appear with the chat drawer when switching modes in Author and Reviewer.
 - Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Guided and new Freeform chats the same second-reader stance. Guided reply rules are built into the app.
 - Open paper passages from linked violet references in Guided and Freeform Reviewer replies. Click an inline number or its References badge to open the cited page and temporarily underline the passage.
 - Review several files in a Reviewer project, such as the paper, its appendix and its supplementary material. A new review opens the **Files to Review** popup to add files with a searchable **Add file** box and drag them into order; the first is the main paper and carries a **Main** tag. The left file switch shows these files in order, with **Configure files** pinned at the bottom to change or reorder them later, which was not possible for the single main PDF before. Guided assistance still reads the main paper only.

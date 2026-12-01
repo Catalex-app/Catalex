@@ -22,6 +22,14 @@ async function openReviewer(page: Page, demo = false) {
   await expect(page.locator("[data-chat-drawer-panel]")).toBeVisible();
 }
 
+async function selectSupportingFile(page: Page) {
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    useDocumentStore.getState().setActiveFile("notes.md");
+  });
+}
+
 async function resizeSplit(page: Page, delta: number) {
   const handle = page.getByRole("separator", {
     name: "Resize review writing pane",
@@ -45,6 +53,9 @@ async function sampleSwitch(
       const workspace = document.querySelector<HTMLElement>(
         '[data-testid="reviewer-project"]',
       )!;
+      const drawerSelector = "[data-chat-drawer-panel]";
+      const outgoingDrawer = workspace.querySelector(drawerSelector);
+      let revealStarted = false;
       const option = (name: string) =>
         workspace.querySelector<HTMLButtonElement>(
           `[data-assistant-mode-option="${name}"]`,
@@ -83,16 +94,43 @@ async function sampleSwitch(
         options,
       );
       const sample = () => {
-        const drawer = workspace.querySelector<HTMLElement>(
-          "[data-chat-drawer-panel]",
-        );
+        const drawer = workspace.querySelector<HTMLElement>(drawerSelector);
         const composer = drawer?.querySelector("[data-chat-composer-shell]");
         const style = drawer ? getComputedStyle(drawer) : null;
         const paper = rect("file");
+        const phase = workspace.dataset.reviewerModeTransition!;
+        const selected = option(mode).getAttribute("aria-selected") === "true";
+        const rise = drawer
+          ?.getAnimations()
+          .find(
+            (animation) =>
+              animation instanceof CSSAnimation &&
+              animation.animationName === "drawer-rise-reveal",
+          );
+        revealStarted ||= Boolean(
+          rise && !rise.pending && rise.startTime !== null,
+        );
+        // The source drawer still paints during its TV-off exit.
+        const preparing = Boolean(
+          drawer &&
+            !revealStarted &&
+            (drawer !== outgoingDrawer || (selected && phase !== "exit")),
+        );
+        const painted =
+          drawer && preparing
+            ? [drawer, ...drawer.querySelectorAll("*")].find((element) =>
+                element.checkVisibility({
+                  opacityProperty: true,
+                  visibilityProperty: true,
+                }),
+              )
+            : undefined;
         return {
           time: (performance.timeOrigin + performance.now()) / 1000,
-          phase: workspace.dataset.reviewerModeTransition!,
-          selected: option(mode).getAttribute("aria-selected") === "true",
+          phase,
+          selected,
+          preparing,
+          preRevealPaint: painted?.outerHTML.slice(0, 140),
           disabled: option(mode).disabled,
           drawerAnimation: style?.animationName,
           drawerVisibility: style?.visibility,
@@ -134,8 +172,27 @@ async function sampleSwitch(
 
 type Frames = Awaited<ReturnType<typeof sampleSwitch>>;
 
+function assertPreparationHidden(
+  frames: Frames,
+  direction: "editor" | "guided",
+) {
+  expect(
+    frames.some(({ preparing }) => preparing),
+    "sampled drawer preparation frames",
+  ).toBe(true);
+  expect
+    .soft(
+      frames.flatMap(({ preRevealPaint }) =>
+        preRevealPaint ? [preRevealPaint] : [],
+      ),
+      `incoming ${direction} drawer paint before the rise`,
+    )
+    .toEqual([]);
+}
+
 function assertHandoff(frames: Frames, direction: "editor" | "guided") {
   const source = direction === "editor" ? "guided" : "editor";
+  assertPreparationHidden(frames, direction);
   const phases = [...new Set(frames.map(({ phase }) => phase))];
   expect(phases).toEqual(["idle", "exit", "panels", "reveal", "composer"]);
   expect(
@@ -295,11 +352,7 @@ test("Split uses drawer exit, shared pane motion, and drawer reveal in both dire
       })
       .first(),
   ).toBeVisible();
-  await page.evaluate(async () => {
-    const path = "/src/renderer/stores/document-store.ts";
-    const { useDocumentStore } = await import(path);
-    useDocumentStore.getState().setActiveFile("notes.md");
-  });
+  await selectSupportingFile(page);
   const before = (await pane(page, "file").boundingBox())!.width;
   await resizeSplit(page, -30);
   const resized = (await pane(page, "file").boundingBox())!.width;
@@ -313,6 +366,28 @@ test("Split uses drawer exit, shared pane motion, and drawer reveal in both dire
     resized,
     0,
   );
+});
+
+test("Split keeps both incoming drawers from painting before their rise at 4x CPU throttle", async ({
+  page,
+}) => {
+  await openReviewer(page);
+  await selectSupportingFile(page);
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+    for (const [mode, direction] of [
+      ["freeform", "editor"],
+      ["guided", "guided"],
+    ] as const) {
+      const frames = await sampleSwitch(page, mode);
+      assertPreparationHidden(frames, direction);
+      expect(frames.at(-1)?.events).toEqual(["animationend", "composer-start"]);
+    }
+  } finally {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await cdp.detach();
+  }
 });
 
 test("Split keeps the reading pane fixed in a narrow window after resizing", async ({

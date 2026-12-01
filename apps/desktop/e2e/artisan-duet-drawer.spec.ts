@@ -44,6 +44,8 @@ async function enterDuet(page: Page) {
     document.addEventListener("transitionrun", recordComposer);
     try {
       const samples = [];
+      const preRevealPaint = [];
+      let revealStarted = false;
       (button as HTMLButtonElement).click();
       const deadline = performance.now() + 10_000;
       do {
@@ -55,6 +57,26 @@ async function enterDuet(page: Page) {
           "[data-chat-composer-shell]",
         );
         if (!panel || !composer) continue;
+        const rise = panel
+          .getAnimations()
+          .find(
+            (animation) =>
+              animation instanceof CSSAnimation &&
+              animation.animationName === "drawer-rise-reveal",
+          );
+        revealStarted ||= Boolean(
+          rise && !rise.pending && rise.startTime !== null,
+        );
+        if (!revealStarted) {
+          const painted = [panel, ...panel.querySelectorAll("*")].find(
+            (element) =>
+              element.checkVisibility({
+                opacityProperty: true,
+                visibilityProperty: true,
+              }),
+          );
+          preRevealPaint.push(painted?.outerHTML.slice(0, 140) ?? null);
+        }
         const style = getComputedStyle(panel);
         if (style.visibility === "hidden") continue;
         const { top, bottom } = panel.getBoundingClientRect();
@@ -63,19 +85,13 @@ async function enterDuet(page: Page) {
           bottom,
           opacity: Number(style.opacity),
           drawerY: new DOMMatrixReadOnly(style.transform).m42,
-          reveal: panel
-            .getAnimations()
-            .some(
-              (animation) =>
-                animation instanceof CSSAnimation &&
-                animation.animationName === "drawer-rise-reveal",
-            ),
+          reveal: Boolean(rise),
           composerY: new DOMMatrixReadOnly(getComputedStyle(composer).transform)
             .m42,
           phase: composer.dataset.composerTransferPhase,
         };
         samples.push(sample);
-        if (sample.phase === "idle") return { samples, events };
+        if (sample.phase === "idle") return { samples, events, preRevealPaint };
       } while (performance.now() < deadline);
       throw new Error(
         `Drawer did not settle. ${JSON.stringify(samples.at(-1))}`,
@@ -91,7 +107,16 @@ async function enterDuet(page: Page) {
 function assertRise({
   samples,
   events,
+  preRevealPaint,
 }: Awaited<ReturnType<typeof enterDuet>>) {
+  expect(
+    preRevealPaint.length,
+    "sampled drawer preparation frames",
+  ).toBeGreaterThan(0);
+  expect(
+    preRevealPaint.filter(Boolean),
+    "drawer paint before the rise",
+  ).toEqual([]);
   const visible = samples.find(({ opacity }) => opacity > 0)!;
   expect(visible.reveal).toBe(true);
   expect(visible.drawerY).toBeGreaterThan(0);

@@ -3283,10 +3283,6 @@ function ProjectWorkspaceLayout() {
                             ? "translate3d(0, 0, 0) scale(1, 1)"
                             : "translate3d(0, calc(100% + 24px), 0) scale(1, 1)",
                         opacity: drawerPresence === "hidden" ? 0 : 1,
-                        visibility:
-                          drawerIntroPhase === "preparing"
-                            ? "hidden"
-                            : undefined,
                         borderRadius:
                           drawerPresence === "transfer" ? "16px" : "16px",
                         boxShadow:
@@ -3345,6 +3341,7 @@ function ProjectWorkspaceLayout() {
                             }
                             morphToPanel={frontMorphToPanel}
                             composerTransferPhase={drawerComposerTransferPhase}
+                            introPreparing={drawerIntroPhase === "preparing"}
                             introRevealActive={isDrawerRevealActive}
                           />
                         </div>

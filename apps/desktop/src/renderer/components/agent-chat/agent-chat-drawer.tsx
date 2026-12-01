@@ -636,12 +636,16 @@ function ChatDrawerSurface({
   return (
     <div
       ref={containerRef}
+      inert={introPreparing}
       className={cn(
         "pointer-events-none absolute inset-0 z-10 flex items-end justify-center transition-[padding] duration-300 ease-out",
         transitionMorphActive ? "items-stretch justify-stretch p-0" : "p-4",
       )}
       style={{
         visibility: introPreparing ? "hidden" : undefined,
+        // Prompt controls can set their own visibility. Group opacity hides
+        // the whole subtree while its layout is measured for the reveal.
+        opacity: introPreparing ? 0 : undefined,
         transitionDuration: `${transitionMorphActive || isComposerTransferActive ? MORPH_TRANSITION_MS : panelTransitionMs}ms`,
       }}
     >
