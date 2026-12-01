@@ -737,7 +737,9 @@ try {
   assert.equal((await rpc(main, "desktop:project:context")).role, "author");
   const reviewerRow = projectRow(welcome, "reviewer");
   await expect(reviewerRow).toHaveAttribute("data-occupied", "true");
-  await expect(reviewerRow.getByText("Open as Author")).toBeVisible();
+  await expect(
+    reviewerRow.getByText("Currently open as Author", { exact: true }),
+  ).toBeVisible();
   const reviewerDialog = await chooseProjectFolder(welcome, "Reviewer");
   await reviewerDialog
     .getByRole("button", { name: "Open Project", exact: true })
@@ -774,7 +776,9 @@ try {
   });
   const recentAuthor = projectRow(main, "author");
   await recentAuthor.getByText("Author", { exact: true }).waitFor();
-  await expect(recentAuthor.getByText("Open as Reviewer")).toBeVisible();
+  await expect(
+    recentAuthor.getByText("Currently open as Reviewer", { exact: true }),
+  ).toBeVisible();
   await expect(recentAuthor).toHaveAttribute("data-occupied", "true");
   await expect(
     projectRow(main, "reviewer").getByText("Currently open"),

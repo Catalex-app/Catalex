@@ -851,8 +851,8 @@ test("marks the role a folder is already listed under", async ({ page }) => {
 });
 
 for (const [rowRole, ownerRole, status] of [
-  ["author", "reviewer", "Open as Reviewer"],
-  ["reviewer", "author", "Open as Author"],
+  ["author", "reviewer", "Currently open as Reviewer"],
+  ["reviewer", "author", "Currently open as Author"],
 ] as const) {
   test(`project-picker routes an occupied ${rowRole} row to its ${ownerRole} window`, async ({
     page,

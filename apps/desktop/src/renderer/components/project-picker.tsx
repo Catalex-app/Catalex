@@ -640,8 +640,8 @@ export function ProjectPicker() {
                                   {ownerRole === role
                                     ? "Currently open"
                                     : ownerRole === "author"
-                                      ? "Open as Author"
-                                      : "Open as Reviewer"}
+                                      ? "Currently open as Author"
+                                      : "Currently open as Reviewer"}
                                 </span>
                               ) : missing ? (
                                 <span className="text-orange-600 dark:text-orange-400">

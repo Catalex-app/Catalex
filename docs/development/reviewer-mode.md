@@ -101,8 +101,9 @@ than promising cross-process storage coordination.
 New folders opened from the project picker offer Author or Reviewer. Recent
 entries retain that role; old entries without a role remain author entries and
 keep their existing storage keys. Only one window can open a source folder at
-a time. Projects shows **Open as Author** or **Open as Reviewer** when the
-folder is open in the other role. **Go to window** brings that workspace forward.
+a time. Projects shows **Currently open as Author** or
+**Currently open as Reviewer** when the folder is open in the other role.
+**Go to window** brings that workspace forward.
 Close the open project before opening the folder in the other role.
 Trashing source folders and storage maintenance consider both roles.
 
