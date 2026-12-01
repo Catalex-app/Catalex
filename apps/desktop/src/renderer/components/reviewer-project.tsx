@@ -31,6 +31,7 @@ import {
 import {
   layoutWorkspaceColumns,
   getSplitMinSize,
+  WORKSPACE_EVEN_SPLIT,
   WORKSPACE_SPLIT_HANDLE_WIDTH,
 } from "./workspace/workspace-layout-state";
 import {
@@ -66,6 +67,8 @@ import {
   useMemo,
   useRef,
   useState,
+  memo,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import {
@@ -111,7 +114,10 @@ import {
   PdfPreview,
   type ReviewerPdfControls,
 } from "@/components/workspace/preview/pdf-preview";
-import { ProjectSidebarPanel } from "@/components/workspace/project-sidebar-panel";
+import {
+  ProjectSidebarPanel,
+  SIDEBAR_TOGGLE_ANIMATION_MS,
+} from "@/components/workspace/project-sidebar-panel";
 import {
   WorkspacePanel,
   WorkspacePanelResizeHandle,
@@ -150,6 +156,7 @@ const reviewerContentViews = [
 type ReviewerContentView = (typeof reviewerContentViews)[number]["value"];
 const noReviewPaths: string[] = [];
 type HeaderTrack = { left: number; width: number };
+const ReviewerPdfPreview = memo(PdfPreview);
 
 interface ReviewerContext {
   projectRoot: string;
@@ -209,6 +216,20 @@ export function ReviewerProjectScreen({
     y?: number;
   }>();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarTransitioning, setSidebarTransitioning] = useState(false);
+  const sidebarTimer = useRef(0);
+  useEffect(() => () => clearTimeout(sidebarTimer.current), []);
+  const toggleSidebar = () => {
+    if (workspaceMotionEnabled()) {
+      clearTimeout(sidebarTimer.current);
+      setSidebarTransitioning(true);
+      sidebarTimer.current = window.setTimeout(
+        () => setSidebarTransitioning(false),
+        SIDEBAR_TOGGLE_ANIMATION_MS + 40,
+      );
+    }
+    setSidebarCollapsed((value) => !value);
+  };
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitRatio = useRef(55);
   const fileSurface = useRef<HTMLDivElement>(null);
@@ -238,9 +259,11 @@ export function ReviewerProjectScreen({
   const workspaceBody = useRef<HTMLDivElement>(null);
   const homeControl = useRef<HTMLDivElement>(null);
   const viewSwitch = useRef<HTMLDivElement>(null);
+  const rightControls = useRef<HTMLDivElement>(null);
   const [headerLayout, setHeaderLayout] = useState({
     body: 0,
     homeEnd: 0,
+    switchEnd: 0,
     switchWidth: 0,
     tracks: [] as HeaderTrack[],
   });
@@ -541,26 +564,37 @@ export function ReviewerProjectScreen({
     REVIEW_STEPS.some(
       (step) => step.id === workflow.workflow?.viewingStep && step.hasPrompts,
     );
-  const reviewerPdf: ReviewerPdfControls = {
-    projectId,
-    commentScope,
-    guided: !freeform,
-    onSendSelection: guidedHasChat
-      ? (selection) => workflow.addPaperContext(viewing, selection)
-      : undefined,
-    onSendComment: guidedHasChat
-      ? (comment) => {
-          const region = comment.pdf?.regions[0];
-          if (region)
-            workflow.addPaperContext(viewing, {
-              pageNumber: region.page,
-              pdfX: region.x,
-              pdfY: region.y,
-              text: comment.text || comment.pdf!.text,
-            });
-        }
-      : undefined,
-  };
+  const { addPaperContext } = workflow;
+  const reviewerPdf = useMemo<ReviewerPdfControls>(
+    () => ({
+      projectId,
+      commentScope,
+      guided: !freeform,
+      onSendSelection: guidedHasChat
+        ? (selection) => addPaperContext(viewing, selection)
+        : undefined,
+      onSendComment: guidedHasChat
+        ? (comment) => {
+            const region = comment.pdf?.regions[0];
+            if (region)
+              addPaperContext(viewing, {
+                pageNumber: region.page,
+                pdfX: region.x,
+                pdfY: region.y,
+                text: comment.text || comment.pdf!.text,
+              });
+          }
+        : undefined,
+    }),
+    [
+      projectId,
+      commentScope,
+      freeform,
+      guidedHasChat,
+      addPaperContext,
+      viewing,
+    ],
+  );
   const pdfNavigation =
     outlineNavigation?.source === pdf
       ? outlineNavigation
@@ -716,8 +750,9 @@ export function ReviewerProjectScreen({
     const body = workspaceBody.current;
     const home = homeControl.current;
     const control = viewSwitch.current;
+    const controls = rightControls.current;
     const tracks = animatedPanels.map(({ ref }) => ref.current?.parentElement);
-    if (!body || !home || !control) return;
+    if (!body || !home || !control || !controls) return;
     const measure = () => {
       const bounds = body.getBoundingClientRect();
       const positions = tracks.map((panel) => {
@@ -727,9 +762,14 @@ export function ReviewerProjectScreen({
           width: rect?.width ?? 0,
         };
       });
+      const switchEnd = Math.min(
+        bounds.width,
+        controls.getBoundingClientRect().left - bounds.left - 8,
+      );
       setHeaderLayout({
         body: bounds.width,
         homeEnd: home.getBoundingClientRect().right - bounds.left,
+        switchEnd,
         switchWidth: control.getBoundingClientRect().width,
         tracks: positions,
       });
@@ -742,7 +782,7 @@ export function ReviewerProjectScreen({
         );
     };
     const observer = new ResizeObserver(measure);
-    for (const element of [body, home, control, ...tracks]) {
+    for (const element of [body, home, control, controls, ...tracks]) {
       if (element) observer.observe(element);
     }
     measure();
@@ -1059,6 +1099,7 @@ export function ReviewerProjectScreen({
           : "idle",
   } as const;
   const rememberSplitRatio = () => {
+    if (layoutMotion.isAnimatingRef.current) return;
     const occupied = panels.current?.getLayout().filter((size) => size > 0.01);
     if (occupied?.length === 2) splitRatio.current = occupied[0];
   };
@@ -1067,6 +1108,21 @@ export function ReviewerProjectScreen({
       if (!dragging) rememberSplitRatio();
     },
     onKeyUp: rememberSplitRatio,
+  };
+  const resetWritingSplit = (event: MouseEvent<unknown>) => {
+    const group = panels.current;
+    if (
+      event.target !== event.currentTarget ||
+      !group ||
+      !showReview ||
+      modeMotion !== "idle" ||
+      layoutMotion.isAnimatingRef.current
+    )
+      return;
+    splitRatio.current = WORKSPACE_EVEN_SPLIT;
+    const even = layoutWorkspaceColumns(visibleColumns, splitRatio.current, 25);
+    if (workspaceMotionEnabled()) layoutMotion.animate(group.getLayout(), even);
+    else group.setLayout(even);
   };
   const layoutSettled =
     !layoutMotion.isAnimating && appliedLayout.current === layoutTarget;
@@ -1127,8 +1183,10 @@ export function ReviewerProjectScreen({
       ) : (
         <div className="min-h-0 flex-1">
           {pdf ? (
-            <PdfPreview
-              layoutAnimating={layoutMotion.isAnimating}
+            <ReviewerPdfPreview
+              layoutAnimating={
+                layoutMotion.isAnimating && !!pdfLayoutTargets?.pdf
+              }
               key={viewing}
               layoutTarget={pdfLayoutTargets?.pdf}
               standalonePdfData={pdf}
@@ -1206,7 +1264,7 @@ export function ReviewerProjectScreen({
             const start = Math.max(left, headerLayout.homeEnd + 8);
             const end = Math.min(
               left + width,
-              headerLayout.body - headerLayout.switchWidth - 8,
+              headerLayout.switchEnd - headerLayout.switchWidth - 8,
             );
             const read = index === 0;
             return (
@@ -1262,7 +1320,7 @@ export function ReviewerProjectScreen({
           <div
             ref={viewSwitch}
             className="absolute z-10 w-max"
-            style={{ right: `calc(100% - ${headerLayout.body}px)` }}
+            style={{ right: `calc(100% - ${headerLayout.switchEnd}px)` }}
           >
             <WorkspaceContentSwitch
               options={reviewerContentViews}
@@ -1274,7 +1332,10 @@ export function ReviewerProjectScreen({
               }}
             />
           </div>
-          <div className="ml-auto flex h-full shrink-0 items-center gap-2">
+          <div
+            ref={rightControls}
+            className="ml-auto flex h-full shrink-0 items-center gap-2"
+          >
             <ExternalAppSelector
               size="compact"
               filePath={writeFile?.relativePath}
@@ -1293,7 +1354,7 @@ export function ReviewerProjectScreen({
                 }
                 aria-expanded={!sidebarCollapsed}
                 aria-controls="project-sidebar"
-                onClick={() => setSidebarCollapsed((value) => !value)}
+                onClick={toggleSidebar}
               >
                 <PanelRightIcon className="size-3.5" />
               </Button>
@@ -1301,11 +1362,7 @@ export function ReviewerProjectScreen({
           </div>
         </WorkspaceTitlebar>
         <div
-          className={
-            sidebarCollapsed
-              ? "flex min-h-0 flex-1 pr-20"
-              : "flex min-h-0 flex-1"
-          }
+          className={`flex min-h-0 flex-1 ${sidebarCollapsed ? "-mr-1" : ""}`}
         >
           <div className="flex min-w-0 flex-1 flex-col pb-2">
             <div ref={workspaceBody} className="relative min-h-0 flex-1">
@@ -1359,6 +1416,7 @@ export function ReviewerProjectScreen({
                 </Panel>
                 <WorkspacePanelResizeHandle
                   {...resizeHandleEvents}
+                  onDoubleClick={resetWritingSplit}
                   aria-label="Resize review writing pane"
                   collapsed={!(showRead && (showReview || fullChat))}
                   disabled={layoutMotion.isAnimating}
@@ -1504,8 +1562,8 @@ export function ReviewerProjectScreen({
             projectRoot={context?.projectRoot ?? null}
             side="right"
             collapsed={sidebarCollapsed}
-            transitioning={false}
-            onToggle={() => setSidebarCollapsed((value) => !value)}
+            transitioning={sidebarTransitioning}
+            onToggle={toggleSidebar}
           >
             <aside
               className="flex h-full min-h-0 flex-col bg-background text-sidebar-foreground"

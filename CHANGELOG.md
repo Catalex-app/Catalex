@@ -9,8 +9,9 @@
 - Edit and save your own project files in Reviewer Freeform. Use Author’s agent permissions and draft review with Claude, Codex and Pi. Changes to files under review always require a manual decision, even with Auto-apply enabled.
 
 - In Reviewer, switch between the PDFs under review on the left. Open other files on the right in Freeform, with editable text and the same file viewers as Author. Paper, Split, and Review remember their setting per project.
-- In Reviewer, find Home on the left, pane titles at each pane's start, and Paper, Split, and Review at the workspace's right edge. Use **Open In** beside the sidebar toggle to open the project or the active Freeform writing file.
-- Switching between Guided and Freeform animates the right pane. The chat drawer closes before the pane changes. When the new view is ready, the drawer fades in place before the composer enters. Author uses the same entrance when switching from Artisan to Duet.
+- In Reviewer, the workspace uses the full content width when the sidebar is hidden. Paper, Split, and Review slide to just before **Open In**. Double-click the Split divider to restore equal pane widths.
+- In Reviewer, find Home on the left and panel titles at each panel's start. Use **Open In** beside the sidebar toggle to open the project or the active Freeform writing file.
+- Switching between Guided and Freeform animates the right pane while the reading PDF keeps its zoom. The chat drawer closes before the pane changes. When the new view is ready, the drawer fades in place before the composer enters. Author uses the same entrance when switching from Artisan to Duet.
 - Suggested prompts appear with the chat drawer when switching modes in Author and Reviewer.
 - Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Guided and new Freeform chats the same second-reader stance. Guided reply rules are built into the app.
 - Open paper passages from linked violet references in Guided and Freeform Reviewer replies. Click an inline number or its References badge to open the cited page and temporarily underline the passage.

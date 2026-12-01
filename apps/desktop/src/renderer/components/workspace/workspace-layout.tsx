@@ -43,6 +43,7 @@ import {
 import {
   PROJECT_SIDEBAR_HANDLE_WIDTH,
   ProjectSidebarPanel,
+  SIDEBAR_TOGGLE_ANIMATION_MS,
 } from "./project-sidebar-panel";
 import {
   MAX_PROJECT_SIDEBAR_WIDTH,
@@ -124,6 +125,7 @@ import {
   layoutWorkspaceColumns,
   getSplitMinSize,
   WORKSPACE_PANEL_MIN_WIDTH,
+  WORKSPACE_EVEN_SPLIT,
   WORKSPACE_SPLIT_HANDLE_WIDTH,
   resolveFileWorkspacePanes,
   resolveWorkspacePanes,
@@ -155,7 +157,6 @@ customizeGlobalCursorStyles(
   },
 );
 
-const SIDEBAR_TOGGLE_ANIMATION_MS = 320;
 const FRONT_MORPH_DURATION_MS = 220;
 const FRONT_MORPH_GEOMETRY_DELAY_MS = 90;
 const BACK_MORPH_DURATION_MS = 230;
@@ -1250,7 +1251,7 @@ function ProjectWorkspaceLayout() {
     }
     group.setLayout(
       WORKSPACE_COLUMN_ORDER.map((column) =>
-        columns.includes(column) ? 50 : 0,
+        columns.includes(column) ? WORKSPACE_EVEN_SPLIT : 0,
       ),
     );
   }, []);

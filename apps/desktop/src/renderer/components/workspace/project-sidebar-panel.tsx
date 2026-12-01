@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 const DEFAULT_PROJECT_SIDEBAR_WIDTH = 240;
 // The resize handle is 4px wide with a 4px margin on either side.
 export const PROJECT_SIDEBAR_HANDLE_WIDTH = 12;
+export const SIDEBAR_TOGGLE_ANIMATION_MS = 320;
 
 export function ProjectSidebarPanel({
   projectRoot,

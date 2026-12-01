@@ -190,8 +190,11 @@ offers one switch to show or hide them.
 Both modes start in Split, with a reading pane on the left and a writing pane on
 the right. Home sits by the window controls and each title starts at its pane's
 left edge, with the first title after Home. The Paper, Split, and Review switch
-sits at the workspace's right edge and remembers the choice per project. **Open
-In** sits next to the sidebar toggle. It opens the project folder in Guided or
+sits at the workspace's right edge and remembers the choice per project. When
+the sidebar is hidden, the workspace uses the full content width and the
+switch stops one gap before **Open In**. Double-click the Split divider to
+restore equal pane widths. The split stays even when switching modes.
+**Open In** sits next to the sidebar toggle. It opens the project folder in Guided or
 when Freeform has no writing file, and opens the active writing file otherwise.
 The reading pane remembers its own file and defaults to the main PDF.
 
@@ -241,8 +244,8 @@ outgoing drawer when present and moves the write panels with the shared pane
 animation. When its pane settles, the incoming drawer fades in place over
 240 ms, then the composer enters. Author uses the same drawer entrance and
 waits for its anchor to settle when switching from Artisan to Duet. The sidebar
-changes at the mode commit. The reading pane stays fixed in Split and keeps its
-width across the switch. Paper view and reduced motion commit immediately.
+changes at the mode commit. The reading pane and PDF zoom stay fixed in Split
+across the switch. Paper view and reduced motion commit immediately.
 
 Guided and Freeform share the Author PDF selection toolbar, highlight layer,
 comment cards, summary, filters and navigation. Choose one of the six colors and

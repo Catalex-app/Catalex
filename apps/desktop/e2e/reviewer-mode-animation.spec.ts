@@ -30,6 +30,201 @@ async function selectSupportingFile(page: Page) {
   });
 }
 
+test("Split keeps the reading PDF at the same scale in both mode switches", async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    // Inspect committed PDF props without adding diagnostic state to the viewer.
+    type Fiber = {
+      child: Fiber | null;
+      sibling: Fiber | null;
+      type: { name?: string; type?: { name?: string } } | null;
+      memoizedProps: unknown;
+      flags: number;
+      alternate: Fiber | null;
+    };
+    const state = {
+      preview: {} as {
+        layoutTarget?: {
+          from: number;
+          to: number;
+          width: number;
+          currentWidth: number;
+        };
+        layoutAnimating?: boolean;
+      },
+      zoom: {} as { scale?: number; displayScale?: number },
+      renders: { preview: 0, viewer: 0, pages: 0, mounts: 0 },
+    };
+    Object.assign(window, {
+      reviewerPdfTrace: state,
+      __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+        supportsFiber: true,
+        renderers: new Map(),
+        inject: () => 1,
+        onCommitFiberRoot: (_id: number, root: { current: Fiber }) => {
+          const visit = (fiber: Fiber | null) => {
+            for (; fiber; fiber = fiber.sibling) {
+              const name = fiber.type?.name ?? fiber.type?.type?.name;
+              // React marks components whose render ran with PerformedWork.
+              const rendered = !!(fiber.flags & 1);
+              if (name === "PdfPreview") {
+                state.preview = fiber.memoizedProps as typeof state.preview;
+                if (rendered) state.renders.preview++;
+                if (!fiber.alternate) state.renders.mounts++;
+              } else if (name === "PdfViewer") {
+                state.zoom = fiber.memoizedProps as typeof state.zoom;
+                if (rendered) state.renders.viewer++;
+              } else if (name?.startsWith("MupdfPage") && rendered) {
+                state.renders.pages++;
+              }
+              visit(fiber.child);
+            }
+          };
+          visit(root.current);
+        },
+      },
+    });
+  });
+  await openReviewer(page);
+  await selectSupportingFile(page);
+  const firstCanvas = pane(page, "file")
+    .locator("canvas[data-pdf-rendered-scale]")
+    .first();
+  await expect(firstCanvas).toBeVisible();
+  const originalWidth = (await firstCanvas.boundingBox())!.width;
+  await resizeSplit(page, -30);
+  await expect
+    .poll(() =>
+      firstCanvas.evaluate((canvas, before) => {
+        const width = canvas.getBoundingClientRect().width;
+        const rasterWidth =
+          (canvas as HTMLCanvasElement).width / window.devicePixelRatio;
+        return (
+          width < before - 20 &&
+          Math.abs(width - rasterWidth) <= 1 &&
+          canvas
+            .getAnimations()
+            .every(({ playState }) => playState === "finished")
+        );
+      }, originalWidth),
+    )
+    .toBe(true);
+
+  const trace = await page.evaluate(async () => {
+    const read = document.querySelector('[data-panel-id="reviewer-file"]')!;
+    const canvas = read.querySelector<HTMLCanvasElement>(
+      "canvas[data-pdf-rendered-scale]",
+    )!;
+    const workspace = read.closest<HTMLElement>(
+      '[data-testid="reviewer-project"]',
+    )!;
+    const state = Reflect.get(window, "reviewerPdfTrace");
+    const sample = () => ({
+      phase: workspace.dataset.reviewerModeTransition,
+      paneWidth: read.getBoundingClientRect().width,
+      pageWidth: canvas.getBoundingClientRect().width,
+      pageHeight: canvas.getBoundingClientRect().height,
+      canvasWidth: canvas.style.width,
+      canvasHeight: canvas.style.height,
+      rasterScale: canvas.dataset.pdfRenderedScale,
+      scale: state.zoom.scale as number,
+      displayScale: state.zoom.displayScale as number,
+      layoutAnimating: state.preview.layoutAnimating ?? false,
+      target: state.preview.layoutTarget ?? null,
+      renders: { ...state.renders },
+      connected: canvas.isConnected,
+    });
+    const capture = async (mode: string) => {
+      const option = workspace.querySelector<HTMLButtonElement>(
+        `[data-assistant-mode-option="${mode}"]`,
+      )!;
+      const frames = [sample()];
+      option.click();
+      const deadline = performance.now() + 10_000;
+      do {
+        await new Promise(requestAnimationFrame);
+        frames.push(sample());
+        if (
+          workspace.dataset.reviewerModeTransition === "idle" &&
+          option.getAttribute("aria-selected") === "true"
+        ) {
+          // Sample the completed handoff and any final effects on the next paint.
+          await new Promise(requestAnimationFrame);
+          frames.push(sample());
+          return frames;
+        }
+      } while (performance.now() < deadline);
+      throw new Error(`Mode did not settle: ${mode}`);
+    };
+    return {
+      toFreeform: await capture("freeform"),
+      toGuided: await capture("guided"),
+    };
+  });
+  const body = JSON.stringify(trace, null, 2);
+  await testInfo.attach("reviewer-pdf-frames", {
+    body,
+    contentType: "application/json",
+  });
+  if (process.env.CATALEX_CAPTURE_REVIEWER_PDF) {
+    const directory = resolve("../../output/worker-reports/515");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      resolve(directory, `${process.env.CATALEX_CAPTURE_REVIEWER_PDF}.json`),
+      body,
+    );
+  }
+  for (const [direction, frames] of Object.entries(trace)) {
+    const first = frames[0];
+    expect(
+      frames.some(({ phase }) => phase === "panels"),
+      direction,
+    ).toBe(true);
+    expect(first.scale, direction).toBeGreaterThan(0);
+    expect(first.pageWidth, direction).toBeGreaterThan(0);
+    expect
+      .soft([...new Set(frames.map(({ pageWidth }) => pageWidth))], direction)
+      .toEqual([first.pageWidth]);
+    expect
+      .soft([...new Set(frames.map(({ scale }) => scale))], direction)
+      .toEqual([first.scale]);
+    expect
+      .soft(
+        [...new Set(frames.map(({ displayScale }) => displayScale))],
+        direction,
+      )
+      .toEqual([first.displayScale]);
+    expect
+      .soft(frames.filter(({ target }) => target).length, direction)
+      .toBe(0);
+    expect
+      .soft(
+        frames.some(({ layoutAnimating }) => layoutAnimating),
+        direction,
+      )
+      .toBe(false);
+    expect
+      .soft(
+        frames.every(({ connected }) => connected),
+        direction,
+      )
+      .toBe(true);
+    const last = frames.at(-1)!;
+    expect.soft(last.renders.mounts, direction).toBe(first.renders.mounts);
+    // The mode commit updates the selection and comment actions once.
+    expect
+      .soft(last.renders.preview - first.renders.preview, direction)
+      .toBe(1);
+    expect
+      .soft(
+        [...new Set(frames.map(({ rasterScale }) => rasterScale))],
+        direction,
+      )
+      .toEqual([first.rasterScale]);
+  }
+});
+
 async function resizeSplit(page: Page, delta: number) {
   const handle = page.getByRole("separator", {
     name: "Resize review writing pane",
@@ -42,6 +237,36 @@ async function resizeSplit(page: Page, delta: number) {
   await page.mouse.move(x + delta, y, { steps: 6 });
   await page.mouse.up();
 }
+
+test("double-clicking the writing divider animates to an even split and remembers it", async ({
+  page,
+}) => {
+  await openReviewer(page);
+  await resizeSplit(page, 65);
+  const difference = async (write: string) => {
+    const read = (await pane(page, "file").boundingBox())!;
+    const right = (await pane(page, write).boundingBox())!;
+    return Math.abs(read.width - right.width);
+  };
+  expect(await difference("discussion")).toBeGreaterThan(80);
+  await page
+    .getByRole("separator", { name: "Resize review writing pane" })
+    .dblclick();
+  const layout = page.locator("[data-workspace-layout-animating]");
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "true",
+  );
+  await expect(layout).toHaveAttribute(
+    "data-workspace-layout-animating",
+    "false",
+  );
+  expect(await difference("discussion")).toBeLessThan(1);
+  await sampleSwitch(page, "freeform");
+  expect(await difference("editor")).toBeLessThan(1);
+  await sampleSwitch(page, "guided");
+  expect(await difference("discussion")).toBeLessThan(1);
+});
 
 async function sampleSwitch(
   page: Page,

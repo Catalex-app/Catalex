@@ -1687,7 +1687,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
     );
   const layout = page.locator("[data-workspace-layout-animating]");
   const shots = "../../output/worker-reports/514";
-  const capture = async (name: string) => {
+  const capture = async (name: string, directory = shots) => {
     if (await read.isVisible()) {
       const canvas = left.locator("canvas[data-pdf-rendered-scale]").first();
       const zoom = left.getByRole("textbox", { name: "Zoom percentage" });
@@ -1703,7 +1703,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
     }
     await page.mouse.move(5, 5);
     await page.screenshot({
-      path: `${shots}/${name}.png`,
+      path: `${directory}/${name}.png`,
       animations: "disabled",
     });
   };
@@ -1764,6 +1764,46 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   await verifyFileColors("rgb(3, 105, 161)");
   const switchWidth = (await switcher.boundingBox())!.width;
 
+  const animateSidebar = async (action: "Hide" | "Show") => {
+    const frames = await header.evaluate(async (bar, action) => {
+      const control = bar.querySelector('[aria-label="Workspace view mode"]')!;
+      const rightGroup = bar.querySelector(".external-app-selector")!;
+      const layout = document.querySelector(
+        "[data-workspace-layout-animating]",
+      )!;
+      const toggle = bar.querySelector<HTMLButtonElement>(
+        `[aria-label="${action} right sidebar"]`,
+      )!;
+      const sample = () => ({
+        edge: layout.getBoundingClientRect().right,
+        switchEnd: control.getBoundingClientRect().right,
+        limit: rightGroup.getBoundingClientRect().left - 8,
+      });
+      const frames = [sample()];
+      toggle.click();
+      const end = performance.now() + 400;
+      do {
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => setTimeout(resolve, 0)),
+        );
+        frames.push(sample());
+      } while (performance.now() < end);
+      return frames;
+    }, action);
+    const starts = Math.min(frames[0].switchEnd, frames.at(-1)!.switchEnd);
+    const ends = Math.max(frames[0].switchEnd, frames.at(-1)!.switchEnd);
+    expect(
+      frames.filter(
+        ({ switchEnd }) => switchEnd > starts + 5 && switchEnd < ends - 5,
+      ).length,
+    ).toBeGreaterThan(1);
+    for (const { edge, switchEnd, limit } of frames) {
+      expect(Math.abs(switchEnd - Math.min(edge, limit))).toBeLessThanOrEqual(
+        1,
+      );
+    }
+  };
+
   for (const mode of ["Guided", "Freeform"]) {
     await view(mode).click();
     await expect(view(mode)).toBeEnabled();
@@ -1778,10 +1818,14 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
         const sidebarToggle = header.getByRole("button", {
           name: collapsed ? "Show right sidebar" : "Hide right sidebar",
         });
-        if (collapsed)
-          await header
-            .getByRole("button", { name: "Hide right sidebar" })
-            .click();
+        const sampleMotion = width === 1440 && mode === "Freeform";
+        if (collapsed) {
+          if (sampleMotion) await animateSidebar("Hide");
+          else
+            await header
+              .getByRole("button", { name: "Hide right sidebar" })
+              .click();
+        }
         for (const name of ["Split", "Paper", "Review"]) {
           await view(name).click();
           await expect(layout).toHaveAttribute(
@@ -1830,9 +1874,15 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
                 Math.abs(titleBox!.x - Math.max(panelBox!.x, homeEnd + 8)),
               ).toBeLessThanOrEqual(1);
             const viewEnd = viewBox!.x + viewBox!.width;
-            expect(
-              Math.abs(viewEnd - panelBox!.x - panelBox!.width),
-            ).toBeLessThanOrEqual(1);
+            const workspaceEnd = panelBox!.x + panelBox!.width;
+            if (collapsed) {
+              expect(
+                Math.abs(width - workspaceEnd - headerBox!.x),
+              ).toBeLessThanOrEqual(1);
+              expect(Math.abs(openBox!.x - viewEnd - 8)).toBeLessThanOrEqual(1);
+            } else {
+              expect(Math.abs(viewEnd - workspaceEnd)).toBeLessThanOrEqual(1);
+            }
             expect(viewBox!.width).toBe(switchWidth);
             expect(viewEnd).toBeLessThan(openBox!.x);
             expect(
@@ -1868,19 +1918,22 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
           if (showRead) expect(await drag(read)).toBe("no-drag");
           if (showWrite && mode === "Freeform")
             expect(await drag(write)).toBe("no-drag");
-          if (
-            width === 1440 &&
-            (!collapsed || (mode === "Freeform" && name === "Split"))
-          ) {
+          if (width === 1440 && !collapsed) {
+            await capture(`${mode.toLowerCase()}-${name.toLowerCase()}`);
+          } else if (width === 1440 && mode === "Freeform") {
             await capture(
-              `${mode.toLowerCase()}-${name.toLowerCase()}${collapsed ? "-collapsed" : ""}`,
+              `${name.toLowerCase()}-collapsed`,
+              "../../output/worker-reports/515",
             );
           }
         }
-        if (collapsed)
-          await header
-            .getByRole("button", { name: "Show right sidebar" })
-            .click();
+        if (collapsed) {
+          if (sampleMotion) await animateSidebar("Show");
+          else
+            await header
+              .getByRole("button", { name: "Show right sidebar" })
+              .click();
+        }
       }
     }
   }

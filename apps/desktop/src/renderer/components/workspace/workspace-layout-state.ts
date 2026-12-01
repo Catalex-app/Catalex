@@ -61,6 +61,7 @@ export function resolveFileWorkspacePanes({
 }
 
 export const WORKSPACE_SPLIT_HANDLE_WIDTH = 8;
+export const WORKSPACE_EVEN_SPLIT = 50;
 export const WORKSPACE_PANEL_MIN_WIDTH = 280;
 
 /** Minimum split pane size, in percent of the available width. */

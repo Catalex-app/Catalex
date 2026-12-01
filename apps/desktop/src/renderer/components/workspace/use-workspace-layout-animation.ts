@@ -26,7 +26,7 @@ type AnimatedPanel = {
 const pdfPaneWidth = (total: number, percent: number) =>
   Math.max(0, (total * percent) / 100 - 2);
 
-/** Fit standalone and compiled PDFs to their own pane on each animation frame. */
+/** Fit standalone and compiled PDFs in panes that are changing size. */
 export function useWorkspacePdfLayoutTargets({
   pdf,
   editor: { index: editorIndex, ref: editor } = pdf,
@@ -36,7 +36,7 @@ export function useWorkspacePdfLayoutTargets({
 }) {
   const { index: pdfIndex, ref: preview } = pdf;
   const [targets, setTargets] =
-    useState<Record<"editor" | "pdf", PdfLayoutTarget>>();
+    useState<Partial<Record<"editor" | "pdf", PdfLayoutTarget>>>();
   const measureWidth = useCallback(() => {
     const group = preview.current?.closest("[data-panel-group]");
     return Array.from(
@@ -49,16 +49,20 @@ export function useWorkspacePdfLayoutTargets({
       const target = (
         index: number,
         element: HTMLElement | null,
-      ): PdfLayoutTarget => ({
-        from: from[index],
-        to: to[index],
-        width: pdfPaneWidth(width, to[index]),
-        currentWidth: element?.clientWidth ?? 0,
-      });
-      setTargets({
+      ): PdfLayoutTarget | undefined =>
+        from[index] === to[index]
+          ? undefined
+          : {
+              from: from[index],
+              to: to[index],
+              width: pdfPaneWidth(width, to[index]),
+              currentWidth: element?.clientWidth ?? 0,
+            };
+      const next = {
         editor: target(editorIndex, editor.current),
         pdf: target(pdfIndex, preview.current),
-      });
+      };
+      setTargets(next.editor || next.pdf ? next : undefined);
     },
     [editor, editorIndex, measureWidth, pdfIndex, preview],
   );
@@ -67,13 +71,14 @@ export function useWorkspacePdfLayoutTargets({
       setTargets((current) => {
         if (!current) return current;
         const target = (
-          previous: PdfLayoutTarget,
+          previous: PdfLayoutTarget | undefined,
           index: number,
-        ): PdfLayoutTarget => ({
-          ...previous,
-          width: pdfPaneWidth(width, previous.to),
-          currentWidth: pdfPaneWidth(width, layout[index]),
-        });
+        ): PdfLayoutTarget | undefined =>
+          previous && {
+            ...previous,
+            width: pdfPaneWidth(width, previous.to),
+            currentWidth: pdfPaneWidth(width, layout[index]),
+          };
         return {
           editor: target(current.editor, editorIndex),
           pdf: target(current.pdf, pdfIndex),
