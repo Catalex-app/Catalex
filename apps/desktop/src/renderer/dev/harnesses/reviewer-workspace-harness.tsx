@@ -56,6 +56,11 @@ export function ReviewerWorkspaceHarness() {
       return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
+      if (command === "detect_editors" && query.has("externalEditors"))
+        return [
+          { id: "finder", name: "Finder" },
+          { id: "vscode", name: "VS Code" },
+        ];
       if (command === "reviewer_workflow_load") return fixture.load();
       if (command === "reviewer_workflow_update") {
         const { expectedRevision, action } = args as {

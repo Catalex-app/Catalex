@@ -12,6 +12,7 @@ import {
 } from "./agent-chat/drawer-motion";
 import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
 import { SidebarOutline } from "./workspace/sidebar-outline";
+import { ExternalAppSelector } from "./workspace/external-app-selector";
 import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
 import type { PdfOutlineItem } from "@/lib/mupdf/types";
@@ -235,10 +236,12 @@ export function ReviewerProjectScreen({
     editor: { index: 1, ref: editorSurface },
   });
   const workspaceBody = useRef<HTMLDivElement>(null);
+  const homeControl = useRef<HTMLDivElement>(null);
   const viewSwitch = useRef<HTMLDivElement>(null);
   const [headerLayout, setHeaderLayout] = useState({
     body: 0,
-    switchEnd: 0,
+    homeEnd: 0,
+    switchWidth: 0,
     tracks: [] as HeaderTrack[],
   });
   const [drawerBounds, setDrawerBounds] = useState<{
@@ -711,9 +714,10 @@ export function ReviewerProjectScreen({
   );
   useLayoutEffect(() => {
     const body = workspaceBody.current;
+    const home = homeControl.current;
     const control = viewSwitch.current;
     const tracks = animatedPanels.map(({ ref }) => ref.current?.parentElement);
-    if (!body || !control) return;
+    if (!body || !home || !control) return;
     const measure = () => {
       const bounds = body.getBoundingClientRect();
       const positions = tracks.map((panel) => {
@@ -725,7 +729,8 @@ export function ReviewerProjectScreen({
       });
       setHeaderLayout({
         body: bounds.width,
-        switchEnd: control.getBoundingClientRect().right - bounds.left,
+        homeEnd: home.getBoundingClientRect().right - bounds.left,
+        switchWidth: control.getBoundingClientRect().width,
         tracks: positions,
       });
       const write = positions[1];
@@ -737,7 +742,7 @@ export function ReviewerProjectScreen({
         );
     };
     const observer = new ResizeObserver(measure);
-    for (const element of [body, control, ...tracks]) {
+    for (const element of [body, home, control, ...tracks]) {
       if (element) observer.observe(element);
     }
     measure();
@@ -1185,29 +1190,32 @@ export function ReviewerProjectScreen({
           dragRegion
           data-reviewer-layout-controls
         >
-          <div ref={viewSwitch} style={{ marginLeft: trafficLightInset + 8 }}>
-            <WorkspaceContentSwitch
-              options={reviewerContentViews}
-              selected={contentView}
-              onChange={setContentView}
-              workspaceView={{
-                assistantMode: workspaceMode,
-                chatLayout: "drawer",
-              }}
+          <div
+            ref={homeControl}
+            className="flex shrink-0"
+            style={{ marginLeft: trafficLightInset + 8 }}
+          >
+            <ProjectHomeButton
+              onClick={() => void closeProject()}
+              disabled={busy}
             />
           </div>
           {headerLayout.tracks.map(({ left, width }, index) => {
             const visible = visibleColumns[index];
             if (!width || (!visible && !layoutMotion.isAnimating)) return null;
-            const start = Math.max(left, headerLayout.switchEnd);
+            const start = Math.max(left, headerLayout.homeEnd + 8);
+            const end = Math.min(
+              left + width,
+              headerLayout.body - headerLayout.switchWidth - 8,
+            );
             const read = index === 0;
             return (
               <div
                 key={index}
-                className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center justify-end overflow-hidden"
+                className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center overflow-hidden"
                 style={{
                   left: start,
-                  width: Math.max(0, left + width - start),
+                  width: Math.max(0, end - start),
                 }}
                 inert={!visible}
               >
@@ -1251,7 +1259,26 @@ export function ReviewerProjectScreen({
               </div>
             );
           })}
+          <div
+            ref={viewSwitch}
+            className="absolute z-10 w-max"
+            style={{ right: `calc(100% - ${headerLayout.body}px)` }}
+          >
+            <WorkspaceContentSwitch
+              options={reviewerContentViews}
+              selected={contentView}
+              onChange={setContentView}
+              workspaceView={{
+                assistantMode: workspaceMode,
+                chatLayout: "drawer",
+              }}
+            />
+          </div>
           <div className="ml-auto flex h-full shrink-0 items-center gap-2">
+            <ExternalAppSelector
+              size="compact"
+              filePath={writeFile?.relativePath}
+            />
             <Hint
               content={
                 sidebarCollapsed ? "Show right sidebar" : "Hide right sidebar"
@@ -1271,16 +1298,12 @@ export function ReviewerProjectScreen({
                 <PanelRightIcon className="size-3.5" />
               </Button>
             </Hint>
-            <ProjectHomeButton
-              onClick={() => void closeProject()}
-              disabled={busy}
-            />
           </div>
         </WorkspaceTitlebar>
         <div
           className={
             sidebarCollapsed
-              ? "flex min-h-0 flex-1 pr-16"
+              ? "flex min-h-0 flex-1 pr-20"
               : "flex min-h-0 flex-1"
           }
         >

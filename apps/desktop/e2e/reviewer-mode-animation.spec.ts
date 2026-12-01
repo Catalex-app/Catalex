@@ -279,15 +279,21 @@ function assertHandoff(frames: Frames, direction: "editor" | "guided") {
 }
 
 async function assertTitle(page: Page, mode: "guided" | "freeform") {
-  const header = title(page, mode);
+  const label = title(page, mode);
+  const header = mode === "guided" ? label.locator("..") : label;
   const panel = pane(page, mode === "guided" ? "discussion" : "editor");
-  const right = async (element: typeof header) => {
-    const { x, width } = (await element.boundingBox())!;
-    return x + width;
-  };
+  const home = page.getByRole("button", { name: "Close project" });
   await expect(header).toBeVisible();
   await expect
-    .poll(async () => Math.abs((await right(header)) - (await right(panel))))
+    .poll(async () => {
+      const [heading, bounds, homeBounds] = await Promise.all([
+        header.boundingBox(),
+        panel.boundingBox(),
+        home.boundingBox(),
+      ]);
+      const left = Math.max(bounds!.x, homeBounds!.x + homeBounds!.width + 8);
+      return Math.abs(heading!.x - left);
+    })
     .toBeLessThanOrEqual(1);
 }
 

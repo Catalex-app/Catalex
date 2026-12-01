@@ -702,17 +702,6 @@ try {
   const reviewerHome = await reviewer
     .getByRole("button", { name: "Close project", exact: true })
     .boundingBox();
-  const reviewerTitlebar = await reviewer
-    .locator("[data-workspace-titlebar]")
-    .boundingBox();
-  assert.ok(
-    Math.abs(
-      reviewerHome.x +
-        reviewerHome.width -
-        reviewerTitlebar.x -
-        reviewerTitlebar.width,
-    ) <= 1,
-  );
   main = await newAuthorWindow(reviewer);
   await reviewer
     .getByRole("button", { name: "Close project", exact: true })
@@ -727,12 +716,7 @@ try {
     exact: true,
   });
   await authorHomeControl.waitFor({ state: "visible" });
-  const authorHome = await authorHomeControl.boundingBox();
-  assert.ok(authorHome.x < reviewerHome.x);
-  assert.deepEqual(
-    [authorHome.y, authorHome.width, authorHome.height],
-    [reviewerHome.y, reviewerHome.width, reviewerHome.height],
-  );
+  assert.deepEqual(await authorHomeControl.boundingBox(), reviewerHome);
   await assertCollision(main);
   assert.equal((await rpc(main, "desktop:project:context")).role, "author");
   const reviewerRow = projectRow(welcome, "reviewer");

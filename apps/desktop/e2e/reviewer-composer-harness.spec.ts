@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
 
 async function captureWordingCheck(page: Page, theme: string, state: string) {
@@ -1648,18 +1649,35 @@ test("Guided assessment keeps the rating and rationale cards", async ({
   await expect(pane).toHaveCount(0);
 });
 
-test("Reviewer titles follow the panes and the mirrored controls stay at the edges", async ({
+test("Reviewer titles follow the pane starts and controls stay at the workspace edges", async ({
   page,
 }) => {
   test.setTimeout(90_000);
   await page.addInitScript(() => localStorage.setItem("theme", "light"));
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page.goto("/?debug=focus");
+  await page.getByRole("button", { name: "Choose editor app" }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByText("Open In", { exact: true })).toBeVisible();
+  const authorApps = await menu.getByRole("menuitem").allTextContents();
+  expect(authorApps).toEqual(["Finder", "VS Code"]);
+
+  const editorOpens: unknown[] = [];
+  await page.exposeFunction("recordReviewerEditorOpen", (args: unknown) => {
+    editorOpens.push(args);
+  });
+  await page.goto("/?debug=reviewer-workspace&demo=all&externalEditors");
   const header = page.locator("[data-workspace-titlebar]");
   const view = (name: string) => page.getByRole("tab", { name, exact: true });
+  const home = header.getByRole("button", { name: "Close project" });
+  const switcher = header.getByRole("tablist", { name: "Workspace view mode" });
+  const openIn = header.locator(".external-app-selector");
+  const chooseEditor = openIn.getByRole("button", {
+    name: "Choose editor app",
+  });
   const read = header.getByRole("combobox", { name: "Viewed file" });
   const write = header.getByRole("combobox", { name: "Writing file" });
-  const stage = header.locator("[data-review-stage-title]");
+  const stage = header.locator("[data-review-stage-title]").locator("..");
   const left = page.locator('[data-panel-id="reviewer-file"]');
   const right = (mode: string) =>
     page.locator(
@@ -1668,7 +1686,7 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
         : '[data-panel-id="reviewer-editor"]',
     );
   const layout = page.locator("[data-workspace-layout-animating]");
-  const shots = "../../output/worker-reports/508";
+  const shots = "../../output/worker-reports/514";
   const capture = async (name: string) => {
     if (await read.isVisible()) {
       const canvas = left.locator("canvas[data-pdf-rendered-scale]").first();
@@ -1689,27 +1707,30 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
       animations: "disabled",
     });
   };
-  const edge = async (locator: Locator) => {
-    const box = await locator.boundingBox();
-    return box ? box.x + box.width : Number.NaN;
-  };
-  const alignment = async (
-    title: Locator,
-    panel: Locator,
-    visible: boolean,
-  ) => {
-    if (visible) {
-      await expect(title).toBeVisible();
-      await expect
-        .poll(async () => Math.abs((await edge(title)) - (await edge(panel))))
-        .toBeLessThanOrEqual(1);
-    } else await expect(title).toBeHidden();
-  };
   const drag = (locator: Locator) =>
     locator.evaluate((node) =>
       getComputedStyle(node).getPropertyValue("-webkit-app-region"),
     );
   await addReviewedPdf(page, "supplement.pdf");
+  await page.evaluate(() => {
+    const browser = window as Window & {
+      __TAURI_INTERNALS__: BrowserHarness;
+      recordReviewerEditorOpen: (args: unknown) => Promise<void>;
+    };
+    const harness = browser.__TAURI_INTERNALS__;
+    const invoke = harness.invoke;
+    harness.invoke = (command, args, options) =>
+      command === "open_in_editor"
+        ? browser.recordReviewerEditorOpen(args)
+        : invoke(command, args, options);
+  });
+  const finder = openIn.getByRole("button", { name: "Open in Finder" });
+  await finder.click();
+  const projectPath = "/tmp/reviewer-workspace-harness";
+  await expect
+    .poll(() => editorOpens)
+    .toEqual([{ editorId: "finder", projectPath }]);
+
   const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
   const paperRow = sidebar.locator('[data-sidebar-file-id="paper.pdf"]');
   const supplementRow = sidebar.locator(
@@ -1741,6 +1762,7 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
     }
   };
   await verifyFileColors("rgb(3, 105, 161)");
+  const switchWidth = (await switcher.boundingBox())!.width;
 
   for (const mode of ["Guided", "Freeform"]) {
     await view(mode).click();
@@ -1749,9 +1771,13 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
         .click();
+    const writingTitle = mode === "Guided" ? stage : write;
     for (const width of [1440, 1140]) {
       await page.setViewportSize({ width, height: 900 });
       for (const collapsed of [false, true]) {
+        const sidebarToggle = header.getByRole("button", {
+          name: collapsed ? "Show right sidebar" : "Hide right sidebar",
+        });
         if (collapsed)
           await header
             .getByRole("button", { name: "Hide right sidebar" })
@@ -1762,22 +1788,86 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
             "data-workspace-layout-animating",
             "false",
           );
-          await alignment(read, left, name !== "Review");
-          await alignment(
-            mode === "Guided" ? stage : write,
-            right(mode),
-            name !== "Paper",
-          );
-          const switchBox = await view("Paper").boundingBox();
-          const headerBox = await header.boundingBox();
-          expect(switchBox!.x - headerBox!.x).toBeLessThan(100);
-          const home = header.getByRole("button", { name: "Close project" });
-          expect(
-            Math.abs((await edge(home)) - (await edge(header))),
-          ).toBeLessThanOrEqual(1);
+          const showRead = name !== "Review";
+          const showWrite = name !== "Paper";
+          if (showRead) await expect(read).toBeVisible();
+          else await expect(read).toBeHidden();
+          if (showWrite) await expect(writingTitle).toBeVisible();
+          else await expect(writingTitle).toBeHidden();
+          const finalTitle = showWrite ? writingTitle : read;
+          await expect(async () => {
+            const [
+              homeBox,
+              viewBox,
+              openBox,
+              sidebarBox,
+              headerBox,
+              panelBox,
+              titleBox,
+            ] = await Promise.all([
+              home.boundingBox(),
+              switcher.boundingBox(),
+              openIn.boundingBox(),
+              sidebarToggle.boundingBox(),
+              header.boundingBox(),
+              (showWrite ? right(mode) : left).boundingBox(),
+              finalTitle.boundingBox(),
+            ]);
+            const homeEnd = homeBox!.x + homeBox!.width;
+            expect(homeEnd).toBeLessThan(titleBox!.x);
+            expect(
+              await header
+                .getByRole("button")
+                .first()
+                .getAttribute("aria-label"),
+            ).toBe("Close project");
+            if (showRead) {
+              const readBox = (await read.boundingBox())!;
+              expect(Math.abs(readBox.x - homeEnd - 8)).toBeLessThanOrEqual(1);
+            }
+            if (showWrite)
+              expect(
+                Math.abs(titleBox!.x - Math.max(panelBox!.x, homeEnd + 8)),
+              ).toBeLessThanOrEqual(1);
+            const viewEnd = viewBox!.x + viewBox!.width;
+            expect(
+              Math.abs(viewEnd - panelBox!.x - panelBox!.width),
+            ).toBeLessThanOrEqual(1);
+            expect(viewBox!.width).toBe(switchWidth);
+            expect(viewEnd).toBeLessThan(openBox!.x);
+            expect(
+              Math.abs(sidebarBox!.x - openBox!.x - openBox!.width - 8),
+            ).toBeLessThanOrEqual(1);
+            expect(
+              Math.abs(
+                sidebarBox!.x +
+                  sidebarBox!.width -
+                  headerBox!.x -
+                  headerBox!.width,
+              ),
+            ).toBeLessThanOrEqual(1);
+
+            const emptyX = (titleBox!.x + titleBox!.width + viewBox!.x) / 2;
+            expect(
+              await header.evaluate((node, x) => {
+                const { top, height } = node.getBoundingClientRect();
+                const hit = document.elementFromPoint(x, top + height / 2);
+                return (
+                  hit?.closest("[data-window-drag-region]") === node &&
+                  !hit.closest("button, input, select, textarea, a")
+                );
+              }, emptyX),
+            ).toBe(true);
+          }).toPass({ timeout: 5_000 });
           expect(await drag(header)).toBe("drag");
           expect(await drag(view("Paper"))).toBe("no-drag");
           expect(await drag(home)).toBe("no-drag");
+          expect(await drag(chooseEditor)).toBe("no-drag");
+          expect(await drag(finder)).toBe("no-drag");
+          expect(await drag(sidebarToggle)).toBe("no-drag");
+          if (showRead) expect(await drag(read)).toBe("no-drag");
+          if (showWrite && mode === "Freeform")
+            expect(await drag(write)).toBe("no-drag");
           if (
             width === 1440 &&
             (!collapsed || (mode === "Freeform" && name === "Split"))
@@ -1800,15 +1890,21 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
     "data-workspace-layout-animating",
     "false",
   );
-  for (const [name, switcher] of [
-    ["read-dropdown", read],
-    ["write-dropdown", write],
-  ] as const) {
-    await switcher.click();
-    await expect(page.getByRole("listbox")).toBeVisible();
-    await capture(name);
-    await page.keyboard.press("Escape");
-  }
+  await chooseEditor.click();
+  await expect(menu.getByText("Open In", { exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveText(authorApps);
+  await capture("open-in-menu");
+  await menu.getByRole("menuitem", { name: "VS Code" }).click();
+  await expect(
+    openIn.getByRole("button", { name: "Open in VS Code" }),
+  ).toBeVisible();
+  await expect
+    .poll(() => editorOpens.at(-1))
+    .toEqual({
+      editorId: "vscode",
+      projectPath,
+      filePath: "notes.md",
+    });
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement)
       document.activeElement.blur();
@@ -1816,5 +1912,4 @@ test("Reviewer titles follow the panes and the mirrored controls stay at the edg
     localStorage.setItem("theme", "dark");
   });
   await verifyFileColors("rgb(56, 189, 248)");
-  await capture("freeform-split-dark");
 });

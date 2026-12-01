@@ -188,9 +188,12 @@ files. Reviewer’s shared Comments section manages reviewer annotations and
 offers one switch to show or hide them.
 
 Both modes start in Split, with a reading pane on the left and a writing pane on
-the right. The title-bar switch shows Paper, Split, or Review and remembers the
-choice per project. The reading pane remembers its own file and defaults to the
-main PDF.
+the right. Home sits by the window controls and each title starts at its pane's
+left edge, with the first title after Home. The Paper, Split, and Review switch
+sits at the workspace's right edge and remembers the choice per project. **Open
+In** sits next to the sidebar toggle. It opens the project folder in Guided or
+when Freeform has no writing file, and opens the active writing file otherwise.
+The reading pane remembers its own file and defaults to the main PDF.
 
 Guided opens every file in the reading pane. Text opens as read-only plain text
 with line numbers, a minimap, and Find. PDFs and images use their existing
