@@ -101,6 +101,7 @@ import {
   AgentChatDrawer,
   ChatDisplayControl,
 } from "@/components/agent-chat/agent-chat-drawer";
+import { afterDrawerMotion } from "@/components/agent-chat/drawer-motion";
 import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
 import { Button } from "@/components/ui/button";
 import { APP_VISIBILITY_RESTORED } from "@/lib/debug/log-store";
@@ -162,7 +163,6 @@ const BACK_MORPH_DELAY_MS = 20;
 const FRONT_MORPH_EASE = "cubic-bezier(0.2, 0.9, 0.25, 1)";
 const BACK_MORPH_EASE = "cubic-bezier(0.2, 0.9, 0.25, 1)";
 const DRAWER_EXIT_DURATION_MS = 180;
-const DRAWER_REVEAL_MS = 240;
 const PANEL_TV_EXIT_MS = 220;
 const DRAWER_ANCHOR_STABILIZE_FRAMES = 2;
 const DRAWER_ANCHOR_STABILIZE_FRAME_CAP = 6;
@@ -1339,66 +1339,23 @@ function ProjectWorkspaceLayout() {
     [clearDrawerEnterPreflight, getDrawerAnchorSnapshot],
   );
 
-  const runDrawerComposerEnterTransition = useCallback(
-    (
-      token: number,
-      options?: {
-        resyncAnchorOnComplete?: boolean;
-        unlockDrawerAnchorOnComplete?: boolean;
-      },
-    ) => {
-      setComposerTransferPhase("drawer_enter");
-      const resyncAnchorOnComplete = options?.resyncAnchorOnComplete ?? true;
-      const unlockDrawerAnchorOnComplete =
-        options?.unlockDrawerAnchorOnComplete ?? false;
-      const completeEnter = () => {
+  useLayoutEffect(() => {
+    if (composerTransferPhase !== "drawer_enter") return;
+    const token = composerTransferTokenRef.current;
+    const composer = drawerTransitionShellRef.current?.querySelector(
+      "[data-chat-composer-shell]",
+    );
+    return afterDrawerMotion(composer, () => {
+      if (composerTransferTokenRef.current !== token) return;
+      setComposerTransferPhase("idle");
+      setForceHidePanelComposer(false);
+      const unlockTimer = setTimeout(() => {
         if (composerTransferTokenRef.current !== token) return;
-        setComposerTransferPhase("idle");
-        setForceHidePanelComposer(false);
-        if (resyncAnchorOnComplete) {
-          window.requestAnimationFrame(() => {
-            updateDrawerAnchor();
-          });
-        }
-        if (unlockDrawerAnchorOnComplete) {
-          const unlockTimer = setTimeout(() => {
-            if (composerTransferTokenRef.current !== token) return;
-            drawerAnchorLockRef.current = false;
-          }, DRAWER_ANCHOR_UNLOCK_DELAY_MS);
-          composerTransferTimersRef.current.push(unlockTimer);
-        }
-      };
-
-      const composerShell = modeAreaRef.current?.querySelector(
-        "[data-chat-drawer-panel='true'] [data-chat-composer-shell='true']",
-      ) as HTMLElement | null;
-
-      const onDrawerComposerEnterEnd = (event: TransitionEvent) => {
-        if (event.target !== composerShell) return;
-        if (event.propertyName !== "transform") return;
-        composerShell?.removeEventListener(
-          "transitionend",
-          onDrawerComposerEnterEnd,
-        );
-        completeEnter();
-      };
-
-      composerShell?.addEventListener(
-        "transitionend",
-        onDrawerComposerEnterEnd,
-      );
-
-      const targetEnterTimer = setTimeout(() => {
-        composerShell?.removeEventListener(
-          "transitionend",
-          onDrawerComposerEnterEnd,
-        );
-        completeEnter();
-      }, COMPOSER_TRANSFER_TARGET_ENTER_MS + 140);
-      composerTransferTimersRef.current.push(targetEnterTimer);
-    },
-    [updateDrawerAnchor],
-  );
+        drawerAnchorLockRef.current = false;
+      }, DRAWER_ANCHOR_UNLOCK_DELAY_MS);
+      composerTransferTimersRef.current.push(unlockTimer);
+    });
+  }, [composerTransferPhase]);
 
   const runChatComposerTransfer = useCallback(
     (toWorkspace: boolean, onModeSwitch: () => void) => {
@@ -1417,18 +1374,11 @@ function ProjectWorkspaceLayout() {
         commit: onModeSwitch,
         enterDrawer: () =>
           runDrawerEnterWithStabilizedAnchor(token, () => {
-            runDrawerComposerEnterTransition(token, {
-              resyncAnchorOnComplete: false,
-              unlockDrawerAnchorOnComplete: true,
-            });
+            setComposerTransferPhase("drawer_enter");
           }),
       });
     },
-    [
-      clearComposerTransferTimers,
-      runDrawerComposerEnterTransition,
-      runDrawerEnterWithStabilizedAnchor,
-    ],
+    [clearComposerTransferTimers, runDrawerEnterWithStabilizedAnchor],
   );
   const runDrawerToWorkspaceComposerTransfer = useCallback(
     (onModeSwitch: () => void) => runChatComposerTransfer(true, onModeSwitch),
@@ -1853,16 +1803,6 @@ function ProjectWorkspaceLayout() {
     setDrawerIntroPhase("preparing");
     runDrawerEnterWithStabilizedAnchor(token, () => {
       setDrawerIntroPhase("revealing");
-      const revealTimer = setTimeout(() => {
-        if (composerTransferTokenRef.current !== token) return;
-        setDrawerIntroPhase("idle");
-        runDrawerComposerEnterTransition(token, {
-          resyncAnchorOnComplete: false,
-          unlockDrawerAnchorOnComplete: true,
-        });
-        setArtisanToDuetFadeActive(false);
-      }, DRAWER_REVEAL_MS);
-      composerTransferTimersRef.current.push(revealTimer);
     });
     setWorkspaceDrawerAnchor(null);
     setFrontMorphToPanel(false);
@@ -1873,8 +1813,23 @@ function ProjectWorkspaceLayout() {
     clearComposerTransferTimers,
     getProjectedDrawerAnchor,
     runDrawerEnterWithStabilizedAnchor,
-    runDrawerComposerEnterTransition,
   ]);
+
+  const isDrawerRevealActive =
+    drawerIntroPhase === "revealing" && modeTransitionPhase === "idle";
+  useLayoutEffect(() => {
+    if (!isDrawerRevealActive) return;
+    const token = composerTransferTokenRef.current;
+    const drawer = drawerTransitionShellRef.current?.querySelector(
+      "[data-chat-drawer-panel]",
+    );
+    return afterDrawerMotion(drawer, () => {
+      if (composerTransferTokenRef.current !== token) return;
+      setDrawerIntroPhase("idle");
+      setComposerTransferPhase("drawer_enter");
+      setArtisanToDuetFadeActive(false);
+    });
+  }, [isDrawerRevealActive]);
 
   const hideDuetDrawer = useCallback(
     (anchor?: DrawerHostAnchor | null) => {
@@ -2519,8 +2474,6 @@ function ProjectWorkspaceLayout() {
     composerTransferPhase === "drawer_enter";
   const shouldForceFullDrawerClip =
     isDrawerComposerEntering && effectiveViewMode === "pdf";
-  const isDrawerRevealActive =
-    drawerIntroPhase === "revealing" && modeTransitionPhase === "idle";
 
   useLayoutEffect(() => {
     if (!isWorkspaceChat) return;

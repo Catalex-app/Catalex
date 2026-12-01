@@ -847,7 +847,7 @@ test("Duet merge tabs reuse the Artisan drawer exit and entry animations", async
     } else {
       expect(
         frames.some(
-          (f) => f.animation === "drawer-opacity-reveal" && f.opacity < 1,
+          (f) => f.animation === "drawer-rise-reveal" && f.opacity < 1,
         ),
       ).toBe(true);
       expect(frames.some((f) => f.phase === "drawer_enter_prep")).toBe(true);
@@ -856,7 +856,7 @@ test("Duet merge tabs reuse the Artisan drawer exit and entry animations", async
       ).toBe(true);
       const enteringFrames = frames.filter(
         (f) =>
-          f.animation === "drawer-opacity-reveal" || f.phase === "drawer_enter",
+          f.animation === "drawer-rise-reveal" || f.phase === "drawer_enter",
       );
       for (const frame of enteringFrames) {
         expect(

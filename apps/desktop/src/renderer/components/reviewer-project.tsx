@@ -6,6 +6,10 @@ import {
 } from "@/lib/reviewer-references";
 import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
 import { ReferenceLinks } from "./agent-chat/markdown-renderer";
+import {
+  afterDrawerMotion,
+  workspaceMotionEnabled,
+} from "./agent-chat/drawer-motion";
 import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
 import { SidebarOutline } from "./workspace/sidebar-outline";
 import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
@@ -136,13 +140,6 @@ const reviewerWorkspaceModes = [
 
 type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
 type ModeMotion = "idle" | "exit" | "panels" | "reveal" | "composer";
-
-function workspaceMotionEnabled() {
-  return (
-    !document.hidden &&
-    !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
 
 const reviewerContentViews = [
   { value: "paper", label: "Paper", icon: PdfFileIcon },
@@ -1034,12 +1031,7 @@ export function ReviewerProjectScreen({
       modeMotion === "composer"
         ? drawer?.querySelector("[data-chat-composer-shell]")
         : drawer;
-    let cancelled = false;
-    const animations = layer?.getAnimations?.() ?? [];
-    void Promise.allSettled(
-      animations.map((animation) => animation.finished),
-    ).then(() => {
-      if (cancelled) return;
+    return afterDrawerMotion(layer, () => {
       if (modeMotion === "exit") {
         pendingModeCommit.current?.();
         pendingModeCommit.current = null;
@@ -1048,9 +1040,6 @@ export function ReviewerProjectScreen({
         setModeMotion(modeMotion === "reveal" && drawer ? "composer" : "idle");
       }
     });
-    return () => {
-      cancelled = true;
-    };
   }, [modeMotion]);
 
   const drawerPhase = {

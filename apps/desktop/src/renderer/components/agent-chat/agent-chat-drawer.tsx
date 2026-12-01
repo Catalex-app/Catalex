@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { cn } from "@/lib/utils";
+import { MOVE_EASING } from "@/lib/motion";
 import { isNewChatTab, useAgentChatStore } from "@/stores/agent-chat-store";
 import { PlusIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,7 @@ const OPEN_DRAG_THRESHOLD = 22;
 const COLLAPSE_SNAP_DISTANCE = 16;
 const MESSAGE_FADE_DISTANCE = 64;
 const MORPH_TRANSITION_MS = 220;
-const DRAWER_INTRO_REVEAL_MS = 240;
+const DRAWER_REVEAL_MS = 280;
 const DISPLAY_CONTROL_EXTRA_HEIGHT = 24;
 const HANDLE_HOVER_SHOW_MS = 50;
 const HANDLE_HOVER_HIDE_MS = 150;
@@ -656,6 +657,7 @@ function ChatDrawerSurface({
             ? "border-border/70 bg-card shadow-none"
             : "border-border shadow-2xl",
           "scale-100 opacity-100",
+          introRevealActive && !isExiting && "motion-reduce:animate-none!",
           isDragging && "!transition-none",
         )}
         style={{
@@ -667,7 +669,7 @@ function ChatDrawerSurface({
           animation: isExiting
             ? "workspace-drawer-tv-off 220ms both cubic-bezier(0.55, 0.06, 0.68, 0.19)"
             : introRevealActive
-              ? `drawer-opacity-reveal ${DRAWER_INTRO_REVEAL_MS}ms both cubic-bezier(0.2, 0.9, 0.25, 1)`
+              ? `drawer-rise-reveal ${DRAWER_REVEAL_MS}ms both ${MOVE_EASING}`
               : undefined,
         }}
       >

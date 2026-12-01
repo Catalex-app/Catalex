@@ -53,6 +53,35 @@ async function sampleSwitch(
         workspace
           .querySelector(`[data-panel-id="reviewer-${name}"]`)!
           .getBoundingClientRect();
+      const listeners = new AbortController();
+      const events: string[] = [];
+      const recordReveal = (event: AnimationEvent) => {
+        if (
+          event.animationName === "drawer-rise-reveal" &&
+          event.target instanceof Element &&
+          event.target.matches("[data-chat-drawer-panel]")
+        ) {
+          events.push(event.type);
+        }
+      };
+      const options = { signal: listeners.signal };
+      workspace.addEventListener("animationend", recordReveal, options);
+      workspace.addEventListener("animationcancel", recordReveal, options);
+      workspace.addEventListener(
+        "transitionrun",
+        (event) => {
+          if (
+            event.propertyName === "transform" &&
+            event.target instanceof Element &&
+            event.target.matches(
+              '[data-chat-drawer-panel] [data-chat-composer-shell][data-composer-transfer-phase="drawer_enter"]',
+            )
+          ) {
+            events.push("composer-start");
+          }
+        },
+        options,
+      );
       const sample = () => {
         const drawer = workspace.querySelector<HTMLElement>(
           "[data-chat-drawer-panel]",
@@ -68,6 +97,8 @@ async function sampleSwitch(
           drawerAnimation: style?.animationName,
           drawerVisibility: style?.visibility,
           drawerOpacity: Number(style?.opacity),
+          drawerY: new DOMMatrixReadOnly(style?.transform).m42,
+          events: [...events],
           composerPhase: composer?.getAttribute("data-composer-transfer-phase"),
           composerY: composer
             ? new DOMMatrixReadOnly(getComputedStyle(composer).transform).m42
@@ -78,20 +109,24 @@ async function sampleSwitch(
           guided: rect("discussion").width,
         };
       };
-      const frames = [sample()];
-      option(mode).click();
-      const deadline = performance.now() + 10_000;
-      do {
-        await new Promise(requestAnimationFrame);
-        const frame = sample();
-        frames.push(frame);
-        if (tryReversing && frame.phase === "reveal")
-          option(mode === "guided" ? "freeform" : "guided").click();
-        if (frame.phase === "idle" && frame.selected) return frames;
-      } while (performance.now() < deadline);
-      throw new Error(
-        `Mode switch did not settle. ${JSON.stringify(frames.at(-1))}`,
-      );
+      try {
+        const frames = [sample()];
+        option(mode).click();
+        const deadline = performance.now() + 10_000;
+        do {
+          await new Promise(requestAnimationFrame);
+          const frame = sample();
+          frames.push(frame);
+          if (tryReversing && frame.phase === "reveal")
+            option(mode === "guided" ? "freeform" : "guided").click();
+          if (frame.phase === "idle" && frame.selected) return frames;
+        } while (performance.now() < deadline);
+        throw new Error(
+          `Mode switch did not settle. ${JSON.stringify(frames.at(-1))}`,
+        );
+      } finally {
+        listeners.abort();
+      }
     },
     { mode, tryReversing },
   );
@@ -133,16 +168,19 @@ function assertHandoff(frames: Frames, direction: "editor" | "guided") {
         (frame) =>
           frame[source] <= 1 &&
           frame[direction] > 1 &&
-          frame.drawerAnimation === "drawer-opacity-reveal" &&
+          frame.drawerAnimation === "drawer-rise-reveal" &&
           frame.composerPhase === "drawer_enter_prep",
       ),
   ).toBe(true);
-  expect(
-    frames.some(
-      ({ phase, drawerOpacity }) =>
-        phase === "reveal" && drawerOpacity > 0 && drawerOpacity < 1,
-    ),
-  ).toBe(true);
+  const firstVisible = frames.find(
+    ({ phase, drawerOpacity }) => phase === "reveal" && drawerOpacity > 0,
+  )!;
+  expect(firstVisible.drawerY).toBeGreaterThan(0);
+  expect(firstVisible.drawerOpacity).toBeLessThan(1);
+  const settled = frames.at(-1)!;
+  expect(settled.events).toEqual(["animationend", "composer-start"]);
+  expect(settled.drawerY).toBe(0);
+  expect(settled.drawerOpacity).toBe(1);
   expect(
     frames.some(
       ({ composerPhase, composerY }) =>
@@ -373,6 +411,12 @@ test("Paper and reduced motion commit without animating", async ({ page }) => {
   await modeButton(page, "Split").click();
   frames = await sampleSwitch(page, "guided");
   expect(frames.every(({ phase }) => phase === "idle")).toBe(true);
+  expect(
+    frames.every(
+      ({ drawerY, composerY, events }) =>
+        drawerY === 0 && composerY === 0 && events.length === 0,
+    ),
+  ).toBe(true);
   expect(frames.at(-1)!.guided).toBeGreaterThan(1);
   expect(frames.at(-1)!.editor).toBeLessThan(1);
   await expect(layout).toHaveAttribute(

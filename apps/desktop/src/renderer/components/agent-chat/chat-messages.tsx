@@ -971,7 +971,7 @@ const ChatMessagesForTab: FC<
         revealHistory === undefined
           ? ""
           : revealHistory && historyReady
-            ? "animate-[drawer-opacity-reveal_200ms_ease-out_both] motion-reduce:animate-none"
+            ? "animate-[chat-history-reveal_200ms_ease-out_both] motion-reduce:animate-none"
             : "opacity-0"
       }`}
       itemsRendered={(items) => {
