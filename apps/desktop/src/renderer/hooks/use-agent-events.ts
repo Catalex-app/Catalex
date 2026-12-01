@@ -26,6 +26,7 @@ import {
 } from "@/lib/comment-source-check";
 import {
   useAgentChatStore,
+  completeReviewedFiles,
   type AgentActivity,
   type AgentStreamMessage,
   type ChatProvider,
@@ -537,6 +538,13 @@ export function useAgentEvents() {
         const wasCancelledForAsk =
           cancelledForAskRef.current.get(tabId) ?? false;
 
+        completeReviewedFiles(
+          tabId,
+          success &&
+            !wasCancelled &&
+            !wasCancelledForAsk &&
+            tab.pauseState !== "pausing",
+        );
         const interrupted = !success && !wasCancelled && !wasCancelledForAsk;
         if (interrupted && !tab.error) {
           chatStore._setError(
@@ -589,20 +597,6 @@ export function useAgentEvents() {
 
         if (!workspace) {
           if (success) await useDocumentStore.getState().refreshFiles();
-          await chatStore._syncSharedSession(tabId);
-          chatStore._setPendingFileBaseline(tabId, null);
-          return;
-        }
-
-        if (useDocumentStore.getState().projectRole === "reviewer") {
-          try {
-            await retireAgentDraft(workspace);
-          } catch (error) {
-            chatStore._setError(
-              tabId,
-              `Could not clean up the chat workspace: ${String(error)}`,
-            );
-          }
           await chatStore._syncSharedSession(tabId);
           chatStore._setPendingFileBaseline(tabId, null);
           return;

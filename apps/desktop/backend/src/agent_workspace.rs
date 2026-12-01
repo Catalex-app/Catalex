@@ -33,6 +33,8 @@ pub struct AgentWorkspaceSession {
     version: u32,
     session_id: String,
     project_root: String,
+    #[serde(default)]
+    project_role: project_storage::ProjectRole,
     tab_id: String,
     #[serde(default)]
     shared_session_id: Option<String>,
@@ -118,6 +120,7 @@ pub struct AgentWorkspaceApplyResult {
 pub struct AgentWorkspacePreview {
     session: AgentWorkspaceSession,
     changes: Vec<AgentWorkspaceChange>,
+    protected_paths: Vec<String>,
     conflicts: Vec<AgentWorkspaceConflict>,
     source_revision: String,
     project_revision: String,
@@ -258,7 +261,11 @@ pub fn preview_agent_workspace(
             ));
         }
     }
-    preview_workspace(&session_dir, session, &decisions.unwrap_or_default())
+    let mut preview = preview_workspace(&session_dir, session, &decisions.unwrap_or_default())?;
+    if app.reviewer_chat_storage.is_some() {
+        preview.protected_paths = crate::reviewer_project::registered_review_files(&app)?;
+    }
+    Ok(preview)
 }
 
 fn preview_workspace(
@@ -367,6 +374,7 @@ fn preview_workspace(
     Ok(AgentWorkspacePreview {
         session,
         changes,
+        protected_paths: Vec::new(),
         conflicts,
         source_revision: revision,
         project_revision,
@@ -440,6 +448,7 @@ pub fn prepare_agent_workspace(
     )?;
     prepare_workspace_in_root(
         &storage.agent_workspaces_dir,
+        if app.reviewer_chat_storage.is_some() { project_storage::ProjectRole::Reviewer } else { project_storage::ProjectRole::Author },
         &project_root,
         &tab_id,
         shared_session_id,
@@ -1350,6 +1359,7 @@ pub fn list_agent_workspaces(
 
 fn prepare_workspace_in_root(
     workspaces_root: &Path,
+    project_role: project_storage::ProjectRole,
     project_root: &str,
     tab_id: &str,
     shared_session_id: Option<String>,
@@ -1415,6 +1425,7 @@ fn prepare_workspace_in_root(
             } else {
                 canonical_project.to_string_lossy().to_string()
             },
+            project_role,
             tab_id: tab_id.to_string(),
             shared_session_id,
             mode: mode.to_string(),
@@ -2210,6 +2221,7 @@ mod tests {
     ) -> AgentWorkspaceSession {
         prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             &project.path().to_string_lossy(),
             "tab-1",
             Some("shared-session-1".to_string()),
@@ -3077,6 +3089,7 @@ mod tests {
         let workspaces = TempDir::new().unwrap();
         let result = prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             &project.path().to_string_lossy(),
             "tab-1",
             None,

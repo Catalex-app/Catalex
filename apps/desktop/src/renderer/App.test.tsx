@@ -47,7 +47,7 @@ vi.mock("@/stores/onboarding-store", () => ({
 }));
 vi.mock("@/stores/proposed-changes-store", () => ({
   getProposedChangesProjectKey: vi.fn(),
-  useProposedChangesStore: vi.fn(),
+  useProposedChangesStore: { getState: () => ({ activateProject: vi.fn() }) },
 }));
 vi.mock("@/hooks/use-keyboard-shortcuts", () => ({
   useKeyboardShortcuts: vi.fn(),

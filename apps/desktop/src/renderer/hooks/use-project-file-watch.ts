@@ -1,3 +1,4 @@
+import { workspaceProjectKey } from "@/lib/agent-workspace";
 import {
   synchronizeProjectCommentAnchors,
   receiveCommentsCleared,
@@ -41,16 +42,17 @@ export function useProjectFileWatch() {
       full = false;
       rescan = false;
       try {
-        const entry =
-          role === "author"
-            ? useAgentReviewQueueStore
-                .getState()
-                .entries.find(
-                  (entry) =>
-                    entry.session.projectRoot === root &&
-                    entry.phase === "review",
-                )
-            : undefined;
+        const key = workspaceProjectKey({
+          projectRoot: root,
+          projectRole: role,
+        });
+        const entry = useAgentReviewQueueStore
+          .getState()
+          .entries.find(
+            (entry) =>
+              workspaceProjectKey(entry.session) === key &&
+              entry.phase === "review",
+          );
         if (entry) {
           await useAgentReviewQueueStore
             .getState()

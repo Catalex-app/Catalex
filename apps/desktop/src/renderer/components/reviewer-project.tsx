@@ -1,3 +1,5 @@
+import { AgentFileReview } from "./workspace/editor/agent-file-review";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import {
   REVIEWER_REFERENCE_EVENT,
   type ReviewerReferenceRequest,
@@ -325,6 +327,16 @@ export function ReviewerProjectScreen({
   const fileGroups = useWorkspaceFileGroups(files);
   const readEntry = useDocumentStore((state) =>
     state.files.find((file) => file.relativePath === viewing),
+  );
+  const readProposal = useProposedChangesStore((state) =>
+    freeform
+      ? (state.changes.find(
+          (change) =>
+            change.filePath === viewing &&
+            change.workspaceSessionId ===
+              state.workspaceReview?.session.sessionId,
+        ) ?? null)
+      : null,
   );
   const writeEntry = useDocumentStore((state) =>
     state.files.find((file) => file.id === state.activeFileId),
@@ -966,6 +978,21 @@ export function ReviewerProjectScreen({
       viewFile(file.relativePath);
     }
   };
+  useLayoutEffect(() => {
+    if (!freeform) return;
+    useDocumentStore.setState({
+      openFileInSlot: (id) => {
+        const file = useDocumentStore
+          .getState()
+          .files.find((file) => file.id === id);
+        if (!file) return;
+        if (fullChat && opensForWriting(file)) selectChatDisplay("half");
+        setError(null);
+        viewFile(file.relativePath);
+      },
+    });
+    return () => useDocumentStore.setState({ openFileInSlot: undefined });
+  });
   const closeProject = async () => {
     setBusy(true);
     setError(null);
@@ -1075,7 +1102,6 @@ export function ReviewerProjectScreen({
     const drawer = freeform && !fullChat && (
       <AgentChatDrawer
         displayControl={chatDisplayControls}
-        onOpenFile={selectFile}
         composerTransferPhase={
           transferPhase === "drawer_exit" ||
           transferPhase === "drawer_enter_prep" ||
@@ -1273,7 +1299,13 @@ export function ReviewerProjectScreen({
                     inert={!showRead}
                     data-workspace-column={standalonePdf ? "preview" : "editor"}
                   >
-                    {paper}
+                    <div className="flex h-full min-h-0 flex-col">
+                      <AgentFileReview
+                        file={readEntry ?? null}
+                        change={showRead ? readProposal : null}
+                        viewer={paper}
+                      />
+                    </div>
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle

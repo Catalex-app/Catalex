@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Edit and save your own project files in Reviewer Freeform. Use Author’s agent permissions and draft review with Claude, Codex and Pi. Changes to files under review always require a manual decision, even with Auto-apply enabled.
+
 - Read a paper and keep your review file open beside it in Reviewer. Paper, Split, and Review remember their setting per project. Both modes offer Mini and Half chat on the writing side.
 - Open Guided source text read-only with line numbers and Find. Freeform's writing pane shows source text with syntax highlighting.
 - Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Guided and new Freeform chats the same second-reader stance. Guided reply rules are built into the app.

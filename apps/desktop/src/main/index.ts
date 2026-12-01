@@ -1,3 +1,4 @@
+import type { ProjectRole } from "../project-role";
 import { PromptLibraryFiles } from "./prompt-library";
 import type { PromptMode, PromptCatalogChange } from "../prompt-library";
 import { Worker } from "node:worker_threads";
@@ -657,12 +658,11 @@ async function hostCommand(
     throw new Error("Reviewer source files are read-only.");
   if (
     reviewer &&
-    (command.startsWith("git_") ||
+    ((command.startsWith("git_") &&
+      !["git_panel_status", "git_panel_conflicts"].includes(command)) ||
       [
-        "reconnect_codex_session",
         "export_markdown_pdf_native",
         "history_restore",
-        "apply_agent_workspace",
         "rename_project_path",
       ].includes(command))
   )
@@ -1411,8 +1411,10 @@ async function hostCommand(
     case "desktop:storage:list":
       return { result: await managedStorage.list(args.recentPaths ?? []) };
     case "desktop:storage:clear":
-      await managedStorage.clear(args.projectId, args.action, async (paths) => {
-        await workspaceState.run(() => workspaceState.clearProjects(paths));
+      const clearRecovery = async (paths: string[], role: ProjectRole) => {
+        await workspaceState.run(() =>
+          workspaceState.clearProjects(paths, role),
+        );
         for (const window of windows.values()) {
           if (!window.isDestroyed()) {
             for (const key of [
@@ -1423,7 +1425,8 @@ async function hostCommand(
               send(window, "workspace-state-changed", { key });
           }
         }
-      });
+      };
+      await managedStorage.clear(args.projectId, args.action, clearRecovery);
       return { result: null };
     case "desktop:storage:limit":
       await managedStorage.setHistoryLimit(args.projectId, args.bytes);

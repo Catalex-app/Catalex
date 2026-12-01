@@ -1,3 +1,4 @@
+import { projectKey, type ProjectRole } from "../project-role";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -190,12 +191,18 @@ export class WorkspaceStateStorage {
       throw new Error("Could not verify migrated recovery data.");
   }
 
-  async clearProjects(paths: string[]) {
+  async clearProjects(paths: string[], role: ProjectRole = "author") {
     const normalize = (value: string) =>
       value.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
-    const roots = new Set(paths.map(normalize));
-    const matches = (value: string) =>
-      typeof value === "string" && roots.has(normalize(value));
+    const keys = new Set(
+      paths.map((root) => projectKey(normalize(root), role)),
+    );
+    const matches = (session?: {
+      projectRoot?: string;
+      projectRole?: ProjectRole;
+    }) =>
+      typeof session?.projectRoot === "string" &&
+      keys.has(projectKey(normalize(session.projectRoot), session.projectRole));
     for (const key of reviewKeys) {
       const saved = await this.read(key);
       if (saved.value === null) continue;
@@ -203,27 +210,27 @@ export class WorkspaceStateStorage {
       const state = envelope.state;
       if (key === "catalex-agent-review-queue") {
         state.entries = (state.entries ?? []).filter(
-          (entry: any) => !matches(entry.session?.projectRoot),
+          (entry: any) => !matches(entry.session),
         );
       } else if (key === "catalex-proposed-changes") {
         for (const field of ["changesByProject", "workspaceReviewsByProject"])
           for (const root of Object.keys(state[field] ?? {}))
-            if (matches(root)) delete state[field][root];
+            if (keys.has(root)) delete state[field][root];
       } else {
         for (const [tab, pending] of Object.entries(state.pending ?? {}))
-          if (matches((pending as any)?.session?.projectRoot))
-            delete state.pending[tab];
+          if (matches((pending as any)?.session)) delete state.pending[tab];
         for (const [tab, backups] of Object.entries(state.backups ?? {})) {
           state.backups[tab] = (backups as any[]).filter(
-            (entry) => !matches(entry.projectRoot),
+            (entry) => !matches(entry),
           );
           if (!state.backups[tab].length) delete state.backups[tab];
         }
       }
       await this.write(key, JSON.stringify(envelope), saved.revision);
     }
-    for (const root of paths)
-      await this.remove(`catalex-project-chats:${root}`);
+    if (role === "author")
+      for (const root of paths)
+        await this.remove(`catalex-project-chats:${root}`);
   }
 
   async remove(key: string) {

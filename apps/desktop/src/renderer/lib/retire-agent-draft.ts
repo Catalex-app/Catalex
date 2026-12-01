@@ -1,13 +1,11 @@
 import {
   discardAgentWorkspace,
   type AgentWorkspaceSession,
+  workspaceProjectKey,
 } from "./agent-workspace";
 import { useDocumentStore } from "@/stores/document-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import {
-  getProposedChangesProjectKey,
-  useProposedChangesStore,
-} from "@/stores/proposed-changes-store";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 
 // Queue advancement belongs to the caller, after retirement (and any archive
 // persistence). Never use this for a draft that still needs review/refinement.
@@ -17,8 +15,9 @@ export async function retireAgentDraft(
 ): Promise<unknown> {
   const { projectRoot, sessionId, tabId } = session;
   const doc = useDocumentStore.getState();
+  const key = workspaceProjectKey(session);
   if (
-    doc.projectRoot === projectRoot &&
+    workspaceProjectKey(doc) === key &&
     doc.agentWorkspaceSessionId === sessionId
   )
     await doc.restoreSourceWorkspace();
@@ -40,7 +39,6 @@ export async function retireAgentDraft(
   )
     chat._setAgentWorkspace(tabId, null);
 
-  const key = getProposedChangesProjectKey(projectRoot);
   if (key)
     useProposedChangesStore.setState((state) => {
       const changes = (state.changesByProject[key] ?? []).filter(

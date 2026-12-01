@@ -166,12 +166,14 @@ if (args.includes("--version")) {
           data: params.cwds.map((cwd) => ({
             cwd,
             skills: skillRoots.flatMap((root) =>
-              ["catalex-verify-latex", "review-document"].map((name) => {
-                const file = path.join(root, name, "SKILL.md");
-                if (!fs.existsSync(file))
-                  throw new Error(`Missing bundled discovery skill: ${name}`);
-                return { name, path: file, enabled: true };
-              }),
+              ["catalex-verify-latex", "review-document", "catalex-guide"].map(
+                (name) => {
+                  const file = path.join(root, name, "SKILL.md");
+                  if (!fs.existsSync(file))
+                    throw new Error(`Missing bundled discovery skill: ${name}`);
+                  return { name, path: file, enabled: true };
+                },
+              ),
             ),
             errors: [],
           })),

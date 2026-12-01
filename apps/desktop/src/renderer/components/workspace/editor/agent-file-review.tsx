@@ -7,6 +7,7 @@ import {
   useProposedChangesStore,
   settleFileReview,
 } from "@/stores/proposed-changes-store";
+import { FilePanelHeader } from "./file-panel-header";
 import { FileVersionPane } from "./file-version-pane";
 
 function AssetPane({
@@ -47,11 +48,13 @@ function AssetPane({
 export function AgentFileReview({
   file,
   change,
+  viewer,
   children,
 }: {
   file: ProjectFile | null;
   change: ProposedChange | null;
-  children: (panes: { current: ReactNode; incoming: ReactNode }) => ReactNode;
+  viewer?: ReactNode;
+  children?: (panes: { current: ReactNode; incoming: ReactNode }) => ReactNode;
 }) {
   const review = useProposedChangesStore((s) => s.workspaceReview);
   const [pending, setPending] = useState(false);
@@ -179,7 +182,14 @@ export function AgentFileReview({
           {error || review?.settlementError}
         </p>
       )}
-      {children({
+      {viewer && change && file && (
+        <FilePanelHeader fileName={file.relativePath}>
+          {action(false)}
+          {action(true)}
+        </FilePanelHeader>
+      )}
+      {viewer}
+      {children?.({
         current,
         incoming:
           incoming ??

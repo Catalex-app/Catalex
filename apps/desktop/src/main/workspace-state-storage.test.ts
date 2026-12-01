@@ -83,6 +83,13 @@ describe("workspace recovery files", () => {
         state: {
           entries: [
             { session: { projectRoot: "/one", sessionId: "one" } },
+            {
+              session: {
+                projectRoot: "/one",
+                projectRole: "reviewer",
+                sessionId: "review",
+              },
+            },
             { session: { projectRoot: "/two", sessionId: "two" } },
           ],
         },
@@ -90,6 +97,13 @@ describe("workspace recovery files", () => {
       null,
     );
     await storage.migrate("catalex-project-chats:/one", '{"tabs":[]}');
+    await storage.clearProjects(["/one"], "reviewer");
+    expect(
+      (await storage.read("catalex-project-chats:/one")).value,
+    ).not.toBeNull();
+    expect(
+      JSON.parse((await storage.read(key)).value!).state.entries,
+    ).toHaveLength(2);
     await storage.clearProjects(["/one"]);
     expect((await storage.read("catalex-project-chats:/one")).value).toBeNull();
     expect(JSON.parse((await storage.read(key)).value!).state.entries).toEqual([

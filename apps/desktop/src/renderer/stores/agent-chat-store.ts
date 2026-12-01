@@ -63,6 +63,7 @@ import { getAssetUrl } from "@/lib/project-files";
 import {
   type AgentWorkspaceSession,
   prepareAgentWorkspace,
+  sameWorkspaceProject,
   reconcileAgentWorkspace,
 } from "@/lib/agent-workspace";
 
@@ -294,6 +295,53 @@ function getPinnedSelectionContext(
   );
 }
 
+type ReviewedFiles = [path: string, fingerprint: string | null][];
+const pendingReviewedFiles = new Map<string, ReviewedFiles>();
+
+function reviewedFilesNotice(files: ReviewedFiles, previous?: ReviewedFiles) {
+  const paths = files.map(([path]) => path);
+  const list = paths.map((path) => `- ${path}`).join("\n");
+  const instruction =
+    "These files are the material being reviewed. Do not change them.";
+  if (!previous) return `[Files under review]\n${instruction}\n${list}`;
+
+  const old = new Map(previous);
+  const current = new Map(files);
+  const added = paths.filter((path) => !old.has(path));
+  const removed = [...old.keys()].filter((path) => !current.has(path));
+  const changed = paths.filter(
+    (path) => old.has(path) && old.get(path) !== current.get(path),
+  );
+  const orderChanged =
+    JSON.stringify(paths) !== JSON.stringify([...old.keys()]);
+  if (!orderChanged && !changed.length) return "";
+  return [
+    "[Files under review changed]",
+    added.length && `Added: ${added.join(", ")}`,
+    removed.length && `Removed: ${removed.join(", ")}`,
+    changed.length &&
+      `Content changed or availability changed: ${changed.join(", ")}`,
+    orderChanged && `Current order:\n${list}`,
+    instruction,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function completeReviewedFiles(tabId: string, delivered: boolean) {
+  const files = pendingReviewedFiles.get(tabId);
+  pendingReviewedFiles.delete(tabId);
+  if (!delivered || !files) return;
+  useAgentChatStore.setState((state) => {
+    const tab = state.tabs.find((item) => item.id === tabId);
+    const id = tab?.providerSessionIds[tab.provider];
+    if (!tab || !id) return {};
+    return applyTabUpdate(state, tabId, {
+      reviewedFiles: { ...tab.reviewedFiles, [tab.provider]: { id, files } },
+    });
+  });
+}
+
 export interface TabState {
   /** Prompt visibility across chat modes; reset on file changes and chat entry. */
   miniPromptsExpanded?: boolean;
@@ -330,6 +378,9 @@ export interface TabState {
   sessionId: string | null;
   sharedSessionId: string | null;
   providerSessionIds: ProviderSessionIds;
+  reviewedFiles?: Partial<
+    Record<ChatProvider, { id: string; files: ReviewedFiles }>
+  >;
   providerSyncCursors: ProviderSyncCursors;
   pendingCrossProviderTranscript: string | null;
   messages: AgentStreamMessage[];
@@ -476,14 +527,13 @@ function showDocumentWorkspaceForTab(tab: TabState): Promise<void> {
 
 async function updateDocumentWorkspaceForTab(tab: TabState): Promise<void> {
   const documentStore = useDocumentStore.getState();
-  if (documentStore.projectRole === "reviewer") return;
   const { useAgentReviewQueueStore } = await import(
     "./agent-review-queue-store"
   );
   const queue = useAgentReviewQueueStore.getState();
   // The editor belongs to the project review queue, independently of chat focus.
-  const head = queue.entries.find(
-    (entry) => entry.session.projectRoot === documentStore.projectRoot,
+  const head = queue.entries.find((entry) =>
+    sameWorkspaceProject(entry.session, documentStore),
   );
   if (head?.phase === "review") {
     if (documentStore.agentWorkspaceSessionId !== head.session.sessionId)
@@ -1755,13 +1805,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       return;
     const compact = userPrompt.trim().match(/^\/compact(?:\s+([\s\S]*))?$/);
     if (compact) {
-      if (useDocumentStore.getState().projectRole === "reviewer") {
-        get()._setError(
-          requestedTab,
-          "Manual compaction is unavailable in Reviewer chats.",
-        );
-        return;
-      }
       if (!HARNESSES[requestedProvider].compact) {
         get()._setError(
           requestedTab,
@@ -2122,9 +2165,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         ? (activeTab?.providerSessionIds.codex ?? sessionId)
         : null;
     const isReviewer = useDocumentStore.getState().projectRole === "reviewer";
-    const executionMode = isReviewer
-      ? "default"
-      : useSettingsStore.getState().defaultAgentExecutionMode;
+    const executionMode = useSettingsStore.getState().defaultAgentExecutionMode;
 
     const sendStart = performance.now();
     log.info("sendPrompt start", {
@@ -2339,7 +2380,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         const source = useDocumentStore.getState();
         if (source.projectRoot !== projectPath)
           throw new Error("The project changed before saving. Try again.");
-        if (!isReviewer && !source.agentWorkspaceRoot)
+        if (!source.agentWorkspaceRoot)
           await source.saveAllFiles({ requireClean: true });
         if (
           get().tabs.find((tab) => tab.id === activeTabId)?.cancelledByUser &&
@@ -2562,10 +2603,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         prompt,
       ].join("\n\n");
     }
-    if (isReviewer) {
-      prompt = `You are helping review this project. Read the project files as needed and discuss your findings in chat. Do not make changes.\n\n${prompt}`;
-    }
-    if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
     const verificationContext = (() => {
       const { rootFolder, mainFile } = getLatexProjectOptions();
       const resolved = resolveCompileTarget(
@@ -2617,6 +2654,22 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
 
     try {
       if (await stopBeforeLaunch(agentWorkspace)) return;
+      if (isReviewer) {
+        const files = await invoke<ReviewedFiles>(
+          "reviewer_freeform_fingerprints",
+        );
+        if (await stopBeforeLaunch(agentWorkspace)) return;
+        const previous = activeTab.reviewedFiles?.[selectedProvider];
+        const notice = reviewedFilesNotice(
+          files,
+          previous?.id === providerSessionId ? previous.files : undefined,
+        );
+        if (notice) {
+          prompt = `${notice}\n\n${prompt}`;
+          pendingReviewedFiles.set(activeTabId, files);
+        }
+      }
+      if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
       set((current) =>
         applyTabUpdate(current, activeTabId, { turnPhase: "starting" }),
       );
@@ -2743,6 +2796,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         `sendPrompt complete in ${(performance.now() - sendStart).toFixed(0)}ms`,
       );
     } catch (err: any) {
+      completeReviewedFiles(activeTabId, false);
       log.error(
         `sendPrompt failed after ${(performance.now() - sendStart).toFixed(0)}ms`,
         { error: String(err) },

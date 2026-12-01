@@ -405,7 +405,7 @@ export class ManagedStorage {
   async clear(
     id: string,
     action: StorageAction,
-    clearRecovery?: (paths: string[]) => Promise<void>,
+    clearRecovery?: (paths: string[], role: ProjectRole) => Promise<void>,
   ) {
     if (!["cache", "history", "agent", "all"].includes(action))
       throw new Error("Unknown storage action.");
@@ -442,8 +442,8 @@ export class ManagedStorage {
                   path.join(data, "agent-workspaces"),
                 ]
               : [data, cache];
-      if (entry.role === "author" && (action === "agent" || action === "all"))
-        await clearRecovery?.(entry.paths);
+      if (action === "agent" || action === "all")
+        await clearRecovery?.(entry.paths, entry.role);
       for (const target of targets) {
         // rm unlinks a symlink itself; no recursive traversal outside our roots.
         await fs.rm(target, { recursive: true, force: true });

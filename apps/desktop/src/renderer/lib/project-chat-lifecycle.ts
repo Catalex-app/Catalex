@@ -1,3 +1,4 @@
+import { workspaceProjectKey } from "./agent-workspace";
 import { freezeRound } from "@/lib/agent-round-timing";
 import { flushPanelWindows, isChatPanelOpen } from "./panel-window-runtime";
 import {
@@ -407,21 +408,20 @@ async function pauseAndSave(options: {
         (tab) => tab.isStreaming && !tab.pauseState && tab.error,
       );
       if (failed) throw new Error(failed.error!);
-      const projectRoot = useDocumentStore.getState().projectRoot;
+      const key = workspaceProjectKey(useDocumentStore.getState());
       const busy =
         current.tabs.some(
           (tab) =>
             tab.isStreaming || tab.isSettling || tab.turnPhase === "starting",
         ) ||
-        (!isReviewer &&
-          (useAgentReviewQueueStore
-            .getState()
-            .entries.some(
-              (entry) =>
-                entry.session.projectRoot === projectRoot &&
-                ["checking", "applying"].includes(entry.phase),
-            ) ||
-            useProposedChangesStore.getState().workspaceReview?.isApplying));
+        useAgentReviewQueueStore
+          .getState()
+          .entries.some(
+            (entry) =>
+              workspaceProjectKey(entry.session) === key &&
+              ["checking", "applying"].includes(entry.phase),
+          ) ||
+        useProposedChangesStore.getState().workspaceReview?.isApplying;
       if (!busy) break;
       if (Date.now() >= deadline)
         throw new Error(
@@ -429,7 +429,7 @@ async function pauseAndSave(options: {
         );
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    if (!isReviewer) useAgentReviewQueueStore.getState().captureEdits();
+    useAgentReviewQueueStore.getState().captureEdits();
     const doc = useDocumentStore.getState();
     await flushSourceFiles();
     await Promise.all(

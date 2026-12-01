@@ -24,10 +24,7 @@ import { useProjectFileWatch } from "@/hooks/use-project-file-watch";
 import { useDocumentStore } from "@/stores/document-store";
 import { useProjectName } from "@/stores/project-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import {
-  getProposedChangesProjectKey,
-  useProposedChangesStore,
-} from "@/stores/proposed-changes-store";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { ProjectPicker } from "@/components/project-picker";
 import { NewProjectDialog } from "@/components/new-project-dialog";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
@@ -51,23 +48,6 @@ function WorkspaceWithAgent() {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const initialized = useDocumentStore((s) => s.initialized);
   const projectName = useProjectName(projectRoot);
-  const activeProposalProjectRoot = useProposedChangesStore(
-    (state) => state.activeProjectRoot,
-  );
-  const expectedProposalProjectRoot = getProposedChangesProjectKey(projectRoot);
-
-  useLayoutEffect(() => {
-    useProposedChangesStore.getState().activateProject(projectRoot);
-    return () => {
-      if (
-        useProposedChangesStore.getState().activeProjectRoot ===
-        expectedProposalProjectRoot
-      ) {
-        useProposedChangesStore.getState().activateProject(null);
-      }
-    };
-  }, [expectedProposalProjectRoot, projectRoot]);
-
   // Update window title
   useEffect(() => {
     if (projectRoot && !navigator.userAgent.includes("Macintosh")) {
@@ -90,8 +70,6 @@ function WorkspaceWithAgent() {
     return () => clearTimeout(timer);
   }, [initialized]);
 
-  if (activeProposalProjectRoot !== expectedProposalProjectRoot) return null;
-
   return (
     <HistoryWorkspace>
       <WorkspaceLayout />
@@ -104,6 +82,11 @@ export function App({ onReady }: { onReady?: () => void }) {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const projectRole = useDocumentStore((s) => s.projectRole);
   const reviewing = !!projectRoot && projectRole === "reviewer";
+  useLayoutEffect(() => {
+    useProposedChangesStore
+      .getState()
+      .activateProject(projectRoot, projectRole);
+  }, [projectRoot, projectRole]);
   const [showDebug, setShowDebug] = useState(false);
   const [closeFailure, setCloseFailure] = useState<{
     waiting?: boolean;

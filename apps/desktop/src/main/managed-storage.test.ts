@@ -87,7 +87,7 @@ describe("managed project storage", () => {
     await storage.clear(orphanId, "agent", async () => {
       recoveryCleared = true;
     });
-    expect(recoveryCleared).toBe(false);
+    expect(recoveryCleared).toBe(true);
     expect(
       await fs.readFile(path.join(entry, "sessions/chat.json"), "utf8"),
     ).toBe("saved session");
@@ -136,7 +136,7 @@ describe("managed project storage", () => {
     await storage.clear(orphanId, "all", async () => {
       recoveryCleared = true;
     });
-    expect(recoveryCleared).toBe(false);
+    expect(recoveryCleared).toBe(true);
     await expect(fs.stat(reviewRoot)).rejects.toThrow();
     await expect(fs.stat(reviewCache)).rejects.toThrow();
     expect(
@@ -198,7 +198,7 @@ describe("managed project storage", () => {
     await storage.clear(second, "agent", async () => {
       recoveryCleared = true;
     });
-    expect(recoveryCleared).toBe(false);
+    expect(recoveryCleared).toBe(true);
     expect(
       await fs.readFile(path.join(entry, "sessions/chat.json"), "utf8"),
     ).toBe("saved session");

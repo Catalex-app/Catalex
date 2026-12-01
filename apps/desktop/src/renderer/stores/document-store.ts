@@ -206,6 +206,7 @@ export interface DocumentState {
   openProject: (rootPath: string, role?: ProjectRole) => Promise<void>;
   closeProject: () => Promise<boolean>;
   setActiveFile: (id: string) => void;
+  openFileInSlot?: (id: string) => void;
   openFileInBackground: (id: string) => void;
   closeOpenFile: (id: string) => void;
   addFile: (file: Omit<ProjectFile, "id" | "isDirty">) => string;
@@ -1168,12 +1169,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         .catch((err) => {
           log.error("Failed to initialize history", { error: String(err) });
         });
-      if (role === "author")
-        recoverLatestAgentWorkspace(rootPath).catch((error) => {
-          log.error("Failed to recover isolated agent workspace", {
-            error: String(error),
-          });
+      recoverLatestAgentWorkspace(rootPath, role).catch((error) => {
+        log.error("Failed to recover isolated agent workspace", {
+          error: String(error),
         });
+      });
       activeProjectLease = pendingLease;
       pendingLease = null;
     } finally {

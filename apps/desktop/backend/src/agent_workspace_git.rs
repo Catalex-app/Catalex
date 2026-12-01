@@ -1251,6 +1251,7 @@ mod tests {
         fs::write(project.path().join("b.tex"), "b original\n").unwrap();
         let session = prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             project.path().to_str().unwrap(),
             "tab",
             None,
@@ -1425,7 +1426,7 @@ mod tests {
         // The same steps as starting an agent run.
         crate::history::history_init_at(&root, &paths).unwrap();
         crate::history::history_snapshot_unlocked_at(&root, &paths, "[agent] Before agent work".into()).unwrap();
-        let session = prepare_workspace_in_root(&paths.agent_workspaces_dir, &root, "tab", None, "ask", vec![]).unwrap();
+        let session = prepare_workspace_in_root(&paths.agent_workspaces_dir, project_storage::ProjectRole::Author, &root, "tab", None, "ask", vec![]).unwrap();
         let dir = paths.agent_workspaces_dir.join(&session.session_id);
         let candidate = dir.join(CANDIDATE_DIR_NAME);
         assert_eq!(fs::read_to_string(candidate.join("nested/in.tex")).unwrap(), "nested original\n");
@@ -1473,7 +1474,7 @@ mod tests {
             fs::write(project.path().join(name), content).unwrap();
         }
         let root = project.path().to_str().unwrap();
-        let started = prepare_workspace_in_root(workspaces.path(), root, "tab", None, "ask", vec![]).unwrap();
+        let started = prepare_workspace_in_root(workspaces.path(), project_storage::ProjectRole::Author, root, "tab", None, "ask", vec![]).unwrap();
         let dir = workspaces.path().join(&started.session_id);
         let candidate = dir.join(CANDIDATE_DIR_NAME);
 
@@ -1546,8 +1547,8 @@ mod tests {
         fs::write(project.path().join("shared.tex"), shared("original", "original")).unwrap();
         let root = project.path().to_str().unwrap();
         // Two drafts start from the same project.
-        let a = prepare_workspace_in_root(workspaces.path(), root, "a", None, "ask", vec![]).unwrap();
-        let b = prepare_workspace_in_root(workspaces.path(), root, "b", None, "ask", vec![]).unwrap();
+        let a = prepare_workspace_in_root(workspaces.path(), project_storage::ProjectRole::Author, root, "a", None, "ask", vec![]).unwrap();
+        let b = prepare_workspace_in_root(workspaces.path(), project_storage::ProjectRole::Author, root, "b", None, "ask", vec![]).unwrap();
         let (dir_a, dir_b) = (workspaces.path().join(&a.session_id), workspaces.path().join(&b.session_id));
         fs::write(dir_a.join("candidate/only-a.tex"), "proposed by a\n").unwrap();
         fs::write(dir_a.join("candidate/shared.tex"), shared("changed by a", "original")).unwrap();
@@ -1626,6 +1627,7 @@ mod tests {
         // The draft starts from the user's unsaved text in b.tex.
         let started = prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             root,
             "tab",
             None,
@@ -1692,7 +1694,7 @@ mod tests {
         .unwrap();
         crate::comments::refresh_revisions(project.path(), &storage, &["a.tex".into()]).unwrap();
         crate::history::history_init_at(&root, &paths).unwrap();
-        let session = prepare_workspace_in_root(&paths.agent_workspaces_dir, &root, "tab", None, "ask", vec![]).unwrap();
+        let session = prepare_workspace_in_root(&paths.agent_workspaces_dir, project_storage::ProjectRole::Author, &root, "tab", None, "ask", vec![]).unwrap();
         let dir = paths.agent_workspaces_dir.join(&session.session_id);
         let inserted = "Inserted by the agent\n";
         fs::write(dir.join("candidate/a.tex"), format!("{inserted}{original}")).unwrap();
@@ -1747,7 +1749,7 @@ mod tests {
         }
         fs::write(project.path().join("generated.aux"), vec![b'x'; 8*1024*1024]).unwrap();
         discard(&dir).unwrap(); fs::remove_dir_all(&dir).unwrap();
-        let session = prepare_workspace_in_root(workspaces.path(), project.path().to_str().unwrap(), "measure", None, "ask", vec![]).unwrap();
+        let session = prepare_workspace_in_root(workspaces.path(), project_storage::ProjectRole::Author, project.path().to_str().unwrap(), "measure", None, "ask", vec![]).unwrap();
         let dir = workspaces.path().join(&session.session_id);
         fs::write(dir.join("candidate/a.tex"), "changed\n").unwrap();
         let mut times = Vec::new();
@@ -1769,7 +1771,7 @@ mod tests {
         }
         fs::create_dir_all(project.path().join(".cache")).unwrap();
         fs::write(project.path().join(".cache/cache"), "generated").unwrap();
-        let session = prepare_workspace_in_root(store.path(), project.path().to_str().unwrap(), "tab", None, "ask", vec![DirtyBuffer { relative_path: "new.log".into(), content: "explicit buffer".into() }]).unwrap();
+        let session = prepare_workspace_in_root(store.path(), project_storage::ProjectRole::Author, project.path().to_str().unwrap(), "tab", None, "ask", vec![DirtyBuffer { relative_path: "new.log".into(), content: "explicit buffer".into() }]).unwrap();
         let dir = store.path().join(&session.session_id);
         for path in ["main.tex", "reference.pdf", "data.gz", "ignored.tex", "new.log"] { assert!(dir.join("candidate").join(path).exists(), "{path}"); }
         for path in ["main.aux", "main.pdf", "main.fls", ".cache"] { assert!(!dir.join("candidate").join(path).exists(), "{path}"); }
@@ -1941,7 +1943,7 @@ mod tests {
         let proposed = original.replace("original", "proposed");
         let reviewed = original.replacen("original", "proposed", 1);
         fs::write(project.path().join("a.tex"), &original).unwrap();
-        let session = prepare_workspace_in_root(workspaces.path(), project.path().to_str().unwrap(), "tab", None, "ask", vec![]).unwrap();
+        let session = prepare_workspace_in_root(workspaces.path(), project_storage::ProjectRole::Author, project.path().to_str().unwrap(), "tab", None, "ask", vec![]).unwrap();
         let dir = workspaces.path().join(&session.session_id);
         fs::rename(dir.join("candidate/a.tex"), dir.join("candidate/renamed.tex")).unwrap();
         fs::write(dir.join("candidate/renamed.tex"), &proposed).unwrap();
@@ -2262,6 +2264,7 @@ mod tests {
         .unwrap();
         let session = prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             project.path().to_str().unwrap(),
             "tab",
             None,

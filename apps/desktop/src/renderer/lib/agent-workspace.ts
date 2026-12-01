@@ -1,6 +1,28 @@
 import { withCommentPathMutation } from "@/components/workspace/editor/inline-comment-storage";
 import type { CommentPathChange } from "@/components/workspace/editor/comment-paths";
 import { invoke } from "@/lib/desktop/core";
+import { projectKey, type ProjectRole } from "../../project-role";
+
+export function workspaceProjectKey({
+  projectRoot,
+  projectRole,
+}: {
+  projectRoot: string | null;
+  projectRole?: ProjectRole;
+}) {
+  if (!projectRoot) return null;
+  return projectKey(
+    projectRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/",
+    projectRole,
+  );
+}
+
+export function sameWorkspaceProject(
+  first: Parameters<typeof workspaceProjectKey>[0],
+  second: Parameters<typeof workspaceProjectKey>[0],
+) {
+  return workspaceProjectKey(first) === workspaceProjectKey(second);
+}
 
 export type AgentWorkspaceMode = "ask" | "edit";
 export type AgentWorkspaceOutcome = "success" | "failed" | "cancelled";
@@ -14,6 +36,7 @@ export interface AgentWorkspaceSession {
   version: number;
   sessionId: string;
   projectRoot: string;
+  projectRole?: ProjectRole;
   tabId: string;
   sharedSessionId?: string | null;
   mode: AgentWorkspaceMode;
@@ -80,6 +103,7 @@ export interface AgentWorkspaceApplyResult {
 }
 
 export interface AgentWorkspacePreview extends AgentWorkspaceReconciliation {
+  protectedPaths?: string[];
   conflicts: AgentWorkspaceConflict[];
   sourceRevision: string;
   projectRevision?: string;
@@ -234,17 +258,23 @@ const workspaceRecoveries = new Map<string, Promise<boolean>>();
 /** Recover every pending draft; session identity must never be guessed from recency. */
 export function recoverLatestAgentWorkspace(
   projectRoot: string,
+  projectRole: ProjectRole = "author",
 ): Promise<boolean> {
-  const pending = workspaceRecoveries.get(projectRoot);
+  const key = workspaceProjectKey({ projectRoot, projectRole })!;
+  const pending = workspaceRecoveries.get(key);
   if (pending) return pending;
-  const recovery = recoverAgentWorkspaces(projectRoot).finally(() => {
-    workspaceRecoveries.delete(projectRoot);
-  });
-  workspaceRecoveries.set(projectRoot, recovery);
+  const recovery = recoverAgentWorkspaces(projectRoot, projectRole).finally(
+    () => workspaceRecoveries.delete(key),
+  );
+  workspaceRecoveries.set(key, recovery);
   return recovery;
 }
 
-async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
+async function recoverAgentWorkspaces(
+  projectRoot: string,
+  projectRole: ProjectRole,
+): Promise<boolean> {
+  const key = workspaceProjectKey({ projectRoot, projectRole })!;
   const [
     savedSessions,
     { useAgentChatStore },
@@ -258,11 +288,13 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
     import("@/stores/agent-review-queue-store"),
     import("@/stores/proposed-changes-store"),
   ]);
-  if (useDocumentStore.getState().projectRoot !== projectRoot) return false;
+  const isCurrent = () =>
+    workspaceProjectKey(useDocumentStore.getState()) === key;
+  if (!isCurrent()) return false;
   const { usePausedReviewStore } = await import("@/stores/paused-review-store");
-  if (useDocumentStore.getState().projectRoot !== projectRoot) return false;
+  if (!isCurrent()) return false;
   const old = (session: AgentWorkspaceSession | null | undefined) =>
-    session?.projectRoot === projectRoot && session.version === 1;
+    session && workspaceProjectKey(session) === key && session.version === 1;
   const retiredIds = new Set(savedSessions.filter(old).map((s) => s.sessionId));
   const chat = useAgentChatStore.getState();
   for (const tab of chat.tabs) {
@@ -281,7 +313,7 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
     for (const session of list)
       if (old(session)) retiredIds.add(session.sessionId);
   const review =
-    useProposedChangesStore.getState().workspaceReviewsByProject[projectRoot];
+    useProposedChangesStore.getState().workspaceReviewsByProject[key];
   if (old(review?.session)) retiredIds.add(review!.session.sessionId);
   // A queued/paused record may outlive its tab's workspace pointer. Cancel
   // that old round too, while never resetting a tab with a current draft.
@@ -311,7 +343,9 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
       ),
     });
     if (old(review?.session))
-      useProposedChangesStore.getState().clearWorkspaceReview(projectRoot);
+      useProposedChangesStore
+        .getState()
+        .clearWorkspaceReview(projectRoot, projectRole);
     const doc = useDocumentStore.getState();
     if (
       doc.agentWorkspaceSessionId &&
@@ -387,7 +421,7 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
   useAgentReviewQueueStore.setState((state) => ({
     entries: state.entries.filter(
       (entry) =>
-        entry.session.projectRoot !== projectRoot ||
+        workspaceProjectKey(entry.session) !== key ||
         liveIds.has(entry.session.sessionId) ||
         ids.has(entry.session.sessionId),
     ),
@@ -396,7 +430,7 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
   for (const session of [...sessions].sort(
     (a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt,
   )) {
-    if (useDocumentStore.getState().projectRoot !== projectRoot) break;
+    if (!isCurrent()) break;
     if (liveIds.has(session.sessionId)) continue;
     const savedEntry = useAgentReviewQueueStore
       .getState()
@@ -406,7 +440,7 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
       session.sessionId,
       "failed",
     );
-    if (useDocumentStore.getState().projectRoot !== projectRoot) break;
+    if (!isCurrent()) break;
     const chat = useAgentChatStore.getState();
     let owner = chat.tabs.find(
       (tab) =>
@@ -425,8 +459,7 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
       }
       owner = useAgentChatStore.getState().tabs.find((tab) => tab.id === tabId);
     }
-    if (!owner || useDocumentStore.getState().projectRoot !== projectRoot)
-      break;
+    if (!owner || !isCurrent()) break;
     const restored = { ...reconciliation.session, tabId: owner.id };
     useAgentChatStore.getState()._setAgentWorkspace(owner.id, restored);
     useAgentReviewQueueStore.setState((state) => ({
@@ -448,7 +481,7 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
     }));
     recovered = true;
   }
-  if (useDocumentStore.getState().projectRoot !== projectRoot) return recovered;
+  if (!isCurrent()) return recovered;
   if (
     useAgentChatStore.getState().tabs.some((tab) => tab.id === originalTabId)
   ) {
@@ -456,14 +489,16 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
   }
   const queue = useAgentReviewQueueStore.getState();
   if (
-    !queue.entries.some((entry) => entry.session.projectRoot === projectRoot)
+    !queue.entries.some((entry) => workspaceProjectKey(entry.session) === key)
   ) {
-    useProposedChangesStore.getState().clearWorkspaceReview(projectRoot);
+    useProposedChangesStore
+      .getState()
+      .clearWorkspaceReview(projectRoot, projectRole);
   }
   // Transient phases cannot survive process exit. Recheck against disk before applying.
   useAgentReviewQueueStore.setState((state) => ({
     entries: state.entries.map((entry) =>
-      entry.session.projectRoot === projectRoot &&
+      workspaceProjectKey(entry.session) === key &&
       (["checking", "applying"].includes(entry.phase) ||
         (entry.phase === "revising" &&
           !liveRuntimeIds.has(entry.session.sessionId)))
@@ -471,10 +506,10 @@ async function recoverAgentWorkspaces(projectRoot: string): Promise<boolean> {
         : entry,
     ),
   }));
-  await queue.advance(projectRoot);
+  await queue.advance(key);
   const head = useAgentReviewQueueStore
     .getState()
-    .entries.find((entry) => entry.session.projectRoot === projectRoot);
+    .entries.find((entry) => workspaceProjectKey(entry.session) === key);
   if (
     head?.phase === "review" &&
     !initialTabs.some(

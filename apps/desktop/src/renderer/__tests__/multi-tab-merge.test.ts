@@ -1,3 +1,4 @@
+import { completeReviewedFiles } from "@/stores/agent-chat-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -2114,8 +2115,14 @@ describe("Multi-tab merge triggers", () => {
         globalAgentPrompt: "Author only.",
         reviewerAgentPrompt: "Read the results closely.",
       });
+      const original = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "reviewer_freeform_fingerprints")
+          return [["paper.pdf", "revision"]];
+        return original(command, args);
+      });
       const roleText =
-        "You are helping review this project. Read the project files as needed and discuss your findings in chat. Do not make changes.";
+        "[Files under review]\nThese files are the material being reviewed. Do not change them.\n- paper.pdf";
       await useAgentChatStore.getState().sendPrompt("First ask");
       expect(invoke).toHaveBeenCalledWith(
         `execute_${provider}_code`,
@@ -2128,6 +2135,7 @@ describe("Multi-tab merge triggers", () => {
         .getState()
         ._setSessionId("tab-default", "native-session");
       useAgentChatStore.getState()._setStreaming("tab-default", false);
+      completeReviewedFiles("tab-default", true);
       useAgentChatStore.getState()._markProviderSynced("tab-default", provider);
       useSettingsStore.setState({
         reviewerAgentPrompt: "Updated instructions.",
@@ -2135,7 +2143,7 @@ describe("Multi-tab merge triggers", () => {
       await useAgentChatStore.getState().sendPrompt("Follow-up");
       expect(invoke).toHaveBeenCalledWith(
         `resume_${provider}_code`,
-        expect.objectContaining({ prompt: `${roleText}\n\nFollow-up` }),
+        expect.objectContaining({ prompt: "Follow-up" }),
       );
 
       useAgentChatStore.getState()._setStreaming("tab-default", false);

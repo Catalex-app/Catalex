@@ -312,16 +312,17 @@ try {
       /Missing source project/,
       command,
     );
-  const blockedCommands = [
-    "compact_claude_session",
-    "compact_codex_session",
-    "reconnect_codex_session",
-    "compact_pi_session",
+  const validatedCommands = [
+    ["compact_claude_session", "projectPath"],
+    ["compact_codex_session", "projectPath"],
+    ["reconnect_codex_session", "tabId"],
+    ["compact_pi_session", "projectPath"],
+    ["apply_agent_workspace", "projectRoot"],
   ];
-  for (const command of blockedCommands)
+  for (const [command, argument] of validatedCommands)
     await assert.rejects(
       rpc(reviewer, command),
-      /unavailable in (reviewer chats|reviewer mode)/i,
+      new RegExp(`Invalid argument ${argument}`),
       command,
     );
   if (process.argv.includes("--guard-only")) {
@@ -332,7 +333,7 @@ try {
       JSON.stringify({
         status: "passed",
         mode: "guard-only",
-        commands: scopedCommands.length + blockedCommands.length,
+        commands: scopedCommands.length + validatedCommands.length,
         profile,
       }),
     );

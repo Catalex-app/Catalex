@@ -39,6 +39,12 @@ impl Provider {
     }
 }
 
+const DRAFT_RULES: &str = "Drafts: your edits go to a draft of the project in the current working directory. The user reviews the draft in the app and accepts or rejects each change. Do not write to the original project, and never assume a change was accepted. A later turn may get a new draft folder: paths to earlier drafts in this conversation are out of date, so always work in the current working directory.";
+
+fn tool_rules(provider: Provider) -> String {
+    format!("Tools: {PRODUCT_NAME}'s MCP tools compile the draft, render pages, read standalone PDFs, manage comments, and ask the user a question. Ask through ask_user{}.", provider.own_question_tool())
+}
+
 /// Rules for the comment tools. They apply in every turn, so they live in the
 /// session text and are not repeated in each tool description.
 fn comment_rules() -> &'static str {
@@ -50,9 +56,9 @@ pub(crate) fn system_prompt(provider: Provider) -> &'static str {
     TEXTS[provider as usize].get_or_init(|| {
         [
             format!("You are working inside {PRODUCT_NAME}, a desktop app for writing LaTeX and Markdown documents."),
-            "Drafts: your edits go to a draft of the project in the current working directory. The user reviews the draft in the app and accepts or rejects each change. Do not write to the original project, and never assume a change was accepted. A later turn may get a new draft folder: paths to earlier drafts in this conversation are out of date, so always work in the current working directory.".into(),
+            DRAFT_RULES.into(),
             format!("Editing: for a task with several steps, {}. Read a file before changing it. Make small, targeted edits and never rewrite a whole file. Keep the existing preamble, packages, and structure unless the task needs them changed. Use proper sectioning, citations, cross-references, and BibTeX.", provider.plan()),
-            format!("Tools: {PRODUCT_NAME}'s MCP tools compile the draft, render pages, read standalone PDFs, manage comments, and ask the user a question. Ask through ask_user{}.", provider.own_question_tool()),
+            tool_rules(provider),
             format!("LaTeX: after changing LaTeX sources, follow {}: compile before finishing, and render pages when the layout matters.", provider.skill("catalex-verify-latex")),
             format!("Reviews: for a document review or critique, follow {}. Do not rewrite sources during review-only work.", provider.skill("review-document")),
             format!("Comments: {}", comment_rules()),
@@ -69,12 +75,10 @@ The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated t
 pub(crate) fn reviewer_system_prompt(provider: Provider) -> &'static str {
     static TEXTS: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
     TEXTS[provider as usize].get_or_init(|| {
-        let tools = crate::workspace_mcp::tool_names_for(true).join(", ");
         format!(
-            "You are inside {PRODUCT_NAME} in a Reviewer project, helping a human review a paper. You have read-only access.
-Tools: {tools}. Ask through ask_user{}.
-Read the cited page with read_pdf before citing it. {REFERENCE_RULE}",
-            provider.own_question_tool()
+            "You are inside {PRODUCT_NAME} in a Reviewer project, helping a human review a paper.\n{DRAFT_RULES}\n{}\nComments: {}\nRead the cited page with read_pdf before citing it. {REFERENCE_RULE}",
+            tool_rules(provider),
+            comment_rules()
         )
     })
 }
@@ -100,7 +104,7 @@ pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<Str
     match role.unwrap_or("author") {
         "author" => Ok(system_prompt(provider).to_string()),
         "reviewer" => Ok(format!(
-            "Freeform chats (read-only tools):\n\n{text}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
+            "Freeform chats:\n\n{text}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
             crate::reviewer_agent::guided_response_protocol(),
             text = reviewer_system_prompt(provider),
         )),
@@ -130,15 +134,12 @@ mod tests {
     }
 
     #[test]
-    fn freeform_reviewer_instructions_describe_the_read_only_role_for_each_provider() {
+    fn freeform_reviewer_instructions_share_author_draft_tools_and_comments() {
         for provider in [Provider::Claude, Provider::Codex, Provider::Pi] {
             let text = reviewer_system_prompt(provider);
-            assert!(text.len() < 1500);
-            for word in ["draft", "edit", "create_comment", "LaTeX"] {
-                assert!(!text.contains(word));
-            }
-            for tool in crate::workspace_mcp::tool_names_for(true) {
-                assert!(text.contains(tool));
+            for shared in [DRAFT_RULES, tool_rules(provider).as_str(), comment_rules()] {
+                assert!(text.contains(shared));
+                assert!(system_prompt(provider).contains(shared));
             }
             assert!(text.contains("Read the cited page with read_pdf"));
             assert!(text.contains(REFERENCE_RULE));

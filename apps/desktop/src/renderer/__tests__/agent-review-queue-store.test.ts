@@ -91,6 +91,7 @@ beforeEach(() => {
   });
   useDocumentStore.setState({
     projectRoot: "/project",
+    projectRole: "author",
     agentWorkspaceRoot: null,
     agentWorkspaceSessionId: null,
     sourceViewSnapshot: null,
@@ -1249,4 +1250,51 @@ describe("three-way agent review", () => {
     const change = useProposedChangesStore.getState().changes[0];
     expect(change.resolvedConflict).not.toBe(true);
   });
+});
+
+it("holds protected changes for manual review in Auto-apply and isolates both roles", async () => {
+  const author = session("a");
+  const reviewer: AgentWorkspaceSession = {
+    ...session("b"),
+    mode: "edit",
+    projectRole: "reviewer",
+  };
+  const queue = useAgentReviewQueueStore.getState();
+  await queue.enqueue(author);
+  const authorProposal = useProposedChangesStore.getState().workspaceReview;
+  useDocumentStore.setState({
+    projectRole: "reviewer",
+    agentWorkspaceRoot: null,
+    agentWorkspaceSessionId: null,
+  });
+  useProposedChangesStore.getState().activateProject("/project", "reviewer");
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "preview_agent_workspace") {
+      return {
+        ...preview("b"),
+        session: reviewer,
+        protectedPaths: ["main.tex"],
+      };
+    }
+  });
+  await queue.enqueue(reviewer);
+
+  expect(
+    useAgentReviewQueueStore
+      .getState()
+      .entries.map((entry) => [entry.session.sessionId, entry.phase]),
+  ).toEqual([
+    ["a", "review"],
+    ["b", "review"],
+  ]);
+  expect(invoke).not.toHaveBeenCalledWith(
+    "apply_agent_workspace",
+    expect.anything(),
+  );
+  expect(
+    useProposedChangesStore.getState().workspaceReview?.session.sessionId,
+  ).toBe("b");
+  expect(
+    useProposedChangesStore.getState().workspaceReviewsByProject["/project"],
+  ).toEqual(authorProposal);
 });

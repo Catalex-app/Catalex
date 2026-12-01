@@ -69,7 +69,8 @@ vi.mock("@/stores/agent-chat-store", () => ({
   },
 }));
 
-vi.mock("@/lib/agent-workspace", () => ({
+vi.mock("@/lib/agent-workspace", async (original) => ({
+  ...(await original<typeof import("@/lib/agent-workspace")>()),
   applyAgentWorkspace: vi.fn(),
   discardAgentWorkspace: vi.fn(),
 }));

@@ -822,18 +822,11 @@ fn update_session_cwd(path: &Path, cwd: &str) -> Result<(), String> {
 
 fn pi_session_prompt(reviewer: bool, working_directory: &Path, source_project_path: &str) -> String {
     let session = crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Pi, reviewer);
-    if reviewer {
-        format!(
-            "{session}\n\nYour current working directory is {}. Use it for read-only review.",
-            working_directory.display(),
-        )
-    } else {
-        format!(
-            "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
-            working_directory.display(),
-            source_project_path,
-        )
-    }
+    format!(
+        "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
+        working_directory.display(),
+        source_project_path,
+    )
 }
 
 pub async fn start_pi_turn(
@@ -921,24 +914,17 @@ pub async fn start_pi_turn(
     cmd.args(["--mode", "rpc", "--no-approve", "--offline", "--session"])
         .arg(&session_file)
         .current_dir(&working_directory);
-    if reviewer.is_some() {
-        cmd.args(["--tools", "read,grep,find,ls", "--no-extensions",
-            "--no-skills", "--no-context-files", "--no-prompt-templates"]);
-    } else {
-        cmd.arg("--extension").arg(extension).env(
-            "CATALEX_PI_MCP",
-            serde_json::to_string(&mcp.settings).map_err(|error| error.to_string())?,
-        );
-    }
+    cmd.arg("--extension").arg(extension).env(
+        "CATALEX_PI_MCP",
+        serde_json::to_string(&mcp.settings).map_err(|error| error.to_string())?,
+    );
     if let Some((provider, id)) = selected {
         cmd.arg("--provider").arg(provider).arg("--model").arg(id);
     }
     if let Some(level) = reasoning_effort {
         cmd.arg("--thinking").arg(level);
     }
-    if reviewer.is_none() {
-        cmd.arg("--skill").arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
-    }
+    cmd.arg("--skill").arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
     cmd.arg("--append-system-prompt").arg(pi_session_prompt(
         reviewer.is_some(),
         &working_directory,
@@ -1272,24 +1258,13 @@ mod tests {
     }
 
     #[test]
-    fn reviewer_freeform_instructions_use_a_read_only_working_directory() {
-        let prompt = pi_session_prompt(true, Path::new("/paper"), "/paper");
-        assert!(prompt.starts_with(crate::agent_prompt::reviewer_system_prompt(
-            crate::agent_prompt::Provider::Pi,
-        )));
-        assert!(prompt.ends_with(
-            "Your current working directory is /paper. Use it for read-only review."
-        ));
-        let lower = prompt.to_lowercase();
-        for phrase in ["draft", "make every edit"] {
-            assert!(!lower.contains(phrase), "Unexpected Reviewer wording: {phrase}");
-        }
-
-        let author = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi);
-        assert_eq!(
-            pi_session_prompt(false, Path::new("/workspace"), "/paper"),
-            format!("{author}\n\nYour current working directory is /workspace. It is the draft: make every edit there. Do not modify the original project at /paper directly."),
-        );
+    fn reviewer_freeform_uses_the_same_draft_working_directory_instruction() {
+        let cwd = Path::new("/workspace");
+        let author = pi_session_prompt(false, cwd, "/paper");
+        let reviewer = pi_session_prompt(true, cwd, "/paper");
+        let tail = "\n\nYour current working directory is /workspace. It is the draft: make every edit there. Do not modify the original project at /paper directly.";
+        assert_eq!(author.strip_suffix(tail).unwrap(), crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi));
+        assert_eq!(reviewer.strip_suffix(tail).unwrap(), crate::agent_prompt::reviewer_system_prompt(crate::agent_prompt::Provider::Pi));
     }
 
     #[test]

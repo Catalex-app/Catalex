@@ -74,6 +74,7 @@ struct CodexAppServerHandle {
     runtime_scope: Mutex<Option<(String, String)>>,
     permission: Mutex<CodexPermission>,
     catalex_skills_root: PathBuf,
+    reviewer_prompt: bool,
 }
 
 impl CodexAppServerHandle {
@@ -92,6 +93,7 @@ impl CodexAppServerHandle {
             runtime_scope: Mutex::new(None),
             permission: Mutex::new(CodexPermission::default()),
             catalex_skills_root,
+            reviewer_prompt: false,
         }
     }
 }
@@ -602,8 +604,7 @@ async fn ensure_codex_app_server(
     tab_id: &str,
     permission: CodexPermission,
 ) -> Result<Arc<CodexAppServerHandle>, String> {
-    let reviewer = window.service.reviewer_chat_storage.is_some();
-    ensure_codex_app_server_with_policy(window, runtime_root, tab_id, reviewer, reviewer, permission).await
+    ensure_codex_app_server_with_policy(window, runtime_root, tab_id, false, permission).await
 }
 
 async fn ensure_codex_app_server_with_policy(
@@ -611,7 +612,6 @@ async fn ensure_codex_app_server_with_policy(
     runtime_root: &str,
     tab_id: &str,
     reviewer: bool,
-    freeform: bool,
     permission: CodexPermission,
 ) -> Result<Arc<CodexAppServerHandle>, String> {
     let window_label = window.label().to_string();
@@ -642,10 +642,7 @@ async fn ensure_codex_app_server_with_policy(
     if reviewer {
         // Retain user connection/auth/model configuration. Capability overrides
         // apply before startup, including disabling user hooks and notifications.
-        let mut config = reviewer_config(&json!({}));
-        if freeform {
-            config["features.shell_tool"] = json!(true);
-        }
+        let config = reviewer_config(&json!({}));
         for (key, value) in config.as_object().unwrap() {
             args.extend(["-c".into(), format!("{key}={value}")]);
         }
@@ -662,11 +659,10 @@ async fn ensure_codex_app_server_with_policy(
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
     let stdin = child.stdin.take().ok_or("Failed to capture stdin")?;
 
-    let handle = Arc::new(CodexAppServerHandle::new(
-        stdin,
-        child,
-        catalex_skills_root.clone(),
-    ));
+    let handle = Arc::new(CodexAppServerHandle {
+        reviewer_prompt: window.service.reviewer_chat_storage.is_some(),
+        ..CodexAppServerHandle::new(stdin, child, catalex_skills_root.clone())
+    });
     *handle.permission.lock().await = permission;
 
     {
@@ -811,7 +807,7 @@ pub(crate) async fn run_reviewer_turn(
     };
     let run = async {
         let handle =
-            ensure_codex_app_server_with_policy(window, &cwd.to_string_lossy(), &tab, true, false, CodexPermission::Never).await?;
+            ensure_codex_app_server_with_policy(window, &cwd.to_string_lossy(), &tab, true, CodexPermission::Never).await?;
         let _process_tree = crate::reviewer_agent::ReviewProcessTree::new(
             handle
                 .child
@@ -1314,7 +1310,7 @@ fn retired_dynamic_tool_response() -> Value {
     })
 }
 
-pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings, reviewer: bool) -> Value {
+pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
     json!({
         "catalex": {
             "url": settings.url,
@@ -1323,7 +1319,7 @@ pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettin
             "required": true,
             // Only the app's existing draft-scoped operations are pre-authorized.
             // Do not change the global approval policy or trust future tools implicitly.
-            "tools": crate::workspace_mcp::tool_names_for(reviewer)
+            "tools": crate::workspace_mcp::tool_names()
                 .into_iter()
                 .map(|name| (name.to_string(), json!({ "approval_mode": "approve" })))
                 .collect::<serde_json::Map<_, _>>()
@@ -1343,7 +1339,7 @@ fn codex_thread_start_params(
         "modelProvider": null,
         "serviceTier": null,
         "cwd": project_path,
-        "sandbox": if reviewer { "read-only" } else { "workspace-write" },
+        "sandbox": "workspace-write",
         "config": { "model_reasoning_effort": reasoning_effort },
         "serviceName": null,
         "baseInstructions": null,
@@ -1372,7 +1368,7 @@ fn codex_thread_resume_params(
         "modelProvider": null,
         "serviceTier": null,
         "cwd": project_path,
-        "sandbox": if reviewer { "read-only" } else { "workspace-write" },
+        "sandbox": "workspace-write",
         "config": { "model_reasoning_effort": reasoning_effort },
         "baseInstructions": null,
         "developerInstructions": codex_system_prompt(reviewer),
@@ -1494,21 +1490,8 @@ async fn ensure_codex_thread(
     let settings = handle.mcp.lock().await.as_ref()
         .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?
         .settings.clone();
-    let reviewer = handle.catalex_skills_root.as_os_str().is_empty();
-    let mut config = if reviewer {
-        let effective = app_server_request(
-            handle, "config/read", json!({"includeLayers":false,"cwd":project_path}),
-            Duration::from_secs(30),
-        ).await?;
-        let mut config = reviewer_config(&effective["config"]);
-        config["features.shell_tool"] = json!(true);
-        config
-    } else {
-        json!({})
-    };
-    let mut servers = config["mcp_servers"].as_object().cloned().unwrap_or_default();
-    servers.extend(codex_mcp_config(&settings, reviewer).as_object().cloned().unwrap_or_default());
-    config["mcp_servers"] = json!(servers);
+    let reviewer = handle.reviewer_prompt;
+    let config = json!({ "mcp_servers": codex_mcp_config(&settings) });
     let configure = |mut params: Value| {
         if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
             existing.extend(overrides.clone());
@@ -1581,14 +1564,10 @@ async fn start_loaded_codex_turn(
     fast_mode: bool,
     permission: CodexPermission,
 ) -> Result<String, String> {
-    let reviewer = handle.catalex_skills_root.as_os_str().is_empty();
-    let mut params = codex_turn_start_params(
+    let params = codex_turn_start_params(
         thread_id, project_path, prompt, model, reasoning_effort, fast_mode,
-        (!reviewer).then_some(handle.catalex_skills_root.as_path()), permission,
+        Some(handle.catalex_skills_root.as_path()), permission,
     );
-    if reviewer {
-        params["sandboxPolicy"] = json!({"type":"readOnly", "networkAccess":false});
-    }
     let result = app_server_request(handle, "turn/start", params, Duration::from_secs(30)).await?;
     let id = turn_id_from_result(&result).ok_or("Codex app-server did not return a turn id.")?;
     *handle.active_turn_id.lock().await = Some(id.clone());
@@ -1638,11 +1617,7 @@ async fn start_codex_app_server_turn(
     let _admission = admission.lock().await;
     // The OS working directory must outlive settled-draft cleanup. Codex can
     // consult getcwd even when turn/start supplies a different absolute cwd.
-    let permission = if window.service.reviewer_chat_storage.is_some() {
-        CodexPermission::Never
-    } else {
-        permission.unwrap_or_default()
-    };
+    let permission = permission.unwrap_or_default();
     let mut handle = ensure_codex_app_server(&window, &source_project_path, &tab_id, permission).await?;
     if handle.active_turn_id.lock().await.is_some() {
         return Err("A Codex turn is already running".into());
@@ -3279,29 +3254,20 @@ mod tests {
     }
 
     #[test]
-    fn reviewer_freeform_instructions_are_used_on_thread_start_and_resume() {
-        for params in [
-            codex_thread_start_params("/paper", "model", "low", true, CodexPermission::Never),
-            codex_thread_resume_params(
-                "thread",
-                "/paper",
-                "model",
-                "low",
-                true,
-                CodexPermission::Never,
+    fn reviewer_freeform_thread_arguments_differ_only_in_session_instructions() {
+        for (author, mut reviewer) in [
+            (
+                codex_thread_start_params("/draft", "model", "low", false, CodexPermission::OnRequest),
+                codex_thread_start_params("/draft", "model", "low", true, CodexPermission::OnRequest),
+            ),
+            (
+                codex_thread_resume_params("thread", "/draft", "model", "low", false, CodexPermission::OnRequest),
+                codex_thread_resume_params("thread", "/draft", "model", "low", true, CodexPermission::OnRequest),
             ),
         ] {
-            assert_eq!(params["sandbox"], "read-only");
-            assert_eq!(params["baseInstructions"], Value::Null);
-            let prompt = params["developerInstructions"].as_str().unwrap();
-            assert_eq!(
-                prompt,
-                crate::agent_prompt::reviewer_system_prompt(crate::agent_prompt::Provider::Codex),
-            );
-            let lower = prompt.to_lowercase();
-            for phrase in ["draft", "make every edit"] {
-                assert!(!lower.contains(phrase), "Unexpected Reviewer wording: {phrase}");
-            }
+            assert_eq!(reviewer["developerInstructions"], crate::agent_prompt::reviewer_system_prompt(crate::agent_prompt::Provider::Codex));
+            reviewer["developerInstructions"] = author["developerInstructions"].clone();
+            assert_eq!(reviewer, author);
         }
     }
 
@@ -3446,7 +3412,7 @@ mod tests {
             url: "http://127.0.0.1:1234/mcp".into(),
             headers: std::collections::HashMap::from([("Authorization".into(), "Bearer scope".into())]),
         };
-        let config = codex_mcp_config(&settings, false);
+        let config = codex_mcp_config(&settings);
         assert_eq!(config["catalex"]["url"], settings.url);
         assert_eq!(config["catalex"]["http_headers"]["Authorization"], "Bearer scope");
         assert_eq!(config["catalex"]["required"], true);

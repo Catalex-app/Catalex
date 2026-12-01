@@ -9,6 +9,8 @@ import {
 import { persist } from "zustand/middleware";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
 import {
+  workspaceProjectKey,
+  sameWorkspaceProject,
   type AgentWorkspaceSession,
   type AgentWorkspaceConflict,
   type AgentWorkspacePreview,
@@ -26,7 +28,6 @@ import { useAgentChatStore } from "./agent-chat-store";
 import {
   applyWorkspaceAutomatically,
   useProposedChangesStore,
-  getProposedChangesProjectKey,
 } from "./proposed-changes-store";
 
 export interface ReviewQueueEntry {
@@ -146,7 +147,7 @@ export const useAgentReviewQueueStore = create<{
   ) => Promise<{ session: AgentWorkspaceSession; instructions: string }>;
   recoverRefinement: (sessionId: string) => Promise<void>;
   enqueue: (session: AgentWorkspaceSession) => Promise<void>;
-  advance: (projectRoot: string) => Promise<void>;
+  advance: (key: string) => Promise<void>;
   /** `options`: a decision that left files to review is still finishing.
    * `decidedPaths`: it kept this draft open. */
   show: (
@@ -183,9 +184,7 @@ export const useAgentReviewQueueStore = create<{
         const latest = get().entries.find(
           (item) => item.session.sessionId === sessionId,
         );
-        if (
-          useDocumentStore.getState().projectRoot !== entry.session.projectRoot
-        )
+        if (!sameWorkspaceProject(useDocumentStore.getState(), entry.session))
           return false;
         if (
           latest?.preview !== entry.preview ||
@@ -226,7 +225,10 @@ export const useAgentReviewQueueStore = create<{
         }));
         useProposedChangesStore
           .getState()
-          .clearWorkspaceReview(entry.session.projectRoot);
+          .clearWorkspaceReview(
+            entry.session.projectRoot,
+            entry.session.projectRole,
+          );
         // Leave the candidate read-only behind the modal. Restoring the normal
         // source view is an explicit acknowledgement, never a queue advance.
         if (useDocumentStore.getState().agentWorkspaceSessionId === sessionId)
@@ -239,27 +241,22 @@ export const useAgentReviewQueueStore = create<{
         );
         if (
           !entry?.projectChangePending ||
-          useDocumentStore.getState().projectRoot !== entry.session.projectRoot
+          !sameWorkspaceProject(useDocumentStore.getState(), entry.session)
         )
           return;
         const doc = useDocumentStore.getState();
         if (doc.agentWorkspaceSessionId === sessionId)
           await doc.restoreSourceWorkspace();
         else await doc.refreshFiles();
-        if (
-          useDocumentStore.getState().projectRoot !== entry.session.projectRoot
-        )
+        if (!sameWorkspaceProject(useDocumentStore.getState(), entry.session))
           return;
         const { ensureConflictFiles } = await import("@/lib/git-conflicts");
         const git = await invoke<{ repo_found: boolean }>("git_panel_status", {
           projectRoot: entry.session.projectRoot,
         });
         if (git.repo_found)
-          await ensureConflictFiles(
-            entry.session.projectRoot,
-            () =>
-              useDocumentStore.getState().projectRoot ===
-              entry.session.projectRoot,
+          await ensureConflictFiles(entry.session.projectRoot, () =>
+            sameWorkspaceProject(useDocumentStore.getState(), entry.session),
           );
         window.dispatchEvent(new CustomEvent("catalex:git-stats-refresh"));
         set((state) => ({
@@ -285,10 +282,10 @@ export const useAgentReviewQueueStore = create<{
           !entry ||
           entry.phase !== "review" ||
           !entry.preview ||
-          get().entries.find(
-            (item) => item.session.projectRoot === entry.session.projectRoot,
+          get().entries.find((item) =>
+            sameWorkspaceProject(item.session, entry.session),
           ) !== entry ||
-          doc.projectRoot !== entry.session.projectRoot ||
+          !sameWorkspaceProject(doc, entry.session) ||
           doc.agentWorkspaceSessionId !== sessionId ||
           useAgentChatStore.getState().activeTabId !== entry.session.tabId ||
           review?.session.sessionId !== sessionId ||
@@ -307,9 +304,7 @@ export const useAgentReviewQueueStore = create<{
         doc.setAgentWorkspaceReadOnly(true);
         const markPreparing = (isApplying: boolean) =>
           useProposedChangesStore.setState((state) => {
-            const key = getProposedChangesProjectKey(
-              entry.session.projectRoot,
-            )!;
+            const key = workspaceProjectKey(entry.session)!;
             const current = state.workspaceReviewsByProject[key];
             if (current?.session.sessionId !== sessionId) return {};
             const next = { ...current, isApplying };
@@ -326,7 +321,7 @@ export const useAgentReviewQueueStore = create<{
         const assertCurrentDraft = () => {
           const current = useDocumentStore.getState();
           if (
-            current.projectRoot !== doc.projectRoot ||
+            !sameWorkspaceProject(current, doc) ||
             current.agentWorkspaceSessionId !== sessionId ||
             useAgentChatStore.getState().isLeavingProject
           )
@@ -361,7 +356,7 @@ export const useAgentReviewQueueStore = create<{
           }
           const current = useDocumentStore.getState();
           if (
-            current.projectRoot !== doc.projectRoot ||
+            !sameWorkspaceProject(current, doc) ||
             current.agentWorkspaceSessionId !== sessionId
           )
             throw new Error(
@@ -504,7 +499,10 @@ export const useAgentReviewQueueStore = create<{
             .restoreSourceWorkspace(appliedPaths, { preserveSelection: true });
           useProposedChangesStore
             .getState()
-            .clearWorkspaceReview(entry.session.projectRoot);
+            .clearWorkspaceReview(
+              entry.session.projectRoot,
+              entry.session.projectRole,
+            );
           return {
             session,
             instructions: `You are refining the SAME pending draft in its existing sandbox. Previously accepted portions are already applied to the source and review baseline; do not undo or repeat them.${session.baselineCommit ? ` Compare the sandbox against approved baseline commit ${session.baselineCommit} to identify only the remaining proposal.` : ""} The sandbox includes the user's latest manual edits; preserve them. Focus on the user's requested refinement. Preserve approved files unless a related change is necessary; any agent edits to them will require review again. Rejected proposals remain available here for context and must not be silently reinstated. Submit the revised draft for review.\nReview decisions: ${JSON.stringify(decisions)}\nPending conflicts: ${JSON.stringify(fresh.conflicts)}\nPending overlapping text (current is the latest user project; preserve its intent while refining your proposal): ${JSON.stringify(fresh.conflictContents ?? {})}`,
@@ -608,15 +606,16 @@ export const useAgentReviewQueueStore = create<{
             ],
           }));
         }
-        await get().advance(session.projectRoot);
+        await get().advance(workspaceProjectKey(session)!);
       },
-      advance: async (projectRoot) => {
-        if (processing.has(projectRoot)) return;
+      advance: async (key) => {
+        if (processing.has(key)) return;
         const head = get().entries.find(
-          (entry) => entry.session.projectRoot === projectRoot,
+          (entry) => workspaceProjectKey(entry.session) === key,
         );
         if (!head || head.phase !== "queued") return;
-        processing.add(projectRoot);
+        const { projectRoot } = head.session;
+        processing.add(key);
         const id = head.session.sessionId;
         const update = (patch: Partial<ReviewQueueEntry>) =>
           set((state) => ({
@@ -627,7 +626,7 @@ export const useAgentReviewQueueStore = create<{
         try {
           update({ phase: "checking", error: undefined });
           const doc = useDocumentStore.getState();
-          if (doc.projectRoot !== projectRoot) {
+          if (workspaceProjectKey(doc) !== key) {
             update({ phase: "queued" });
             return;
           }
@@ -639,10 +638,19 @@ export const useAgentReviewQueueStore = create<{
             id,
             previewDecisions(head),
           );
-          if (useDocumentStore.getState().projectRoot !== projectRoot) {
+          if (workspaceProjectKey(useDocumentStore.getState()) !== key) {
             update({ phase: "queued" });
             return;
           }
+          const autoApply =
+            head.session.mode === "edit" &&
+            !head.refinementRound &&
+            !preview.changes.some((change) =>
+              [change.filePath, change.oldFilePath, change.newFilePath].some(
+                (path) =>
+                  path !== null && preview.protectedPaths?.includes(path),
+              ),
+            );
           if (preview.changes.length === 0 && head.session.dirtyBuffers?.length)
             throw new Error(
               "This recovered draft contains unsaved editor text. Its sandbox has been retained; copy the text before discarding it.",
@@ -665,7 +673,7 @@ export const useAgentReviewQueueStore = create<{
                 ? "question"
                 : preview.conflicts.length
                   ? "review"
-                  : head.session.mode === "edit" && !head.refinementRound
+                  : autoApply
                     ? "applying"
                     : "review",
             });
@@ -677,7 +685,7 @@ export const useAgentReviewQueueStore = create<{
             ) {
               await get().show(id);
             } else if (!preview.conflicts.length) {
-              if (head.session.mode === "edit" && !head.refinementRound) {
+              if (autoApply) {
                 if (
                   head.session.status !== "review" ||
                   head.session.dirtyBuffers?.length
@@ -708,10 +716,10 @@ export const useAgentReviewQueueStore = create<{
         } catch (error) {
           update({ phase: "question", error: String(error) });
         } finally {
-          processing.delete(projectRoot);
+          processing.delete(key);
         }
         if (!get().entries.some((entry) => entry.session.sessionId === id))
-          await get().advance(projectRoot);
+          await get().advance(key);
       },
       show: async (sessionId, options) => {
         const entry = get().entries.find(
@@ -719,8 +727,7 @@ export const useAgentReviewQueueStore = create<{
         );
         if (!entry || entry.phase !== "review" || !entry.preview) return;
         const { session, preview } = entry;
-        if (useDocumentStore.getState().projectRoot !== session.projectRoot)
-          return;
+        if (!sameWorkspaceProject(useDocumentStore.getState(), session)) return;
         const changes = reviewChanges(preview, entry.editedContents);
         const doc = useDocumentStore.getState();
         const keptOpen =
@@ -729,11 +736,11 @@ export const useAgentReviewQueueStore = create<{
         if (doc.agentWorkspaceSessionId !== sessionId) {
           if (!doc.agentWorkspaceRoot)
             await doc.saveAllFiles({ requireClean: true });
-          if (useDocumentStore.getState().projectRoot !== session.projectRoot)
+          if (!sameWorkspaceProject(useDocumentStore.getState(), session))
             return;
           await doc.activateAgentWorkspace(sessionId, session.candidateRoot);
           if (
-            useDocumentStore.getState().projectRoot !== session.projectRoot ||
+            !sameWorkspaceProject(useDocumentStore.getState(), session) ||
             useDocumentStore.getState().agentWorkspaceSessionId !== sessionId
           )
             return;
@@ -741,7 +748,7 @@ export const useAgentReviewQueueStore = create<{
             .getState()
             .addAgentWorkspaceReviewFiles(changes);
           if (
-            useDocumentStore.getState().projectRoot !== session.projectRoot ||
+            !sameWorkspaceProject(useDocumentStore.getState(), session) ||
             useDocumentStore.getState().agentWorkspaceSessionId !== sessionId
           )
             return;
@@ -787,7 +794,7 @@ export const useAgentReviewQueueStore = create<{
           // lists only the remaining files, so settled entries are dropped.
           const decided = new Set(options?.decidedPaths);
           const inDraft = () =>
-            useDocumentStore.getState().projectRoot === session.projectRoot &&
+            sameWorkspaceProject(useDocumentStore.getState(), session) &&
             useDocumentStore.getState().agentWorkspaceSessionId === sessionId;
           useDocumentStore.setState((state) => ({
             files: state.files.map((file) =>
@@ -839,11 +846,11 @@ export const useAgentReviewQueueStore = create<{
               changes: pending,
               changesByProject: {
                 ...state.changesByProject,
-                [session.projectRoot]: pending,
+                [workspaceProjectKey(session)!]: pending,
               },
               workspaceReviewsByProject: {
                 ...state.workspaceReviewsByProject,
-                [session.projectRoot]: next,
+                [workspaceProjectKey(session)!]: next,
               },
             };
           });
@@ -874,7 +881,7 @@ export const useAgentReviewQueueStore = create<{
             (entry) => entry.session.sessionId !== sessionId,
           ),
         }));
-        await get().advance(entry.session.projectRoot);
+        await get().advance(workspaceProjectKey(entry.session)!);
       },
       recheck: async (sessionId) => {
         const entry = get().entries.find(
@@ -911,7 +918,10 @@ export const useAgentReviewQueueStore = create<{
         get().captureEdits();
         useProposedChangesStore
           .getState()
-          .clearWorkspaceReview(entry.session.projectRoot);
+          .clearWorkspaceReview(
+            entry.session.projectRoot,
+            entry.session.projectRole,
+          );
         if (useDocumentStore.getState().agentWorkspaceSessionId === sessionId)
           await useDocumentStore.getState().restoreSourceWorkspace();
         set((state) => ({
@@ -930,7 +940,7 @@ export const useAgentReviewQueueStore = create<{
               : item,
           ),
         }));
-        await get().advance(entry.session.projectRoot);
+        await get().advance(workspaceProjectKey(entry.session)!);
       },
       answer: async (sessionId, answer) => {
         const entry = get().entries.find(
@@ -945,7 +955,7 @@ export const useAgentReviewQueueStore = create<{
           throw new Error("Choose how to handle this draft before continuing.");
         const { session } = entry;
         if (
-          useDocumentStore.getState().projectRoot !== session.projectRoot ||
+          !sameWorkspaceProject(useDocumentStore.getState(), session) ||
           useAgentChatStore.getState().activeTabId !== session.tabId
         )
           throw new Error("Open this session before answering.");

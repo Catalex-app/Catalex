@@ -989,6 +989,14 @@ async fn dispatch(
         "reviewer_agent_cancel" => {
             result(reviewer_agent::cancel(window, argument(&args, "requestId")?))
         },
+        "reviewer_freeform_fingerprints" => tokio::task::block_in_place(|| {
+            let (root, _, _) = service.reviewer_chat_storage.as_ref().ok_or_else(|| json!("Missing registered reviewer project"))?;
+            let files = reviewer_project::registered_review_files(&service).map_err(|error| json!(error))?;
+            value(files.into_iter().map(|path| {
+                let fingerprint = reviewer_pdf::document_revision(root, &path).ok();
+                (path, fingerprint)
+            }).collect::<Vec<_>>())
+        }),
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::load(&service))
         }),
@@ -1104,10 +1112,7 @@ pub async fn run() -> Result<(), String> {
             let source = &reviewer_sources[&request.window_id];
             let command = request.command.as_str();
             let checked = (|| -> Result<(), String> {
-                if command == "prepare_agent_workspace" {
-                    if request.args["mode"] != "ask" {
-                        return Err("Reviewer chats use Ask mode".into());
-                    }
+                if matches!(command, "git_panel_status" | "git_panel_conflicts") {
                     let root = request.args["projectRoot"].as_str().ok_or("Missing project root")?;
                     project_storage::project_session_storage(context, root)?;
                 }
@@ -1118,9 +1123,7 @@ pub async fn run() -> Result<(), String> {
                     let candidate = request.args["projectPath"].as_str().ok_or("Missing chat workspace")?;
                     let tab = request.args["tabId"].as_str().ok_or("Missing chat tab")?;
                     agent_workspace::validate_comment_scope(context, &source.to_string_lossy(), candidate, tab)?;
-                } else if command.starts_with("execute_") || command.starts_with("continue_")
-                    || command.starts_with("compact_") || command == "reconnect_codex_session"
-                    || command == "resume_antigravity_code" || command == "apply_agent_workspace" {
+                } else if matches!(command, "execute_antigravity_code" | "resume_antigravity_code") {
                     return Err("This action is unavailable in Reviewer chats".into());
                 }
                 Ok(())

@@ -244,7 +244,9 @@ try {
       'The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>',
     ),
   );
-  assert.doesNotMatch(appInstructions, /Drafts:|Editing:|create_comment/);
+  assert.match(appInstructions, /Drafts:/);
+  assert.match(appInstructions, /create_comment/);
+  assert.doesNotMatch(appInstructions, /You have read-only access/);
   // A new review opens the Files to Review popup.
   const reviewFiles = reviewer.getByRole("dialog", { name: "Files to Review" });
   await reviewFiles.waitFor({ state: "visible" });

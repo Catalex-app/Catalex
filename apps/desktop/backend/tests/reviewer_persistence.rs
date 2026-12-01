@@ -332,6 +332,8 @@ fn registered_reviewers_require_scoped_workspaces_for_agent_execution() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("source");
     std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("paper.pdf"), b"%PDF-1.7 sample").unwrap();
+    std::fs::write(source.join("notes.md"), "# Original\n").unwrap();
     let mut service = ServiceProcess::start(profile.path());
     let registered = service.request(
         1,
@@ -350,11 +352,11 @@ fn registered_reviewers_require_scoped_workspaces_for_agent_execution() {
         ("resume_pi_code", "Missing source project"),
         ("execute_antigravity_code", "unavailable in Reviewer chats"),
         ("resume_antigravity_code", "unavailable in Reviewer chats"),
-        ("reconnect_codex_session", "unavailable in Reviewer chats"),
-        ("compact_claude_session", "unavailable in Reviewer chats"),
-        ("compact_codex_session", "unavailable in Reviewer chats"),
-        ("compact_pi_session", "unavailable in Reviewer chats"),
-        ("apply_agent_workspace", "unavailable in Reviewer chats"),
+        ("reconnect_codex_session", "Invalid argument tabId"),
+        ("compact_claude_session", "Invalid argument projectPath"),
+        ("compact_codex_session", "Invalid argument projectPath"),
+        ("compact_pi_session", "Invalid argument projectPath"),
+        ("apply_agent_workspace", "Invalid argument projectRoot"),
     ]
     .into_iter()
     .enumerate()
@@ -367,13 +369,42 @@ fn registered_reviewers_require_scoped_workspaces_for_agent_execution() {
             "{command}: {response}"
         );
     }
+    let review = &registered["result"]["project"]["review"];
+    let selected = service.request(19, "reviewer", "set_review_files", json!({
+        "projectRoot":source,
+        "reviewId":review["id"],
+        "expectedRevision":review["revision"],
+        "files":["paper.pdf"],
+    }));
+    assert!(selected.get("result").is_some(), "{selected}");
     let edit = service.request(
         20,
         "reviewer",
         "prepare_agent_workspace",
-        json!({"projectRoot":source, "mode":"edit"}),
+        json!({"projectRoot":source, "tabId":"tab", "mode":"edit", "dirtyBuffers":[]}),
     );
-    assert_eq!(edit["error"], "Reviewer chats use Ask mode");
+    let draft = &edit["result"];
+    assert_eq!(draft["mode"], "edit", "{edit}");
+    assert_eq!(draft["projectRole"], "reviewer", "{edit}");
+    let session_id = &draft["sessionId"];
+    let candidate = std::path::Path::new(draft["candidateRoot"].as_str().unwrap());
+    std::fs::write(candidate.join("notes.md"), "# Accepted\n").unwrap();
+    std::fs::write(candidate.join("paper.pdf"), b"%PDF-1.7 proposal").unwrap();
+    let fingerprint = service.request(22, "reviewer", "reviewer_freeform_fingerprints", json!({}));
+    assert_eq!(fingerprint["result"][0][0], "paper.pdf", "{fingerprint}");
+    assert_eq!(fingerprint["result"][0][1].as_str().unwrap().len(), 40);
+    let author = service.request(23, "author", "list_agent_workspaces", json!({"projectRoot":source}));
+    assert_eq!(author["result"], json!([]), "{author}");
+    let preview = service.request(24, "reviewer", "preview_agent_workspace", json!({"projectRoot":source,"sessionId":session_id}));
+    assert_eq!(preview["result"]["protectedPaths"], json!(["paper.pdf"]), "{preview}");
+    let decisions: Vec<_> = preview["result"]["changes"].as_array().unwrap().iter().map(|change| {
+        json!({"changeId":change["id"], "accept":change["filePath"] == "notes.md"})
+    }).collect();
+    assert_eq!(decisions.len(), 2, "{preview}");
+    let applied = service.request(25, "reviewer", "apply_agent_workspace", json!({"projectRoot":source, "sessionId":session_id, "decisions":decisions,"expectedSourceRevision":preview["result"]["sourceRevision"]}));
+    assert_eq!(applied["result"]["applied"], true, "{applied}");
+    assert_eq!(std::fs::read_to_string(source.join("notes.md")).unwrap(), "# Accepted\n");
+    assert_eq!(std::fs::read(source.join("paper.pdf")).unwrap(), b"%PDF-1.7 sample");
     let foreign = service.request(
         21,
         "reviewer",

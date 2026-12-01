@@ -1097,7 +1097,9 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const activeFileId = useDocumentStore((s) => s.activeFileId);
   const files = useDocumentStore((s) => s.files);
   const draftSessionId = useDocumentStore((s) => s.agentWorkspaceSessionId);
-  const setActiveFile = useDocumentStore((s) => s.setActiveFile);
+  const setActiveFile = useDocumentStore(
+    (s) => s.openFileInSlot ?? s.setActiveFile,
+  );
   const setSelectionRange = useDocumentStore((s) => s.setSelectionRange);
   const setSelectionPreviewRange = useDocumentStore(
     (s) => s.setSelectionPreviewRange,
@@ -1238,8 +1240,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     },
     [resizeTextarea, updateMiniControlsLayout, updateMiniTextFade],
   );
-  const selectedExecutionMode = useSettingsStore((s) =>
-    isReviewer ? "default" : s.defaultAgentExecutionMode,
+  const selectedExecutionMode = useSettingsStore(
+    (s) => s.defaultAgentExecutionMode,
   );
   const setDefaultExecutionMode = useSettingsStore(
     (s) => s.setDefaultAgentExecutionMode,
@@ -1274,9 +1276,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     [setDefaultExecutionMode],
   );
   const cycleExecutionMode = useCallback(() => {
-    if (isReviewer) return;
     setExecutionMode(nextExecutionMode(selectedExecutionMode));
-  }, [isReviewer, selectedExecutionMode, setExecutionMode]);
+  }, [selectedExecutionMode, setExecutionMode]);
   const {
     icon: ExecutionModeIcon,
     label: executionModeLabel,
@@ -1534,7 +1535,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const agentControls = (
     <div data-chat-agent-controls className="flex min-w-0 items-center">
       {contextIndicator}
-      {!isReviewer && permissionButton}
+      {permissionButton}
       {modelButton}
     </div>
   );
@@ -1767,7 +1768,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       const target = resolveSelectionContextTarget(context, files);
       if (!target) return;
       if (target.fileId !== activeFileId) {
-        setActiveFile(target.fileId);
+        (onOpenFile ?? setActiveFile)(target.fileId);
       }
       setSelectionPreviewRange(null);
       setSelectionRange({ start: target.start, end: target.end });

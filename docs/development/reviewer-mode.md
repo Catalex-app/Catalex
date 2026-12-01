@@ -123,9 +123,9 @@ Home and native window close release registration after cleanup. Registration
 binds the source root, preventing redirected evidence or provider reads.
 
 Reviewer opening restores Freeform chats from the Reviewer project’s own
-session storage. It skips author history restoration and author file-watch
-effects. Application draft queues keep the same storage/revision scope across
-roles; their normal application hydration runs once on renderer startup. Reviewer closing flushes its workflow and comments without
+session storage. Draft recovery and proposals use the canonical source path and project role.
+Application draft queues use the shared recovery store, with separate records
+for Author and Reviewer on the same folder. Reviewer closing flushes its workflow and comments without
 saving retained author chat state. Reviewer Freeform uses
 `projects/<reviewer-project-id>/sessions/` for chats and checkpoints, shared
 across the project’s reviews. Guided discussions remain scoped by review UUID. The reviewer sidebar is resizable and can be hidden from its persistent top-right toggle.
@@ -141,9 +141,10 @@ history and panel preferences use the Reviewer project scope. Native broadcasts 
 storage context so author annotations
 cannot be delivered as reviewer annotation updates or vice versa.
 
-Reviewer source filesystem mutations and source Git/history restoration are
-unavailable. Freeform uses the shared chat UI with read-only provider access. PDF and review/trace
-export must target outside the source folder. Opening a supporting PDF changes
+Freeform saves user edits and accepted agent proposals to the project folder.
+Saves and draft settlements use the shared source lock, as does native history
+restore. Reviewer checkpoints live in the Reviewer project’s private history.
+PDF and review/trace export must target outside the source folder. Opening a supporting PDF changes
 only the viewed document; it does not change the main-paper binding. Missing
 papers produce an error with Retry while retaining the saved review identity.
 
@@ -215,8 +216,9 @@ position. Supporting PDFs have their own outlines without changing the main
 paper or review progress. PDFs without bookmarks show an empty state; broken
 or external destinations remain visible without navigation.
 
-Freeform opens PDFs and images in the reading pane and other text files in the
-writing pane. The writing editor remains read-only. The sidebar and the single
+Freeform opens reviewed files, PDFs, images, and binaries in the reading pane.
+Use the writing pane to edit and save other text files. Agent proposals use
+inline decisions in the writing pane and whole-file decisions in the reading pane. The sidebar and the single
 title-bar tab strip open files in the same way and show the selection in each
 visible pane. Selecting a file keeps the main-paper binding. The writing pane
 hosts the Mini and Half chat drawer and hides it in Paper view. A saved Full
@@ -341,8 +343,8 @@ Reviewer chat reuses the shared composer input, model picker, drawer sizing and
 display control. Narrow composers fold `/`/`@` shortcuts, Mini moves controls
 below long drafts, and the model popup stays anchored and is dismissed with
 Escape. Workspace splits keep 280 px panes, and comment bars use the compact
-filters. The native Add Comment menu item adds a reviewer note. Writing
-permission controls stay hidden. Chat Find uses saved session history in Author and Reviewer Freeform;
+filters. The native Add Comment menu item adds a reviewer note. Freeform shows the shared Agent and Writing
+permission controls. Chat Find uses saved session history in Author and Reviewer Freeform;
 Guided workflow exchanges do not show it. Standalone PDF range edits
 save in the Reviewer project's comment store.
 
@@ -512,8 +514,8 @@ marked while the underline is visible. Clicking elsewhere in the PDF, choosing
 another reference, or changing files clears the mark.
 
 Application spell-check preferences, personal dictionaries, appearance and native
-menus remain shared. Source editing and formatting follow the mounted editor's
-read-only state; Reviewer source files retain their host-enforced write boundary.
+menus remain shared. Source editing and formatting follow the mounted editor’s
+editing state.
 Review output documents remain editable through their existing review storage.
 The right sidebar keeps the shared outline folding/navigation and resize behavior,
 with the drag direction reversed for its right-side placement.
@@ -525,9 +527,11 @@ Freeform sidebar sections follow Author's collapse rule: every section has its
 arrow, the first open section fills the stack, and the last open section stays
 open.
 
-Reviewer chats are offered only the tools whose `ToolDef` sets `reviewer`
-(`read_pdf`, `ask_user`, `list_comments`). The MCP catalog, dispatch guard and
-the Claude and Codex permission lists all derive from that flag. Settings →
+Freeform uses the same Claude, Codex and Pi permissions, MCP tools and draft
+sandbox as Author. Each provider conversation receives the ordered reviewed
+paths and an instruction to leave them alone, then a notice when the list or
+file fingerprints change. Auto-apply holds any draft that touches a reviewed
+path for manual approval. Settings →
 Agent → App instructions has an Author/Reviewer picker that also selects the
 editable Global Instructions. Reviewer shows the Freeform role text and the fixed
 Guided reply format. Reviewer Global Instructions default to the second-reader
@@ -550,9 +554,6 @@ underlines.
 The action for attaching a note to a review point was removed. Older point and
 discussion evidence IDs are ignored on load.
 
-Author retains Antigravity and the new agent and writing permission controls.
-Reviewer chat keeps its read-only policy. Freeform hides those permission
-controls and enforces read-only operation in the provider transport. Guided
-offers Claude, Codex and Pi, including when Antigravity is the application
-default. Antigravity requires a read-only transport for Freeform and a separate
-Guided runner.
+Author and Reviewer Freeform share the Agent and Writing permission controls.
+Guided offers Claude, Codex and Pi with its strict one-shot policy. Reviewer
+provider choices exclude Antigravity, including when it is the application default.

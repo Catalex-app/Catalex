@@ -827,7 +827,6 @@ impl ClaudePermission {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaudeAgentTurnRequest {
-    reviewer_freeform: bool,
     #[serde(rename = "type")]
     message_type: &'static str,
     request_id: String,
@@ -1055,7 +1054,6 @@ async fn send_claude_agent_turn(
     };
     let mcp_turn = mcp.begin_turn_with_model(project_path.clone(), verification_context, model.clone(), effort.clone())?;
     let request = ClaudeAgentTurnRequest {
-        reviewer_freeform: window.service.reviewer_chat_storage.is_some(),
         message_type: "start_turn",
         request_id: uuid::Uuid::new_v4().to_string(),
         conversation_key: runtime_session_key.clone(),
@@ -1068,13 +1066,9 @@ async fn send_claude_agent_turn(
         mcp: mcp.settings.clone(),
         model,
         effort,
-        permission_mode: if window.service.reviewer_chat_storage.is_some() {
-            None
-        } else {
-            permission.unwrap_or_default().sdk_mode()
-        },
+        permission_mode: permission.unwrap_or_default().sdk_mode(),
         system_prompt: claude_system_prompt(window.service.reviewer_chat_storage.is_some()),
-        tools: crate::workspace_mcp::tool_names_for(window.service.reviewer_chat_storage.is_some()),
+        tools: crate::workspace_mcp::tool_names(),
         resume_session_id,
         continue_session,
     };
@@ -2322,7 +2316,6 @@ mod tests {
     #[test]
     fn test_agent_turn_request_uses_camel_case_protocol_fields() {
         let request = ClaudeAgentTurnRequest {
-            reviewer_freeform: false,
             message_type: "start_turn",
             request_id: "request-1".to_string(),
             conversation_key: "conversation-1".to_string(),
@@ -2364,19 +2357,17 @@ mod tests {
         }
         assert!(serde_json::from_value::<ClaudePermission>(serde_json::json!("bypassPermissions")).is_err());
 
-        request.reviewer_freeform = true;
-        request.permission_mode = None;
-        request.system_prompt = claude_system_prompt(request.reviewer_freeform);
+        request.permission_mode = ClaudePermission::AcceptEdits.sdk_mode();
+        let author = serde_json::to_value(&request).unwrap();
+        request.system_prompt = claude_system_prompt(true);
         let value = serde_json::to_value(&request).unwrap();
-        assert_eq!(value["reviewerFreeform"], true);
         let prompt = value["systemPrompt"].as_str().unwrap();
         assert_eq!(prompt, crate::agent_prompt::reviewer_system_prompt(
             crate::agent_prompt::Provider::Claude,
         ));
-        let lower = prompt.to_lowercase();
-        for phrase in ["draft", "make every edit"] {
-            assert!(!lower.contains(phrase), "Unexpected Reviewer wording: {phrase}");
-        }
+        let mut reviewer = value;
+        reviewer["systemPrompt"] = author["systemPrompt"].clone();
+        assert_eq!(reviewer, author);
     }
 
     #[test]
