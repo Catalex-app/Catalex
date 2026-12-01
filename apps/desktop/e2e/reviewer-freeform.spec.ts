@@ -7,6 +7,144 @@ import type {
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 
 const screenshots = resolve("../../output/worker-reports/490-b");
+const sidebarScreenshots = resolve("../../output/worker-reports/491");
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Reviewer sidebar shares rows and protects reviewed paths in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.addInitScript(
+      (appearance) => localStorage.setItem("theme", appearance),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all&many");
+    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+    const row = (id: string) =>
+      sidebar.locator(`[data-sidebar-file-id="${encodeURIComponent(id)}"]`);
+    const paper = row("paper.pdf");
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`\\b${theme}\\b`),
+    );
+    await expect(paper).toBeVisible();
+    await page.evaluate(async () => {
+      const storePath = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(storePath);
+      useDocumentStore.setState({ folders: ["drafts", "supplementary"] });
+    });
+    const navigation = sidebar.getByRole("navigation", {
+      name: "Review steps",
+    });
+    await navigation
+      .getByRole("button", { name: "Assessment", exact: true })
+      .click();
+    const stage = navigation.getByRole("button", {
+      name: "Assessment",
+      exact: true,
+    });
+    const expand = navigation.getByRole("button", {
+      name: "Collapse Assessment",
+    });
+    const child = navigation.getByRole("button", {
+      name: "Set scales",
+      exact: true,
+    });
+    await expect.poll(async () => (await stage.boundingBox())?.height).toBe(32);
+    await expect.poll(async () => (await child.boundingBox())?.height).toBe(32);
+    const [parentBox, expandBox, childBox, guideBox] = await Promise.all([
+      stage.boundingBox(),
+      expand.boundingBox(),
+      child.boundingBox(),
+      stage.locator("../..").locator("[data-review-tree-guide]").boundingBox(),
+    ]);
+    expect(expandBox!.y + expandBox!.height / 2).toBe(parentBox!.y + 16);
+    expect(guideBox!.y).toBe(childBox!.y + 4);
+
+    await sidebar
+      .getByRole("button", { name: "Comments", exact: true })
+      .click();
+    await expect(
+      sidebar.getByRole("switch", { name: "Enable comments" }),
+    ).toBeVisible();
+    await expect(
+      sidebar.getByRole("switch", { name: "Show in preview" }),
+    ).toHaveCount(0);
+    await page.mouse.move(5, 5);
+    await sidebar.screenshot({
+      path: resolve(sidebarScreenshots, `reviewer-guided-${theme}.png`),
+      animations: "disabled",
+    });
+
+    await sidebar.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await expect(paper).toHaveAttribute("aria-current", "true");
+    await expect(paper.getByText("Main", { exact: true })).toBeVisible();
+    await expect(paper.locator('[data-slot="badge"]')).toHaveCount(0);
+    await row("notes.md").click();
+    await expect(row("notes.md")).toHaveAttribute("aria-current", "true");
+    await expect(paper).toHaveAttribute("aria-current", "true");
+    await expect(
+      page.locator('[data-reviewer-workspace="writing"] .cm-content'),
+    ).toContainText("Supporting notes");
+    await page.mouse.move(5, 5);
+    await sidebar.screenshot({
+      path: resolve(sidebarScreenshots, `reviewer-freeform-${theme}.png`),
+      animations: "disabled",
+    });
+
+    if (theme === "dark") return;
+    const menu = page.getByRole("menu");
+    await row("notes.md").click({ button: "right" });
+    await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeEnabled();
+    await menu.screenshot({
+      path: resolve(sidebarScreenshots, "reviewer-menu-normal.png"),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
+    const folder = sidebar.locator('[data-sidebar-folder-id="supplementary"]');
+    for (const [item, name] of [
+      [paper, "reviewed"],
+      [folder, "ancestor"],
+    ] as const) {
+      await item.click({ button: "right" });
+      const rename = menu.getByRole("menuitem", { name: "Rename" });
+      const trash = menu.getByRole("menuitem", { name: "Move to Trash" });
+      await expect(rename).toBeDisabled();
+      await expect(trash).toBeDisabled();
+      await expect(trash).toHaveAttribute("aria-description", "Under review");
+      await rename.locator("..").hover();
+      await expect(
+        page.getByRole("tooltip", { name: "Under review" }),
+      ).toBeVisible();
+      await menu.screenshot({
+        path: resolve(sidebarScreenshots, `reviewer-menu-${name}.png`),
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      const box = (await item.boundingBox())!;
+      const target = (await sidebar
+        .locator('[data-sidebar-folder-id="drafts"]')
+        .boundingBox())!;
+      await page.mouse.move(box.x + 60, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(target.x + 60, target.y + target.height / 2, {
+        steps: 12,
+      });
+      await page.mouse.up();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(item).toBeVisible();
+      await expect(
+        sidebar.locator('[data-sidebar-folder-id="drafts"]'),
+      ).toHaveAttribute("aria-expanded", "false");
+    }
+    await folder.click();
+    await expect(
+      row(
+        "supplementary/extra_ablations_router_sparsity_sweep_and_seed_variance_v1.pdf",
+      ).getByText("2", { exact: true }),
+    ).toBeVisible();
+  });
+}
 
 test("Freeform uses Author permissions, reviews draft files in their slots, and sends review notices once", async ({
   page,

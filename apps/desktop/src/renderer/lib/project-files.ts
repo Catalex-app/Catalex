@@ -254,7 +254,7 @@ export async function createFileOnDisk(
   if (parentDir && !(await exists(parentDir))) {
     await mkdir(parentDir, { recursive: true });
   }
-  await writeTextFile(fullPath, content);
+  await writeTextFile(fullPath, content, { exclusive: true });
   return fullPath;
 }
 

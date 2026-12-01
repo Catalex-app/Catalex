@@ -176,8 +176,13 @@ list has a width limit, and a **Configure files** row stays in view at its
 bottom while the files scroll; it reopens the popup and is unavailable while
 assistance is running. Saving shows the main
 paper after the first choice, or when the viewed file left the review. The
-sidebar Files section still lists every project file and badges the files under
-review with Main or their position. Freeform keeps the full file list.
+sidebar uses Author’s editable Files section in both Reviewer modes. It marks
+the files shown in the reading and writing panes and labels reviewed PDFs with
+plain Main or position text. You can create, import, rename, move and trash
+project items in the tree. The tree disables rename, move and trash on each
+reviewed PDF and its ancestor folders. New files never overwrite existing
+files. Reviewer’s shared Comments section manages reviewer annotations and
+offers one switch to show or hide them.
 
 Both modes start in Split, with a reading pane on the left and a writing pane on
 the right. The title-bar switch shows Paper, Split, or Review and remembers the

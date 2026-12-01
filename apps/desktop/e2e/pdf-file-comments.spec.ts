@@ -173,6 +173,42 @@ for (const theme of ["modern", "classic"]) {
         }),
       ).toHaveCSS("--highlight-stroke", "#32aa7a");
 
+      if (theme === "modern" && appearance === "light") {
+        await page.evaluate(async () => {
+          const storePath = "/src/renderer/stores/settings-store.ts";
+          const { useSettingsStore } = await import(storePath);
+          useSettingsStore.getState().setShowPdfComments(false);
+        });
+        const sidebar = page.getByRole("complementary", {
+          name: "Review sidebar",
+        });
+        await sidebar
+          .getByRole("button", { name: "Comments", exact: true })
+          .click();
+        const toggle = sidebar.getByRole("switch", { name: "Enable comments" });
+        const note = page.getByRole("button", {
+          name: "Show human comment: Check the validation split.",
+        });
+        await expect(note).toBeVisible();
+        await toggle.click();
+        await expect(note).toHaveCount(0);
+        await toggle.click();
+        await expect(note).toBeVisible();
+        await sidebar
+          .getByRole("button", { name: "Manage", exact: true })
+          .click();
+        const manager = page.getByRole("dialog", { name: "Manage comments" });
+        await manager
+          .getByRole("button", { name: "Expand comments in paper.pdf" })
+          .click();
+        await expect(
+          manager.getByText("Check the validation split."),
+        ).toBeVisible();
+        await manager
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+      }
+
       await page.getByRole("tab", { name: "Freeform", exact: true }).click();
       await page.locator('[data-sidebar-file-id="notes.md"]').click();
       const writing = page.locator('[data-reviewer-workspace="writing"]');

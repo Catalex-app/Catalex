@@ -643,7 +643,7 @@ export function PdfPreview({
   const [projectComments, setProjectComments, , commentsLoaded] =
     useProjectComments(agentWorkspaceRoot ? null : commentScope);
   const pdfCommentsVisible = useSettingsStore(
-    (s) => s.displayComments && s.showPdfComments,
+    (s) => s.displayComments && (!!reviewer || s.showPdfComments),
   );
   const pdfCommentFullWidth = useSettingsStore((s) => s.pdfCommentFullWidth);
   const setPdfCommentFullWidth = useSettingsStore(

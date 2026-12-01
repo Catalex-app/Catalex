@@ -641,7 +641,6 @@ async function hostCommand(
     reviewer &&
     (command.startsWith("desktop:storage:") ||
       [
-        "desktop:shell:trash",
         "desktop:project:trash",
         "list_claude_sessions",
         "load_session_history",
@@ -650,25 +649,35 @@ async function hostCommand(
     throw new Error("This action is unavailable in reviewer mode.");
   if (
     reviewer &&
-    command.startsWith("desktop:fs:") &&
-    !["readTextFile", "readFile", "readDir", "exists", "stat"].includes(
-      command.slice(11),
-    )
-  )
-    throw new Error("Reviewer source files are read-only.");
-  if (
-    reviewer &&
     ((command.startsWith("git_") &&
       !["git_panel_status", "git_panel_conflicts"].includes(command)) ||
-      [
-        "export_markdown_pdf_native",
-        "history_restore",
-        "rename_project_path",
-      ].includes(command))
+      ["export_markdown_pdf_native", "history_restore"].includes(command))
   )
     throw new Error("Source editing is unavailable in reviewer mode.");
-  if (command.startsWith("desktop:fs:"))
-    return { result: await filesystemCommand(files, command.slice(11), args) };
+  if (command.startsWith("desktop:fs:")) {
+    const action = command.slice(11);
+    const read = [
+      "readTextFile",
+      "readFile",
+      "readDir",
+      "exists",
+      "stat",
+    ].includes(action);
+    if (
+      reviewer &&
+      !read &&
+      !["writeTextFile", "mkdir", "copyFile"].includes(action)
+    )
+      throw new Error("This file operation is unavailable in Reviewer mode.");
+    return {
+      result: await filesystemCommand(
+        files,
+        action,
+        args,
+        read ? undefined : reviewer?.projectRoot,
+      ),
+    };
+  }
   switch (command) {
     case "desktop:menu:update": {
       const state = args.state;
@@ -1086,7 +1095,9 @@ async function hostCommand(
       return { result: token };
     }
     case "desktop:shell:trash": {
-      await shell.trashItem(await files.check(args.path));
+      await shell.trashItem(
+        await files.check(args.path, reviewer?.projectRoot),
+      );
       return { result: null };
     }
     case "desktop:project:relocate": {

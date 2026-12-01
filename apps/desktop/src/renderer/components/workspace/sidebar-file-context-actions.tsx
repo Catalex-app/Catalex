@@ -53,12 +53,14 @@ export function SidebarFileContextActions({
   aiEnabled,
   chatMenuOpen = false,
   onChatMenuOpenChange,
+  allowEditorPopOut = true,
   children,
 }: {
   file: ProjectFile;
   aiEnabled: boolean;
   chatMenuOpen?: boolean;
   onChatMenuOpenChange?: (open: boolean) => void;
+  allowEditorPopOut?: boolean;
   children?: ReactNode;
 }) {
   const projectRoot = useDocumentStore((state) => state.projectRoot);
@@ -175,19 +177,20 @@ export function SidebarFileContextActions({
           <ContextMenuSeparator />
         </>
       )}
-      {(window.catalex || (import.meta.env.DEV && browserHarness())) && (
-        <ContextMenuItem
-          disabled={!projectRoot}
-          onSelect={() =>
-            openPanelWindow("editor", aiEnabled ? "duet" : "artisan", {
-              fileId: file.id,
-            })
-          }
-        >
-          <AppWindowIcon className="mr-2 size-4" />
-          Open in pop-out
-        </ContextMenuItem>
-      )}
+      {allowEditorPopOut &&
+        (window.catalex || (import.meta.env.DEV && browserHarness())) && (
+          <ContextMenuItem
+            disabled={!projectRoot}
+            onSelect={() =>
+              openPanelWindow("editor", aiEnabled ? "duet" : "artisan", {
+                fileId: file.id,
+              })
+            }
+          >
+            <AppWindowIcon className="mr-2 size-4" />
+            Open in pop-out
+          </ContextMenuItem>
+        )}
       <ContextMenuItem
         onClick={() => {
           void navigator.clipboard

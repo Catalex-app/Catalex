@@ -107,6 +107,28 @@ describe("desktop filesystem access", () => {
     expect(await fs.readFile(outsideFile, "utf8")).toBe("outside");
   });
 
+  it("creates exclusively when requested and preserves existing text on collision", async () => {
+    const file = path.join(project, "notes.md");
+    const args = {
+      path: file,
+      contents: "first",
+      options: { exclusive: true },
+    };
+    await filesystemCommand(access, "writeTextFile", args);
+    await expect(
+      filesystemCommand(access, "writeTextFile", {
+        ...args,
+        contents: "second",
+      }),
+    ).rejects.toThrow("already exists");
+    expect(await fs.readFile(file, "utf8")).toBe("first");
+    await filesystemCommand(access, "writeTextFile", {
+      path: file,
+      contents: "updated",
+    });
+    expect(await fs.readFile(file, "utf8")).toBe("updated");
+  });
+
   it("grants an individually selected file without granting its siblings", async () => {
     const selected = path.join(outside, "selected.pdf");
     await fs.writeFile(selected, "PDF");

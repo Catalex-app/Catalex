@@ -98,7 +98,11 @@ import {
   flushReviewCommentDrafts,
   reviewerProjectCommentScope,
 } from "@/components/workspace/editor/inline-comment-storage";
-import { CommentDeleteButtons } from "@/components/workspace/editor/comment-delete-buttons";
+import {
+  COMMENT_PATHS_CHANGED_EVENT,
+  remapCommentPath,
+  type CommentPathChange,
+} from "@/components/workspace/editor/comment-paths";
 import { useReviewerWorkflow } from "@/hooks/use-reviewer-workflow";
 import {
   ReviewerWorkflowNavigation,
@@ -114,10 +118,11 @@ import {
   WorkspacePanelResizeHandle,
 } from "@/components/workspace/workspace-panel";
 import {
+  CommentVisibilitySection,
+  EditableSidebarFiles,
   SidebarUtilityControls,
   useBottomSectionResize,
 } from "@/components/workspace/sidebar";
-import { SidebarFiles } from "@/components/workspace/sidebar-files";
 import {
   SidebarSectionFrame,
   allocateSidebarSectionHeights,
@@ -131,7 +136,6 @@ import {
   TrafficLightSafeHeader,
 } from "@/components/window-titlebar";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Hint } from "@/components/ui/tooltip";
 
 const reviewerWorkspaceModes = [
@@ -442,6 +446,35 @@ export function ReviewerProjectScreen({
         flushReviewCommentDrafts(commentScope),
       );
   }, [commentScope]);
+  useEffect(() => {
+    if (!sourceRoot) return;
+    const pathsChanged = (event: Event) => {
+      const { projectRoot, changes } = (
+        event as CustomEvent<{
+          projectRoot: string;
+          changes: CommentPathChange[];
+        }>
+      ).detail;
+      if (projectRoot === sourceRoot)
+        setReadingFile((path) => path && remapCommentPath(path, changes));
+    };
+    window.addEventListener(COMMENT_PATHS_CHANGED_EVENT, pathsChanged);
+    const unsubscribe = useDocumentStore.subscribe((state, previous) => {
+      if (state.projectRoot !== sourceRoot || state.files === previous.files)
+        return;
+      setReadingFile((path) =>
+        path &&
+        previous.files.some((file) => file.relativePath === path) &&
+        !state.files.some((file) => file.relativePath === path)
+          ? null
+          : path,
+      );
+    });
+    return () => {
+      unsubscribe();
+      window.removeEventListener(COMMENT_PATHS_CHANGED_EVENT, pathsChanged);
+    };
+  }, [sourceRoot]);
   const [sourceNavigation, setSourceNavigation] = useState<{
     file: string;
     id: number;
@@ -1496,43 +1529,25 @@ export function ReviewerProjectScreen({
                       : undefined
                   }
                 >
-                  <SidebarFiles
-                    files={files}
-                    activeFileId={readSelection ?? writeSelection ?? ""}
-                    onSelectFile={selectFile}
-                    fileRowProps={(file) =>
-                      readSelection && file.id === writeSelection
-                        ? {
-                            "aria-current": "true",
-                            className:
-                              "bg-sidebar-accent text-sidebar-accent-foreground",
-                          }
-                        : {}
+                  <EditableSidebarFiles
+                    collapsible
+                    className="h-full"
+                    showTopBorder={!freeform || sidebarSessionsActive}
+                    reviewPaths={reviewPaths}
+                    readFileId={readSelection}
+                    writeFileId={writeSelection}
+                    onSelectFile={(id) =>
+                      (
+                        useDocumentStore.getState().openFileInSlot ?? selectFile
+                      )(id)
                     }
-                    emptyState="No project files"
-                    className={
-                      !freeform || sidebarSessionsActive
-                        ? "border-sidebar-border border-t"
-                        : undefined
-                    }
+                    commentScope={commentScope ?? undefined}
                     collapsed={sidebarFilesCollapsed}
-                    onToggle={() =>
+                    onToggleCollapse={() =>
                       setFilesCollapsed((value) =>
                         canCollapseSidebarSection(value) ? !value : value,
                       )
                     }
-                    renderFileBadge={(file) => {
-                      // Files under review show their place in its order.
-                      const order = reviewPaths.indexOf(file.relativePath);
-                      return order < 0 ? null : (
-                        <Badge
-                          variant="secondary"
-                          className="px-1 py-0 text-[10px] tabular-nums"
-                        >
-                          {order === 0 ? "Main" : order + 1}
-                        </Badge>
-                      );
-                    }}
                   />
                 </SidebarSectionFrame>
                 <SidebarSectionFrame
@@ -1587,7 +1602,10 @@ export function ReviewerProjectScreen({
                 </SidebarSectionFrame>
               </div>
               {commentScope && (
-                <CommentDeleteButtons commentScope={commentScope} />
+                <CommentVisibilitySection
+                  commentScope={commentScope}
+                  hidePreviewToggle
+                />
               )}
               <SidebarUtilityControls />
             </aside>

@@ -994,7 +994,6 @@ function SidebarDefault({
   sessionPanel,
   disableInteractiveIntegrations = false,
 }: SidebarProps) {
-  const sidebarRef = useRef<HTMLDivElement>(null);
   const filesModeStackRef = useRef<HTMLDivElement>(null);
   const filesModePanelHeightsInitializedRef = useRef(false);
   const files = useDocumentStore((s) => s.files);
@@ -1007,13 +1006,6 @@ function SidebarDefault({
     [proposedChanges],
   );
   const activeFileId = useDocumentStore((s) => s.activeFileId);
-  const setActiveFile = useDocumentStore((s) => s.setActiveFile);
-  const deleteFile = useDocumentStore((s) => s.deleteFile);
-  const deleteFolder = useDocumentStore((s) => s.deleteFolder);
-  const renameFile = useDocumentStore((s) => s.renameFile);
-  const createNewFile = useDocumentStore((s) => s.createNewFile);
-  const createFolder = useDocumentStore((s) => s.createFolder);
-  const importFiles = useDocumentStore((s) => s.importFiles);
   const activeFile = useMemo(
     () => files.find((file) => file.id === activeFileId),
     [activeFileId, files],
@@ -1023,10 +1015,6 @@ function SidebarDefault({
     (s) => s.requestJumpToPosition,
   );
   const _insertAtCursor = useDocumentStore((s) => s.insertAtCursor);
-  const moveFile = useDocumentStore((s) => s.moveFile);
-  const moveFolder = useDocumentStore((s) => s.moveFolder);
-  const renameFolder = useDocumentStore((s) => s.renameFolder);
-  const refreshFiles = useDocumentStore((s) => s.refreshFiles);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const agentWorkspaceRoot = useDocumentStore((s) => s.agentWorkspaceRoot);
   const [commentFiles, , , commentsLoaded] = useProjectComments(
@@ -1052,7 +1040,6 @@ function SidebarDefault({
       ),
     [commentFiles, commentsLoaded],
   );
-  const folders = useDocumentStore((s) => s.folders);
   const zoteroAuthenticated = useZoteroStore((s) => s.isAuthenticated);
   const zoteroUsername = useZoteroStore((s) => s.username);
   const zoteroLoadingCollections = useZoteroStore(
@@ -1082,380 +1069,6 @@ function SidebarDefault({
     new Set(),
   );
   const unsavedBaselineByPathRef = useRef<Map<string, string>>(new Map());
-
-  // ─── Native OS file drop ───
-  const sidebarFilesRef = useRef<HTMLDivElement>(null);
-  const startupScrollSyncedProjectRef = useRef<string | null>(null);
-  const nativeDropTargetRef = useRef<string | null>(null);
-  const [nativeDragOver, setNativeDragOver] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (disableInteractiveIntegrations) return;
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-
-    getCurrentWebview()
-      .onDragDropEvent(async (event) => {
-        if (cancelled) return;
-        const { type } = event.payload;
-
-        if (type === "over" || type === "enter") {
-          const payload = event.payload as {
-            position: { x: number; y: number };
-          };
-          const filesArea = sidebarFilesRef.current;
-          const el = getElementFromNativeDropPosition(payload.position, {
-            root: filesArea,
-          });
-
-          if (!filesArea || !el || !filesArea.contains(el)) {
-            // Not over the sidebar file tree
-            if (nativeDropTargetRef.current !== null) {
-              nativeDropTargetRef.current = null;
-              setNativeDragOver(null);
-            }
-            return;
-          }
-
-          // Walk up from the hovered element to find the closest drop-folder target
-          const folderEl = el.closest(
-            "[data-drop-folder]",
-          ) as HTMLElement | null;
-          const folder = folderEl?.dataset.dropFolder ?? "__root__";
-          nativeDropTargetRef.current = folder;
-          setNativeDragOver(folder);
-        } else if (type === "drop") {
-          const payload = event.payload as {
-            paths: string[];
-            position: { x: number; y: number };
-          };
-          const { paths, position } = payload;
-          const filesArea = sidebarFilesRef.current;
-          const el = getElementFromNativeDropPosition(position, {
-            root: filesArea,
-          });
-
-          if (!filesArea || !el || !filesArea.contains(el)) {
-            setNativeDragOver(null);
-            nativeDropTargetRef.current = null;
-            return;
-          }
-
-          const targetFolder =
-            (el.closest<HTMLElement>("[data-drop-folder]")?.dataset
-              .dropFolder ?? "__root__") === "__root__"
-              ? undefined
-              : el.closest<HTMLElement>("[data-drop-folder]")?.dataset
-                  .dropFolder;
-
-          // Mark as handled so chat-composer doesn't also process it
-          (window as any).__sidebarHandledDrop = true;
-          setTimeout(() => {
-            (window as any).__sidebarHandledDrop = false;
-          }, 200);
-
-          try {
-            await importFiles(paths, targetFolder);
-          } catch (err) {
-            log.error("Native drop import failed", { error: String(err) });
-          }
-
-          setNativeDragOver(null);
-          nativeDropTargetRef.current = null;
-        } else if (type === "leave") {
-          setNativeDragOver(null);
-          nativeDropTargetRef.current = null;
-        }
-      })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {
-        // Native drops are unavailable in browser previews
-      });
-
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [disableInteractiveIntegrations, importFiles]);
-
-  // Track selected folder for paste target
-  const [pasteTargetFolder, setPasteTargetFolder] = useState<
-    string | undefined
-  >();
-
-  // ─── Cmd+V paste files from OS clipboard ───
-  useEffect(() => {
-    if (disableInteractiveIntegrations) return;
-    const handleKeyDown = async (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key !== "v") return;
-
-      // Don't intercept paste in text inputs / editor (contentEditable)
-      const active = document.activeElement;
-      if (
-        active &&
-        (active.tagName === "INPUT" ||
-          active.tagName === "TEXTAREA" ||
-          (active as HTMLElement).isContentEditable)
-      )
-        return;
-
-      try {
-        const paths = await invoke<string[]>("read_clipboard_file_paths");
-        if (paths.length > 0) {
-          e.preventDefault();
-          await importFiles(paths, pasteTargetFolder);
-        }
-      } catch (err) {
-        log.error("Read clipboard failed", { error: String(err) });
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [disableInteractiveIntegrations, importFiles, pasteTargetFolder]);
-
-  const fileDragPointRef = useRef<{ x: number; y: number } | null>(null);
-  const [fileDragOverEditor, setFileDragOverEditor] = useState(false);
-
-  // dnd-kit drag-and-drop with pointer events
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-  );
-  const [activeDrag, setActiveDrag] = useState<{
-    id: string;
-    type: "file" | "folder";
-    name: string;
-  } | null>(null);
-  useEffect(() => {
-    if (activeDrag?.type !== "file") return;
-    const move = (event: PointerEvent) => {
-      fileDragPointRef.current = { x: event.clientX, y: event.clientY };
-      setFileDragOverEditor(
-        updateMarkdownFileDropCaret(fileDragPointRef.current),
-      );
-    };
-    const scroll = () =>
-      setFileDragOverEditor(
-        updateMarkdownFileDropCaret(fileDragPointRef.current),
-      );
-    const clear = () => {
-      updateMarkdownFileDropCaret(null);
-      setFileDragOverEditor(false);
-    };
-    document.addEventListener("pointermove", move, true);
-    document.addEventListener("scroll", scroll, true);
-    window.addEventListener("blur", clear);
-    return () => {
-      document.removeEventListener("pointermove", move, true);
-      document.removeEventListener("scroll", scroll, true);
-      window.removeEventListener("blur", clear);
-      fileDragPointRef.current = null;
-      clear();
-    };
-  }, [activeDrag]);
-
-  useEffect(() => {
-    if (!activeDrag) return;
-    const cancelOnContextMenu = (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      // Use the sensor's Escape path so listeners, overlay and drop state all reset.
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Escape",
-          code: "Escape",
-          bubbles: true,
-        }),
-      );
-    };
-    document.addEventListener("contextmenu", cancelOnContextMenu, true);
-    return () =>
-      document.removeEventListener("contextmenu", cancelOnContextMenu, true);
-  }, [activeDrag]);
-
-  useEffect(() => {
-    if (!activeDrag) return;
-    const scrollDuringDrag = (event: WheelEvent) => {
-      if (event.ctrlKey) return;
-      const area = sidebarFilesRef.current;
-      const scroller = area?.querySelector<HTMLElement>(
-        '[data-drop-folder="__root__"]',
-      );
-      if (!area || !scroller) return;
-      const bounds = area.getBoundingClientRect();
-      if (
-        event.clientX < bounds.left ||
-        event.clientX > bounds.right ||
-        event.clientY < bounds.top ||
-        event.clientY > bounds.bottom
-      )
-        return;
-      // The floating drag preview can receive wheel events outside the scroll
-      // container. Route them to the file tree while retaining the active drag.
-      event.preventDefault();
-      const scale =
-        event.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? 16
-          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? scroller.clientHeight
-            : 1;
-      scroller.scrollBy({ top: event.deltaY * scale, behavior: "instant" });
-    };
-    document.addEventListener("wheel", scrollDuringDrag, {
-      capture: true,
-      passive: false,
-    });
-    return () => document.removeEventListener("wheel", scrollDuringDrag, true);
-  }, [activeDrag]);
-
-  const [pendingFileMove, setPendingFileMove] = useState<{
-    fileId: string;
-    fileName: string;
-    targetFolder: string | null;
-    targetLabel: string;
-  } | null>(null);
-  const [fileMoveDontAskAgain, setFileMoveDontAskAgain] = useState(false);
-  const [skipFileMoveConfirmation, setSkipFileMoveConfirmation] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.localStorage.getItem(SKIP_FILE_MOVE_CONFIRMATION_STORAGE_KEY) ===
-        "true",
-  );
-
-  const handleDragStart = useCallback((event: DragStartEvent) => {
-    const { type, name } = event.active.data.current as {
-      type: "file" | "folder";
-      name: string;
-    };
-    setActiveDrag({ id: event.active.id as string, type, name });
-  }, []);
-
-  const [revealMovedPath, setRevealMovedPath] = useState<string | null>(null);
-
-  const moveFileFromDrop = useCallback(
-    (fileId: string, targetFolder: string | null) => {
-      void moveFile(fileId, targetFolder)
-        .then((path) => {
-          if (path) setRevealMovedPath(path);
-          window.dispatchEvent(new CustomEvent(GIT_STATS_REFRESH_EVENT));
-        })
-        .catch((err) => {
-          log.error("DnD file move failed", { error: String(err) });
-          toast.error("Could not move file", { description: String(err) });
-        });
-    },
-    [moveFile],
-  );
-
-  const closeFileMoveDialog = useCallback(() => {
-    setPendingFileMove(null);
-    setFileMoveDontAskAgain(false);
-  }, []);
-
-  const confirmPendingFileMove = useCallback(() => {
-    const move = pendingFileMove;
-    if (!move) return;
-    if (fileMoveDontAskAgain) {
-      window.localStorage.setItem(
-        SKIP_FILE_MOVE_CONFIRMATION_STORAGE_KEY,
-        "true",
-      );
-      setSkipFileMoveConfirmation(true);
-    }
-    setPendingFileMove(null);
-    setFileMoveDontAskAgain(false);
-    moveFileFromDrop(move.fileId, move.targetFolder);
-  }, [fileMoveDontAskAgain, moveFileFromDrop, pendingFileMove]);
-
-  const handleDragEnd = useCallback(
-    async (event: DragEndEvent) => {
-      setActiveDrag(null);
-      updateMarkdownFileDropCaret(null);
-      const { active, over } = event;
-      const pointer = event.activatorEvent;
-      const draggedFile = useDocumentStore
-        .getState()
-        .files.find((file) => file.id === active.id);
-      if (
-        draggedFile &&
-        "clientX" in pointer &&
-        "clientY" in pointer &&
-        insertMarkdownFileLinksAtPoint(
-          [draggedFile.absolutePath],
-          fileDragPointRef.current ?? {
-            x: Number(pointer.clientX) + event.delta.x,
-            y: Number(pointer.clientY) + event.delta.y,
-          },
-        )
-      )
-        return;
-      if (!over) return;
-
-      const draggedPath = active.id as string;
-      const draggedType = (active.data.current as { type: string }).type;
-      const targetId = over.id as string;
-      const targetFolder = targetId === "__root__" ? null : targetId;
-
-      // Don't move if same parent
-      const draggedParent = draggedPath.includes("/")
-        ? draggedPath.substring(0, draggedPath.lastIndexOf("/"))
-        : null;
-      if (targetFolder === draggedParent) return;
-
-      // Don't move folder into itself or descendant
-      if (draggedType === "folder" && targetFolder) {
-        if (
-          targetFolder === draggedPath ||
-          targetFolder.startsWith(`${draggedPath}/`)
-        )
-          return;
-      }
-
-      try {
-        if (draggedType === "file") {
-          if (skipFileMoveConfirmation) {
-            moveFileFromDrop(draggedPath, targetFolder);
-            return;
-          }
-          const fileName =
-            activeDrag?.name ?? draggedPath.split(/[/\\]/).pop() ?? draggedPath;
-          setPendingFileMove({
-            fileId: draggedPath,
-            fileName,
-            targetFolder,
-            targetLabel: targetFolder ?? "project root",
-          });
-        } else {
-          const path = await moveFolder(draggedPath, targetFolder);
-          if (path) setRevealMovedPath(path);
-          window.dispatchEvent(new CustomEvent(GIT_STATS_REFRESH_EVENT));
-        }
-      } catch (err) {
-        log.error("DnD move failed", { error: String(err) });
-        toast.error("Could not move folder", { description: String(err) });
-      }
-    },
-    [activeDrag?.name, moveFileFromDrop, moveFolder, skipFileMoveConfirmation],
-  );
-
-  // Dialog state
-  const [addDialogOpen, setAddDialogOpen] = useState(false);
-  const [addDialogFolder, setAddDialogFolder] = useState<string | undefined>();
-  const [folderDialogOpen, setFolderDialogOpen] = useState(false);
-  const [folderDialogParent, setFolderDialogParent] = useState<
-    string | undefined
-  >();
-  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
-  const [renameTarget, setRenameTarget] = useState<{
-    id: string;
-    type: "file" | "folder";
-  } | null>(null);
-  const [renameValue, setRenameValue] = useState("");
-  const [newFileName, setNewFileName] = useState("");
-  const [newFolderName, setNewFolderName] = useState("");
 
   const gitStatsRefreshKey = useMemo(
     () =>
@@ -1620,11 +1233,6 @@ function SidebarDefault({
     };
   }, [dirtyTextFiles, projectRoot]);
 
-  // Folder expand/collapse
-  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
-    new Set(),
-  );
-  const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
   const [filesStackHeight, setFilesStackHeight] = useState(0);
   const [isFilesCollapsed, setIsFilesCollapsed] = useState(false);
   const [isSessionsCollapsed, setIsSessionsCollapsed] = useState(false);
@@ -1862,133 +1470,6 @@ function SidebarDefault({
     systemPromptsHeight,
   ]);
 
-  // Auto-expand parent folders of the active file so it stays visible
-  useEffect(() => {
-    if (!activeFileId) return;
-    const parts = activeFileId.split("/");
-    if (parts.length <= 1) return;
-    setExpandedFolders((prev) => {
-      const next = new Set(prev);
-      let changed = false;
-      for (let i = 1; i < parts.length; i++) {
-        const folder = parts.slice(0, i).join("/");
-        if (!next.has(folder)) {
-          next.add(folder);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [activeFileId]);
-
-  useEffect(() => {
-    if (!projectRoot || !activeFileId) return;
-    if (startupScrollSyncedProjectRef.current === projectRoot) return;
-    const filesArea = sidebarFilesRef.current;
-    if (!filesArea) return;
-
-    const encodedFileId = encodeURIComponent(activeFileId);
-    const selector = `[data-sidebar-file-id="${encodedFileId}"]`;
-    const scrollActiveRowIntoView = () => {
-      const row = filesArea.querySelector<HTMLElement>(selector);
-      if (!row) return false;
-      window.requestAnimationFrame(() => {
-        row.scrollIntoView({ block: "center" });
-      });
-      startupScrollSyncedProjectRef.current = projectRoot;
-      return true;
-    };
-
-    let observer: MutationObserver | null = null;
-    let rafId = 0;
-    let settleTimer = 0;
-    let settled = false;
-    const startScrollSync = () => {
-      rafId = window.requestAnimationFrame(() => {
-        if (scrollActiveRowIntoView()) return;
-        observer = new MutationObserver(() => {
-          if (!scrollActiveRowIntoView()) return;
-          observer?.disconnect();
-          observer = null;
-        });
-        observer.observe(filesArea, { childList: true, subtree: true });
-      });
-    };
-
-    const filesSection = sidebarRef.current?.querySelector<HTMLElement>(
-      '[data-sidebar-section="files"]',
-    );
-    const finishSettle = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(settleTimer);
-      startScrollSync();
-    };
-
-    if (filesSection) {
-      const onTransitionEnd = (event: TransitionEvent) => {
-        if (event.target !== filesSection) return;
-        if (event.propertyName !== "height") return;
-        filesSection.removeEventListener("transitionend", onTransitionEnd);
-        finishSettle();
-      };
-      filesSection.addEventListener("transitionend", onTransitionEnd);
-      settleTimer = window.setTimeout(() => {
-        filesSection.removeEventListener("transitionend", onTransitionEnd);
-        finishSettle();
-      }, SIDEBAR_SECTION_TRANSITION_MS + 80);
-    } else {
-      settleTimer = window.setTimeout(
-        finishSettle,
-        SIDEBAR_SECTION_TRANSITION_MS + 80,
-      );
-    }
-
-    return () => {
-      window.clearTimeout(settleTimer);
-      window.cancelAnimationFrame(rafId);
-      observer?.disconnect();
-    };
-  }, [activeFileId, expandedFolders, files.length, projectRoot]);
-
-  // Reveal the actual destination, including names deduplicated on disk.
-  useEffect(() => {
-    if (!revealMovedPath) return;
-    const parts = revealMovedPath.split("/");
-    setExpandedFolders((current) => {
-      const next = new Set(current);
-      for (let i = 1; i < parts.length; i++) {
-        next.add(parts.slice(0, i).join("/"));
-      }
-      return next;
-    });
-  }, [revealMovedPath]);
-
-  useEffect(() => {
-    if (!revealMovedPath) return;
-    const frame = window.requestAnimationFrame(() => {
-      const area = sidebarFilesRef.current;
-      const row = area?.querySelector<HTMLElement>(
-        `[data-sidebar-file-id="${encodeURIComponent(revealMovedPath)}"], ` +
-          `[data-sidebar-folder-id="${encodeURIComponent(revealMovedPath)}"]`,
-      );
-      if (!row) return;
-      row.scrollIntoView({ block: "center", behavior: "smooth" });
-      setRevealMovedPath(null);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [revealMovedPath, expandedFolders, files, folders]);
-
-  const toggleFolder = useCallback((path: string) => {
-    setPasteTargetFolder(path);
-    setExpandedFolders((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }, []);
-
   // Outline
   const activeOutlineIsMarkdown = Boolean(
     activeFile && isMarkdownFile(activeFile),
@@ -2142,6 +1623,844 @@ function SidebarDefault({
     );
   }, [canCollapsePanel]);
 
+  // ─── Render ───
+
+  return (
+    <div
+      data-workspace-assistant-mode={assistantMode}
+      className="@container/file-sidebar flex h-full flex-col bg-background text-sidebar-foreground"
+    >
+      <TrafficLightSafeHeader trafficLightInset={trafficLightInset}>
+        <div className="-ml-1 flex shrink-0 items-center gap-0.5">
+          {showHeaderActions ? (
+            <>
+              <ProjectHomeButton onClick={onCloseProject} />
+              <Hint content="Hide sidebar">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-6"
+                  onClick={onToggleSidebar}
+                  aria-label="Hide sidebar"
+                >
+                  <SidebarIcon className="size-3.5" />
+                </Button>
+              </Hint>
+              <ExternalAppSelector size="compact" />
+            </>
+          ) : null}
+        </div>
+      </TrafficLightSafeHeader>
+
+      <div className="shrink-0 py-1.5">
+        <AssistantModeSwitch
+          assistantMode={assistantMode}
+          onAssistantModeChange={onAssistantModeChange}
+        />
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={filesModeStackRef}
+          data-sidebar-content-stack={
+            isSessionsModeActive ? "sessions" : "files"
+          }
+          data-sidebar-content-active="true"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          {showSessionsMode ? (
+            <SidebarSectionFrame
+              section="sessions"
+              inert={suppressSessionsSection}
+              className="overflow-hidden border-sidebar-border"
+              height={sectionHeights.sessions}
+              transitionDuration={sectionTransitionDuration}
+            >
+              <SessionListPanel
+                className="h-full min-h-0 overflow-hidden"
+                collapsible
+                collapsed={isSessionsCollapsed}
+                onToggleCollapse={toggleSessionsPanel}
+                active={isSessionsModeActive}
+              />
+            </SidebarSectionFrame>
+          ) : null}
+
+          <div
+            data-sidebar-section="files"
+            className={cn(
+              "relative min-h-0 transition-[height] ease-out",
+              "shrink-0",
+            )}
+            style={{
+              height: `${sectionHeights.files}px`,
+              transitionDuration: sectionTransitionDuration,
+            }}
+          >
+            {!isFilesCollapsed && !isFilesPrimary ? (
+              <Hint content="Resize Files">
+                <div
+                  className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
+                  onPointerDown={startFilesResize}
+                />
+              </Hint>
+            ) : null}
+            <EditableSidebarFiles
+              collapsible
+              collapsed={isFilesCollapsed}
+              onToggleCollapse={
+                isSessionsModeActive
+                  ? toggleHandOffFilesPanel
+                  : toggleFilesPanel
+              }
+              showTopBorder={isSessionsModeActive}
+              className={isFilesCollapsed ? undefined : "h-full"}
+              assistantMode={assistantMode}
+              disableInteractiveIntegrations={disableInteractiveIntegrations}
+              gitIgnoredPaths={gitIgnoredPaths}
+              gitConflictPaths={gitConflictPaths}
+              gitLineStatsByPath={gitLineStatsByPath}
+              unsavedLineStatsByPath={unsavedLineStatsByPath}
+              commentCountsByPath={commentCountsByPath}
+              pendingReviewFilePaths={pendingReviewFilePaths}
+            />
+          </div>
+
+          <SidebarSectionFrame
+            section="outline"
+            height={sectionHeights.outline}
+            transitionDuration={sectionTransitionDuration}
+            className={cn(
+              "overflow-hidden",
+              sectionHeights.outline > 0 && "border-sidebar-border border-t",
+            )}
+            onResize={
+              !layoutOutlineCollapsed && !isOutlinePrimary
+                ? startOutlineResize
+                : undefined
+            }
+          >
+            <SidebarOutline
+              items={toc}
+              documentKey={activeFileId}
+              markdown={activeOutlineIsMarkdown}
+              currentLine={currentOutlineLine}
+              collapsed={isOutlineCollapsed}
+              onToggle={toggleOutlinePanel}
+              onNavigate={handleTocClick}
+            />
+          </SidebarSectionFrame>
+
+          <div
+            data-sidebar-section="zotero"
+            inert={suppressFilesModeSections}
+            className={cn(
+              "relative flex flex-col overflow-hidden transition-[height] ease-out",
+              sectionHeights.zotero > 0 && "border-sidebar-border border-t",
+              "shrink-0",
+            )}
+            style={{
+              height: `${sectionHeights.zotero}px`,
+              transitionDuration: sectionTransitionDuration,
+            }}
+          >
+            {!layoutZoteroCollapsed && !isZoteroPrimary && (
+              <Hint content="Resize Zotero">
+                <div
+                  className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
+                  onPointerDown={startZoteroResize}
+                />
+              </Hint>
+            )}
+            <SidebarSectionHeader
+              section="zotero"
+              wideActions
+              title="Zotero"
+              label={isZoteroCollapsed ? "Expand Zotero" : "Collapse Zotero"}
+              icon={
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    zoteroAuthenticated
+                      ? "bg-foreground"
+                      : "bg-muted-foreground/30",
+                  )}
+                />
+              }
+              collapsed={isZoteroCollapsed}
+              onToggle={toggleZoteroPanel}
+              actions={
+                zoteroAuthenticated && !isZoteroCollapsed ? (
+                  <>
+                    <Hint content="Refresh">
+                      <button
+                        className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          zoteroLoadCollections();
+                        }}
+                        aria-label="Refresh"
+                      >
+                        <RefreshCwIcon
+                          className={cn(
+                            "size-3.5",
+                            zoteroLoadingCollections && "animate-spin",
+                          )}
+                        />
+                      </button>
+                    </Hint>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <SettingsIcon className="size-3.5" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-44">
+                        <div className="flex items-center gap-2 px-2 py-1">
+                          <UserIcon className="size-3.5 text-muted-foreground" />
+                          <span className="truncate text-muted-foreground text-xs">
+                            {zoteroUsername}
+                          </span>
+                        </div>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onClick={zoteroDisconnect}>
+                          <LogOutIcon className="mr-2 size-3.5" />
+                          Disconnect
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </>
+                ) : null
+              }
+            />
+            <CollapsibleSectionBody
+              expanded={!isZoteroCollapsed}
+              className="min-h-0 flex-1"
+            >
+              <div className="h-full min-h-0">
+                <div className="h-full overflow-hidden">
+                  <ZoteroPanel />
+                </div>
+              </div>
+            </CollapsibleSectionBody>
+          </div>
+
+          {!suppressSystemPromptsSection && (
+            <div
+              data-sidebar-section="system-prompts"
+              inert={suppressSystemPromptsSection}
+              className={cn(
+                "relative overflow-hidden transition-[height] ease-out",
+                "shrink-0",
+              )}
+              style={{
+                height: `${sectionHeights["system-prompts"]}px`,
+                transitionDuration: sectionTransitionDuration,
+              }}
+            >
+              {!layoutSystemPromptsCollapsed && !isSystemPromptsPrimary && (
+                <Hint content="Resize System Prompts">
+                  <div
+                    className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
+                    onPointerDown={startSystemPromptsResize}
+                  />
+                </Hint>
+              )}
+              <SystemPromptsSection
+                isCollapsed={isSystemPromptsCollapsed}
+                onToggle={toggleSystemPromptsPanel}
+                fillAvailableSpace={isSystemPromptsPrimary}
+                showTopBorder={sectionHeights["system-prompts"] > 0}
+              />
+            </div>
+          )}
+        </div>
+        <CommentVisibilitySection />
+      </div>
+
+      {/* Footer */}
+      <SidebarUtilityControls mode={assistantMode} />
+    </div>
+  );
+}
+
+const emptyFilePaths = new Set<string>();
+const emptyLineStats = new Map<string, GitFileLineStats>();
+const emptyCommentCounts = new Map<string, FileCommentCounts>();
+
+export function EditableSidebarFiles({
+  collapsible = false,
+  collapsed = false,
+  className,
+  onToggleCollapse,
+  showTopBorder = true,
+  assistantMode = "artisan",
+  disableInteractiveIntegrations = false,
+  gitIgnoredPaths = emptyFilePaths,
+  gitConflictPaths = emptyFilePaths,
+  gitLineStatsByPath = emptyLineStats,
+  unsavedLineStatsByPath = emptyLineStats,
+  commentCountsByPath = emptyCommentCounts,
+  pendingReviewFilePaths = emptyFilePaths,
+  reviewPaths,
+  readFileId,
+  writeFileId,
+  onSelectFile,
+  commentScope,
+}: {
+  collapsible?: boolean;
+  collapsed?: boolean;
+  className?: string;
+  onToggleCollapse?: () => void;
+  showTopBorder?: boolean;
+  assistantMode?: WorkspaceAssistantMode;
+  disableInteractiveIntegrations?: boolean;
+  gitIgnoredPaths?: Set<string>;
+  gitConflictPaths?: ReadonlySet<string>;
+  gitLineStatsByPath?: Map<string, GitFileLineStats>;
+  unsavedLineStatsByPath?: Map<string, GitFileLineStats>;
+  commentCountsByPath?: ReadonlyMap<string, FileCommentCounts>;
+  pendingReviewFilePaths?: ReadonlySet<string>;
+  reviewPaths?: readonly string[];
+  readFileId?: string;
+  writeFileId?: string;
+  onSelectFile?: (id: string) => void;
+  commentScope?: string;
+}) {
+  const files = useDocumentStore((s) => s.files);
+  const storeActiveFileId = useDocumentStore((s) => s.activeFileId);
+  const activeFileId = reviewPaths
+    ? (readFileId ?? writeFileId ?? "")
+    : storeActiveFileId;
+  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const setActiveFile = useDocumentStore((s) => s.setActiveFile);
+  const deleteFile = useDocumentStore((s) => s.deleteFile);
+  const deleteFolder = useDocumentStore((s) => s.deleteFolder);
+  const renameFile = useDocumentStore((s) => s.renameFile);
+  const createNewFile = useDocumentStore((s) => s.createNewFile);
+  const createFolder = useDocumentStore((s) => s.createFolder);
+  const importFiles = useDocumentStore((s) => s.importFiles);
+  const moveFile = useDocumentStore((s) => s.moveFile);
+  const moveFolder = useDocumentStore((s) => s.moveFolder);
+  const renameFolder = useDocumentStore((s) => s.renameFolder);
+  const refreshFiles = useDocumentStore((s) => s.refreshFiles);
+  const folders = useDocumentStore((s) => s.folders);
+  // ─── Native OS file drop ───
+  const sidebarFilesRef = useRef<HTMLDivElement>(null);
+  const startupScrollSyncedProjectRef = useRef<string | null>(null);
+  const nativeDropTargetRef = useRef<string | null>(null);
+  const [nativeDragOver, setNativeDragOver] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (disableInteractiveIntegrations) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    getCurrentWebview()
+      .onDragDropEvent(async (event) => {
+        if (cancelled) return;
+        const { type } = event.payload;
+
+        if (type === "over" || type === "enter") {
+          const payload = event.payload as {
+            position: { x: number; y: number };
+          };
+          const filesArea = sidebarFilesRef.current;
+          const el = getElementFromNativeDropPosition(payload.position, {
+            root: filesArea,
+          });
+
+          if (!filesArea || !el || !filesArea.contains(el)) {
+            // Not over the sidebar file tree
+            if (nativeDropTargetRef.current !== null) {
+              nativeDropTargetRef.current = null;
+              setNativeDragOver(null);
+            }
+            return;
+          }
+
+          // Walk up from the hovered element to find the closest drop-folder target
+          const folderEl = el.closest(
+            "[data-drop-folder]",
+          ) as HTMLElement | null;
+          const folder = folderEl?.dataset.dropFolder ?? "__root__";
+          nativeDropTargetRef.current = folder;
+          setNativeDragOver(folder);
+        } else if (type === "drop") {
+          const payload = event.payload as {
+            paths: string[];
+            position: { x: number; y: number };
+          };
+          const { paths, position } = payload;
+          const filesArea = sidebarFilesRef.current;
+          const el = getElementFromNativeDropPosition(position, {
+            root: filesArea,
+          });
+
+          if (!filesArea || !el || !filesArea.contains(el)) {
+            setNativeDragOver(null);
+            nativeDropTargetRef.current = null;
+            return;
+          }
+
+          const targetFolder =
+            (el.closest<HTMLElement>("[data-drop-folder]")?.dataset
+              .dropFolder ?? "__root__") === "__root__"
+              ? undefined
+              : el.closest<HTMLElement>("[data-drop-folder]")?.dataset
+                  .dropFolder;
+
+          // Mark as handled so chat-composer doesn't also process it
+          (window as any).__sidebarHandledDrop = true;
+          setTimeout(() => {
+            (window as any).__sidebarHandledDrop = false;
+          }, 200);
+
+          try {
+            await importFiles(paths, targetFolder);
+          } catch (err) {
+            log.error("Native drop import failed", { error: String(err) });
+          }
+
+          setNativeDragOver(null);
+          nativeDropTargetRef.current = null;
+        } else if (type === "leave") {
+          setNativeDragOver(null);
+          nativeDropTargetRef.current = null;
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Native drops are unavailable in browser previews
+      });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [disableInteractiveIntegrations, importFiles]);
+
+  // Track selected folder for paste target
+  const [pasteTargetFolder, setPasteTargetFolder] = useState<
+    string | undefined
+  >();
+
+  // ─── Cmd+V paste files from OS clipboard ───
+  useEffect(() => {
+    if (disableInteractiveIntegrations) return;
+    const handleKeyDown = async (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key !== "v") return;
+
+      // Don't intercept paste in text inputs / editor (contentEditable)
+      const active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          (active as HTMLElement).isContentEditable)
+      )
+        return;
+
+      try {
+        const paths = await invoke<string[]>("read_clipboard_file_paths");
+        if (paths.length > 0) {
+          e.preventDefault();
+          await importFiles(paths, pasteTargetFolder);
+        }
+      } catch (err) {
+        log.error("Read clipboard failed", { error: String(err) });
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [disableInteractiveIntegrations, importFiles, pasteTargetFolder]);
+
+  const fileDragPointRef = useRef<{ x: number; y: number } | null>(null);
+  const [fileDragOverEditor, setFileDragOverEditor] = useState(false);
+
+  // dnd-kit drag-and-drop with pointer events
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+  );
+  const [activeDrag, setActiveDrag] = useState<{
+    id: string;
+    type: "file" | "folder";
+    name: string;
+  } | null>(null);
+  useEffect(() => {
+    if (reviewPaths || activeDrag?.type !== "file") return;
+    const move = (event: PointerEvent) => {
+      fileDragPointRef.current = { x: event.clientX, y: event.clientY };
+      setFileDragOverEditor(
+        updateMarkdownFileDropCaret(fileDragPointRef.current),
+      );
+    };
+    const scroll = () =>
+      setFileDragOverEditor(
+        updateMarkdownFileDropCaret(fileDragPointRef.current),
+      );
+    const clear = () => {
+      updateMarkdownFileDropCaret(null);
+      setFileDragOverEditor(false);
+    };
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("scroll", scroll, true);
+    window.addEventListener("blur", clear);
+    return () => {
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("blur", clear);
+      fileDragPointRef.current = null;
+      clear();
+    };
+  }, [activeDrag, reviewPaths]);
+
+  useEffect(() => {
+    if (!activeDrag) return;
+    const cancelOnContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // Use the sensor's Escape path so listeners, overlay and drop state all reset.
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          bubbles: true,
+        }),
+      );
+    };
+    document.addEventListener("contextmenu", cancelOnContextMenu, true);
+    return () =>
+      document.removeEventListener("contextmenu", cancelOnContextMenu, true);
+  }, [activeDrag]);
+
+  useEffect(() => {
+    if (!activeDrag) return;
+    const scrollDuringDrag = (event: WheelEvent) => {
+      if (event.ctrlKey) return;
+      const area = sidebarFilesRef.current;
+      const scroller = area?.querySelector<HTMLElement>(
+        '[data-drop-folder="__root__"]',
+      );
+      if (!area || !scroller) return;
+      const bounds = area.getBoundingClientRect();
+      if (
+        event.clientX < bounds.left ||
+        event.clientX > bounds.right ||
+        event.clientY < bounds.top ||
+        event.clientY > bounds.bottom
+      )
+        return;
+      // The floating drag preview can receive wheel events outside the scroll
+      // container. Route them to the file tree while retaining the active drag.
+      event.preventDefault();
+      const scale =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 16
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? scroller.clientHeight
+            : 1;
+      scroller.scrollBy({ top: event.deltaY * scale, behavior: "instant" });
+    };
+    document.addEventListener("wheel", scrollDuringDrag, {
+      capture: true,
+      passive: false,
+    });
+    return () => document.removeEventListener("wheel", scrollDuringDrag, true);
+  }, [activeDrag]);
+
+  const [pendingFileMove, setPendingFileMove] = useState<{
+    fileId: string;
+    fileName: string;
+    targetFolder: string | null;
+    targetLabel: string;
+  } | null>(null);
+  const [fileMoveDontAskAgain, setFileMoveDontAskAgain] = useState(false);
+  const [skipFileMoveConfirmation, setSkipFileMoveConfirmation] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.localStorage.getItem(SKIP_FILE_MOVE_CONFIRMATION_STORAGE_KEY) ===
+        "true",
+  );
+
+  const handleDragStart = useCallback((event: DragStartEvent) => {
+    const { type, name } = event.active.data.current as {
+      type: "file" | "folder";
+      name: string;
+    };
+    setActiveDrag({ id: event.active.id as string, type, name });
+  }, []);
+
+  const [revealMovedPath, setRevealMovedPath] = useState<string | null>(null);
+
+  const moveFileFromDrop = useCallback(
+    (fileId: string, targetFolder: string | null) => {
+      void moveFile(fileId, targetFolder)
+        .then((path) => {
+          if (path) setRevealMovedPath(path);
+          if (!reviewPaths)
+            window.dispatchEvent(new CustomEvent(GIT_STATS_REFRESH_EVENT));
+        })
+        .catch((err) => {
+          log.error("DnD file move failed", { error: String(err) });
+          toast.error("Could not move file", { description: String(err) });
+        });
+    },
+    [moveFile, reviewPaths],
+  );
+
+  const closeFileMoveDialog = useCallback(() => {
+    setPendingFileMove(null);
+    setFileMoveDontAskAgain(false);
+  }, []);
+
+  const confirmPendingFileMove = useCallback(() => {
+    const move = pendingFileMove;
+    if (!move) return;
+    if (fileMoveDontAskAgain) {
+      window.localStorage.setItem(
+        SKIP_FILE_MOVE_CONFIRMATION_STORAGE_KEY,
+        "true",
+      );
+      setSkipFileMoveConfirmation(true);
+    }
+    setPendingFileMove(null);
+    setFileMoveDontAskAgain(false);
+    moveFileFromDrop(move.fileId, move.targetFolder);
+  }, [fileMoveDontAskAgain, moveFileFromDrop, pendingFileMove]);
+
+  const handleDragEnd = useCallback(
+    async (event: DragEndEvent) => {
+      setActiveDrag(null);
+      if (!reviewPaths) updateMarkdownFileDropCaret(null);
+      const { active, over } = event;
+      const pointer = event.activatorEvent;
+      const draggedFile = useDocumentStore
+        .getState()
+        .files.find((file) => file.id === active.id);
+      if (
+        !reviewPaths &&
+        draggedFile &&
+        "clientX" in pointer &&
+        "clientY" in pointer &&
+        insertMarkdownFileLinksAtPoint(
+          [draggedFile.absolutePath],
+          fileDragPointRef.current ?? {
+            x: Number(pointer.clientX) + event.delta.x,
+            y: Number(pointer.clientY) + event.delta.y,
+          },
+        )
+      )
+        return;
+      if (!over) return;
+
+      const draggedPath = active.id as string;
+      const draggedType = (active.data.current as { type: string }).type;
+      const targetId = over.id as string;
+      const targetFolder = targetId === "__root__" ? null : targetId;
+
+      // Don't move if same parent
+      const draggedParent = draggedPath.includes("/")
+        ? draggedPath.substring(0, draggedPath.lastIndexOf("/"))
+        : null;
+      if (targetFolder === draggedParent) return;
+
+      // Don't move folder into itself or descendant
+      if (draggedType === "folder" && targetFolder) {
+        if (
+          targetFolder === draggedPath ||
+          targetFolder.startsWith(`${draggedPath}/`)
+        )
+          return;
+      }
+
+      try {
+        if (draggedType === "file") {
+          if (skipFileMoveConfirmation) {
+            moveFileFromDrop(draggedPath, targetFolder);
+            return;
+          }
+          const fileName =
+            activeDrag?.name ?? draggedPath.split(/[/\\]/).pop() ?? draggedPath;
+          setPendingFileMove({
+            fileId: draggedPath,
+            fileName,
+            targetFolder,
+            targetLabel: targetFolder ?? "project root",
+          });
+        } else {
+          const path = await moveFolder(draggedPath, targetFolder);
+          if (path) setRevealMovedPath(path);
+          if (!reviewPaths)
+            window.dispatchEvent(new CustomEvent(GIT_STATS_REFRESH_EVENT));
+        }
+      } catch (err) {
+        log.error("DnD move failed", { error: String(err) });
+        toast.error("Could not move folder", { description: String(err) });
+      }
+    },
+    [
+      activeDrag?.name,
+      moveFileFromDrop,
+      moveFolder,
+      reviewPaths,
+      skipFileMoveConfirmation,
+    ],
+  );
+
+  // Dialog state
+  const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [addDialogFolder, setAddDialogFolder] = useState<string | undefined>();
+  const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+  const [folderDialogParent, setFolderDialogParent] = useState<
+    string | undefined
+  >();
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{
+    id: string;
+    type: "file" | "folder";
+  } | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [newFileName, setNewFileName] = useState("");
+  const [newFolderName, setNewFolderName] = useState("");
+  // Folder expand/collapse
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    new Set(),
+  );
+  const tree = useMemo(() => buildFileTree(files, folders), [files, folders]);
+  // Auto-expand parent folders of the active file so it stays visible
+  useEffect(() => {
+    if (!activeFileId) return;
+    const parts = activeFileId.split("/");
+    if (parts.length <= 1) return;
+    setExpandedFolders((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (let i = 1; i < parts.length; i++) {
+        const folder = parts.slice(0, i).join("/");
+        if (!next.has(folder)) {
+          next.add(folder);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeFileId]);
+
+  useEffect(() => {
+    if (!projectRoot || !activeFileId) return;
+    if (startupScrollSyncedProjectRef.current === projectRoot) return;
+    const filesArea = sidebarFilesRef.current;
+    if (!filesArea) return;
+
+    const encodedFileId = encodeURIComponent(activeFileId);
+    const selector = `[data-sidebar-file-id="${encodedFileId}"]`;
+    const scrollActiveRowIntoView = () => {
+      const row = filesArea.querySelector<HTMLElement>(selector);
+      if (!row) return false;
+      window.requestAnimationFrame(() => {
+        row.scrollIntoView({ block: "center" });
+      });
+      startupScrollSyncedProjectRef.current = projectRoot;
+      return true;
+    };
+
+    let observer: MutationObserver | null = null;
+    let rafId = 0;
+    let settleTimer = 0;
+    let settled = false;
+    const startScrollSync = () => {
+      rafId = window.requestAnimationFrame(() => {
+        if (scrollActiveRowIntoView()) return;
+        observer = new MutationObserver(() => {
+          if (!scrollActiveRowIntoView()) return;
+          observer?.disconnect();
+          observer = null;
+        });
+        observer.observe(filesArea, { childList: true, subtree: true });
+      });
+    };
+
+    const filesSection = filesArea.closest<HTMLElement>(
+      '[data-sidebar-section="files"]',
+    );
+    const finishSettle = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(settleTimer);
+      startScrollSync();
+    };
+
+    if (filesSection) {
+      const onTransitionEnd = (event: TransitionEvent) => {
+        if (event.target !== filesSection) return;
+        if (event.propertyName !== "height") return;
+        filesSection.removeEventListener("transitionend", onTransitionEnd);
+        finishSettle();
+      };
+      filesSection.addEventListener("transitionend", onTransitionEnd);
+      settleTimer = window.setTimeout(() => {
+        filesSection.removeEventListener("transitionend", onTransitionEnd);
+        finishSettle();
+      }, SIDEBAR_SECTION_TRANSITION_MS + 80);
+    } else {
+      settleTimer = window.setTimeout(
+        finishSettle,
+        SIDEBAR_SECTION_TRANSITION_MS + 80,
+      );
+    }
+
+    return () => {
+      window.clearTimeout(settleTimer);
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [activeFileId, expandedFolders, files.length, projectRoot]);
+
+  // Reveal the actual destination, including names deduplicated on disk.
+  useEffect(() => {
+    if (!revealMovedPath) return;
+    const parts = revealMovedPath.split("/");
+    setExpandedFolders((current) => {
+      const next = new Set(current);
+      for (let i = 1; i < parts.length; i++) {
+        next.add(parts.slice(0, i).join("/"));
+      }
+      return next;
+    });
+  }, [revealMovedPath]);
+
+  useEffect(() => {
+    if (!revealMovedPath) return;
+    const frame = window.requestAnimationFrame(() => {
+      const area = sidebarFilesRef.current;
+      const row = area?.querySelector<HTMLElement>(
+        `[data-sidebar-file-id="${encodeURIComponent(revealMovedPath)}"], ` +
+          `[data-sidebar-folder-id="${encodeURIComponent(revealMovedPath)}"]`,
+      );
+      if (!row) return;
+      row.scrollIntoView({ block: "center", behavior: "smooth" });
+      setRevealMovedPath(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [revealMovedPath, expandedFolders, files, folders]);
+
+  const toggleFolder = useCallback((path: string) => {
+    setPasteTargetFolder(path);
+    setExpandedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
   // Check if a name already exists in the given folder
   // Case-insensitive on macOS/Windows (default case-insensitive filesystems)
   const isCaseInsensitiveFs =
@@ -2162,22 +2481,30 @@ function SidebarDefault({
   // Handlers
   const [nameError, setNameError] = useState("");
 
-  const handleAddFile = () => {
+  const handleAddFile = async () => {
     const name = newFileName.trim();
     if (!name) return;
-    if (nameExistsIn(name, addDialogFolder)) {
+    // Auto-append .tex if no extension provided
+    const finalName = /\.\w+$/.test(name) ? name : `${name}.tex`;
+    if (
+      nameExistsIn(name, addDialogFolder) ||
+      nameExistsIn(finalName, addDialogFolder)
+    ) {
       setNameError("A file or folder with this name already exists");
       return;
     }
-    // Auto-append .tex if no extension provided
-    const finalName = /\.\w+$/.test(name) ? name : `${name}.tex`;
     const lower = finalName.toLowerCase();
     const type = /\.(png|jpg|jpeg|gif|svg|bmp|webp)$/.test(lower)
       ? "image"
       : isMarkdownPath(lower)
         ? "other"
         : "tex";
-    createNewFile(finalName, type, addDialogFolder);
+    try {
+      await createNewFile(finalName, type, addDialogFolder);
+    } catch (error) {
+      setNameError(error instanceof Error ? error.message : String(error));
+      return;
+    }
     setNewFileName("");
     setNameError("");
     setAddDialogOpen(false);
@@ -2402,452 +2729,193 @@ function SidebarDefault({
     );
   };
 
-  const renderFilesSection = ({
-    collapsible = false,
-    collapsed = false,
-    className,
-    onToggleCollapse,
-    showTopBorder = true,
-  }: {
-    collapsible?: boolean;
-    collapsed?: boolean;
-    className?: string;
-    onToggleCollapse?: () => void;
-    showTopBorder?: boolean;
-  }) => (
-    <div
-      className={cn(
-        "flex min-h-0 flex-col",
-        !collapsible && "h-full flex-1 overflow-hidden",
-        className,
-        collapsible && showTopBorder && "border-sidebar-border border-t",
-      )}
-    >
-      <SidebarSectionHeader
-        section="files"
-        wideActions
-        title="Files"
-        icon={<FolderIcon className="size-3.5" />}
-        collapsed={collapsed}
-        onToggle={collapsible ? onToggleCollapse : undefined}
-        actions={
-          <>
-            <Hint content="Refresh">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-5"
-                aria-label="Refresh"
-                onClick={async () => {
-                  const root = projectRoot;
-                  await refreshFiles();
-                  window.dispatchEvent(
-                    new CustomEvent(PROJECT_COMMENTS_REFRESH_EVENT, {
-                      detail: { projectRoot: root },
-                    }),
-                  );
-                }}
-              >
-                <RefreshCwIcon className="size-3" />
-              </Button>
-            </Hint>
-            <DropdownMenu>
-              <Hint content="Add">
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-5"
-                    aria-label="Add"
-                  >
-                    <PlusIcon className="size-3" />
-                  </Button>
-                </DropdownMenuTrigger>
-              </Hint>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={newFileAction.run}>
-                  <FileTextIcon className="mr-2 size-4" />
-                  {newFileAction.label}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => openNewFolderDialog()}>
-                  <FolderPlusIcon className="mr-2 size-4" />
-                  New Folder
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => handleImport()}>
-                  <UploadIcon className="mr-2 size-4" />
-                  Import File
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </>
-        }
-      />
-      <CollapsibleSectionBody
-        expanded={!collapsed}
-        className={!collapsed ? "flex-1" : undefined}
-      >
-        <div
-          ref={sidebarFilesRef}
-          className="flex h-full min-h-0 flex-col overflow-hidden"
-          data-sidebar-files
-        >
-          {disableInteractiveIntegrations ? (
-            <SidebarSectionBody className="app-scrollbar min-h-0 flex-1 overflow-y-auto">
-              <SidebarFileTree
-                tree={tree}
-                activeFileId={activeFileId}
-                expandedFolders={expandedFolders}
-                onToggleFolder={toggleFolder}
-                onSelectFile={setActiveFile}
-                onOpenFileInBackground={
-                  useDocumentStore.getState().openFileInBackground
-                }
-                fileRowProps={staticFileRowProps}
-                fileTextClassName={staticFileTextClassName}
-                folderTextClassName={(node) =>
-                  isIgnoredFolderPath(node, gitIgnoredPaths)
-                    ? "text-muted-foreground"
-                    : undefined
-                }
-                renderFileBadge={renderStaticFileBadge}
-              />
-            </SidebarSectionBody>
-          ) : (
-            <DndContext
-              sensors={sensors}
-              collisionDetection={fileTreeCollisionDetection}
-              onDragCancel={() => setActiveDrag(null)}
-              onDragStart={handleDragStart}
-              onDragEnd={handleDragEnd}
-            >
-              <ContextMenu>
-                <ContextMenuTrigger asChild>
-                  <DroppableRoot nativeDragOver={nativeDragOver === "__root__"}>
-                    {tree.map((node) => (
-                      <FileTreeNode
-                        key={node.relativePath}
-                        node={node}
-                        depth={0}
-                        activeFileId={activeFileId}
-                        expandedFolders={expandedFolders}
-                        onToggleFolder={toggleFolder}
-                        onSelectFile={(id: string) => {
-                          const parent = id.includes("/")
-                            ? id.substring(0, id.lastIndexOf("/"))
-                            : undefined;
-                          setPasteTargetFolder(parent);
-                          setActiveFile(id);
-                        }}
-                        onNewFile={openNewFileDialog}
-                        onNewFolder={openNewFolderDialog}
-                        onImport={handleImport}
-                        onRename={openRenameDialog}
-                        onDelete={deleteFile}
-                        onDeleteFolder={deleteFolder}
-                        aiEnabled={assistantMode !== "artisan"}
-                        fileCount={files.length}
-                        gitIgnoredPaths={gitIgnoredPaths}
-                        gitConflictPaths={gitConflictPaths}
-                        gitLineStatsByPath={gitLineStatsByPath}
-                        commentCountsByPath={commentCountsByPath}
-                        pendingReviewFilePaths={pendingReviewFilePaths}
-                        unsavedLineStatsByPath={unsavedLineStatsByPath}
-                        nativeDragOver={nativeDragOver}
-                      />
-                    ))}
-                  </DroppableRoot>
-                </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <ContextMenuItem onClick={newFileAction.run}>
-                    <FileTextIcon className="mr-2 size-4" />
-                    {newFileAction.label}
-                  </ContextMenuItem>
-                  <ContextMenuItem onClick={() => openNewFolderDialog()}>
-                    <FolderPlusIcon className="mr-2 size-4" />
-                    New Folder
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem onClick={() => handleImport()}>
-                    <UploadIcon className="mr-2 size-4" />
-                    Import File
-                  </ContextMenuItem>
-                </ContextMenuContent>
-              </ContextMenu>
-              <DragOverlay
-                dropAnimation={null}
-                style={{ pointerEvents: "none" }}
-              >
-                {activeDrag && !fileDragOverEditor && (
-                  <div className="flex items-center gap-2 rounded-md bg-sidebar px-2 py-1 text-sm shadow-lg ring-1 ring-ring">
-                    {activeDrag.type === "folder" ? (
-                      <FolderIcon className="size-4 shrink-0" />
-                    ) : (
-                      <FileTextIcon className="size-4 shrink-0" />
-                    )}
-                    <span className="truncate">{activeDrag.name}</span>
-                  </div>
-                )}
-              </DragOverlay>
-            </DndContext>
-          )}
-        </div>
-      </CollapsibleSectionBody>
-    </div>
-  );
-
-  // ─── Render ───
-
   return (
-    <div
-      ref={sidebarRef}
-      data-workspace-assistant-mode={assistantMode}
-      className="@container/file-sidebar flex h-full flex-col bg-background text-sidebar-foreground"
-    >
-      <TrafficLightSafeHeader trafficLightInset={trafficLightInset}>
-        <div className="-ml-1 flex shrink-0 items-center gap-0.5">
-          {showHeaderActions ? (
+    <>
+      <div
+        className={cn(
+          "flex min-h-0 flex-col",
+          !collapsible && "h-full flex-1 overflow-hidden",
+          className,
+          collapsible && showTopBorder && "border-sidebar-border border-t",
+        )}
+      >
+        <SidebarSectionHeader
+          section="files"
+          wideActions
+          title="Files"
+          icon={<FolderIcon className="size-3.5" />}
+          collapsed={collapsed}
+          onToggle={collapsible ? onToggleCollapse : undefined}
+          actions={
             <>
-              <ProjectHomeButton onClick={onCloseProject} />
-              <Hint content="Hide sidebar">
+              <Hint content="Refresh">
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="size-6"
-                  onClick={onToggleSidebar}
-                  aria-label="Hide sidebar"
+                  className="size-5"
+                  aria-label="Refresh"
+                  onClick={async () => {
+                    const root = commentScope ?? projectRoot;
+                    await refreshFiles();
+                    window.dispatchEvent(
+                      new CustomEvent(PROJECT_COMMENTS_REFRESH_EVENT, {
+                        detail: { projectRoot: root },
+                      }),
+                    );
+                  }}
                 >
-                  <SidebarIcon className="size-3.5" />
+                  <RefreshCwIcon className="size-3" />
                 </Button>
               </Hint>
-              <ExternalAppSelector size="compact" />
-            </>
-          ) : null}
-        </div>
-      </TrafficLightSafeHeader>
-
-      <div className="shrink-0 py-1.5">
-        <AssistantModeSwitch
-          assistantMode={assistantMode}
-          onAssistantModeChange={onAssistantModeChange}
-        />
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <div
-          ref={filesModeStackRef}
-          data-sidebar-content-stack={
-            isSessionsModeActive ? "sessions" : "files"
-          }
-          data-sidebar-content-active="true"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
-          {showSessionsMode ? (
-            <SidebarSectionFrame
-              section="sessions"
-              inert={suppressSessionsSection}
-              className="overflow-hidden border-sidebar-border"
-              height={sectionHeights.sessions}
-              transitionDuration={sectionTransitionDuration}
-            >
-              <SessionListPanel
-                className="h-full min-h-0 overflow-hidden"
-                collapsible
-                collapsed={isSessionsCollapsed}
-                onToggleCollapse={toggleSessionsPanel}
-                active={isSessionsModeActive}
-              />
-            </SidebarSectionFrame>
-          ) : null}
-
-          <div
-            data-sidebar-section="files"
-            className={cn(
-              "relative min-h-0 transition-[height] ease-out",
-              "shrink-0",
-            )}
-            style={{
-              height: `${sectionHeights.files}px`,
-              transitionDuration: sectionTransitionDuration,
-            }}
-          >
-            {!isFilesCollapsed && !isFilesPrimary ? (
-              <Hint content="Resize Files">
-                <div
-                  className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                  onPointerDown={startFilesResize}
-                />
-              </Hint>
-            ) : null}
-            {renderFilesSection({
-              collapsible: true,
-              collapsed: isFilesCollapsed,
-              onToggleCollapse: isSessionsModeActive
-                ? toggleHandOffFilesPanel
-                : toggleFilesPanel,
-              showTopBorder: isSessionsModeActive,
-              className: isFilesCollapsed ? undefined : "h-full",
-            })}
-          </div>
-
-          <SidebarSectionFrame
-            section="outline"
-            height={sectionHeights.outline}
-            transitionDuration={sectionTransitionDuration}
-            className={cn(
-              "overflow-hidden",
-              sectionHeights.outline > 0 && "border-sidebar-border border-t",
-            )}
-            onResize={
-              !layoutOutlineCollapsed && !isOutlinePrimary
-                ? startOutlineResize
-                : undefined
-            }
-          >
-            <SidebarOutline
-              items={toc}
-              documentKey={activeFileId}
-              markdown={activeOutlineIsMarkdown}
-              currentLine={currentOutlineLine}
-              collapsed={isOutlineCollapsed}
-              onToggle={toggleOutlinePanel}
-              onNavigate={handleTocClick}
-            />
-          </SidebarSectionFrame>
-
-          <div
-            data-sidebar-section="zotero"
-            inert={suppressFilesModeSections}
-            className={cn(
-              "relative flex flex-col overflow-hidden transition-[height] ease-out",
-              sectionHeights.zotero > 0 && "border-sidebar-border border-t",
-              "shrink-0",
-            )}
-            style={{
-              height: `${sectionHeights.zotero}px`,
-              transitionDuration: sectionTransitionDuration,
-            }}
-          >
-            {!layoutZoteroCollapsed && !isZoteroPrimary && (
-              <Hint content="Resize Zotero">
-                <div
-                  className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                  onPointerDown={startZoteroResize}
-                />
-              </Hint>
-            )}
-            <SidebarSectionHeader
-              section="zotero"
-              wideActions
-              title="Zotero"
-              label={isZoteroCollapsed ? "Expand Zotero" : "Collapse Zotero"}
-              icon={
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    zoteroAuthenticated
-                      ? "bg-foreground"
-                      : "bg-muted-foreground/30",
-                  )}
-                />
-              }
-              collapsed={isZoteroCollapsed}
-              onToggle={toggleZoteroPanel}
-              actions={
-                zoteroAuthenticated && !isZoteroCollapsed ? (
-                  <>
-                    <Hint content="Refresh">
-                      <button
-                        className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          zoteroLoadCollections();
-                        }}
-                        aria-label="Refresh"
-                      >
-                        <RefreshCwIcon
-                          className={cn(
-                            "size-3.5",
-                            zoteroLoadingCollections && "animate-spin",
-                          )}
-                        />
-                      </button>
-                    </Hint>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <SettingsIcon className="size-3.5" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-44">
-                        <div className="flex items-center gap-2 px-2 py-1">
-                          <UserIcon className="size-3.5 text-muted-foreground" />
-                          <span className="truncate text-muted-foreground text-xs">
-                            {zoteroUsername}
-                          </span>
-                        </div>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem onClick={zoteroDisconnect}>
-                          <LogOutIcon className="mr-2 size-3.5" />
-                          Disconnect
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </>
-                ) : null
-              }
-            />
-            <CollapsibleSectionBody
-              expanded={!isZoteroCollapsed}
-              className="min-h-0 flex-1"
-            >
-              <div className="h-full min-h-0">
-                <div className="h-full overflow-hidden">
-                  <ZoteroPanel />
-                </div>
-              </div>
-            </CollapsibleSectionBody>
-          </div>
-
-          {!suppressSystemPromptsSection && (
-            <div
-              data-sidebar-section="system-prompts"
-              inert={suppressSystemPromptsSection}
-              className={cn(
-                "relative overflow-hidden transition-[height] ease-out",
-                "shrink-0",
-              )}
-              style={{
-                height: `${sectionHeights["system-prompts"]}px`,
-                transitionDuration: sectionTransitionDuration,
-              }}
-            >
-              {!layoutSystemPromptsCollapsed && !isSystemPromptsPrimary && (
-                <Hint content="Resize System Prompts">
-                  <div
-                    className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                    onPointerDown={startSystemPromptsResize}
-                  />
+              <DropdownMenu>
+                <Hint content="Add">
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-5"
+                      aria-label="Add"
+                    >
+                      <PlusIcon className="size-3" />
+                    </Button>
+                  </DropdownMenuTrigger>
                 </Hint>
-              )}
-              <SystemPromptsSection
-                isCollapsed={isSystemPromptsCollapsed}
-                onToggle={toggleSystemPromptsPanel}
-                fillAvailableSpace={isSystemPromptsPrimary}
-                showTopBorder={sectionHeights["system-prompts"] > 0}
-              />
-            </div>
-          )}
-        </div>
-        <CommentVisibilitySection />
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={newFileAction.run}>
+                    <FileTextIcon className="mr-2 size-4" />
+                    {newFileAction.label}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => openNewFolderDialog()}>
+                    <FolderPlusIcon className="mr-2 size-4" />
+                    New Folder
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => handleImport()}>
+                    <UploadIcon className="mr-2 size-4" />
+                    Import File
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          }
+        />
+        <CollapsibleSectionBody
+          expanded={!collapsed}
+          className={!collapsed ? "flex-1" : undefined}
+        >
+          <div
+            ref={sidebarFilesRef}
+            className="flex h-full min-h-0 flex-col overflow-hidden"
+            data-sidebar-files
+          >
+            {disableInteractiveIntegrations ? (
+              <SidebarSectionBody className="app-scrollbar min-h-0 flex-1 overflow-y-auto">
+                <SidebarFileTree
+                  tree={tree}
+                  activeFileId={activeFileId}
+                  expandedFolders={expandedFolders}
+                  onToggleFolder={toggleFolder}
+                  onSelectFile={setActiveFile}
+                  onOpenFileInBackground={
+                    useDocumentStore.getState().openFileInBackground
+                  }
+                  fileRowProps={staticFileRowProps}
+                  fileTextClassName={staticFileTextClassName}
+                  folderTextClassName={(node) =>
+                    isIgnoredFolderPath(node, gitIgnoredPaths)
+                      ? "text-muted-foreground"
+                      : undefined
+                  }
+                  renderFileBadge={renderStaticFileBadge}
+                />
+              </SidebarSectionBody>
+            ) : (
+              <DndContext
+                sensors={sensors}
+                collisionDetection={fileTreeCollisionDetection}
+                onDragCancel={() => setActiveDrag(null)}
+                onDragStart={handleDragStart}
+                onDragEnd={handleDragEnd}
+              >
+                <ContextMenu>
+                  <ContextMenuTrigger asChild>
+                    <DroppableRoot
+                      nativeDragOver={nativeDragOver === "__root__"}
+                    >
+                      {tree.map((node) => (
+                        <FileTreeNode
+                          key={node.relativePath}
+                          node={node}
+                          depth={0}
+                          activeFileId={activeFileId}
+                          expandedFolders={expandedFolders}
+                          onToggleFolder={toggleFolder}
+                          onSelectFile={(id: string) => {
+                            const parent = id.includes("/")
+                              ? id.substring(0, id.lastIndexOf("/"))
+                              : undefined;
+                            setPasteTargetFolder(parent);
+                            if (!reviewPaths)
+                              useHistoryStore.getState().stopReview();
+                            (onSelectFile ?? setActiveFile)(id);
+                          }}
+                          onNewFile={openNewFileDialog}
+                          onNewFolder={openNewFolderDialog}
+                          onImport={handleImport}
+                          onRename={openRenameDialog}
+                          onDelete={deleteFile}
+                          onDeleteFolder={deleteFolder}
+                          aiEnabled={assistantMode !== "artisan"}
+                          fileCount={files.length}
+                          gitIgnoredPaths={gitIgnoredPaths}
+                          gitConflictPaths={gitConflictPaths}
+                          gitLineStatsByPath={gitLineStatsByPath}
+                          commentCountsByPath={commentCountsByPath}
+                          pendingReviewFilePaths={pendingReviewFilePaths}
+                          unsavedLineStatsByPath={unsavedLineStatsByPath}
+                          nativeDragOver={nativeDragOver}
+                          reviewPaths={reviewPaths}
+                          writeFileId={writeFileId}
+                        />
+                      ))}
+                    </DroppableRoot>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem onClick={newFileAction.run}>
+                      <FileTextIcon className="mr-2 size-4" />
+                      {newFileAction.label}
+                    </ContextMenuItem>
+                    <ContextMenuItem onClick={() => openNewFolderDialog()}>
+                      <FolderPlusIcon className="mr-2 size-4" />
+                      New Folder
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onClick={() => handleImport()}>
+                      <UploadIcon className="mr-2 size-4" />
+                      Import File
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
+                <DragOverlay
+                  dropAnimation={null}
+                  style={{ pointerEvents: "none" }}
+                >
+                  {activeDrag && !fileDragOverEditor && (
+                    <div className="flex items-center gap-2 rounded-md bg-sidebar px-2 py-1 text-sm shadow-lg ring-1 ring-ring">
+                      {activeDrag.type === "folder" ? (
+                        <FolderIcon className="size-4 shrink-0" />
+                      ) : (
+                        <FileTextIcon className="size-4 shrink-0" />
+                      )}
+                      <span className="truncate">{activeDrag.name}</span>
+                    </div>
+                  )}
+                </DragOverlay>
+              </DndContext>
+            )}
+          </div>
+        </CollapsibleSectionBody>
       </div>
-
-      {/* Footer */}
-      <SidebarUtilityControls mode={assistantMode} />
-
       {/* File Move Confirmation Dialog */}
       <Dialog
         open={pendingFileMove !== null}
@@ -2992,7 +3060,7 @@ function SidebarDefault({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }
 
@@ -3071,6 +3139,8 @@ interface FileTreeNodeProps {
   pendingReviewFilePaths: ReadonlySet<string>;
   unsavedLineStatsByPath: Map<string, GitFileLineStats>;
   nativeDragOver?: string | null;
+  reviewPaths?: readonly string[];
+  writeFileId?: string;
 }
 
 function FileTreeNode({
@@ -3095,10 +3165,18 @@ function FileTreeNode({
   pendingReviewFilePaths,
   unsavedLineStatsByPath,
   nativeDragOver,
+  reviewPaths,
+  writeFileId,
 }: FileTreeNodeProps) {
   const isExpanded = expandedFolders.has(node.relativePath);
   const [folderAddMenuOpen, setFolderAddMenuOpen] = useState(false);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const reviewIndex = reviewPaths?.indexOf(node.relativePath) ?? -1;
+  const underReview =
+    reviewIndex >= 0 ||
+    (node.type === "folder" &&
+      reviewPaths?.some((path) => path.startsWith(`${node.relativePath}/`)));
+  const disabledReason = underReview ? "Under review" : undefined;
 
   if (node.type === "folder") {
     const isIgnored = isIgnoredFolderPath(node, gitIgnoredPaths);
@@ -3110,7 +3188,12 @@ function FileTreeNode({
         {isExpanded && node.children.length > 0 && (
           <SidebarTreeGuide depth={depth} data-folder-guide={depth} />
         )}
-        <DraggableItem id={node.relativePath} type="folder" name={node.name}>
+        <DraggableItem
+          id={node.relativePath}
+          type="folder"
+          name={node.name}
+          disabled={underReview}
+        >
           <ContextMenu>
             <ContextMenuTrigger asChild>
               <div className="group relative">
@@ -3207,6 +3290,7 @@ function FileTreeNode({
               </ContextMenuItem>
               <ContextMenuSeparator />
               <ContextMenuItem
+                disabledReason={disabledReason}
                 onClick={() => onRename(node.relativePath, node.name, "folder")}
               >
                 <PencilIcon className="mr-2 size-4" />
@@ -3215,6 +3299,7 @@ function FileTreeNode({
               <ContextMenuConfirmItem
                 label="Move to Trash"
                 icon={Trash2Icon}
+                disabledReason={disabledReason}
                 onConfirm={() => onDeleteFolder(node.relativePath)}
               />
             </ContextMenuContent>
@@ -3245,6 +3330,8 @@ function FileTreeNode({
               pendingReviewFilePaths={pendingReviewFilePaths}
               unsavedLineStatsByPath={unsavedLineStatsByPath}
               nativeDragOver={nativeDragOver}
+              reviewPaths={reviewPaths}
+              writeFileId={writeFileId}
             />
           ))}
       </DroppableFolder>
@@ -3264,7 +3351,12 @@ function FileTreeNode({
     normalizeGitPath(file.relativePath),
   );
   return (
-    <DraggableItem id={file.relativePath} type="file" name={node.name}>
+    <DraggableItem
+      id={file.relativePath}
+      type="file"
+      name={node.name}
+      disabled={underReview}
+    >
       <ContextMenu
         onOpenChange={() => {
           setChatMenuOpen(false);
@@ -3276,7 +3368,7 @@ function FileTreeNode({
               ? "Unresolved Git conflict"
               : isPendingAIReview
                 ? "Awaiting AI review"
-                : undefined
+                : disabledReason
           }
         >
           <ContextMenuTrigger asChild>
@@ -3284,11 +3376,17 @@ function FileTreeNode({
               data-sidebar-file-id={encodeURIComponent(file.id)}
               data-middle-click-tab
               aria-label={node.name}
+              aria-current={
+                reviewPaths &&
+                (file.id === activeFileId || file.id === writeFileId)
+                  ? "true"
+                  : undefined
+              }
               data-pending-ai-review={isPendingAIReview ? "true" : undefined}
               data-git-conflicted={isConflicted ? "true" : undefined}
               className={cn(
                 "py-1.5",
-                file.id === activeFileId
+                file.id === activeFileId || file.id === writeFileId
                   ? isConflicted
                     ? CONFLICT_SELECTED_CLASS
                     : isPendingAIReview
@@ -3298,6 +3396,11 @@ function FileTreeNode({
               )}
               trailing={
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {reviewIndex >= 0 && (
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      {reviewIndex === 0 ? "Main" : reviewIndex + 1}
+                    </span>
+                  )}
                   <FileStatus
                     fileId={file.id}
                     commentCounts={commentCountsByPath.get(file.relativePath)}
@@ -3326,10 +3429,7 @@ function FileTreeNode({
                 </div>
               }
               depth={depth}
-              onClick={() => {
-                useHistoryStore.getState().stopReview();
-                onSelectFile(file.id);
-              }}
+              onClick={() => onSelectFile(file.id)}
               onAuxClick={(event) => {
                 if (event.button !== 1) return;
                 event.preventDefault();
@@ -3384,8 +3484,10 @@ function FileTreeNode({
             aiEnabled={aiEnabled}
             chatMenuOpen={chatMenuOpen}
             onChatMenuOpenChange={setChatMenuOpen}
+            allowEditorPopOut={!reviewPaths}
           >
             <ContextMenuItem
+              disabledReason={disabledReason}
               onClick={() => onRename(file.id, file.name, "file")}
             >
               <PencilIcon className="mr-2 size-4" />
@@ -3396,6 +3498,7 @@ function FileTreeNode({
               icon={Trash2Icon}
               onConfirm={() => onDelete(file.id)}
               disabled={fileCount <= 1}
+              disabledReason={disabledReason}
             />
           </SidebarFileContextActions>
         </ContextMenuContent>
@@ -3410,15 +3513,18 @@ function DraggableItem({
   id,
   type,
   name,
+  disabled,
   children,
 }: {
   id: string;
   type: "file" | "folder";
   name: string;
+  disabled?: boolean;
   children: React.ReactNode;
 }) {
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id,
+    disabled,
     data: { type, name },
   });
 
@@ -3447,7 +3553,13 @@ function DraggableItem({
   );
 }
 
-function CommentVisibilitySection() {
+export function CommentVisibilitySection({
+  commentScope,
+  hidePreviewToggle,
+}: {
+  commentScope?: string;
+  hidePreviewToggle?: boolean;
+} = {}) {
   const [collapsed, setCollapsed] = useState(true);
   const displayComments = useSettingsStore((s) => s.displayComments);
   const showPdfComments = useSettingsStore((s) => s.showPdfComments);
@@ -3463,6 +3575,7 @@ function CommentVisibilitySection() {
   });
   const previewComments = useAppAction({
     id: "toggle-preview-comments",
+    visible: !hidePreviewToggle,
     label: "Show in preview",
     type: "checkbox",
     checked: showPdfComments,
@@ -3495,14 +3608,16 @@ function CommentVisibilitySection() {
           checked={enableComments.checked}
           onCheckedChange={enableComments.run}
         />
-        <PromptSourceToggle
-          label={previewComments.label}
-          Icon={PdfFileIcon}
-          checked={previewComments.checked}
-          disabled={!previewComments.enabled}
-          onCheckedChange={previewComments.run}
-        />
-        <CommentDeleteButtons />
+        {!hidePreviewToggle && (
+          <PromptSourceToggle
+            label={previewComments.label}
+            Icon={PdfFileIcon}
+            checked={previewComments.checked}
+            disabled={!previewComments.enabled}
+            onCheckedChange={previewComments.run}
+          />
+        )}
+        <CommentDeleteButtons commentScope={commentScope} />
       </SidebarSectionBody>
     </section>
   );

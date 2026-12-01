@@ -179,6 +179,7 @@ export function ReviewerWorkflowNavigation({
               <div className={cn("relative", locked && "cursor-not-allowed")}>
                 <SidebarRow
                   className={cn(
+                    "py-1.5",
                     locked && "pointer-events-none",
                     selected &&
                       step.id !== "assessment" &&
@@ -226,7 +227,7 @@ export function ReviewerWorkflowNavigation({
                     aria-expanded={isExpanded}
                     aria-controls={childrenId}
                     disabled={disabled}
-                    className="absolute top-1.5 left-2 flex size-4 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:cursor-not-allowed"
+                    className="absolute top-1/2 left-2 flex size-4 -translate-y-1/2 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:cursor-not-allowed"
                     onClick={() =>
                       setExpanded((previous) => ({
                         ...previous,
@@ -257,6 +258,7 @@ export function ReviewerWorkflowNavigation({
                           : undefined
                       }
                       className={cn(
+                        "py-1.5",
                         selected &&
                           controller.outputKind === section.id &&
                           "bg-sidebar-accent text-sidebar-accent-foreground",
@@ -268,7 +270,7 @@ export function ReviewerWorkflowNavigation({
                       }
                     >
                       <SidebarRowIcon>
-                        <ListIcon className="size-3.5" />
+                        <ListIcon className="size-4" />
                       </SidebarRowIcon>
                       <span className="min-w-0 flex-1 truncate">
                         {section.label}
@@ -291,6 +293,7 @@ export function ReviewerWorkflowNavigation({
                           : undefined
                       }
                       className={cn(
+                        "py-1.5",
                         selected &&
                           controller.assessmentSection === section.id &&
                           "bg-sidebar-accent text-sidebar-accent-foreground",
@@ -308,7 +311,7 @@ export function ReviewerWorkflowNavigation({
                             score.dimensionId === section.id &&
                             score.value !== null,
                         ) ? (
-                          <CheckIcon className="size-3.5" />
+                          <CheckIcon className="size-4" />
                         ) : (
                           <span className="text-[11px] tabular-nums">
                             {sectionIndex + 1}

@@ -3,6 +3,7 @@ import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 import { getContextMenuCoordinator } from "@/lib/context-menu-coordinator";
+import { Hint } from "@/components/ui/tooltip";
 
 const ContextMenuOpenContext = React.createContext(false);
 
@@ -95,22 +96,34 @@ function ContextMenuItem({
   className,
   inset,
   variant = "default",
+  disabled,
+  disabledReason,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
   inset?: boolean;
   variant?: "default" | "destructive";
+  disabledReason?: string;
 }) {
-  return (
+  const item = (
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
       data-inset={inset}
       data-variant={variant}
+      disabled={disabled || !!disabledReason}
+      aria-description={disabledReason}
       className={cn(
         "data-[variant=destructive]:*:[svg]:!text-destructive relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[disabled]:opacity-50 data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
         className,
       )}
       {...props}
     />
+  );
+  return disabledReason ? (
+    <Hint content={disabledReason}>
+      <div>{item}</div>
+    </Hint>
+  ) : (
+    item
   );
 }
 
@@ -120,20 +133,22 @@ function ContextMenuConfirmItem({
   icon: Icon,
   tone = "destructive",
   disabled,
+  disabledReason,
   onConfirm,
 }: {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   tone?: "destructive" | "neutral";
   disabled?: boolean;
+  disabledReason?: string;
   onConfirm: () => void;
 }) {
   const [confirming, setConfirming] = React.useState(false);
   const open = React.useContext(ContextMenuOpenContext);
   React.useEffect(() => {
     // Content remains mounted during its exit animation; reset on close too.
-    if (!open || disabled) setConfirming(false);
-  }, [open, disabled]);
+    if (!open || disabled || disabledReason) setConfirming(false);
+  }, [open, disabled, disabledReason]);
   return (
     <ContextMenuItem
       variant={tone === "destructive" ? "destructive" : "default"}
@@ -143,6 +158,7 @@ function ContextMenuConfirmItem({
       aria-label={confirming ? "Confirm" : label}
       textValue={confirming ? "Confirm" : label}
       disabled={disabled}
+      disabledReason={disabledReason}
       onSelect={(event) => {
         if (!confirming) {
           event.preventDefault();

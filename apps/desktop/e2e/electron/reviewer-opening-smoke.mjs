@@ -27,6 +27,10 @@ await fs.copyFile(
   path.join(source, "paper.pdf"),
   path.join(source, "supplement.pdf"),
 );
+await fs.copyFile(
+  path.join(source, "paper.pdf"),
+  path.join(source, "reference.pdf"),
+);
 await fs.writeFile(path.join(source, "notes.md"), "# Supporting notes\n");
 const original = await fs.readFile(path.join(source, "paper.pdf"));
 // An existing installation has no role field and already owns durable data.
@@ -116,6 +120,61 @@ async function paperVisible(page, name = "paper.pdf") {
     .getByRole("combobox", { name: "Viewed file", exact: true })
     .getByText(name, { exact: true })
     .waitFor({ state: "visible" });
+}
+const filesSection = (page) => page.locator('[data-sidebar-section="files"]');
+const treeItem = (page, kind, file) =>
+  filesSection(page).locator(
+    `[data-sidebar-${kind}-id="${encodeURIComponent(file)}"]`,
+  );
+async function newTreeItem(page, kind, name) {
+  await filesSection(page)
+    .getByRole("button", { name: "Add", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: `New ${kind}`, exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", { name: `New ${kind}` });
+  await dialog.getByRole("textbox").fill(name);
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  return dialog;
+}
+async function assertCollision(page) {
+  const before = await fs.readFile(path.join(source, "notes.md"));
+  const dialog = await newTreeItem(page, "File", "notes.md");
+  await expect(
+    dialog.getByText("A file or folder with this name already exists"),
+  ).toBeVisible();
+  assert.deepEqual(await fs.readFile(path.join(source, "notes.md")), before);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+}
+async function renameTreeItem(page, item, name) {
+  await item.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /Rename/ });
+  await dialog.getByRole("textbox").fill(name);
+  await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+}
+async function dragTreeItem(page, from, to) {
+  await from.click({ trial: true });
+  await to.click({ trial: true });
+  const source = await from.boundingBox();
+  const target = await to.boundingBox();
+  await page.mouse.move(source.x + 60, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(source.x + 70, source.y + source.height / 2, {
+    steps: 3,
+  });
+  await page.mouse.move(target.x + 65, target.y + target.height / 2, {
+    steps: 15,
+  });
+  await page.mouse.up();
+}
+async function trashTreeItem(page, item) {
+  await item.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+  await page.getByRole("menuitem", { name: "Confirm", exact: true }).click();
+  await item.waitFor({ state: "detached" });
 }
 try {
   let main = await launch();
@@ -645,6 +704,7 @@ try {
   });
   await authorHomeControl.waitFor({ state: "visible" });
   assert.deepEqual(await authorHomeControl.boundingBox(), reviewerHome);
+  await assertCollision(main);
   await authorHomeControl.click();
   await main
     .getByTestId("welcome-new-project-trigger")
@@ -873,15 +933,107 @@ try {
     window.catalex.invoke("__register_reviewer_context", { projectRoot: "/" }),
   );
   assert.match(String(denied.error), /Unknown desktop operation/);
-  const sourceWrite = await reviewer.evaluate(
-    (source) =>
+  const outsideWrite = await reviewer.evaluate(
+    (outside) =>
       window.catalex.invoke("desktop:fs:writeTextFile", {
-        path: `${source}/notes.md`,
+        path: outside,
         contents: "overwrite",
       }),
-    source,
+    path.join(profile, "outside-project.txt"),
   );
-  assert.match(String(sourceWrite.error), /read-only/);
+  assert.match(String(outsideWrite.error), /registered Reviewer project/);
+  await assertCollision(reviewer);
+  const exclusiveCreate = await reviewer.evaluate(
+    (file) =>
+      window.catalex.invoke("desktop:fs:writeTextFile", {
+        path: file,
+        contents: "overwrite",
+        options: { exclusive: true },
+      }),
+    path.join(canonicalRoot, "notes.md"),
+  );
+  assert.match(String(exclusiveCreate.error), /already exists/);
+  assert.equal(
+    await fs.readFile(path.join(source, "notes.md"), "utf8"),
+    "# Supporting notes\n",
+  );
+
+  await (await newTreeItem(reviewer, "Folder", "scratch")).waitFor({
+    state: "hidden",
+  });
+  await fs.access(path.join(source, "scratch"));
+  await renameTreeItem(
+    reviewer,
+    treeItem(reviewer, "folder", "scratch"),
+    "archive",
+  );
+  await fs.access(path.join(source, "archive"));
+  await (await newTreeItem(reviewer, "Folder", "drafts")).waitFor({
+    state: "hidden",
+  });
+  await (await newTreeItem(reviewer, "File", "idea.md")).waitFor({
+    state: "hidden",
+  });
+  assert.equal(await fs.readFile(path.join(source, "idea.md"), "utf8"), "");
+  await renameTreeItem(
+    reviewer,
+    treeItem(reviewer, "file", "idea.md"),
+    "draft.md",
+  );
+  await fs.access(path.join(source, "draft.md"));
+  await dragTreeItem(
+    reviewer,
+    treeItem(reviewer, "file", "draft.md"),
+    treeItem(reviewer, "folder", "drafts"),
+  );
+  await reviewer
+    .getByRole("dialog")
+    .getByRole("button", { name: "Move", exact: true })
+    .click();
+  await expect(treeItem(reviewer, "file", "drafts/draft.md")).toBeVisible();
+  await fs.access(path.join(source, "drafts", "draft.md"));
+  await dragTreeItem(
+    reviewer,
+    treeItem(reviewer, "folder", "drafts"),
+    treeItem(reviewer, "folder", "archive"),
+  );
+  const movedFolder = treeItem(reviewer, "folder", "archive/drafts");
+  await expect(movedFolder).toBeVisible();
+  await fs.access(path.join(source, "archive", "drafts", "draft.md"));
+  await trashTreeItem(reviewer, treeItem(reviewer, "folder", "archive"));
+  await assert.rejects(fs.access(path.join(source, "archive")), {
+    code: "ENOENT",
+  });
+
+  const reference = treeItem(reviewer, "file", "reference.pdf");
+  await reference.click();
+  await expect(reference).toHaveAttribute("aria-current", "true");
+  await expect(treeItem(reviewer, "file", "paper.pdf")).not.toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(
+    reviewer
+      .locator("[data-editor-file-tab-list]")
+      .getByRole("button", { name: "reference.pdf", exact: true }),
+  ).toBeVisible();
+  await renameTreeItem(reviewer, reference, "renamed-reference.pdf");
+  const renamedReference = treeItem(reviewer, "file", "renamed-reference.pdf");
+  await expect(renamedReference).toHaveAttribute("aria-current", "true");
+  await expect(
+    reviewer
+      .locator("[data-editor-file-tab-list]")
+      .getByRole("button", { name: "renamed-reference.pdf", exact: true }),
+  ).toBeVisible();
+  await fs.access(path.join(source, "renamed-reference.pdf"));
+  await trashTreeItem(reviewer, renamedReference);
+  await assert.rejects(fs.access(path.join(source, "renamed-reference.pdf")), {
+    code: "ENOENT",
+  });
+  await expect(treeItem(reviewer, "file", "paper.pdf")).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
   const notesPath = path.join(source, "notes.md");
   assert.equal(canonicalRoot, await fs.realpath(source));
   const writingPane = () =>

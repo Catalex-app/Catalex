@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Use the same editable Files sidebar in Author and Reviewer. Reviewer can create, rename, move and trash items, with reviewed PDFs and their parent folders protected in the tree. Reviewer also uses the shared Comments section and standard-height Guided stage rows.
+
 - Edit and save your own project files in Reviewer Freeform. Use Author’s agent permissions and draft review with Claude, Codex and Pi. Changes to files under review always require a manual decision, even with Auto-apply enabled.
 
 - Read a paper and keep your review file open beside it in Reviewer. Paper, Split, and Review remember their setting per project. Both modes offer Mini and Half chat on the writing side.
