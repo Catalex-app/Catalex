@@ -106,6 +106,13 @@ for (const theme of ["light", "dark"] as const) {
       "Research notes",
     );
     const open = await captureFrame(page, 65);
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-project-navigation",
+      "open",
+    );
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-project-navigation-mirrored",
+    );
     const outgoingRows = await page.evaluate(() =>
       [0, 1, 2].map((index) => {
         const style = getComputedStyle(
@@ -128,7 +135,7 @@ for (const theme of ["light", "dark"] as const) {
     expect([open.oldScale, open.newScale]).toEqual([1, 1]);
     expect([open.oldY, open.newY]).toEqual([0, 0]);
     expect(open.oldX).toBe(0);
-    expect(open.newX).toBeLessThan(0);
+    expect(open.newX).toBe(-28);
     expect(open.oldOpacity).toBeGreaterThan(0.5);
     expect(outgoingRows.every((row) => row.opacity > 0.5)).toBe(true);
     expect(open.newOpacity).toBe(0);
@@ -249,6 +256,89 @@ for (const theme of ["light", "dark"] as const) {
     ).toEqual(["open", "close"]);
   });
 }
+
+test("mirrors the Reviewer workspace handoff in both directions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1120, height: 780 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await prepare(page, true);
+  await page.evaluate(async () => {
+    const { useProjectStore } = await import(
+      "/src/renderer/stores/project-store.ts"
+    );
+    const { browserHarness } = await import(
+      "/src/renderer/lib/desktop/bridge.ts"
+    );
+    const { createReviewerWorkflowFixture } = await import(
+      "/src/renderer/dev/harnesses/reviewer-workflow-fixture.ts"
+    );
+    const fixture = createReviewerWorkflowFixture();
+    const { reviewerProjectId, reviewId } = fixture.load();
+    const harness = browserHarness()!;
+    const invoke = harness.invoke;
+    const { path } = useProjectStore.getState().recentProjects[0];
+    const response = await fetch("/examples/paper-standard/main.pdf");
+    const pdf = new Uint8Array(await response.arrayBuffer());
+    useProjectStore.getState().addRecentProject(path, "reviewer");
+    harness.invoke = async (command, args, options) => {
+      if (command === "reviewer_workflow_load") return fixture.load();
+      if (
+        command === "plugin:fs|read_file" &&
+        (args as { path: string }).path === `${path}/paper.pdf`
+      )
+        return pdf;
+      if (command === "desktop:reviewer:context") {
+        return {
+          projectRoot: path,
+          project: {
+            id: reviewerProjectId,
+            role: "reviewer",
+            review: {
+              version: 1,
+              id: reviewId,
+              reviewerProjectId,
+              revision: 0,
+              mainPdf: "paper.pdf",
+              files: ["paper.pdf"],
+            },
+          },
+        };
+      }
+      return invoke(command, args, options);
+    };
+  });
+  const root = page.locator("html");
+  const marker = "data-project-navigation-mirrored";
+  const row = page.locator('[data-project-role="reviewer"]');
+  await row.getByRole("button", { name: /^Research notes/ }).click();
+  await expect(page.getByTestId("reviewer-project")).toBeVisible();
+  expect((await captureFrame(page, 65)).newX).toBe(28);
+  await expect(root).toHaveAttribute("data-project-navigation", "open");
+  await expect(root).toHaveAttribute(marker, "");
+  const entering = await captureFrame(page, 245);
+  expect(entering.newX).toBeGreaterThan(0);
+  expect(entering.newOpacity).toBeGreaterThan(0);
+  await page.screenshot({
+    path: "../../output/playwright/project-handoff-reviewer-open.png",
+  });
+  await finishTransition(page);
+  await expect(root).not.toHaveAttribute(marker);
+
+  await page
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await expect(page.getByTestId("welcome-layout")).toBeVisible();
+  expect((await captureFrame(page, 190)).oldX).toBe(28);
+  await expect(root).toHaveAttribute("data-project-navigation", "close");
+  await expect(root).toHaveAttribute(marker, "");
+  await captureFrame(page, 280);
+  await page.screenshot({
+    path: "../../output/playwright/project-handoff-reviewer-close.png",
+  });
+  await finishTransition(page);
+  await expect(root).not.toHaveAttribute(marker);
+});
 
 test("reduced motion and missing browser support keep navigation immediate", async ({
   page,

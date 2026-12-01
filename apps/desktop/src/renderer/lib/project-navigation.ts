@@ -105,6 +105,7 @@ export async function updateProjectScreen(
   }
 
   const root = document.documentElement;
+  const travelSign = role === "reviewer" ? -1 : 1;
   const restores: (() => void)[] = [];
   let rows: ProjectRow[] = [];
   const captureRows = () => {
@@ -127,6 +128,7 @@ export async function updateProjectScreen(
   };
   if (direction === "open") captureRows();
   root.dataset.projectNavigation = direction;
+  if (travelSign < 0) root.dataset.projectNavigationMirrored = "";
   let transition: ViewTransition;
   try {
     transition = document.startViewTransition(() => {
@@ -137,6 +139,7 @@ export async function updateProjectScreen(
   } catch {
     restores.forEach((restore) => restore());
     delete root.dataset.projectNavigation;
+    delete root.dataset.projectNavigationMirrored;
     update();
     return;
   }
@@ -148,6 +151,7 @@ export async function updateProjectScreen(
     if (activeTransition !== transition) return;
     activeTransition = null;
     delete root.dataset.projectNavigation;
+    delete root.dataset.projectNavigationMirrored;
   };
   void transition.ready
     .then(() => {
@@ -155,7 +159,7 @@ export async function updateProjectScreen(
         const following = Math.max(0, rank - 1);
         const opening = direction === "open";
         const pseudo = `::view-transition-${opening ? "old" : "new"}(${name})`;
-        const travel = rank === 0 ? 20 : rank === 1 ? 8 : 5;
+        const travel = (rank === 0 ? 20 : rank === 1 ? 8 : 5) * travelSign;
         const returnDelay = rank === 0 ? 190 : 235 + following * 8;
         // Reveal the rows before most of their travel, keeping a 45 ms lead
         // for the closed project. Movement starts 20 ms after the fade.

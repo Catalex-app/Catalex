@@ -1,6 +1,7 @@
 /* Capture the main screen and recent-project rows, leaving dialogs independent. */
 [data-project-screen] { view-transition-name: project-screen; }
 html[data-project-navigation] { view-transition-name: none; }
+html[data-project-navigation-mirrored] { --project-navigation-travel-sign: -1; }
 html[data-project-navigation]::view-transition { overflow: clip; }
 html[data-project-navigation]::view-transition-group(project-screen) {
   animation-duration: 430ms;
@@ -37,7 +38,7 @@ html[data-project-navigation]::view-transition-new(*.project-row) {
 [data-project-opening="true"] [data-project-opening-label] { display: inline; }
 [data-project-opening="true"] [data-project-opened-at] { display: none; }
 @keyframes project-handoff-enter-right {
-  from { transform: translateX(-28px); opacity: 0; }
+  from { transform: translateX(calc(-28px * var(--project-navigation-travel-sign, 1))); opacity: 0; }
   to { transform: none; opacity: 1; }
 }
 @keyframes project-handoff-fade-out { from { opacity: 1; } to { opacity: 0; } }
