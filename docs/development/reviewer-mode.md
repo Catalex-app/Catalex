@@ -235,8 +235,8 @@ on the right. Mini and Half chat remain on the right and hide in Paper view.
 
 Guided and Freeform use separate write panels. Switching modes closes the
 outgoing drawer when present and moves the write panels with the shared pane
-animation. When its pane settles, the incoming drawer rises 40 px and fades in
-over 280 ms, then the composer enters. Author uses the same drawer entrance and
+animation. When its pane settles, the incoming drawer fades in place over
+240 ms, then the composer enters. Author uses the same drawer entrance and
 waits for its anchor to settle when switching from Artisan to Duet. The sidebar
 changes at the mode commit. The reading pane stays fixed in Split and keeps its
 width across the switch. Paper view and reduced motion commit immediately.

@@ -654,13 +654,11 @@ textarea[data-mini-text-fade] {
   }
 }
 
-@keyframes drawer-rise-reveal {
+@keyframes drawer-opacity-reveal {
   from {
-    transform: translateY(40px);
     opacity: 0;
   }
   to {
-    transform: none;
     opacity: 1;
   }
 }

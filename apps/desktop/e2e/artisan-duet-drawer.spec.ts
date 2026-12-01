@@ -21,7 +21,7 @@ async function enterDuet(page: Page) {
     const events: string[] = [];
     const recordReveal = (event: AnimationEvent) => {
       if (
-        event.animationName === "drawer-rise-reveal" &&
+        event.animationName === "drawer-opacity-reveal" &&
         event.target instanceof Element &&
         event.target.matches("[data-chat-drawer-panel]")
       ) {
@@ -53,19 +53,16 @@ async function enterDuet(page: Page) {
         const panel = document.querySelector<HTMLElement>(
           "[data-chat-drawer-panel]",
         );
-        const composer = panel?.querySelector<HTMLElement>(
-          "[data-chat-composer-shell]",
-        );
-        if (!panel || !composer) continue;
-        const rise = panel
+        if (!panel) continue;
+        const fade = panel
           .getAnimations()
           .find(
             (animation) =>
               animation instanceof CSSAnimation &&
-              animation.animationName === "drawer-rise-reveal",
+              animation.animationName === "drawer-opacity-reveal",
           );
         revealStarted ||= Boolean(
-          rise && !rise.pending && rise.startTime !== null,
+          fade && !fade.pending && fade.startTime !== null,
         );
         if (!revealStarted) {
           const painted = [panel, ...panel.querySelectorAll("*")].find(
@@ -77,18 +74,22 @@ async function enterDuet(page: Page) {
           );
           preRevealPaint.push(painted?.outerHTML.slice(0, 140) ?? null);
         }
+        const composer = panel.querySelector<HTMLElement>(
+          "[data-chat-composer-shell]",
+        );
         const style = getComputedStyle(panel);
-        if (style.visibility === "hidden") continue;
         const { top, bottom } = panel.getBoundingClientRect();
         const sample = {
           top,
           bottom,
           opacity: Number(style.opacity),
-          drawerY: new DOMMatrixReadOnly(style.transform).m42,
-          reveal: Boolean(rise),
-          composerY: new DOMMatrixReadOnly(getComputedStyle(composer).transform)
-            .m42,
-          phase: composer.dataset.composerTransferPhase,
+          drawerVisible: style.visibility !== "hidden",
+          drawerStationary: new DOMMatrixReadOnly(style.transform).isIdentity,
+          reveal: Boolean(fade),
+          composerY: composer
+            ? new DOMMatrixReadOnly(getComputedStyle(composer).transform).m42
+            : 0,
+          phase: composer?.dataset.composerTransferPhase,
         };
         samples.push(sample);
         if (sample.phase === "idle") return { samples, events, preRevealPaint };
@@ -104,7 +105,7 @@ async function enterDuet(page: Page) {
   });
 }
 
-function assertRise({
+function assertFade({
   samples,
   events,
   preRevealPaint,
@@ -115,22 +116,20 @@ function assertRise({
   ).toBeGreaterThan(0);
   expect(
     preRevealPaint.filter(Boolean),
-    "drawer paint before the rise",
+    "drawer paint before the fade",
   ).toEqual([]);
-  const visible = samples.find(({ opacity }) => opacity > 0)!;
-  expect(visible.reveal).toBe(true);
-  expect(visible.drawerY).toBeGreaterThan(0);
+  const visible = samples.find(({ reveal, opacity }) => reveal && opacity > 0)!;
   expect(visible.opacity).toBeLessThan(1);
   expect(visible.phase).toBe("drawer_enter_prep");
   expect(events).toEqual(["animationend", "composer-start"]);
   const last = samples.at(-1)!;
   expect(last.opacity).toBe(1);
-  expect(last.drawerY).toBe(0);
   expect(last.composerY).toBe(0);
-  for (const { top, bottom, drawerY, reveal } of samples) {
+  for (const { top, bottom, drawerStationary, reveal } of samples) {
+    expect(drawerStationary).toBe(true);
     if (!reveal) continue;
-    expect(top - drawerY).toBeCloseTo(last.top, 0);
-    expect(bottom - drawerY).toBeCloseTo(last.bottom, 0);
+    expect(top).toBeCloseTo(last.top, 0);
+    expect(bottom).toBeCloseTo(last.bottom, 0);
   }
 }
 
@@ -140,11 +139,11 @@ for (const viewport of [
   mediumViewport,
   { width: 1440, height: 900 },
 ]) {
-  test(`Artisan to Duet rises before the composer at ${viewport.width}x${viewport.height}`, async ({
+  test(`Artisan to Duet fades in place before the composer at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
     await openArtisan(page, viewport);
-    assertRise(await enterDuet(page));
+    assertFade(await enterDuet(page));
   });
 }
 
@@ -155,7 +154,7 @@ test("Artisan to Duet finishes the reveal at 4x CPU throttle", async ({
   const session = await page.context().newCDPSession(page);
   try {
     await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-    assertRise(await enterDuet(page));
+    assertFade(await enterDuet(page));
   } finally {
     await session.send("Emulation.setCPUThrottlingRate", { rate: 1 });
     await session.detach();
@@ -167,10 +166,16 @@ test("Artisan to Duet skips movement with reduced motion", async ({ page }) => {
   await openArtisan(page, mediumViewport);
   const { samples, events } = await enterDuet(page);
   expect(events).toEqual([]);
-  for (const { drawerY, composerY, opacity, reveal } of samples) {
-    expect(drawerY).toBe(0);
-    expect(composerY).toBe(0);
+  for (const {
+    drawerStationary,
+    drawerVisible,
+    composerY,
+    opacity,
+    reveal,
+  } of samples) {
+    expect(drawerStationary).toBe(true);
     expect(opacity).toBe(1);
     expect(reveal).toBe(false);
+    if (drawerVisible) expect(composerY).toBe(0);
   }
 });
