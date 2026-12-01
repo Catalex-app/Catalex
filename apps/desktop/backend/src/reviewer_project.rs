@@ -5,7 +5,7 @@
 use crate::project_storage::resolve_project_storage;
 use crate::{
     host::ServiceContext,
-    project_storage::{resolve_project_storage_for_role, ProjectRole},
+    project_storage::{resolve_project_storage_for_role, ProjectRole, ProjectStoragePaths},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -56,10 +56,8 @@ pub struct ReviewerProject {
 }
 
 struct ReviewerStorage {
-    root: PathBuf,
     source: PathBuf,
-    project_id: String,
-    cache: PathBuf,
+    paths: ProjectStoragePaths,
 }
 
 #[derive(Serialize)]
@@ -70,7 +68,7 @@ pub struct ReviewerContext {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     #[serde(skip)]
-    pub(crate) sessions_dir: PathBuf,
+    pub(crate) project_paths: ProjectStoragePaths,
 }
 
 /// Called during host-only window registration, never to select a context from
@@ -85,17 +83,17 @@ pub fn reviewer_context(
     let storage = ReviewerStorage::resolve(&app, &project_root)?;
     let project = storage.open()?;
     let data_dir = storage
-        .root
+        .paths.data_dir
         .join("reviews")
         .join(&project.review.id)
         .join("runtime-data");
-    let cache_dir = storage.cache.join("reviews").join(&project.review.id);
+    let cache_dir = storage.paths.cache_dir.join("reviews").join(&project.review.id);
     Ok(ReviewerContext {
         project,
         project_root: storage.source,
         data_dir,
         cache_dir,
-        sessions_dir: storage.root.join("sessions"),
+        project_paths: storage.paths,
     })
 }
 
@@ -103,27 +101,22 @@ impl ReviewerStorage {
     fn resolve(app: &ServiceContext, project_root: &str) -> Result<Self, String> {
         let source = fs::canonicalize(project_root).map_err(|e| e.to_string())?;
         let paths = resolve_project_storage_for_role(app, project_root, ProjectRole::Reviewer)?;
-        Ok(Self {
-            root: paths.data_dir,
-            source,
-            project_id: paths.project_id,
-            cache: paths.cache_dir,
-        })
+        Ok(Self { source, paths })
     }
 
     fn review_path(&self, id: &str) -> Result<PathBuf, String> {
         uuid::Uuid::parse_str(id).map_err(|_| "Invalid review ID".to_string())?;
-        Ok(self.root.join("reviews").join(id).join("review.json"))
+        Ok(self.paths.data_dir.join("reviews").join(id).join("review.json"))
     }
 
     fn open(&self) -> Result<ReviewerProject, String> {
-        let manifest_path = self.root.join("reviewer.json");
+        let manifest_path = self.paths.data_dir.join("reviewer.json");
         let manifest = match read_json::<ReviewerManifest>(&manifest_path) {
             Ok(Some(manifest)) => manifest,
             Ok(None) => {
                 let manifest = ReviewerManifest {
                     version: VERSION,
-                    id: self.project_id.clone(),
+                    id: self.paths.project_id.clone(),
                     source_project_id: None,
                     default_review_id: uuid::Uuid::new_v4().to_string(),
                 };
@@ -148,7 +141,7 @@ impl ReviewerStorage {
         }
         uuid::Uuid::parse_str(&manifest.id)
             .map_err(|_| "Invalid reviewer project ID".to_string())?;
-        if manifest.id != self.project_id {
+        if manifest.id != self.paths.project_id {
             return Err("Reviewer identity does not match its registered project".into());
         }
         let mut review =
@@ -663,7 +656,7 @@ mod tests {
         assert!(open_reviewer_project(context.clone(), root.clone())
             .unwrap_err()
             .contains("missing"));
-        let manifest = storage.root.join("reviewer.json");
+        let manifest = storage.paths.data_dir.join("reviewer.json");
         fs::write(&manifest, b"bad manifest").unwrap();
         assert!(open_reviewer_project(context, root).is_err());
         assert_eq!(fs::read(manifest).unwrap(), b"bad manifest");

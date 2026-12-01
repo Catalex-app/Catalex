@@ -253,6 +253,7 @@ mod tests {
         let project = project.to_string_lossy().to_string();
         let app = std::sync::Arc::new(crate::host::ServiceState {
             reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             resource_dir: temp.path().join("resources"),

@@ -374,6 +374,13 @@ export function prepareProjectExit(
   return leaving;
 }
 
+async function flushSourceFiles() {
+  const doc = useDocumentStore.getState();
+  // Review buffers are persisted separately; writing them to source would accept the draft.
+  if (!doc.agentWorkspaceRoot)
+    await doc.saveAllFiles({ requireClean: true, deferCommentSync: true });
+}
+
 async function pauseAndSave(options: {
   skipCommentWrites?: boolean;
   waitForComments?: (saving: Promise<void>) => Promise<void>;
@@ -387,7 +394,10 @@ async function pauseAndSave(options: {
         "./reviewer-workflow"
       );
       await flushReviewerWorkflowWrites();
-      if (chat.chatProjectRole !== "reviewer") return;
+      if (chat.chatProjectRole !== "reviewer") {
+        await flushSourceFiles();
+        return;
+      }
     }
     await Promise.all(chat.tabs.map((tab) => chat.pauseExecution(tab.id)));
     const deadline = Date.now() + 20_000;
@@ -421,9 +431,7 @@ async function pauseAndSave(options: {
     }
     if (!isReviewer) useAgentReviewQueueStore.getState().captureEdits();
     const doc = useDocumentStore.getState();
-    // Review buffers are persisted separately; writing them to source would accept the draft.
-    if (!isReviewer && !doc.agentWorkspaceRoot)
-      await doc.saveAllFiles({ requireClean: true, deferCommentSync: true });
+    await flushSourceFiles();
     await Promise.all(
       useAgentChatStore
         .getState()

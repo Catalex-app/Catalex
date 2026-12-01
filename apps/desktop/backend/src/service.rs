@@ -1066,9 +1066,9 @@ pub async fn run() -> Result<(), String> {
                     Err(error) => Err(error.to_string()),
                 }.map(|scope| {
                     reviewer_sources.insert(request.window_id.clone(), scope.project_root.clone());
-                    reviewer_services.insert(request.window_id.clone(), ServiceState::with_reviewer_chat_storage(
+                    reviewer_services.insert(request.window_id.clone(), ServiceState::with_bound_project(
                         scope.data_dir.clone(), scope.cache_dir.clone(), service.resource_dir.clone(),
-                        Some((scope.project_root.clone(), scope.project.id.clone(), scope.sessions_dir.clone()))));
+                        Some((scope.project_root.clone(), scope.project_paths.clone()))));
                     scope
                 })
             };

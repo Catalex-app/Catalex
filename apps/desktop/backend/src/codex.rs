@@ -2774,6 +2774,7 @@ mod tests {
         let root = directory.path().to_str().unwrap().to_string();
         let service = Arc::new(crate::host::ServiceState {
             reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2847,6 +2848,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(crate::host::ServiceState {
             reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2921,6 +2923,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(crate::host::ServiceState {
             reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),

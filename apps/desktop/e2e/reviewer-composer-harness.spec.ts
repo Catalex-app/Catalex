@@ -1120,7 +1120,7 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
       );
       await expect(write.locator(".cm-content")).toHaveAttribute(
         "contenteditable",
-        "false",
+        "true",
       );
     }
     for (const name of ["Split", "Paper", "Review"] as const) {

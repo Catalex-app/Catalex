@@ -848,13 +848,12 @@ export function LatexEditor({
     (s) => !!s.workspaceReview?.isApplying,
   );
   const reviewerSource = useDocumentStore((s) => s.projectRole === "reviewer");
-  const isEditorReadOnly =
-    useDocumentStore(
-      (s) =>
-        s.isApplyingAgentDraft ||
-        s.isAgentWorkspaceReadOnly ||
-        s.isGitOperationRunning,
-    ) || reviewerSource;
+  const isEditorReadOnly = useDocumentStore(
+    (s) =>
+      s.isApplyingAgentDraft ||
+      s.isAgentWorkspaceReadOnly ||
+      s.isGitOperationRunning,
+  );
   const setContent = useDocumentStore((s) => s.setContent);
   const setCursorPosition = useDocumentStore((s) => s.setCursorPosition);
   const setSelectionRange = useDocumentStore((s) => s.setSelectionRange);

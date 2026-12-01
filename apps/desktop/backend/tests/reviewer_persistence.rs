@@ -75,6 +75,62 @@ impl Drop for ServiceProcess {
 }
 
 #[test]
+fn manual_checkpoints_and_ask_workspaces_use_the_registered_role_storage() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("paper");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("notes.md"), "initial\n").unwrap();
+    let mut service = ServiceProcess::start(profile.path());
+    let root = json!({"projectRoot": source});
+    let registered = service.request(1, "reviewer", "__register_reviewer_context", root.clone());
+    let reviewer_id = registered["result"]["project"]["id"].as_str().unwrap();
+    let author = service.request(2, "author", "project_session_storage", root.clone());
+    let author_id = author["result"]["projectId"].as_str().unwrap();
+    assert_ne!(author_id, reviewer_id);
+    let projects = profile.path().join("data/projects");
+    let author_dir = projects.join(author_id);
+    let reviewer_dir = projects.join(reviewer_id);
+    for (id, role, directory) in [(3, "author", &author_dir), (4, "reviewer", &reviewer_dir)] {
+        let init = service.request(id, role, "history_init", root.clone());
+        assert!(init.get("result").is_some(), "{init}");
+        assert!(git2::Repository::open(directory.join("history.git")).is_ok());
+    }
+    let history_page = json!({"projectRoot": source, "limit": 10, "offset": 0});
+    let author_initial = service.request(5, "author", "history_list", history_page.clone());
+    assert_eq!(author_initial["result"].as_array().unwrap().len(), 1);
+    for (id, role, expected, content) in [
+        (6, "reviewer", "initial\n", "reviewer edit\n"),
+        (10, "author", "reviewer edit\n", "author edit\n"),
+    ] {
+        let saved = service.request(id, role, "save_file_if_unchanged", json!({
+            "projectRoot": source, "filePath": "notes.md", "expected": expected, "content": content,
+        }));
+        assert_eq!(saved["result"]["written"], true, "{saved}");
+        let snapshot = service.request(id + 1, role, "history_snapshot", json!({
+            "projectRoot": source, "message": "[manual] Save",
+        }));
+        assert_eq!(snapshot["result"]["message"], "[manual] Save", "{snapshot}");
+        let file = service.request(id + 2, role, "history_file_at", json!({
+            "projectRoot": source, "snapshotId": snapshot["result"]["id"], "filePath": "notes.md",
+        }));
+        assert_eq!(file["result"], content, "{file}");
+        if role == "reviewer" {
+            let author_after = service.request(id + 3, "author", "history_list", history_page.clone());
+            assert_eq!(author_after["result"], author_initial["result"]);
+        }
+    }
+    let draft = service.request(14, "reviewer", "prepare_agent_workspace", json!({
+        "projectRoot": source, "tabId": "ask", "sharedSessionId": null,
+        "mode": "ask", "dirtyBuffers": [],
+    }));
+    let candidate = Path::new(draft["result"]["candidateRoot"].as_str().unwrap_or_else(|| panic!("{draft}")));
+    assert!(candidate.starts_with(reviewer_dir.join("agent-workspaces")), "{draft}");
+    assert!(candidate.join(".git").is_file());
+    let runtime = Path::new(registered["result"]["dataDir"].as_str().unwrap());
+    assert!(!runtime.join("project-registry.json").exists());
+}
+
+#[test]
 fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     use sha1::{Digest, Sha1};
     let profile = tempfile::tempdir().unwrap();

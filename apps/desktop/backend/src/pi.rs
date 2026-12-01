@@ -1563,6 +1563,7 @@ mod tests {
             id: "pi-test".into(),
             service: Arc::new(crate::host::ServiceState {
                 reviewer_chat_storage: None,
+                bound_project_storage: None,
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 resource_dir: temp.path().join("resources"),

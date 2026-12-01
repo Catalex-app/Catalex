@@ -179,10 +179,13 @@ for (const mode of ["Guided", "Freeform"] as const) {
       await files.getByRole("button", { name: file, exact: true }).click();
       await expect(editor).toBeVisible();
       await expect(editor).toContainText(rawText);
-      await expect(editor).toHaveAttribute("contenteditable", "false");
+      await expect(editor).toHaveAttribute(
+        "contenteditable",
+        mode === "Freeform" ? "true" : "false",
+      );
       await expect(page.getByTestId("markdown-preview")).toHaveCount(0);
       await expect(page.getByTestId("csv-table")).toHaveCount(0);
-      await expect(paper).toHaveCount(0);
+      await expect(source.getByTestId("pdf-scroll-container")).toHaveCount(0);
       await expect(source.getByTestId("latex-editor-toolbar")).toHaveCount(0);
       await expect(source.getByTestId("markdown-editor-toolbar")).toHaveCount(
         0,
@@ -226,6 +229,8 @@ for (const mode of ["Guided", "Freeform"] as const) {
     }
     await files.getByRole("button", { name: "paper.pdf", exact: true }).click();
     await expect(paper.locator("canvas").first()).toBeVisible();
-    await expect(editor).toHaveCount(0);
+    await expect(paper.locator('[contenteditable="true"]')).toHaveCount(0);
+    if (mode === "Freeform") await expect(editor).toContainText("label,value");
+    else await expect(editor).toHaveCount(0);
   });
 }

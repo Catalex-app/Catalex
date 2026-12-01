@@ -79,6 +79,12 @@ pub fn resolve_project_storage(
     app: &ServiceContext,
     project_root: &str,
 ) -> Result<ProjectStoragePaths, String> {
+    if let Some((source, paths)) = &app.bound_project_storage {
+        if canonical_project_path(project_root)? != *source {
+            return Err("Project storage requires the registered project".into());
+        }
+        return Ok(paths.clone());
+    }
     resolve_project_storage_in_roots(&app.data_dir, &app.cache_dir, project_root)
 }
 
@@ -1300,6 +1306,7 @@ mod tests {
             let temp = TempDir::new().unwrap();
             let app = std::sync::Arc::new(crate::host::ServiceState {
                 reviewer_chat_storage: None,
+                bound_project_storage: None,
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 resource_dir: temp.path().join("resources"),

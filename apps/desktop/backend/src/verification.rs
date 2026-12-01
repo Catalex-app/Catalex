@@ -1020,6 +1020,7 @@ mod tests {
     fn test_window(dir: &Path) -> WindowContext {
         let service = Arc::new(crate::host::ServiceState {
             reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: dir.join("data"),
             cache_dir: dir.join("cache"),
             resource_dir: dir.join("resources"),

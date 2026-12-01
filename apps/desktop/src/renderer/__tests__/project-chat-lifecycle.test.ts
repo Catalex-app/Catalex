@@ -71,7 +71,7 @@ function runningTabs() {
 }
 
 describe("project chat lifecycle", () => {
-  it("flushes reviewer writes without saving the author's retained chat state", async () => {
+  it("flushes reviewer workflow and source files without saving the author's retained chat state", async () => {
     runningTabs();
     useDocumentStore.setState({ projectRole: "reviewer" });
     const flush = vi.fn(async () => {});
@@ -80,7 +80,12 @@ describe("project chat lifecycle", () => {
       await prepareProjectExit();
       expect(flush).toHaveBeenCalledOnce();
       expect(invoke).not.toHaveBeenCalled();
-      expect(useDocumentStore.getState().saveAllFiles).not.toHaveBeenCalled();
+      expect(
+        useDocumentStore.getState().saveAllFiles,
+      ).toHaveBeenCalledExactlyOnceWith({
+        requireClean: true,
+        deferCommentSync: true,
+      });
     } finally {
       stop();
       useDocumentStore.setState({ projectRole: "author" });

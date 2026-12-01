@@ -22,7 +22,7 @@ export function useProjectFileWatch() {
   const workspace = useDocumentStore((state) => state.agentWorkspaceRoot);
   const gitRunning = useDocumentStore((state) => state.isGitOperationRunning);
   useEffect(() => {
-    if (!root || role === "reviewer") return;
+    if (!root) return;
     const watchId = crypto.randomUUID();
     let disposed = false;
     let running = false;
@@ -41,12 +41,16 @@ export function useProjectFileWatch() {
       full = false;
       rescan = false;
       try {
-        const entry = useAgentReviewQueueStore
-          .getState()
-          .entries.find(
-            (entry) =>
-              entry.session.projectRoot === root && entry.phase === "review",
-          );
+        const entry =
+          role === "author"
+            ? useAgentReviewQueueStore
+                .getState()
+                .entries.find(
+                  (entry) =>
+                    entry.session.projectRoot === root &&
+                    entry.phase === "review",
+                )
+            : undefined;
         if (entry) {
           await useAgentReviewQueueStore
             .getState()

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron } from "playwright";
+import { expect } from "@playwright/test";
 import { createHash, randomUUID } from "node:crypto";
 
 // Start Vite separately and build electron:build plus the native service first.
@@ -766,8 +767,7 @@ try {
     firstContext.project.review.id,
   );
   const runtimeProjects = path.join(reviewRoot, "runtime-data", "projects");
-  // Project opening prepares runtime storage for other Reviewer features.
-  // Comments must have created neither a nested comment store nor history.
+  // Project history and comments belong to the registered project directory.
   for (const project of await fs.readdir(runtimeProjects).catch((error) => {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -783,9 +783,11 @@ try {
   for (const directory of [
     path.join(reviewRoot, "comments"),
     path.join(reviewRoot, "history.git"),
-    path.join(reviewData, "history.git"),
   ])
     await assert.rejects(fs.stat(directory), { code: "ENOENT" });
+  assert.ok(
+    (await fs.stat(path.join(reviewData, "history.git"))).isDirectory(),
+  );
   const checkpoint = (label) => ({ version: 1, tabs: [], activeTabId: label });
   await rpc(main, "desktop:chat:checkpoint-save", {
     projectRoot: source,
@@ -878,6 +880,90 @@ try {
     source,
   );
   assert.match(String(sourceWrite.error), /read-only/);
+  const notesPath = path.join(source, "notes.md");
+  assert.equal(canonicalRoot, await fs.realpath(source));
+  const writingPane = () =>
+    reviewer.locator('[data-reviewer-workspace="writing"]');
+  const notesEditor = () => writingPane().locator(".cm-content");
+  const notesTab = () =>
+    reviewer
+      .locator("[data-editor-file-tab-list]")
+      .getByRole("button", { name: "notes.md", exact: true });
+  const selectNotes = () =>
+    reviewer
+      .getByRole("complementary", { name: "Review sidebar" })
+      .getByRole("button", { name: "notes.md", exact: true })
+      .click();
+  const paperPane = reviewer.getByTestId("pdf-scroll-container");
+  await paperPane.waitFor({ state: "visible" });
+  assert.equal(await paperPane.locator('[contenteditable="true"]').count(), 0);
+  const historyArgs = { projectRoot: canonicalRoot, limit: 10, offset: 0 };
+  const authorBeforeSave = await rpc(main, "history_list", historyArgs);
+  await selectNotes();
+  assert.equal(await notesEditor().getAttribute("contenteditable"), "true");
+  const manualText = "Reviewer manual checkpoint";
+  await notesEditor().fill(manualText);
+  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await reviewer.screenshot({ path: path.join(output, "freeform-dirty.png") });
+  await notesEditor().press(
+    process.platform === "darwin" ? "Meta+s" : "Control+s",
+  );
+  await expect
+    .poll(
+      async () => {
+        const [snapshot] = await rpc(reviewer, "history_list", historyArgs);
+        if (snapshot?.message !== "[manual] Save") return null;
+        return rpc(reviewer, "history_file_at", {
+          projectRoot: canonicalRoot,
+          snapshotId: snapshot.id,
+          filePath: "notes.md",
+        });
+      },
+      { timeout: 8000 },
+    )
+    .toBe(manualText);
+  assert.equal(await fs.readFile(notesPath, "utf8"), manualText);
+  assert.deepEqual(
+    await rpc(main, "history_list", historyArgs),
+    authorBeforeSave,
+  );
+
+  const dirtyText = "Reviewer edit to preserve during a conflict";
+  const externalText = "External disk change";
+  await notesEditor().fill(dirtyText);
+  await fs.writeFile(notesPath, externalText);
+  const conflict = writingPane().locator('[data-external-file-review="true"]');
+  await conflict.getByText("File changed on disk", { exact: true }).waitFor();
+  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  const failedSave = await reviewer.evaluate(async () => {
+    const specifier = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .find((name) => /\/stores\/document-store\.ts(?:\?|$)/.test(name));
+    const { useDocumentStore } = await import(specifier);
+    try {
+      await useDocumentStore.getState().saveCurrentFile();
+      throw new Error("Expected the save to reject");
+    } catch (error) {
+      const file = useDocumentStore
+        .getState()
+        .files.find((item) => item.id === "notes.md");
+      return { message: String(error), content: file?.content };
+    }
+  });
+  assert.match(failedSave.message, /Resolve the file's disk changes/);
+  assert.equal(failedSave.content, dirtyText);
+  assert.equal(await fs.readFile(notesPath, "utf8"), externalText);
+  await reviewer.screenshot({
+    path: path.join(output, "freeform-conflict.png"),
+  });
+  await conflict.getByRole("button", { name: "Use disk version" }).click();
+  await conflict.waitFor({ state: "detached" });
+  let expectedNotes = "Reviewer autosave";
+  await notesEditor().fill(expectedNotes);
+  await expect.poll(() => fs.readFile(notesPath, "utf8")).toBe(expectedNotes);
+  await notesTab().filter({ hasText: /\*/ }).waitFor({ state: "detached" });
+
   const beforeReload = await nativeWindows();
   await reviewer.reload();
   await ready(reviewer);
@@ -925,7 +1011,14 @@ try {
     (await rpc(reviewer, "desktop:reviewer:context")).project.review.files,
     ["paper.pdf"],
   );
+  await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await selectNotes();
+  expectedNotes = "Reviewer project close flush";
+  await notesEditor().fill(expectedNotes);
+  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
   const beforeHome = await nativeWindows();
+  assert.notEqual(await fs.readFile(notesPath, "utf8"), expectedNotes);
   await reviewer
     .getByRole("button", { name: "Close project", exact: true })
     .click();
@@ -934,6 +1027,7 @@ try {
   await welcome
     .getByTestId("welcome-new-project-trigger")
     .waitFor({ state: "visible" });
+  assert.equal(await fs.readFile(notesPath, "utf8"), expectedNotes);
   assert.deepEqual(
     await rpc(welcome, "desktop:workspace-state:read", { key: recoveryKey }),
     appRecovery,
@@ -979,7 +1073,16 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .click();
   await welcome.getByTestId("welcome-new-project-trigger").waitFor();
+  reviewer = await openReviewer(welcome);
+  await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await selectNotes();
+  expectedNotes = "Reviewer window quit flush";
+  await notesEditor().fill(expectedNotes);
+  await notesTab().filter({ hasText: /\*/ }).waitFor();
+  await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
+  assert.notEqual(await fs.readFile(notesPath, "utf8"), expectedNotes);
   await app.close();
+  assert.equal(await fs.readFile(notesPath, "utf8"), expectedNotes);
   main = await launch();
   welcome = main;
   reviewer = await openReviewer(main);
@@ -1067,7 +1170,7 @@ try {
   );
   assert.equal(
     await fs.readFile(path.join(source, "notes.md"), "utf8"),
-    "# Supporting notes\n",
+    expectedNotes,
   );
   assert.deepEqual(errors, []);
   const finalRegistry = JSON.parse(await fs.readFile(registryPath, "utf8"));
@@ -1217,7 +1320,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: role picker, same renderer/native window on author/reviewer/Home, no child views, shared Home alignment, PDF annotations, reload/crash recovery, isolated native sessions, shared application settings, source protection, reviewer storage removal and fresh review recovery after full app restart.",
+    "PASS: role navigation, PDF annotations and source protection, Freeform editing, dirty state, autosave, isolated Cmd+S checkpoint, external conflict, project close and window quit saves, session isolation, and restart recovery.",
   );
 } catch (error) {
   for (const [index, page] of (app?.windows() ?? []).entries()) {

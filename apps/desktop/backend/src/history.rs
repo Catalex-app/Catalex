@@ -4808,6 +4808,10 @@ pub fn history_restore(
     snapshot_id: String,
 ) -> Result<SnapshotInfo, String> {
     let _comment_guard = app.comments.lock_project_blocking(&project_root)?;
+    // Match agent apply: lock the project before history so a checked save
+    // cannot land between the recovery snapshot and the restore writes.
+    let project_lock = crate::agent_workspace::project_apply_lock(&project_root)?;
+    let _project_guard = project_lock.lock().map_err(|_| "Project lock unavailable")?;
     let paths = resolve_project_storage(&app, &project_root)?;
     let result = history_restore_at(&project_root, &paths, snapshot_id);
     app.comments.invalidate_agent_creations(&project_root)?;
@@ -6882,6 +6886,75 @@ mod tests {
     }
 
     // ─── history_restore ───
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn checked_save_waits_for_restore_and_rechecks_disk() {
+        use crate::host::ServiceState;
+        use std::time::{Duration, Instant};
+
+        let project = setup_project(&[("notes.md", "initial")]);
+        let project_root = root(&project);
+        let profile = TempDir::new().unwrap();
+        let service = |role: &str| {
+            let data = profile.path().join(role);
+            ServiceState::with_storage(data.clone(), data.join("cache"), data.join("resources"))
+        };
+        let author = service("author");
+        let reviewer = service("reviewer");
+        let paths = resolve_project_storage(&author, &project_root).unwrap();
+        history_init_at(&project_root, &paths).unwrap();
+        let initial = open_repo_at(&project_root, &paths)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap()
+            .to_string();
+        let file = project.path().join("notes.md");
+        fs::write(&file, "before restore").unwrap();
+
+        // Hold history so the real restore pauses after acquiring the project lock.
+        let history = lock_history_operations();
+        let restore_root = project_root.clone();
+        let restore = tokio::task::spawn_blocking(move || {
+            super::history_restore(author, restore_root, initial).unwrap()
+        });
+        let project_lock = crate::agent_workspace::project_apply_lock(&project_root).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while project_lock.try_lock().is_ok() {
+            assert!(Instant::now() < deadline, "restore did not lock the project");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let (started, issued) = tokio::sync::oneshot::channel();
+        let mut save = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            crate::project_files::save_file_if_unchanged(
+                &reviewer,
+                project_root,
+                "notes.md".into(),
+                Some("before restore".into()),
+                "reviewer edit".into(),
+            )
+            .unwrap()
+        });
+        issued.await.unwrap();
+        let waited = tokio::time::timeout(Duration::from_millis(75), &mut save)
+            .await
+            .is_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "before restore");
+        drop(history);
+
+        assert!(
+            waited,
+            "the checked save completed while restore held the project lock"
+        );
+        restore.await.unwrap();
+        let result = serde_json::to_value(save.await.unwrap()).unwrap();
+        assert_eq!(result["written"], false);
+        assert_eq!(result["current"], "initial");
+        assert_eq!(fs::read_to_string(file).unwrap(), "initial");
+    }
 
     #[test]
     fn local_comments_rewind_with_source_and_preserve_before_restore_work() {

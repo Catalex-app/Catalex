@@ -1824,7 +1824,7 @@ describe("useDocumentStore", () => {
       expect(useDocumentStore.getState().projectRole).toBe("reviewer");
       expect(useDocumentStore.getState().projectRoot).toBe("/paper");
       expect(restoreProjectChats).toHaveBeenCalledWith("/paper", "reviewer");
-      expect(historyMock.init).not.toHaveBeenCalled();
+      expect(historyMock.init).toHaveBeenCalledWith("/paper");
       await useDocumentStore.getState().closeProject();
       expect(useDocumentStore.getState().projectRole).toBe("author");
       expect(useDocumentStore.getState().projectRoot).toBeNull();

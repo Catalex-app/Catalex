@@ -10,6 +10,7 @@ pub struct ServiceState {
     pub cache_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
+    pub(crate) bound_project_storage: Option<(PathBuf, crate::project_storage::ProjectStoragePaths)>,
     pub claude: crate::claude::ClaudeProcessState,
     pub reviewer_agent: crate::reviewer_agent::ReviewerAgentState,
     pub codex: crate::codex::CodexProcessState,
@@ -43,20 +44,28 @@ impl ServiceState {
         cache_dir: PathBuf,
         resource_dir: PathBuf,
     ) -> ServiceContext {
-        Self::with_reviewer_chat_storage(data_dir, cache_dir, resource_dir, None)
+        Self::with_bound_project(data_dir, cache_dir, resource_dir, None)
     }
 
-    pub(crate) fn with_reviewer_chat_storage(
+    pub(crate) fn with_bound_project(
         data_dir: PathBuf,
         cache_dir: PathBuf,
         resource_dir: PathBuf,
-        reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
+        project: Option<(PathBuf, crate::project_storage::ProjectStoragePaths)>,
     ) -> ServiceContext {
+        let (reviewer_chat_storage, bound_project_storage) = match project {
+            Some((root, paths)) => (
+                Some((root.clone(), paths.project_id.clone(), paths.sessions_dir.clone())),
+                Some((root, paths)),
+            ),
+            None => (None, None),
+        };
         Arc::new(Self {
             data_dir,
             cache_dir,
             resource_dir,
             reviewer_chat_storage,
+            bound_project_storage,
             claude: Default::default(),
             reviewer_agent: Default::default(),
             codex: Default::default(),

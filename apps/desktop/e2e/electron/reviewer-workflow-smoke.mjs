@@ -429,9 +429,10 @@ try {
           .first()
           .waitFor();
         await assert.rejects(
-          rpc(panel, "save_file_if_unchanged"),
+          rpc(panel, "history_restore"),
           /Source editing is unavailable in reviewer mode/,
         );
+        assert.equal(await panel.locator(".cm-content").count(), 0);
         const passage = panel
           .locator(".mupdf-text-layer text")
           .filter({ hasText: "Your abstract here." })

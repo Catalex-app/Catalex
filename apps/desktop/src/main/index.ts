@@ -660,7 +660,6 @@ async function hostCommand(
     (command.startsWith("git_") ||
       [
         "reconnect_codex_session",
-        "save_file_if_unchanged",
         "export_markdown_pdf_native",
         "history_restore",
         "apply_agent_workspace",

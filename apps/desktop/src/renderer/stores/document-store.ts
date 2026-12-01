@@ -1162,13 +1162,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
 
       // Initialize history system early so snapshots work before the panel is opened
       const historyStore = useHistoryStore.getState();
-      if (role === "author")
-        historyStore
-          .init(rootPath)
-          .then(() => historyStore.loadSnapshots(rootPath))
-          .catch((err) => {
-            log.error("Failed to initialize history", { error: String(err) });
-          });
+      historyStore
+        .init(rootPath)
+        .then(() => historyStore.loadSnapshots(rootPath))
+        .catch((err) => {
+          log.error("Failed to initialize history", { error: String(err) });
+        });
       if (role === "author")
         recoverLatestAgentWorkspace(rootPath).catch((error) => {
           log.error("Failed to recover isolated agent workspace", {
