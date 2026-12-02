@@ -1084,19 +1084,28 @@ function ReviewerAssessment({
   return (
     <WorkspacePanel
       expansion={expansion}
-      className="app-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto border-0 bg-transparent"
+      className="flex min-h-0 flex-1 flex-col"
       data-review-assessment
     >
-      {dimensions.map((dimension, index) => (
-        <ReviewerScale key={`${reviewId}-${dimension.id}`} {...{ controller, dimension, busy }}
-          fresh={fresh === dimension.id} first={index === 0}
-        />
-      ))}
-      <Button variant="ghost" disabled={busy || dimensions.length >= 20} onClick={add}
-        className="rounded-panel border border-border border-dashed text-muted-foreground"
+      <WorkspacePanelHeader className="gap-2 px-3"
+        trailingContent={
+          <Hint content="Add scale">
+            <Button type="button" variant="ghost" size="icon-xs" aria-label="Add scale"
+              className="text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+              disabled={busy || dimensions.length >= 20} onClick={add}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
+          </Hint>
+        }
       >
-        <PlusIcon /> Add scale
-      </Button>
+        <span className={WORKSPACE_TITLE_CLASS_NAME}>Assessment</span>
+      </WorkspacePanelHeader>
+      <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+        {dimensions.map((dimension) => (
+          <ReviewerScale key={`${reviewId}-${dimension.id}`} {...{ controller, dimension, busy }} fresh={fresh === dimension.id} />
+        ))}
+      </div>
     </WorkspacePanel>
   );
 }
@@ -1106,17 +1115,15 @@ function ReviewerScale({
   dimension,
   busy,
   fresh,
-  first,
 }: {
   controller: ReviewerWorkflowController;
   dimension: ReviewDimension;
   busy: boolean;
   fresh: boolean;
-  first: boolean;
 }) {
   const { dimensions, assessment } = controller.workflow!;
   const [draft, setDraft] = useState(fresh ? dimension : null);
-  const [open, setOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState(false);
   const [hover, setHover] = useState(-1);
   const score = assessment.find(
     ({ dimensionId }) => dimensionId === dimension.id,
@@ -1127,7 +1134,7 @@ function ReviewerScale({
   const chosen =
     draft || score?.value == null ? -1 : scaleIndex(scale, score.value);
   const display = (index: number) =>
-    index < 0 ? "–" : `${scaleValueAt(scale, index)} / ${highest}`;
+    `${index < 0 ? "–" : scaleValueAt(scale, index)} / ${highest}`;
   const pick = (index: number) => {
     setHover(-1);
     controller.setScore(scale.id, {
@@ -1151,102 +1158,109 @@ function ReviewerScale({
   };
   const remove = () => save(dimensions.filter(({ id }) => id !== scale.id));
   const action = draft ? "Remove scale" : "Edit scale";
-  const preview = score?.rationale.trim().split(/\r?\n/, 1)[0];
+  const note = score?.rationale ?? "";
+  const hasNote = !!note.trim();
+  const noteClass =
+    "block w-full whitespace-pre-wrap wrap-anywhere rounded-panel px-2.5 py-2 text-left text-xs leading-snug";
   const fill = (index: number) => `${((index + 1) / count) * 100}%`;
   // biome-ignore format: Group related control properties so each card section is easy to scan.
   return (
-    <WorkspacePanel role="group" aria-label={dimension.label} className={cn("shrink-0", draft && "border-muted-foreground/50")}>
-      <form noValidate onSubmit={(event) => { event.preventDefault(); finish(); }}>
-        <WorkspacePanelHeader panelActions={first} className="h-9 gap-1.5 px-3 [&>[data-panel-header-space]]:hidden"
-          trailingContent={
-            <>
-              <Button type="button" variant="ghost" size="icon-xs" aria-label={action} title={action}
-                disabled={busy || (!!draft && dimensions.length === 1)} onClick={draft ? remove : () => setDraft(dimension)}
-              >
-                {draft ? <Trash2Icon /> : <PencilIcon />}
-              </Button>
-              {draft && <Button type="submit" size="xs" disabled={busy}>Done</Button>}
-            </>
-          }
+    <form role="group" aria-label={dimension.label} noValidate
+      className={cn("group/scale min-w-0 shrink-0 rounded-lg border border-border/70 p-2", draft && "border-muted-foreground/50")}
+      onSubmit={(event) => { event.preventDefault(); finish(); }}
+    >
+      <div className="flex items-center gap-1.5">
+        {draft ? <Input aria-label="Scale name" autoFocus value={draft.label}
+          className="h-6 bg-muted px-2 font-medium"
+          onFocus={fresh ? (event) => {
+            event.currentTarget.select();
+            event.currentTarget.form?.scrollIntoView({ block: "nearest" });
+          } : undefined}
+          onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+        /> : <div className="min-w-0 flex-1 truncate pl-1 font-medium text-sm">{dimension.label}</div>}
+        <Button type="button" variant="ghost" size="icon-xs" aria-label={action} title={action}
+          className="text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset group-focus-within/scale:text-foreground group-hover/scale:text-foreground"
+          disabled={busy || (!!draft && dimensions.length === 1)} onClick={draft ? remove : () => setDraft(dimension)}
         >
-          {draft ? <Input aria-label="Scale name" autoFocus value={draft.label}
-            className="h-6 bg-muted px-2 font-medium"
-            onFocus={fresh ? (event) => event.currentTarget.select() : undefined}
-            onChange={(event) => setDraft({ ...draft, label: event.target.value })}
-          /> : <div className="truncate font-medium text-sm">{dimension.label}</div>}
-        </WorkspacePanelHeader>
-        <div className="space-y-2.5 p-3">
-          <div className="flex items-start gap-3 text-muted-foreground text-xs tabular-nums">
-            <div className="min-w-0 flex-1">
-              <div data-scale-track className="relative flex h-6 items-center rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
-                {count > 20 ? (
-                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/10">
-                    <span className="absolute inset-y-0 rounded-full bg-muted-foreground" style={{ width: fill(draft ? -1 : hover) }} />
-                    <span className="absolute inset-y-0 rounded-full bg-foreground" style={{ width: fill(chosen) }} />
-                  </div>
-                ) : (
-                  <div className="flex h-2 w-full gap-0.5">
-                    {Array.from({ length: count }, (_, index) => (
-                      <span key={index} data-picked={index <= chosen} data-preview={!draft && index > chosen && index <= hover}
-                        className="min-w-0 flex-1 rounded-full bg-foreground/10 data-[picked=true]:bg-foreground data-[preview=true]:bg-muted-foreground"
-                      />
-                    ))}
-                  </div>
-                )}
-                {!draft && <input type="range" min={0} max={count - 1} value={Math.max(chosen, 0)} disabled={busy}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  aria-label={`${scale.label} score`} aria-valuemin={scale.min} aria-valuemax={highest}
-                  aria-valuenow={score?.value ?? scale.min} aria-valuetext={chosen < 0 ? "Not scored" : display(chosen)}
-                  onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); }}
-                  onPointerMove={(event) => setHover(point(event))} onPointerLeave={() => setHover(-1)}
-                  onClick={(event) => { const index = point(event); pick(index === chosen ? -1 : index); }}
-                  onChange={(event) => pick(event.target.valueAsNumber)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Delete" || event.key === "Backspace") pick(-1);
-                    else if (chosen < 0 && (/^(Arrow|Home)/.test(event.key) || (count === 1 && event.key === "End"))) pick(0);
-                    else return;
-                    event.preventDefault();
-                  }}
-                />}
-              </div>
-              {draft && count > 0 && <div className="flex justify-between gap-2"><span className="truncate">{scale.min}</span><span className="truncate">{highest}</span></div>}
-            </div>
-            <div className={cn("min-w-12 max-w-[45%] truncate text-right leading-6", !draft && hover < 0 && chosen >= 0 && "font-semibold text-foreground")}>
-              {draft ? (count ? `${count} values` : "Check the numbers") : display(hover >= 0 ? hover : chosen)}
-            </div>
-          </div>
-          {draft ? (
-            <div className="grid grid-cols-3 gap-1.5">
-              {([["min", "From"], ["max", "To"], ["step", "Step"]] as const).map(([field, label]) => (
-                <label key={field} htmlFor={`${scale.id}-${field}`} className="flex min-w-0 items-center gap-0.5 rounded-md bg-muted pl-1.5 text-muted-foreground text-xs">
-                  {label}
-                  <Input id={`${scale.id}-${field}`} type="number" step="any" inputMode="decimal"
-                    className="h-7 border-transparent px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
-                    value={Number.isNaN(draft[field]) ? "" : draft[field]}
-                    onChange={(event) => setDraft({ ...draft, [field]: event.target.valueAsNumber })}
-                  />
-                </label>
-              ))}
-            </div>
-          ) : (
-            <>
-              <Button type="button" variant="ghost" size="xs" aria-expanded={open}
-                className="w-full justify-start px-0 text-muted-foreground hover:bg-transparent"
-                onClick={() => setOpen(!open)}
-              >
-                <ChevronRightIcon className={cn("size-3 transition-transform", open && "rotate-90")} />
-                <span className={cn("truncate", !open && preview && "text-foreground")}>{open ? "Justification" : preview || "Add justification"}</span>
-              </Button>
-              {open && <Textarea aria-label={`${scale.label} justification`}
-                placeholder="Why this score?" className="min-h-16 text-sm" disabled={busy}
-                value={score?.rationale ?? ""}
-                onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
+          {draft ? <Trash2Icon /> : <PencilIcon />}
+        </Button>
+        {draft && <Button type="submit" size="xs" disabled={busy}>Done</Button>}
+      </div>
+      <div className="space-y-1">
+        <div className="flex items-start gap-3 text-muted-foreground text-xs tabular-nums">
+          <div className="min-w-0 flex-1">
+            <div data-scale-track className="relative flex h-6 items-center rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
+              {count > 20 ? (
+                <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/10">
+                  <span className="absolute inset-y-0 rounded-full bg-muted-foreground" style={{ width: fill(draft ? -1 : hover) }} />
+                  <span className="absolute inset-y-0 rounded-full bg-foreground" style={{ width: fill(chosen) }} />
+                </div>
+              ) : (
+                <div className="flex h-2 w-full gap-0.5">
+                  {Array.from({ length: count }, (_, index) => (
+                    <span key={index} data-picked={index <= chosen} data-preview={!draft && index > chosen && index <= hover}
+                      className="min-w-0 flex-1 rounded-full bg-foreground/10 data-[picked=true]:bg-foreground data-[preview=true]:bg-muted-foreground"
+                    />
+                  ))}
+                </div>
+              )}
+              {!draft && <input type="range" min={0} max={count - 1} value={Math.max(chosen, 0)} disabled={busy}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                aria-label={`${scale.label} score`} aria-valuemin={scale.min} aria-valuemax={highest}
+                aria-valuenow={score?.value ?? scale.min} aria-valuetext={chosen < 0 ? "Not scored" : display(chosen)}
+                onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); }}
+                onPointerMove={(event) => setHover(point(event))} onPointerLeave={() => setHover(-1)}
+                onClick={(event) => { const index = point(event); pick(index === chosen ? -1 : index); }}
+                onChange={(event) => pick(event.target.valueAsNumber)}
+                onKeyDown={(event) => {
+                  if (event.key === "Delete" || event.key === "Backspace") pick(-1);
+                  else if (chosen < 0 && (/^(Arrow|Home)/.test(event.key) || (count === 1 && event.key === "End"))) pick(0);
+                  else return;
+                  event.preventDefault();
+                }}
               />}
-            </>
-          )}
+            </div>
+            {draft && count > 0 && <div className="flex justify-between gap-2"><span className="truncate">{scale.min}</span><span className="truncate">{highest}</span></div>}
+          </div>
+          <div className={cn("min-w-12 max-w-[45%] truncate text-right leading-6", !draft && hover < 0 && "font-semibold text-foreground")}>
+            {draft ? (count ? `${count} values` : "Check the numbers") : display(hover >= 0 ? hover : chosen)}
+          </div>
         </div>
-      </form>
-    </WorkspacePanel>
+        {draft ? (
+          <div className="grid grid-cols-3 gap-1.5">
+            {([["min", "From"], ["max", "To"], ["step", "Step"]] as const).map(([field, label]) => (
+              <label key={field} htmlFor={`${scale.id}-${field}`} className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 text-muted-foreground text-xs">
+                {label}
+                <Input id={`${scale.id}-${field}`} type="number" step="any" inputMode="decimal"
+                  className="h-7 border-transparent px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+                  value={Number.isNaN(draft[field]) ? "" : draft[field]}
+                  onChange={(event) => setDraft({ ...draft, [field]: event.target.valueAsNumber })}
+                />
+              </label>
+            ))}
+          </div>
+        ) : editingNote ? (
+          <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Why this score?"
+            className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-foreground/10 shadow-none outline-none! md:text-xs dark:bg-muted/60 focus-visible:[box-shadow:none]")}
+            autoFocus value={note}
+            onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
+            onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
+            onBlur={() => { setEditingNote(false); fail(controller, controller.flush); }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.currentTarget.blur();
+            }}
+          />
+        ) : (
+          <button type="button" disabled={busy} onClick={() => setEditingNote(true)}
+            className={cn(noteClass, "cursor-text bg-muted focus-visible:outline-1 focus-visible:outline-ring", !hasNote && "text-muted-foreground")}
+          >
+            {hasNote ? note : "Add justification"}
+          </button>
+        )}
+      </div>
+    </form>
   );
 }
 

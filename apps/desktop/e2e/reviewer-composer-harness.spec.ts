@@ -1912,8 +1912,10 @@ for (const theme of ["light", "dark"] as const) {
     const nav = page.getByRole("navigation", { name: "Review steps" });
     const row = nav.getByRole("button", { name: "Assessment", exact: true });
     const pane = page.locator("[data-review-assessment]");
+    const header = pane.locator("[data-workspace-panel-header]");
+    const list = pane.locator("[data-review-scale-list]");
     const card = (name: string) =>
-      pane.getByRole("group", { name, exact: true });
+      list.getByRole("group", { name, exact: true });
     const slider = (name: string) =>
       pane.getByRole("slider", { name: `${name} score` });
     const edit = (name: string) =>
@@ -1921,8 +1923,9 @@ for (const theme of ["light", "dark"] as const) {
     const status = stageStatus(page);
     const shot = (name: string) =>
       page.screenshot({
-        path: `../../output/worker-reports/480-c/${name}-${theme}.png`,
+        path: `../../output/worker-reports/480-d/${name}-${theme}.png`,
         animations: "disabled",
+        caret: name === "note-editing" ? "initial" : "hide",
       });
     await row.click();
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
@@ -1931,6 +1934,12 @@ for (const theme of ["light", "dark"] as const) {
     );
     await expect(row).toHaveCount(1);
     await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
+    await expect(header).toHaveCount(1);
+    await expect(header.getByText("Assessment", { exact: true })).toBeVisible();
+    await expect(header.locator("[data-panel-expand-control]")).toHaveCount(1);
+    await expect(list.locator("[data-workspace-panel-screen]")).toHaveCount(0);
+    await expect(list.locator("[data-workspace-separator]")).toHaveCount(0);
+    await expect(list.locator("[aria-expanded]")).toHaveCount(0);
     await expect(pane.getByRole("slider")).toHaveCount(5);
     expect(
       await pane
@@ -1946,6 +1955,15 @@ for (const theme of ["light", "dark"] as const) {
     await expect(status).toHaveText("Not started");
 
     const overall = slider("Overall Assessment");
+    const overallCard = card("Overall Assessment");
+    const unset = overallCard.getByText("– / 10", { exact: true });
+    await expect(unset).toBeVisible();
+    const scoreType = (element: Element) => {
+      const { color, fontSize, fontWeight, lineHeight } =
+        getComputedStyle(element);
+      return { color, fontSize, fontWeight, lineHeight };
+    };
+    const unsetType = await unset.evaluate(scoreType);
     const position = {
       x: Math.floor((await overall.boundingBox())!.width * 0.65),
       y: 12,
@@ -1955,6 +1973,9 @@ for (const theme of ["light", "dark"] as const) {
     await expect(overall).toHaveAttribute("aria-valuetext", "Not scored");
     await overall.click({ position });
     await expect(overall).toHaveAttribute("aria-valuetext", "7 / 10");
+    expect(await overallCard.getByText("7 / 10").evaluate(scoreType)).toEqual(
+      unsetType,
+    );
     await overall.click({ position });
     await expect(overall).toHaveAttribute("aria-valuetext", "Not scored");
     await edit("Overall Assessment").focus();
@@ -1975,34 +1996,69 @@ for (const theme of ["light", "dark"] as const) {
     const soundness = card("Soundness");
     const rationale =
       "The main claim is supported, but the ablation covers only one dataset.";
+    const savedRationale = `${rationale}\nSecond line of the justification.`;
     await slider("Soundness").press("End");
     await slider("Soundness").press("ArrowLeft");
-    await soundness.getByRole("button", { name: "Add justification" }).click();
+    const placeholder = soundness.getByRole("button", {
+      name: "Add justification",
+    });
+    await expect(placeholder).toBeVisible();
+    const normalFill = await placeholder.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    const initialBox = (await placeholder.boundingBox())!;
+    await placeholder.click();
     const note = soundness.getByRole("textbox", {
       name: "Soundness justification",
     });
-    await note.fill(`${rationale}\nSecond line of the justification.`);
-    await soundness
-      .getByRole("button", { name: "Justification", exact: true })
-      .click();
-    await expect(
-      soundness.getByRole("button", { name: rationale, exact: true }),
-    ).toHaveAttribute("aria-expanded", "false");
+    await expect(note).toBeFocused();
+    await expect(note).toHaveCSS("border-radius", "12px");
+    await expect(note).toHaveCSS("border-top-width", "0px");
+    await expect(note).toHaveCSS("box-shadow", "none");
+    await expect(note).not.toHaveCSS("background-color", normalFill);
+    expect(await note.boundingBox()).toEqual(initialBox);
+    await note.fill(rationale);
+    await note.press("End");
+    await note.press("Enter");
+    await note.pressSequentially("Second line of the justification.");
+    await expect(note).toHaveCSS("outline-style", "none");
+    expect((await note.boundingBox())!.height).toBeGreaterThan(
+      initialBox.height,
+    );
+    await shot("note-editing");
+    await header.getByText("Assessment", { exact: true }).click();
+    const savedNote = soundness.getByRole("button", {
+      name: /The main claim is supported/,
+    });
+    await expect(savedNote).toHaveCSS("background-color", normalFill);
+    await expect(savedNote).toHaveCSS("white-space", "pre-wrap");
+    expect(await savedNote.textContent()).toBe(savedRationale);
     await expect(note).toHaveCount(0);
-    await expect
-      .poll(
-        async () =>
-          (await inspect()).workflow.assessment.find(
-            ({ dimensionId }) => dimensionId === "soundness",
-          )?.rationale,
-      )
-      .toBe(`${rationale}\nSecond line of the justification.`);
+    const storedNote = async () =>
+      (await inspect()).workflow.assessment.find(
+        ({ dimensionId }) => dimensionId === "soundness",
+      )?.rationale;
+    await expect.poll(storedNote).toBe(savedRationale);
+    await savedNote.click();
+    expect(
+      await note.evaluate(
+        ({ selectionStart, selectionEnd }: HTMLTextAreaElement) => [
+          selectionStart,
+          selectionEnd,
+        ],
+      ),
+    ).toEqual([savedRationale.length, savedRationale.length]);
+    await note.press("!");
+    await note.press("Escape");
+    await expect(note).toHaveCount(0);
+    await expect(savedNote).toHaveCSS("background-color", normalFill);
+    await expect.poll(storedNote).toBe(`${savedRationale}!`);
     await page.reload();
-    await expect(
-      soundness.getByRole("button", { name: rationale, exact: true }),
-    ).toBeVisible();
+    await expect(savedNote).toBeVisible();
     await expect(note).toHaveCount(0);
-    await expect(card("Clarity").getByText("–", { exact: true })).toBeVisible();
+    await expect(
+      card("Clarity").getByText("– / 5", { exact: true }),
+    ).toBeVisible();
     await expect(
       page.locator("canvas[data-pdf-rendered-scale]").first(),
     ).toBeVisible();
@@ -2020,6 +2076,9 @@ for (const theme of ["light", "dark"] as const) {
     await step.fill("0.5");
     await expect(novelty.getByText("9 values")).toBeVisible();
     await expect(novelty.getByRole("slider")).toHaveCount(0);
+    await expect(
+      novelty.getByRole("button", { name: "Add justification" }),
+    ).toHaveCount(0);
     await shot("edit");
     await from.fill("0.5");
     await to.fill("0.5");
@@ -2043,6 +2102,9 @@ for (const theme of ["light", "dark"] as const) {
       .click();
     const original = slider("Originality");
     await expect(original).toHaveAttribute("aria-valuetext", "Not scored");
+    await expect(
+      card("Originality").getByText("– / 4.9", { exact: true }),
+    ).toBeVisible();
 
     await edit("Confidence").click();
     await card("Confidence")
@@ -2064,7 +2126,6 @@ for (const theme of ["light", "dark"] as const) {
     });
     await expect(card("Confidence").getByText("3.6 / 5")).toBeVisible();
     await expect(confidence).toHaveAttribute("aria-valuetext", "2.9 / 5");
-    await shot("bar");
     await confidence.click({
       position: { x: (await confidence.boundingBox())!.width * 0.64, y: 12 },
     });
@@ -2092,18 +2153,40 @@ for (const theme of ["light", "dark"] as const) {
       expect(box!.x + box!.width).toBeLessThan(bounds.x + bounds.width);
     }
     expect(
-      await pane.evaluate((element) => element.scrollWidth),
+      await list.evaluate((element) => element.scrollWidth),
     ).toBeLessThanOrEqual(
-      await pane.evaluate((element) => element.clientWidth),
+      await list.evaluate((element) => element.clientWidth),
     );
+    await editor.getByRole("spinbutton", { name: "Step" }).focus();
     await shot("narrow");
     await editor.getByRole("button", { name: "Done", exact: true }).click();
     await handle.dblclick();
 
-    await pane.getByRole("button", { name: "Add scale" }).click();
+    await page.setViewportSize({ width: 1440, height: 550 });
+    await expect
+      .poll(() =>
+        list.evaluate((element) => element.scrollHeight > element.clientHeight),
+      )
+      .toBe(true);
+    const add = header.getByRole("button", { name: "Add scale" });
+    await expect(pane.getByRole("button", { name: "Add scale" })).toHaveCount(
+      1,
+    );
+    await add.click();
     const added = card("New scale");
     const newName = added.getByRole("textbox", { name: "Scale name" });
     await expect(newName).toBeFocused();
+    await expect(added).toBeInViewport({ ratio: 1 });
+    await expect(add).toBeInViewport();
+    await expect(added.getByRole("spinbutton", { name: "From" })).toHaveValue(
+      "1",
+    );
+    await expect(added.getByRole("spinbutton", { name: "To" })).toHaveValue(
+      "5",
+    );
+    await expect(added.getByRole("spinbutton", { name: "Step" })).toHaveValue(
+      "1",
+    );
     expect(
       await newName.evaluate((input: HTMLInputElement) =>
         input.value.slice(input.selectionStart!, input.selectionEnd!),
@@ -2117,6 +2200,7 @@ for (const theme of ["light", "dark"] as const) {
       .getByRole("button", { name: "Remove scale" })
       .click();
     await expect(card("Reproducibility")).toHaveCount(0);
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     await overall.press("Home");
     await original.press("Home");
@@ -2130,9 +2214,7 @@ for (const theme of ["light", "dark"] as const) {
     await overall.press("ArrowRight");
     await expect(status).toHaveText("In progress");
     await markDone();
-    await soundness
-      .getByRole("button", { name: rationale, exact: true })
-      .click();
+    await savedNote.click();
     await note.fill(`${rationale}\nThe code is available.`);
     await expect(status).toHaveText("In progress");
     await markDone();

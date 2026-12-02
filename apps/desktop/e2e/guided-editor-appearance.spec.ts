@@ -358,8 +358,10 @@ for (const theme of ["modern", "classic"]) {
       const assessment = page.locator("[data-review-assessment]");
       await assessment
         .getByRole("group", { name: "Overall Assessment", exact: true })
-        .getByRole("button", { expanded: false })
-        .last()
+        .getByRole("button", {
+          name: "A promising contribution with room for a broader evaluation.",
+          exact: true,
+        })
         .click();
       const note = assessment.getByRole("textbox", {
         name: "Overall Assessment justification",

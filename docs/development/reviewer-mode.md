@@ -218,13 +218,13 @@ if the main paper is unavailable.
 
 Guided opens every file in the reading pane. Text opens as read-only plain text
 with line numbers, a minimap, and Find. PDFs and images use their existing
-viewers. Guided shows the active review stage above the writing pane. Each
-stage uses one card for text or generated outputs. Assessment uses one card per
-scale. In stages with predefined prompts, the shared chat drawer floats over the bottom of the
+viewers. Guided shows the active review stage above the writing pane. A single
+Assessment panel holds the scale cards in saved order and scrolls below its
+header. In stages with predefined prompts, the shared chat drawer floats over the bottom of the
 editor card, within the card's edges. The editor can scroll its last lines above
 the drawer. Guided offers Mini and Half using the shared display control.
-Assessment and Review give the full stage height to their cards. Cards share the
-workspace panel surface and the 8 px pane gap. The Guided sidebar contains review
+Assessment and Review use the full stage height. Panels share the workspace
+surface and the 8 px pane gap. The Guided sidebar contains review
 navigation and files.
 
 Guided stage text and generated outputs share Author's
@@ -403,9 +403,12 @@ keep the workspace open. Provider cancellation participates in native cleanup.
 
 Point at a scale to preview a score and click to select or clear it. Arrow keys
 move one step, Home and End jump to the endpoints, and Delete clears the score.
-Expand **Add justification** or the saved first line to edit the note. Scores
-and justifications autosave. Edit a scale in its card to change its name, bounds,
-or step. **Done** saves the scale and keeps any score that still fits its grid.
+An unset score shows a dash beside the highest selectable value. Click the
+justification or **Add justification** to edit it in place. Scores and notes
+autosave. Clicking outside the note or pressing Escape saves it and ends editing.
+Use **Add scale** in the panel header to create a 1–5 scale with step 1. Edit a
+scale in its card to change its name, bounds, or step. **Done** saves the scale
+and keeps any score that still fits its grid.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 
