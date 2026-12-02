@@ -2327,7 +2327,11 @@ for (const theme of ["light", "dark"] as const) {
     await editor.getByRole("spinbutton", { name: "To" }).focus();
     await page.keyboard.press("Tab");
     await expect(stepField).toBeFocused();
-    await expect(stepField).toHaveCSS("outline-style", "solid");
+    await expect(stepField).toHaveCSS("outline-style", "none");
+    await expect(stepField.locator("..")).toHaveCSS(
+      "border-top-style",
+      "solid",
+    );
     await expect(cancel).toBeInViewport({ ratio: 1 });
     await expect(save).toBeInViewport({ ratio: 1 });
     await shot("narrow-edit");
@@ -2459,6 +2463,240 @@ for (const theme of ["light", "dark"] as const) {
     expect((await inspect()).requestCount).toBe(0);
   });
 }
+
+test.describe("Assessment focus", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  for (const theme of ["light", "dark"]) {
+    test(`follows reading order and matches composer focus in ${theme}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(
+        (theme) => localStorage.setItem("theme", theme),
+        theme,
+      );
+      await page.goto("/?debug=reviewer-workspace&demo=all");
+      await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+      const screenshot = async (target: Locator, name: string) => {
+        if (!process.env.CATALEX_480_H_SCREENSHOTS) return;
+        await target.screenshot({
+          path: fileURLToPath(
+            new URL(
+              `../../../output/worker-reports/480-h/${name}-${theme}.png`,
+              import.meta.url,
+            ),
+          ),
+          animations: "disabled",
+          scale: "device",
+        });
+      };
+      const composer = page.locator("[data-chat-composer-surface]");
+      await composer.getByRole("textbox", { name: "Review message" }).click();
+      await expect(composer).toHaveCSS(
+        "border-top-color",
+        await composer.evaluate((element) =>
+          getComputedStyle(element).getPropertyValue("--ring").trim(),
+        ),
+      );
+      const paint = (element: Element, pseudo?: string) => {
+        const style = getComputedStyle(element, pseudo);
+        return {
+          border: style.borderTop,
+          outline: style.outlineStyle,
+          shadow: style.boxShadow,
+        };
+      };
+      const reference = await composer.evaluate(paint);
+      expect(reference.border).toMatch(/^1px solid /);
+      if (theme === "light") await screenshot(composer, "composer-focus");
+      const stage = page
+        .getByRole("navigation", { name: "Review steps" })
+        .getByRole("button", { name: "Assessment", exact: true });
+      await stage.click();
+      const panel = page.locator("[data-review-assessment]");
+      const edit = panel.getByRole("button", { name: "Edit scales" });
+      const expand = panel.locator("[data-panel-expand-control]");
+      const cards = panel
+        .locator("[data-review-scale-list]")
+        .getByRole("group");
+      const track = cards.first().getByRole("slider");
+      const trackSurface = track.locator("..");
+      const note = cards.first().getByRole("button");
+      const textarea = cards.first().getByRole("textbox");
+      const keyboardOutline = async (target: Locator) => {
+        await expect(target).toHaveCSS("outline-style", "solid");
+        await expect(target).toHaveCSS("outline-offset", "-3px");
+        await expect(target).toBeInViewport({ ratio: 1 });
+      };
+      const noOutline = async (target: Locator) => {
+        await expect(target).toHaveCSS("outline-style", "none");
+        await expect(target).toHaveCSS("box-shadow", "none");
+      };
+      const tab = async (target: Locator) => {
+        await page.keyboard.press("Tab");
+        await expect(target).toBeFocused();
+      };
+      const surfaceMatchesComposer = async (
+        input: Locator,
+        pseudo?: string,
+      ) => {
+        await noOutline(input);
+        await expect
+          .poll(() => input.locator("..").evaluate(paint, pseudo))
+          .toEqual(reference);
+      };
+      await expect(note).toHaveCSS("outline-style", "none");
+      await track.click();
+      await noOutline(trackSurface);
+      await edit.focus();
+      await page.keyboard.press("Shift+Tab");
+      await tab(edit);
+      await keyboardOutline(edit);
+      await tab(expand);
+      await keyboardOutline(expand);
+      await tab(track);
+      await keyboardOutline(trackSurface);
+      await screenshot(cards.first(), "track-keyboard-focus");
+      await tab(note);
+      await keyboardOutline(note);
+      await page.keyboard.press("Enter");
+      await expect(textarea).toBeFocused();
+      await surfaceMatchesComposer(textarea, "::after");
+      await screenshot(cards.first(), "justification-focus");
+      await textarea.press("End");
+      await textarea.press("!");
+      await page.keyboard.press("Escape");
+      await expect(note).toBeFocused();
+      await expect(note).toHaveText(/!$/);
+      await keyboardOutline(note);
+      await page.keyboard.press("Space");
+      await expect(textarea).toBeFocused();
+      await tab(cards.nth(1).getByRole("slider"));
+      await tab(cards.nth(1).getByRole("button"));
+      await note.click();
+      await surfaceMatchesComposer(textarea, "::after");
+
+      await edit.click();
+      const cancel = panel.getByRole("button", { name: "Cancel" });
+      const save = panel.getByRole("button", { name: "Save" });
+      const add = panel.getByRole("button", { name: "Add scale" });
+      await expect(cancel).toBeFocused();
+      await noOutline(cancel);
+      await page.keyboard.press("Shift+Tab");
+      await expect(expand).toBeFocused();
+      await tab(cancel);
+      await keyboardOutline(cancel);
+      await tab(save);
+      await keyboardOutline(save);
+      for (const card of await cards.all()) {
+        const grip = card.getByRole("button", { name: /^Move / });
+        const name = card.getByRole("textbox", { name: "Scale name" });
+        const fields = await card.getByRole("spinbutton").all();
+        const trash = card.getByRole("button", { name: "Remove scale" });
+        await tab(grip);
+        await keyboardOutline(grip);
+        await tab(name);
+        await surfaceMatchesComposer(name);
+        for (const field of fields) {
+          await tab(field);
+          await surfaceMatchesComposer(field);
+        }
+        await tab(trash);
+        await keyboardOutline(trash);
+        await page.keyboard.press("Enter");
+        const confirm = card.getByRole("button", {
+          name: "Confirm delete scale",
+        });
+        await expect(confirm).toBeFocused();
+        await keyboardOutline(confirm);
+        await page.keyboard.press("Escape");
+        await expect(trash).toBeFocused();
+      }
+      await tab(add);
+      await keyboardOutline(add);
+      await page.keyboard.press("Tab");
+      expect(
+        await panel.evaluate((element) =>
+          element.contains(document.activeElement),
+        ),
+      ).toBe(false);
+
+      const card = cards.first();
+      const name = card.getByRole("textbox", { name: "Scale name" });
+      const from = card.getByRole("spinbutton", { name: "From" });
+      const trash = card.getByRole("button", { name: "Remove scale" });
+      const grip = card.getByRole("button", { name: /^Move / });
+      await name.click();
+      await surfaceMatchesComposer(name);
+      await screenshot(card, "name-focus");
+      const namePill = name.locator("..");
+      const numberPill = from.locator("..");
+      for (const property of [
+        "height",
+        "border-radius",
+        "font-size",
+        "line-height",
+      ]) {
+        await expect(numberPill).toHaveCSS(
+          property,
+          await namePill.evaluate(
+            (element, property) =>
+              getComputedStyle(element).getPropertyValue(property),
+            property,
+          ),
+        );
+      }
+      const nameBox = (await namePill.boundingBox())!;
+      for (const control of [grip, trash]) {
+        const box = (await control.boundingBox())!;
+        expect(box.y + box.height / 2).toBe(nameBox.y + nameBox.height / 2);
+      }
+      await card.locator("[data-scale-track]").click();
+      await screenshot(card, "edit-row-heights");
+      await numberPill.click({ position: { x: 8, y: 12 } });
+      await expect(from).toBeFocused();
+      await surfaceMatchesComposer(from);
+      await screenshot(card, "number-focus");
+      await page.keyboard.type("2");
+      await expect(from).toHaveValue("2");
+      await from.click();
+      await page.keyboard.type("3");
+      await expect(from).toHaveValue("3");
+      await grip.click();
+      await noOutline(grip);
+      await trash.click();
+      await noOutline(
+        card.getByRole("button", { name: "Confirm delete scale" }),
+      );
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(edit).toBeFocused();
+      await keyboardOutline(edit);
+      await expect(track).toHaveAttribute("aria-valuemin", "1");
+
+      await edit.click();
+      await name.fill("Revised assessment");
+      await name.press("Enter");
+      await expect(
+        panel.getByRole("slider", { name: "Revised assessment score" }),
+      ).toBeVisible();
+      await expect(edit).toBeFocused();
+
+      await edit.click();
+      await add.click();
+      await noOutline(add);
+      await expect(cards.last().getByRole("textbox")).toBeFocused();
+      await cards.last().getByRole("spinbutton", { name: "Step" }).fill("0");
+      await save.click();
+      await expect(save).toBeFocused();
+      await noOutline(save);
+      await cancel.click();
+      await expect(edit).toBeFocused();
+      await noOutline(edit);
+    });
+  }
+});
 
 test("Reviewer titles follow the pane starts and controls stay at the workspace edges", async ({
   page,

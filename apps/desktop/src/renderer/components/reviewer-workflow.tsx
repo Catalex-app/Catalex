@@ -10,6 +10,7 @@ import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { areLibraryPromptsExpanded } from "@/lib/prompt-library";
+import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
@@ -29,7 +30,7 @@ import {
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { ProblemsMotion } from "@/components/workspace/editor/problems-motion";
 import { ReviewBarLayout, reviewActions } from "./workspace/review-bar-layout";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { scaleTrackColor } from "./assessment-track-colors";
 import * as Dnd from "@dnd-kit/core";
@@ -1083,9 +1084,10 @@ function ReviewerAssessment({
 }) {
   const { dimensions } = controller.workflow!;
   const [draft, setDraft] = useState<ReviewDimension[] | null>(null);
-  const [fresh, setFresh] = useState("");
+  const [fresh, setFresh] = useState<string>();
   const busy = controller.acting || !!controller.running;
   const editing = draft !== null;
+  const scaleForm = useId();
   const scales = draft ?? dimensions;
   const ids = scales.map(({ id }) => id);
   const sensors = Dnd.useSensors(
@@ -1131,7 +1133,7 @@ function ReviewerAssessment({
         trailingContent={!editing && (
           <Hint content="Edit scales">
             <Button type="button" variant="ghost" size="icon-xs" aria-label="Edit scales"
-              className={assessmentIconButton} disabled={busy}
+              autoFocus={fresh !== undefined} className="text-muted-foreground" disabled={busy}
               onClick={() => { setFresh(""); setDraft([...dimensions]); }}
             ><PencilIcon className="size-3.5" /></Button>
           </Hint>
@@ -1145,10 +1147,9 @@ function ReviewerAssessment({
           heading={<span className="font-medium text-foreground text-sm">Editing scales</span>}
           actions={
             <>
-              <button type="button" className={reviewActions.reject} disabled={busy}
+              <button ref={editing ? focusAssessmentControl : undefined} type="button" className={reviewActions.reject} disabled={busy}
                 onClick={() => setDraft(null)}>Cancel</button>
-              <button type="button" className={reviewActions.accept} disabled={busy}
-                onClick={save}>Save</button>
+              <button type="submit" form={scaleForm} className={reviewActions.accept} disabled={busy}>Save</button>
             </>
           }
         />
@@ -1160,7 +1161,7 @@ function ReviewerAssessment({
         }}
       >
         <Sortable.SortableContext items={ids} strategy={Sortable.verticalListSortingStrategy}>
-          <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
+          <form id={scaleForm} noValidate onSubmit={(event) => { event.preventDefault(); save(); }} data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
             {scales.map((dimension) => (
               <ReviewerScale key={`${editing}-${dimension.id}`} {...{ controller, dimension, busy }}
                 fresh={fresh === dimension.id}
@@ -1170,21 +1171,25 @@ function ReviewerAssessment({
             ))}
             {editing && (
               <Button type="button" variant="ghost" size="sm"
-                className={cn(assessmentIconButton, "h-12 rounded-lg border border-border/70 border-dashed hover:border-muted-foreground/60 hover:bg-transparent dark:hover:bg-transparent")}
+                className="h-12 rounded-lg border border-border/70 border-dashed text-muted-foreground hover:border-muted-foreground/60 hover:bg-transparent dark:hover:bg-transparent"
                 disabled={busy || scales.length >= 20} onClick={add}
               >
                 <PlusIcon className="size-3.5" /> Add scale
               </Button>
             )}
-          </div>
+          </form>
         </Sortable.SortableContext>
       </Dnd.DndContext>
     </WorkspacePanel>
   );
 }
 
-const assessmentIconButton =
-  "text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset";
+const assessmentPill =
+  "flex h-7 min-w-0 items-center rounded-md border border-transparent bg-background px-1.5 text-xs focus-within:border-ring";
+const assessmentPillInput =
+  "h-full border-0 px-0.5 py-1 font-medium text-xs shadow-none [box-shadow:none] md:text-xs dark:bg-transparent";
+const focusAssessmentControl = (button: HTMLButtonElement | null) =>
+  button?.focus();
 
 function ReviewerScale({
   controller,
@@ -1214,7 +1219,7 @@ function ReviewerScale({
     return () => document.removeEventListener("click", cancel, true);
   }, [confirm]);
   const sortable = Sortable.useSortable({ id: scale.id, disabled: !draft });
-  const [editingNote, setEditingNote] = useState(false);
+  const [noteMode, setNoteMode] = useState<"idle" | "edit" | "focus">("idle");
   const [hover, setHover] = useState(-1);
   const score = assessment.find(({ dimensionId }) => dimensionId === scale.id);
   const count = scaleValueCount(scale);
@@ -1246,42 +1251,30 @@ function ReviewerScale({
   return (
     <div role="group" aria-label={scale.label} ref={sortable.setNodeRef}
       style={{ transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }}
-      className={cn("min-w-0 shrink-0 space-y-1 rounded-lg p-2", draft ? "bg-muted" : "inset-ring-1 inset-ring-border/70 bg-background", sortable.isDragging && "relative z-10 shadow-sm")}
+      className={cn("min-w-0 shrink-0 space-y-1 rounded-lg p-2", draft ? "relative bg-muted" : "inset-ring-1 inset-ring-border/70 bg-background", sortable.isDragging && "z-10 shadow-sm")}
     >
-      <div className="flex items-center gap-1.5">
+      <div className={cn("flex items-center gap-1.5", draft && (confirm ? "pr-14" : "pr-7.5"))}>
         {draft ? <>
           <Button ref={sortable.setActivatorNodeRef} type="button" variant="ghost" size="icon-xs"
             {...sortable.attributes} {...sortable.listeners} aria-label={`Move ${scale.label}`} disabled={busy}
-            className={cn(assessmentIconButton, "-ml-2 cursor-grab touch-none active:cursor-grabbing")}
+            className="-ml-2 cursor-grab touch-none text-muted-foreground active:cursor-grabbing"
           ><GripVerticalIcon /></Button>
-          <Input aria-label="Scale name" autoFocus={fresh} value={scale.label} disabled={busy}
-            className="h-6 min-w-0 border-0 bg-background px-2 font-medium shadow-none dark:bg-background"
-            onFocus={fresh ? ({ currentTarget }) => {
-              currentTarget.closest('[role="group"]')?.scrollIntoView({ block: "nearest" });
-              currentTarget.select();
-            } : undefined}
-            onChange={(event) => onEdit({ ...scale, label: event.target.value })}
-          />
-          <Button ref={deleteButton} type="button" variant={confirm ? "destructive" : "ghost"} size={confirm ? "xs" : "icon-xs"}
-            aria-label={confirm ? "Confirm delete scale" : "Remove scale"} title={confirm ? undefined : "Remove scale"}
-            className={confirm ? "focus-visible:ring-2" : assessmentIconButton} disabled={busy || !onRemove}
-            onBlur={() => setConfirm(false)}
-            onClick={({ currentTarget }) => {
-              if (confirm) onRemove?.();
-              else { currentTarget.focus(); setConfirm(true); }
-            }}
-            onKeyDown={(event) => {
-              if (!confirm || event.key !== "Escape") return;
-              event.stopPropagation();
-              setConfirm(false);
-            }}
-          >{confirm ? "Delete" : <Trash2Icon />}</Button>
+          <div data-assessment-field className={cn(assessmentPill, "flex-1")}>
+            <Input aria-label="Scale name" autoFocus={fresh} value={scale.label} disabled={busy}
+              className={assessmentPillInput}
+              onFocus={fresh ? ({ currentTarget }) => {
+                currentTarget.closest('[role="group"]')?.scrollIntoView({ block: "nearest" });
+                currentTarget.select();
+              } : undefined}
+              onChange={(event) => onEdit({ ...scale, label: event.target.value })}
+            />
+          </div>
         </> : <div className="min-w-0 flex-1 truncate font-medium text-sm">{scale.label}</div>}
       </div>
       <div className="space-y-1">
         <div className="flex items-start gap-3 text-muted-foreground text-xs tabular-nums">
           <div className="min-w-0 flex-1">
-            <div data-scale-track className="relative flex h-6 items-center rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
+            <div data-scale-track className={cn("relative flex h-6 items-center rounded-md", !draft && "-mx-2 px-2")}>
               {count > 20 ? (
                 <div className={cn("relative h-2 w-full overflow-hidden rounded-full", trackBackground)}>
                   <span className="absolute inset-y-0 rounded-full" style={{ width: fill(shown), backgroundColor: fillColor }} />
@@ -1296,7 +1289,7 @@ function ReviewerScale({
                 </div>
               )}
               {!draft && <input type="range" min={0} max={count - 1} value={Math.max(chosen, 0)} disabled={busy}
-                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                className="absolute inset-y-0 left-2 h-full w-[calc(100%-1rem)] cursor-pointer opacity-0"
                 aria-label={`${scale.label} score`} aria-valuemin={scale.min} aria-valuemax={highest}
                 aria-valuenow={score?.value ?? scale.min} aria-valuetext={chosen < 0 ? "Not scored" : display(chosen)}
                 onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); }}
@@ -1319,37 +1312,52 @@ function ReviewerScale({
         {draft ? (
           <div className="grid grid-cols-3 gap-1.5">
             {([["min", "From"], ["max", "To"], ["step", "Step"]] as const).map(([field, label]) => (
-              <label key={field} htmlFor={`${scale.id}-${field}`} className="flex min-w-0 items-center gap-1.5 rounded-md bg-background px-1.5 text-muted-foreground text-xs">
+              <label data-assessment-field key={field} htmlFor={`${scale.id}-${field}`} className={cn(assessmentPill, "gap-1.5 text-muted-foreground")}>
                 {label}
                 <Input id={`${scale.id}-${field}`} type="number" step="any" inputMode="decimal"
-                  className="h-7 border-0 px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] dark:bg-transparent [&::-webkit-inner-spin-button]:appearance-none"
+                  className={cn(assessmentPillInput, "text-right text-foreground [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none")}
                   value={Number.isNaN(scale[field]) ? "" : scale[field]} disabled={busy}
+                  onClick={({ currentTarget }) => currentTarget.select()}
                   onChange={(event) => onEdit({ ...scale, [field]: event.target.valueAsNumber })}
                 />
               </label>
             ))}
           </div>
-        ) : editingNote ? (
-          <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Why this score?"
-            className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-foreground/10 shadow-none md:text-xs dark:bg-muted/60")}
-            autoFocus value={note}
-            onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
-            onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
-            onBlur={() => { setEditingNote(false); fail(controller, controller.flush); }}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              event.preventDefault();
-              event.currentTarget.blur();
-            }}
-          />
+        ) : noteMode === "edit" ? (
+          <div data-assessment-field className="relative rounded-panel after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border-ring focus-within:after:border">
+            <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Why this score?"
+              className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-foreground/10 shadow-none [box-shadow:none]! md:text-xs dark:bg-muted/60")}
+              autoFocus value={note}
+              onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
+              onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
+              onBlur={() => { setNoteMode("idle"); fail(controller, controller.flush); }}
+              onKeyDownCapture={(event) => {
+                if (event.key !== "Escape" || isComposingKey(event)) return;
+                consumeKey(event);
+                setNoteMode("focus");
+                fail(controller, controller.flush);
+              }}
+            />
+          </div>
         ) : (
-          <button type="button" disabled={busy} onClick={() => setEditingNote(true)}
-            className={cn(noteClass, "cursor-text bg-muted focus-visible:outline-1 focus-visible:outline-ring", !hasNote && "text-muted-foreground")}
+          <button ref={noteMode === "focus" ? focusAssessmentControl : undefined} type="button" disabled={busy} onClick={() => setNoteMode("edit")}
+            className={cn(noteClass, "cursor-text bg-muted", !hasNote && "text-muted-foreground")}
           >
             {hasNote ? note : "Add justification"}
           </button>
         )}
       </div>
+      {draft && <Button ref={deleteButton} type="button" variant={confirm ? "destructive" : "ghost"} size={confirm ? "xs" : "icon-xs"}
+        aria-label={confirm ? "Confirm delete scale" : "Remove scale"} title={confirm ? undefined : "Remove scale"}
+        className={cn("absolute top-2.5 right-2", !confirm && "text-muted-foreground")} disabled={busy || !onRemove}
+        onBlur={() => setConfirm(false)}
+        onClick={() => confirm ? onRemove?.() : setConfirm(true)}
+        onKeyDown={(event) => {
+          if (!confirm || event.key !== "Escape") return;
+          event.stopPropagation();
+          setConfirm(false);
+        }}
+      >{confirm ? "Delete" : <Trash2Icon />}</Button>}
     </div>
   );
 }

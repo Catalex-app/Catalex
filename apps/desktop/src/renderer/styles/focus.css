@@ -60,12 +60,13 @@
 
 /* Draw focus on the full file tab or answer row. Separate controls keep
    their own keyboard outline. */
-:root :is(.editor-file-tab .editor-file-tab-activate, [data-question-option]):focus-visible {
+:root :is(.editor-file-tab .editor-file-tab-activate, [data-question-option], [data-assessment-field] :is(input, textarea)):focus-visible {
   outline: none;
 }
 
 :root:not([data-input-modality="pointer"]) :is(
   .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
+  [data-scale-track]:has(> input:focus-visible),
   [data-question-option-row]:has(> [data-question-option]:focus-visible)
 ) {
   outline: 1.5px solid currentColor;
@@ -75,6 +76,7 @@
 @media (forced-colors: active) {
   :root:not([data-input-modality="pointer"]) :is(
     .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
+    [data-scale-track]:has(> input:focus-visible),
     [data-question-option-row]:has(> [data-question-option]:focus-visible)
   ) {
     outline-color: Highlight;
