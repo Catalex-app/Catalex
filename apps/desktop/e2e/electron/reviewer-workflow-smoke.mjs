@@ -22,8 +22,8 @@ const output = path.resolve(
   desktop,
   "../../output/playwright/electron/reviewer-workflow",
 );
-const exportedReview = path.join(profile, "review.md");
-const exportedTrace = path.join(profile, "deliberation-trace.md");
+const exportedReview = path.join(source, "review.md");
+const exportedTrace = path.join(source, "deliberation-trace.md");
 for (const directory of [source, bin, output])
   await fs.mkdir(directory, { recursive: true });
 await fs.copyFile(
@@ -1361,19 +1361,11 @@ try {
       await fs.readFile(path.join(reviewDirectory, "assessment.json"), "utf8"),
     );
     assert.deepEqual(assessmentDocument.scores, savedWorkflow.assessment);
-    await app.evaluate(
-      ({ dialog }, filePath) => {
-        dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-      },
-      path.join(source, "forbidden.md"),
-    );
-    await assert.rejects(
-      rpc(reviewer, "desktop:reviewer:export", { kind: "review" }),
-      /outside the source project/,
-    );
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-    }, exportedReview);
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = (_window, { defaultPath }) =>
+        Promise.resolve({ canceled: false, filePath: defaultPath });
+    });
+    const files = reviewer.locator('[data-sidebar-section="files"]');
     await button("Export review").click();
     await waitFor(
       async () =>
@@ -1383,13 +1375,11 @@ try {
           .catch(() => false),
       "review export",
     );
+    await files.getByLabel("review.md", { exact: true }).waitFor();
     await reviewer
       .locator("nav")
       .getByRole("button", { name: "Deliberation trace", exact: true })
       .click();
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-    }, exportedTrace);
     await button("Export trace").click();
     await waitFor(
       async () =>
@@ -1399,6 +1389,7 @@ try {
           .catch(() => false),
       "trace export",
     );
+    await files.getByLabel("deliberation-trace.md", { exact: true }).waitFor();
     await reviewer.screenshot({
       path: path.join(output, "completed-deliberation.png"),
     });
@@ -1438,7 +1429,8 @@ try {
       await fs.readFile(path.join(source, "paper.pdf")),
       original,
     );
-    assert.deepEqual(await fs.readdir(source), ["paper.pdf"]);
+    const sourceNames = (await fs.readdir(source)).sort().join(", ");
+    assert.equal(sourceNames, "deliberation-trace.md, paper.pdf, review.md");
     assert.deepEqual(errors, []);
     await quit();
     console.log(

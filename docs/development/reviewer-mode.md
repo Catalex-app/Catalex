@@ -147,7 +147,8 @@ cannot be delivered as reviewer annotation updates or vice versa.
 Freeform saves user edits and accepted agent proposals to the project folder.
 Saves and draft settlements use the shared source lock, as does native history
 restore. Reviewer checkpoints live in the Reviewer project’s private history.
-PDF and review/trace export must target outside the source folder. Opening a supporting PDF changes
+Review and deliberation trace exports default to the project folder, while PDF
+export requires a destination outside it. Opening a supporting PDF changes
 only the viewed document; it does not change the main-paper binding. Missing
 papers produce an error with Retry while retaining the saved review identity.
 

@@ -813,7 +813,7 @@ async function hostCommand(
             ? "Export review"
             : "Export deliberation trace",
         defaultPath: path.join(
-          app.getPath("documents"),
+          reviewer.projectRoot,
           args.kind === "review" ? "review.md" : "deliberation-trace.md",
         ),
         filters: [{ name: "Markdown", extensions: ["md"] }],
@@ -821,15 +821,6 @@ async function hostCommand(
       if (selected.canceled || !selected.filePath) return { result: false };
       const parent = await fs.realpath(path.dirname(selected.filePath));
       const target = path.join(parent, path.basename(selected.filePath));
-      const source = await fs.realpath(reviewer.projectRoot);
-      const resolved = await fs.realpath(target).catch((error) => {
-        if (error.code === "ENOENT") return target;
-        throw error;
-      });
-      if (isWithin(source, target) || isWithin(source, resolved))
-        throw new Error(
-          "Export outside the source project to keep its files unchanged.",
-        );
       const temporary = path.join(
         parent,
         `.${path.basename(target)}.${crypto.randomUUID()}.tmp`,
