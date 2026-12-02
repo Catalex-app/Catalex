@@ -95,17 +95,29 @@ import {
   SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
 
+const mutedStageColor = "text-muted-foreground";
 const stageStatuses = {
-  locked: { label: "Locked", Icon: LockIcon },
-  empty: { label: "Not started", Icon: CircleDashedIcon },
-  inProgress: { label: "In progress", Icon: ContrastIcon },
-  done: { label: "Done", Icon: CircleCheckIcon },
+  locked: { label: "Locked", Icon: LockIcon, color: mutedStageColor },
+  empty: {
+    label: "Not started",
+    Icon: CircleDashedIcon,
+    color: mutedStageColor,
+  },
+  inProgress: {
+    label: "In progress",
+    Icon: ContrastIcon,
+    color: "text-amber-500",
+  },
+  done: {
+    label: "Done",
+    Icon: CircleCheckIcon,
+    color: "text-green-600 dark:text-green-500",
+  },
 };
-const stageIconProps = {
+const stageIconProps = (color: string) => ({
   "aria-hidden": true,
-  className:
-    "size-3.5 shrink-0 text-muted-foreground [&.lucide-contrast>path]:origin-center [&.lucide-contrast>path]:scale-[1.55] [&.lucide-contrast>path]:fill-current [&.lucide-circle-check]:fill-current [&.lucide-circle-check>path]:stroke-background",
-};
+  className: `size-3.5 shrink-0 ${color} [&.lucide-contrast>path]:origin-center [&.lucide-contrast>path]:scale-[1.55] [&.lucide-contrast>path]:fill-current [&.lucide-circle-check]:fill-current [&.lucide-circle-check>path]:stroke-background`,
+});
 
 const submittedPointText = (point: ReviewPoint) =>
   point.submittedText ??
@@ -169,7 +181,7 @@ export function ReviewerWorkflowNavigation({
       {REVIEW_STEPS.map((step) => {
         const selected = workflow.viewingStep === step.id;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
-        const { label, Icon } = stageStatuses[status];
+        const { label, Icon, color } = stageStatuses[status];
         const locked = status === "locked";
         const hasChildren =
           !locked && (step.id === "assessment" || step.id === "review");
@@ -211,7 +223,7 @@ export function ReviewerWorkflowNavigation({
                     ) : null}
                   </SidebarRowIcon>
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                  <Icon {...stageIconProps} />
+                  <Icon {...stageIconProps(color)} />
                 </SidebarRow>
                 {hasChildren && (
                   <button
@@ -455,7 +467,7 @@ export function ReviewerWorkflowPanel({
   const stageBadge = status && stageStatuses[status];
   const chip = stageBadge && (
     <>
-      <stageBadge.Icon {...stageIconProps} />
+      <stageBadge.Icon {...stageIconProps(stageBadge.color)} />
       <span className="truncate">{stageBadge.label}</span>
     </>
   );
@@ -705,15 +717,20 @@ export function ReviewerWorkflowPanel({
                 value={status}
                 onValueChange={setStageStatus}
               >
-                <DropdownMenuRadioItem
-                  value="inProgress"
-                  indicator={<CheckIcon />}
-                >
-                  In progress
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="done" indicator={<CheckIcon />}>
-                  Done
-                </DropdownMenuRadioItem>
+                {(["inProgress", "done"] as const).map((value) => {
+                  const { label, Icon, color } = stageStatuses[value];
+                  return (
+                    <DropdownMenuRadioItem
+                      key={value}
+                      value={value}
+                      indicator={<CheckIcon />}
+                      indicatorPosition="end"
+                    >
+                      <Icon {...stageIconProps(color)} />
+                      {label}
+                    </DropdownMenuRadioItem>
+                  );
+                })}
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
