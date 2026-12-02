@@ -1265,40 +1265,35 @@ try {
     );
     await score("Overall Assessment").press("End");
     await openStage("review", "Review");
-    await button("Generate review").click();
+    assert.equal(await button("Generate review").count(), 0);
     await reviewer
       .getByRole("textbox", { name: "Review output", exact: true })
       .waitFor({ state: "visible" });
-    const generated = (await state()).outputs;
-    assert.ok(generated.review.includes(rewrittenSummary));
-    assert.ok(generated.review.includes("The evaluation is useful."));
+    const live = (await state()).outputs;
+    assert.ok(live.review.includes(rewrittenSummary));
+    assert.ok(live.review.includes("The evaluation is useful."));
+    assert.ok(live.review.includes("Human rationale for Overall Assessment."));
+    assert.ok(!live.review.includes("Discarded fixture suggestion"));
+    assert.ok(!live.review.includes("The evaluation adds value."));
+    assert.ok(live.trace.includes("The evaluation adds value."));
     assert.ok(
-      generated.review.includes("Human rationale for Overall Assessment."),
+      live.trace.includes("I still consider the dataset coverage a strength."),
     );
-    assert.ok(!generated.review.includes("Discarded fixture suggestion"));
-    assert.ok(!generated.review.includes("The evaluation adds value."));
-    assert.ok(generated.trace.includes("The evaluation adds value."));
-    assert.ok(
-      generated.trace.includes(
-        "I still consider the dataset coverage a strength.",
-      ),
-    );
-    assert.ok(generated.trace.includes("KeptOriginal"));
-    assert.ok(generated.trace.includes(summarySource.id));
-    assert.ok(!generated.trace.includes("UNSENT PRIVATE DRAFT"));
+    assert.ok(live.trace.includes("KeptOriginal"));
+    assert.ok(live.trace.includes(summarySource.id));
+    assert.ok(!live.trace.includes("UNSENT PRIVATE DRAFT"));
 
-    const edited = `${generated.review}\n\nHuman final edit survives restart.\n`;
-    await reviewer
-      .getByRole("textbox", { name: "Review output", exact: true })
-      .fill(edited);
-    assert.equal(await button("Save changes").count(), 0);
-    await reviewer
-      .getByRole("textbox", { name: "Review output", exact: true })
-      .blur();
-    await waitFor(
-      async () => (await state()).outputs.review === edited,
-      "edited review save",
+    assert.equal(
+      await reviewer
+        .getByRole("textbox", { name: "Review output", exact: true })
+        .getAttribute("contenteditable"),
+      "false",
     );
+    await reviewer.locator("[data-review-stage-status]").click();
+    await reviewer
+      .getByRole("menuitemradio", { name: "Done", exact: true })
+      .click();
+    await waitFor(async () => (await state()).reviewDone, "Review marked Done");
     const savedWorkflow = await state();
     const reviewerProjectDirectory = path.join(
       profile,
@@ -1333,15 +1328,11 @@ try {
       diskWorkflow.steps[0].points[0].originalText.document,
       "summary.md",
     );
-    assert.equal(diskWorkflow.outputs.review.document, "review.md");
-    assert.equal(
-      await fs.readFile(path.join(reviewDirectory, "review.md"), "utf8"),
-      edited,
-    );
-    assert.equal(
-      await fs.readFile(path.join(reviewDirectory, "trace.md"), "utf8"),
-      generated.trace,
-    );
+    assert.equal(diskWorkflow.outputs, undefined);
+    for (const filename of ["review.md", "trace.md"])
+      await assert.rejects(fs.stat(path.join(reviewDirectory, filename)), {
+        code: "ENOENT",
+      });
     const assessmentDocument = JSON.parse(
       await fs.readFile(path.join(reviewDirectory, "assessment.json"), "utf8"),
     );
@@ -1356,7 +1347,7 @@ try {
       async () =>
         fs
           .readFile(exportedReview, "utf8")
-          .then((value) => value === edited)
+          .then((value) => value === live.review)
           .catch(() => false),
       "review export",
     );
@@ -1370,7 +1361,7 @@ try {
       async () =>
         fs
           .readFile(exportedTrace, "utf8")
-          .then((value) => value === generated.trace)
+          .then((value) => value === live.trace)
           .catch(() => false),
       "trace export",
     );

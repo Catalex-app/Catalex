@@ -155,10 +155,10 @@ async function openEditorFind(scope: Locator, query: string) {
   return bar;
 }
 
-async function findBarMetrics(scope: Locator, afterProposal = false) {
-  const previousRow = afterProposal
-    ? scope.locator("[data-proposed-changes-panel]")
-    : scope.getByTestId("markdown-editor-toolbar");
+async function findBarMetrics(
+  scope: Locator,
+  previousRow = scope.getByTestId("markdown-editor-toolbar"),
+) {
   const bar = scope.getByTestId("editor-search-panel");
   const scroller = scope.locator(".cm-scroller");
   await expect
@@ -368,7 +368,14 @@ for (const theme of ["modern", "classic"]) {
       await compareHeader(output, outputEditor, authorHeader);
       await capture(page, "guided-output");
       await openEditorFind(output, "evaluation");
-      expect(await findBarMetrics(output)).toBeCloseTo(authorFindHeight, 2);
+      const infoBar = output
+        .getByRole("status")
+        .filter({ hasText: /^Missing:/ });
+      await expect(infoBar).toBeVisible();
+      expect(await findBarMetrics(output, infoBar)).toBeCloseTo(
+        authorFindHeight,
+        2,
+      );
 
       await step.getByRole("button", { name: /^Weak Points/ }).click();
       await expect(
@@ -394,7 +401,8 @@ for (const theme of ["modern", "classic"]) {
       await expect(diff.locator(".cm-selectionLayer").first()).toBeAttached();
       await capture(page, "guided-diff");
       const proposalFind = await openEditorFind(editorCard, "paper");
-      expect(await findBarMetrics(editorCard, true)).toBeCloseTo(
+      const proposalBar = editorCard.locator("[data-proposed-changes-panel]");
+      expect(await findBarMetrics(editorCard, proposalBar)).toBeCloseTo(
         authorFindHeight,
         2,
       );

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Guided Review and Deliberation trace update as you work in the shared Markdown editor. Both are read-only and support Find. Complete missing decisions and scores to export or mark Review **Done**.
 - Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
 - Start a fresh Guided review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.
 - Guided and Freeform share shorter Reviewer instructions. Use **Get feedback** in every Guided text stage. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
@@ -34,9 +35,8 @@
 - Clone a repository from any Git host with the new **Git** source. It uses the access Git already has, and asks for a username and token only when an HTTPS host rejects it.
 - Remove the template library, its previews and the AI project brief. New projects start from a folder, Overleaf, a Git repository or a blank document.
 - Lay out Guided reviewer stages as stacked cards. The shared chat drawer floats inside the editor card, and you can scroll the last lines of writing above it. New conversations start in Nano with prompts and model selection, and expand to Half when you use a prompt. Guided includes the current stage's text automatically and shows badges for selected passages and other attachments.
-- Use the Author Markdown editing surface for Guided stage text and generated outputs, with the same editor colors, line numbers, minimap, and Find and Replace. Pending suggestions support Find while their wording is read-only.
-- Refine reviewer stages with separate conversations per stage, shared author chat layouts and workspace transitions, autosaving point and feedback editors, and sidebar point creation and deletion. Split review and deliberation-trace views and highlight regeneration when the output is out of date.
-- Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and editable review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
+- Refine reviewer stages with separate conversations per stage, shared author chat layouts and workspace transitions, autosaving point and feedback editors, and sidebar point creation and deletion. Split review and deliberation-trace views.
+- Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
 - Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Projects.
 - Move Role before Title in Projects and distinguish Author and Reviewer with light gray and black badges.
 ## [0.4.0]

@@ -132,13 +132,8 @@ export interface ReviewWorkflow {
     pointId: string | null;
     detail: unknown;
   }[];
-  outputs: {
-    review: string;
-    trace: string;
-    sourceRevision: number;
-    stale: boolean;
-    edited: boolean;
-  } | null;
+  reviewDone: boolean;
+  outputs?: Record<"review" | "trace", string> & { missing: string | null };
 }
 export type ReviewAction =
   | { type: "newConversation"; step: ReviewStep }
@@ -166,8 +161,7 @@ export type ReviewAction =
   | { type: "configureAssessment"; dimensions: ReviewDimension[] }
   | { type: "setAssessment"; scores: ReviewScore[] }
   | { type: "setAssessmentDone"; done: boolean }
-  | { type: "generateOutputs"; replaceEdited?: boolean }
-  | { type: "editOutputs"; review: string; trace: string };
+  | { type: "setReviewDone"; done: boolean };
 
 export const isResolvedPoint = (point: ReviewPoint) =>
   ["accepted", "keptOriginal", "autoApproved", "skipped", "discarded"].includes(
@@ -195,12 +189,7 @@ export function reviewStageStatus(
   draft?: { step: ReviewStep; dirty: boolean; text: string },
 ): "locked" | "empty" | "inProgress" | "done" {
   if (!workflow.unlockedSteps.includes(step)) return "locked";
-  if (step === "review")
-    return workflow.outputs
-      ? workflow.outputs.stale
-        ? "inProgress"
-        : "done"
-      : "empty";
+  if (step === "review") return workflow.reviewDone ? "done" : "inProgress";
   if (step === "assessment") {
     if (workflow.assessmentDone) return "done";
     return workflow.assessment.some(

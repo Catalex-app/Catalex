@@ -9,15 +9,13 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 const FORMAT: u64 = 2;
 const PENDING: &str = ".workflow-write.json";
-const FILES: [&str; 8] = [
+const FILES: [&str; 6] = [
     "summary.md",
     "strong-points.md",
     "weak-points.md",
     "questions.md",
     "feedback.md",
     "assessment.json",
-    "review.md",
-    "trace.md",
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -98,24 +96,6 @@ fn encode(workflow: &Workflow) -> Result<(Value, BTreeMap<String, String>), Stri
     object.remove("dimensions");
     object.remove("assessment");
     object.remove("assessmentDone");
-    for (filename, field) in [("review.md", "review"), ("trace.md", "trace")] {
-        let content = workflow
-            .outputs
-            .as_ref()
-            .map(|outputs| {
-                if field == "review" {
-                    outputs.review.clone()
-                } else {
-                    outputs.trace.clone()
-                }
-            })
-            .unwrap_or_default();
-        if workflow.outputs.is_some() {
-            metadata["outputs"][field] =
-                json!({"document":filename,"start":0,"length":content.len()});
-        }
-        documents.insert(filename.into(), content);
-    }
     metadata["documents"] = json!(documents
         .iter()
         .map(|(name, text)| { (name.clone(), digest(text)) })
@@ -216,11 +196,6 @@ fn decode(
     metadata["dimensions"] = json!(assessment.dimensions);
     metadata["assessment"] = json!(assessment.scores);
     metadata["assessmentDone"] = json!(assessment.done);
-    if !metadata["outputs"].is_null() {
-        for (filename, field) in [("review.md", "review"), ("trace.md", "trace")] {
-            metadata["outputs"][field] = resolve(&metadata["outputs"][field], filename, documents)?;
-        }
-    }
     let object = metadata
         .as_object_mut()
         .ok_or("Invalid workflow metadata")?;
@@ -386,7 +361,7 @@ pub(super) fn save(path: &Path, workflow: &Workflow) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reviewer_workflow::{self as workflow, Action, Outputs, Score, Status};
+    use crate::reviewer_workflow::{self as workflow, Action, Score, Status};
 
     fn populated() -> (tempfile::TempDir, crate::host::ServiceContext, Workflow) {
         let (temp, app) = workflow::tests::fixture();
@@ -421,13 +396,6 @@ mod tests {
             dimension_id: "overall".into(),
             value: Some(7.0),
             rationale: "Human rationale".into(),
-        });
-        state.outputs = Some(Outputs {
-            review: "# My review\n\nManual edit\n".into(),
-            trace: "# My trace\n".into(),
-            source_revision: state.revision,
-            stale: false,
-            edited: true,
         });
         state.validate(false).unwrap();
         (temp, app, state)
@@ -514,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn documents_round_trip_all_stages_points_outputs_and_arbitrary_markdown() {
+    fn documents_round_trip_stage_wording_and_never_store_live_outputs() {
         let (_temp, app, state) = populated();
         let (path, _) = workflow::storage(&app).unwrap();
         save(&path, &state).unwrap();
@@ -523,17 +491,16 @@ mod tests {
         assert_eq!(stored["version"], 2);
         assert!(stored.get("assessment").is_none());
         assert!(stored["steps"][0]["points"][0]["originalText"].is_object());
-        assert!(stored["outputs"]["review"].is_object());
+        assert!(stored.get("outputs").is_none());
         assert!(fs::read_to_string(root.join("summary.md"))
             .unwrap()
             .contains("Human 原文"));
         assert!(fs::read_to_string(root.join("strong-points.md"))
             .unwrap()
             .contains("### Final"));
-        assert_eq!(
-            fs::read_to_string(root.join("review.md")).unwrap(),
-            state.outputs.as_ref().unwrap().review
-        );
+        for filename in ["review.md", "trace.md"] {
+            assert!(!root.join(filename).exists());
+        }
         assert_eq!(
             serde_json::to_value(workflow::load(&app).unwrap()).unwrap(),
             serde_json::to_value(&state).unwrap()
@@ -612,7 +579,7 @@ mod tests {
 
     #[test]
     fn missing_modified_and_invalid_range_documents_fail_without_overwriting_data() {
-        for filename in ["summary.md", "assessment.json", "review.md", "trace.md"] {
+        for filename in ["summary.md", "assessment.json"] {
             let (_temp, app, state) = populated();
             let (path, _) = workflow::storage(&app).unwrap();
             save(&path, &state).unwrap();
@@ -652,11 +619,7 @@ mod tests {
         let before = fs::read(&path).unwrap();
         let base = next.revision;
         next.revision += 1;
-        next.outputs
-            .as_mut()
-            .unwrap()
-            .review
-            .push_str("Pending edit");
+        next.assessment[0].rationale.push_str("Pending edit");
         let (metadata, documents) = encode(&next).unwrap();
         let mut pending = Transaction {
             version: 1,

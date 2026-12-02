@@ -3,7 +3,10 @@ import type {
   ReviewRoundAction,
 } from "@/lib/reviewer-project";
 import { REVIEW_STEPS, reviewStageStatus } from "@/lib/reviewer-workflow";
-import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
+import {
+  createReviewerWorkflowFixture,
+  fixtureMissing,
+} from "./reviewer-workflow-fixture";
 
 export function createReviewerRoundsFixture(
   project: ReviewerProject,
@@ -32,6 +35,9 @@ export function createReviewerRoundsFixture(
           name: record.name,
           createdAt: record.createdAt,
           current: id === project.review.id,
+          missing: record.review.mainPdf
+            ? fixtureMissing(record.workflow)
+            : "Missing: main paper",
           done: REVIEW_STEPS.filter(
             ({ id }) => reviewStageStatus(record.workflow, id) === "done",
           ).length,
@@ -81,10 +87,9 @@ export function createReviewerRoundsFixture(
   return {
     run,
     export: (id: string, kind: "review" | "trace") => {
-      const outputs = records.get(id)?.workflow.outputs;
-      if (!outputs || outputs.stale)
-        throw new Error("Generate an up-to-date review before exporting.");
-      fixture.export(kind, outputs[kind]);
+      const record = records.get(id);
+      if (!record?.review.mainPdf) throw new Error("Missing: main paper");
+      fixture.export(kind, record.workflow);
     },
   };
 }

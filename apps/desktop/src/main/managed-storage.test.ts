@@ -107,7 +107,7 @@ describe("managed project storage", () => {
       "Human summary",
     );
     await write(
-      path.join(reviewRoot, "reviews/second/trace.md"),
+      path.join(reviewRoot, "reviews/second/feedback.md"),
       "Other review",
     );
     await write(

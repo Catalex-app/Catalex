@@ -13,9 +13,23 @@ const call = vi.mocked(invoke);
 const reopen = vi.fn(async () => {});
 const createdAt = "2026-12-02T02:30:00Z";
 const rows = [
-  { id: "a", name: "First", createdAt, done: 5, current: false },
-  { id: "b", name: "Current round", createdAt, done: 0, current: true },
-  { id: "c", name: "Third", createdAt, done: 1, current: false },
+  { id: "a", name: "First", createdAt, done: 5, missing: null, current: false },
+  {
+    id: "b",
+    name: "Current round",
+    createdAt,
+    done: 0,
+    missing: "Missing: completed Summary",
+    current: true,
+  },
+  {
+    id: "c",
+    name: "Third",
+    createdAt,
+    done: 1,
+    missing: "Missing: completed Summary",
+    current: false,
+  },
 ];
 let root: Root;
 let host: HTMLDivElement;

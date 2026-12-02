@@ -60,7 +60,7 @@ pub(crate) enum RoundAction {
     Open { id: String },
     Rename { id: String, name: String },
     Delete { ids: Vec<String> },
-    Outputs { id: String },
+    Export { id: String, trace: bool },
 }
 
 #[derive(Debug, Serialize)]
@@ -232,13 +232,15 @@ impl ReviewerStorage {
                     let saved = load(&round)?;
                     Ok(json!({"id":id,"name":round.name,"createdAt":round.created_at,
                         "current":*id == manifest.current_review_id,
+                        "missing":saved.as_ref().map_or_else(|| Some("Missing: main paper".into()), workflow::Workflow::missing),
                         "done":saved.as_ref().map_or(0, workflow::Workflow::done_count)}))
                 }).collect::<Result<Vec<_>, String>>()?;
                 return Ok(json!(rows));
             }
-            RoundAction::Outputs { id } => {
-                let outputs = load(&self.member(&manifest, &id)?)?.and_then(|saved| saved.outputs);
-                return Ok(json!({ "outputs": outputs }));
+            RoundAction::Export { id, trace } => {
+                let saved = load(&self.member(&manifest, &id)?)?.ok_or("Missing: main paper")?;
+                saved.missing().map_or(Ok(()), Err)?;
+                return Ok(Value::String(if trace { saved.render_trace() } else { saved.render_review()? }));
             }
             RoundAction::Create { name, carry_files, carry_scales } => {
                 let current = self.member(&manifest, &manifest.current_review_id)?;
@@ -507,6 +509,45 @@ mod tests {
         assert_eq!(selected.revision, 1);
         assert_eq!(fs::read(author_chat).unwrap(), b"author-only");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn inactive_round_exports_its_live_workflow() {
+        use workflow::{Action, Dimension, Score, Step};
+        let (_temp, context, root) = fixture();
+        let storage = ReviewerStorage::resolve(&context, &root).unwrap();
+        let first = storage.open().unwrap().review;
+        storage.set_files(&first.id, first.revision, &["paper.pdf".into()]).unwrap();
+        let registered = reviewer_context(context.clone(), root).unwrap();
+        let app = crate::host::ServiceState::with_storage(
+            registered.data_dir.clone(), registered.cache_dir, context.resource_dir.clone(),
+        );
+        let mut state = workflow::load(&app).unwrap();
+        let mut update = |action| {
+            state = workflow::update(&app, state.revision, action).unwrap();
+            state.clone()
+        };
+        let added = update(Action::AddPoint { step: Step::Summary, text: "Earlier round summary.".into() });
+        update(Action::SetStageDone { point_id: added.viewing_point_id.unwrap(), done: true });
+        update(Action::ConfigureAssessment { dimensions: vec![Dimension {
+            id: "overall".into(), label: "Overall".into(), min: 1.0, max: 5.0, step: 1.0,
+        }] });
+        let export = |trace| storage.rounds(RoundAction::Export { id: first.id.clone(), trace });
+        for trace in [false, true] {
+            assert!(export(trace).unwrap_err().contains("Overall score"));
+        }
+        update(Action::SetAssessment { scores: vec![Score {
+            dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),
+        }] });
+        storage.rounds(RoundAction::Create { name: "Another round".into(), carry_files: true, carry_scales: false }).unwrap();
+        assert_ne!(storage.open().unwrap().review.id, first.id);
+        for (trace, expected) in [(false, "Earlier round summary."), (true, "Round-specific rationale.")] {
+            let markdown = export(trace).unwrap();
+            assert!(markdown.as_str().unwrap().contains(expected));
+        }
+        let dir = registered.data_dir.parent().unwrap();
+        assert!(!dir.join("review.md").exists());
+        assert!(!dir.join("trace.md").exists());
     }
 
     #[test]

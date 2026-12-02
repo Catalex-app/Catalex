@@ -130,10 +130,11 @@ export function ReviewerRounds({
       invoke("desktop:reviewer:export", { kind: "review", roundId: one?.id }),
     );
   const inactive = one && !one.current;
+  const canExport = inactive && !one.missing;
   const actions = [
     { value: "Open", icon: FolderOpenIcon, disabled: locked || !inactive },
     { value: "Rename", icon: PencilIcon, disabled: pending || !one },
-    { value: "Export", icon: DownloadIcon, disabled: pending || !inactive },
+    { value: "Export", icon: DownloadIcon, disabled: pending || !canExport },
     {
       value: "Delete",
       icon: Trash2Icon,
@@ -285,6 +286,7 @@ export function ReviewerRounds({
                   <DialogSectionTitle>Actions</DialogSectionTitle>
                   <DialogActions
                     actions={actions}
+                    titles={{ Export: inactive ? one.missing : null }}
                     selected={roundAction}
                     onSelect={chooseAction}
                     announceSelection

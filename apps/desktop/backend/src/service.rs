@@ -998,7 +998,7 @@ async fn dispatch(
             }).collect::<Vec<_>>())
         }),
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
-            result(reviewer_workflow::load(&service))
+            result(reviewer_workflow::load(&service).and_then(|workflow| workflow.view()))
         }),
         "reviewer_rounds" => tokio::task::block_in_place(|| {
             result(reviewer_project::review_rounds(
@@ -1012,7 +1012,7 @@ async fn dispatch(
                 &service,
                 argument(&args, "expectedRevision")?,
                 argument(&args, "action")?,
-            ))
+            ).and_then(|workflow| workflow.view()))
         }),
         "open_reviewer_project" => tokio::task::block_in_place(|| {
             result(reviewer_project::open_reviewer_project(

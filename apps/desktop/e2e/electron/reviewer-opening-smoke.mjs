@@ -1536,7 +1536,7 @@ try {
     recursive: true,
   });
   await fs.writeFile(
-    path.join(reviewData, "reviews/another-review/review.md"),
+    path.join(reviewData, "reviews/another-review/summary.md"),
     "Another private review",
   );
   await fs.mkdir(reviewCache, { recursive: true });

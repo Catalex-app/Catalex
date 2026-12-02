@@ -62,13 +62,14 @@ interface MarkdownEditorProps {
   onSelectionChange?: (selection: MarkdownSelection | null) => void;
   revealRange?: { from: number; to: number };
   value: string;
-  onChange: (value: string) => void;
+  onChange?: (value: string) => void;
   ariaLabel: string;
   className?: string;
   disabled?: boolean;
   onSave?: () => void;
   onBlur?: () => void;
   trailingContent?: ReactNode;
+  infoBar?: ReactNode;
   placeholder?: string;
   overlayInset?: number;
   hideMinimap?: boolean;
@@ -92,6 +93,7 @@ export function MarkdownEditor({
   onSave,
   onBlur,
   trailingContent,
+  infoBar,
   placeholder,
   overlayInset = 0,
   hideMinimap,
@@ -199,7 +201,7 @@ export function MarkdownEditor({
           !syncingValueRef.current &&
           !reviewRef.current
         ) {
-          onChangeRef.current(update.state.doc.toString());
+          onChangeRef.current?.(update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
           const { from, to } = update.state.selection.main;
@@ -379,7 +381,7 @@ export function MarkdownEditor({
           />
         }
         review={
-          review && (
+          review ? (
             <ProposedChangesPanel
               change={{
                 id: review.id,
@@ -397,6 +399,8 @@ export function MarkdownEditor({
               onKeep={review.onAccept}
               onUndo={review.onReject}
             />
+          ) : (
+            infoBar
           )
         }
         afterReview={

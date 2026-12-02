@@ -794,24 +794,12 @@ async function hostCommand(
       if (!reviewer) throw new Error("This is not a reviewer workspace.");
       if (args.kind !== "review" && args.kind !== "trace")
         throw new Error("Choose a review or deliberation trace to export.");
-      const loaded = await service.request(
-        senderId,
-        args.roundId === undefined
-          ? "reviewer_workflow_load"
-          : "reviewer_rounds",
-        {
-          projectRoot: reviewer.projectRoot,
-          action: { type: "outputs", id: args.roundId },
-        },
-      );
+      const id = args.roundId ?? reviewer.project.review.id;
+      const loaded = await service.request(senderId, "reviewer_rounds", {
+        projectRoot: reviewer.projectRoot,
+        action: { type: "export", id, trace: args.kind === "trace" },
+      });
       if ("error" in loaded) return loaded;
-      const outputs = (
-        loaded.result as {
-          outputs: { review: string; trace: string; stale: boolean } | null;
-        }
-      ).outputs;
-      if (!outputs || outputs.stale)
-        throw new Error("Generate an up-to-date review before exporting.");
       const selected = await dialog.showSaveDialog(win, {
         title:
           args.kind === "review"
@@ -831,11 +819,7 @@ async function hostCommand(
         `.${path.basename(target)}.${crypto.randomUUID()}.tmp`,
       );
       try {
-        await fs.writeFile(
-          temporary,
-          args.kind === "review" ? outputs.review : outputs.trace,
-          { flag: "wx" },
-        );
+        await fs.writeFile(temporary, loaded.result as string, { flag: "wx" });
         await fs.rename(temporary, target);
       } finally {
         await fs.rm(temporary, { force: true });

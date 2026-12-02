@@ -54,7 +54,6 @@ import {
   ListIcon,
   MessageSquareTextIcon,
   DownloadIcon,
-  RefreshCwIcon,
   LoaderCircleIcon,
   PlusIcon,
   PencilIcon,
@@ -93,14 +92,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   WorkspacePanel,
   WorkspacePanelHeader,
@@ -363,7 +354,6 @@ export function ReviewerWorkflowPanel({
   const [promptsExpanded, setPromptsExpanded] = useState<boolean>();
   const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
   const setPromptsPinned = useSettingsStore((s) => s.setKeepMiniPromptsOpen);
-  const [replaceDialog, setReplaceDialog] = useState(false);
   const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
   const status =
     step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
@@ -715,7 +705,9 @@ export function ReviewerWorkflowPanel({
         (status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow
           ? assessmentHasScores(workflow)
-          : isTextStep && !(point?.proposedText && !resolved)) ? (
+          : step?.id === "review"
+            ? workflow?.outputs?.missing === null
+            : isTextStep && !(point?.proposedText && !resolved)) ? (
           <DropdownMenu>
             <DropdownMenuTrigger {...chipProps}>{chip}</DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -1004,14 +996,7 @@ export function ReviewerWorkflowPanel({
       className={card}
       data-review-card="output"
     >
-      <ReviewerOutputs
-        controller={controller}
-        onRegenerate={() =>
-          workflow.outputs?.edited || controller.outputDirty
-            ? setReplaceDialog(true)
-            : fail(controller, () => controller.generate())
-        }
-      />
+      <ReviewerOutputs controller={controller} />
     </WorkspacePanel>
   );
   const cards = (
@@ -1042,37 +1027,7 @@ export function ReviewerWorkflowPanel({
       {setup ?? stageCards}
     </div>
   );
-  return (
-    <>
-      {renderWorkspace ? renderWorkspace(cards, header) : cards}
-      <Dialog open={replaceDialog} onOpenChange={setReplaceDialog}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Replace your edited outputs?</DialogTitle>
-            <DialogDescription>
-              Regenerating uses your latest decisions and replaces manual edits
-              to the review and trace.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setReplaceDialog(false)}>
-              Cancel
-            </Button>
-            <Button
-              onClick={() =>
-                fail(controller, async () => {
-                  await controller.generate(true);
-                  setReplaceDialog(false);
-                })
-              }
-            >
-              Regenerate
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
+  return renderWorkspace ? renderWorkspace(cards, header) : cards;
 }
 
 function ReviewerAssessment({
@@ -1364,52 +1319,36 @@ function ReviewerScale({
 
 function ReviewerOutputs({
   controller,
-  onRegenerate,
 }: {
   controller: ReviewerWorkflowController;
-  onRegenerate: () => void;
 }) {
   const kind = controller.outputKind;
-  const output = controller.outputs;
-  const stale = controller.workflow?.outputs?.stale;
-  if (!output)
-    return (
-      <div className="space-y-4 p-5">
-        <p className="text-muted-foreground text-sm">
-          Build your review from the points you resolved and your assessment.
-        </p>
-        <Button
-          size="sm"
-          onClick={() => fail(controller, () => controller.generate())}
-        >
-          Generate review
-        </Button>
-      </div>
-    );
+  const output = controller.workflow?.outputs;
+  if (!output) return null;
+  const { missing } = output;
+  const busy = controller.saving || controller.acting;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {stale && (
-        <p role="status" className="sr-only">
-          Your decisions changed. Regenerate to include them before exporting.
-        </p>
-      )}
       <MarkdownEditor
         key={kind}
+        disabled
         hideMinimap
+        infoBar={
+          <ProblemsMotion kind="bar" open={!!missing}>
+            <ReviewBarLayout role="status" heading={missing} actions={null} />
+          </ProblemsMotion>
+        }
         trailingContent={
-          <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
-            <Hint
-              content={
-                stale
-                  ? "Regenerate before exporting"
-                  : `Export ${kind === "review" ? "review" : "trace"}`
-              }
+          <Hint content={missing || `Export ${kind}`}>
+            <div
+              className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2"
+              tabIndex={missing ? 0 : undefined}
             >
               <Button
                 size="sm"
                 variant="secondary"
-                aria-label={`Export ${kind === "review" ? "review" : "trace"}`}
-                disabled={stale || !!controller.saving || !!controller.acting}
+                aria-label={`Export ${kind}`}
+                disabled={!!missing || !!busy}
                 onClick={() =>
                   fail(controller, () => controller.exportOutput(kind))
                 }
@@ -1417,37 +1356,13 @@ function ReviewerOutputs({
                 <DownloadIcon className="size-3.5" />
                 Export
               </Button>
-            </Hint>
-            <Hint
-              content={
-                stale
-                  ? "Decisions changed. Regenerate to update."
-                  : "Regenerate"
-              }
-            >
-              <Button
-                size="sm"
-                variant="secondary"
-                aria-label="Regenerate"
-                className={cn(
-                  stale && "bg-amber-700 text-white hover:bg-amber-800",
-                )}
-                disabled={!!controller.acting}
-                onClick={onRegenerate}
-              >
-                <RefreshCwIcon className="size-3.5" />
-                Regenerate
-              </Button>
-            </Hint>
-          </div>
+            </div>
+          </Hint>
         }
         ariaLabel={
           kind === "review" ? "Review output" : "Deliberation trace output"
         }
         value={output[kind]}
-        onChange={(text) => controller.setOutputs({ ...output, [kind]: text })}
-        onBlur={() => fail(controller, controller.flush)}
-        onSave={() => fail(controller, controller.flush)}
       />
     </div>
   );

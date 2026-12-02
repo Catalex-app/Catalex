@@ -204,7 +204,7 @@ pub(crate) struct TurnResult {
     pub document_revision: String,
     pub result: AgentResponse,
     pub sources: Vec<reviewer_workflow::ExchangeSource>,
-    pub workflow: Option<Workflow>,
+    pub workflow: Option<Value>,
 }
 
 pub(crate) const GUIDED_ADDITION: &str = r#"You have no tools. Use only the supplied pages and copy passages and file paths exactly.
@@ -1107,7 +1107,7 @@ pub(crate) async fn start(
         document_revision: request.paper_files[0].document_revision.clone(),
         result: response,
         sources,
-        workflow: Some(saved),
+        workflow: Some(saved.view()?),
     })
 }
 

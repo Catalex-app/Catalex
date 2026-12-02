@@ -20,13 +20,103 @@ import {
 
 const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 
+const stageHeading = (id: ReviewStep) =>
+  REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!.reviewHeading;
+const stageDocuments = (state: ReviewWorkflow) =>
+  state.steps.filter(({ id }) => id !== "assessment" && id !== "review");
+const capitalize = (word: string) => word[0].toUpperCase() + word.slice(1);
+const quote = (text: string) =>
+  text
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join("\n");
+
+export function fixtureMissing(state: ReviewWorkflow) {
+  const missing = [
+    ...(state.summary.phase === "completed" ? [] : ["completed Summary"]),
+    ...stageDocuments(state).flatMap(({ id, points }) => {
+      const count = points.filter((point) => !isResolvedPoint(point)).length;
+      return count
+        ? [
+            `${count} unresolved point${count === 1 ? "" : "s"} in ${stageHeading(id)}`,
+          ]
+        : [];
+    }),
+    ...state.dimensions
+      .filter(
+        ({ id }) =>
+          !state.assessment.some(
+            (score) => score.dimensionId === id && score.value !== null,
+          ),
+      )
+      .map(({ label }) => `${label} score`),
+  ];
+  return missing.length ? `Missing: ${missing.join(", ")}` : null;
+}
+
+function renderFixtureOutputs(state: ReviewWorkflow) {
+  const allScores = [
+    ...state.assessment,
+    ...state.dimensions
+      .filter(
+        ({ id }) => !state.assessment.some((score) => score.dimensionId === id),
+      )
+      .map(({ id }) => ({ dimensionId: id, value: null, rationale: "" })),
+  ];
+  const scores = allScores
+    .map(({ dimensionId, value, rationale }) => {
+      const scale = state.dimensions.find(({ id }) => id === dimensionId)!;
+      const rating =
+        value === null
+          ? "Not scored"
+          : `${value} / ${scaleValueAt(scale, scaleValueCount(scale) - 1)}`;
+      return `- ${scale.label}: ${rating}${rationale ? ` — ${rationale.replace(/\n/g, "\n  ")}` : ""}`;
+    })
+    .join("\n");
+  const assessment = `## Assessment\n\n${scores}`;
+  const stages = stageDocuments(state);
+  const review = [
+    ...stages.map(
+      ({ id, points }) =>
+        `## ${stageHeading(id)}\n\n${points.find((point) => isListedPoint(point) && isResolvedPoint(point))?.finalText ?? "None provided."}`,
+    ),
+    assessment,
+  ].join("\n\n");
+  let trace = `# Deliberation trace\n\nReview: ${state.reviewId}\n\nPaper: ${state.mainPdf}\n`;
+  for (const { id, points } of stages) {
+    trace += `\n## ${stageHeading(id)}\n`;
+    for (const [index, point] of points.entries()) {
+      trace += `\n### Point ${index + 1}\n\nOrigin: ${capitalize(point.proposedBy)}\n\nResolution: ${capitalize(point.status)}\n`;
+      if (point.originalText)
+        trace += `\nHuman original:\n\n${quote(point.originalText)}\n`;
+      if (point.proposedText !== null)
+        trace += `\nProposed text:\n\n${quote(point.proposedText)}\n`;
+      for (const message of point.discussion)
+        trace += `\n${capitalize(message.role)} (${message.at}):\n\n${quote(message.text)}\n`;
+      if (point.finalText !== null)
+        trace += `\nFinal text:\n\n${quote(point.finalText)}\n`;
+    }
+  }
+  trace += `\n${assessment}\n\n## Recorded events\n`;
+  for (const { at, actor, kind, pointId, detail } of state.events) {
+    const fields = Object.entries(detail as Record<string, unknown>)
+      .sort(([a], [b]) => (a < b ? -1 : Number(a > b)))
+      .filter(
+        ([key]) =>
+          !["system", "context", "sources", "sourceOrigin"].includes(key),
+      );
+    trace += `\n- ${at} · ${capitalize(actor)} · ${kind}${pointId ? ` · ${pointId}` : ""}\n\n${quote(JSON.stringify(Object.fromEntries(fields)))}\n`;
+  }
+  return { review, trace, missing: fixtureMissing(state) };
+}
+
 /** In-memory IPC fixture; native transition/persistence rules have separate Rust tests. */
 export function createReviewerWorkflowFixture({
   demo = false,
 }: {
   demo?: boolean;
 } = {}) {
-  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v2` : STORAGE_KEY;
+  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v3` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
     version: 1,
     reviewId: "review-fixture",
@@ -62,7 +152,7 @@ export function createReviewerWorkflowFixture({
     assessment: [],
     assessmentDone: false,
     events: [],
-    outputs: null,
+    reviewDone: false,
   };
   if (demo) {
     const samples: Partial<Record<ReviewStep, string[]>> = {
@@ -161,19 +251,6 @@ export function createReviewerWorkflowFixture({
         rationale: "The methods and experiments are clearly presented.",
       },
     ];
-    initial.outputs = {
-      review: Object.entries(samples)
-        .map(
-          ([id, points]) =>
-            `## ${REVIEW_STEPS.find((step) => step.id === id)!.label}\n\n${points.join("\n\n")}`,
-        )
-        .join("\n\n"),
-      trace:
-        "# Demo review history\n\nThe reviewer accepted the summary and identified strengths, weaknesses, and questions. One proposed revision remains to be considered.",
-      sourceRevision: 0,
-      stale: true,
-      edited: false,
-    };
   }
   const saved = localStorage.getItem(storageKey);
   let state: ReviewWorkflow & { currentStep?: ReviewStep } = saved
@@ -184,7 +261,16 @@ export function createReviewerWorkflowFixture({
   let failNext = false;
   const canceled = new Set<string>();
   const exports: { kind: string; content: string }[] = [];
-  const clone = () => structuredClone(state);
+  const clone = () => {
+    const workflow = structuredClone(state);
+    delete workflow.outputs;
+    if (
+      workflow.viewingStep === "review" &&
+      workflow.unlockedSteps.includes("review")
+    )
+      workflow.outputs = renderFixtureOutputs(workflow);
+    return workflow;
+  };
   const save = () => {
     localStorage.setItem(storageKey, JSON.stringify(state));
     return clone();
@@ -292,7 +378,7 @@ export function createReviewerWorkflowFixture({
       );
     if ("step" in action && action.type !== "view")
       requireUnlocked(action.step);
-    let statusOnly = false;
+
     switch (action.type) {
       case "newConversation":
         newConversation(action.step);
@@ -328,8 +414,7 @@ export function createReviewerWorkflowFixture({
           point.done = action.done;
           if (summary)
             state.summary.phase = action.done ? "completed" : "discussion";
-          statusOnly = !action.done || resolved;
-          if (statusOnly) break;
+          if (!action.done || resolved) break;
           point.status = "keptOriginal";
           point.finalText = point.originalText;
           point.revision++;
@@ -473,77 +558,29 @@ export function createReviewerWorkflowFixture({
             "Score every dimension before setting the assessment status",
           );
         state.assessmentDone = action.done;
-        statusOnly = true;
         break;
-      case "generateOutputs": {
+      case "setReviewDone": {
         requireUnlocked("review");
-        if (reviewStageStatus(state, "summary") !== "done")
-          throw new Error("Resolve Summary before generating the review");
-        for (const stage of state.steps) {
-          if (stage.points.some((point) => !isResolvedPoint(point)))
-            throw new Error(
-              `Resolve ${REVIEW_STEPS.find((step) => step.id === stage.id)!.label} before generating the review`,
-            );
-        }
-        if (!assessmentHasScores(state))
-          throw new Error(
-            "Enter a human score for every configured assessment dimension before continuing",
-          );
-        if (state.outputs?.edited && !action.replaceEdited)
-          throw new Error("Your review has manual edits");
-        const review = state.steps
-          .filter((step) => step.id !== "assessment" && step.id !== "review")
-          .map((step) => {
-            const text = step.points.find(isListedPoint)?.finalText;
-            return `## ${REVIEW_STEPS.find((item) => item.id === step.id)!.label}\n\n${text || "None provided."}`;
-          })
-          .join("\n\n");
-        const scores = state.assessment
-          .map((score) => {
-            const dim = state.dimensions.find(
-              ({ id }) => id === score.dimensionId,
-            )!;
-            return `${dim.label}: ${score.value} / ${scaleValueAt(dim, scaleValueCount(dim) - 1)}\n${score.rationale}`;
-          })
-          .join("\n\n");
-        state.outputs = {
-          review: `${review}\n\n## Assessment\n\n${scores}`,
-          trace: `${scores}\n${state.events
-            .map((entry) => `${entry.kind}: ${JSON.stringify(entry.detail)}`)
-            .join("\n")}`,
-          sourceRevision: state.revision + 1,
-          stale: false,
-          edited: false,
-        };
+        const missing = fixtureMissing(state);
+        if (action.done && missing) throw new Error(missing);
+        state.reviewDone = action.done;
         break;
       }
-      case "editOutputs":
-        requireUnlocked("review");
-        if (state.outputs)
-          Object.assign(state.outputs, {
-            review: action.review,
-            trace: action.trace,
-            edited: true,
-          });
-        break;
     }
     if (
-      state.outputs &&
-      !statusOnly &&
       ![
         "view",
         "viewSummary",
         "newConversation",
         "selectConversation",
         "setConversationDraft",
-        "generateOutputs",
-        "editOutputs",
         "setDiscussionDraft",
+        "setReviewDone",
       ].includes(action.type)
     )
-      state.outputs.stale = true;
+      state.reviewDone = false;
     unlockSteps();
-    event(action.type, action);
+    if (action.type !== "setReviewDone") event(action.type, action);
     state.revision++;
     return save();
   };
@@ -741,7 +778,7 @@ export function createReviewerWorkflowFixture({
     }
     record();
     if (point) event("agentResult", result, point.id);
-    if (state.outputs) state.outputs.stale = true;
+    state.reviewDone = false;
     unlockSteps();
     state.revision++;
     return { requestId: args.requestId, workflow: save(), result, sources };
@@ -749,7 +786,8 @@ export function createReviewerWorkflowFixture({
   return {
     load: clone,
     replace: (workflow: ReviewWorkflow) => {
-      state = workflow;
+      const { outputs: _, ...source } = workflow;
+      state = source;
     },
     update,
     agent,
@@ -759,8 +797,10 @@ export function createReviewerWorkflowFixture({
     cancel: (id: string) => {
       canceled.add(id);
     },
-    export: (kind: "review" | "trace", content = state.outputs?.[kind]) => {
-      if (content !== undefined) exports.push({ kind, content });
+    export: (kind: "review" | "trace", workflow = state) => {
+      const output = renderFixtureOutputs(workflow);
+      if (output.missing) throw new Error(output.missing);
+      exports.push({ kind, content: output[kind] });
     },
     inspect: () => ({
       workflow: clone(),

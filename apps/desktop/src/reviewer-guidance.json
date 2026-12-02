@@ -168,7 +168,7 @@
       "label": "Review",
       "reviewHeading": "Review",
       "kind": "output",
-      "placeholder": "Edit and export your review.",
+      "placeholder": "View and export your review.",
       "optional": false,
       "requires": ["summary"],
       "instructions": "",

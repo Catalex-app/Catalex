@@ -232,7 +232,7 @@ try {
   });
   await update({ type: "setAssessmentDone", done: true });
   await update({ type: "view", step: "review" });
-  const original = await update({ type: "generateOutputs" });
+  const original = await update({ type: "setReviewDone", done: true });
   const snapshotId = await saveSharedData();
 
   await create("Carried", true);
@@ -243,7 +243,7 @@ try {
   assert.deepEqual(carried.events, []);
   assert.deepEqual(carried.assessment, []);
   assert.equal(carried.assessmentDone, false);
-  assert.equal(carried.outputs, null);
+  assert.equal(carried.reviewDone, false);
   await assertSharedData(snapshotId);
 
   await app.close();

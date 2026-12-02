@@ -160,14 +160,6 @@ export function useReviewerWorkflow(
     value: [],
     dirty: false,
   });
-  const [outputs, setOutputsState] = useState<{
-    review: string;
-    trace: string;
-  } | null>(null);
-  const outputsRef = useRef<{
-    value: { review: string; trace: string } | null;
-    dirty: boolean;
-  }>({ value: null, dirty: false });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const pointSave = useRef<Promise<void> | null>(null);
   const mounted = useRef(true);
@@ -189,13 +181,6 @@ export function useReviewerWorkflow(
     setWorkflow(
       dirty ? { ...next, assessment: value, assessmentDone: false } : next,
     );
-    if (!outputsRef.current.dirty) {
-      const value = next.outputs
-        ? { review: next.outputs.review, trace: next.outputs.trace }
-        : null;
-      outputsRef.current.value = value;
-      setOutputsState(value);
-    }
   }, []);
   const selectConversationDraft = useCallback((next: ReviewWorkflow) => {
     const data = next.steps.find((step) => step.id === next.viewingStep);
@@ -355,12 +340,6 @@ export function useReviewerWorkflow(
       await mutate({ type: "setAssessment", scores: snapshot });
       if (scoresRef.current.value === snapshot) scoresRef.current.dirty = false;
     }
-    if (outputsRef.current.dirty && outputsRef.current.value) {
-      const snapshot = outputsRef.current.value;
-      await mutate({ type: "editOutputs", ...snapshot });
-      if (outputsRef.current.value === snapshot)
-        outputsRef.current.dirty = false;
-    }
   }, [mutate]);
 
   const flush = useCallback(async () => {
@@ -408,13 +387,13 @@ export function useReviewerWorkflow(
   }, [discussionText, flushExtras]);
 
   useEffect(() => {
-    if (!scoresRef.current.dirty && !outputsRef.current.dirty) return;
+    if (!scoresRef.current.dirty) return;
     const timer = setTimeout(
       () => void flushExtras().catch((error) => setError(String(error))),
       600,
     );
     return () => clearTimeout(timer);
-  }, [workflow?.assessment, outputs, flushExtras]);
+  }, [workflow?.assessment, flushExtras]);
 
   useEffect(() => {
     let disposed = false;
@@ -518,9 +497,11 @@ export function useReviewerWorkflow(
   };
 
   const setStageDone = async (done: boolean) => {
-    if (current.current?.viewingStep === "assessment") {
+    const step = current.current?.viewingStep;
+    if (step === "assessment" || step === "review") {
       await flush();
-      await mutate({ type: "setAssessmentDone", done });
+      const type = step === "review" ? "setReviewDone" : "setAssessmentDone";
+      await mutate({ type, done });
       return;
     }
     await flushPoint();
@@ -689,10 +670,6 @@ export function useReviewerWorkflow(
     await work;
     if (runningWork.current === work) runningWork.current = null;
   };
-  const generate = async (replaceEdited = false) => {
-    await flush();
-    await mutate({ type: "generateOutputs", replaceEdited });
-  };
   const exportOutput = async (kind: "review" | "trace") => {
     await flush();
     await invoke("desktop:reviewer:export", { kind });
@@ -845,8 +822,6 @@ export function useReviewerWorkflow(
     point,
     draft,
     documentKey,
-    outputs,
-    outputDirty: outputsRef.current.dirty,
     error,
     loading,
     saving: saving > 0,
@@ -899,8 +874,6 @@ export function useReviewerWorkflow(
       perform(() => startAgent(...args)),
     cancel,
     flush,
-    generate: (...args: Parameters<typeof generate>) =>
-      perform(() => generate(...args)),
     exportOutput: (...args: Parameters<typeof exportOutput>) =>
       perform(() => exportOutput(...args)),
     outputKind,
@@ -948,10 +921,6 @@ export function useReviewerWorkflow(
         (state) =>
           state && { ...state, assessment: next, assessmentDone: false },
       );
-    },
-    setOutputs: (next: { review: string; trace: string }) => {
-      outputsRef.current = { value: next, dirty: true };
-      setOutputsState(next);
     },
   };
 }

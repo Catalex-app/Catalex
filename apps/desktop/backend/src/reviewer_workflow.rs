@@ -223,16 +223,6 @@ pub(crate) struct Event {
     pub detail: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Outputs {
-    pub review: String,
-    pub trace: String,
-    pub source_revision: u64,
-    pub stale: bool,
-    pub edited: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum SummaryPhase {
@@ -272,7 +262,7 @@ pub(crate) struct Workflow {
     pub assessment: Vec<Score>,
     pub assessment_done: bool,
     pub events: Vec<Event>,
-    pub outputs: Option<Outputs>,
+    pub review_done: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -369,14 +359,7 @@ pub(crate) enum Action {
     SetAssessmentDone {
         done: bool,
     },
-    GenerateOutputs {
-        #[serde(default)]
-        replace_edited: bool,
-    },
-    EditOutputs {
-        review: String,
-        trace: String,
-    },
+    SetReviewDone { done: bool },
 }
 
 #[derive(Deserialize)]
@@ -504,7 +487,7 @@ fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), St
                 assessment: vec![],
                 assessment_done: false,
                 events: vec![],
-                outputs: None,
+                review_done: false,
             },
             false,
         ),
@@ -896,9 +879,7 @@ impl Workflow {
                     self.viewing_point_id = Some(merged.id.clone());
                 }
                 stage.points.insert(first, merged);
-                if let Some(outputs) = &mut self.outputs {
-                    outputs.stale = true;
-                }
+                self.review_done = false;
                 changed = true;
             }
         }
@@ -1006,16 +987,6 @@ impl Workflow {
                 return Err("Saved view points to a different step".into());
             }
         }
-        if let Some(outputs) = &self.outputs {
-            if outputs.source_revision > self.revision {
-                return Err("Invalid output source revision".into());
-            }
-            text(&outputs.review, true)?;
-            // A trace includes all discussion and can legitimately exceed a single entry.
-            if outputs.trace.contains('\0') {
-                return Err("Invalid deliberation trace".into());
-            }
-        }
         Ok(())
     }
 
@@ -1046,7 +1017,7 @@ impl Workflow {
                     .iter()
                     .any(|score| score.dimension_id == dimension.id && score.value.is_some())
             })),
-            Step::Review => Ok(self.outputs.as_ref().is_some_and(|outputs| !outputs.stale)),
+            Step::Review => Ok(self.review_done),
             _ => Ok(self
                 .step(step)?
                 .active_point()
@@ -1054,25 +1025,32 @@ impl Workflow {
         }
     }
 
-    fn require_generation_ready(&self) -> Result<(), String> {
-        if !self.completed(Step::Summary)? {
-            return Err("Resolve Summary before generating the review".into());
+    pub(crate) fn missing(&self) -> Option<String> {
+        let mut missing = Vec::new();
+        if self.summary.phase != SummaryPhase::Completed {
+            missing.push("completed Summary".into());
         }
         for step in &self.steps {
-            if step.points.iter().any(|point| !point.status.resolved()) {
-                return Err(format!(
-                    "Resolve {} before generating the review",
-                    step.id.label()
-                ));
+            let count = step.points.iter().filter(|point| !point.status.resolved()).count();
+            if count > 0 {
+                let noun = if count == 1 { "point" } else { "points" };
+                missing.push(format!("{count} unresolved {noun} in {}", step.id.label()));
             }
         }
-        if !self.completed(Step::Assessment)? {
-            return Err(
-                "Enter a human score for every configured assessment dimension before continuing"
-                    .into(),
-            );
+        for dimension in &self.dimensions {
+            if !self.assessment.iter().any(|score| score.dimension_id == dimension.id && score.value.is_some()) {
+                missing.push(format!("{} score", dimension.label));
+            }
         }
-        Ok(())
+        (!missing.is_empty()).then(|| format!("Missing: {}", missing.join(", ")))
+    }
+
+    pub(crate) fn view(&self) -> Result<Value, String> {
+        let mut view = serde_json::to_value(self).map_err(|error| error.to_string())?;
+        if self.viewing_step == Step::Review && self.unlocked_steps.contains(&Step::Review) {
+            view["outputs"] = json!({"review": self.render_review()?, "trace": self.render_trace(), "missing": self.missing()});
+        }
+        Ok(view)
     }
 
     fn add_point(&mut self, step: Step, value: String) -> Result<(), String> {
@@ -1114,7 +1092,7 @@ impl Workflow {
     }
 
     fn apply(&mut self, action: Action) -> Result<(), String> {
-        let mut changes_material = !matches!(
+        let changes_material = !matches!(
             &action,
             Action::NewConversation { .. }
                 | Action::SelectConversation { .. }
@@ -1122,9 +1100,7 @@ impl Workflow {
                 | Action::View { .. }
                 | Action::ViewSummary { .. }
                 | Action::SetDiscussionDraft { .. }
-                | Action::SetAssessmentDone { .. }
-                | Action::GenerateOutputs { .. }
-                | Action::EditOutputs { .. }
+                | Action::SetReviewDone { .. }
         );
         match action {
             Action::NewConversation { step } => self.new_conversation(step)?,
@@ -1255,8 +1231,7 @@ impl Workflow {
                 if !point.status.listed() || (!resolved && point.proposed_text.is_some()) {
                     return Err("Settle the suggested wording first".into());
                 }
-                changes_material = done && !resolved;
-                if changes_material {
+                if done && !resolved {
                     if step == Step::Summary && self.step(step)?.conversations.is_empty() {
                         self.new_conversation(step)?;
                     }
@@ -1534,64 +1509,17 @@ impl Workflow {
                     json!({"done":done}),
                 );
             }
-            Action::GenerateOutputs { replace_edited } => {
+            Action::SetReviewDone { done } => {
                 self.reachable(Step::Review)?;
-                self.require_generation_ready()?;
-                if self.outputs.as_ref().is_some_and(|o| o.edited) && !replace_edited {
-                    return Err("The review has manual edits; explicitly choose to replace them before regenerating".into());
-                }
-                self.event(
-                    Speaker::Human,
-                    "outputsGenerated",
-                    Some(Step::Review),
-                    None,
-                    json!({"replacesEdited":replace_edited}),
-                );
-                let review = self.render_review()?;
-                text(&review, false)?;
-                self.outputs = Some(Outputs {
-                    review,
-                    trace: self.render_trace(),
-                    source_revision: self
-                        .revision
-                        .checked_add(1)
-                        .ok_or("Workflow revision overflow")?,
-                    stale: false,
-                    edited: false,
-                });
-            }
-            Action::EditOutputs { review, trace } => {
-                self.reachable(Step::Review)?;
-                text(&review, true)?;
-                // Generated traces can be large; preserve them while editing the draft.
-                if trace.len() > 10_000_000 || trace.contains('\0') {
-                    return Err("Deliberation trace is too long or invalid".into());
-                }
-                let output = self
-                    .outputs
-                    .as_mut()
-                    .ok_or("Generate the review before editing it")?;
-                output.review = review;
-                output.trace = trace;
-                output.edited = true;
-                self.event(
-                    Speaker::Human,
-                    "outputsEdited",
-                    Some(Step::Review),
-                    None,
-                    json!({}),
-                );
+                self.missing().map_or(Ok(()), Err)?;
+                self.review_done = done;
             }
         }
-        if changes_material {
-            if let Some(output) = &mut self.outputs {
-                output.stale = true;
-            }
-        }
+        self.review_done &= !changes_material;
         Ok(())
     }
 
-    fn render_review(&self) -> Result<String, String> {
+    pub(crate) fn render_review(&self) -> Result<String, String> {
         let mut sections = Vec::new();
         for step in Step::ALL.into_iter().take_while(|s| *s < Step::Assessment) {
             let content = self
@@ -1613,11 +1541,14 @@ impl Workflow {
             .iter()
             .filter_map(|score| {
                 let dimension = self.dimensions.iter().find(|dim| dim.id == score.dimension_id)?;
-                let index = ((score.value? - dimension.min) / dimension.step).round();
-                let value = dimension.value_at(index);
-                let highest = dimension.value_at(dimension.last_index());
+                let rating = score.value.map_or_else(|| "Not scored".into(), |value| {
+                    let index = ((value - dimension.min) / dimension.step).round();
+                    let value = dimension.value_at(index);
+                    let highest = dimension.value_at(dimension.last_index());
+                    format!("{value} / {highest}")
+                });
                 Some(format!(
-                    "- {}: {value} / {highest}{}",
+                    "- {}: {rating}{}",
                     dimension.label,
                     if score.rationale.is_empty() {
                         String::new()
@@ -1626,12 +1557,15 @@ impl Workflow {
                     }
                 ))
             })
+            .chain(self.dimensions.iter()
+                .filter(|dim| !self.assessment.iter().any(|score| score.dimension_id == dim.id))
+                .map(|dim| format!("- {}: Not scored", dim.label)))
             .collect::<Vec<_>>()
             .join("\n");
         format!("## {}\n\n{scores}", Step::Assessment.label())
     }
 
-    fn render_trace(&self) -> String {
+    pub(crate) fn render_trace(&self) -> String {
         // Synthesis is deterministic: no agent may invent a concession, change
         // a retained disagreement, or add unrecorded decision provenance.
         let mut out = format!(
@@ -2102,7 +2036,7 @@ mod tests {
             },
         );
         assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        assert!(state.require_generation_ready().is_err());
+        assert!(state.missing().is_some());
         state = load(&app).unwrap();
         assert_eq!(state.unlocked_steps, Step::ALL);
         apply(
@@ -2382,39 +2316,26 @@ mod tests {
     }
 
     #[test]
-    fn generation_allows_empty_optional_stages_and_blocks_unresolved_points() {
+    fn live_documents_render_complete_and_incomplete_reviews() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
-        let generate = || Action::GenerateOutputs {
-            replace_edited: false,
-        };
-        apply(&app, &mut state, generate());
-        let output = state.outputs.as_ref().unwrap();
-        assert_eq!(output.review.matches("None provided.").count(), 4);
-        assert!(!output.trace.contains("skipped this step"));
+        let output = state.view().unwrap();
+        let review = output["outputs"]["review"].as_str().unwrap();
+        assert_eq!(review.matches("None provided.").count(), 4);
+        assert!(output["outputs"]["missing"].is_null());
+        assert_eq!(state.render_review().unwrap(), review);
+        assert_eq!(state.render_trace(), output["outputs"]["trace"].as_str().unwrap());
 
-        let id = add(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
-        assert!(update(&app, state.revision, generate())
-            .unwrap_err()
-            .contains(Step::WeakPoints.label()));
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id,
-                text: String::new(),
-            },
-        );
-        apply(&app, &mut state, generate());
-        assert_eq!(
-            state
-                .outputs
-                .unwrap()
-                .review
-                .matches("None provided.")
-                .count(),
-            4
-        );
+        add(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
+        apply(&app, &mut state, Action::SetAssessment { scores: vec![] });
+        apply(&app, &mut state, Action::View { step: Step::Review });
+        let output = state.view().unwrap();
+        assert!(output["outputs"]["review"].as_str().unwrap().contains("Overall Assessment: Not scored"));
+        let trace = output["outputs"]["trace"].as_str().unwrap();
+        assert!(trace.contains("Unresolved concern."));
+        assert!(trace.contains("Overall Assessment: Not scored"));
+        assert_eq!(output["outputs"]["missing"], "Missing: 1 unresolved point in Weak Points, Overall Assessment score");
+        assert!(update(&app, state.revision, Action::SetReviewDone { done: true }).is_err());
     }
 
     #[test]
@@ -2510,57 +2431,37 @@ mod tests {
                 }],
             },
         );
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: false,
-            },
-        );
-        let output = state.outputs.as_ref().unwrap();
-        assert!(output.review.contains("The original summary."));
-        assert!(output
-            .review
+        let review = state.render_review().unwrap();
+        let trace = state.render_trace();
+        assert!(review.contains("The original summary."));
+        assert!(review
             .contains("## Strong Points\n\n- The useful method improves this measured case.\n- Clear presentation.\n\n## Weak Points"));
-        assert!(output.review.contains("Confidence: 3.5 / 5"));
-        assert!(output.trace.contains("Confidence: 3.5 / 5"));
+        assert!(review.contains("Confidence: 3.5 / 5"));
+        assert!(trace.contains("Confidence: 3.5 / 5"));
         for excluded in [
             "An unwanted claim.",
             "An unaccepted question.",
             "A discarded concern.",
         ] {
-            assert!(!output.review.contains(excluded));
-            assert!(output.trace.contains(excluded));
+            assert!(!review.contains(excluded));
+            assert!(trace.contains(excluded));
         }
-        assert!(output.trace.contains("KeptOriginal"));
-        assert!(output.trace.contains("Keep the claim narrow."));
-        assert_eq!(output.source_revision, state.revision);
-        assert!(!output.stale);
-        assert_eq!(load(&app).unwrap().outputs.unwrap().review, output.review);
+        assert!(trace.contains("KeptOriginal"));
+        assert!(trace.contains("Keep the claim narrow."));
+        assert_eq!(load(&app).unwrap().render_review().unwrap(), review);
     }
 
     #[test]
-    fn revisiting_and_editing_preserves_later_work_but_invalidates_output() {
+    fn revisiting_and_editing_preserves_later_work_and_resets_review_done() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: false,
-            },
-        );
-        let original_output = state.outputs.as_ref().unwrap().review.clone();
+        apply(&app, &mut state, Action::SetReviewDone { done: true });
+        assert!(load(&app).unwrap().review_done);
+        let done_count = state.done_count();
         let summary = state.step(Step::Summary).unwrap().points[0].id.clone();
-        apply(
-            &app,
-            &mut state,
-            Action::View {
-                step: Step::Summary,
-            },
-        );
+        apply(&app, &mut state, Action::View { step: Step::Summary });
         assert_eq!(state.unlocked_steps, Step::ALL);
-        assert!(!state.outputs.as_ref().unwrap().stale);
+        assert!(state.review_done);
         apply(
             &app,
             &mut state,
@@ -2571,39 +2472,15 @@ mod tests {
         );
         assert_eq!(state.unlocked_steps, Step::ALL);
         assert_eq!(state.assessment[0].value, Some(6.0));
-        assert!(state.outputs.as_ref().unwrap().stale);
-        assert_eq!(state.outputs.as_ref().unwrap().review, original_output);
-        assert!(update(
-            &app,
-            state.revision,
-            Action::GenerateOutputs {
-                replace_edited: false
-            }
-        )
-        .unwrap_err()
-        .contains("Resolve Summary"));
+        assert!(!state.review_done);
+        assert!(state.done_count() < done_count);
+        assert!(state.missing().unwrap().contains("completed Summary"));
+        assert!(!state.render_review().unwrap().contains("Original human summary."));
         keep(&app, &mut state, &summary);
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: false,
-            },
-        );
-        assert!(state
-            .outputs
-            .as_ref()
-            .unwrap()
-            .review
-            .contains("A corrected summary."));
-        assert!(state
-            .outputs
-            .as_ref()
-            .unwrap()
-            .trace
-            .contains("Original human summary."));
-        assert!(!state.outputs.as_ref().unwrap().stale);
+        assert!(state.render_review().unwrap().contains("A corrected summary."));
+        assert!(state.render_trace().contains("Original human summary."));
+        assert!(!state.review_done);
     }
 
     #[test]
@@ -2798,15 +2675,7 @@ mod tests {
             Step::StrongPoints,
             "An unfinished strength.",
         );
-        assert!(update(
-            &app,
-            state.revision,
-            Action::GenerateOutputs {
-                replace_edited: false
-            }
-        )
-        .unwrap_err()
-        .contains(Step::StrongPoints.label()));
+        assert!(state.missing().unwrap().contains(Step::StrongPoints.label()));
     }
 
     #[test]
@@ -2882,14 +2751,7 @@ mod tests {
         assert_eq!(restored.assessment[0].rationale, rationale);
         assert_eq!(restored.dimensions[0].max, 7.0);
         assert!(!restored.completed(Step::Assessment).unwrap());
-        assert!(update(
-            &app,
-            state.revision,
-            Action::GenerateOutputs {
-                replace_edited: false
-            }
-        )
-        .is_err());
+        assert!(restored.missing().is_some());
         // Provider results cannot smuggle assessment writes into their schema.
         assert!(serde_json::from_value::<Action>(json!({"type":"recordAgentResult","pointId":"x","pointRevision":0,
             "response":"LGTM","verdict":"noChanges","scores":[{"dimensionId":"overall","value":10}]})).is_err());
@@ -2955,132 +2817,29 @@ mod tests {
     }
 
     #[test]
-    fn every_configured_dimension_requires_a_human_score_before_review_generation() {
-        let (_temp, app) = fixture();
-        let mut state = assessment_stage(&app);
-        apply(
-            &app,
-            &mut state,
-            Action::SetAssessment {
-                scores: vec![Score {
-                    dimension_id: "overall".into(),
-                    value: Some(7.0),
-                    rationale: String::new(),
-                }],
-            },
-        );
-        assert!(update(
-            &app,
-            state.revision,
-            Action::GenerateOutputs {
-                replace_edited: false
-            }
-        )
-        .unwrap_err()
-        .contains("every configured"));
-        assert_eq!(load(&app).unwrap().viewing_step, Step::Assessment);
-        let scores = state
-            .dimensions
-            .iter()
-            .map(|dimension| Score {
-                dimension_id: dimension.id.clone(),
-                value: Some(dimension.min),
-                rationale: String::new(),
-            })
-            .collect();
-        apply(&app, &mut state, Action::SetAssessment { scores });
-        assert!(!state.assessment_done);
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: false,
-            },
-        );
-        apply(&app, &mut state, Action::SetAssessmentDone { done: true });
-        assert!(!state.outputs.as_ref().unwrap().stale);
-        // Adding a new configured dimension after reaching Review invalidates
-        // generation until the human explicitly supplies its value too.
-        let mut dimensions = state.dimensions.clone();
-        dimensions.push(Dimension {
-            id: "reproducibility".into(),
-            label: "Reproducibility".into(),
-            min: 1.0,
-            max: 5.0,
-            step: 1.0,
-        });
-        apply(&app, &mut state, Action::ConfigureAssessment { dimensions });
-        assert!(update(
-            &app,
-            state.revision,
-            Action::GenerateOutputs {
-                replace_edited: false
-            }
-        )
-        .unwrap_err()
-        .contains("every configured"));
-    }
-
-    #[test]
-    fn manual_output_edits_are_durable_and_regeneration_requires_explicit_replacement() {
+    fn changing_assessment_scores_notes_or_scales_resets_review_done() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: false,
-            },
-        );
-        let trace = state.outputs.as_ref().unwrap().trace.clone();
-        apply(
-            &app,
-            &mut state,
-            Action::EditOutputs {
-                review: "My final edited review.".into(),
-                trace,
-            },
-        );
-        assert_eq!(
-            load(&app).unwrap().outputs.unwrap().review,
-            "My final edited review."
-        );
-        assert!(update(
-            &app,
-            state.revision,
-            Action::GenerateOutputs {
-                replace_edited: false
-            }
-        )
-        .unwrap_err()
-        .contains("manual edits"));
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: true,
-            },
-        );
-        assert!(!state.outputs.as_ref().unwrap().edited);
-        assert!(state
-            .outputs
-            .as_ref()
-            .unwrap()
-            .review
-            .contains("Original human summary."));
+        let mut scores = state.assessment.clone();
+        scores[0].value = Some(7.0);
+        let score_change = Action::SetAssessment { scores: scores.clone() };
+        scores[0].rationale = "Updated rationale.".into();
+        let rationale_change = Action::SetAssessment { scores };
+        let mut dimensions = state.dimensions.clone();
+        dimensions.push(default_dimensions().remove(2));
+        for change in [score_change, rationale_change, Action::ConfigureAssessment { dimensions }] {
+            apply(&app, &mut state, Action::SetReviewDone { done: true });
+            apply(&app, &mut state, change);
+            assert!(!load(&app).unwrap().review_done);
+        }
+        assert_eq!(state.missing().as_deref(), Some("Missing: Novelty score"));
     }
 
     #[test]
     fn unsent_discussion_drafts_survive_restart_without_becoming_decisions() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
-        apply(
-            &app,
-            &mut state,
-            Action::GenerateOutputs {
-                replace_edited: false,
-            },
-        );
+        apply(&app, &mut state, Action::SetReviewDone { done: true });
         let summary = state.step(Step::Summary).unwrap().points[0].id.clone();
         let point_revision = state.find_point(&summary).unwrap().1.revision;
         let events = state.events.len();
@@ -3102,13 +2861,8 @@ mod tests {
             point_revision
         );
         assert_eq!(restored.events.len(), events);
-        assert!(!restored.outputs.as_ref().unwrap().stale);
-        assert!(!restored
-            .outputs
-            .as_ref()
-            .unwrap()
-            .trace
-            .contains("An unfinished thought"));
+        assert!(restored.review_done);
+        assert!(!restored.render_trace().contains("An unfinished thought"));
         apply(
             &app,
             &mut state,
@@ -3123,7 +2877,7 @@ mod tests {
             point.discussion.last().unwrap().text,
             "The message I actually sent"
         );
-        assert!(state.outputs.as_ref().unwrap().stale);
+        assert!(!state.review_done);
     }
 
     #[test]

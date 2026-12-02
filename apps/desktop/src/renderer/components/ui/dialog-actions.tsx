@@ -11,6 +11,7 @@ export function DialogSectionTitle({ children }: PropsWithChildren) {
 export function DialogActions<T extends string>({
   actions,
   selected,
+  titles,
   onSelect,
   announceSelection = false,
 }: {
@@ -22,6 +23,7 @@ export function DialogActions<T extends string>({
     destructive?: boolean;
   }[];
   selected: T | null;
+  titles?: Partial<Record<T, string | null>>;
   onSelect: (action: T) => void;
   announceSelection?: boolean;
 }) {
@@ -37,9 +39,11 @@ export function DialogActions<T extends string>({
               type="button"
               aria-pressed={announceSelection ? checked : undefined}
               disabled={disabled}
+              title={titles?.[value] ?? undefined}
               onClick={() => onSelect(value)}
               className={cn(
                 "flex w-full items-center justify-between border-sidebar-border border-b py-2 pr-3 pl-2 text-left text-sm transition-colors last:border-b-0 hover:bg-muted/35 disabled:pointer-events-none disabled:opacity-50",
+                titles?.[value] && "disabled:pointer-events-auto",
                 destructive && "text-foreground",
                 selectedDestructive &&
                   "text-destructive focus:text-destructive",

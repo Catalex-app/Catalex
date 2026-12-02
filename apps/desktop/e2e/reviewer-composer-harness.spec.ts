@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
@@ -29,7 +29,11 @@ for (const theme of ["light", "dark"]) {
     await page.evaluate(() => {
       const harness = window.__reviewerHarness!;
       const workflow = harness.load();
-      workflow.outputs!.stale = false;
+      workflow.reviewDone = true;
+      const weakness = workflow.steps.find(({ id }) => id === "weakPoints")!
+        .points[0];
+      weakness.status = "keptOriginal";
+      weakness.finalText = weakness.originalText;
       workflow.dimensions[0].step = 0.5;
       harness.replace(workflow);
     });
@@ -279,6 +283,144 @@ async function setStageStatus(page: Page, status: "In progress" | "Done") {
   await stageStatus(page).click();
   await page.getByRole("menuitemradio", { name: status, exact: true }).click();
   await expect(stageStatus(page)).toHaveText(status);
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`Guided Review and trace stay live in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (mode) => localStorage.setItem("theme", mode),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    await page.waitForFunction(() => !!window.__reviewerHarness);
+    await page.evaluate(() => {
+      const harness = window.__reviewerHarness!;
+      const workflow = harness.load();
+      workflow.assessment.find(
+        ({ dimensionId }) => dimensionId === "confidence",
+      )!.value = null;
+      harness.replace(workflow);
+    });
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const row = (name: string) =>
+      nav.getByRole("button", { name, exact: true }).first();
+    const reviewRow = nav
+      .locator("#review-children-review")
+      .getByRole("button", { name: "Review", exact: true });
+    const review = page.getByRole("textbox", { name: "Review output" });
+    const trace = page.getByRole("textbox", {
+      name: "Deliberation trace output",
+    });
+    const traceText = () =>
+      trace.evaluate(async (element) => {
+        const modulePath = "/node_modules/.vite/deps/@codemirror_view.js";
+        const { EditorView } = await import(modulePath);
+        return EditorView.findFromDOM(element).state.doc.toString();
+      });
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const output = page.locator('[data-review-card="output"]');
+    const bar = output.getByRole("status");
+    const shots = process.env.CATALEX_481_ARTIFACTS;
+    const shot = async (name: string) => {
+      if (shots)
+        await page.screenshot({
+          path: `${shots}/${theme}-${name}.png`,
+          animations: "disabled",
+        });
+    };
+    const edited =
+      "The evaluation should cover a broader set of document formats.";
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    await expect(
+      page.locator("canvas[data-pdf-rendered-scale]").first(),
+    ).toBeVisible();
+    await row("Review").click();
+    await expect(review).toContainText("Confidence: Not scored");
+    await expect(bar).toHaveText(
+      "Missing: 1 unresolved point in Weak Points, Confidence score",
+    );
+    await expect(button("Export review")).toBeDisabled();
+    await expect(stageStatus(page)).toHaveText("In progress");
+    await expect(stageStatus(page).and(button("In progress"))).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /generate/i })).toHaveCount(
+      0,
+    );
+    await expect(output.locator("[data-editor-minimap]")).toHaveCount(0);
+    await expect(review).toHaveAttribute("contenteditable", "false");
+    await review.focus();
+    await page.keyboard.type("READ ONLY");
+    await expect(review).not.toContainText("READ ONLY");
+    await output.locator(".cm-scroller").evaluate((scroller) => {
+      scroller.scrollTop = 0;
+    });
+    await selectReviewRange(review, 0, "## Summary".length);
+    const copied = await review.evaluate((element) => {
+      const clipboardData = new DataTransfer();
+      element.dispatchEvent(
+        new ClipboardEvent("copy", { bubbles: true, clipboardData }),
+      );
+      return clipboardData.getData("text/plain");
+    });
+    expect(copied).toBe("## Summary");
+    await selectReviewRange(review, 0, 0);
+    await review.blur();
+    await page.mouse.move(0, 0);
+    await shot("review-missing");
+    await button("Export review").locator("..").focus();
+    await expect(page.getByRole("tooltip")).toHaveText(/Confidence score/);
+
+    await row("Weak Points").click();
+    await button("Reject All").click();
+    await page.getByRole("textbox", { name: "Review point" }).fill(edited);
+    await setStageStatus(page, "Done");
+    await reviewRow.click();
+    await expect(review).toContainText(edited);
+    await expect(bar).toHaveText("Missing: Confidence score");
+    await row("Deliberation trace").click();
+    await expect.poll(traceText).toContain(edited);
+    await expect(trace).toHaveAttribute("contenteditable", "false");
+    await expect(button("Export trace")).toBeDisabled();
+
+    await row("Assessment").click();
+    await page.getByRole("slider", { name: "Confidence score" }).press("End");
+    await reviewRow.click();
+    await expect(review).toContainText("Confidence: 5 / 5");
+    await expect(bar).toBeHidden();
+    await expect(button("Export review")).toBeEnabled();
+    await setStageStatus(page, "Done");
+    await page.mouse.move(0, 0);
+    await shot("review-live");
+    await button("Export review").click();
+    await row("Deliberation trace").click();
+    await expect.poll(traceText).toContain("Confidence: 5 / 5");
+    await expect(bar).toBeHidden();
+    await expect(button("Export trace")).toBeEnabled();
+    await expect(stageStatus(page)).toHaveText("Done");
+    await page.mouse.move(0, 0);
+    await shot("trace-live");
+    await button("Export trace").click();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__reviewerHarness!.inspect().exports.map(({ kind }) => kind),
+        ),
+      )
+      .toEqual(["review", "trace"]);
+
+    if (shots && theme === "light") {
+      const { outputs: _, ...workflow } = await page.evaluate(() =>
+        window.__reviewerHarness!.load(),
+      );
+      await writeFile(`${shots}/demo-workflow.json`, JSON.stringify(workflow));
+    }
+    await row("Assessment").click();
+    await page.getByRole("slider", { name: "Confidence score" }).press("Home");
+    await reviewRow.click();
+    await expect(review).toContainText("Confidence: 1 / 5");
+    await expect(stageStatus(page)).toHaveText("In progress");
+  });
 }
 
 for (const theme of ["light", "dark"]) {
@@ -832,7 +974,9 @@ for (const theme of ["light", "dark"]) {
     await expect(row("Summary")).toHaveAccessibleDescription("Done");
     for (const name of stages.slice(1)) {
       await expect(row(name)).toBeEnabled();
-      await expect(row(name)).toHaveAccessibleDescription("Not started");
+      await expect(row(name)).toHaveAccessibleDescription(
+        name === "Review" ? "In progress" : "Not started",
+      );
     }
     await reportScreenshot("done");
     for (const name of stages.slice(0, 5)) {
@@ -1890,7 +2034,7 @@ for (const theme of ["light", "dark"] as const) {
       const state = harness.load();
       state.assessment = [];
       state.assessmentDone = false;
-      state.outputs = null;
+      state.reviewDone = false;
       for (const label of ["Novelty", "Soundness", "Clarity"]) {
         state.dimensions.push({
           id: label.toLowerCase(),
@@ -2450,9 +2594,6 @@ for (const theme of ["light", "dark"] as const) {
     await nav
       .getByRole("button", { name: "Review", exact: true })
       .first()
-      .click();
-    await page
-      .getByRole("button", { name: "Generate review", exact: true })
       .click();
     await expect(
       page.getByRole("textbox", { name: "Review output", exact: true }),

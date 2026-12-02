@@ -36,8 +36,7 @@ point IDs, decisions, discussion history/drafts, document references and events.
 Stage wording lives in `summary.md`, `strong-points.md`, `weak-points.md`,
 `questions.md` and `feedback.md`. Each file groups original, proposed and final
 wording by stable point UUID. `assessment.json` owns configurable dimensions,
-human scores, notes and the Assessment status. `review.md` and `trace.md` own the editable generated
-outputs (empty until generated). All these files live directly under the same
+human scores, notes and the Assessment status. All these files live under the same
 review-ID folder. Guided exchanges store their sources there with the reply,
 including the file, page, exact quote and PDF fingerprint.
 
@@ -48,11 +47,9 @@ to the Reviewer project and the source path. The Author project has its own
 database for the same source path. Reviewer comment writes use no project history
 checkpoints. The comment store contains annotations made with the comment tools and UI.
 
-Earlier saved reviews still open. Sources from exchanges before inline references remain in the saved records and trace. Comment databases left under individual review folders stay on disk.
-
 Workflow disk format 2 references exact UTF-8 byte ranges in the Markdown
 documents and verifies document checksums. Historical submitted wording remains
-in discussion records; editable point/output text has a single document owner.
+in discussion records. Editable point text has a single document owner.
 The existing renderer/provider API receives the hydrated workflow model, so
 changing storage does not create a second editor save path. Files are internally
 managed: unsupported external edits or missing documents produce an error while
@@ -227,15 +224,10 @@ Assessment and Review use the full stage height. Panels share the workspace
 surface and the 8 px pane gap. The Guided sidebar contains review
 navigation and files.
 
-Guided stage text and generated outputs share Author's
-Markdown editor surface, syntax color settings, line numbers, and minimap.
-The minimap fits each card and stays above the chat drawer when one is open.
+Guided shares Author's Markdown editor, syntax colors, line numbers and Find. Guided hides the minimap.
 Suggested wording uses the shared diff colors and change gutter. The editor
 header, Review draft row, and text area follow the same order as in Author.
 Formatting is disabled while Guided shows a read-only proposal.
-Find searches the open stage text or generated document. Use the editor
-header button or the usual Find shortcut. Replace is available for editable
-text. A pending suggestion supports Find while its wording is read-only.
 
 Both Reviewer modes show an Outline below Files for the PDF in the left pane.
 It reuses the Author outline tree, folding, and resizable section presentation, reading PDF
@@ -277,7 +269,7 @@ to see disconnected notes.
 
 The right workspace panel edits the selected Guided stage using the shared
 controlled Markdown editor, formatting toolbar/commands and word counts. Review
-and Trace are editable documents once generated. Each text stage opens its one saved text or an empty
+and Deliberation trace are live and read-only. Each text stage opens its one saved text or an empty
 editor with a stage-specific hint. The editor uses the stage Markdown file in
 review storage, separate from the source manuscript.
 
@@ -380,7 +372,7 @@ The sequence is Summary, Strong Points, Weak Points, Questions, Feedback,
 Assessment and Review. Each text stage has one document. The reviewer can
 write multiple strengths, weaknesses or questions as lines or paragraphs within
 the stage's document. The viewed stage is saved independently of its completion. Earlier material stays editable, and modifying resolved
-material makes generated outputs stale without deleting later work or history.
+material updates Review and Deliberation trace.
 
 Each point retains the human original, proposed wording, conversation and
 resolution. Accept adopts the proposal, Keep Original preserves the
@@ -418,16 +410,14 @@ keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 
-Review generation requires a completed Summary, resolved points and
-a human score for every dimension. Empty optional stages are printed as
-“None provided.” Generation includes each resolved stage's text as written and
+Export and the Review title-bar **Done** chip require a completed Summary, resolved points and a score for every dimension. The info bar lists what is missing.
+Changes to a stage, score, justification or scale return Review to **In progress**.
+Empty stages show “None provided.” Missing scores show “Not scored.” Review includes each resolved stage's text as written and
 omits skipped and discarded text. A separate
 trace records original/proposed/final positions, discussions, decisions and
 archived citation details. New exchanges save the messages and their results.
 The trace omits system instructions and paper context from older exchanges.
-Both outputs are editable; regeneration requires
-explicit replacement of manual edits. Exports use native Save dialogs and
-reject destinations inside the source project, including symlink aliases.
+Exports use native Save dialogs. **Review rounds** renders the selected earlier round from its own workflow.
 
 ## Guidance file
 

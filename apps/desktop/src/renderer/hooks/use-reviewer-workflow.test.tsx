@@ -55,7 +55,7 @@ beforeEach(async () => {
     assessment: [],
     assessmentDone: false,
     events: [],
-    outputs: null,
+    reviewDone: false,
   };
   vi.mocked(loadReviewWorkflow).mockImplementation(async () =>
     structuredClone(saved),
@@ -390,33 +390,6 @@ it("finishes a resolution before a rapidly requested navigation changes the sele
   expect(ordered).toEqual(["editPoint", "submitPoint", "resolvePoint", "view"]);
   expect(saved.steps[0].points[0].finalText).toBe("Revised original");
   expect(controller.workflow?.viewingStep).toBe("strongPoints");
-});
-
-it("sends only editable output fields to the strict native action schema", async () => {
-  saved.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
-  saved.viewingStep = "review";
-  saved.outputs = {
-    review: "Review",
-    trace: "Trace",
-    sourceRevision: 0,
-    edited: false,
-    stale: false,
-  };
-  await act(async () => {
-    await controller.reload();
-  });
-  vi.mocked(updateReviewWorkflow).mockResolvedValue({ ...saved, revision: 1 });
-  act(() =>
-    controller.setOutputs({ ...controller.outputs!, review: "Edited review" }),
-  );
-  await act(async () => {
-    await controller.flush();
-  });
-  expect(updateReviewWorkflow).toHaveBeenCalledWith(0, {
-    type: "editOutputs",
-    review: "Edited review",
-    trace: "Trace",
-  });
 });
 
 it("uses saved workflow progress for summary navigation instead of old browser preferences", async () => {

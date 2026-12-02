@@ -5,6 +5,7 @@ export interface ReviewRound {
   name: string;
   createdAt: string;
   done: number;
+  missing: string | null;
   current: boolean;
 }
 
