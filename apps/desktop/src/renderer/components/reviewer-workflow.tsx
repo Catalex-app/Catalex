@@ -29,6 +29,8 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   CircleHelpIcon,
+  CircleMinusIcon,
+  CirclePlusIcon,
   ContrastIcon,
   ChevronRightIcon,
   LockIcon,
@@ -43,8 +45,6 @@ import {
   PlusIcon,
   Settings2Icon,
   TextIcon,
-  ThumbsDownIcon,
-  ThumbsUpIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -123,8 +123,8 @@ const stageStatuses = {
 };
 const stageIcons = {
   summary: TextIcon,
-  strongPoints: ThumbsUpIcon,
-  weakPoints: ThumbsDownIcon,
+  strongPoints: CirclePlusIcon,
+  weakPoints: CircleMinusIcon,
   questions: CircleHelpIcon,
   feedback: MessageSquareTextIcon,
   assessment: GaugeIcon,
@@ -230,17 +230,16 @@ export function ReviewerWorkflowNavigation({
                     fail(controller, () => controller.navigate(step.id));
                   }}
                 >
-                  <SidebarRowIcon className="-mr-2">
+                  <SidebarRowIcon
+                    className={hasChildren ? mutedStageColor : undefined}
+                  >
                     {hasChildren ? (
                       isExpanded ? (
                         <ChevronDownIcon className="size-4" />
                       ) : (
                         <ChevronRightIcon className="size-4" />
                       )
-                    ) : null}
-                  </SidebarRowIcon>
-                  <SidebarRowIcon>
-                    {!hasChildren && (
+                    ) : (
                       <StageIcon className="size-4 shrink-0" aria-hidden="true" />
                     )}
                   </SidebarRowIcon>
