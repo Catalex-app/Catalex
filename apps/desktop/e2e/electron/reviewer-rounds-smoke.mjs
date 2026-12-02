@@ -221,13 +221,13 @@ try {
     label: "Round-specific scale",
     min: 1,
     max: 3,
-    description: "",
+    step: 0.5,
   };
   await update({ type: "configureAssessment", dimensions: [customScale] });
   await update({
     type: "setAssessment",
     scores: [
-      { dimensionId: "overall", value: 2, rationale: "Fixture rationale." },
+      { dimensionId: "overall", value: 2.5, rationale: "Fixture rationale." },
     ],
   });
   await update({ type: "setAssessmentDone", done: true });

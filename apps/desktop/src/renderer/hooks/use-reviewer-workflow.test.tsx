@@ -198,7 +198,7 @@ it("shows assessment edits immediately and saves them before marking it done", a
   saved.unlockedSteps.push("assessment");
   saved.viewingStep = "assessment";
   saved.dimensions = [
-    { id: "overall", label: "Overall", min: 1, max: 10, description: "" },
+    { id: "overall", label: "Overall", min: 1, max: 10, step: 1 },
   ];
   await act(async () => {
     await controller.reload();

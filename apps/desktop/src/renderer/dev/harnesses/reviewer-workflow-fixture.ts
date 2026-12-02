@@ -9,6 +9,9 @@ import {
   isListedPoint,
   isResolvedPoint,
   reviewStageStatus,
+  scaleIndex,
+  scaleValueAt,
+  scaleValueCount,
   type ReviewAction,
   type ReviewPoint,
   type ReviewStep,
@@ -47,14 +50,14 @@ export function createReviewerWorkflowFixture({
         label: "Overall Assessment",
         min: 1,
         max: 10,
-        description: "",
+        step: 1,
       },
       {
         id: "confidence",
         label: "Confidence",
         min: 1,
         max: 5,
-        description: "",
+        step: 1,
       },
     ],
     assessment: [],
@@ -452,9 +455,7 @@ export function createReviewerWorkflowFixture({
             return {
               ...score,
               value:
-                score.value !== null &&
-                score.value >= dim.min &&
-                score.value <= dim.max
+                score.value !== null && scaleIndex(dim, score.value) >= 0
                   ? score.value
                   : null,
             };
@@ -498,16 +499,18 @@ export function createReviewerWorkflowFixture({
           })
           .join("\n\n");
         const scores = state.assessment
-          .map(
-            (score) =>
-              `${state.dimensions.find((dim) => dim.id === score.dimensionId)?.label}: ${score.value}\n${score.rationale}`,
-          )
+          .map((score) => {
+            const dim = state.dimensions.find(
+              ({ id }) => id === score.dimensionId,
+            )!;
+            return `${dim.label}: ${score.value} / ${scaleValueAt(dim, scaleValueCount(dim) - 1)}\n${score.rationale}`;
+          })
           .join("\n\n");
         state.outputs = {
           review: `${review}\n\n## Assessment\n\n${scores}`,
-          trace: state.events
+          trace: `${scores}\n${state.events
             .map((entry) => `${entry.kind}: ${JSON.stringify(entry.detail)}`)
-            .join("\n"),
+            .join("\n")}`,
           sourceRevision: state.revision + 1,
           stale: false,
           edited: false,

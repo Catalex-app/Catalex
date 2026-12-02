@@ -27,7 +27,7 @@ import {
   type ChatDrawerController,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   CheckIcon,
@@ -48,7 +48,8 @@ import {
   RefreshCwIcon,
   LoaderCircleIcon,
   PlusIcon,
-  Settings2Icon,
+  PencilIcon,
+  Trash2Icon,
   TextIcon,
   XIcon,
 } from "lucide-react";
@@ -63,6 +64,9 @@ import {
   isListedPoint,
   isResolvedPoint,
   reviewStageStatus,
+  scaleIndex,
+  scaleValueAt,
+  scaleValueCount,
   type ReviewDimension,
   type ReviewStep,
   type ReviewPoint,
@@ -80,17 +84,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { DialogSectionTitle } from "@/components/ui/dialog-actions";
 import {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogIconHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   WorkspacePanel,
@@ -1068,308 +1068,185 @@ function ReviewerAssessment({
   controller: ReviewerWorkflowController;
   expansion?: WorkspacePanelExpansion;
 }) {
-  const workflow = controller.workflow!;
-  const [dimensions, setDimensions] = useState<ReviewDimension[]>([]);
-  const [editing, setEditing] = useState(false);
-  const [openNotes, setOpenNotes] = useState<string[]>([]);
+  const { dimensions, reviewId } = controller.workflow!;
+  const [fresh, setFresh] = useState("");
   const busy = controller.acting || !!controller.running;
-  const assessmentId = useId();
-  const orderedDimensions = [...workflow.dimensions].sort(
-    (a, b) => Number(a.id === "overall") - Number(b.id === "overall"),
-  );
+  const add = () =>
+    fail(controller, async () => {
+      const id = crypto.randomUUID();
+      setFresh(id);
+      await controller.configure([
+        ...dimensions,
+        { id, label: "New scale", min: 1, max: 5, step: 1 },
+      ]);
+    });
+  // biome-ignore format: Group related control properties so each card section is easy to scan.
   return (
-    <Dialog
-      open={editing}
-      onOpenChange={(open) => {
-        if (busy) return;
-        if (open) setDimensions(workflow.dimensions);
-        setEditing(open);
-      }}
+    <WorkspacePanel
+      expansion={expansion}
+      className="app-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto border-0 bg-transparent"
+      data-review-assessment
     >
-      <WorkspacePanel
-        expansion={expansion}
-        className="flex min-h-0 min-w-0 flex-1 flex-col"
-        data-review-assessment
-      >
-        <WorkspacePanelHeader
-          actionsLabel="Assessment"
-          trailingContent={
-            <DialogTrigger asChild>
-              <Button variant="ghost" size="sm" disabled={busy}>
-                Edit scales
-              </Button>
-            </DialogTrigger>
-          }
+      {dimensions.map((dimension, index) => (
+        <ReviewerScale key={`${reviewId}-${dimension.id}`} {...{ controller, dimension, busy }}
+          fresh={fresh === dimension.id} first={index === 0}
         />
-        <div className="app-scrollbar min-h-0 overflow-y-auto px-4 pb-4">
-          {orderedDimensions.map((dimension) => {
-            const verdict = dimension.id === "overall";
-            const noteId = `${assessmentId}-${dimension.id}`;
-            const score = workflow.assessment.find(
-              (item) => item.dimensionId === dimension.id,
-            );
-            const selected = score?.value;
-            const values = Array.from(
-              { length: dimension.max - dimension.min + 1 },
-              (_, index) => index + dimension.min,
-            );
-            const noteOpened = openNotes.includes(dimension.id);
-            const showNote = noteOpened || !!score?.rationale;
-            const openNote = () => {
-              if (!noteOpened) setOpenNotes([...openNotes, dimension.id]);
-            };
-            return (
-              <div
-                className={cn(
-                  "space-y-2",
-                  verdict
-                    ? "mt-2 rounded-lg bg-muted p-3"
-                    : "border-b py-2 last:border-b-0",
-                )}
-                key={dimension.id}
+      ))}
+      <Button variant="ghost" disabled={busy || dimensions.length >= 20} onClick={add}
+        className="rounded-panel border border-border border-dashed text-muted-foreground"
+      >
+        <PlusIcon /> Add scale
+      </Button>
+    </WorkspacePanel>
+  );
+}
+
+function ReviewerScale({
+  controller,
+  dimension,
+  busy,
+  fresh,
+  first,
+}: {
+  controller: ReviewerWorkflowController;
+  dimension: ReviewDimension;
+  busy: boolean;
+  fresh: boolean;
+  first: boolean;
+}) {
+  const { dimensions, assessment } = controller.workflow!;
+  const [draft, setDraft] = useState(fresh ? dimension : null);
+  const [open, setOpen] = useState(false);
+  const [hover, setHover] = useState(-1);
+  const score = assessment.find(
+    ({ dimensionId }) => dimensionId === dimension.id,
+  );
+  const scale = draft ?? dimension;
+  const count = scaleValueCount(scale);
+  const highest = scaleValueAt(scale, count - 1);
+  const chosen =
+    draft || score?.value == null ? -1 : scaleIndex(scale, score.value);
+  const display = (index: number) =>
+    index < 0 ? "–" : `${scaleValueAt(scale, index)} / ${highest}`;
+  const pick = (index: number) => {
+    setHover(-1);
+    controller.setScore(scale.id, {
+      value: index < 0 ? null : scaleValueAt(scale, index),
+    });
+  };
+  const point = (event: React.MouseEvent<HTMLInputElement>) => {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    const index = Math.floor(((event.clientX - left) / width) * count);
+    return Math.min(count - 1, Math.max(0, index));
+  };
+  const save = (next: ReviewDimension[]) =>
+    fail(controller, async () => {
+      await controller.configure(next);
+      setDraft(null);
+    });
+  const finish = () => {
+    if (!draft || !count || busy) return;
+    const next = { ...draft, label: draft.label.trim() || "Untitled scale" };
+    save(dimensions.map((item) => (item.id === scale.id ? next : item)));
+  };
+  const remove = () => save(dimensions.filter(({ id }) => id !== scale.id));
+  const action = draft ? "Remove scale" : "Edit scale";
+  const preview = score?.rationale.trim().split(/\r?\n/, 1)[0];
+  const fill = (index: number) => `${((index + 1) / count) * 100}%`;
+  // biome-ignore format: Group related control properties so each card section is easy to scan.
+  return (
+    <WorkspacePanel role="group" aria-label={dimension.label} className={cn("shrink-0", draft && "border-muted-foreground/50")}>
+      <form noValidate onSubmit={(event) => { event.preventDefault(); finish(); }}>
+        <WorkspacePanelHeader panelActions={first} className="h-9 gap-1.5 px-3 [&>[data-panel-header-space]]:hidden"
+          trailingContent={
+            <>
+              <Button type="button" variant="ghost" size="icon-xs" aria-label={action} title={action}
+                disabled={busy || (!!draft && dimensions.length === 1)} onClick={draft ? remove : () => setDraft(dimension)}
               >
-                <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto_auto] items-center gap-x-2">
-                  <div className={cn("break-words", verdict && "col-span-2")}>
-                    <div className="font-medium text-sm">{dimension.label}</div>
-                    {dimension.description && (
-                      <p className="text-muted-foreground text-xs">
-                        {dimension.description}
-                      </p>
-                    )}
+                {draft ? <Trash2Icon /> : <PencilIcon />}
+              </Button>
+              {draft && <Button type="submit" size="xs" disabled={busy}>Done</Button>}
+            </>
+          }
+        >
+          {draft ? <Input aria-label="Scale name" autoFocus value={draft.label}
+            className="h-6 bg-muted px-2 font-medium"
+            onFocus={fresh ? (event) => event.currentTarget.select() : undefined}
+            onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+          /> : <div className="truncate font-medium text-sm">{dimension.label}</div>}
+        </WorkspacePanelHeader>
+        <div className="space-y-2.5 p-3">
+          <div className="flex items-start gap-3 text-muted-foreground text-xs tabular-nums">
+            <div className="min-w-0 flex-1">
+              <div data-scale-track className="relative flex h-6 items-center rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
+                {count > 20 ? (
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/10">
+                    <span className="absolute inset-y-0 rounded-full bg-muted-foreground" style={{ width: fill(draft ? -1 : hover) }} />
+                    <span className="absolute inset-y-0 rounded-full bg-foreground" style={{ width: fill(chosen) }} />
                   </div>
-                  <div
-                    role="radiogroup"
-                    aria-label={`${dimension.label} score`}
-                    className={cn(
-                      "flex w-full justify-self-end",
-                      verdict && "col-span-full row-start-2 mt-2",
-                    )}
-                    style={{
-                      columnGap: `min(3px, ${40 / values.length}%)`,
-                      maxWidth: verdict ? undefined : values.length * 25 - 3,
-                    }}
-                  >
-                    {values.map((value) => (
-                      <input
-                        key={value}
-                        type="radio"
-                        name={noteId}
-                        aria-label={String(value)}
-                        disabled={busy}
-                        checked={selected === value}
-                        className={cn(
-                          "flex h-7 min-w-0 flex-1 cursor-pointer appearance-none items-center rounded-sm after:block after:h-2 after:w-full after:rounded-full after:bg-current focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 disabled:cursor-default",
-                          verdict && "after:h-2.5",
-                          selected != null && value <= selected
-                            ? "text-foreground"
-                            : "text-foreground/10 enabled:hover:text-muted-foreground [&:enabled:has(~input:hover)]:text-muted-foreground",
-                        )}
-                        onChange={() =>
-                          controller.setScore(dimension.id, { value })
-                        }
-                        onClick={() => {
-                          if (selected === value)
-                            controller.setScore(dimension.id, { value: null });
-                        }}
+                ) : (
+                  <div className="flex h-2 w-full gap-0.5">
+                    {Array.from({ length: count }, (_, index) => (
+                      <span key={index} data-picked={index <= chosen} data-preview={!draft && index > chosen && index <= hover}
+                        className="min-w-0 flex-1 rounded-full bg-foreground/10 data-[picked=true]:bg-foreground data-[preview=true]:bg-muted-foreground"
                       />
                     ))}
                   </div>
-                  <div
-                    className={cn(
-                      "col-start-3 row-start-1 whitespace-nowrap text-right text-muted-foreground tabular-nums",
-                      verdict ? "text-2xl" : "min-w-12 text-sm",
-                    )}
-                  >
-                    {selected == null ? (
-                      "–"
-                    ) : (
-                      <>
-                        <strong className="text-foreground">{selected}</strong>
-                        <small className="text-xs">{` / ${dimension.max}`}</small>
-                      </>
-                    )}
-                  </div>
-                  <Hint content="Add note">
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      className={cn(
-                        "col-start-4 row-start-1",
-                        !score?.rationale && "text-muted-foreground",
-                      )}
-                      aria-label={`Add note for ${dimension.label}`}
-                      aria-expanded={showNote}
-                      aria-controls={showNote ? noteId : undefined}
-                      disabled={busy}
-                      onClick={({ currentTarget }) => {
-                        openNote();
-                        const { ownerDocument } = currentTarget;
-                        ownerDocument.getElementById(noteId)?.focus();
-                      }}
-                    >
-                      <MessageSquareTextIcon />
-                    </Button>
-                  </Hint>
-                </div>
-                {showNote && (
-                  <Textarea
-                    id={noteId}
-                    autoFocus={noteOpened}
-                    onFocus={openNote}
-                    aria-label={`${dimension.label} note`}
-                    placeholder="Add a note…"
-                    className="max-h-32 min-h-12 text-sm"
-                    disabled={busy}
-                    value={score?.rationale ?? ""}
-                    onChange={(event) =>
-                      controller.setScore(dimension.id, {
-                        rationale: event.target.value,
-                      })
-                    }
-                  />
                 )}
+                {!draft && <input type="range" min={0} max={count - 1} value={Math.max(chosen, 0)} disabled={busy}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  aria-label={`${scale.label} score`} aria-valuemin={scale.min} aria-valuemax={highest}
+                  aria-valuenow={score?.value ?? scale.min} aria-valuetext={chosen < 0 ? "Not scored" : display(chosen)}
+                  onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); }}
+                  onPointerMove={(event) => setHover(point(event))} onPointerLeave={() => setHover(-1)}
+                  onClick={(event) => { const index = point(event); pick(index === chosen ? -1 : index); }}
+                  onChange={(event) => pick(event.target.valueAsNumber)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Delete" || event.key === "Backspace") pick(-1);
+                    else if (chosen < 0 && (/^(Arrow|Home)/.test(event.key) || (count === 1 && event.key === "End"))) pick(0);
+                    else return;
+                    event.preventDefault();
+                  }}
+                />}
               </div>
-            );
-          })}
-        </div>
-      </WorkspacePanel>
-      <DialogContent aria-describedby={undefined}>
-        <DialogHeader className="space-y-3">
-          <DialogIconHeader closeDisabled={busy}>
-            <Settings2Icon />
-          </DialogIconHeader>
-          <DialogTitle>Edit scales</DialogTitle>
-        </DialogHeader>
-        <DialogSectionTitle>Dimensions</DialogSectionTitle>
-        <fieldset
-          disabled={busy}
-          className="app-scrollbar max-h-[55vh] min-w-0 space-y-4 overflow-y-auto p-1"
-        >
-          {dimensions.map((dimension, index) => (
-            <div className="space-y-2" key={dimension.id}>
-              <div className="flex items-center gap-2">
-                <Input
-                  aria-label={`Dimension ${index + 1} name`}
-                  className="min-w-0"
-                  value={dimension.label}
-                  onChange={(event) =>
-                    setDimensions(
-                      dimensions.map((item) =>
-                        item.id === dimension.id
-                          ? { ...item, label: event.target.value }
-                          : item,
-                      ),
-                    )
-                  }
-                />
-                <Input
-                  type="number"
-                  aria-label={`${dimension.label} minimum`}
-                  className="w-20 shrink-0"
-                  value={dimension.min}
-                  onChange={(event) =>
-                    setDimensions(
-                      dimensions.map((item) =>
-                        item.id === dimension.id
-                          ? { ...item, min: Number(event.target.value) }
-                          : item,
-                      ),
-                    )
-                  }
-                />
-                <span>–</span>
-                <Input
-                  type="number"
-                  aria-label={`${dimension.label} maximum`}
-                  className="w-20 shrink-0"
-                  value={dimension.max}
-                  onChange={(event) =>
-                    setDimensions(
-                      dimensions.map((item) =>
-                        item.id === dimension.id
-                          ? { ...item, max: Number(event.target.value) }
-                          : item,
-                      ),
-                    )
-                  }
-                />
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  className="shrink-0"
-                  aria-label={`Remove ${dimension.label}`}
-                  onClick={() =>
-                    setDimensions(
-                      dimensions.filter((item) => item.id !== dimension.id),
-                    )
-                  }
-                >
-                  <XIcon className="size-3.5" />
-                </Button>
-              </div>
-              <Input
-                aria-label={`${dimension.label} description`}
-                placeholder="Description (optional)"
-                value={dimension.description}
-                onChange={(event) =>
-                  setDimensions(
-                    dimensions.map((item) =>
-                      item.id === dimension.id
-                        ? { ...item, description: event.target.value }
-                        : item,
-                    ),
-                  )
-                }
-              />
+              {draft && count > 0 && <div className="flex justify-between gap-2"><span className="truncate">{scale.min}</span><span className="truncate">{highest}</span></div>}
             </div>
-          ))}
-        </fieldset>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          className="justify-self-start"
-          onClick={() =>
-            setDimensions([
-              ...dimensions,
-              {
-                id: `dimension-${crypto.randomUUID()}`,
-                label: "New dimension",
-                min: 1,
-                max: 5,
-                description: "",
-              },
-            ])
-          }
-        >
-          <PlusIcon className="size-3.5" />
-          Add dimension
-        </Button>
-        {controller.error && (
-          <p role="alert" className="text-destructive text-xs">
-            {controller.error}
-          </p>
-        )}
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="outline" disabled={busy}>
-              Cancel
-            </Button>
-          </DialogClose>
-          <Button
-            disabled={busy}
-            onClick={() =>
-              fail(controller, async () => {
-                await controller.configure(dimensions);
-                setEditing(false);
-              })
-            }
-          >
-            Save
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            <div className={cn("min-w-12 max-w-[45%] truncate text-right leading-6", !draft && hover < 0 && chosen >= 0 && "font-semibold text-foreground")}>
+              {draft ? (count ? `${count} values` : "Check the numbers") : display(hover >= 0 ? hover : chosen)}
+            </div>
+          </div>
+          {draft ? (
+            <div className="grid grid-cols-3 gap-1.5">
+              {([["min", "From"], ["max", "To"], ["step", "Step"]] as const).map(([field, label]) => (
+                <label key={field} htmlFor={`${scale.id}-${field}`} className="flex min-w-0 items-center gap-0.5 rounded-md bg-muted pl-1.5 text-muted-foreground text-xs">
+                  {label}
+                  <Input id={`${scale.id}-${field}`} type="number" step="any" inputMode="decimal"
+                    className="h-7 border-transparent px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+                    value={Number.isNaN(draft[field]) ? "" : draft[field]}
+                    onChange={(event) => setDraft({ ...draft, [field]: event.target.valueAsNumber })}
+                  />
+                </label>
+              ))}
+            </div>
+          ) : (
+            <>
+              <Button type="button" variant="ghost" size="xs" aria-expanded={open}
+                className="w-full justify-start px-0 text-muted-foreground hover:bg-transparent"
+                onClick={() => setOpen(!open)}
+              >
+                <ChevronRightIcon className={cn("size-3 transition-transform", open && "rotate-90")} />
+                <span className={cn("truncate", !open && preview && "text-foreground")}>{open ? "Justification" : preview || "Add justification"}</span>
+              </Button>
+              {open && <Textarea aria-label={`${scale.label} justification`}
+                placeholder="Why this score?" className="min-h-16 text-sm" disabled={busy}
+                value={score?.rationale ?? ""}
+                onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
+              />}
+            </>
+          )}
+        </div>
+      </form>
+    </WorkspacePanel>
   );
 }
 

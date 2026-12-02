@@ -1201,18 +1201,20 @@ try {
       0,
       "The agent must not fill human assessment",
     );
+    const scale = (label) =>
+      reviewer.getByRole("group", { name: label, exact: true });
+    const score = (label) =>
+      reviewer.getByRole("slider", { name: `${label} score`, exact: true });
     for (const dimension of (await state()).dimensions) {
-      await reviewer
-        .getByRole("radiogroup", {
-          name: `${dimension.label} score`,
-          exact: true,
-        })
-        .getByRole("radio", { name: "3", exact: true })
+      await score(dimension.label).press("Home");
+      await score(dimension.label).press("ArrowRight");
+      await score(dimension.label).press("ArrowRight");
+      await scale(dimension.label)
+        .getByRole("button", { name: "Add justification" })
         .click();
-      await button(`Add note for ${dimension.label}`).click();
       await reviewer
         .getByRole("textbox", {
-          name: `${dimension.label} note`,
+          name: `${dimension.label} justification`,
           exact: true,
         })
         .fill(`Human rationale for ${dimension.label}.`);
@@ -1236,18 +1238,13 @@ try {
     const overallBefore = (await state()).assessment.find(
       (score) => score.dimensionId === "overall",
     );
-    await button("Edit scales").click();
-    const scalesDialog = reviewer.getByRole("dialog", { name: "Edit scales" });
-    await scalesDialog
-      .getByRole("spinbutton", {
-        name: "Overall Assessment maximum",
-        exact: true,
-      })
-      .fill("2");
-    await scalesDialog
-      .getByRole("button", { name: "Save", exact: true })
+    const overallScale = scale("Overall Assessment");
+    await overallScale.getByRole("button", { name: "Edit scale" }).click();
+    await overallScale.getByRole("spinbutton", { name: "To" }).fill("2");
+    await overallScale
+      .getByRole("button", { name: "Done", exact: true })
       .click();
-    await scalesDialog.waitFor({ state: "hidden" });
+    await score("Overall Assessment").waitFor({ state: "visible" });
     assert.equal(
       (await state()).assessment.find(
         (score) => score.dimensionId === "overall",
@@ -1267,13 +1264,7 @@ try {
         .getAttribute("aria-description"),
       "In progress",
     );
-    await reviewer
-      .getByRole("radiogroup", {
-        name: "Overall Assessment score",
-        exact: true,
-      })
-      .getByRole("radio", { name: "2", exact: true })
-      .click();
+    await score("Overall Assessment").press("End");
     await openStage("review", "Review");
     await button("Generate review").click();
     await reviewer

@@ -193,21 +193,21 @@ impl StepData {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Dimension {
     pub id: String,
     pub label: String,
-    pub min: i32,
-    pub max: i32,
-    pub description: String,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Score {
     pub dimension_id: String,
-    pub value: Option<i32>,
+    pub value: Option<f64>,
     pub rationale: String,
 }
 
@@ -455,9 +455,9 @@ fn default_dimensions() -> Vec<Dimension> {
     .map(|(id, label, max)| Dimension {
         id: id.into(),
         label: label.into(),
-        min: 1,
-        max,
-        description: String::new(),
+        min: 1.0,
+        max: f64::from(max),
+        step: 1.0,
     })
     .collect()
 }
@@ -608,6 +608,28 @@ fn text_with_limit(value: &str, allow_empty: bool, limit: usize) -> Result<(), S
 }
 
 
+const GRID_TOLERANCE: f64 = 1e-9;
+
+impl Dimension {
+    fn last_index(&self) -> f64 {
+        ((self.max - self.min) / self.step + GRID_TOLERANCE).floor()
+    }
+
+    fn includes(&self, value: f64) -> bool {
+        let index = (value - self.min) / self.step;
+        let nearest = index.round();
+        (0.0..=self.last_index()).contains(&nearest)
+            && (index - nearest).abs() <= GRID_TOLERANCE
+    }
+
+    fn value_at(&self, index: f64) -> f64 {
+        let decimals = |value: f64| value.to_string().split('.').nth(1).map_or(0, str::len);
+        let places = decimals(self.min).max(decimals(self.step));
+        let value = self.min + index * self.step;
+        format!("{value:.places$}").parse().unwrap_or(value)
+    }
+}
+
 fn dimensions_valid(dimensions: &[Dimension]) -> Result<(), String> {
     if dimensions.is_empty() || dimensions.len() > 20 {
         return Err("Choose between 1 and 20 assessment dimensions".into());
@@ -621,14 +643,14 @@ fn dimensions_valid(dimensions: &[Dimension]) -> Result<(), String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             || !unique.insert(&dim.id)
+            || ![dim.min, dim.max, dim.step].into_iter().all(f64::is_finite)
             || dim.min >= dim.max
-            || dim.min < -1000
-            || dim.max > 1000
+            || dim.step <= 0.0
+            || dim.last_index() > 2000.0
         {
             return Err("Invalid assessment dimension".into());
         }
         text(&dim.label, false)?;
-        text(&dim.description, true)?;
     }
     Ok(())
 }
@@ -800,11 +822,11 @@ impl Workflow {
             if !unique.insert(&score.dimension_id)
                 || score
                     .value
-                    .is_some_and(|value| value < dim.min || value > dim.max)
+                    .is_some_and(|value| !dim.includes(value))
             {
                 return Err(format!(
-                    "{} must be between {} and {}",
-                    dim.label, dim.min, dim.max
+                    "{} must be on its assessment scale",
+                    dim.label
                 ));
             }
             text(&score.rationale, true)?;
@@ -1469,7 +1491,7 @@ impl Workflow {
                     {
                         if score
                             .value
-                            .is_some_and(|value| value < dim.min || value > dim.max)
+                            .is_some_and(|value| !dim.includes(value))
                         {
                             // Keep the rationale while requiring a new human rating.
                             score.value = None;
@@ -1581,34 +1603,32 @@ impl Workflow {
                 .unwrap_or("None provided.");
             sections.push(format!("## {}\n\n{}", step.label(), content));
         }
+        sections.push(self.render_assessment());
+        Ok(sections.join("\n\n"))
+    }
+
+    fn render_assessment(&self) -> String {
         let scores = self
             .assessment
             .iter()
-            .map(|score| {
-                let label = self
-                    .dimensions
-                    .iter()
-                    .find(|d| d.id == score.dimension_id)
-                    .map(|d| d.label.as_str())
-                    .unwrap_or(&score.dimension_id);
-                format!(
-                    "- {}: {}{}",
-                    label,
-                    score
-                        .value
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "Unrated".into()),
+            .filter_map(|score| {
+                let dimension = self.dimensions.iter().find(|dim| dim.id == score.dimension_id)?;
+                let index = ((score.value? - dimension.min) / dimension.step).round();
+                let value = dimension.value_at(index);
+                let highest = dimension.value_at(dimension.last_index());
+                Some(format!(
+                    "- {}: {value} / {highest}{}",
+                    dimension.label,
                     if score.rationale.is_empty() {
                         String::new()
                     } else {
                         format!(" — {}", score.rationale.replace('\n', "\n  "))
                     }
-                )
+                ))
             })
             .collect::<Vec<_>>()
             .join("\n");
-        sections.push(format!("## {}\n\n{scores}", Step::Assessment.label()));
-        Ok(sections.join("\n\n"))
+        format!("## {}\n\n{scores}", Step::Assessment.label())
     }
 
     fn render_trace(&self) -> String {
@@ -1650,7 +1670,7 @@ impl Workflow {
                 }
             }
         }
-        out.push_str("\n## Recorded events\n");
+        out.push_str(&format!("\n{}\n\n## Recorded events\n", self.render_assessment()));
         for event in &self.events {
             let detail = match event.detail.as_object() {
                 Some(fields) => {
@@ -2276,9 +2296,9 @@ mod tests {
                 dimensions: vec![Dimension {
                     id: "overall".into(),
                     label: "Overall Assessment".into(),
-                    min: 1,
-                    max: 10,
-                    description: String::new(),
+                    min: 1.0,
+                    max: 10.0,
+                    step: 1.0,
                 }],
             },
         );
@@ -2288,7 +2308,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: Some(6),
+                    value: Some(6.0),
                     rationale: "Human judgment.".into(),
                 }],
             },
@@ -2473,9 +2493,9 @@ mod tests {
                 dimensions: vec![Dimension {
                     id: "confidence".into(),
                     label: "Confidence".into(),
-                    min: 1,
-                    max: 5,
-                    description: String::new(),
+                    min: 1.0,
+                    max: 5.0,
+                    step: 0.5,
                 }],
             },
         );
@@ -2485,7 +2505,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "confidence".into(),
-                    value: Some(4),
+                    value: Some(3.5),
                     rationale: "I checked the experiments.".into(),
                 }],
             },
@@ -2502,7 +2522,8 @@ mod tests {
         assert!(output
             .review
             .contains("## Strong Points\n\n- The useful method improves this measured case.\n- Clear presentation.\n\n## Weak Points"));
-        assert!(output.review.contains("Confidence: 4"));
+        assert!(output.review.contains("Confidence: 3.5 / 5"));
+        assert!(output.trace.contains("Confidence: 3.5 / 5"));
         for excluded in [
             "An unwanted claim.",
             "An unaccepted question.",
@@ -2549,7 +2570,7 @@ mod tests {
             },
         );
         assert_eq!(state.unlocked_steps, Step::ALL);
-        assert_eq!(state.assessment[0].value, Some(6));
+        assert_eq!(state.assessment[0].value, Some(6.0));
         assert!(state.outputs.as_ref().unwrap().stale);
         assert_eq!(state.outputs.as_ref().unwrap().review, original_output);
         assert!(update(
@@ -2789,15 +2810,43 @@ mod tests {
     }
 
     #[test]
+    fn assessment_grids_validate_endpoints_steps_and_scores() {
+        let mut scale = Dimension {
+            id: "precision".into(),
+            label: "Precision".into(),
+            min: 0.1,
+            max: 0.35,
+            step: 0.1,
+        };
+        assert!(dimensions_valid(&[scale.clone()]).is_ok());
+        assert_eq!(scale.last_index(), 2.0);
+        assert_eq!(scale.value_at(scale.last_index()), 0.3);
+        assert!(scale.includes(0.1));
+        assert!(scale.includes(0.30000000000000004));
+        for value in [0.0, 0.25, 0.35, 0.4, f64::NAN] {
+            assert!(!scale.includes(value));
+        }
+        for step in [0.0, -0.1, f64::INFINITY] {
+            assert!(dimensions_valid(&[Dimension { step, ..scale.clone() }]).is_err());
+        }
+        assert!(dimensions_valid(&[Dimension { max: scale.min, ..scale.clone() }]).is_err());
+        scale.min = 0.0;
+        scale.max = 200.0;
+        assert!(dimensions_valid(&[scale.clone()]).is_ok());
+        scale.max = 200.1;
+        assert!(dimensions_valid(&[scale]).is_err());
+    }
+
+    #[test]
     fn scores_are_human_entered_validated_and_survive_restart() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
         let dimensions = vec![Dimension {
             id: "overall".into(),
             label: "Recommendation".into(),
-            min: 1,
-            max: 7,
-            description: "Conference scale".into(),
+            min: 1.0,
+            max: 7.0,
+            step: 1.0,
         }];
         apply(&app, &mut state, Action::ConfigureAssessment { dimensions });
         assert!(update(
@@ -2806,7 +2855,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: Some(9),
+                    value: Some(9.0),
                     rationale: String::new()
                 }]
             }
@@ -2815,9 +2864,9 @@ mod tests {
         let small_scale = vec![Dimension {
             id: "overall".into(),
             label: "Recommendation".into(),
-            min: 1,
-            max: 3,
-            description: String::new(),
+            min: 1.0,
+            max: 3.0,
+            step: 1.0,
         }];
         let rationale = state.assessment[0].rationale.clone();
         apply(
@@ -2830,7 +2879,7 @@ mod tests {
         let restored = load(&app).unwrap();
         assert_eq!(restored.assessment[0].value, None);
         assert_eq!(restored.assessment[0].rationale, rationale);
-        assert_eq!(restored.dimensions[0].max, 3);
+        assert_eq!(restored.dimensions[0].max, 3.0);
         assert!(!restored.completed(Step::Assessment).unwrap());
         assert!(update(
             &app,
@@ -2894,7 +2943,7 @@ mod tests {
                 Action::SetAssessment { scores }
             },
             {
-                dimensions[0].description = "A revised description".into();
+                dimensions[0].step = 0.5;
                 Action::ConfigureAssessment { dimensions }
             },
         ] {
@@ -2914,7 +2963,7 @@ mod tests {
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: Some(7),
+                    value: Some(7.0),
                     rationale: String::new(),
                 }],
             },
@@ -2955,9 +3004,9 @@ mod tests {
         dimensions.push(Dimension {
             id: "reproducibility".into(),
             label: "Reproducibility".into(),
-            min: 1,
-            max: 5,
-            description: String::new(),
+            min: 1.0,
+            max: 5.0,
+            step: 1.0,
         });
         apply(&app, &mut state, Action::ConfigureAssessment { dimensions });
         assert!(update(

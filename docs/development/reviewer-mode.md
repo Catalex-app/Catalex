@@ -219,8 +219,8 @@ if the main paper is unavailable.
 Guided opens every file in the reading pane. Text opens as read-only plain text
 with line numbers, a minimap, and Find. PDFs and images use their existing
 viewers. Guided shows the active review stage above the writing pane. Each
-stage uses one card for text, generated outputs, or Assessment. In stages
-with predefined prompts, the shared chat drawer floats over the bottom of the
+stage uses one card for text or generated outputs. Assessment uses one card per
+scale. In stages with predefined prompts, the shared chat drawer floats over the bottom of the
 editor card, within the card's edges. The editor can scroll its last lines above
 the drawer. Guided offers Mini and Half using the shared display control.
 Assessment and Review give the full stage height to their cards. Cards share the
@@ -401,8 +401,11 @@ newer wording. Human point drafts, unsent discussion drafts, notes, assessment
 and output edits flush through the normal Home/window-close gate; save errors
 keep the workspace open. Provider cancellation participates in native cleanup.
 
-Click a score to select or clear it. Use **Add note** for an optional plain-text
-note. Scores and notes autosave. Use **Edit scales** to change dimensions.
+Point at a scale to preview a score and click to select or clear it. Arrow keys
+move one step, Home and End jump to the endpoints, and Delete clears the score.
+Expand **Add justification** or the saved first line to edit the note. Scores
+and justifications autosave. Edit a scale in its card to change its name, bounds,
+or step. **Done** saves the scale and keeps any score that still fits its grid.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 

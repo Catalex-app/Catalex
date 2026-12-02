@@ -356,8 +356,13 @@ for (const theme of ["modern", "classic"]) {
 
       await step.getByRole("button", { name: /^Assessment/ }).click();
       const assessment = page.locator("[data-review-assessment]");
+      await assessment
+        .getByRole("group", { name: "Overall Assessment", exact: true })
+        .getByRole("button", { expanded: false })
+        .last()
+        .click();
       const note = assessment.getByRole("textbox", {
-        name: "Overall Assessment note",
+        name: "Overall Assessment justification",
       });
       await expect(note).toBeVisible();
       await expect(note).toHaveJSProperty("tagName", "TEXTAREA");

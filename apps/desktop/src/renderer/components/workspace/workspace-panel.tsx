@@ -584,6 +584,7 @@ export function WorkspacePanelExpandControl({
 }
 
 type WorkspacePanelHeaderProps = {
+  panelActions?: boolean;
   actionsLabel?: string;
   trailingContent?: ReactNode;
   overflowContent?: ReactNode;
@@ -626,10 +627,12 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
   const expansion = useContext(ExpansionContext);
   const [hoveringGestureArea, setHoveringGestureArea] = useState(false);
   const canUseHeaderGesture =
+    props.panelActions !== false &&
     !expansion?.disabled &&
     !!(expansion?.onExpandedChange || expansion?.onPopOut);
   const {
     as: Tag = "div",
+    panelActions = true,
     actionsLabel,
     className,
     children,
@@ -683,8 +686,7 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
       if (
         !event.defaultPrevented &&
         event.detail === 2 &&
-        (expansion?.onExpandedChange || expansion?.onPopOut) &&
-        !expansion.disabled &&
+        canUseHeaderGesture &&
         isBlankPanelHeader(event)
       )
         event.preventDefault();
@@ -698,7 +700,7 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
         event.ctrlKey ||
         event.shiftKey ||
         !expansion ||
-        expansion.disabled ||
+        !canUseHeaderGesture ||
         !isBlankPanelHeader(event)
       )
         return;
@@ -737,16 +739,18 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
             </div>
           </ProblemsMotion>
         )}
-        <WorkspacePanelExpandControl
-          actionsLabel={actionsLabel}
-          hasTrailingContent={
-            showFindButton || (hasTrailingContent ?? !!trailingContent)
-          }
-          overflowContent={overflowContent}
-          overflowFind={!findOpen && overflowFind ? findAction : undefined}
-          onActionsOpenChange={onActionsOpenChange}
-          onActionsEscapeKeyDown={onActionsEscapeKeyDown}
-        />
+        {panelActions && (
+          <WorkspacePanelExpandControl
+            actionsLabel={actionsLabel}
+            hasTrailingContent={
+              showFindButton || (hasTrailingContent ?? !!trailingContent)
+            }
+            overflowContent={overflowContent}
+            overflowFind={!findOpen && overflowFind ? findAction : undefined}
+            onActionsOpenChange={onActionsOpenChange}
+            onActionsEscapeKeyDown={onActionsEscapeKeyDown}
+          />
+        )}
       </div>
     </>
   );

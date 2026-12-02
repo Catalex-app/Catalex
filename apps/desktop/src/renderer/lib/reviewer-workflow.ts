@@ -54,8 +54,34 @@ export interface ReviewDimension {
   label: string;
   min: number;
   max: number;
-  description: string;
+  step: number;
 }
+const gridTolerance = 1e-9;
+
+export function scaleValueCount({ min, max, step }: ReviewDimension) {
+  if (max <= min || step <= 0 || ![min, max, step].every(Number.isFinite))
+    return 0;
+  const count = Math.floor((max - min) / step + gridTolerance) + 1;
+  return count <= 2001 ? count : 0;
+}
+
+export function scaleValueAt({ min, step }: ReviewDimension, index: number) {
+  const places = (value: number) => {
+    const [digits, exponent = "0"] = String(value).split("e");
+    return (digits.split(".")[1]?.length ?? 0) - Number(exponent);
+  };
+  const precision = Math.max(0, places(min), places(step));
+  const value = min + index * step;
+  return precision <= 100 ? Number(value.toFixed(precision)) : value;
+}
+
+export function scaleIndex(dimension: ReviewDimension, value: number) {
+  const index = (value - dimension.min) / dimension.step;
+  const nearest = Math.round(index);
+  if (nearest < 0 || nearest >= scaleValueCount(dimension)) return -1;
+  return Math.abs(index - nearest) <= gridTolerance ? nearest : -1;
+}
+
 export interface ReviewScore {
   dimensionId: string;
   value: number | null;
@@ -177,11 +203,7 @@ export function reviewStageStatus(
       : "empty";
   if (step === "assessment") {
     if (workflow.assessmentDone) return "done";
-    return workflow.assessment.some(
-      (score) => score.value !== null || score.rationale.trim(),
-    )
-      ? "inProgress"
-      : "empty";
+    return workflow.assessment.length ? "inProgress" : "empty";
   }
   if (draft?.step === step && draft.dirty)
     return draft.text.trim() ? "inProgress" : "empty";
