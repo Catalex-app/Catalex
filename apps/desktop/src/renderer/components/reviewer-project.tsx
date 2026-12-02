@@ -71,7 +71,7 @@ import {
   type ReactNode,
 } from "react";
 import {
-  BookOpenIcon,
+  GlassesIcon,
   ListIcon,
   PanelRightIcon,
   Settings2Icon,
@@ -151,7 +151,7 @@ type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
 type ModeMotion = "idle" | "exit" | "panels" | "reveal" | "composer";
 
 const reviewerContentViews = [
-  { value: "paper", label: "Paper", icon: BookOpenIcon },
+  { value: "paper", label: "Paper", icon: GlassesIcon },
   { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
   { value: "review", label: "Review", icon: ListIcon },
 ] as const;
