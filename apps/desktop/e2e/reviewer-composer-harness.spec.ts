@@ -1897,7 +1897,7 @@ for (const theme of ["light", "dark"] as const) {
           label,
           min: 1,
           max: 5,
-          step: 1,
+          step: label === "Clarity" ? 0.1 : 1,
         });
       }
       const weakness = state.steps.find(({ id }) => id === "weakPoints")!
@@ -1913,14 +1913,16 @@ for (const theme of ["light", "dark"] as const) {
     const row = nav.getByRole("button", { name: "Assessment", exact: true });
     const pane = page.locator("[data-review-assessment]");
     const header = pane.locator("[data-workspace-panel-header]");
+    const motion = pane.locator('[data-problems-motion="bar"]');
+    const editBar = motion.locator("[data-assessment-edit-bar]");
     const list = pane.locator("[data-review-scale-list]");
     const card = (name: string) =>
       list.getByRole("group", { name, exact: true });
     const slider = (name: string) =>
       pane.getByRole("slider", { name: `${name} score` });
     const edit = header.getByRole("button", { name: "Edit scales" });
-    const save = header.getByRole("button", { name: "Save", exact: true });
-    const cancel = header.getByRole("button", { name: "Cancel", exact: true });
+    const save = editBar.getByRole("button", { name: "Save", exact: true });
+    const cancel = editBar.getByRole("button", { name: "Cancel", exact: true });
     const add = list.getByRole("button", { name: "Add scale", exact: true });
     const headerAdd = header.getByRole("button", { name: "Add scale" });
     const remove = (name: string) =>
@@ -1931,7 +1933,7 @@ for (const theme of ["light", "dark"] as const) {
     const status = stageStatus(page);
     const shot = (name: string) =>
       page.screenshot({
-        path: `../../output/worker-reports/480-f/${name}-${theme}.png`,
+        path: `../../output/worker-reports/480-g/${name}-${theme}.png`,
         animations: "disabled",
       });
     await row.click();
@@ -1949,6 +1951,8 @@ for (const theme of ["light", "dark"] as const) {
     await expect(add).toHaveCount(0);
     await expect(save).toHaveCount(0);
     await expect(cancel).toHaveCount(0);
+    await expect(motion).toHaveCSS("height", "0px");
+    await expect(list).toHaveCSS("row-gap", "12px");
     await expect(list.locator("[data-workspace-panel-screen]")).toHaveCount(0);
     await expect(list.locator("[data-workspace-separator]")).toHaveCount(0);
     await expect(list.locator("[aria-expanded]")).toHaveCount(0);
@@ -1968,8 +1972,29 @@ for (const theme of ["light", "dark"] as const) {
 
     const overall = slider("Overall Assessment");
     const overallCard = card("Overall Assessment");
-    const scaleBorder = (element: Element) => getComputedStyle(element).border;
-    const viewBorder = await overallCard.evaluate(scaleBorder);
+    const segment = (index: number) =>
+      overallCard.locator("[data-scale-track] span").nth(index);
+    const panelFill = await pane.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    const backgroundColor = (element: Element) =>
+      getComputedStyle(element).backgroundColor;
+    const emptyFill = await segment(0).evaluate(backgroundColor);
+    const solidColor = /^oklch\([^/]+\)$/;
+    expect(emptyFill).not.toBe(panelFill);
+    const [red, green, blue, alpha] = await segment(0).evaluate((element) => {
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.fillStyle = getComputedStyle(element).backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      return Array.from(context.getImageData(0, 0, 1, 1).data);
+    });
+    expect([green, blue]).toEqual([red, red]);
+    expect(alpha).toBeGreaterThan(0);
+    await expect(overallCard).toHaveCSS("background-color", panelFill);
+    await expect(overallCard).toHaveCSS("box-shadow", /1px inset/);
+    await expect(overallCard).toHaveCSS("border-top-width", "0px");
+    await expect(overallCard).toHaveCSS("padding", "8px");
+    const cardBounds = await overallCard.boundingBox();
     const checkGripAlignment = async (scale: Locator) => {
       const dots = scale.locator("svg circle").first();
       const track = scale.locator("[data-scale-track]");
@@ -1993,6 +2018,10 @@ for (const theme of ["light", "dark"] as const) {
       y: 12,
     };
     await overall.hover({ position });
+    await expect(segment(0)).toHaveCSS("background-color", solidColor);
+    const previewFill = await segment(0).evaluate(backgroundColor);
+    await expect(segment(6)).toHaveCSS("background-color", previewFill);
+    await expect(segment(9)).toHaveCSS("background-color", emptyFill);
     await expect(card("Overall Assessment").getByText("7 / 10")).toBeVisible();
     await expect(overall).toHaveAttribute("aria-valuetext", "Not scored");
     await overall.click({ position });
@@ -2000,8 +2029,18 @@ for (const theme of ["light", "dark"] as const) {
     expect(await overallCard.getByText("7 / 10").evaluate(scoreType)).toEqual(
       unsetType,
     );
+    await expect(segment(0)).toHaveCSS("background-color", previewFill);
+    await expect(segment(6)).toHaveCSS("background-color", previewFill);
+    await overall.hover({ position: { ...position, x: position.x * 0.5 } });
+    await expect(segment(0)).toHaveCSS("background-color", solidColor);
+    await expect(segment(0)).not.toHaveCSS("background-color", previewFill);
+    await expect(segment(6)).toHaveCSS("background-color", emptyFill);
+    await page.mouse.move(5, 5);
+    await expect(segment(6)).toHaveCSS("background-color", previewFill);
     await overall.click({ position });
     await expect(overall).toHaveAttribute("aria-valuetext", "Not scored");
+    await expect(segment(0)).toHaveCSS("background-color", emptyFill);
+    await page.mouse.move(5, 5);
     await header.locator("[data-panel-expand-control]").focus();
     await page.keyboard.press("Tab");
     if (
@@ -2011,11 +2050,15 @@ for (const theme of ["light", "dark"] as const) {
     }
     await expect(overall).toBeFocused();
     await expect(overall.locator("..")).toHaveCSS("outline-style", "solid");
+    await overall.press("Home");
+    await expect(segment(0)).toHaveCSS("background-color", /25\.331/);
     await overall.press("End");
+    await expect(segment(9)).toHaveCSS("background-color", /149\.579/);
     await overall.press("ArrowLeft");
     await expect(overall).toHaveAttribute("aria-valuetext", "9 / 10");
     await overall.press("Delete");
     await expect(overall).toHaveAttribute("aria-valuetext", "Not scored");
+    await expect(segment(0)).toHaveCSS("background-color", emptyFill);
 
     const soundness = card("Soundness");
     const rationale =
@@ -2023,18 +2066,17 @@ for (const theme of ["light", "dark"] as const) {
     const savedRationale = `${rationale}\nSecond line of the justification.`;
     await slider("Soundness").press("End");
     await slider("Soundness").press("ArrowLeft");
+    await slider("Soundness").press("ArrowLeft");
+    await expect(soundness.locator("[data-scale-track] span").nth(2)).toHaveCSS(
+      "background-color",
+      /70\.08/,
+    );
     const placeholder = soundness.getByRole("button", {
       name: "Add justification",
     });
     await expect(placeholder).toBeVisible();
-    const normalFill = await placeholder.evaluate(
-      (element) => getComputedStyle(element).backgroundColor,
-    );
-    expect(normalFill).toBe(
-      await pane.evaluate(
-        (element) => getComputedStyle(element).backgroundColor,
-      ),
-    );
+    const normalFill = await placeholder.evaluate(backgroundColor);
+    expect(normalFill).not.toBe(panelFill);
     await expect(placeholder).toHaveCSS("box-shadow", "none");
     const initialBox = (await placeholder.boundingBox())!;
     await placeholder.click();
@@ -2087,24 +2129,45 @@ for (const theme of ["light", "dark"] as const) {
     await expect(
       card("Clarity").getByText("– / 5", { exact: true }),
     ).toBeVisible();
+    const clarityTrack = card("Clarity").locator("[data-scale-track] > div");
+    await expect(clarityTrack).toHaveCSS("background-color", emptyFill);
     await expect(
       page.locator("canvas[data-pdf-rendered-scale]").first(),
     ).toBeVisible();
-    await shot("view");
+    await slider("Confidence").press("Home");
+    await overall.press("End");
+    await header.getByText("Assessment", { exact: true }).click();
+    await page.mouse.move(5, 5);
+    await shot("rated");
+    await overall.hover({ position });
+    await expect(segment(0)).toHaveCSS("background-color", previewFill);
+    await expect(segment(9)).toHaveCSS("background-color", emptyFill);
+    await shot("hover");
 
     await slider("Novelty").press("End");
     await slider("Novelty").press("ArrowLeft");
     await edit.click();
     await expect(edit).toHaveCount(0);
     await expect(headerAdd).toHaveCount(0);
+    await expect(
+      header.getByRole("button", { name: /^(Cancel|Save)$/ }),
+    ).toHaveCount(0);
+    await expect(editBar.getByText("Editing scales")).toBeVisible();
+    await expect(motion).toHaveCSS("transition-property", "height");
+    await expect(motion).toHaveCSS("height", "48px");
     await expect(cancel).toBeVisible();
     await expect(save).toBeVisible();
+    await expect(list).toHaveCSS("row-gap", "12px");
+    const draftFill = await segment(0).evaluate(backgroundColor);
+    expect(draftFill).not.toBe(emptyFill);
     await expect(add).toBeInViewport({ ratio: 1 });
     await expect(add).toHaveCSS("border-style", "dashed");
     await expect(add).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    expect(await overallCard.evaluate(scaleBorder)).toBe(viewBorder);
+    await expect(overallCard).toHaveCSS("background-color", normalFill);
     await expect(overallCard).toHaveCSS("border-top-width", "0px");
     await expect(overallCard).toHaveCSS("box-shadow", "none");
+    await expect(overallCard).toHaveCSS("padding", "8px");
+    expect((await overallCard.boundingBox())!.width).toBe(cardBounds!.width);
     await expect(overallCard.getByText("10 values")).toBeVisible();
     await checkGripAlignment(overallCard);
     await expect(list.getByRole("textbox", { name: "Scale name" })).toHaveCount(
@@ -2121,6 +2184,7 @@ for (const theme of ["light", "dark"] as const) {
     await add.click();
     await expect(card("New scale")).toBeVisible();
     await cancel.click();
+    await expect(motion).toHaveCSS("height", "0px");
     await expect(add).toHaveCount(0);
     await expect(card("New scale")).toHaveCount(0);
     await expect(slider("Novelty")).toHaveAttribute("aria-valuetext", "4 / 5");
@@ -2139,6 +2203,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.keyboard.press("Space");
     expect((await scaleOrder()).slice(1, 3)).toEqual(["Confidence", "Novelty"]);
     await save.click();
+    await expect(motion).toHaveCSS("height", "0px");
     await expect
       .poll(scaleOrder)
       .toEqual([
@@ -2188,23 +2253,38 @@ for (const theme of ["light", "dark"] as const) {
       .getByRole("spinbutton", { name: "Step" })
       .fill("0.1");
     await expect(card("Confidence").getByText("41 values")).toBeVisible();
+    const smoothTrack = card("Confidence").locator("[data-scale-track] > div");
+    await expect(smoothTrack).toHaveCSS("background-color", draftFill);
     await save.click();
     const confidence = slider("Confidence");
+    const smoothFill = smoothTrack.locator("span");
+    await confidence.hover({
+      position: { x: (await confidence.boundingBox())!.width * 0.48, y: 12 },
+    });
+    await expect(smoothFill).toHaveCSS("background-color", solidColor);
+    const smoothRating = await smoothFill.evaluate(backgroundColor);
     await confidence.click({
       position: { x: (await confidence.boundingBox())!.width * 0.48, y: 12 },
     });
     await expect(confidence).toHaveAttribute("aria-valuetext", "2.9 / 5");
     const bar = confidence.locator("..");
-    await expect(bar.locator(":scope > div > span")).toHaveCount(2);
+    await expect(smoothTrack).toHaveCSS("background-color", emptyFill);
+    await expect(smoothFill).toHaveCSS("background-color", smoothRating);
     await bar.hover({
       position: { x: (await bar.boundingBox())!.width * 0.64, y: 12 },
     });
     await expect(card("Confidence").getByText("3.6 / 5")).toBeVisible();
+    await expect(smoothFill).toHaveCSS("background-color", solidColor);
+    const nextSmoothRating = await smoothFill.evaluate(backgroundColor);
+    expect(nextSmoothRating).not.toBe(smoothRating);
     await expect(confidence).toHaveAttribute("aria-valuetext", "2.9 / 5");
+    await page.mouse.move(5, 5);
+    await expect(smoothFill).toHaveCSS("background-color", smoothRating);
     await confidence.click({
       position: { x: (await confidence.boundingBox())!.width * 0.64, y: 12 },
     });
     await expect(confidence).toHaveAttribute("aria-valuetext", "3.6 / 5");
+    await expect(smoothFill).toHaveCSS("background-color", nextSmoothRating);
 
     const handle = page.getByRole("separator", {
       name: "Resize review writing pane",
@@ -2248,10 +2328,13 @@ for (const theme of ["light", "dark"] as const) {
     await page.keyboard.press("Tab");
     await expect(stepField).toBeFocused();
     await expect(stepField).toHaveCSS("outline-style", "solid");
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(save).toBeInViewport({ ratio: 1 });
     await shot("narrow-edit");
     await stepField.fill("2");
     await page.keyboard.press("Escape");
     await expect(original).toHaveAttribute("aria-valuetext", "4 / 5");
+    await expect(motion).toHaveCSS("height", "0px");
     await handle.dblclick();
 
     await edit.click();

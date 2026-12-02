@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
+- Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
 - Start a fresh Guided review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.
 - Guided and Freeform share shorter Reviewer instructions. Use **Get feedback** in every Guided text stage. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
 - Guided Reviewer shows stage status in the title bar and sidebar. Set Summary to **Done** to unlock editing in later stages, or open any locked stage to read its guidance.

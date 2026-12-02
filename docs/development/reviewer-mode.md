@@ -219,7 +219,7 @@ if the main paper is unavailable.
 Guided opens every file in the reading pane. Text opens as read-only plain text
 with line numbers, a minimap, and Find. PDFs and images use their existing
 viewers. Guided shows the active review stage above the writing pane. A single
-Assessment panel holds the scale cards in saved order and scrolls below its
+Assessment panel holds the scale cards in saved order with 12 px gaps and scrolls below its
 header. In stages with predefined prompts, the shared chat drawer floats over the bottom of the
 editor card, within the card's edges. The editor can scroll its last lines above
 the drawer. Guided offers Mini and Half using the shared display control.
@@ -403,13 +403,15 @@ keep the workspace open. Provider cancellation participates in native cleanup.
 
 Point at a scale to preview a score and click to select or clear it. Arrow keys
 move one step, Home and End jump to the endpoints, and Delete clears the score.
+The fill reflects the previewed or committed score from red through amber to green.
 An unset score shows a dash beside the highest selectable value. Click the
 justification or **Add justification** to edit it in place. Scores and notes
 autosave. Clicking outside the note or pressing Escape saves it and ends editing.
 Use **Edit scales** in the header to rename scales, change bounds or steps,
 and drag handles to reorder. Click the trash icon, then **Delete** to remove
 a scale. **Add scale** at the bottom of the list starts a 1–5 scale with step 1.
-**Save** applies the draft. **Cancel**, Escape, or leaving Assessment discards it.
+In the **Editing scales** bar below the header, **Save** applies the draft and
+**Cancel** discards it. Escape or leaving Assessment also discards the draft.
 Escape dismisses a pending delete confirmation first.
 Bounds and step changes clear scores and keep justifications. Renames and moves
 keep both. Assessment is **Not started** without a score or justification.

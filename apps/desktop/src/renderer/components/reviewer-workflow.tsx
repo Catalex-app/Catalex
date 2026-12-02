@@ -27,8 +27,11 @@ import {
   type ChatDrawerController,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
+import { ProblemsMotion } from "@/components/workspace/editor/problems-motion";
+import { ReviewBarLayout, reviewActions } from "./workspace/review-bar-layout";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { scaleTrackColor } from "./assessment-track-colors";
 import * as Dnd from "@dnd-kit/core";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import * as Sortable from "@dnd-kit/sortable";
@@ -1124,17 +1127,8 @@ function ReviewerAssessment({
       className="flex min-h-0 flex-1 flex-col"
       data-review-assessment
     >
-      <WorkspacePanelHeader className={cn("gap-2 px-3", editing ? "[&>[data-panel-header-space]]:w-2" : "[&>[data-panel-header-space]]:w-8")}
-        trailingContent={editing ? (
-          <>
-            <Button type="button" variant="ghost" size="xs" className={assessmentIconButton}
-              disabled={busy} onClick={() => setDraft(null)}
-            >Cancel</Button>
-            <Button type="button" size="xs" className="focus-visible:ring-1 focus-visible:ring-ring"
-              disabled={busy} onClick={save}
-            >Save</Button>
-          </>
-        ) : (
+      <WorkspacePanelHeader className="gap-2 px-3 [&>[data-panel-header-space]]:w-8"
+        trailingContent={!editing && (
           <Hint content="Edit scales">
             <Button type="button" variant="ghost" size="icon-xs" aria-label="Edit scales"
               className={assessmentIconButton} disabled={busy}
@@ -1145,6 +1139,20 @@ function ReviewerAssessment({
       >
         <span className={WORKSPACE_TITLE_CLASS_NAME}>Assessment</span>
       </WorkspacePanelHeader>
+      <ProblemsMotion kind="bar" open={editing}>
+        <ReviewBarLayout
+          data-assessment-edit-bar=""
+          heading={<span className="font-medium text-foreground text-sm">Editing scales</span>}
+          actions={
+            <>
+              <button type="button" className={reviewActions.reject} disabled={busy}
+                onClick={() => setDraft(null)}>Cancel</button>
+              <button type="button" className={reviewActions.accept} disabled={busy}
+                onClick={save}>Save</button>
+            </>
+          }
+        />
+      </ProblemsMotion>
       <Dnd.DndContext sensors={sensors} collisionDetection={Dnd.closestCenter} modifiers={[restrictToVerticalAxis]}
         onDragEnd={({ active, over }) => {
           if (draft && !busy && over && active.id !== over.id)
@@ -1152,7 +1160,7 @@ function ReviewerAssessment({
         }}
       >
         <Sortable.SortableContext items={ids} strategy={Sortable.verticalListSortingStrategy}>
-          <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
+          <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2">
             {scales.map((dimension) => (
               <ReviewerScale key={`${editing}-${dimension.id}`} {...{ controller, dimension, busy }}
                 fresh={fresh === dimension.id}
@@ -1231,11 +1239,14 @@ function ReviewerScale({
   const noteClass =
     "block w-full whitespace-pre-wrap wrap-anywhere rounded-panel px-2.5 py-2 text-left text-xs leading-snug";
   const fill = (index: number) => `${((index + 1) / count) * 100}%`;
+  const trackBackground = draft ? "bg-foreground/15" : "bg-foreground/10";
+  const shown = hover >= 0 ? hover : chosen;
+  const fillColor = shown < 0 ? undefined : scaleTrackColor(shown, count);
   // biome-ignore format: Group related control properties so each card section is easy to scan.
   return (
     <div role="group" aria-label={scale.label} ref={sortable.setNodeRef}
       style={{ transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }}
-      className={cn("min-w-0 shrink-0 space-y-1 rounded-lg bg-muted p-2", sortable.isDragging && "relative z-10 shadow-sm")}
+      className={cn("min-w-0 shrink-0 space-y-1 rounded-lg p-2", draft ? "bg-muted" : "inset-ring-1 inset-ring-border/70 bg-background", sortable.isDragging && "relative z-10 shadow-sm")}
     >
       <div className="flex items-center gap-1.5">
         {draft ? <>
@@ -1272,15 +1283,14 @@ function ReviewerScale({
           <div className="min-w-0 flex-1">
             <div data-scale-track className="relative flex h-6 items-center rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
               {count > 20 ? (
-                <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/15">
-                  <span className="absolute inset-y-0 rounded-full bg-muted-foreground" style={{ width: fill(draft ? -1 : hover) }} />
-                  <span className="absolute inset-y-0 rounded-full bg-foreground" style={{ width: fill(chosen) }} />
+                <div className={cn("relative h-2 w-full overflow-hidden rounded-full", trackBackground)}>
+                  <span className="absolute inset-y-0 rounded-full" style={{ width: fill(shown), backgroundColor: fillColor }} />
                 </div>
               ) : (
                 <div className="flex h-2 w-full gap-0.5">
                   {Array.from({ length: count }, (_, index) => (
-                    <span key={index} data-picked={index <= chosen} data-preview={!draft && index > chosen && index <= hover}
-                      className="min-w-0 flex-1 rounded-full bg-foreground/15 data-[picked=true]:bg-foreground data-[preview=true]:bg-muted-foreground"
+                    <span key={index} style={{ backgroundColor: index <= shown ? fillColor : undefined }}
+                      className={cn("min-w-0 flex-1 rounded-full", trackBackground)}
                     />
                   ))}
                 </div>
@@ -1303,7 +1313,7 @@ function ReviewerScale({
             </div>
           </div>
           <div className={cn("min-w-12 max-w-[45%] truncate text-right leading-6", !draft && hover < 0 && "font-semibold text-foreground")}>
-            {draft ? (count ? `${count} values` : "Check the numbers") : display(hover >= 0 ? hover : chosen)}
+            {draft ? (count ? `${count} values` : "Check the numbers") : display(shown)}
           </div>
         </div>
         {draft ? (
@@ -1321,7 +1331,7 @@ function ReviewerScale({
           </div>
         ) : editingNote ? (
           <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Why this score?"
-            className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-background/60 shadow-none md:text-xs dark:bg-background/60")}
+            className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-foreground/10 shadow-none md:text-xs dark:bg-muted/60")}
             autoFocus value={note}
             onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
             onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
@@ -1334,7 +1344,7 @@ function ReviewerScale({
           />
         ) : (
           <button type="button" disabled={busy} onClick={() => setEditingNote(true)}
-            className={cn(noteClass, "cursor-text bg-background focus-visible:outline-1 focus-visible:outline-ring", !hasNote && "text-muted-foreground")}
+            className={cn(noteClass, "cursor-text bg-muted focus-visible:outline-1 focus-visible:outline-ring", !hasNote && "text-muted-foreground")}
           >
             {hasNote ? note : "Add justification"}
           </button>
