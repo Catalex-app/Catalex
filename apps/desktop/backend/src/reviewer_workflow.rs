@@ -270,6 +270,7 @@ pub(crate) struct Workflow {
     pub steps: Vec<StepData>,
     pub dimensions: Vec<Dimension>,
     pub assessment: Vec<Score>,
+    pub assessment_done: bool,
     pub events: Vec<Event>,
     pub outputs: Option<Outputs>,
 }
@@ -364,6 +365,9 @@ pub(crate) enum Action {
     },
     SetAssessment {
         scores: Vec<Score>,
+    },
+    SetAssessmentDone {
+        done: bool,
     },
     GenerateOutputs {
         #[serde(default)]
@@ -498,6 +502,7 @@ fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), St
                     .collect(),
                 dimensions: binding.initial_dimensions.clone().unwrap_or_else(default_dimensions),
                 assessment: vec![],
+                assessment_done: false,
                 events: vec![],
                 outputs: None,
             },
@@ -632,7 +637,8 @@ impl Workflow {
     pub(crate) fn done_count(&self) -> usize {
         Step::ALL.into_iter().filter(|&step| {
             self.unlocked_steps.contains(&step) && match step {
-                Step::Assessment | Step::Review => self.completed(step).unwrap_or(false),
+                Step::Assessment => self.assessment_done,
+                Step::Review => self.completed(step).unwrap_or(false),
                 _ => self.step(step).ok().and_then(StepData::active_point).is_some_and(|p| p.done),
             }
         }).count()
@@ -1094,6 +1100,7 @@ impl Workflow {
                 | Action::View { .. }
                 | Action::ViewSummary { .. }
                 | Action::SetDiscussionDraft { .. }
+                | Action::SetAssessmentDone { .. }
                 | Action::GenerateOutputs { .. }
                 | Action::EditOutputs { .. }
         );
@@ -1445,6 +1452,9 @@ impl Workflow {
                 self.reachable(Step::Assessment)?;
                 dimensions_valid(&dimensions)?;
                 let previous = self.dimensions.clone();
+                if previous != dimensions {
+                    self.assessment_done = false;
+                }
                 self.dimensions = dimensions;
                 self.assessment.retain(|score| {
                     self.dimensions
@@ -1478,6 +1488,7 @@ impl Workflow {
             Action::SetAssessment { scores } => {
                 self.reachable(Step::Assessment)?;
                 self.scores_valid(&scores)?;
+                self.assessment_done = false;
                 self.assessment = scores;
                 self.event(
                     Speaker::Human,
@@ -1485,6 +1496,20 @@ impl Workflow {
                     Some(Step::Assessment),
                     None,
                     json!({"scores":self.assessment}),
+                );
+            }
+            Action::SetAssessmentDone { done } => {
+                self.reachable(Step::Assessment)?;
+                if !self.completed(Step::Assessment)? {
+                    return Err("Score every dimension before setting the assessment status".into());
+                }
+                self.assessment_done = done;
+                self.event(
+                    Speaker::Human,
+                    "stageDoneChanged",
+                    Some(Step::Assessment),
+                    None,
+                    json!({"done":done}),
                 );
             }
             Action::GenerateOutputs { replace_edited } => {
@@ -2821,6 +2846,65 @@ mod tests {
     }
 
     #[test]
+    fn assessment_done_persists_and_resets_after_score_note_or_scale_changes() {
+        let (_temp, app) = fixture();
+        let mut state = assessment_stage(&app);
+        let done = || Action::SetAssessmentDone { done: true };
+        assert!(update(&app, state.revision, done()).is_err());
+        let scores: Vec<_> = state
+            .dimensions
+            .iter()
+            .map(|dimension| Score {
+                dimension_id: dimension.id.clone(),
+                value: Some(dimension.min),
+                rationale: String::new(),
+            })
+            .collect();
+        apply(
+            &app,
+            &mut state,
+            Action::SetAssessment {
+                scores: scores.clone(),
+            },
+        );
+        let baseline_done = state.done_count();
+        assert!(!state.assessment_done);
+        apply(&app, &mut state, done());
+        let restored = load(&app).unwrap();
+        assert!(restored.assessment_done);
+        assert_eq!(restored.done_count(), baseline_done + 1);
+        apply(
+            &app,
+            &mut state,
+            Action::SetAssessmentDone { done: false },
+        );
+        assert!(!state.assessment_done);
+
+        let mut scores = scores;
+        let mut dimensions = state.dimensions.clone();
+        for change in [
+            {
+                scores[0].value = Some(dimensions[0].max);
+                Action::SetAssessment {
+                    scores: scores.clone(),
+                }
+            },
+            {
+                scores[0].rationale = "An optional note".into();
+                Action::SetAssessment { scores }
+            },
+            {
+                dimensions[0].description = "A revised description".into();
+                Action::ConfigureAssessment { dimensions }
+            },
+        ] {
+            apply(&app, &mut state, done());
+            apply(&app, &mut state, change);
+            assert!(!load(&app).unwrap().assessment_done);
+        }
+    }
+
+    #[test]
     fn every_configured_dimension_requires_a_human_score_before_review_generation() {
         let (_temp, app) = fixture();
         let mut state = assessment_stage(&app);
@@ -2855,6 +2939,16 @@ mod tests {
             })
             .collect();
         apply(&app, &mut state, Action::SetAssessment { scores });
+        assert!(!state.assessment_done);
+        apply(
+            &app,
+            &mut state,
+            Action::GenerateOutputs {
+                replace_edited: false,
+            },
+        );
+        apply(&app, &mut state, Action::SetAssessmentDone { done: true });
+        assert!(!state.outputs.as_ref().unwrap().stale);
         // Adding a new configured dimension after reaching Review invalidates
         // generation until the human explicitly supplies its value too.
         let mut dimensions = state.dimensions.clone();

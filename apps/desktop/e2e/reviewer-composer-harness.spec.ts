@@ -1180,7 +1180,7 @@ for (const theme of ["light", "dark"]) {
     await row("Assessment").click();
     await expect(drawer).toHaveCount(0);
     await expect(input).toHaveCount(0);
-    await expect(button("Apply scales")).toBeVisible();
+    await expect(button("Edit scales")).toBeVisible();
     await snapshot("assessment");
     await row("Review").click();
     await expect(drawer).toHaveCount(0);
@@ -1867,42 +1867,219 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
-test("Guided assessment keeps the rating and rationale cards", async ({
-  page,
-}) => {
-  await page.goto("/?debug=reviewer-workspace&demo=all");
-  const nav = page.getByRole("navigation", { name: "Review steps" });
-  await nav.getByRole("button", { name: /^Assessment/ }).click();
-  await page.getByRole("button", { name: "Apply scales" }).click();
-  const pane = page.locator('[data-reviewer-workspace="discussion"]');
-  const rating = pane.locator('[data-review-card="rating"]');
-  const rationale = pane.locator('[data-review-card="rationale"]');
-  const drawer = page.locator("[data-chat-drawer-panel]");
-  await expect(
-    rating.getByRole("group", { name: "Overall Assessment score" }),
-  ).toBeVisible();
-  await expect(
-    rationale.getByRole("textbox", { name: "Overall Assessment rationale" }),
-  ).toBeVisible();
-  await expect(drawer).toHaveCount(0);
-  await expect(async () => {
-    const [above, below, bounds] = await Promise.all([
-      rating.boundingBox(),
-      rationale.boundingBox(),
-      pane.boundingBox(),
-    ]);
-    expect(below!.y - (above!.y + above!.height)).toBeCloseTo(8, 0);
-    for (const card of [above!, below!]) {
-      expect(card.x).toBeCloseTo(bounds!.x, 0);
-      expect(card.width).toBeCloseTo(bounds!.width, 0);
-    }
-    expect(below!.y + below!.height).toBeCloseTo(bounds!.y + bounds!.height, 0);
-  }).toPass();
+for (const theme of ["light", "dark"] as const) {
+  test(`Guided Assessment shows and saves all dimensions on one page in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const row = nav.getByRole("button", { name: "Assessment", exact: true });
+    const card = page.locator("[data-review-assessment]");
+    const status = stageStatus(page);
+    const title = page.locator("[data-review-stage-title]");
+    const score = (label: string) =>
+      card.getByRole("group", { name: `${label} score`, exact: true });
+    const rating = (value: string) =>
+      score("Overall Assessment").getByRole("button", {
+        name: value,
+        exact: true,
+      });
+    const note = card.getByRole("textbox", { name: "Overall Assessment note" });
+    const editScales = card.getByRole("button", { name: "Edit scales" });
+    const dialog = page.getByRole("dialog", { name: "Edit scales" });
+    const button = (name: string) =>
+      dialog.getByRole("button", { name, exact: true });
+    const path = (name: string) =>
+      `../../output/worker-reports/480/${name}-${theme}.png`;
+    const shot = async (name: string) => {
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: path(name), animations: "disabled" });
+    };
+    const inspect = () =>
+      page.evaluate(() => window.__reviewerHarness!.inspect());
+    await expect(row).toBeVisible();
+    await page.evaluate(() => {
+      const harness = window.__reviewerHarness!;
+      const state = harness.load();
+      state.assessment = [];
+      state.assessmentDone = false;
+      state.outputs = null;
+      state.dimensions[0].description =
+        "Overall recommendation for this paper.";
+      for (const label of ["Novelty", "Soundness", "Clarity"]) {
+        state.dimensions.push({
+          id: label.toLowerCase(),
+          label,
+          min: 1,
+          max: 5,
+          description: "",
+        });
+      }
+      const weakness = state.steps.find(({ id }) => id === "weakPoints")!
+        .points[0];
+      weakness.status = "keptOriginal";
+      weakness.proposedText = null;
+      weakness.finalText = weakness.originalText;
+      harness.replace(state);
+    });
 
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-  await expect(drawer).toHaveCount(1);
-  await expect(pane).toHaveCount(0);
-});
+    await row.click();
+    await expect(title).toHaveText("Assessment");
+    await expect(title.locator("..").locator(".lucide-gauge")).toBeVisible();
+    await expect(row).toHaveCount(1);
+    await expect(row.locator(".lucide-gauge")).toBeVisible();
+    await expect(
+      nav.getByRole("button", {
+        name: /(?:Expand|Collapse) Assessment|Set scales|Overall Assessment/,
+      }),
+    ).toHaveCount(0);
+    await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
+    await expect(card.getByRole("group", { name: / score$/ })).toHaveCount(5);
+    await expect(status).toHaveText("Not started");
+    await expect(status).toHaveJSProperty("tagName", "SPAN");
+    await expect(note).toHaveCount(0);
+
+    await card
+      .getByRole("button", { name: "Add note for Overall Assessment" })
+      .click();
+    await expect(note).toBeFocused();
+    const comment =
+      "A promising contribution with room for a broader evaluation.";
+    await note.fill(comment);
+    await expect(status).toHaveText("In progress");
+    await expect(status).toHaveJSProperty("tagName", "SPAN");
+    await expect
+      .poll(async () => (await inspect()).workflow.assessment)
+      .toEqual([{ dimensionId: "overall", value: null, rationale: comment }]);
+    await page.reload();
+    await expect(note).toHaveValue(comment);
+    await note.fill("");
+    await expect(note).toBeFocused();
+    await note.fill(comment);
+    await rating("7").click();
+    await expect(rating("7")).toHaveAttribute("aria-pressed", "true");
+    await rating("7").click();
+    await expect(rating("7")).toHaveAttribute("aria-pressed", "false");
+    await expect
+      .poll(async () => (await inspect()).workflow.assessment[0].value)
+      .toBeNull();
+    await rating("7").click();
+    await score("Confidence")
+      .getByRole("button", { name: "4", exact: true })
+      .click();
+    await expect(
+      page.locator("canvas[data-pdf-rendered-scale]").first(),
+    ).toBeVisible();
+    expect((await rating("10").boundingBox())!.y).toBe(
+      (await rating("1").boundingBox())!.y,
+    );
+    await shot("page");
+    await nav.screenshot({ path: path("sidebar"), animations: "disabled" });
+
+    const handle = page.getByRole("separator", {
+      name: "Resize review writing pane",
+    });
+    const divider = (await handle.boundingBox())!;
+    await page.mouse.move(divider.x + divider.width / 2, divider.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(1380, divider.y + 200, { steps: 10 });
+    await page.mouse.up();
+    await expect
+      .poll(async () => (await card.boundingBox())?.width)
+      .toBeCloseTo(280, -1);
+    await expect(score("Overall Assessment").getByRole("button")).toHaveCount(
+      10,
+    );
+    const first = (await rating("1").boundingBox())!;
+    const last = (await rating("10").boundingBox())!;
+    expect(last.y).toBeGreaterThan(first.y);
+    await rating("10").click();
+    await expect(rating("10")).toHaveAttribute("aria-pressed", "true");
+    await rating("7").click();
+    for (const label of [title, status.locator("span")])
+      expect(
+        await label.evaluate((element) => element.scrollWidth),
+      ).toBeLessThanOrEqual(
+        await label.evaluate((element) => element.clientWidth),
+      );
+    await shot("page-narrow");
+    await editScales.click();
+    const maximum = dialog.getByRole("spinbutton", {
+      name: "Overall Assessment maximum",
+    });
+    await expect(maximum).toHaveValue("10");
+    await shot("scales");
+    await maximum.fill("8");
+    await button("Cancel").click();
+    await expect(rating("10")).toBeVisible();
+    await handle.dblclick();
+    await expect
+      .poll(async () => (await card.boundingBox())!.width)
+      .toBeGreaterThan(400);
+    await editScales.click();
+    await expect(maximum).toHaveValue("10");
+    await maximum.fill("8");
+    await button("Remove Novelty").click();
+    await button("Add dimension").click();
+    await dialog
+      .getByRole("textbox", { name: "Dimension 5 name" })
+      .fill("Reproducibility");
+    await dialog
+      .getByRole("textbox", { name: "Reproducibility description" })
+      .fill("Enough detail to repeat the experiments.");
+    await button("Save").click();
+    await expect(dialog).toBeHidden();
+    await expect(score("Novelty")).toHaveCount(0);
+    await expect(rating("10")).toHaveCount(0);
+    await expect(rating("7")).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      card.getByText("Enough detail to repeat the experiments."),
+    ).toBeVisible();
+    await expect(note).toHaveValue(comment);
+
+    for (const label of ["Soundness", "Clarity", "Reproducibility"])
+      await score(label)
+        .getByRole("button", { name: "1", exact: true })
+        .click();
+    const markDone = async () => {
+      await expect(status).toHaveJSProperty("tagName", "BUTTON");
+      await setStageStatus(page, "Done");
+      await expect(status).toHaveText("Done");
+      await expect(row).toHaveAttribute("aria-description", "Done");
+      expect((await inspect()).workflow.assessmentDone).toBe(true);
+    };
+    await markDone();
+    await rating("8").click();
+    await expect(status).toHaveText("In progress");
+    await markDone();
+    await note.fill(`${comment} The code is available.`);
+    await expect(status).toHaveText("In progress");
+    await markDone();
+    await editScales.click();
+    await maximum.fill("9");
+    await button("Save").click();
+    await expect(status).toHaveText("In progress");
+    expect((await inspect()).workflow.assessmentDone).toBe(false);
+
+    await nav
+      .getByRole("button", { name: "Review", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("button", { name: "Generate review", exact: true })
+      .click();
+    await expect(
+      page.getByRole("textbox", { name: "Review output", exact: true }),
+    ).toContainText("The code is available.");
+    expect((await inspect()).requestCount).toBe(0);
+  });
+}
 
 test("Reviewer titles follow the pane starts and controls stay at the workspace edges", async ({
   page,

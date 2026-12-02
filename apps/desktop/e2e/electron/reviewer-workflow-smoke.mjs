@@ -1201,32 +1201,20 @@ try {
       0,
       "The agent must not fill human assessment",
     );
-    await reviewer
-      .locator("nav")
-      .getByRole("button", { name: "Set scales", exact: true })
-      .click();
-    await button("Apply scales").click();
     for (const dimension of (await state()).dimensions) {
-      await reviewer
-        .locator("nav")
-        .getByRole("button", { name: dimension.label, exact: true })
-        .click();
       await reviewer
         .getByRole("group", { name: `${dimension.label} score`, exact: true })
         .getByRole("button", { name: "3", exact: true })
         .click();
+      await button(`Add note for ${dimension.label}`).click();
       await reviewer
         .getByRole("textbox", {
-          name: `${dimension.label} rationale`,
+          name: `${dimension.label} note`,
           exact: true,
         })
         .fill(`Human rationale for ${dimension.label}.`);
     }
     assert.equal(await button("Save assessment").count(), 0);
-    await reviewer
-      .locator('[data-review-card="rationale"]')
-      .getByRole("textbox")
-      .blur();
     await waitFor(
       async () =>
         (await state()).assessment.every((score) =>
@@ -1245,17 +1233,18 @@ try {
     const overallBefore = (await state()).assessment.find(
       (score) => score.dimensionId === "overall",
     );
-    await reviewer
-      .locator("nav")
-      .getByRole("button", { name: "Set scales", exact: true })
-      .click();
-    await reviewer
+    await button("Edit scales").click();
+    const scalesDialog = reviewer.getByRole("dialog", { name: "Edit scales" });
+    await scalesDialog
       .getByRole("spinbutton", {
         name: "Overall Assessment maximum",
         exact: true,
       })
       .fill("2");
-    await button("Apply scales").click();
+    await scalesDialog
+      .getByRole("button", { name: "Save", exact: true })
+      .click();
+    await scalesDialog.waitFor({ state: "hidden" });
     assert.equal(
       (await state()).assessment.find(
         (score) => score.dimensionId === "overall",

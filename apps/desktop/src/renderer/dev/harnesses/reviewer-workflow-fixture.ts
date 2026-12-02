@@ -4,6 +4,7 @@ import { REVIEW_GUIDANCE_STAGES } from "../../../reviewer-guidance";
 import type { ReviewPaper } from "@/lib/reviewer-evidence";
 import {
   REVIEW_STEPS,
+  assessmentHasScores,
   hasAssistantCheck,
   isListedPoint,
   isResolvedPoint,
@@ -57,6 +58,7 @@ export function createReviewerWorkflowFixture({
       },
     ],
     assessment: [],
+    assessmentDone: false,
     events: [],
     outputs: null,
   };
@@ -143,6 +145,7 @@ export function createReviewerWorkflowFixture({
     initial.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
     initial.summary = { phase: "completed", view: "discussion" };
     initial.viewingPointId = initial.steps[0].points[0].id;
+    initial.assessmentDone = true;
     initial.assessment = [
       {
         dimensionId: "overall",
@@ -433,6 +436,10 @@ export function createReviewerWorkflowFixture({
       }
       case "configureAssessment":
         requireUnlocked("assessment");
+        if (
+          JSON.stringify(state.dimensions) !== JSON.stringify(action.dimensions)
+        )
+          state.assessmentDone = false;
         state.dimensions = action.dimensions;
         state.assessment = state.assessment
           .filter((score) =>
@@ -455,7 +462,17 @@ export function createReviewerWorkflowFixture({
         break;
       case "setAssessment":
         requireUnlocked("assessment");
+        state.assessmentDone = false;
         state.assessment = action.scores;
+        break;
+      case "setAssessmentDone":
+        requireUnlocked("assessment");
+        if (!assessmentHasScores(state))
+          throw new Error(
+            "Score every dimension before setting the assessment status",
+          );
+        state.assessmentDone = action.done;
+        statusOnly = true;
         break;
       case "generateOutputs": {
         requireUnlocked("review");
@@ -467,7 +484,7 @@ export function createReviewerWorkflowFixture({
               `Resolve ${REVIEW_STEPS.find((step) => step.id === stage.id)!.label} before generating the review`,
             );
         }
-        if (reviewStageStatus(state, "assessment") !== "done")
+        if (!assessmentHasScores(state))
           throw new Error(
             "Enter a human score for every configured assessment dimension before continuing",
           );

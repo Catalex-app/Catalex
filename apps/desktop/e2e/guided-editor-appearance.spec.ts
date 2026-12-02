@@ -355,18 +355,14 @@ for (const theme of ["modern", "classic"]) {
       await capture(page, "guided-find");
 
       await step.getByRole("button", { name: /^Assessment/ }).click();
-      await page.getByRole("button", { name: "Apply scales" }).click();
-      const assessment = page.locator('[data-reviewer-workspace="discussion"]');
-      const rationale = assessment.locator('[data-review-card="rationale"]');
-      const rationaleEditor = await editorSurface(rationale);
-      await compare(rationaleEditor);
-      await compareHeader(rationale, rationaleEditor, authorHeader);
-      expect((await rationale.boundingBox())!.height).toBeLessThan(
-        (await assessment.boundingBox())!.height,
-      );
+      const assessment = page.locator("[data-review-assessment]");
+      const note = assessment.getByRole("textbox", {
+        name: "Overall Assessment note",
+      });
+      await expect(note).toBeVisible();
+      await expect(note).toHaveJSProperty("tagName", "TEXTAREA");
+      await expect(assessment.locator(".cm-editor")).toHaveCount(0);
       await capture(page, "guided-assessment");
-      await openEditorFind(rationale, "evaluation");
-      expect(await findBarMetrics(rationale)).toBeCloseTo(authorFindHeight, 2);
 
       await step.getByRole("button", { name: /^Review$/ }).click();
       const output = page.locator('[data-review-card="output"]');

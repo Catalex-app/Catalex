@@ -58,6 +58,7 @@ import {
 } from "@/hooks/use-reviewer-workflow";
 import {
   REVIEW_STEPS,
+  assessmentHasScores,
   isListedPoint,
   isResolvedPoint,
   reviewStageStatus,
@@ -72,26 +73,23 @@ import { badgeVariants } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { DialogSectionTitle } from "@/components/ui/dialog-actions";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
+  DialogIconHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   WorkspacePanel,
@@ -204,8 +202,7 @@ export function ReviewerWorkflowNavigation({
         const { label, Icon, color } = stageStatuses[status];
         const StageIcon = stageIcons[step.id];
         const locked = status === "locked";
-        const hasChildren =
-          !locked && (step.id === "assessment" || step.id === "review");
+        const hasChildren = !locked && step.id === "review";
         const isExpanded = expanded[step.id] ?? selected;
         const disabled = busy;
         const childrenId = `review-children-${step.id}`;
@@ -304,52 +301,6 @@ export function ReviewerWorkflowNavigation({
                     >
                       <SidebarRowIcon>
                         <ListIcon className="size-4" />
-                      </SidebarRowIcon>
-                      <span className="min-w-0 flex-1 truncate">
-                        {section.label}
-                      </span>
-                    </SidebarRow>
-                  ))}
-                {step.id === "assessment" &&
-                  [
-                    { id: "scales", label: "Set scales" },
-                    ...workflow.dimensions,
-                  ].map((section, sectionIndex) => (
-                    <SidebarRow
-                      key={section.id}
-                      aria-label={section.label}
-                      depth={1}
-                      disabled={disabled}
-                      aria-current={
-                        selected && controller.assessmentSection === section.id
-                          ? "true"
-                          : undefined
-                      }
-                      className={cn(
-                        "py-1.5",
-                        selected &&
-                          controller.assessmentSection === section.id &&
-                          "bg-sidebar-accent text-sidebar-accent-foreground",
-                      )}
-                      onClick={() =>
-                        fail(controller, () =>
-                          controller.selectAssessmentSection(section.id),
-                        )
-                      }
-                    >
-                      <SidebarRowIcon>
-                        {section.id !== "scales" &&
-                        controller.scores.some(
-                          (score) =>
-                            score.dimensionId === section.id &&
-                            score.value !== null,
-                        ) ? (
-                          <CheckIcon className="size-4" />
-                        ) : (
-                          <span className="text-[11px] tabular-nums">
-                            {sectionIndex + 1}
-                          </span>
-                        )}
                       </SidebarRowIcon>
                       <span className="min-w-0 flex-1 truncate">
                         {section.label}
@@ -508,7 +459,12 @@ export function ReviewerWorkflowPanel({
   );
   const chipProps = {
     "data-review-stage-status": status,
-    className: cn(badgeVariants({ variant: "outline" }), "ml-2 min-w-0 gap-1"),
+    className: cn(
+      badgeVariants({ variant: "outline" }),
+      "ml-2 min-w-0 gap-1",
+      assessmentOnly &&
+        "@max-[12rem]/file-switcher:ml-1 @max-[12rem]/file-switcher:px-1 @max-[12rem]/file-switcher:text-[10px]",
+    ),
   };
   const setStageStatus = (value: string) =>
     fail(controller, () => controller.setStageDone(value === "done"));
@@ -733,7 +689,11 @@ export function ReviewerWorkflowPanel({
     <>
       <StageIcon className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
       <span
-        className={cn(WORKSPACE_TITLE_CLASS_NAME, "min-w-0 flex-1")}
+        className={cn(
+          WORKSPACE_TITLE_CLASS_NAME,
+          "min-w-0 flex-1",
+          assessmentOnly && "@max-[12rem]/file-switcher:text-xs",
+        )}
         data-review-stage-title
       >
         {step?.id === "review" && controller.outputKind === "trace"
@@ -741,10 +701,11 @@ export function ReviewerWorkflowPanel({
           : (step?.label ?? "Review")}
       </span>
       {chip &&
-        (isTextStep &&
-        !busy &&
-        !(point?.proposedText && !resolved) &&
-        (status === "inProgress" || status === "done") ? (
+        (!busy &&
+        (status === "inProgress" || status === "done") &&
+        (assessmentOnly && workflow
+          ? assessmentHasScores(workflow)
+          : isTextStep && !(point?.proposedText && !resolved)) ? (
           <DropdownMenu>
             <DropdownMenuTrigger {...chipProps}>{chip}</DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -1107,171 +1068,136 @@ function ReviewerAssessment({
   expansion?: WorkspacePanelExpansion;
 }) {
   const workflow = controller.workflow!;
-  const [dimensions, setDimensions] = useState<ReviewDimension[]>(() =>
-    structuredClone(workflow.dimensions),
-  );
-  useEffect(
-    () => setDimensions(structuredClone(workflow.dimensions)),
-    [workflow.dimensions],
-  );
-  const setup =
-    controller.assessmentSection === "scales" ||
-    !workflow.dimensions.some(
-      (item) => item.id === controller.assessmentSection,
-    );
-  const configure = (
-    <DropdownMenuItem
-      onSelect={() =>
-        fail(controller, () => controller.selectAssessmentSection("scales"))
-      }
-    >
-      <Settings2Icon className="size-4" />
-      Configure assessment
-    </DropdownMenuItem>
-  );
-  const dimension = setup
-    ? undefined
-    : workflow.dimensions.find(
-        (item) => item.id === controller.assessmentSection,
-      );
-  if (dimension) {
-    const score = controller.scores.find(
-      (item) => item.dimensionId === dimension.id,
-    );
-    const values = Array.from(
-      { length: dimension.max - dimension.min + 1 },
-      (_, index) => index + dimension.min,
-    );
-    const setScore = (value: number | null, rationale: string) =>
-      controller.setScores([
-        ...controller.scores.filter(
-          (item) => item.dimensionId !== dimension.id,
-        ),
-        { dimensionId: dimension.id, value, rationale },
-      ]);
-    const selectScore = (value: string) =>
-      setScore(
-        value === "clear" ? null : Number(value),
-        score?.rationale ?? "",
-      );
-    return (
-      <>
-        <WorkspacePanel
-          className="flex shrink-0 flex-col"
-          data-review-assessment
-          data-review-card="rating"
-          aria-label={dimension.label}
-        >
-          <WorkspacePanelHeader
-            actionsLabel="Assessment"
-            overflowContent={configure}
-          >
-            <span className={WORKSPACE_TITLE_CLASS_NAME}>
-              {dimension.label}
-            </span>
-          </WorkspacePanelHeader>
-          <div className="space-y-3 p-4">
-            <p className="text-muted-foreground text-sm">
-              {dimension.description ||
-                `Score: ${dimension.min}–${dimension.max}`}
-            </p>
-            <div className="flex items-center gap-2">
-              {values.length <= 11 ? (
-                <div
-                  role="group"
-                  aria-label={`${dimension.label} score`}
-                  className="flex min-w-0 flex-1 flex-wrap overflow-hidden rounded-md border"
-                >
-                  {values.map((value) => (
-                    <Button
-                      key={value}
-                      variant="ghost"
-                      size="sm"
-                      aria-pressed={score?.value === value}
-                      className={cn(
-                        "h-9 min-w-8 flex-1 rounded-none border-r px-2 last:border-r-0",
-                        score?.value === value &&
-                          "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground",
-                      )}
-                      onClick={() => selectScore(String(value))}
-                    >
-                      {value}
-                    </Button>
-                  ))}
-                </div>
-              ) : (
-                <Select
-                  value={score?.value != null ? String(score.value) : ""}
-                  onValueChange={selectScore}
-                >
-                  <SelectTrigger
-                    aria-label={`${dimension.label} score`}
-                    className="h-9 w-28"
-                  >
-                    <SelectValue placeholder="Choose" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {values.map((value) => (
-                      <SelectItem key={value} value={String(value)}>
-                        {value}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              {score?.value != null && (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`Clear ${dimension.label} score`}
-                  onClick={() => selectScore("clear")}
-                >
-                  <XIcon className="size-3.5" />
-                </Button>
-              )}
-            </div>
-          </div>
-        </WorkspacePanel>
-        <WorkspacePanel
-          expansion={expansion}
-          className="flex min-h-0 flex-1 flex-col"
-          data-review-card="rationale"
-        >
-          <MarkdownEditor
-            key={dimension.id}
-            ariaLabel={`${dimension.label} rationale`}
-            placeholder="Your rationale…"
-            value={score?.rationale ?? ""}
-            onChange={(rationale) => setScore(score?.value ?? null, rationale)}
-            onBlur={() => fail(controller, controller.flush)}
-            onSave={() => fail(controller, controller.flush)}
-          />
-        </WorkspacePanel>
-      </>
-    );
-  }
+  const [dimensions, setDimensions] = useState<ReviewDimension[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [openNotes, setOpenNotes] = useState<string[]>([]);
+  const busy = controller.acting || !!controller.running;
   return (
-    <WorkspacePanel
-      expansion={expansion}
-      className="flex min-h-0 flex-1 flex-col"
-      data-review-assessment
+    <Dialog
+      open={editing}
+      onOpenChange={(open) => {
+        if (busy) return;
+        if (open) setDimensions(workflow.dimensions);
+        setEditing(open);
+      }}
     >
-      <WorkspacePanelHeader
-        actionsLabel="Assessment"
-        overflowContent={configure}
+      <WorkspacePanel
+        expansion={expansion}
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+        data-review-assessment
       >
-        <span className={WORKSPACE_TITLE_CLASS_NAME}>Set scales</span>
-      </WorkspacePanelHeader>
-      <div className="app-scrollbar min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
-        <p className="text-muted-foreground text-sm">
-          Set the score ranges and meanings for this review.
-        </p>
-        <div className="app-scrollbar max-h-[55vh] space-y-4 overflow-y-auto">
-          {dimensions?.map((dimension, index) => (
+        <WorkspacePanelHeader
+          actionsLabel="Assessment"
+          trailingContent={
+            <DialogTrigger asChild>
+              <Button variant="secondary" size="sm" disabled={busy}>
+                Edit scales
+              </Button>
+            </DialogTrigger>
+          }
+        />
+        <div className="app-scrollbar min-h-0 divide-y overflow-y-auto px-4">
+          {workflow.dimensions.map((dimension) => {
+            const score = workflow.assessment.find(
+              (item) => item.dimensionId === dimension.id,
+            );
+            const values = Array.from(
+              { length: dimension.max - dimension.min + 1 },
+              (_, index) => index + dimension.min,
+            );
+            const noteOpened = openNotes.includes(dimension.id);
+            const openNote = () => {
+              if (!noteOpened) setOpenNotes([...openNotes, dimension.id]);
+            };
+            return (
+              <div className="space-y-2 py-4" key={dimension.id}>
+                <div className="flex items-start gap-3">
+                  <div className="min-w-24 flex-1 break-words">
+                    <div className="font-medium text-sm">{dimension.label}</div>
+                    {dimension.description && (
+                      <p className="text-muted-foreground text-xs">
+                        {dimension.description}
+                      </p>
+                    )}
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={`${dimension.label} score`}
+                    className="flex w-[70%] max-w-[22rem] flex-wrap justify-end gap-0.5"
+                  >
+                    {values.map((value) => (
+                      <Button
+                        key={value}
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        aria-pressed={score?.value === value}
+                        className={cn(
+                          "h-8 min-w-8 border px-2",
+                          score?.value === value &&
+                            "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground",
+                        )}
+                        onClick={() =>
+                          controller.setScore(dimension.id, {
+                            value: score?.value === value ? null : value,
+                          })
+                        }
+                      >
+                        {value}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                {noteOpened || score?.rationale ? (
+                  <Textarea
+                    autoFocus={noteOpened}
+                    onFocus={openNote}
+                    aria-label={`${dimension.label} note`}
+                    placeholder="Add a note…"
+                    className="max-h-32 min-h-12 text-sm"
+                    disabled={busy}
+                    value={score?.rationale ?? ""}
+                    onChange={(event) =>
+                      controller.setScore(dimension.id, {
+                        rationale: event.target.value,
+                      })
+                    }
+                  />
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="-ml-2 text-muted-foreground"
+                    aria-label={`Add note for ${dimension.label}`}
+                    disabled={busy}
+                    onClick={openNote}
+                  >
+                    Add note
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </WorkspacePanel>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader className="space-y-3">
+          <DialogIconHeader closeDisabled={busy}>
+            <Settings2Icon />
+          </DialogIconHeader>
+          <DialogTitle>Edit scales</DialogTitle>
+        </DialogHeader>
+        <DialogSectionTitle>Dimensions</DialogSectionTitle>
+        <fieldset
+          disabled={busy}
+          className="app-scrollbar max-h-[55vh] min-w-0 space-y-4 overflow-y-auto p-1"
+        >
+          {dimensions.map((dimension, index) => (
             <div className="space-y-2" key={dimension.id}>
               <div className="flex items-center gap-2">
                 <Input
                   aria-label={`Dimension ${index + 1} name`}
+                  className="min-w-0"
                   value={dimension.label}
                   onChange={(event) =>
                     setDimensions(
@@ -1286,7 +1212,7 @@ function ReviewerAssessment({
                 <Input
                   type="number"
                   aria-label={`${dimension.label} minimum`}
-                  className="w-20"
+                  className="w-20 shrink-0"
                   value={dimension.min}
                   onChange={(event) =>
                     setDimensions(
@@ -1302,7 +1228,7 @@ function ReviewerAssessment({
                 <Input
                   type="number"
                   aria-label={`${dimension.label} maximum`}
-                  className="w-20"
+                  className="w-20 shrink-0"
                   value={dimension.max}
                   onChange={(event) =>
                     setDimensions(
@@ -1317,6 +1243,7 @@ function ReviewerAssessment({
                 <Button
                   variant="ghost"
                   size="icon-xs"
+                  className="shrink-0"
                   aria-label={`Remove ${dimension.label}`}
                   onClick={() =>
                     setDimensions(
@@ -1343,13 +1270,15 @@ function ReviewerAssessment({
               />
             </div>
           ))}
-        </div>
+        </fieldset>
         <Button
           variant="ghost"
           size="sm"
+          disabled={busy}
+          className="justify-self-start"
           onClick={() =>
             setDimensions([
-              ...(dimensions ?? []),
+              ...dimensions,
               {
                 id: `dimension-${crypto.randomUUID()}`,
                 label: "New dimension",
@@ -1363,26 +1292,31 @@ function ReviewerAssessment({
           <PlusIcon className="size-3.5" />
           Add dimension
         </Button>
-        <div className="flex justify-end">
-          <Button
-            onClick={() =>
-              fail(controller, async () => {
-                await controller.configure(dimensions);
-                if (dimensions[0])
-                  await controller.selectAssessmentSection(dimensions[0].id);
-              })
-            }
-          >
-            Apply scales
-          </Button>
-        </div>
         {controller.error && (
           <p role="alert" className="text-destructive text-xs">
             {controller.error}
           </p>
         )}
-      </div>
-    </WorkspacePanel>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline" disabled={busy}>
+              Cancel
+            </Button>
+          </DialogClose>
+          <Button
+            disabled={busy}
+            onClick={() =>
+              fail(controller, async () => {
+                await controller.configure(dimensions);
+                setEditing(false);
+              })
+            }
+          >
+            Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

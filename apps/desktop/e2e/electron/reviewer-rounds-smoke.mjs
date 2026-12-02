@@ -230,6 +230,7 @@ try {
       { dimensionId: "overall", value: 2, rationale: "Fixture rationale." },
     ],
   });
+  await update({ type: "setAssessmentDone", done: true });
   await update({ type: "view", step: "review" });
   const original = await update({ type: "generateOutputs" });
   const snapshotId = await saveSharedData();
@@ -241,6 +242,7 @@ try {
   assert.equal(carried.viewingStep, "summary");
   assert.deepEqual(carried.events, []);
   assert.deepEqual(carried.assessment, []);
+  assert.equal(carried.assessmentDone, false);
   assert.equal(carried.outputs, null);
   await assertSharedData(snapshotId);
 

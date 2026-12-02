@@ -96,6 +96,7 @@ export interface ReviewWorkflow {
   }[];
   dimensions: ReviewDimension[];
   assessment: ReviewScore[];
+  assessmentDone: boolean;
   events: {
     id: string;
     at: string;
@@ -138,6 +139,7 @@ export type ReviewAction =
     }
   | { type: "configureAssessment"; dimensions: ReviewDimension[] }
   | { type: "setAssessment"; scores: ReviewScore[] }
+  | { type: "setAssessmentDone"; done: boolean }
   | { type: "generateOutputs"; replaceEdited?: boolean }
   | { type: "editOutputs"; review: string; trace: string };
 
@@ -153,6 +155,14 @@ export const hasAssistantCheck = (point: ReviewPoint) =>
   !!point.aiResponse ||
   point.discussion.some((message) => message.role === "assistant");
 
+export function assessmentHasScores(workflow: ReviewWorkflow) {
+  return workflow.dimensions.every((dimension) =>
+    workflow.assessment.some(
+      (score) => score.dimensionId === dimension.id && score.value !== null,
+    ),
+  );
+}
+
 export function reviewStageStatus(
   workflow: ReviewWorkflow,
   step: ReviewStep,
@@ -166,16 +176,8 @@ export function reviewStageStatus(
         : "done"
       : "empty";
   if (step === "assessment") {
-    const scores = workflow.assessment;
-    if (
-      workflow.dimensions.every((dimension) =>
-        scores.some(
-          (score) => score.dimensionId === dimension.id && score.value !== null,
-        ),
-      )
-    )
-      return "done";
-    return scores.some(
+    if (workflow.assessmentDone) return "done";
+    return workflow.assessment.some(
       (score) => score.value !== null || score.rationale.trim(),
     )
       ? "inProgress"

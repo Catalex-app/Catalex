@@ -53,6 +53,7 @@ beforeEach(async () => {
     steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [] })),
     dimensions: [],
     assessment: [],
+    assessmentDone: false,
     events: [],
     outputs: null,
   };
@@ -191,6 +192,64 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
     proposedText: null,
     finalText: null,
   });
+});
+
+it("shows assessment edits immediately and saves them before marking it done", async () => {
+  saved.unlockedSteps.push("assessment");
+  saved.viewingStep = "assessment";
+  saved.dimensions = [
+    { id: "overall", label: "Overall", min: 1, max: 10, description: "" },
+  ];
+  await act(async () => {
+    await controller.reload();
+  });
+  const status = () => reviewStageStatus(controller.workflow!, "assessment");
+  expect(status()).toBe("empty");
+
+  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
+    if (action.type === "setAssessment") {
+      saved.assessment = action.scores;
+      saved.assessmentDone = false;
+    } else if (action.type === "setAssessmentDone") {
+      saved.assessmentDone = action.done;
+    }
+    saved.revision++;
+    return structuredClone(saved);
+  });
+  act(() => controller.setScore("overall", { rationale: "My first note" }));
+  expect(status()).toBe("inProgress");
+  act(() => {
+    controller.setScore("overall", { value: 7 });
+    controller.setScore("overall", { rationale: "My updated note" });
+  });
+  expect(status()).toBe("inProgress");
+  await act(async () => {
+    await controller.setStageDone(true);
+  });
+  expect(
+    vi.mocked(updateReviewWorkflow).mock.calls.map(([, action]) => action),
+  ).toEqual([
+    {
+      type: "setAssessment",
+      scores: [
+        { dimensionId: "overall", value: 7, rationale: "My updated note" },
+      ],
+    },
+    { type: "setAssessmentDone", done: true },
+  ]);
+  expect(status()).toBe("done");
+
+  act(() => controller.setScore("overall", { value: null }));
+  expect(status()).toBe("inProgress");
+  await act(async () => {
+    await controller.flush();
+  });
+  expect(saved.assessment).toEqual([
+    { dimensionId: "overall", value: null, rationale: "My updated note" },
+  ]);
+  expect(saved.assessmentDone).toBe(false);
+  act(() => controller.setScore("overall", { rationale: "" }));
+  expect(status()).toBe("empty");
 });
 
 it("preserves unsaved text when a stale write refreshes the authoritative workflow", async () => {

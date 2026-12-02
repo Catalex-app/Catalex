@@ -36,7 +36,7 @@ point IDs, decisions, discussion history/drafts, document references and events.
 Stage wording lives in `summary.md`, `strong-points.md`, `weak-points.md`,
 `questions.md` and `feedback.md`. Each file groups original, proposed and final
 wording by stable point UUID. `assessment.json` owns configurable dimensions,
-human scores and rationales. `review.md` and `trace.md` own the editable generated
+human scores, notes and the Assessment status. `review.md` and `trace.md` own the editable generated
 outputs (empty until generated). All these files live directly under the same
 review-ID folder. Guided exchanges store their sources there with the reply,
 including the file, page, exact quote and PDF fingerprint.
@@ -219,10 +219,7 @@ if the main paper is unavailable.
 Guided opens every file in the reading pane. Text opens as read-only plain text
 with line numbers, a minimap, and Find. PDFs and images use their existing
 viewers. Guided shows the active review stage above the writing pane. Each
-stage supplies its own cards: text stages and the
-generated outputs use one editor card, an assessment dimension uses a rating
-card above its rationale editor card, and Set scales and choosing files
-use one card each. The last stage card fills the remaining height. In stages
+stage uses one card for text, generated outputs, or Assessment. In stages
 with predefined prompts, the shared chat drawer floats over the bottom of the
 editor card, within the card's edges. The editor can scroll its last lines above
 the drawer. Guided offers Mini and Half using the shared display control.
@@ -230,13 +227,13 @@ Assessment and Review give the full stage height to their cards. Cards share the
 workspace panel surface and the 8 px pane gap. The Guided sidebar contains review
 navigation and files.
 
-Guided stage text, assessment rationales, and generated outputs share Author's
+Guided stage text and generated outputs share Author's
 Markdown editor surface, syntax color settings, line numbers, and minimap.
 The minimap fits each card and stays above the chat drawer when one is open.
 Suggested wording uses the shared diff colors and change gutter. The editor
 header, Review draft row, and text area follow the same order as in Author.
 Formatting is disabled while Guided shows a read-only proposal.
-Find searches the open stage, rationale, or generated document. Use the editor
+Find searches the open stage text or generated document. Use the editor
 header button or the usual Find shortcut. Replace is available for editable
 text. A pending suggestion supports Find while its wording is read-only.
 
@@ -280,8 +277,7 @@ to see disconnected notes.
 
 The right workspace panel edits the selected Guided stage using the shared
 controlled Markdown editor, formatting toolbar/commands and word counts. Review
-and Trace are editable documents once generated; assessment retains its human
-score/rationale form. Each text stage opens its one saved text or an empty
+and Trace are editable documents once generated. Each text stage opens its one saved text or an empty
 editor with a stage-specific hint. The editor uses the stage Markdown file in
 review storage, separate from the source manuscript.
 
@@ -291,14 +287,13 @@ the shared drawer header. Expand and Pop out belong to the stage's main card.
 Standalone review pop-outs use the same card stack and editor drawer, with
 local Mini and Half preferences.
 
-The sidebar Review list opens stages, assessment dimensions and outputs. The
-Assessment and Review stages expand to show their child rows and can be folded
-with their chevrons. Each text stage has a single row. The Review list takes the space left by Files and
+Review expands to show its outputs in the sidebar. Assessment and each text
+stage have a single row. The Review list takes the space left by Files and
 Outline, which can still be collapsed or resized.
 
 Set Summary to **Done** to unlock every stage. An assistant reply is optional.
 Locked stages show read-only guidance. The title bar and sidebar share status
-icons. Assessment and Review update their status automatically.
+icons. Review updates its status automatically.
 
 The unlocked stage IDs and selected stage live in workflow.json. Editing
 Summary reopens it and leaves earlier unlocks in place. Older workflow files
@@ -406,8 +401,12 @@ newer wording. Human point drafts, unsent discussion drafts, notes, assessment
 and output edits flush through the normal Home/window-close gate; save errors
 keep the workspace open. Provider cancellation participates in native cleanup.
 
-Assessment dimensions are configurable; only human actions set scores and
-rationales. Review generation requires a completed Summary, resolved points and
+Click a score to select or clear it. Use **Add note** for an optional plain-text
+note. Scores and notes autosave. Use **Edit scales** to change dimensions.
+With every score entered, mark Assessment **Done** in the title bar. Changing a
+score, note, or scale resets the status.
+
+Review generation requires a completed Summary, resolved points and
 a human score for every dimension. Empty optional stages are printed as
 “None provided.” Generation includes each resolved stage's text as written and
 omits skipped and discarded text. A separate

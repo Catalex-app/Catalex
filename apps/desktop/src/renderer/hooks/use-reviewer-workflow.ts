@@ -123,19 +123,6 @@ export function useReviewerWorkflow(
       setOutputKind("review");
     }
   }, [workflow?.reviewId]);
-  const [assessmentSection, setAssessmentSection] = useState("scales");
-  useEffect(() => {
-    if (!workflow?.reviewId) return;
-    try {
-      setAssessmentSection(
-        localStorage.getItem(
-          `catalex-assessment-section:${workflow.reviewId}`,
-        ) ?? "scales",
-      );
-    } catch {
-      setAssessmentSection("scales");
-    }
-  }, [workflow?.reviewId]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(0);
@@ -169,7 +156,6 @@ export function useReviewerWorkflow(
   const runningWork = useRef<Promise<void> | null>(null);
   const canceledRequests = useRef(new Set<string>());
   const [stream, setStream] = useState("");
-  const [scores, setScoresState] = useState<ReviewScore[]>([]);
   const scoresRef = useRef<{ value: ReviewScore[]; dirty: boolean }>({
     value: [],
     dirty: false,
@@ -198,11 +184,11 @@ export function useReviewerWorkflow(
     )
       return;
     current.current = next;
-    setWorkflow(next);
-    if (!scoresRef.current.dirty) {
-      scoresRef.current.value = next.assessment;
-      setScoresState(next.assessment);
-    }
+    const { dirty, value } = scoresRef.current;
+    if (!dirty) scoresRef.current.value = next.assessment;
+    setWorkflow(
+      dirty ? { ...next, assessment: value, assessmentDone: false } : next,
+    );
     if (!outputsRef.current.dirty) {
       const value = next.outputs
         ? { review: next.outputs.review, trace: next.outputs.trace }
@@ -428,7 +414,7 @@ export function useReviewerWorkflow(
       600,
     );
     return () => clearTimeout(timer);
-  }, [scores, outputs, flushExtras]);
+  }, [workflow?.assessment, outputs, flushExtras]);
 
   useEffect(() => {
     let disposed = false;
@@ -532,6 +518,11 @@ export function useReviewerWorkflow(
   };
 
   const setStageDone = async (done: boolean) => {
+    if (current.current?.viewingStep === "assessment") {
+      await flush();
+      await mutate({ type: "setAssessmentDone", done });
+      return;
+    }
     await flushPoint();
     const pointId = draftRef.current.pointId;
     if (pointId) await mutate({ type: "setStageDone", pointId, done });
@@ -854,7 +845,6 @@ export function useReviewerWorkflow(
     point,
     draft,
     documentKey,
-    scores,
     outputs,
     outputDirty: outputsRef.current.dirty,
     error,
@@ -929,23 +919,6 @@ export function useReviewerWorkflow(
           /* Keep navigation available without local storage. */
         }
       }),
-    assessmentSection,
-    selectAssessmentSection: (section: string) =>
-      perform(async () => {
-        await flush();
-        if (current.current?.viewingStep !== "assessment")
-          await navigate("assessment");
-        setAssessmentSection(section);
-        try {
-          if (current.current)
-            localStorage.setItem(
-              `catalex-assessment-section:${current.current.reviewId}`,
-              section,
-            );
-        } catch {
-          /* Selection remains usable without local storage. */
-        }
-      }),
     configure: (...args: Parameters<typeof configure>) =>
       perform(() => configure(...args)),
     setPointText: (text: string) =>
@@ -955,9 +928,26 @@ export function useReviewerWorkflow(
         dirty: true,
         generation: draftRef.current.generation + 1,
       }),
-    setScores: (next: ReviewScore[]) => {
+    setScore: (
+      dimensionId: string,
+      change: Partial<Omit<ReviewScore, "dimensionId">>,
+    ) => {
+      const scores = scoresRef.current.value;
+      const previous = scores.find(
+        (score) => score.dimensionId === dimensionId,
+      );
+      const score = {
+        ...(previous ?? { dimensionId, value: null, rationale: "" }),
+        ...change,
+      };
+      const next = previous
+        ? scores.map((item) => (item === previous ? score : item))
+        : [...scores, score];
       scoresRef.current = { value: next, dirty: true };
-      setScoresState(next);
+      setWorkflow(
+        (state) =>
+          state && { ...state, assessment: next, assessmentDone: false },
+      );
     },
     setOutputs: (next: { review: string; trace: string }) => {
       outputsRef.current = { value: next, dirty: true };

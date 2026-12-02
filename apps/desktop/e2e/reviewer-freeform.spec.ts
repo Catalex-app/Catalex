@@ -43,23 +43,13 @@ for (const theme of ["light", "dark"] as const) {
       name: "Assessment",
       exact: true,
     });
-    const expand = navigation.getByRole("button", {
-      name: "Collapse Assessment",
-    });
-    const child = navigation.getByRole("button", {
-      name: "Set scales",
-      exact: true,
-    });
     await expect.poll(async () => (await stage.boundingBox())?.height).toBe(32);
-    await expect.poll(async () => (await child.boundingBox())?.height).toBe(32);
-    const [parentBox, expandBox, childBox, guideBox] = await Promise.all([
-      stage.boundingBox(),
-      expand.boundingBox(),
-      child.boundingBox(),
-      stage.locator("../..").locator("[data-review-tree-guide]").boundingBox(),
-    ]);
-    expect(expandBox!.y + expandBox!.height / 2).toBe(parentBox!.y + 16);
-    expect(guideBox!.y).toBe(childBox!.y + 4);
+    await expect(stage.locator(".lucide-gauge")).toBeVisible();
+    await expect(
+      navigation.getByRole("button", {
+        name: /Collapse Assessment|Set scales/,
+      }),
+    ).toHaveCount(0);
 
     await sidebar
       .getByRole("button", { name: "Comments", exact: true })

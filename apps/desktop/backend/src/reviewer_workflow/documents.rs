@@ -87,7 +87,8 @@ fn encode(workflow: &Workflow) -> Result<(Value, BTreeMap<String, String>), Stri
     documents.insert(
         "assessment.json".into(),
         serde_json::to_string_pretty(&json!({
-            "version":1,"dimensions":workflow.dimensions,"scores":workflow.assessment
+            "version":1,"dimensions":workflow.dimensions,"scores":workflow.assessment,
+            "done":workflow.assessment_done
         }))
         .map_err(|e| e.to_string())?,
     );
@@ -96,6 +97,7 @@ fn encode(workflow: &Workflow) -> Result<(Value, BTreeMap<String, String>), Stri
         .ok_or("Invalid workflow metadata")?;
     object.remove("dimensions");
     object.remove("assessment");
+    object.remove("assessmentDone");
     for (filename, field) in [("review.md", "review"), ("trace.md", "trace")] {
         let content = workflow
             .outputs
@@ -204,6 +206,7 @@ fn decode(
         version: u32,
         dimensions: Vec<super::Dimension>,
         scores: Vec<super::Score>,
+        done: bool,
     }
     let assessment: Assessment = serde_json::from_str(&documents["assessment.json"])
         .map_err(|e| format!("Invalid assessment document: {e}"))?;
@@ -212,6 +215,7 @@ fn decode(
     }
     metadata["dimensions"] = json!(assessment.dimensions);
     metadata["assessment"] = json!(assessment.scores);
+    metadata["assessmentDone"] = json!(assessment.done);
     if !metadata["outputs"].is_null() {
         for (filename, field) in [("review.md", "review"), ("trace.md", "trace")] {
             metadata["outputs"][field] = resolve(&metadata["outputs"][field], filename, documents)?;
