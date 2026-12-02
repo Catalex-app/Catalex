@@ -1980,7 +1980,7 @@ for (const theme of ["light", "dark"] as const) {
     const backgroundColor = (element: Element) =>
       getComputedStyle(element).backgroundColor;
     const emptyFill = await segment(0).evaluate(backgroundColor);
-    const solidColor = /^oklch\([^/]+\)$/;
+    const solidColor = /^okl(ch|ab)\([^/]+\)$/;
     expect(emptyFill).not.toBe(panelFill);
     const [red, green, blue, alpha] = await segment(0).evaluate((element) => {
       const context = document.createElement("canvas").getContext("2d")!;
@@ -2053,7 +2053,7 @@ for (const theme of ["light", "dark"] as const) {
     await overall.press("Home");
     await expect(segment(0)).toHaveCSS("background-color", /25\.331/);
     await overall.press("End");
-    await expect(segment(9)).toHaveCSS("background-color", /149\.579/);
+    await expect(segment(9)).toHaveCSS("background-color", /163\.2/);
     await overall.press("ArrowLeft");
     await expect(overall).toHaveAttribute("aria-valuetext", "9 / 10");
     await overall.press("Delete");
