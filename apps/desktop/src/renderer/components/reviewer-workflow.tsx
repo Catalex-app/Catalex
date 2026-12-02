@@ -375,19 +375,22 @@ export function ReviewerWorkflowPanel({
   const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
   const hasChat = !!step?.hasPrompts;
   const conversationId = controller.activeConversation?.id;
-  const exchanges = (workflow?.events ?? []).filter(
+  const stageExchanges = (workflow?.events ?? []).filter(
+    (event) => event.kind === "agentExchange" && event.step === step?.id,
+  );
+  const exchanges = stageExchanges.filter(
     (event) =>
-      event.kind === "agentExchange" &&
-      event.step === workflow?.viewingStep &&
       (event.detail as { conversationId?: string }).conversationId ===
-        conversationId,
+      conversationId,
   );
   const legacyPoint =
     hasChat && !exchanges.length && conversationId?.startsWith("legacy-")
       ? point
       : undefined;
-  const hasHistory = exchanges.length > 0 || !!legacyPoint;
-  // A first turn needs a predefined prompt. Once started, Half exposes Stop.
+  const hasHistory =
+    stageExchanges.length > 0 ||
+    controller.conversations.some(({ id }) => id.startsWith("legacy-"));
+  // A stage's first turn needs a predefined prompt. Later chats can start with a message.
   const promptOnly = !running && !hasHistory;
   const showPrompts = promptOnly || promptsPinned || promptsExpanded;
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
@@ -644,37 +647,13 @@ export function ReviewerWorkflowPanel({
       text: controller.stream,
       streaming: true,
     });
-  const latestExchange = exchanges[exchanges.length - 1];
-  const latestDetail = latestExchange?.detail as
-    | { error?: string; task?: string; contexts?: ReviewerContext[] }
-    | undefined;
-  const needsRetry =
-    !!point && latestExchange?.pointId === point.id && !!latestDetail?.error;
-  const lastMessage = point?.discussion[point.discussion.length - 1];
-  const retryOperation =
-    lastMessage?.role === "human" && lastMessage.text === latestDetail?.task
-      ? "discuss"
-      : "critique";
-  const prompts = library
-    .filter(
-      (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
-    )
-    .filter((prompt) => prompt.action !== "retry" || needsRetry)
-    .map((prompt) =>
-      prompt.action === "check-summary" && needsRetry
-        ? {
-            ...prompt,
-            title:
-              retryOperation === "critique" ? "Retry check" : "Retry response",
-          }
-        : prompt,
-    );
+  const prompts = library.filter(
+    (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
+  );
   const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
     if (busy) return "Wait for the current action";
     if (!agent.ready) return "Choose an available assistant";
     if (prompt.action === "suggest") return undefined;
-    if (prompt.action === "retry")
-      return needsRetry ? undefined : "No response to retry";
     if (
       !documentText.trim() ||
       (point && !isListedPoint(point) && !draft.dirty) ||
@@ -689,22 +668,7 @@ export function ReviewerWorkflowPanel({
     if (promptUnavailable(prompt)) return;
     if (!promptOnly && !promptsPinned) setPromptsExpanded(false);
     saveDrawer("half");
-    if (
-      prompt.action === "retry" ||
-      (prompt.action === "check-summary" && needsRetry)
-    ) {
-      fail(controller, () =>
-        controller.retryResponse(
-          retryOperation,
-          agent.selection,
-          latestDetail?.contexts,
-        ),
-      );
-    } else if (
-      prompt.action === "check-summary" ||
-      prompt.action === "feedback"
-    )
-      ask("critique");
+    if (prompt.action === "feedback") ask("critique");
     else if (prompt.action === "rewrite") ask("discuss", prompt.prompt);
     else if (prompt.action === "suggest") ask("suggest");
   };

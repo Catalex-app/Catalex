@@ -218,10 +218,10 @@ if (args.includes("--version")) {
       if (
         !params.developerInstructions?.includes("REVIEWER-SAVED-PROMPT") ||
         !params.developerInstructions.includes(
-          "Return exactly one JSON object",
+          "Reply with one JSON object and nothing else:",
         ) ||
         params.developerInstructions.includes("AUTHOR-ONLY-PROMPT") ||
-        params.baseInstructions !== params.developerInstructions
+        params.baseInstructions !== ""
       )
         throw new Error(
           "Saved reviewer instructions missing, author instructions leaked, or response protocol missing",

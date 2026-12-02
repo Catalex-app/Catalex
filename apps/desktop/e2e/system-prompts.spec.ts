@@ -308,7 +308,7 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await expect(reviewer).toBeFocused();
   await expect(reviewer).toHaveAttribute("aria-selected", "true");
   await expect(text).toHaveValue(
-    /^Demo Reviewer app instructions for claude\./,
+    /^Reviewer \(Guided and Freeform\)\n[\s\S]*Demo Reviewer app instructions for claude\.[\s\S]*\nFreeform adds\n[\s\S]*\nGuided adds\n/,
   );
   await page.screenshot({
     path: "test-results/app-instructions-reviewer.png",
@@ -349,6 +349,12 @@ test("Global Instructions and the Prompt Library follow the shared role tabs", a
   await instructions.fill("Keep Author terminology.");
   await selectRole("Reviewer");
   await expect(instructions).toHaveValue(/You are the second reader/);
+  await expect(library.getByText("Get feedback", { exact: true })).toHaveCount(
+    1,
+  );
+  await expect(
+    library.getByText("Retry response", { exact: true }),
+  ).toHaveCount(0);
   await expect(library.getByText("Find gaps", { exact: true })).toBeVisible();
   await expect(
     library.getByText("Improve writing", { exact: true }),

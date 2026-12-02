@@ -53,11 +53,9 @@ struct Prompt {
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum PromptAction {
-    CheckSummary,
     Feedback,
     Rewrite,
     Suggest,
-    Retry,
 }
 
 impl Guidance {

@@ -49,7 +49,7 @@ it("keeps reviewer content independent of author state while switching Mini/Half
           header: ({ sessionsInHeader }) =>
             nano ? (
               <button type="button" onClick={() => setNano(false)}>
-                Check summary
+                Get feedback
               </button>
             ) : (
               <span>

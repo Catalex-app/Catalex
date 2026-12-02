@@ -10,12 +10,7 @@ export type ReviewStep =
   | "assessment"
   | "review";
 
-export type ReviewerPromptAction =
-  | "check-summary"
-  | "feedback"
-  | "rewrite"
-  | "suggest"
-  | "retry";
+export type ReviewerPromptAction = "feedback" | "rewrite" | "suggest";
 
 interface ReviewStageGuidance {
   id: ReviewStep;

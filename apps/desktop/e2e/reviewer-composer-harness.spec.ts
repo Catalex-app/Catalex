@@ -118,7 +118,7 @@ for (const theme of ["light", "dark"]) {
       drawer.getByRole("button", { name: "Show file @Summary" }),
     ).toHaveCount(0);
     await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(2000));
-    await drawer.getByRole("button", { name: "Check summary" }).click();
+    await drawer.getByRole("button", { name: "Get feedback" }).click();
     const summaryMessage = messages
       .locator('[data-review-message="human"]')
       .filter({
@@ -487,7 +487,7 @@ for (const theme of ["light", "dark"]) {
     await page
       .getByRole("textbox", { name: "Review point", exact: true })
       .fill("The paper presents and evaluates a document analysis method.");
-    await page.getByRole("button", { name: "Check summary" }).click();
+    await page.getByRole("button", { name: "Get feedback" }).click();
     const reply = page.locator('[data-review-message="assistant"]');
     await expect(
       reply.getByRole("button", { name: "Show reference 2", exact: true }),
@@ -601,7 +601,7 @@ for (const theme of ["light", "dark"]) {
       "The paper presents a method for evaluating document analysis.",
     );
     await expect(markDone).toBeDisabled();
-    await button("Check summary").click();
+    await button("Get feedback").click();
     await expect(markDone).toBeEnabled();
     await expect(row("Summary")).toHaveAccessibleDescription("");
     await expect(button("Discard text")).toHaveCount(0);
@@ -792,6 +792,21 @@ for (const theme of ["light", "dark"]) {
     const inspect = () =>
       page.evaluate(() => window.__reviewerHarness!.inspect());
 
+    const capturePromptRow = async (name: string, titles: string[]) => {
+      const promptRow = drawer.locator("[data-prompt-scroll]");
+      await expect(promptRow.getByRole("button")).toHaveText(titles);
+      if (theme === "light" && process.env.CATALEX_501_SCREENSHOTS) {
+        await page.mouse.move(5, 5);
+        await page.screenshot({
+          path: `${process.env.CATALEX_501_SCREENSHOTS}/${name}-prompts.png`,
+          animations: "disabled",
+        });
+      }
+    };
+
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+    await expect(input).toHaveCount(0);
+    await capturePromptRow("summary", ["Get feedback", "Suggest wording"]);
     const summary =
       "The paper presents and evaluates a document analysis method.";
     await expect(rewrite).toBeDisabled();
@@ -800,7 +815,7 @@ for (const theme of ["light", "dark"]) {
       "Write your summary first",
     );
     await editor.fill(summary);
-    await button("Check summary").click();
+    await button("Get feedback").click();
     const checkReply =
       "The point is clear. Consider making the reasoning more specific.";
     await expect(messages.getByText(checkReply)).toBeVisible();
@@ -811,10 +826,11 @@ for (const theme of ["light", "dark"]) {
     await expect(rewrite).toBeEnabled();
     await row("Strong Points").click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-    for (const prompt of ["Get feedback", "Suggest wording", "Find gaps"])
-      await expect(
-        drawer.getByRole("button", { name: prompt, exact: true }),
-      ).toBeVisible();
+    await capturePromptRow("strong-points", [
+      "Get feedback",
+      "Suggest wording",
+      "Find gaps",
+    ]);
     await expect(input).toHaveCount(0);
     await expect(rewrite).toBeDisabled();
     await rewrite.hover();
@@ -898,9 +914,19 @@ for (const theme of ["light", "dark"]) {
     )?.points;
     expect(decisions?.map(({ status }) => status)).toEqual(["accepted"]);
 
+    const newChatMode = theme === "light" ? "Half" : "Mini";
+    await selectDrawerSize(drawer, newChatMode);
     await drawer.getByRole("button", { name: "New chat", exact: true }).click();
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-    await expect(input).toHaveCount(0);
+    await expect(drawer).toHaveAttribute(
+      "data-chat-drawer-mode",
+      newChatMode.toLowerCase(),
+    );
+    await expect(input).toBeEnabled();
+    await expect(input).toHaveValue("");
+    const followUp = "Can we discuss a different strength?";
+    await input.fill(followUp);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
 
     await row("Feedback").click();
     const discard = page
@@ -1433,7 +1459,7 @@ for (const theme of ["light", "dark"]) {
       }).toPass();
     };
 
-    const prompt = drawer.getByRole("button", { name: "Check summary" });
+    const prompt = drawer.getByRole("button", { name: "Get feedback" });
     const model = drawer.getByRole("button", {
       name: "Model settings",
       exact: true,

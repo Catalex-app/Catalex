@@ -12,11 +12,11 @@
       "instructions": "Summary stage. The summary should state what the paper claims and does, without judging its quality. Check it for contributions the reviewer left out, claims the paper does not actually make, and results described more strongly or more broadly than the paper reports.",
       "prompts": [
         {
-          "id": "reviewer.summary.check",
-          "title": "Check summary",
-          "prompt": "Check your summary against the paper.",
-          "action": "check-summary",
-          "icon": "list-checks"
+          "id": "reviewer.feedback",
+          "title": "Get feedback",
+          "prompt": "Discuss your draft with the assistant.",
+          "action": "feedback",
+          "icon": "message-circle"
         },
         {
           "id": "reviewer.rewrite",
@@ -57,13 +57,6 @@
           "prompt": "Find additional points to consider.",
           "action": "suggest",
           "icon": "search"
-        },
-        {
-          "id": "reviewer.retry",
-          "title": "Retry response",
-          "prompt": "Retry the interrupted response.",
-          "action": "retry",
-          "icon": "message-circle"
         }
       ]
     },
@@ -97,13 +90,6 @@
           "prompt": "Find additional points to consider.",
           "action": "suggest",
           "icon": "search"
-        },
-        {
-          "id": "reviewer.retry",
-          "title": "Retry response",
-          "prompt": "Retry the interrupted response.",
-          "action": "retry",
-          "icon": "message-circle"
         }
       ]
     },
@@ -137,13 +123,6 @@
           "prompt": "Find additional points to consider.",
           "action": "suggest",
           "icon": "search"
-        },
-        {
-          "id": "reviewer.retry",
-          "title": "Retry response",
-          "prompt": "Retry the interrupted response.",
-          "action": "retry",
-          "icon": "message-circle"
         }
       ]
     },
@@ -170,13 +149,6 @@
           "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
           "action": "rewrite",
           "icon": "pencil"
-        },
-        {
-          "id": "reviewer.retry",
-          "title": "Retry response",
-          "prompt": "Retry the interrupted response.",
-          "action": "retry",
-          "icon": "message-circle"
         }
       ]
     },

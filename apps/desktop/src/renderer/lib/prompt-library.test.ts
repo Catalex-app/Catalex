@@ -397,38 +397,30 @@ describe("release prompt library", () => {
   });
 
   it("keeps the Guided prompt order, stage membership, and saved preferences", () => {
-    expect(
-      DEFAULT_REVIEWER_PROMPTS.map(({ id, stages }) => [id, stages]),
-    ).toEqual([
-      ["reviewer.summary.check", ["summary"]],
-      [
-        "reviewer.rewrite",
-        ["summary", "strongPoints", "weakPoints", "questions", "feedback"],
-      ],
-      [
-        "reviewer.feedback",
-        ["strongPoints", "weakPoints", "questions", "feedback"],
-      ],
-      ["reviewer.suggest", ["strongPoints", "weakPoints", "questions"]],
-      [
-        "reviewer.retry",
-        ["strongPoints", "weakPoints", "questions", "feedback"],
-      ],
+    const [feedback, rewrite, suggest] = DEFAULT_REVIEWER_PROMPTS;
+    expect(DEFAULT_REVIEWER_PROMPTS.map(({ id }) => id)).toEqual([
+      "reviewer.feedback",
+      "reviewer.rewrite",
+      "reviewer.suggest",
     ]);
-    const [check, rewrite, feedback, suggest, retry] = DEFAULT_REVIEWER_PROMPTS;
+    const promptsFor = (stage: NonNullable<typeof feedback.stages>[number]) =>
+      DEFAULT_REVIEWER_PROMPTS.filter(({ stages }) =>
+        stages?.includes(stage),
+      ).map(({ title }) => title);
+    const checkAndRewrite = ["Get feedback", "Suggest wording"];
+    for (const stage of ["summary", "feedback"] as const)
+      expect(promptsFor(stage)).toEqual(checkAndRewrite);
+    for (const stage of ["strongPoints", "weakPoints", "questions"] as const)
+      expect(promptsFor(stage)).toEqual([...checkAndRewrite, "Find gaps"]);
+    for (const stage of ["assessment", "review"] as const)
+      expect(promptsFor(stage)).toEqual([]);
     expect(
       resolvePromptCatalog("reviewer", [
-        { id: retry.id, enabled: false },
-        { id: "reviewer.split", enabled: true },
+        { id: "reviewer.retry", enabled: true },
+        { id: "reviewer.summary.check", enabled: false },
         { id: suggest.id, enabled: true },
         { id: rewrite.id, enabled: false },
       ]),
-    ).toEqual([
-      { ...retry, enabled: false },
-      suggest,
-      { ...rewrite, enabled: false },
-      check,
-      feedback,
-    ]);
+    ).toEqual([suggest, { ...rewrite, enabled: false }, feedback]);
   });
 });

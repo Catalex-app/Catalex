@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Guided and Freeform share shorter Reviewer instructions. Use **Get feedback** in every Guided text stage. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
+
 - Use Rewind and save local checkpoints from the Reviewer title bar in Guided and Freeform.
 
 - Open a folder in one window at a time. When it is open in the other role, Projects shows **Currently open as Author** or **Currently open as Reviewer** and offers **Go to window**.

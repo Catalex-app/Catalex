@@ -201,11 +201,7 @@ async function ask(text) {
   await reviewer
     .getByRole("textbox", { name: "Review point", exact: true })
     .fill(text);
-  await button(
-    (await state()).viewingStep === "summary"
-      ? "Check summary"
-      : "Get feedback",
-  ).click();
+  await button("Get feedback").click();
 }
 async function resolve(name, step, status) {
   await button(name).click();
@@ -297,6 +293,55 @@ try {
     );
     process.exit(0);
   }
+  if (process.env.CATALEX_501_SCREENSHOTS) {
+    const opening = app.waitForEvent("window");
+    await rpc(reviewer, "open_settings_window", {
+      section: "agent",
+      provider: "codex",
+    });
+    const settings = await ready(await opening);
+    await settings
+      .getByRole("tablist", { name: "Instructions role" })
+      .getByRole("tab", { name: "Reviewer", exact: true })
+      .click();
+    await settings
+      .getByRole("button", { name: "Show app instructions" })
+      .click();
+    const fixed = settings.getByLabel("App instructions", { exact: true });
+    await settings.waitForFunction(() =>
+      document
+        .querySelector('[aria-label="App instructions"]')
+        ?.value.includes("Reply with one JSON object and nothing else:"),
+    );
+    assert.match(
+      await fixed.inputValue(),
+      /^Reviewer \(Guided and Freeform\)\n[\s\S]*\nFreeform adds\n[\s\S]*\nGuided adds\n/,
+    );
+    const native = await app.browserWindow(settings);
+    await native.evaluate((window) => window.setSize(960, 940));
+    await fixed.evaluate((element) =>
+      element.scrollIntoView({ block: "center" }),
+    );
+    await settings.mouse.move(5, 5);
+    await settings.screenshot({
+      path: path.join(
+        process.env.CATALEX_501_SCREENSHOTS,
+        "settings-reviewer.png",
+      ),
+      animations: "disabled",
+    });
+    await fixed.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await settings.screenshot({
+      path: path.join(
+        process.env.CATALEX_501_SCREENSHOTS,
+        "settings-guided-addition.png",
+      ),
+      animations: "disabled",
+    });
+    await settings.close();
+  }
   const scopedCommands = [
     "execute_claude_code",
     "continue_claude_code",
@@ -384,7 +429,7 @@ try {
       await promptBar.locator("[data-prompt-scroll] button").count(),
       2,
     );
-    assert.equal(await button("Check summary").isDisabled(), true);
+    assert.equal(await button("Get feedback").isDisabled(), true);
     assert.equal(await button("Suggest wording").isDisabled(), true);
     await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
     await reviewer.evaluate(
@@ -672,18 +717,13 @@ try {
       "second Summary conversation",
     );
     const secondChat = (await state()).steps[0].conversations[1];
-    assert.equal(
-      await reviewer
-        .locator("[data-chat-drawer-panel]")
-        .getAttribute("data-chat-drawer-mode"),
-      "nano",
-    );
-    assert.equal(
-      await reviewer
-        .getByRole("textbox", { name: "Review message", exact: true })
-        .count(),
-      0,
-    );
+    await reviewer.locator('[data-chat-drawer-mode="half"]').waitFor();
+    const freshComposer = reviewer.getByRole("textbox", {
+      name: "Review message",
+      exact: true,
+    });
+    await freshComposer.waitFor();
+    assert.equal(await freshComposer.inputValue(), "");
     assert.deepEqual(point(await state(), "summary"), beforeSessionPoint);
     assert.equal(await fs.readFile(fixtureLog, "utf8"), callsBeforeNewChat);
     await button("Suggest wording").click();
@@ -1049,12 +1089,16 @@ try {
       .getByRole("alert")
       .filter({ hasText: "invalid review response" })
       .waitFor({ state: "visible" });
+    await reviewer
+      .getByText(/^Failed: .*invalid review response/)
+      .waitFor({ state: "visible" });
     assert.equal(point(await state(), "weakPoints").status, "drafting");
     await button("Dismiss review error").click();
     await editor.fill("The experimental scope is limited.");
     if (await button("Show prompt cards").isVisible())
       await button("Show prompt cards").click();
-    await button("Retry response").click();
+    assert.equal(await button("Retry response").count(), 0);
+    await button("Get feedback").click();
     await waitFor(
       async () => point(await state(), "weakPoints").status === "aiResponded",
       "no-change reply awaiting the reviewer",

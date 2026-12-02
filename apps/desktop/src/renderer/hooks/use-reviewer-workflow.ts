@@ -543,15 +543,7 @@ export function useReviewerWorkflow(
   const startAgent = async (
     operation: Operation,
     selection: ReviewerAgentSelection,
-    {
-      retry = false,
-      promptText,
-      retryContexts,
-    }: {
-      retry?: boolean;
-      promptText?: string;
-      retryContexts?: ReviewerContext[];
-    } = {},
+    { promptText }: { promptText?: string } = {},
   ) => {
     if (closing.current || runningRef.current || !projectRoot || !mainPdf)
       return;
@@ -606,7 +598,7 @@ export function useReviewerWorkflow(
           .find((step) => step.id === state.viewingStep)
           ?.points.find((point) => point.id === draftRef.current.pointId);
         const requiresText =
-          operation === "critique" || promptText !== undefined || retry;
+          operation === "critique" || promptText !== undefined;
         const attachText =
           requiresText || (operation === "discuss" && Boolean(stageText));
         const pointId =
@@ -616,19 +608,16 @@ export function useReviewerWorkflow(
           !isResolvedPoint(selected)
             ? selected.id
             : undefined;
-        const sendingMessage = operation === "discuss" && !retry;
+        const sendingMessage = operation === "discuss";
         if (sendingMessage && !message.trim())
           throw new Error("Enter a message first.");
-        if ((operation === "critique" || retry || promptText) && !pointId)
+        if (requiresText && !pointId)
           throw new Error(
             state.viewingStep === "summary"
               ? "Write your summary first."
               : "Write your text first.",
           );
-        const contexts =
-          retry && retryContexts
-            ? retryContexts.filter((context) => context.kind !== "reviewText")
-            : selectionContexts.map((context) => context.request);
+        const contexts = selectionContexts.map((context) => context.request);
         if (pointId) contexts.unshift(stageTextContext(state.viewingStep));
         if (contexts.length > 20)
           throw new Error("Too many reviewer contexts (maximum 20)");
@@ -676,10 +665,7 @@ export function useReviewerWorkflow(
         if (canceledRequests.current.has(requestId)) return;
         // The persisted attachment stores the page. Keep coordinates for
         // selections made in this window so a badge can also return to the line.
-        if (
-          !retry &&
-          selectionContexts.some((context) => context.paperY !== undefined)
-        ) {
+        if (selectionContexts.some((context) => context.paperY !== undefined)) {
           paperPositions.current.set(requestId, [
             ...(point ? [undefined] : []),
             ...selectionContexts.map((context) => context.paperY),
@@ -922,17 +908,6 @@ export function useReviewerWorkflow(
       perform(() => resolve(...args)),
     startAgent: (...args: Parameters<typeof startAgent>) =>
       perform(() => startAgent(...args)),
-    retryResponse: (
-      operation: "critique" | "discuss",
-      selection: ReviewerAgentSelection,
-      contexts?: ReviewerContext[],
-    ) =>
-      perform(() =>
-        startAgent(operation, selection, {
-          retry: true,
-          retryContexts: contexts,
-        }),
-      ),
     cancel,
     flush,
     generate: (...args: Parameters<typeof generate>) =>

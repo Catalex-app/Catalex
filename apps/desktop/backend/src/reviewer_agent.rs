@@ -207,27 +207,26 @@ pub(crate) struct TurnResult {
     pub workflow: Option<Workflow>,
 }
 
-pub(crate) const RESPONSE_PROTOCOL: &str = r#"Return exactly one JSON object with required keys and no other keys:
-{"response":"concise feedback","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[]}
-Put references only in response. Copy passages exactly from the supplied paperFiles pages and use the file path exactly as supplied. Follow JSON string escaping for the response field."#;
-
-const GUIDED_REPLY_MECHANICS: &str = "Use only the supplied paper pages. You have no tools.
-For critique and discussion, address the specified point, or the reviewer's message when no point is given. Check it against the paper first: is it accurate, is it complete, does it claim more than the paper supports, and does the paper contain counter-evidence the reviewer has not addressed? When you find a problem, explain it and cite it after the final punctuation of the supporting sentence in response, and use verdict=changesSuggested. Do not rewrite the reviewer's text: keep proposedText=null unless the reviewer's message explicitly asks you to reword, rewrite or suggest wording. When they ask, proposedText is the complete replacement for that point, written as the reviewer's own review text, in their voice and keeping their position. It must not contain your commentary, questions to the reviewer, or notes about what you changed; put those in response. If, after a real check, nothing needs to change, say in one or two sentences what you checked and that it holds, and use verdict=noChanges, proposedText=null, points=[], and no references. Never use noChanges while raising a concern. Use verdict=answer for a reply that neither raises a concern nor confirms the wording. Your agreement does not settle a point; the reviewer decides.
-For suggestion identify up to three missing points for this stage without repeating what the reviewer already wrote. Put each in points as one or two sentences, with verdict=changesSuggested, and say in response why they matter. They are suggestions for the reviewer to consider and write in their own words; they are not added to the review. Empty points is valid when nothing is missing.";
-
-pub(crate) fn guided_response_protocol() -> String {
-    format!("{RESPONSE_PROTOCOL}\n\n{GUIDED_REPLY_MECHANICS}\n\n{}", crate::agent_prompt::REFERENCE_RULE)
-}
+pub(crate) const GUIDED_ADDITION: &str = r#"You have no tools. Use only the supplied pages and copy passages and file paths exactly.
+Check the point, or the reviewer's message, against the paper: is it accurate, complete, overstated, or contradicted by evidence the reviewer has not addressed?
+Reply with one JSON object and nothing else:
+{"response":"…","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[]}
+- response: your feedback. References go only here.
+- verdict: changesSuggested when you raise a concern, offer points or propose wording. noChanges when you checked and it holds: say in one or two sentences what you checked, with no references. answer for anything else.
+- proposedText: null unless the reviewer asks for wording. Then the complete replacement for that point, in their voice and position, with no commentary.
+- points: only when asked for missing points. Up to three for this stage, one or two sentences each, not repeating the reviewer. Empty is valid. They are suggestions and are not added to the review."#;
 
 fn system_prompt(request: &Request, step: Step) -> String {
-    let reviewer_prompt = request.reviewer_prompt.trim();
-    let instructions = step.instructions();
-    let protocol = guided_response_protocol();
-    if instructions.is_empty() {
-        format!("{reviewer_prompt}\n\n{protocol}")
-    } else {
-        format!("{reviewer_prompt}\n\n{instructions}\n\n{protocol}")
-    }
+    [
+        crate::agent_prompt::reviewer_shared_instructions(),
+        request.reviewer_prompt.trim(),
+        step.instructions(),
+        GUIDED_ADDITION,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
 fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, String> {
@@ -1536,18 +1535,18 @@ mod tests {
         let step = validate_request(&request, &workflow).unwrap();
         assert_eq!(step, Step::Summary);
         assert!(!step.instructions().is_empty());
-        let protocol = guided_response_protocol();
+        let shared = crate::agent_prompt::reviewer_shared_instructions();
         assert_eq!(
             system_prompt(&request, step),
             format!(
-                "Custom reviewer instructions A\n\n{}\n\n{protocol}",
+                "{shared}\n\nCustom reviewer instructions A\n\n{}\n\n{GUIDED_ADDITION}",
                 step.instructions()
             )
         );
         request.reviewer_prompt = "Custom reviewer instructions B".into();
         assert_eq!(
             system_prompt(&request, Step::Assessment),
-            format!("Custom reviewer instructions B\n\n{protocol}")
+            format!("{shared}\n\nCustom reviewer instructions B\n\n{GUIDED_ADDITION}")
         );
         request.reviewer_prompt = "x".repeat(200_001);
         assert!(validate_request(&request, &workflow)
@@ -1556,23 +1555,23 @@ mod tests {
     }
 
     #[test]
-    fn reviewer_stance_precedes_stage_guidance_and_fixed_guided_mechanics() {
+    fn guided_instructions_and_reference_example_appear_once() {
         let reviewer_prompt = "Act as a second reader. Challenge claims with evidence.";
         let (_dir, _window, mut request, workflow) = fixture();
         request.reviewer_prompt = reviewer_prompt.into();
         let step = validate_request(&request, &workflow).unwrap();
         let prompt = system_prompt(&request, step);
-        assert_eq!(
-            prompt,
-            format!(
-                "{reviewer_prompt}\n\n{}\n\n{RESPONSE_PROTOCOL}\n\n{GUIDED_REPLY_MECHANICS}\n\n{}",
-                step.instructions(),
-                crate::agent_prompt::REFERENCE_RULE
-            )
-        );
-        for instruction in GUIDED_REPLY_MECHANICS.lines() {
+        let shared = crate::agent_prompt::reviewer_shared_instructions();
+        for instruction in [shared, reviewer_prompt, step.instructions()]
+            .into_iter()
+            .chain(GUIDED_ADDITION.lines())
+        {
             assert_eq!(prompt.matches(instruction).count(), 1);
         }
+        assert!(prompt.contains(
+            "- verdict: changesSuggested when you raise a concern, offer points or propose wording."
+        ));
+        assert_eq!(prompt.matches("<ref file=").count(), 1);
     }
 
     #[test]

@@ -828,10 +828,11 @@ pub(crate) async fn run_reviewer_turn(
         if let Some(effort) = effort {
             policy["model_reasoning_effort"] = json!(effort);
         }
+        // Supply the Guided instructions only once and suppress the default base prompt.
         let started = app_server_request(&handle, "thread/start", json!({
             "model":model, "modelProvider":null, "cwd":cwd,
             "approvalPolicy":"never", "approvalsReviewer":"user", "sandbox":"read-only",
-            "config":policy, "baseInstructions":system_prompt, "developerInstructions":system_prompt,
+            "config":policy, "baseInstructions":"", "developerInstructions":system_prompt,
             "ephemeral":true, "persistExtendedHistory":false
         }), Duration::from_secs(30)).await?;
         let thread =

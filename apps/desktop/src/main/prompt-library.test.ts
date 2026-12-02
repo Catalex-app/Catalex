@@ -82,8 +82,10 @@ test("keeps broken and newer files intact and rejects arbitrary paths and action
     JSON.stringify({
       version: 1,
       prompts: [
+        { id: "reviewer.summary.check", enabled: true },
+        { id: "reviewer.retry", enabled: true },
         {
-          id: "reviewer.summary.check",
+          id: "reviewer.feedback",
           action: "suggest",
           stages: ["review"],
           enabled: false,
@@ -92,9 +94,14 @@ test("keeps broken and newer files intact and rejects arbitrary paths and action
     }),
   );
   const snapshot = await store.request("reviewer");
+  expect(snapshot.prompts.map(({ id }) => id)).toEqual([
+    "reviewer.feedback",
+    "reviewer.rewrite",
+    "reviewer.suggest",
+  ]);
   expect(snapshot.prompts[0]).toMatchObject({
-    action: "check-summary",
-    stages: ["summary"],
+    action: "feedback",
+    stages: ["summary", "strongPoints", "weakPoints", "questions", "feedback"],
     enabled: false,
   });
   // @ts-expect-error untrusted IPC input

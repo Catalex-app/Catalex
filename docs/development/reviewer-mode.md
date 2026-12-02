@@ -315,31 +315,32 @@ otherwise. The merged text is human-authored and counts as **Original kept**
 if every item was resolved. Otherwise it opens as a draft. Discarded and
 skipped entries and recorded events remain in the review history.
 
-An empty conversation in a prompted stage starts in Nano. Its floating drawer
+A prompted stage with no conversation history starts in Nano. Its floating drawer
 shows sessions, predefined prompts and the model picker on one row. The input
 and size controls appear after a prompt opens Half. After the first exchange,
-the composer accepts free messages. New chat returns the drawer to Nano.
-Mini uses the same single-row composer as
-author mode. Proposed wording appears in the shared editor diff and Accept
+the composer accepts free messages. **New chat** in a stage with history keeps
+the current Mini or Half mode and opens with the composer ready. Mini uses the
+same single-row composer as Author mode. Proposed wording appears in the shared editor diff and Accept
 All / Reject All controls. The chat shows a short notice when a reply includes
 a revision. **Find gaps** is available even on an empty stage and shows a
-numbered list of suggestions in the chat for the reviewer to consider. A failed point
-turn can be retried without repeating the message.
+numbered list of suggestions in the chat for the reviewer to consider. A failed
+turn shows **Failed** under the reply. Click the prompt again or resend the
+message to make a new request.
 
-Reviewer behavioral instructions follow the author's saving format: a bundled
-TypeScript default (`default-reviewer-agent-prompt.ts`) and a separate string
-`reviewerAgentPrompt` in the existing `catalex-settings` store. Author
-`globalAgentPrompt`, its default text, Settings editor and first-session
-application are unchanged. Reviewer requests read the latest reviewer value on
-every call, including retries; Codex, Claude and Pi receive it through their
-reviewer adapters. Native code adds the fixed JSON response protocol and keeps
-response validation in place. The reviewer prompt has independent set/reset
-operations for future editing, but no new Settings editor is exposed yet.
+Guided and Freeform share fixed Reviewer instructions for the role and paper
+citations. Guided adds the editable Reviewer Global Instructions, current stage
+guidance and its tool-free JSON reply rules, in that order. Freeform adds the
+shared Author draft, tool and comment instructions and reads the page with
+`read_pdf` before citing it. Freeform sends Reviewer Global Instructions as
+`[Global]` on the first message. Settings → Agent → Prompts → Reviewer shows
+the fixed pieces under **Reviewer (Guided and Freeform)**, **Freeform adds**,
+and **Guided adds**. The editable stance is stored as `reviewerAgentPrompt` in
+`catalex-settings`, separately from Author's `globalAgentPrompt`.
 
-**Check summary** and **Get feedback** submit the editor's wording and return
-concerns and evidence in chat. Check replies and their retries discard any
-replacement wording returned by the provider. A `changesSuggested` verdict can
-record a concern without a proposal.
+**Get feedback** submits the editor's wording and returns concerns and
+evidence in chat. Check replies discard any replacement wording returned by
+the provider. A `changesSuggested` verdict can record a concern without a
+proposal.
 
 **Get feedback** and **Suggest wording** reopen finished text with its saved
 final wording before sending the request. The reviewer can mark the text done
@@ -351,8 +352,7 @@ ask the assistant to keep the reviewer's position and voice in the replacement
 and put its commentary in chat. A typed message on a stage with saved,
 unfinished wording saves edits and continues the discussion about that text.
 A typed message on an empty or finished stage also belongs to the stage.
-**Check summary**, **Get feedback** and **Suggest wording** attach the stage
-text automatically. The open stage's text is implicit in the composer and sent
+**Get feedback** and **Suggest wording** attach the stage text automatically. The open stage's text is implicit in the composer and sent
 message. Selected passages and other explicit attachments appear as badges.
 
 Selecting text in the review editor adds a live range badge. Pin it to keep the
@@ -372,8 +372,7 @@ the saved wording decision. Typing in a finished point reopens it for editing.
 
 Point, discussion, assessment and output edits autosave and flush through the
 existing close gate. The first point-ID assignment preserves the mounted editor
-and its focus/history. Submitted messages remain in history when a point is
-edited, and retrying a submission does not duplicate the human message.
+and its focus/history. Submitted messages remain in history when a point is edited.
 
 Application preferences use the same settings store and browser session in both
 roles, including providers, model defaults, Pi paths and appearance. Reviewer
@@ -446,6 +445,8 @@ Each stage's `prompts` list contains the built-in prompts available there.
 A prompt's `id` identifies saved preferences, `title` and
 `icon` identify it in the UI, `prompt` supplies its text, and `action` routes
 its behavior. Prompts shared by several stages use the same ID in each stage.
+The saved library skips retired preset IDs on load. The saved **Get feedback**
+preference now covers every text stage, including Summary.
 
 ## PDF evidence and provider boundary
 
@@ -463,7 +464,7 @@ Changed or missing PDFs preserve saved comment anchors under Manage comments.
 An unresolved human comment with empty text is a highlight. The deliberation
 trace uses the sources recorded with Guided exchanges.
 
-An explicit Send/Retry/Find gaps action sends text from the main paper and
+Sending a message or selecting a predefined prompt sends text from the main paper and
 each available supporting PDF under review, in order, along with relevant saved
 deliberation to the selected installed Claude, Codex or Pi provider. The files
 share a limit of 2,000 pages and 2,000,000 UTF-8 bytes of text. Opening a review,
