@@ -9,12 +9,14 @@ describe("Assessment track colors", () => {
     expect(scaleTrackColor(0, 1)).toBe(scaleTrackColor(0, 5));
   });
 
-  it("interpolates hue on each side of the amber midpoint", () => {
-    expect(scaleTrackColor(1, 5)).toBe(
-      "color-mix(in oklch shorter hue, oklch(63.7% 0.237 25.331) 50%, oklch(76.9% 0.188 70.08))",
-    );
-    expect(scaleTrackColor(3, 5)).toBe(
-      "color-mix(in oklch shorter hue, oklch(76.9% 0.188 70.08) 50%, oklch(72.3% 0.219 149.579))",
+  it("passes through orange and a muted green instead of lime", () => {
+    expect(scaleTrackColor(1, 5)).toBe("oklch(70.5% 0.213 47.604)");
+    expect(scaleTrackColor(3, 5)).toBe("oklch(72% 0.14 122)");
+  });
+
+  it("blends between neighbouring stops", () => {
+    expect(scaleTrackColor(7, 9)).toBe(
+      "color-mix(in oklch shorter hue, oklch(72% 0.14 122) 50%, oklch(72.3% 0.219 149.579))",
     );
   });
 });
