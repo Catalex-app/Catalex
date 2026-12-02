@@ -24,20 +24,28 @@ import {
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { CSSProperties } from "react";
 import {
   CheckIcon,
   CircleCheckIcon,
   CircleDashedIcon,
+  CircleHelpIcon,
   ContrastIcon,
   ChevronRightIcon,
   LockIcon,
   ChevronDownIcon,
+  FileCheckIcon,
+  GaugeIcon,
   ListIcon,
+  MessageSquareTextIcon,
   DownloadIcon,
   RefreshCwIcon,
   LoaderCircleIcon,
   PlusIcon,
   Settings2Icon,
+  TextIcon,
+  ThumbsDownIcon,
+  ThumbsUpIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -94,8 +102,11 @@ import {
   SidebarRowIcon,
   SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
+import { oceanKeywordColors } from "@/components/workspace/editor/editor-appearance";
 
 const mutedStageColor = "text-muted-foreground";
+const inProgressStageColor =
+  "text-[color:var(--review-light)] dark:text-[color:var(--review-dark)]";
 const stageStatuses = {
   locked: { label: "Locked", Icon: LockIcon, color: mutedStageColor },
   empty: {
@@ -106,7 +117,7 @@ const stageStatuses = {
   inProgress: {
     label: "In progress",
     Icon: ContrastIcon,
-    color: "text-amber-500",
+    color: inProgressStageColor,
   },
   done: {
     label: "Done",
@@ -114,8 +125,23 @@ const stageStatuses = {
     color: "text-green-600 dark:text-green-500",
   },
 };
+const stageIcons = {
+  summary: TextIcon,
+  strongPoints: ThumbsUpIcon,
+  weakPoints: ThumbsDownIcon,
+  questions: CircleHelpIcon,
+  feedback: MessageSquareTextIcon,
+  assessment: GaugeIcon,
+  review: FileCheckIcon,
+};
 const stageIconProps = (color: string) => ({
   "aria-hidden": true,
+  ...(color === inProgressStageColor && {
+    style: {
+      "--review-light": oceanKeywordColors.light,
+      "--review-dark": oceanKeywordColors.dark,
+    } as CSSProperties,
+  }),
   className: `size-3.5 shrink-0 ${color} [&.lucide-contrast>path]:origin-center [&.lucide-contrast>path]:scale-[1.55] [&.lucide-contrast>path]:fill-current [&.lucide-circle-check]:fill-current [&.lucide-circle-check>path]:stroke-background`,
 });
 
@@ -182,6 +208,7 @@ export function ReviewerWorkflowNavigation({
         const selected = workflow.viewingStep === step.id;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
         const { label, Icon, color } = stageStatuses[status];
+        const StageIcon = stageIcons[step.id];
         const locked = status === "locked";
         const hasChildren =
           !locked && (step.id === "assessment" || step.id === "review");
@@ -213,7 +240,7 @@ export function ReviewerWorkflowNavigation({
                     fail(controller, () => controller.navigate(step.id));
                   }}
                 >
-                  <SidebarRowIcon>
+                  <SidebarRowIcon className="-mr-2">
                     {hasChildren ? (
                       isExpanded ? (
                         <ChevronDownIcon className="size-4" />
@@ -221,6 +248,9 @@ export function ReviewerWorkflowNavigation({
                         <ChevronRightIcon className="size-4" />
                       )
                     ) : null}
+                  </SidebarRowIcon>
+                  <SidebarRowIcon>
+                    <StageIcon className="size-4 shrink-0" aria-hidden="true" />
                   </SidebarRowIcon>
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>
                   <Icon {...stageIconProps(color)} />
@@ -691,12 +721,10 @@ export function ReviewerWorkflowPanel({
     else if (prompt.action === "rewrite") ask("discuss", prompt.prompt);
     else if (prompt.action === "suggest") ask("suggest");
   };
+  const StageIcon = stageIcons[step?.id ?? "review"];
   const header = (
     <>
-      <ListIcon
-        className="mr-2 size-3.5 shrink-0 text-[#277DA1]"
-        aria-hidden="true"
-      />
+      <StageIcon className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
       <span
         className={cn(WORKSPACE_TITLE_CLASS_NAME, "min-w-0 flex-1")}
         data-review-stage-title
