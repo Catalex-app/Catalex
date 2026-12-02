@@ -83,6 +83,7 @@ import {
   useWorkspacePdfLayoutTargets,
 } from "@/components/workspace/use-workspace-layout-animation";
 import { invoke } from "@/lib/desktop/core";
+import { ReviewerRounds } from "./reviewer-rounds";
 import { listen } from "@/lib/desktop/event";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { setReviewFiles, type ReviewerProject } from "@/lib/reviewer-project";
@@ -168,9 +169,12 @@ interface ReviewerContext {
 export function ReviewerProjectScreen({
   reviewNavigation,
   discussion,
+  reopenProject = (root) =>
+    useDocumentStore.getState().openProject(root, "reviewer"),
 }: {
   reviewNavigation?: ReactNode;
   discussion?: ReactNode;
+  reopenProject?: (root: string) => Promise<void>;
 } = {}) {
   useAgentEvents();
   const [workspaceMode, setWorkspaceMode] =
@@ -987,6 +991,17 @@ export function ReviewerProjectScreen({
     }
   };
   const reviewFilesBusy = busy || !!workflow.running || !!workflow.acting;
+  const freeformBusy = useAgentChatStore((state) =>
+    state.tabs.some(
+      (tab) => tab.isStreaming || tab.isSettling || tab.turnPhase,
+    ),
+  );
+  const fileSaveBusy = useDocumentStore(
+    (state) =>
+      state.isSaving || state.hasPendingFileSave || state.isApplyingAgentDraft,
+  );
+  const roundsBusy =
+    reviewFilesBusy || freeformBusy || fileSaveBusy || workflow.saving;
   // Workspace chat and its composer transfer remain available for future use.
   const selectChatDisplay = (mode: ChatDisplayMode) => {
     if (
@@ -1624,8 +1639,18 @@ export function ReviewerProjectScreen({
                 >
                   <SidebarSectionHeader
                     section="review"
+                    wideActions
                     title="Review"
                     icon={<ListIcon className="size-3.5" />}
+                    actions={
+                      sourceRoot && (
+                        <ReviewerRounds
+                          root={sourceRoot}
+                          busy={roundsBusy}
+                          reopen={() => reopenProject(sourceRoot)}
+                        />
+                      )
+                    }
                   />
                   <SidebarSectionBody className="app-scrollbar min-h-0 flex-1 overflow-y-auto">
                     {reviewNavigation ?? (

@@ -193,7 +193,7 @@ impl StepData {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Dimension {
     pub id: String,
@@ -382,6 +382,7 @@ struct Binding {
     id: String,
     reviewer_project_id: String,
     main_pdf: Option<String>,
+    initial_dimensions: Option<Vec<Dimension>>,
 }
 
 fn storage(app: &ServiceContext) -> Result<(PathBuf, Binding), String> {
@@ -391,6 +392,10 @@ fn storage(app: &ServiceContext) -> Result<(PathBuf, Binding), String> {
         return Err("Reviewer workflow requires a registered reviewer context".into());
     }
     let root = app.data_dir.parent().ok_or("Missing review storage")?;
+    storage_at(root)
+}
+
+fn storage_at(root: &std::path::Path) -> Result<(PathBuf, Binding), String> {
     let bytes =
         fs::read(root.join("review.json")).map_err(|e| format!("Cannot read saved review: {e}"))?;
     let binding: Binding =
@@ -455,6 +460,16 @@ fn default_dimensions() -> Vec<Dimension> {
 
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     let (path, binding) = storage(app)?;
+    read_saved(path, binding)
+}
+
+pub(crate) fn read_round(root: &std::path::Path) -> Result<Workflow, String> {
+    let _guard = WORKFLOW_LOCK.lock().map_err(|_| "HAD workflow lock is poisoned")?;
+    let (path, binding) = storage_at(root)?;
+    read_saved(path, binding).map(|(_, workflow)| workflow)
+}
+
+fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), String> {
     documents::recover(&path, &binding)?;
     let (mut workflow, legacy_navigation) = match fs::read(&path) {
         Ok(_) => documents::read(&path)?,
@@ -481,7 +496,7 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
                         points: vec![],
                     })
                     .collect(),
-                dimensions: default_dimensions(),
+                dimensions: binding.initial_dimensions.clone().unwrap_or_else(default_dimensions),
                 assessment: vec![],
                 events: vec![],
                 outputs: None,
@@ -614,6 +629,15 @@ fn dimensions_valid(dimensions: &[Dimension]) -> Result<(), String> {
 }
 
 impl Workflow {
+    pub(crate) fn done_count(&self) -> usize {
+        Step::ALL.into_iter().filter(|&step| {
+            self.unlocked_steps.contains(&step) && match step {
+                Step::Assessment | Step::Review => self.completed(step).unwrap_or(false),
+                _ => self.step(step).ok().and_then(StepData::active_point).is_some_and(|p| p.done),
+            }
+        }).count()
+    }
+
     // Older workflows kept chats on points. Preserve those as each stage's
     // first conversation without changing any point or accepted decision.
     fn restore_conversations(&mut self) -> bool {

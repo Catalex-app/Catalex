@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Start a fresh Guided review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.
 - Guided and Freeform share shorter Reviewer instructions. Use **Get feedback** in every Guided text stage. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
 - Guided Reviewer shows stage status in the title bar and sidebar. Set Summary to **Done** to unlock editing in later stages, or open any locked stage to read its guidance.
 

@@ -240,7 +240,10 @@ export function ReviewerWorkflowNavigation({
                         <ChevronRightIcon className="size-4" />
                       )
                     ) : (
-                      <StageIcon className="size-4 shrink-0" aria-hidden="true" />
+                      <StageIcon
+                        className="size-4 shrink-0"
+                        aria-hidden="true"
+                      />
                     )}
                   </SidebarRowIcon>
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>

@@ -5,9 +5,13 @@ import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
-import type { ReviewerProject } from "@/lib/reviewer-project";
+import type {
+  ReviewerProject,
+  ReviewRoundAction,
+} from "@/lib/reviewer-project";
 import type { ReviewAction } from "@/lib/reviewer-workflow";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
+import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
 
 declare global {
   interface Window {
@@ -20,6 +24,7 @@ const PROJECT_ROOT = "/tmp/reviewer-workspace-harness";
 /** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
 export function ReviewerWorkspaceHarness() {
   const [ready, setReady] = useState(false);
+  const [mount, setMount] = useState(0);
   useEffect(() => {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;
@@ -51,6 +56,7 @@ export function ReviewerWorkspaceHarness() {
           : { mainPdf: "paper.pdf", files: ["paper.pdf", ...many] }),
       },
     };
+    const rounds = createReviewerRoundsFixture(project, fixture);
     const pdfBytes = async () => {
       const response = await fetch("/examples/paper-standard/main.pdf");
       return new Uint8Array(await response.arrayBuffer());
@@ -73,10 +79,17 @@ export function ReviewerWorkspaceHarness() {
         return fixture.agent(args as Parameters<typeof fixture.agent>[0]);
       if (command === "reviewer_agent_cancel")
         return fixture.cancel((args as { requestId: string }).requestId);
-      if (command === "desktop:reviewer:export")
-        return fixture.export((args as { kind: "review" | "trace" }).kind);
+      if (command === "desktop:reviewer:export") {
+        const { kind, roundId } = args as {
+          kind: "review" | "trace";
+          roundId?: string;
+        };
+        return roundId ? rounds.export(roundId, kind) : fixture.export(kind);
+      }
       if (command === "desktop:reviewer:context")
         return { projectRoot: PROJECT_ROOT, project };
+      if (command === "reviewer_rounds")
+        return rounds.run((args as { action: ReviewRoundAction }).action);
       if (command === "set_review_files") {
         const { files } = args as { files: string[] };
         project.review = {
@@ -194,7 +207,14 @@ export function ReviewerWorkspaceHarness() {
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
       <div className="h-screen w-screen">
-        {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}
+        {ready ? (
+          <ReviewerProjectScreen
+            key={mount}
+            reopenProject={async () => setMount((value) => value + 1)}
+          />
+        ) : (
+          <div className="p-6">Welcome</div>
+        )}
       </div>
     </ThemeProvider>
   );

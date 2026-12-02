@@ -213,11 +213,16 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
         "reviewer_workflow_update",
         json!({"expectedRevision":3,"action":resolve}),
     );
-    assert_eq!(kept["result"]["summary"]["phase"], "completed", "{kept}");
+    assert_eq!(kept["result"]["summary"]["phase"], "discussion", "{kept}");
     assert_eq!(
         kept["result"]["steps"][0]["points"][0]["finalText"], "My human summary.",
         "{kept}"
     );
+    let kept = service.request(83, "reviewer", "reviewer_workflow_update", json!({
+        "expectedRevision":kept["result"]["revision"],
+        "action":{"type":"setStageDone","pointId":point_id,"done":true}
+    }));
+    assert_eq!(kept["result"]["summary"]["phase"], "completed", "{kept}");
     drop(service);
 
     let projects = profile.path().join("data/projects");
@@ -274,7 +279,7 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     let shared = restarted.request(51, "reviewer", "read_project_comments", json!({"projectRoot":source}));
     assert_eq!(shared["result"], reviewer["result"]);
 
-    // Only the fixture changes the default review pointer. The first window stays bound.
+    // Only the fixture changes the current review pointer. The first window stays bound.
     let second_id = uuid::Uuid::new_v4().to_string();
     let second_root = reviewer_project.join("reviews").join(&second_id);
     std::fs::create_dir_all(second_root.join("comments")).unwrap();
@@ -290,7 +295,8 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     let manifest_path = reviewer_project.join("reviewer.json");
     let mut manifest: Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["defaultReviewId"] = json!(second_id);
+    manifest["currentReviewId"] = json!(second_id);
+    manifest["reviewIds"].as_array_mut().unwrap().push(json!(second_id));
     std::fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
     let second = restarted.request(
@@ -325,6 +331,66 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
         unrelated_pdf
     );
     assert_eq!(std::fs::read_dir(source).unwrap().count(), 1);
+}
+
+#[test]
+fn reviewer_round_actions_persist_membership_and_carry_only_requested_data() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("paper.pdf"), b"%PDF-1.7 sample").unwrap();
+    let mut service = ServiceProcess::start(profile.path());
+    let registered = service.request(1, "reviewer", "__register_reviewer_context", json!({"projectRoot":source}));
+    let first = registered["result"]["project"]["review"]["id"].clone();
+    service.request(2, "reviewer", "set_review_files", json!({
+        "projectRoot":source,"reviewId":first,"expectedRevision":0,"files":["paper.pdf"]
+    }));
+    let configured = service.request(3, "reviewer", "reviewer_workflow_update", json!({
+        "expectedRevision":0,"action":{"type":"addPoint","step":"summary","text":"A draft that stays in this round"}
+    }));
+    assert_eq!(configured["result"]["revision"], 1);
+
+    let action = |service: &mut ServiceProcess, action: Value| {
+        service.request(4, "reviewer", "reviewer_rounds", json!({"projectRoot":source,"action":action}))
+    };
+    let create = |service: &mut ServiceProcess, name, carry| {
+        assert_eq!(action(service, json!({"type":"create","name":name,"carryFiles":carry,"carryScales":carry}))["result"], Value::Null);
+        let listed = action(service, json!({"type":"list"}));
+        let row = listed["result"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["current"], true);
+        assert_eq!(row["done"], 0);
+        row["id"].clone()
+    };
+    let reopen = |service: &mut ServiceProcess| {
+        service.request(5, "reviewer", "__release_reviewer_context", json!({}));
+        service.request(6, "reviewer", "__register_reviewer_context", json!({"projectRoot":source}))
+    };
+
+    let carried = create(&mut service, "Carried", true);
+    let opened = reopen(&mut service);
+    assert_eq!(opened["result"]["project"]["review"]["id"], carried);
+    assert_eq!(opened["result"]["project"]["review"]["files"], json!(["paper.pdf"]));
+    let workflow = service.request(7, "reviewer", "reviewer_workflow_load", json!({}));
+    assert_eq!(workflow["result"]["dimensions"], configured["result"]["dimensions"]);
+    assert_eq!(workflow["result"]["viewingStep"], "summary");
+    assert_eq!(workflow["result"]["events"], json!([]));
+    assert!(workflow["result"]["outputs"].is_null());
+    let empty = create(&mut service, "Empty", false);
+    let opened = reopen(&mut service);
+    assert_eq!(opened["result"]["project"]["review"]["files"], json!([]));
+    assert_eq!(opened["result"]["project"]["review"]["id"], empty);
+    assert!(action(&mut service, json!({"type":"delete","ids":[first,empty]}))["error"].is_string());
+    assert!(action(&mut service, json!({"type":"open","id":"../escaped"}))["error"].is_string());
+    assert_eq!(action(&mut service, json!({"type":"rename","id":first,"name":"Renamed"}))["result"], Value::Null);
+    assert_eq!(action(&mut service, json!({"type":"open","id":first}))["result"], Value::Null);
+    reopen(&mut service);
+    let retained = service.request(8, "reviewer", "reviewer_workflow_load", json!({}));
+    assert_eq!(retained["result"], configured["result"]);
+    assert_eq!(action(&mut service, json!({"type":"delete","ids":[carried,empty]}))["result"], Value::Null);
+    let listed = action(&mut service, json!({"type":"list"}));
+    assert_eq!(listed["result"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["result"][0]["name"], "Renamed");
+    assert_eq!(listed["result"][0]["current"], true);
 }
 
 #[test]

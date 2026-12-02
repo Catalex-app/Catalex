@@ -193,6 +193,7 @@ export interface DocumentState {
   /** When true, a recompile will be triggered after the current compile finishes. */
   pendingRecompile: boolean;
   isSaving: boolean;
+  hasPendingFileSave: boolean;
   isGitOperationRunning: boolean;
   initialized: boolean;
   /** Incremented on every file content change; used to skip no-op recompiles. */
@@ -715,9 +716,12 @@ function persistDocumentFile(file: ProjectFile): Promise<void> {
       }));
     });
   pendingFileSaves.set(file.absolutePath, saving);
+  storeRef?.setState({ hasPendingFileSave: true });
   const finished = () => {
     if (pendingFileSaves.get(file.absolutePath) === saving) {
       pendingFileSaves.delete(file.absolutePath);
+      if (!pendingFileSaves.size)
+        storeRef?.setState({ hasPendingFileSave: false });
     }
   };
   void saving.then(finished, finished);
@@ -1042,6 +1046,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   isStoppingCompilation: false,
   pendingRecompile: false,
   isSaving: false,
+  hasPendingFileSave: false,
   isGitOperationRunning: false,
   initialized: false,
   contentGeneration: 0,

@@ -607,7 +607,7 @@ fn legacy_reviewer(
     let id = manifest["id"]
         .as_str()
         .ok_or("Missing existing reviewer identity")?;
-    let review = manifest["defaultReviewId"]
+    let review = manifest["currentReviewId"]
         .as_str()
         .ok_or("Missing existing review identity")?;
     uuid::Uuid::parse_str(id).map_err(|_| "Invalid existing reviewer identity")?;
@@ -1219,7 +1219,7 @@ mod tests {
             let review = old.join("reviews").join(&review_id);
             fs::create_dir_all(review.join("comments")).unwrap();
             fs::write(old.join("project.json"), serde_json::to_vec(&serde_json::json!({
-                "version":1,"id":id,"sourceProjectId":author.project_id,"defaultReviewId":review_id
+                "version":1,"id":id,"sourceProjectId":author.project_id,"currentReviewId":review_id,"reviewIds":[review_id]
             })).unwrap()).unwrap();
             fs::write(review.join("review.json"), serde_json::to_vec(&serde_json::json!({
                 "version":1,"id":review_id,"reviewerProjectId":id,"revision":7,"mainPdf":"paper.pdf"

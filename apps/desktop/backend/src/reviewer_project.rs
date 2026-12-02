@@ -1,13 +1,13 @@
 //! Author and reviewer projects have independent role-bound registry identities.
-//! One default review is exposed initially. Its UUID already owns the storage
-//! boundary so adding named reviews later does not change that identity.
 #[cfg(test)]
 use crate::project_storage::resolve_project_storage;
 use crate::{
     host::ServiceContext,
     project_storage::{resolve_project_storage_for_role, ProjectRole, ProjectStoragePaths},
+    reviewer_workflow as workflow,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     fs,
     io::ErrorKind,
@@ -24,6 +24,10 @@ pub struct ReviewRecord {
     version: u32,
     id: String,
     reviewer_project_id: String,
+    name: String,
+    created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_dimensions: Option<Vec<workflow::Dimension>>,
     revision: u64,
     /// The main paper: always the first of `files`.
     main_pdf: Option<String>,
@@ -44,7 +48,19 @@ struct ReviewerManifest {
     // Read the manifest used before reviewer projects became registry peers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_project_id: Option<String>,
-    default_review_id: String,
+    current_review_id: String,
+    review_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum RoundAction {
+    List,
+    Create { name: String, carry_files: bool, carry_scales: bool },
+    Open { id: String },
+    Rename { id: String, name: String },
+    Delete { ids: Vec<String> },
+    Outputs { id: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -118,23 +134,23 @@ impl ReviewerStorage {
     }
 
     fn open(&self) -> Result<ReviewerProject, String> {
+        let manifest = self.manifest()?;
+        let review = self.member(&manifest, &manifest.current_review_id)?;
+        Ok(ReviewerProject { id: manifest.id, role: ProjectRole::Reviewer, review })
+    }
+
+    fn manifest(&self) -> Result<ReviewerManifest, String> {
         let manifest_path = self.paths.data_dir.join("reviewer.json");
         let manifest = match read_json::<ReviewerManifest>(&manifest_path) {
             Ok(Some(manifest)) => manifest,
             Ok(None) => {
+                let review = self.new_round(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
                 let manifest = ReviewerManifest {
                     version: VERSION,
                     id: self.paths.project_id.clone(),
                     source_project_id: None,
-                    default_review_id: uuid::Uuid::new_v4().to_string(),
-                };
-                let review = ReviewRecord {
-                    version: VERSION,
-                    id: manifest.default_review_id.clone(),
-                    reviewer_project_id: manifest.id.clone(),
-                    revision: 0,
-                    main_pdf: None,
-                    files: Vec::new(),
+                    current_review_id: review.id.clone(),
+                    review_ids: vec![review.id.clone()],
                 };
                 // Publish the pointer last. An interrupted creation may leave
                 // an orphan, but never an acknowledged project missing its review.
@@ -152,13 +168,34 @@ impl ReviewerStorage {
         if manifest.id != self.paths.project_id {
             return Err("Reviewer identity does not match its registered project".into());
         }
+        Ok(manifest)
+    }
+
+    fn new_round(&self, name: String) -> ReviewRecord {
+        ReviewRecord {
+            version: VERSION,
+            id: uuid::Uuid::new_v4().to_string(),
+            reviewer_project_id: self.paths.project_id.clone(),
+            name,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            initial_dimensions: None,
+            revision: 0,
+            main_pdf: None,
+            files: Vec::new(),
+        }
+    }
+
+    fn member(&self, manifest: &ReviewerManifest, id: &str) -> Result<ReviewRecord, String> {
+        if !manifest.review_ids.iter().any(|member| member == id) {
+            return Err("Review does not belong to this reviewer project".into());
+        }
         let mut review =
-            read_json::<ReviewRecord>(&self.review_path(&manifest.default_review_id)?)?
+            read_json::<ReviewRecord>(&self.review_path(id)?)?
                 .ok_or("Saved review is missing; refusing to replace it")?;
         if review.version != VERSION {
             return Err("Unsupported review version".into());
         }
-        if review.id != manifest.default_review_id || review.reviewer_project_id != manifest.id {
+        if review.id != id || review.reviewer_project_id != manifest.id {
             return Err("Saved review identity does not match its reviewer project".into());
         }
         // Do not require the selected PDFs to still exist: reopening must retain
@@ -175,11 +212,81 @@ impl ReviewerStorage {
                 return Err("Saved review lists a file twice".into());
             }
         }
-        Ok(ReviewerProject {
-            id: manifest.id,
-            role: ProjectRole::Reviewer,
-            review,
-        })
+        Ok(review)
+    }
+
+    fn rounds(&self, action: RoundAction) -> Result<Value, String> {
+        let mut manifest = self.manifest()?;
+        let rounds_dir = self.paths.data_dir.join("reviews");
+        let load = |review: &ReviewRecord| review.main_pdf.as_ref()
+            .map(|_| workflow::read_round(&rounds_dir.join(&review.id)))
+            .transpose();
+        let checked_name = |name: String| -> Result<String, String> {
+            workflow::text(name.trim(), false)?;
+            Ok(name.trim().to_owned())
+        };
+        match action {
+            RoundAction::List => {
+                let rows = manifest.review_ids.iter().map(|id| {
+                    let round = self.member(&manifest, id)?;
+                    let saved = load(&round)?;
+                    Ok(json!({"id":id,"name":round.name,"createdAt":round.created_at,
+                        "current":*id == manifest.current_review_id,
+                        "done":saved.as_ref().map_or(0, workflow::Workflow::done_count)}))
+                }).collect::<Result<Vec<_>, String>>()?;
+                return Ok(json!(rows));
+            }
+            RoundAction::Outputs { id } => {
+                let outputs = load(&self.member(&manifest, &id)?)?.and_then(|saved| saved.outputs);
+                return Ok(json!({ "outputs": outputs }));
+            }
+            RoundAction::Create { name, carry_files, carry_scales } => {
+                let current = self.member(&manifest, &manifest.current_review_id)?;
+                let mut round = self.new_round(checked_name(name)?);
+                if carry_scales {
+                    round.initial_dimensions = load(&current)?.map(|saved| saved.dimensions).or(current.initial_dimensions);
+                }
+                if carry_files {
+                    round.main_pdf = current.main_pdf;
+                    round.files = current.files;
+                }
+                write_json(&self.review_path(&round.id)?, &round)?;
+                manifest.review_ids.push(round.id.clone());
+                manifest.current_review_id = round.id;
+            }
+            RoundAction::Open { id } => {
+                self.member(&manifest, &id)?;
+                manifest.current_review_id = id;
+            }
+            RoundAction::Rename { id, name } => {
+                let mut round = self.member(&manifest, &id)?;
+                round.name = checked_name(name)?;
+                write_json(&self.review_path(&id)?, &round)?;
+                return Ok(Value::Null);
+            }
+            RoundAction::Delete { ids } => {
+                if ids.contains(&manifest.current_review_id) {
+                    return Err("The current review round cannot be deleted.".into());
+                }
+                for id in &ids {
+                    self.member(&manifest, id)?;
+                }
+                manifest.review_ids.retain(|id| !ids.contains(id));
+                write_json(&self.paths.data_dir.join("reviewer.json"), &manifest)?;
+                for id in ids {
+                    for root in [&self.paths.data_dir, &self.paths.cache_dir] {
+                        match fs::remove_dir_all(root.join("reviews").join(&id)) {
+                            Ok(()) => (),
+                            Err(error) if error.kind() == ErrorKind::NotFound => (),
+                            Err(error) => return Err(error.to_string()),
+                        }
+                    }
+                }
+                return Ok(Value::Null);
+            }
+        }
+        write_json(&self.paths.data_dir.join("reviewer.json"), &manifest)?;
+        Ok(Value::Null)
     }
 
     fn set_files(
@@ -323,6 +430,16 @@ pub fn set_review_files(
     )
 }
 
+pub(crate) fn review_rounds(
+    app: &ServiceContext,
+    project_root: String,
+    action: RoundAction,
+) -> Result<Value, String> {
+    let _guard = REVIEWER_LOCK.lock().map_err(|_| "Reviewer storage lock is poisoned")?;
+    let paths = crate::project_storage::resolve_project_storage(app, &project_root)?;
+    ReviewerStorage { source: PathBuf::from(project_root), paths }.rounds(action)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,7 +521,7 @@ mod tests {
         write_json(
             &old.join("project.json"),
             &serde_json::json!({
-                "version":1,"id":id,"sourceProjectId":author.project_id,"defaultReviewId":review_id
+                "version":1,"id":id,"sourceProjectId":author.project_id,"currentReviewId":review_id,"reviewIds":[review_id]
             }),
         )
         .unwrap();
@@ -412,6 +529,9 @@ mod tests {
             version: 1,
             id: review_id.clone(),
             reviewer_project_id: id.clone(),
+            name: "Earlier review".into(),
+            created_at: "2026-12-02T14:30:00Z".into(),
+            initial_dimensions: None,
             revision: 3,
             main_pdf: Some("paper.pdf".into()),
             files: vec!["paper.pdf".into()],
@@ -620,6 +740,7 @@ mod tests {
             &record,
             &serde_json::json!({
                 "version": 1, "id": first.review.id, "reviewerProjectId": first.id,
+                "name": first.review.name, "createdAt": first.review.created_at,
                 "revision": 4, "mainPdf": "paper.pdf"
             }),
         )
@@ -633,6 +754,7 @@ mod tests {
             &record,
             &serde_json::json!({
                 "version": 1, "id": first.review.id, "reviewerProjectId": first.id,
+                "name": first.review.name, "createdAt": first.review.created_at,
                 "revision": 4, "mainPdf": "paper.pdf", "files": ["other.pdf", "paper.pdf"]
             }),
         )

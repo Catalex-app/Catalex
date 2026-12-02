@@ -1000,6 +1000,13 @@ async fn dispatch(
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::load(&service))
         }),
+        "reviewer_rounds" => tokio::task::block_in_place(|| {
+            result(reviewer_project::review_rounds(
+                &service,
+                argument(&args, "projectRoot")?,
+                argument(&args, "action")?,
+            ))
+        }),
         "reviewer_workflow_update" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::update(
                 &service,

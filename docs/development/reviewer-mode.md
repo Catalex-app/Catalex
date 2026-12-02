@@ -5,21 +5,20 @@ Issue: Catalex-app/Catalex-tasks#340. Storage foundation: #341; role isolation:
 
 ## Agreed starting point
 
-A folder opened as a reviewer project has one review and an explicitly chosen,
+Each round in a Reviewer project has an explicitly chosen,
 ordered list of PDFs to review, such as the paper, its appendix and its
 supplementary material (#432). The first file is the main paper. Other files
 are supporting material. Opening a supporting file must not switch the review,
 its discussion, or its progress. Author and reviewer modes
 must keep their chats and annotations separate even for the same source folder.
 
-The review has a UUID independent of both the project and PDF path. Future
-multiple-review support can add a selector and additional review records without
-changing existing review identities. Automatic one-review-per-PDF behavior is
-not part of the initial design.
+Use the Review header’s plus button to start a round with optional file and
+scale carry-over. The layers button opens Review rounds to switch, rename,
+delete inactive rounds, or export an inactive review.
 
 ## Storage foundation
 
-`open_reviewer_project(projectRoot)` creates or reopens the default review.
+`open_reviewer_project(projectRoot)` creates the first round or opens the current round.
 The project registry identifies projects by canonical folder path and role.
 Author and reviewer entries for the same folder have independent project UUIDs;
 adding the same folder with the same role reopens its existing identity. A missing
@@ -30,7 +29,7 @@ role to create a separate project. Welcome uses the same role normalization for
 its badge, ownership key and opening action.
 
 Reviewer project metadata lives in `projects/<reviewer-project-id>/project.json`,
-with its default-review pointer in `reviewer.json`. The review lives in
+with `currentReviewId` and ordered `reviewIds` in `reviewer.json`. Each round lives in
 `reviews/<review-id>/review.json`. Each review ID identifies one Guided attempt.
 Its `workflow.json` stores HAD progress,
 point IDs, decisions, discussion history/drafts, document references and events.
@@ -158,7 +157,7 @@ roles in both the inventory and confirmation. Remove stored data for a reviewer
 project deletes its entire private data/cache directories, including every review,
 documents, deliberation, scores, comments and agent worktrees. The source folder,
 source Git repository, author project data, application settings and registry
-identity remain. Reopening creates a new default review and asks for its files.
+identity remain. Reopening starts a fresh round and asks for files.
 Storage maintenance requires the project closed in every window and prevents
 opening it during cleanup. Author storage containing old nested reviewer records
 is still protected from full author cleanup.

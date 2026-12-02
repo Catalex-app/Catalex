@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
 import { GitCommitHorizontalIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DialogList } from "@/components/ui/dialog-list";
 import {
   Select,
   SelectContent,
@@ -247,9 +248,9 @@ export function GitHistoryDialog({
               </p>
             ) : (
               <>
-                <ol className="divide-y divide-border/60">
+                <DialogList>
                   {entries.map((entry) => (
-                    <li key={entry.hash} className="flex gap-3 p-3">
+                    <li key={entry.hash}>
                       <GitCommitHorizontalIcon
                         className={cn(
                           "mt-0.5 size-4 shrink-0",
@@ -277,7 +278,7 @@ export function GitHistoryDialog({
                       </div>
                     </li>
                   ))}
-                </ol>
+                </DialogList>
                 {entries.length === HISTORY_LIMIT && (
                   <p className="pt-2 text-center text-muted-foreground text-xs">
                     Showing the latest {HISTORY_LIMIT} commits.

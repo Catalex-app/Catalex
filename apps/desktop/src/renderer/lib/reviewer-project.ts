@@ -1,5 +1,20 @@
 import { invoke } from "@/lib/desktop/core";
 
+export interface ReviewRound {
+  id: string;
+  name: string;
+  createdAt: string;
+  done: number;
+  current: boolean;
+}
+
+export type ReviewRoundAction =
+  | { type: "list" }
+  | { type: "create"; name: string; carryFiles: boolean; carryScales: boolean }
+  | { type: "open"; id: string }
+  | { type: "rename"; id: string; name: string }
+  | { type: "delete"; ids: string[] };
+
 /** Review identity is independent of its source folder and selected files. */
 export interface ReviewRecord {
   version: 1;

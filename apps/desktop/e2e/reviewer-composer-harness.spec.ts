@@ -4,6 +4,102 @@ import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
 
+for (const theme of ["light", "dark"]) {
+  test(`manages review rounds in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const dialog = (name: string) => page.getByRole("dialog", { name });
+    const shot = (name: string) =>
+      page.screenshot({
+        path: `../../output/worker-reports/488/${theme}-${name}.png`,
+        animations: "disabled",
+      });
+    await expect(button("Review rounds")).toBeVisible();
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const renderedPage = page
+      .locator("canvas[data-pdf-rendered-scale]")
+      .first();
+    await expect(renderedPage).toBeVisible();
+    await page.evaluate(() => {
+      const harness = window.__reviewerHarness!;
+      const workflow = harness.load();
+      workflow.outputs!.stale = false;
+      harness.replace(workflow);
+    });
+    await shot("header");
+    await button("New review round").click();
+    const create = dialog("New review round");
+    const files = create.getByRole("checkbox", {
+      name: "Carry over reviewed files",
+    });
+    const scales = create.getByRole("checkbox", { name: "Carry over scales" });
+    await expect(files).toBeChecked();
+    await expect(scales).toBeChecked();
+    await shot("new-round");
+    await create.getByLabel("Name").fill("Carry over");
+    await button("Create").click();
+    await expect(create).toBeHidden();
+    await expect(
+      page
+        .getByRole("textbox", { name: "Review point" })
+        .locator(".cm-placeholder"),
+    ).toBeVisible();
+    await expect(stageStatus(page)).toHaveText("Not started");
+    await button("Review rounds").click();
+    const manager = dialog("Review rounds");
+    await expect(manager.getByText(/6 of 7 done/)).toBeVisible();
+    await manager.getByRole("checkbox", { name: "Initial review" }).check();
+    await expect(renderedPage).toBeVisible();
+    await shot("rounds");
+    await button("Export").click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__reviewerHarness!.inspect().exports.at(-1)?.content,
+        ),
+      )
+      .toContain("presents a method");
+    await button("Close").click();
+
+    await button("New review round").click();
+    await create.getByLabel("Name").fill("Empty round");
+    await files.uncheck();
+    await scales.uncheck();
+    await button("Create").click();
+    const chooser = dialog("Files to Review");
+    await expect(chooser).toBeVisible();
+    await chooser.getByRole("button", { name: "Close" }).click();
+    await button("Review rounds").click();
+    await manager.getByRole("checkbox", { name: "Initial review" }).check();
+    await button("Open").click();
+    await expect(manager).toBeHidden();
+    await expect(
+      page.getByRole("textbox", { name: "Review point" }),
+    ).toContainText("presents a method");
+    await button("Review rounds").click();
+    await manager.getByRole("checkbox", { name: "Carry over" }).check();
+    await button("Rename").click();
+    await dialog("Rename review round").getByLabel("Name").fill("Second round");
+    await button("Save name").click();
+    await expect(
+      manager.getByText("Second round", { exact: true }),
+    ).toBeVisible();
+    await manager.getByRole("checkbox", { name: "Empty round" }).check();
+    await button("Delete").click();
+    await button("Delete rounds").click();
+    await expect(manager.getByRole("checkbox")).toHaveCount(1);
+    await expect(
+      manager.getByText("Initial review", { exact: true }),
+    ).toBeVisible();
+  });
+}
+
 async function captureWordingCheck(page: Page, theme: string, state: string) {
   await page.mouse.move(5, 5);
   await page.screenshot({

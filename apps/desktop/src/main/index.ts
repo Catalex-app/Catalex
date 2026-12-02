@@ -796,8 +796,13 @@ async function hostCommand(
         throw new Error("Choose a review or deliberation trace to export.");
       const loaded = await service.request(
         senderId,
-        "reviewer_workflow_load",
-        {},
+        args.roundId === undefined
+          ? "reviewer_workflow_load"
+          : "reviewer_rounds",
+        {
+          projectRoot: reviewer.projectRoot,
+          action: { type: "outputs", id: args.roundId },
+        },
       );
       if ("error" in loaded) return loaded;
       const outputs = (

@@ -171,7 +171,7 @@ export function createReviewerWorkflowFixture({
     };
   }
   const saved = localStorage.getItem(storageKey);
-  const state: ReviewWorkflow & { currentStep?: ReviewStep } = saved
+  let state: ReviewWorkflow & { currentStep?: ReviewStep } = saved
     ? JSON.parse(saved)
     : initial;
   let requestCount = 0;
@@ -728,6 +728,9 @@ export function createReviewerWorkflowFixture({
   };
   return {
     load: clone,
+    replace: (workflow: ReviewWorkflow) => {
+      state = workflow;
+    },
     update,
     agent,
     setMainPdf: (file: string) => {
@@ -736,8 +739,8 @@ export function createReviewerWorkflowFixture({
     cancel: (id: string) => {
       canceled.add(id);
     },
-    export: (kind: "review" | "trace") => {
-      if (state.outputs) exports.push({ kind, content: state.outputs[kind] });
+    export: (kind: "review" | "trace", content = state.outputs?.[kind]) => {
+      if (content !== undefined) exports.push({ kind, content });
     },
     inspect: () => ({
       workflow: clone(),
