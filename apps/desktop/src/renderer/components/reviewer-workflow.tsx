@@ -24,7 +24,6 @@ import {
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CSSProperties } from "react";
 import {
   CheckIcon,
   CircleCheckIcon,
@@ -102,11 +101,8 @@ import {
   SidebarRowIcon,
   SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
-import { oceanKeywordColors } from "@/components/workspace/editor/editor-appearance";
 
 const mutedStageColor = "text-muted-foreground";
-const inProgressStageColor =
-  "text-[color:var(--review-light)] dark:text-[color:var(--review-dark)]";
 const stageStatuses = {
   locked: { label: "Locked", Icon: LockIcon, color: mutedStageColor },
   empty: {
@@ -117,7 +113,7 @@ const stageStatuses = {
   inProgress: {
     label: "In progress",
     Icon: ContrastIcon,
-    color: inProgressStageColor,
+    color: "text-yellow-500 dark:text-yellow-400",
   },
   done: {
     label: "Done",
@@ -136,12 +132,6 @@ const stageIcons = {
 };
 const stageIconProps = (color: string) => ({
   "aria-hidden": true,
-  ...(color === inProgressStageColor && {
-    style: {
-      "--review-light": oceanKeywordColors.light,
-      "--review-dark": oceanKeywordColors.dark,
-    } as CSSProperties,
-  }),
   className: `size-3.5 shrink-0 ${color} [&.lucide-contrast>path]:origin-center [&.lucide-contrast>path]:scale-[1.55] [&.lucide-contrast>path]:fill-current [&.lucide-circle-check]:fill-current [&.lucide-circle-check>path]:stroke-background`,
 });
 
@@ -250,7 +240,9 @@ export function ReviewerWorkflowNavigation({
                     ) : null}
                   </SidebarRowIcon>
                   <SidebarRowIcon>
-                    <StageIcon className="size-4 shrink-0" aria-hidden="true" />
+                    {!hasChildren && (
+                      <StageIcon className="size-4 shrink-0" aria-hidden="true" />
+                    )}
                   </SidebarRowIcon>
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>
                   <Icon {...stageIconProps(color)} />
