@@ -29,6 +29,10 @@ import {
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import * as Dnd from "@dnd-kit/core";
+import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import * as Sortable from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import {
   CheckIcon,
   CircleCheckIcon,
@@ -42,6 +46,7 @@ import {
   ChevronDownIcon,
   FileCheckIcon,
   GaugeIcon,
+  GripVerticalIcon,
   ListIcon,
   MessageSquareTextIcon,
   DownloadIcon,
@@ -983,7 +988,11 @@ export function ReviewerWorkflowPanel({
       )}
     </WorkspacePanel>
   ) : assessmentOnly ? (
-    <ReviewerAssessment controller={controller} expansion={expansion} />
+    <ReviewerAssessment
+      key={workflow.reviewId}
+      controller={controller}
+      expansion={expansion}
+    />
   ) : (
     <WorkspacePanel
       expansion={expansion}
@@ -1068,18 +1077,45 @@ function ReviewerAssessment({
   controller: ReviewerWorkflowController;
   expansion?: WorkspacePanelExpansion;
 }) {
-  const { dimensions, reviewId } = controller.workflow!;
+  const { dimensions } = controller.workflow!;
+  const [draft, setDraft] = useState<ReviewDimension[] | null>(null);
   const [fresh, setFresh] = useState("");
   const busy = controller.acting || !!controller.running;
-  const add = () =>
+  const editing = draft !== null;
+  const scales = draft ?? dimensions;
+  const ids = scales.map(({ id }) => id);
+  const sensors = Dnd.useSensors(
+    Dnd.useSensor(Dnd.PointerSensor, { activationConstraint: { distance: 5 } }),
+    Dnd.useSensor(Dnd.KeyboardSensor, {
+      coordinateGetter: Sortable.sortableKeyboardCoordinates,
+    }),
+  );
+  useEffect(() => {
+    if (!editing || busy) return;
+    const discard = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) setDraft(null);
+    };
+    window.addEventListener("keydown", discard);
+    return () => window.removeEventListener("keydown", discard);
+  }, [editing, busy]);
+  const add = () => {
+    const id = crypto.randomUUID();
+    setFresh(id);
+    setDraft([...scales, { id, label: "New scale", min: 1, max: 5, step: 1 }]);
+  };
+  const done = () => {
+    if (!draft || busy || draft.some((scale) => !scaleValueCount(scale)))
+      return;
     fail(controller, async () => {
-      const id = crypto.randomUUID();
-      setFresh(id);
-      await controller.configure([
-        ...dimensions,
-        { id, label: "New scale", min: 1, max: 5, step: 1 },
-      ]);
+      await controller.configure(
+        draft.map((scale) => ({
+          ...scale,
+          label: scale.label.trim() || "Untitled scale",
+        })),
+      );
+      setDraft(null);
     });
+  };
   // biome-ignore format: Group related control properties so each card section is easy to scan.
   return (
     <WorkspacePanel
@@ -1087,48 +1123,84 @@ function ReviewerAssessment({
       className="flex min-h-0 flex-1 flex-col"
       data-review-assessment
     >
-      <WorkspacePanelHeader className="gap-2 px-3"
+      <WorkspacePanelHeader className="gap-2 px-3 [&>[data-panel-header-space]]:w-8"
         trailingContent={
-          <Hint content="Add scale">
-            <Button type="button" variant="ghost" size="icon-xs" aria-label="Add scale"
-              className="text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
-              disabled={busy || dimensions.length >= 20} onClick={add}
-            >
-              <PlusIcon className="size-3.5" />
-            </Button>
-          </Hint>
+          <>
+            <Hint content="Add scale">
+              <Button type="button" variant="ghost" size="icon-xs" aria-label="Add scale"
+                className={assessmentIconButton} disabled={busy || scales.length >= 20} onClick={add}
+              >
+                <PlusIcon className="size-3.5" />
+              </Button>
+            </Hint>
+            <Hint content={editing ? null : "Edit scales"}>
+              <Button type="button" variant={editing ? "default" : "ghost"} size={editing ? "xs" : "icon-xs"}
+                aria-label={editing ? undefined : "Edit scales"} disabled={busy}
+                className={editing ? "focus-visible:ring-1 focus-visible:ring-ring" : assessmentIconButton}
+                onClick={editing ? done : () => { setFresh(""); setDraft([...dimensions]); }}
+              >{editing ? "Done" : <PencilIcon className="size-3.5" />}</Button>
+            </Hint>
+          </>
         }
       >
         <span className={WORKSPACE_TITLE_CLASS_NAME}>Assessment</span>
       </WorkspacePanelHeader>
-      <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
-        {dimensions.map((dimension) => (
-          <ReviewerScale key={`${reviewId}-${dimension.id}`} {...{ controller, dimension, busy }} fresh={fresh === dimension.id} />
-        ))}
-      </div>
+      <Dnd.DndContext sensors={sensors} collisionDetection={Dnd.closestCenter} modifiers={[restrictToVerticalAxis]}
+        onDragEnd={({ active, over }) => {
+          if (draft && !busy && over && active.id !== over.id)
+            setDraft(Sortable.arrayMove(draft, ids.indexOf(String(active.id)), ids.indexOf(String(over.id))));
+        }}
+      >
+        <Sortable.SortableContext items={ids} strategy={Sortable.verticalListSortingStrategy}>
+          <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+            {scales.map((dimension) => (
+              <ReviewerScale key={`${editing}-${dimension.id}`} {...{ controller, dimension, busy }}
+                fresh={fresh === dimension.id}
+                onEdit={draft ? (next) => setDraft(draft.map((item) => item.id === next.id ? next : item)) : undefined}
+                onRemove={draft && draft.length > 1 ? () => setDraft(draft.filter(({ id }) => id !== dimension.id)) : undefined}
+              />
+            ))}
+          </div>
+        </Sortable.SortableContext>
+      </Dnd.DndContext>
     </WorkspacePanel>
   );
 }
 
+const assessmentIconButton =
+  "text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset";
+
 function ReviewerScale({
   controller,
-  dimension,
+  dimension: scale,
   busy,
   fresh,
+  onEdit,
+  onRemove,
 }: {
   controller: ReviewerWorkflowController;
   dimension: ReviewDimension;
   busy: boolean;
   fresh: boolean;
+  onEdit?: (scale: ReviewDimension) => void;
+  onRemove?: () => void;
 }) {
-  const { dimensions, assessment } = controller.workflow!;
-  const [draft, setDraft] = useState(fresh ? dimension : null);
+  const { assessment } = controller.workflow!;
+  const draft = !!onEdit;
+  const [confirm, setConfirm] = useState(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!confirm) return;
+    const cancel = (event: MouseEvent) => {
+      if (event.target !== deleteButton.current) setConfirm(false);
+    };
+    document.addEventListener("click", cancel, true);
+    return () => document.removeEventListener("click", cancel, true);
+  }, [confirm]);
+  const sortable = Sortable.useSortable({ id: scale.id, disabled: !draft });
   const [editingNote, setEditingNote] = useState(false);
   const [hover, setHover] = useState(-1);
-  const score = assessment.find(
-    ({ dimensionId }) => dimensionId === dimension.id,
-  );
-  const scale = draft ?? dimension;
+  const score = assessment.find(({ dimensionId }) => dimensionId === scale.id);
   const count = scaleValueCount(scale);
   const highest = scaleValueAt(scale, count - 1);
   const chosen =
@@ -1146,18 +1218,6 @@ function ReviewerScale({
     const index = Math.floor(((event.clientX - left) / width) * count);
     return Math.min(count - 1, Math.max(0, index));
   };
-  const save = (next: ReviewDimension[]) =>
-    fail(controller, async () => {
-      await controller.configure(next);
-      setDraft(null);
-    });
-  const finish = () => {
-    if (!draft || !count || busy) return;
-    const next = { ...draft, label: draft.label.trim() || "Untitled scale" };
-    save(dimensions.map((item) => (item.id === scale.id ? next : item)));
-  };
-  const remove = () => save(dimensions.filter(({ id }) => id !== scale.id));
-  const action = draft ? "Remove scale" : "Edit scale";
   const note = score?.rationale ?? "";
   const hasNote = !!note.trim();
   const noteClass =
@@ -1165,26 +1225,39 @@ function ReviewerScale({
   const fill = (index: number) => `${((index + 1) / count) * 100}%`;
   // biome-ignore format: Group related control properties so each card section is easy to scan.
   return (
-    <form role="group" aria-label={dimension.label} noValidate
-      className={cn("group/scale min-w-0 shrink-0 rounded-lg border border-border/70 p-2", draft && "border-muted-foreground/50")}
-      onSubmit={(event) => { event.preventDefault(); finish(); }}
+    <div role="group" aria-label={scale.label} ref={sortable.setNodeRef}
+      style={{ transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }}
+      className={cn("min-w-0 shrink-0 rounded-lg border border-border/70 p-2", draft && "border-muted-foreground/50", sortable.isDragging && "relative z-10 bg-background shadow-sm ring-1 ring-ring")}
     >
       <div className="flex items-center gap-1.5">
-        {draft ? <Input aria-label="Scale name" autoFocus value={draft.label}
-          className="h-6 bg-muted px-2 font-medium"
-          onFocus={fresh ? (event) => {
-            event.currentTarget.select();
-            event.currentTarget.form?.scrollIntoView({ block: "nearest" });
-          } : undefined}
-          onChange={(event) => setDraft({ ...draft, label: event.target.value })}
-        /> : <div className="min-w-0 flex-1 truncate pl-1 font-medium text-sm">{dimension.label}</div>}
-        <Button type="button" variant="ghost" size="icon-xs" aria-label={action} title={action}
-          className="text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset group-focus-within/scale:text-foreground group-hover/scale:text-foreground"
-          disabled={busy || (!!draft && dimensions.length === 1)} onClick={draft ? remove : () => setDraft(dimension)}
-        >
-          {draft ? <Trash2Icon /> : <PencilIcon />}
-        </Button>
-        {draft && <Button type="submit" size="xs" disabled={busy}>Done</Button>}
+        {draft ? <>
+          <Button ref={sortable.setActivatorNodeRef} type="button" variant="ghost" size="icon-xs"
+            {...sortable.attributes} {...sortable.listeners} aria-label={`Move ${scale.label}`} disabled={busy}
+            className={cn(assessmentIconButton, "cursor-grab touch-none active:cursor-grabbing")}
+          ><GripVerticalIcon /></Button>
+          <Input aria-label="Scale name" autoFocus={fresh} value={scale.label} disabled={busy}
+            className="h-6 min-w-0 bg-muted px-2 font-medium"
+            onFocus={fresh ? ({ currentTarget }) => {
+              currentTarget.closest('[role="group"]')?.scrollIntoView({ block: "nearest" });
+              currentTarget.select();
+            } : undefined}
+            onChange={(event) => onEdit({ ...scale, label: event.target.value })}
+          />
+          <Button ref={deleteButton} type="button" variant={confirm ? "destructive" : "ghost"} size={confirm ? "xs" : "icon-xs"}
+            aria-label={confirm ? "Confirm delete scale" : "Remove scale"} title={confirm ? undefined : "Remove scale"}
+            className={confirm ? "focus-visible:ring-2" : assessmentIconButton} disabled={busy || !onRemove}
+            onBlur={() => setConfirm(false)}
+            onClick={({ currentTarget }) => {
+              if (confirm) onRemove?.();
+              else { currentTarget.focus(); setConfirm(true); }
+            }}
+            onKeyDown={(event) => {
+              if (!confirm || event.key !== "Escape") return;
+              event.stopPropagation();
+              setConfirm(false);
+            }}
+          >{confirm ? "Delete" : <Trash2Icon />}</Button>
+        </> : <div className="min-w-0 flex-1 truncate pl-1 font-medium text-sm">{scale.label}</div>}
       </div>
       <div className="space-y-1">
         <div className="flex items-start gap-3 text-muted-foreground text-xs tabular-nums">
@@ -1233,8 +1306,8 @@ function ReviewerScale({
                 {label}
                 <Input id={`${scale.id}-${field}`} type="number" step="any" inputMode="decimal"
                   className="h-7 border-transparent px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
-                  value={Number.isNaN(draft[field]) ? "" : draft[field]}
-                  onChange={(event) => setDraft({ ...draft, [field]: event.target.valueAsNumber })}
+                  value={Number.isNaN(scale[field]) ? "" : scale[field]} disabled={busy}
+                  onChange={(event) => onEdit({ ...scale, [field]: event.target.valueAsNumber })}
                 />
               </label>
             ))}
@@ -1260,7 +1333,7 @@ function ReviewerScale({
           </button>
         )}
       </div>
-    </form>
+    </div>
   );
 }
 

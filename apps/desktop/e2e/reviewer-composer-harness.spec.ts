@@ -1186,7 +1186,7 @@ for (const theme of ["light", "dark"]) {
     await row("Assessment").click();
     await expect(drawer).toHaveCount(0);
     await expect(input).toHaveCount(0);
-    await expect(button("Edit scale").first()).toBeVisible();
+    await expect(button("Edit scales")).toBeVisible();
     await snapshot("assessment");
     await row("Review").click();
     await expect(drawer).toHaveCount(0);
@@ -1874,7 +1874,7 @@ for (const theme of ["light", "dark"]) {
 }
 
 for (const theme of ["light", "dark"] as const) {
-  test(`Guided Assessment edits stepped scales in place in ${theme}`, async ({
+  test(`Guided Assessment edits scales together in ${theme}`, async ({
     page,
   }) => {
     test.setTimeout(60_000);
@@ -1918,14 +1918,18 @@ for (const theme of ["light", "dark"] as const) {
       list.getByRole("group", { name, exact: true });
     const slider = (name: string) =>
       pane.getByRole("slider", { name: `${name} score` });
-    const edit = (name: string) =>
-      card(name).getByRole("button", { name: "Edit scale" });
+    const edit = header.getByRole("button", { name: "Edit scales" });
+    const done = header.getByRole("button", { name: "Done", exact: true });
+    const remove = (name: string) =>
+      card(name).getByRole("button", { name: "Remove scale" });
+    const confirm = pane.getByRole("button", { name: "Confirm delete scale" });
+    const scaleOrder = async () =>
+      (await inspect()).workflow.dimensions.map(({ label }) => label);
     const status = stageStatus(page);
     const shot = (name: string) =>
       page.screenshot({
-        path: `../../output/worker-reports/480-d/${name}-${theme}.png`,
+        path: `../../output/worker-reports/480-e/${name}-${theme}.png`,
         animations: "disabled",
-        caret: name === "note-editing" ? "initial" : "hide",
       });
     await row.click();
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
@@ -1978,7 +1982,7 @@ for (const theme of ["light", "dark"] as const) {
     );
     await overall.click({ position });
     await expect(overall).toHaveAttribute("aria-valuetext", "Not scored");
-    await edit("Overall Assessment").focus();
+    await header.locator("[data-panel-expand-control]").focus();
     await page.keyboard.press("Tab");
     if (
       !(await overall.evaluate((element) => element === document.activeElement))
@@ -2025,7 +2029,6 @@ for (const theme of ["light", "dark"] as const) {
     expect((await note.boundingBox())!.height).toBeGreaterThan(
       initialBox.height,
     );
-    await shot("note-editing");
     await header.getByText("Assessment", { exact: true }).click();
     const savedNote = soundness.getByRole("button", {
       name: /The main claim is supported/,
@@ -2062,58 +2065,82 @@ for (const theme of ["light", "dark"] as const) {
     await expect(
       page.locator("canvas[data-pdf-rendered-scale]").first(),
     ).toBeVisible();
-    await shot("cards");
+    await shot("view");
 
-    const novelty = card("Novelty");
     await slider("Novelty").press("End");
     await slider("Novelty").press("ArrowLeft");
-    await edit("Novelty").click();
-    const name = novelty.getByRole("textbox", { name: "Scale name" });
-    const from = novelty.getByRole("spinbutton", { name: "From" });
-    const to = novelty.getByRole("spinbutton", { name: "To" });
-    const step = novelty.getByRole("spinbutton", { name: "Step" });
-    await name.fill("Originality");
-    await step.fill("0.5");
-    await expect(novelty.getByText("9 values")).toBeVisible();
-    await expect(novelty.getByRole("slider")).toHaveCount(0);
+    await edit.click();
+    await expect(list.getByRole("textbox", { name: "Scale name" })).toHaveCount(
+      5,
+    );
+    await expect(list.getByRole("button", { name: /^Move / })).toHaveCount(5);
+    await expect(list.getByRole("slider")).toHaveCount(0);
+    await expect(savedNote).toHaveCount(0);
+    await shot("edit-mode");
+    await card("Novelty")
+      .getByRole("textbox", { name: "Scale name" })
+      .fill("Originality");
+    const move = list.getByRole("button", { name: "Move Originality" });
+    await move.focus();
+    await page.keyboard.press("Space");
+    await expect(move).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("ArrowUp");
     await expect(
-      novelty.getByRole("button", { name: "Add justification" }),
-    ).toHaveCount(0);
-    await shot("edit");
+      page.getByText(/was moved over droppable area confidence/),
+    ).toBeAttached();
+    await page.keyboard.press("Space");
+    expect((await scaleOrder()).slice(1, 3)).toEqual(["Confidence", "Novelty"]);
+    await done.click();
+    await expect
+      .poll(scaleOrder)
+      .toEqual([
+        "Overall Assessment",
+        "Originality",
+        "Confidence",
+        "Soundness",
+        "Clarity",
+      ]);
+    const original = slider("Originality");
+    await expect(original).toHaveAttribute("aria-valuetext", "4 / 5");
+    await page.reload();
+    await expect(list.getByRole("slider").nth(1)).toHaveAttribute(
+      "aria-label",
+      "Originality score",
+    );
+
+    await edit.click();
+    const from = card("Originality").getByRole("spinbutton", { name: "From" });
+    const to = card("Originality").getByRole("spinbutton", { name: "To" });
     await from.fill("0.5");
     await to.fill("0.5");
-    await step.press("Enter");
-    await expect(novelty.getByText("Check the numbers")).toBeVisible();
-    await to.fill("1001");
-    await expect(novelty.getByText("Check the numbers")).toBeVisible();
-    await to.fill("5");
-    await expect(novelty.getByText("10 values")).toBeVisible();
-    await to.press("Enter");
-    await expect(slider("Originality")).toHaveAttribute(
-      "aria-valuetext",
-      "4 / 5",
-    );
-    await edit("Originality").click();
-    await card("Originality")
-      .getByRole("spinbutton", { name: "Step" })
-      .fill("0.2");
-    await card("Originality")
-      .getByRole("button", { name: "Done", exact: true })
-      .click();
-    const original = slider("Originality");
-    await expect(original).toHaveAttribute("aria-valuetext", "Not scored");
+    await done.click();
     await expect(
-      card("Originality").getByText("– / 4.9", { exact: true }),
+      card("Originality").getByText("Check the numbers"),
     ).toBeVisible();
+    await expect(done).toBeVisible();
+    await to.fill("2002");
+    await expect(
+      card("Originality").getByText("Check the numbers"),
+    ).toBeVisible();
+    await from.fill("1");
+    await to.fill("5");
+    await soundness.getByRole("spinbutton", { name: "Step" }).fill("0.3");
+    await expect(soundness.getByText("14 values")).toBeVisible();
+    await done.click();
+    await expect(original).toHaveAttribute("aria-valuetext", "4 / 5");
+    await expect(slider("Soundness")).toHaveAttribute(
+      "aria-valuetext",
+      "Not scored",
+    );
+    await expect(soundness.getByText("– / 4.9", { exact: true })).toBeVisible();
+    await expect(savedNote).toHaveText(`${savedRationale}!`);
 
-    await edit("Confidence").click();
+    await edit.click();
     await card("Confidence")
       .getByRole("spinbutton", { name: "Step" })
       .fill("0.1");
     await expect(card("Confidence").getByText("41 values")).toBeVisible();
-    await card("Confidence")
-      .getByRole("button", { name: "Done", exact: true })
-      .click();
+    await done.click();
     const confidence = slider("Confidence");
     await confidence.click({
       position: { x: (await confidence.boundingBox())!.width * 0.48, y: 12 },
@@ -2142,14 +2169,18 @@ for (const theme of ["light", "dark"] as const) {
     await expect
       .poll(async () => (await pane.boundingBox())?.width)
       .toBeCloseTo(280, -1);
-    await edit("Originality").click();
+    await edit.click();
     const editor = card("Originality");
     const fields = await editor.getByRole("spinbutton").all();
     expect(fields).toHaveLength(3);
-    const boxes = await Promise.all(fields.map((field) => field.boundingBox()));
+    const boxes = await Promise.all(
+      [...fields, move, remove("Originality")].map((control) =>
+        control.boundingBox(),
+      ),
+    );
     const bounds = (await editor.boundingBox())!;
     for (const box of boxes) {
-      expect(box!.y).toBe(boxes[0]!.y);
+      expect(box!.x).toBeGreaterThan(bounds.x);
       expect(box!.x + box!.width).toBeLessThan(bounds.x + bounds.width);
     }
     expect(
@@ -2158,9 +2189,23 @@ for (const theme of ["light", "dark"] as const) {
       await list.evaluate((element) => element.clientWidth),
     );
     await editor.getByRole("spinbutton", { name: "Step" }).focus();
-    await shot("narrow");
-    await editor.getByRole("button", { name: "Done", exact: true }).click();
+    await shot("narrow-edit");
+    await editor.getByRole("spinbutton", { name: "Step" }).fill("2");
+    await page.keyboard.press("Escape");
+    await expect(original).toHaveAttribute("aria-valuetext", "4 / 5");
     await handle.dblclick();
+
+    await edit.click();
+    await editor
+      .getByRole("textbox", { name: "Scale name" })
+      .fill("Unsaved name");
+    await nav
+      .getByRole("button", { name: "Review", exact: true })
+      .first()
+      .click();
+    await row.click();
+    await expect(original).toBeVisible();
+    await expect(edit).toBeVisible();
 
     await page.setViewportSize({ width: 1440, height: 550 });
     await expect
@@ -2192,18 +2237,43 @@ for (const theme of ["light", "dark"] as const) {
         input.value.slice(input.selectionStart!, input.selectionEnd!),
       ),
     ).toBe("New scale");
+    expect(await scaleOrder()).not.toContain("New scale");
     await newName.fill("Reproducibility");
-    await newName.press("Enter");
+    await done.click();
     await expect(slider("Reproducibility")).toBeVisible();
-    await edit("Reproducibility").click();
+    await slider("Reproducibility").press("End");
     await card("Reproducibility")
-      .getByRole("button", { name: "Remove scale" })
+      .getByRole("button", { name: "Add justification" })
       .click();
-    await expect(card("Reproducibility")).toHaveCount(0);
+    await card("Reproducibility")
+      .getByRole("textbox", { name: "Reproducibility justification" })
+      .fill("Delete this justification with the scale.");
     await page.setViewportSize({ width: 1440, height: 900 });
+    await edit.click();
+    await remove("Reproducibility").click();
+    await expect(confirm).toBeFocused();
+    await expect(card("Reproducibility")).toBeVisible();
+    await shot("delete-confirm");
+    await header.getByText("Assessment", { exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(remove("Reproducibility")).toBeVisible();
+    await remove("Reproducibility").click();
+    await page.keyboard.press("Escape");
+    await expect(confirm).toHaveCount(0);
+    await expect(done).toBeVisible();
+    await remove("Reproducibility").click();
+    await confirm.click();
+    await expect(card("Reproducibility")).toHaveCount(0);
+    expect(await scaleOrder()).toContain("Reproducibility");
+    await done.click();
+    await expect.poll(scaleOrder).not.toContain("Reproducibility");
+    expect(
+      (await inspect()).workflow.assessment.map(({ rationale }) => rationale),
+    ).not.toContain("Delete this justification with the scale.");
 
     await overall.press("Home");
     await original.press("Home");
+    await slider("Soundness").press("End");
     await slider("Clarity").press("Home");
     const markDone = async () => {
       await setStageStatus(page, "Done");
@@ -2218,12 +2288,12 @@ for (const theme of ["light", "dark"] as const) {
     await note.fill(`${rationale}\nThe code is available.`);
     await expect(status).toHaveText("In progress");
     await markDone();
-    await edit("Confidence").click();
+    await edit.click();
     const confidenceName = card("Confidence").getByRole("textbox", {
       name: "Scale name",
     });
     await confidenceName.fill("Reviewer confidence");
-    await confidenceName.press("Enter");
+    await done.click();
     await expect(status).toHaveText("In progress");
     await expect(slider("Reviewer confidence")).toHaveAttribute(
       "aria-valuetext",

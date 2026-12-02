@@ -406,9 +406,12 @@ move one step, Home and End jump to the endpoints, and Delete clears the score.
 An unset score shows a dash beside the highest selectable value. Click the
 justification or **Add justification** to edit it in place. Scores and notes
 autosave. Clicking outside the note or pressing Escape saves it and ends editing.
-Use **Add scale** in the panel header to create a 1–5 scale with step 1. Edit a
-scale in its card to change its name, bounds, or step. **Done** saves the scale
-and keeps any score that still fits its grid.
+Use **Edit scales** in the header to rename scales, change bounds or steps,
+and drag handles to reorder. Click the trash icon, then **Delete** to remove
+a scale. **Add scale** starts a 1–5 scale with step 1. **Done** saves the draft.
+Escape cancels a confirmation or discards the draft. Leaving Assessment discards it.
+Bounds and step changes clear scores and keep justifications. Renames and moves
+keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 

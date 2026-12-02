@@ -1239,11 +1239,10 @@ try {
       (score) => score.dimensionId === "overall",
     );
     const overallScale = scale("Overall Assessment");
-    await overallScale.getByRole("button", { name: "Edit scale" }).click();
-    await overallScale.getByRole("spinbutton", { name: "To" }).fill("2");
-    await overallScale
-      .getByRole("button", { name: "Done", exact: true })
-      .click();
+    const assessment = reviewer.locator("[data-review-assessment]");
+    await assessment.getByRole("button", { name: "Edit scales" }).click();
+    await overallScale.getByRole("spinbutton", { name: "To" }).fill("9");
+    await assessment.getByRole("button", { name: "Done", exact: true }).click();
     await score("Overall Assessment").waitFor({ state: "visible" });
     assert.equal(
       (await state()).assessment.find(

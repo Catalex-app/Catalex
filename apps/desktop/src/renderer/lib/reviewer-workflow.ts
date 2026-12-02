@@ -203,7 +203,11 @@ export function reviewStageStatus(
       : "empty";
   if (step === "assessment") {
     if (workflow.assessmentDone) return "done";
-    return workflow.assessment.length ? "inProgress" : "empty";
+    return workflow.assessment.some(
+      ({ value, rationale }) => value !== null || rationale.trim(),
+    )
+      ? "inProgress"
+      : "empty";
   }
   if (draft?.step === step && draft.dirty)
     return draft.text.trim() ? "inProgress" : "empty";

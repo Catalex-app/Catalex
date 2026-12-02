@@ -9,7 +9,6 @@ import {
   isListedPoint,
   isResolvedPoint,
   reviewStageStatus,
-  scaleIndex,
   scaleValueAt,
   scaleValueCount,
   type ReviewAction,
@@ -437,8 +436,9 @@ export function createReviewerWorkflowFixture({
           state.viewingPointId = null;
         break;
       }
-      case "configureAssessment":
+      case "configureAssessment": {
         requireUnlocked("assessment");
+        const previous = state.dimensions;
         if (
           JSON.stringify(state.dimensions) !== JSON.stringify(action.dimensions)
         )
@@ -452,15 +452,15 @@ export function createReviewerWorkflowFixture({
             const dim = state.dimensions.find(
               (item) => item.id === score.dimensionId,
             )!;
-            return {
-              ...score,
-              value:
-                score.value !== null && scaleIndex(dim, score.value) >= 0
-                  ? score.value
-                  : null,
-            };
+            const old = previous.find(({ id }) => id === dim.id);
+            const sameGrid =
+              old?.min === dim.min &&
+              old.max === dim.max &&
+              old.step === dim.step;
+            return { ...score, value: sameGrid ? score.value : null };
           });
         break;
+      }
       case "setAssessment":
         requireUnlocked("assessment");
         state.assessmentDone = false;

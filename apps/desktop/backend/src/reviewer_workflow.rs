@@ -1489,10 +1489,10 @@ impl Workflow {
                         .iter()
                         .find(|dim| dim.id == score.dimension_id)
                     {
-                        if score
-                            .value
-                            .is_some_and(|value| !dim.includes(value))
-                        {
+                        if !previous.iter().any(|old| {
+                            old.id == dim.id
+                                && (old.min, old.max, old.step) == (dim.min, dim.max, dim.step)
+                        }) {
                             // Keep the rationale while requiring a new human rating.
                             score.value = None;
                         }
@@ -2845,17 +2845,18 @@ mod tests {
             id: "overall".into(),
             label: "Recommendation".into(),
             min: 1.0,
-            max: 7.0,
+            max: 10.0,
             step: 1.0,
         }];
         apply(&app, &mut state, Action::ConfigureAssessment { dimensions });
+        assert_eq!(state.assessment[0].value, Some(6.0));
         assert!(update(
             &app,
             state.revision,
             Action::SetAssessment {
                 scores: vec![Score {
                     dimension_id: "overall".into(),
-                    value: Some(9.0),
+                    value: Some(11.0),
                     rationale: String::new()
                 }]
             }
@@ -2865,7 +2866,7 @@ mod tests {
             id: "overall".into(),
             label: "Recommendation".into(),
             min: 1.0,
-            max: 3.0,
+            max: 7.0,
             step: 1.0,
         }];
         let rationale = state.assessment[0].rationale.clone();
@@ -2879,7 +2880,7 @@ mod tests {
         let restored = load(&app).unwrap();
         assert_eq!(restored.assessment[0].value, None);
         assert_eq!(restored.assessment[0].rationale, rationale);
-        assert_eq!(restored.dimensions[0].max, 3.0);
+        assert_eq!(restored.dimensions[0].max, 7.0);
         assert!(!restored.completed(Step::Assessment).unwrap());
         assert!(update(
             &app,
