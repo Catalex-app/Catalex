@@ -1325,8 +1325,8 @@ function ReviewerScale({
           </div>
         ) : noteMode === "edit" ? (
           <div data-assessment-field className="relative rounded-panel after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border-ring focus-within:after:border">
-            <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Why this score?"
-              className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-foreground/10 shadow-none [box-shadow:none]! md:text-xs dark:bg-muted/60")}
+            <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Add justification"
+              className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-transparent starting:bg-muted shadow-none transition-colors duration-150 [box-shadow:none]! md:text-xs dark:bg-transparent dark:starting:bg-muted")}
               autoFocus value={note}
               onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
               onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
@@ -1341,7 +1341,7 @@ function ReviewerScale({
           </div>
         ) : (
           <button ref={noteMode === "focus" ? focusAssessmentControl : undefined} type="button" disabled={busy} onClick={() => setNoteMode("edit")}
-            className={cn(noteClass, "cursor-text bg-muted", !hasNote && "text-muted-foreground")}
+            className={cn(noteClass, "cursor-text bg-muted starting:bg-transparent transition-colors duration-150", !hasNote && "text-muted-foreground")}
           >
             {hasNote ? note : "Add justification"}
           </button>
