@@ -48,7 +48,6 @@ import {
   type ChatDisplayMode,
 } from "./agent-chat/agent-chat-drawer";
 import { LatexEditor } from "./workspace/editor/latex-editor";
-import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
 import {
   getCommentDraft,
   setCommentDraft,
@@ -72,7 +71,7 @@ import {
   type ReactNode,
 } from "react";
 import {
-  FileTextIcon,
+  FileSpreadsheetIcon,
   ListIcon,
   PanelRightIcon,
   Settings2Icon,
@@ -152,9 +151,9 @@ type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
 type ModeMotion = "idle" | "exit" | "panels" | "reveal" | "composer";
 
 const reviewerContentViews = [
-  { value: "paper", label: "Paper", icon: PdfFileIcon },
+  { value: "paper", label: "Paper", icon: FileSpreadsheetIcon },
   { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
-  { value: "review", label: "Review", icon: FileTextIcon },
+  { value: "review", label: "Review", icon: ListIcon },
 ] as const;
 type ReviewerContentView = (typeof reviewerContentViews)[number]["value"];
 const noReviewPaths: string[] = [];
