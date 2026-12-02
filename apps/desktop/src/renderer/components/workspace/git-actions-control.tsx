@@ -23,6 +23,10 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
+  DialogActions,
+  DialogSectionTitle,
+} from "@/components/ui/dialog-actions";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -53,6 +57,12 @@ import {
 } from "./git-command-disclosure";
 import { GitSetupDialog } from "./git-setup-dialog";
 import { GitHistoryDialog } from "./git-history-dialog";
+
+const stashActions = [
+  { value: "apply", label: "Apply stash", icon: ClipboardCheckIcon },
+  { value: "pop", label: "Pop stash", icon: Undo2Icon },
+  { value: "drop", label: "Drop stash", icon: Trash2Icon, destructive: true },
+] as const;
 
 function runRemoteGitAction(command: string, args: Record<string, unknown>) {
   assertGitReviewFinished();
@@ -3030,9 +3040,7 @@ export const GitActionsControl = memo(function GitActionsControl({
           <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <div className="font-semibold text-foreground text-sm">
-                  Stashes
-                </div>
+                <DialogSectionTitle>Stashes</DialogSectionTitle>
                 <button
                   type="button"
                   className="text-muted-foreground text-xs hover:text-foreground"
@@ -3084,7 +3092,7 @@ export const GitActionsControl = memo(function GitActionsControl({
             </div>
 
             <div className="space-y-1.5">
-              <div className="font-semibold text-foreground text-sm">Files</div>
+              <DialogSectionTitle>Files</DialogSectionTitle>
               <div className="app-scrollbar max-h-28 overflow-y-auto">
                 {isStashFilesLoading ? (
                   <div className="py-1.5 text-muted-foreground text-xs">
@@ -3112,62 +3120,12 @@ export const GitActionsControl = memo(function GitActionsControl({
             </div>
 
             <div className="space-y-1.5">
-              <div className="font-semibold text-foreground text-sm">
-                Action
-              </div>
-              <div className="overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted">
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between border-sidebar-border border-b py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35"
-                  onClick={() => setStashStep("apply")}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <ClipboardCheckIcon className="size-3.5 text-muted-foreground" />
-                    <span>Apply stash</span>
-                  </span>
-                  {stashStep === "apply" ? (
-                    <CheckIcon className="size-4 text-foreground" />
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between border-sidebar-border border-b py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35"
-                  onClick={() => setStashStep("pop")}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Undo2Icon className="size-3.5 text-muted-foreground" />
-                    <span>Pop stash</span>
-                  </span>
-                  {stashStep === "pop" ? (
-                    <CheckIcon className="size-4 text-foreground" />
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  className={cn(
-                    "flex w-full items-center justify-between py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35",
-                    stashStep === "drop"
-                      ? "text-destructive focus:text-destructive"
-                      : "text-foreground",
-                  )}
-                  onClick={() => setStashStep("drop")}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Trash2Icon
-                      className={cn(
-                        "size-3.5",
-                        stashStep === "drop"
-                          ? "text-destructive"
-                          : "text-muted-foreground",
-                      )}
-                    />
-                    <span>Drop stash</span>
-                  </span>
-                  {stashStep === "drop" ? (
-                    <CheckIcon className="size-4 text-foreground" />
-                  ) : null}
-                </button>
-              </div>
+              <DialogSectionTitle>Action</DialogSectionTitle>
+              <DialogActions
+                actions={stashActions}
+                selected={stashStep}
+                onSelect={setStashStep}
+              />
               <GitCommandDisclosure
                 commands={stashCommands}
                 expanded={showGitCommand}

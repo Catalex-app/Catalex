@@ -27,6 +27,7 @@ import {
 } from "./sidebar-layout";
 export { CollapsibleSectionBody } from "./sidebar-layout";
 import {
+  SidebarSectionAction,
   SidebarSectionBody,
   SidebarSectionHeader,
   SidebarRow,
@@ -2751,10 +2752,8 @@ export function EditableSidebarFiles({
           actions={
             <>
               <Hint content="Refresh">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-5"
+                <SidebarSectionAction
+                  icon={RefreshCwIcon}
                   aria-label="Refresh"
                   onClick={async () => {
                     const root = commentScope ?? projectRoot;
@@ -2765,21 +2764,12 @@ export function EditableSidebarFiles({
                       }),
                     );
                   }}
-                >
-                  <RefreshCwIcon className="size-3" />
-                </Button>
+                />
               </Hint>
               <DropdownMenu>
                 <Hint content="Add">
                   <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-5"
-                      aria-label="Add"
-                    >
-                      <PlusIcon className="size-3" />
-                    </Button>
+                    <SidebarSectionAction icon={PlusIcon} aria-label="Add" />
                   </DropdownMenuTrigger>
                 </Hint>
                 <DropdownMenuContent align="end">

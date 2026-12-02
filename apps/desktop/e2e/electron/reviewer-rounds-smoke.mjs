@@ -41,7 +41,7 @@ const rpc = async (command, args = {}) => {
 };
 const button = (name) => page.getByRole("button", { name, exact: true });
 const dialog = (name) => page.getByRole("dialog", { name, exact: true });
-const manager = () => dialog("Review rounds");
+const manager = () => dialog("Manage review rounds");
 const row = (name) => manager().getByRole("checkbox", { name, exact: true });
 const workflow = () => rpc("reviewer_workflow_load");
 const review = async () =>
@@ -81,10 +81,8 @@ async function create(name, carry) {
   const form = dialog("New review round");
   await form.getByLabel("Name").fill(name);
   if (!carry) {
-    await form
-      .getByRole("checkbox", { name: "Carry over reviewed files" })
-      .uncheck();
-    await form.getByRole("checkbox", { name: "Carry over scales" }).uncheck();
+    await form.getByRole("checkbox", { name: "Reviewed files" }).uncheck();
+    await form.getByRole("checkbox", { name: "Scales" }).uncheck();
   }
   await button("Create").click();
   await expect(form).toBeHidden();
@@ -263,6 +261,7 @@ try {
     });
   });
   await button("Export").click();
+  await button("Continue").click();
   await expect
     .poll(() =>
       fs.readFile(path.join(source, "review.md"), "utf8").catch(() => ""),
@@ -287,6 +286,7 @@ try {
   await button("Review rounds").click();
   await row(first.name).check();
   await button("Open").click();
+  await button("Continue").click();
   await expect(manager()).toBeHidden();
   await waitForRound(first.name);
   assert.deepEqual(await workflow(), original);
@@ -294,11 +294,12 @@ try {
   await button("Review rounds").click();
   await row("Carried").check();
   await button("Rename").click();
-  await dialog("Rename review round").getByLabel("Name").fill("Second round");
-  await button("Save name").click();
+  await manager().getByLabel("Name").fill("Second round");
+  await button("Continue").click();
   await expect(row("Second round")).toBeVisible();
   await row("Empty").check();
   await button("Delete").click();
+  await button("Continue").click();
   await button("Delete rounds").click();
   await expect(manager().getByRole("checkbox")).toHaveCount(1);
   await button("Close").click();

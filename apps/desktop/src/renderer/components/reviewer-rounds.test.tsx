@@ -84,13 +84,22 @@ it("blocks round changes while busy and confirms deletion of two inactive rounds
   await choose("a");
   expect(button("Open").disabled).toBe(true);
   expect(button("Delete").disabled).toBe(true);
+  expect(button("Continue").disabled).toBe(true);
   await render();
   await choose("b");
   expect(button("Delete").disabled).toBe(true);
+  await choose("a");
+  expect(button("Open").disabled).toBe(true);
+  expect(button("Export").disabled).toBe(true);
+  expect(button("Rename").disabled).toBe(false);
+  await choose("a");
   await choose("b");
   await choose("c");
   expect(button("Rename").disabled).toBe(true);
   await click("Delete");
+  expect(button("Delete").getAttribute("aria-pressed")).toBe("true");
+  expect(call).toHaveBeenCalledTimes(1);
+  await click("Continue");
   expect(document.body.textContent).toContain(
     "Permanently delete the selected rounds (2)?",
   );

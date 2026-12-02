@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
 import {
@@ -8,7 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { Slot } from "radix-ui";
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 
 // Rows supply the 8px inner gutter, aligned with section header controls.
@@ -81,6 +86,17 @@ export function SidebarRowIcon({
       )}
       {...props}
     />
+  );
+}
+
+export function SidebarSectionAction({
+  icon: Icon,
+  ...props
+}: ComponentProps<"button"> & { icon: LucideIcon }) {
+  return (
+    <Button {...props} variant="ghost" size="icon" className="size-5">
+      <Icon className="size-3" />
+    </Button>
   );
 }
 

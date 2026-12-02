@@ -17,7 +17,7 @@ for (const theme of ["light", "dark"]) {
     const dialog = (name: string) => page.getByRole("dialog", { name });
     const shot = (name: string) =>
       page.screenshot({
-        path: `../../output/worker-reports/488/${theme}-${name}.png`,
+        path: `../../output/worker-reports/488-b/${theme}-${name}.png`,
         animations: "disabled",
       });
     await expect(button("Review rounds")).toBeVisible();
@@ -36,9 +36,10 @@ for (const theme of ["light", "dark"]) {
     await button("New review round").click();
     const create = dialog("New review round");
     const files = create.getByRole("checkbox", {
-      name: "Carry over reviewed files",
+      name: "Reviewed files",
     });
-    const scales = create.getByRole("checkbox", { name: "Carry over scales" });
+    const scales = create.getByRole("checkbox", { name: "Scales" });
+    await expect(create.getByText("Carry over", { exact: true })).toBeVisible();
     await expect(files).toBeChecked();
     await expect(scales).toBeChecked();
     await shot("new-round");
@@ -52,12 +53,15 @@ for (const theme of ["light", "dark"]) {
     ).toBeVisible();
     await expect(stageStatus(page)).toHaveText("Not started");
     await button("Review rounds").click();
-    const manager = dialog("Review rounds");
+    const manager = dialog("Manage review rounds");
     await expect(manager.getByText(/6 of 7 done/)).toBeVisible();
     await manager.getByRole("checkbox", { name: "Initial review" }).check();
     await expect(renderedPage).toBeVisible();
-    await shot("rounds");
     await button("Export").click();
+    await expect(button("Export")).toHaveAttribute("aria-pressed", "true");
+    await page.mouse.move(0, 0);
+    await shot("manage");
+    await button("Continue").click();
     await expect
       .poll(() =>
         page.evaluate(
@@ -78,6 +82,7 @@ for (const theme of ["light", "dark"]) {
     await button("Review rounds").click();
     await manager.getByRole("checkbox", { name: "Initial review" }).check();
     await button("Open").click();
+    await button("Continue").click();
     await expect(manager).toBeHidden();
     await expect(
       page.getByRole("textbox", { name: "Review point" }),
@@ -85,13 +90,14 @@ for (const theme of ["light", "dark"]) {
     await button("Review rounds").click();
     await manager.getByRole("checkbox", { name: "Carry over" }).check();
     await button("Rename").click();
-    await dialog("Rename review round").getByLabel("Name").fill("Second round");
-    await button("Save name").click();
+    await manager.getByLabel("Name").fill("Second round");
+    await button("Continue").click();
     await expect(
       manager.getByText("Second round", { exact: true }),
     ).toBeVisible();
     await manager.getByRole("checkbox", { name: "Empty round" }).check();
     await button("Delete").click();
+    await button("Continue").click();
     await button("Delete rounds").click();
     await expect(manager.getByRole("checkbox")).toHaveCount(1);
     await expect(
