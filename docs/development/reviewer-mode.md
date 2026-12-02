@@ -408,8 +408,9 @@ justification or **Add justification** to edit it in place. Scores and notes
 autosave. Clicking outside the note or pressing Escape saves it and ends editing.
 Use **Edit scales** in the header to rename scales, change bounds or steps,
 and drag handles to reorder. Click the trash icon, then **Delete** to remove
-a scale. **Add scale** starts a 1–5 scale with step 1. **Done** saves the draft.
-Escape cancels a confirmation or discards the draft. Leaving Assessment discards it.
+a scale. **Add scale** at the bottom of the list starts a 1–5 scale with step 1.
+**Save** applies the draft. **Cancel**, Escape, or leaving Assessment discards it.
+Escape dismisses a pending delete confirmation first.
 Bounds and step changes clear scores and keep justifications. Renames and moves
 keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a

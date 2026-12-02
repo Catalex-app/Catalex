@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
-async function editorSurface(scope: Locator) {
+async function editorSurface(scope: Locator, showMinimap = true) {
   const editor = scope.locator(".cm-editor");
   await expect(editor.locator(".cm-lineNumbers")).toBeVisible();
   await expect(
@@ -9,7 +9,9 @@ async function editorSurface(scope: Locator) {
       .locator(".cm-lineNumbers .cm-gutterElement")
       .filter({ hasText: /^1$/ }),
   ).toBeVisible();
-  await expect(scope.locator("[data-editor-minimap]")).toBeVisible();
+  const minimap = scope.locator("[data-editor-minimap]");
+  if (showMinimap) await expect(minimap).toBeVisible();
+  else await expect(minimap).toHaveCount(0);
   return editor;
 }
 
@@ -26,11 +28,6 @@ function styles(editor: Locator) {
     );
     const activeLine = getComputedStyle(root.querySelector(".cm-activeLine")!);
     const scrollbar = getComputedStyle(root.querySelector(".cm-scroller")!);
-    const minimap = getComputedStyle(
-      root
-        .closest("[data-workspace-panel-screen]")!
-        .querySelector("[data-editor-minimap]")!,
-    );
     return {
       background: surface.backgroundColor,
       panelBackground: panel.backgroundColor,
@@ -43,7 +40,6 @@ function styles(editor: Locator) {
       lineNumberPadding: lineNumber.padding,
       activeLineBackground: activeLine.backgroundColor,
       scrollbarWidth: scrollbar.scrollbarWidth,
-      minimapBackground: minimap.backgroundColor,
     };
   });
 }
@@ -303,9 +299,10 @@ for (const theme of ["modern", "classic"]) {
           "See the [supporting notes](notes.md) for the experimental details.",
         ].join("\n"),
       );
-      const guidedEditor = await editorSurface(editorCard);
-      const compare = (target: Locator) =>
-        expect.poll(() => styles(target)).toEqual(authorStyles);
+      const guidedEditor = await editorSurface(editorCard, false);
+      const guidedStyles = { ...authorStyles, scrollbarWidth: "thin" };
+      const compare = (target: Locator, expected = guidedStyles) =>
+        expect.poll(() => styles(target)).toEqual(expected);
       await compare(guidedEditor);
       await compareHeader(editorCard, guidedEditor, authorHeader);
       const guidedGutter = await gutterSpacing(guidedEditor);
@@ -325,19 +322,16 @@ for (const theme of ["modern", "classic"]) {
           .first(),
       ).toBeVisible();
 
-      const minimap = editorCard.locator("[data-editor-minimap]");
       const drawer = editorCard.locator("[data-chat-drawer-panel]");
       await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
       await drawer.getByRole("button", { name: "Toggle drawer" }).click();
       await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
       await expect(async () => {
-        const [map, chat, card, scroll] = await Promise.all([
-          minimap.boundingBox(),
+        const [chat, card, scroll] = await Promise.all([
           drawer.boundingBox(),
           editorCard.boundingBox(),
           guidedEditor.locator(".cm-scroller").boundingBox(),
         ]);
-        expect(map!.y + map!.height).toBeLessThan(chat!.y);
         expect(chat!.y + chat!.height).toBeLessThan(card!.y + card!.height);
         expect(chat!.x + chat!.width).toBeLessThan(card!.x + card!.width);
         expect(chat!.y + chat!.height).toBeLessThan(scroll!.y + scroll!.height);
@@ -347,10 +341,6 @@ for (const theme of ["modern", "classic"]) {
       expect(await findBarMetrics(editorCard)).toBeCloseTo(authorFindHeight, 2);
       expect(
         (await guidedFind.boundingBox())!.y + authorFindHeight,
-      ).toBeLessThan((await minimap.boundingBox())!.y);
-      expect(
-        (await minimap.boundingBox())!.y +
-          (await minimap.boundingBox())!.height,
       ).toBeLessThan((await drawer.boundingBox())!.y);
       await capture(page, "guided-find");
 
@@ -373,7 +363,7 @@ for (const theme of ["modern", "classic"]) {
 
       await step.getByRole("button", { name: /^Review$/ }).click();
       const output = page.locator('[data-review-card="output"]');
-      const outputEditor = await editorSurface(output);
+      const outputEditor = await editorSurface(output, false);
       await compare(outputEditor);
       await compareHeader(output, outputEditor, authorHeader);
       await capture(page, "guided-output");
@@ -387,7 +377,7 @@ for (const theme of ["modern", "classic"]) {
       await expect(
         editorCard.getByRole("button", { name: "Reject All" }),
       ).toBeVisible();
-      const diff = await editorSurface(editorCard);
+      const diff = await editorSurface(editorCard, false);
       expect(await acceptanceRow(editorCard)).toEqual(authorRow);
       await expect(formattingControl(editorCard)).toBeDisabled();
       await expect(
@@ -427,7 +417,7 @@ for (const theme of ["modern", "classic"]) {
           "contenteditable",
           "true",
         );
-        await compare(freeformEditor);
+        await compare(freeformEditor, authorStyles);
       }
     });
   }

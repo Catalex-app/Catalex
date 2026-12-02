@@ -937,6 +937,7 @@ export function ReviewerWorkflowPanel({
     >
       <MarkdownEditor
         key={controller.documentKey}
+        hideMinimap
         ariaLabel="Review point"
         overlayInset={showDrawer ? drawerInset : 0}
         onSelectionChange={
@@ -1103,7 +1104,7 @@ function ReviewerAssessment({
     setFresh(id);
     setDraft([...scales, { id, label: "New scale", min: 1, max: 5, step: 1 }]);
   };
-  const done = () => {
+  const save = () => {
     if (!draft || busy || draft.some((scale) => !scaleValueCount(scale)))
       return;
     fail(controller, async () => {
@@ -1123,25 +1124,24 @@ function ReviewerAssessment({
       className="flex min-h-0 flex-1 flex-col"
       data-review-assessment
     >
-      <WorkspacePanelHeader className="gap-2 px-3 [&>[data-panel-header-space]]:w-8"
-        trailingContent={
+      <WorkspacePanelHeader className={cn("gap-2 px-3", editing ? "[&>[data-panel-header-space]]:w-2" : "[&>[data-panel-header-space]]:w-8")}
+        trailingContent={editing ? (
           <>
-            <Hint content="Add scale">
-              <Button type="button" variant="ghost" size="icon-xs" aria-label="Add scale"
-                className={assessmentIconButton} disabled={busy || scales.length >= 20} onClick={add}
-              >
-                <PlusIcon className="size-3.5" />
-              </Button>
-            </Hint>
-            <Hint content={editing ? null : "Edit scales"}>
-              <Button type="button" variant={editing ? "default" : "ghost"} size={editing ? "xs" : "icon-xs"}
-                aria-label={editing ? undefined : "Edit scales"} disabled={busy}
-                className={editing ? "focus-visible:ring-1 focus-visible:ring-ring" : assessmentIconButton}
-                onClick={editing ? done : () => { setFresh(""); setDraft([...dimensions]); }}
-              >{editing ? "Done" : <PencilIcon className="size-3.5" />}</Button>
-            </Hint>
+            <Button type="button" variant="ghost" size="xs" className={assessmentIconButton}
+              disabled={busy} onClick={() => setDraft(null)}
+            >Cancel</Button>
+            <Button type="button" size="xs" className="focus-visible:ring-1 focus-visible:ring-ring"
+              disabled={busy} onClick={save}
+            >Save</Button>
           </>
-        }
+        ) : (
+          <Hint content="Edit scales">
+            <Button type="button" variant="ghost" size="icon-xs" aria-label="Edit scales"
+              className={assessmentIconButton} disabled={busy}
+              onClick={() => { setFresh(""); setDraft([...dimensions]); }}
+            ><PencilIcon className="size-3.5" /></Button>
+          </Hint>
+        )}
       >
         <span className={WORKSPACE_TITLE_CLASS_NAME}>Assessment</span>
       </WorkspacePanelHeader>
@@ -1152,7 +1152,7 @@ function ReviewerAssessment({
         }}
       >
         <Sortable.SortableContext items={ids} strategy={Sortable.verticalListSortingStrategy}>
-          <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+          <div data-review-scale-list className="app-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
             {scales.map((dimension) => (
               <ReviewerScale key={`${editing}-${dimension.id}`} {...{ controller, dimension, busy }}
                 fresh={fresh === dimension.id}
@@ -1160,6 +1160,14 @@ function ReviewerAssessment({
                 onRemove={draft && draft.length > 1 ? () => setDraft(draft.filter(({ id }) => id !== dimension.id)) : undefined}
               />
             ))}
+            {editing && (
+              <Button type="button" variant="ghost" size="sm"
+                className={cn(assessmentIconButton, "h-12 rounded-lg border border-border/70 border-dashed hover:border-muted-foreground/60 hover:bg-transparent dark:hover:bg-transparent")}
+                disabled={busy || scales.length >= 20} onClick={add}
+              >
+                <PlusIcon className="size-3.5" /> Add scale
+              </Button>
+            )}
           </div>
         </Sortable.SortableContext>
       </Dnd.DndContext>
@@ -1227,16 +1235,16 @@ function ReviewerScale({
   return (
     <div role="group" aria-label={scale.label} ref={sortable.setNodeRef}
       style={{ transform: CSS.Translate.toString(sortable.transform), transition: sortable.transition }}
-      className={cn("min-w-0 shrink-0 rounded-lg border border-border/70 p-2", draft && "border-muted-foreground/50", sortable.isDragging && "relative z-10 bg-background shadow-sm ring-1 ring-ring")}
+      className={cn("min-w-0 shrink-0 space-y-1 rounded-lg bg-muted p-2", sortable.isDragging && "relative z-10 shadow-sm")}
     >
       <div className="flex items-center gap-1.5">
         {draft ? <>
           <Button ref={sortable.setActivatorNodeRef} type="button" variant="ghost" size="icon-xs"
             {...sortable.attributes} {...sortable.listeners} aria-label={`Move ${scale.label}`} disabled={busy}
-            className={cn(assessmentIconButton, "cursor-grab touch-none active:cursor-grabbing")}
+            className={cn(assessmentIconButton, "-ml-2 cursor-grab touch-none active:cursor-grabbing")}
           ><GripVerticalIcon /></Button>
           <Input aria-label="Scale name" autoFocus={fresh} value={scale.label} disabled={busy}
-            className="h-6 min-w-0 bg-muted px-2 font-medium"
+            className="h-6 min-w-0 border-0 bg-background px-2 font-medium shadow-none dark:bg-background"
             onFocus={fresh ? ({ currentTarget }) => {
               currentTarget.closest('[role="group"]')?.scrollIntoView({ block: "nearest" });
               currentTarget.select();
@@ -1257,14 +1265,14 @@ function ReviewerScale({
               setConfirm(false);
             }}
           >{confirm ? "Delete" : <Trash2Icon />}</Button>
-        </> : <div className="min-w-0 flex-1 truncate pl-1 font-medium text-sm">{scale.label}</div>}
+        </> : <div className="min-w-0 flex-1 truncate font-medium text-sm">{scale.label}</div>}
       </div>
       <div className="space-y-1">
         <div className="flex items-start gap-3 text-muted-foreground text-xs tabular-nums">
           <div className="min-w-0 flex-1">
             <div data-scale-track className="relative flex h-6 items-center rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring">
               {count > 20 ? (
-                <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/10">
+                <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/15">
                   <span className="absolute inset-y-0 rounded-full bg-muted-foreground" style={{ width: fill(draft ? -1 : hover) }} />
                   <span className="absolute inset-y-0 rounded-full bg-foreground" style={{ width: fill(chosen) }} />
                 </div>
@@ -1272,7 +1280,7 @@ function ReviewerScale({
                 <div className="flex h-2 w-full gap-0.5">
                   {Array.from({ length: count }, (_, index) => (
                     <span key={index} data-picked={index <= chosen} data-preview={!draft && index > chosen && index <= hover}
-                      className="min-w-0 flex-1 rounded-full bg-foreground/10 data-[picked=true]:bg-foreground data-[preview=true]:bg-muted-foreground"
+                      className="min-w-0 flex-1 rounded-full bg-foreground/15 data-[picked=true]:bg-foreground data-[preview=true]:bg-muted-foreground"
                     />
                   ))}
                 </div>
@@ -1293,7 +1301,6 @@ function ReviewerScale({
                 }}
               />}
             </div>
-            {draft && count > 0 && <div className="flex justify-between gap-2"><span className="truncate">{scale.min}</span><span className="truncate">{highest}</span></div>}
           </div>
           <div className={cn("min-w-12 max-w-[45%] truncate text-right leading-6", !draft && hover < 0 && "font-semibold text-foreground")}>
             {draft ? (count ? `${count} values` : "Check the numbers") : display(hover >= 0 ? hover : chosen)}
@@ -1302,10 +1309,10 @@ function ReviewerScale({
         {draft ? (
           <div className="grid grid-cols-3 gap-1.5">
             {([["min", "From"], ["max", "To"], ["step", "Step"]] as const).map(([field, label]) => (
-              <label key={field} htmlFor={`${scale.id}-${field}`} className="flex min-w-0 items-center gap-1.5 rounded-md bg-muted px-1.5 text-muted-foreground text-xs">
+              <label key={field} htmlFor={`${scale.id}-${field}`} className="flex min-w-0 items-center gap-1.5 rounded-md bg-background px-1.5 text-muted-foreground text-xs">
                 {label}
                 <Input id={`${scale.id}-${field}`} type="number" step="any" inputMode="decimal"
-                  className="h-7 border-transparent px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+                  className="h-7 border-0 px-0.5 text-right font-medium text-foreground text-xs shadow-none [appearance:textfield] dark:bg-transparent [&::-webkit-inner-spin-button]:appearance-none"
                   value={Number.isNaN(scale[field]) ? "" : scale[field]} disabled={busy}
                   onChange={(event) => onEdit({ ...scale, [field]: event.target.valueAsNumber })}
                 />
@@ -1314,7 +1321,7 @@ function ReviewerScale({
           </div>
         ) : editingNote ? (
           <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Why this score?"
-            className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-foreground/10 shadow-none outline-none! md:text-xs dark:bg-muted/60 focus-visible:[box-shadow:none]")}
+            className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-background/60 shadow-none md:text-xs dark:bg-background/60")}
             autoFocus value={note}
             onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
             onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
@@ -1327,7 +1334,7 @@ function ReviewerScale({
           />
         ) : (
           <button type="button" disabled={busy} onClick={() => setEditingNote(true)}
-            className={cn(noteClass, "cursor-text bg-muted focus-visible:outline-1 focus-visible:outline-ring", !hasNote && "text-muted-foreground")}
+            className={cn(noteClass, "cursor-text bg-background focus-visible:outline-1 focus-visible:outline-ring", !hasNote && "text-muted-foreground")}
           >
             {hasNote ? note : "Add justification"}
           </button>
@@ -1370,6 +1377,7 @@ function ReviewerOutputs({
       )}
       <MarkdownEditor
         key={kind}
+        hideMinimap
         trailingContent={
           <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
             <Hint

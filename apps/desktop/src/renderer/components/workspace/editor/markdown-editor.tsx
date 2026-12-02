@@ -71,6 +71,7 @@ interface MarkdownEditorProps {
   trailingContent?: ReactNode;
   placeholder?: string;
   overlayInset?: number;
+  hideMinimap?: boolean;
   review?: {
     id: string;
     filename: string;
@@ -93,6 +94,7 @@ export function MarkdownEditor({
   trailingContent,
   placeholder,
   overlayInset = 0,
+  hideMinimap,
   onSelectionChange,
   revealRange,
   review,
@@ -406,6 +408,7 @@ export function MarkdownEditor({
         <EditorTextHost
           hostRef={containerRef}
           minimap={
+            !hideMinimap &&
             view && (
               <div
                 className="pointer-events-none absolute inset-x-0 top-0 [&_[data-editor-minimap]]:pointer-events-auto"
