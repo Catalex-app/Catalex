@@ -27,7 +27,8 @@ import {
   type ChatDrawerController,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   CheckIcon,
   CircleCheckIcon,
@@ -1072,6 +1073,10 @@ function ReviewerAssessment({
   const [editing, setEditing] = useState(false);
   const [openNotes, setOpenNotes] = useState<string[]>([]);
   const busy = controller.acting || !!controller.running;
+  const assessmentId = useId();
+  const orderedDimensions = [...workflow.dimensions].sort(
+    (a, b) => Number(a.id === "overall") - Number(b.id === "overall"),
+  );
   return (
     <Dialog
       open={editing}
@@ -1090,29 +1095,41 @@ function ReviewerAssessment({
           actionsLabel="Assessment"
           trailingContent={
             <DialogTrigger asChild>
-              <Button variant="secondary" size="sm" disabled={busy}>
+              <Button variant="ghost" size="sm" disabled={busy}>
                 Edit scales
               </Button>
             </DialogTrigger>
           }
         />
-        <div className="app-scrollbar min-h-0 divide-y overflow-y-auto px-4">
-          {workflow.dimensions.map((dimension) => {
+        <div className="app-scrollbar min-h-0 overflow-y-auto px-4 pb-4">
+          {orderedDimensions.map((dimension) => {
+            const verdict = dimension.id === "overall";
+            const noteId = `${assessmentId}-${dimension.id}`;
             const score = workflow.assessment.find(
               (item) => item.dimensionId === dimension.id,
             );
+            const selected = score?.value;
             const values = Array.from(
               { length: dimension.max - dimension.min + 1 },
               (_, index) => index + dimension.min,
             );
             const noteOpened = openNotes.includes(dimension.id);
+            const showNote = noteOpened || !!score?.rationale;
             const openNote = () => {
               if (!noteOpened) setOpenNotes([...openNotes, dimension.id]);
             };
             return (
-              <div className="space-y-2 py-4" key={dimension.id}>
-                <div className="flex items-start gap-3">
-                  <div className="min-w-24 flex-1 break-words">
+              <div
+                className={cn(
+                  "space-y-2",
+                  verdict
+                    ? "mt-2 rounded-lg bg-muted p-3"
+                    : "border-b py-2 last:border-b-0",
+                )}
+                key={dimension.id}
+              >
+                <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto_auto] items-center gap-x-2">
+                  <div className={cn("break-words", verdict && "col-span-2")}>
                     <div className="font-medium text-sm">{dimension.label}</div>
                     {dimension.description && (
                       <p className="text-muted-foreground text-xs">
@@ -1121,35 +1138,82 @@ function ReviewerAssessment({
                     )}
                   </div>
                   <div
-                    role="group"
+                    role="radiogroup"
                     aria-label={`${dimension.label} score`}
-                    className="flex w-[70%] max-w-[22rem] flex-wrap justify-end gap-0.5"
+                    className={cn(
+                      "flex w-full justify-self-end",
+                      verdict && "col-span-full row-start-2 mt-2",
+                    )}
+                    style={{
+                      columnGap: `min(3px, ${40 / values.length}%)`,
+                      maxWidth: verdict ? undefined : values.length * 25 - 3,
+                    }}
                   >
                     {values.map((value) => (
-                      <Button
+                      <input
                         key={value}
-                        variant="ghost"
-                        size="sm"
+                        type="radio"
+                        name={noteId}
+                        aria-label={String(value)}
                         disabled={busy}
-                        aria-pressed={score?.value === value}
+                        checked={selected === value}
                         className={cn(
-                          "h-8 min-w-8 border px-2",
-                          score?.value === value &&
-                            "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground",
+                          "flex h-7 min-w-0 flex-1 cursor-pointer appearance-none items-center rounded-sm after:block after:h-2 after:w-full after:rounded-full after:bg-current focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 disabled:cursor-default",
+                          verdict && "after:h-2.5",
+                          selected != null && value <= selected
+                            ? "text-foreground"
+                            : "text-foreground/10 enabled:hover:text-muted-foreground [&:enabled:has(~input:hover)]:text-muted-foreground",
                         )}
-                        onClick={() =>
-                          controller.setScore(dimension.id, {
-                            value: score?.value === value ? null : value,
-                          })
+                        onChange={() =>
+                          controller.setScore(dimension.id, { value })
                         }
-                      >
-                        {value}
-                      </Button>
+                        onClick={() => {
+                          if (selected === value)
+                            controller.setScore(dimension.id, { value: null });
+                        }}
+                      />
                     ))}
                   </div>
+                  <div
+                    className={cn(
+                      "col-start-3 row-start-1 whitespace-nowrap text-right text-muted-foreground tabular-nums",
+                      verdict ? "text-2xl" : "min-w-12 text-sm",
+                    )}
+                  >
+                    {selected == null ? (
+                      "–"
+                    ) : (
+                      <>
+                        <strong className="text-foreground">{selected}</strong>
+                        <small className="text-xs">{` / ${dimension.max}`}</small>
+                      </>
+                    )}
+                  </div>
+                  <Hint content="Add note">
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className={cn(
+                        "col-start-4 row-start-1",
+                        !score?.rationale && "text-muted-foreground",
+                      )}
+                      aria-label={`Add note for ${dimension.label}`}
+                      aria-expanded={showNote}
+                      aria-controls={showNote ? noteId : undefined}
+                      disabled={busy}
+                      onClick={({ currentTarget }) => {
+                        openNote();
+                        const { ownerDocument } = currentTarget;
+                        ownerDocument.getElementById(noteId)?.focus();
+                      }}
+                    >
+                      <MessageSquareTextIcon />
+                    </Button>
+                  </Hint>
                 </div>
-                {noteOpened || score?.rationale ? (
+                {showNote && (
                   <Textarea
+                    id={noteId}
                     autoFocus={noteOpened}
                     onFocus={openNote}
                     aria-label={`${dimension.label} note`}
@@ -1163,17 +1227,6 @@ function ReviewerAssessment({
                       })
                     }
                   />
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    className="-ml-2 text-muted-foreground"
-                    aria-label={`Add note for ${dimension.label}`}
-                    disabled={busy}
-                    onClick={openNote}
-                  >
-                    Add note
-                  </Button>
                 )}
               </div>
             );

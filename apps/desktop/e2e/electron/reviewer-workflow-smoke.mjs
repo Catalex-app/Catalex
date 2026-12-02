@@ -1203,8 +1203,11 @@ try {
     );
     for (const dimension of (await state()).dimensions) {
       await reviewer
-        .getByRole("group", { name: `${dimension.label} score`, exact: true })
-        .getByRole("button", { name: "3", exact: true })
+        .getByRole("radiogroup", {
+          name: `${dimension.label} score`,
+          exact: true,
+        })
+        .getByRole("radio", { name: "3", exact: true })
         .click();
       await button(`Add note for ${dimension.label}`).click();
       await reviewer
@@ -1265,8 +1268,11 @@ try {
       "In progress",
     );
     await reviewer
-      .getByRole("group", { name: "Overall Assessment score", exact: true })
-      .getByRole("button", { name: "2", exact: true })
+      .getByRole("radiogroup", {
+        name: "Overall Assessment score",
+        exact: true,
+      })
+      .getByRole("radio", { name: "2", exact: true })
       .click();
     await openStage("review", "Review");
     await button("Generate review").click();

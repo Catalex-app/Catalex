@@ -1884,19 +1884,22 @@ for (const theme of ["light", "dark"] as const) {
     const status = stageStatus(page);
     const title = page.locator("[data-review-stage-title]");
     const score = (label: string) =>
-      card.getByRole("group", { name: `${label} score`, exact: true });
+      card.getByRole("radiogroup", { name: `${label} score`, exact: true });
     const rating = (value: string) =>
-      score("Overall Assessment").getByRole("button", {
+      score("Overall Assessment").getByRole("radio", {
         name: value,
         exact: true,
       });
     const note = card.getByRole("textbox", { name: "Overall Assessment note" });
+    const addNote = card.getByRole("button", {
+      name: "Add note for Overall Assessment",
+    });
     const editScales = card.getByRole("button", { name: "Edit scales" });
     const dialog = page.getByRole("dialog", { name: "Edit scales" });
     const button = (name: string) =>
       dialog.getByRole("button", { name, exact: true });
     const path = (name: string) =>
-      `../../output/worker-reports/480/${name}-${theme}.png`;
+      `../../output/worker-reports/480-b/${name}-${theme}.png`;
     const shot = async (name: string) => {
       await page.mouse.move(1, 1);
       await page.screenshot({ path: path(name), animations: "disabled" });
@@ -1940,14 +1943,26 @@ for (const theme of ["light", "dark"] as const) {
       }),
     ).toHaveCount(0);
     await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
-    await expect(card.getByRole("group", { name: / score$/ })).toHaveCount(5);
+    const tracks = card.getByRole("radiogroup");
+    await expect(tracks).toHaveCount(5);
+    expect(
+      await tracks.evaluateAll((groups) =>
+        groups.map((group) => group.ariaLabel),
+      ),
+    ).toEqual([
+      "Confidence score",
+      "Novelty score",
+      "Soundness score",
+      "Clarity score",
+      "Overall Assessment score",
+    ]);
     await expect(status).toHaveText("Not started");
     await expect(status).toHaveJSProperty("tagName", "SPAN");
     await expect(note).toHaveCount(0);
+    await expect(addNote).toHaveClass(/text-muted-foreground/);
+    await expect(card.getByText("–", { exact: true })).toHaveCount(5);
 
-    await card
-      .getByRole("button", { name: "Add note for Overall Assessment" })
-      .click();
+    await addNote.click();
     await expect(note).toBeFocused();
     const comment =
       "A promising contribution with room for a broader evaluation.";
@@ -1959,19 +1974,40 @@ for (const theme of ["light", "dark"] as const) {
       .toEqual([{ dimensionId: "overall", value: null, rationale: comment }]);
     await page.reload();
     await expect(note).toHaveValue(comment);
+    await expect(addNote).toHaveAttribute("aria-expanded", "true");
+    await expect(addNote).not.toHaveClass(/text-muted-foreground/);
     await note.fill("");
     await expect(note).toBeFocused();
     await note.fill(comment);
     await rating("7").click();
-    await expect(rating("7")).toHaveAttribute("aria-pressed", "true");
+    await expect(rating("7")).toBeChecked();
+    await expect(card.getByText("7 / 10", { exact: true })).toHaveCount(1);
     await rating("7").click();
-    await expect(rating("7")).toHaveAttribute("aria-pressed", "false");
+    await expect(rating("7")).not.toBeChecked();
     await expect
       .poll(async () => (await inspect()).workflow.assessment[0].value)
       .toBeNull();
     await rating("7").click();
-    await score("Confidence")
-      .getByRole("button", { name: "4", exact: true })
+    const confidence = score("Confidence").getByRole("radio");
+    const idleColor = await confidence
+      .first()
+      .evaluate((input) => getComputedStyle(input).color);
+    await confidence.nth(2).hover();
+    await expect(confidence.first()).not.toHaveCSS("color", idleColor);
+    await expect(confidence.nth(3)).toHaveCSS("color", idleColor);
+    await expect(confidence.nth(2)).not.toBeChecked();
+    await editScales.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(confidence.first()).toBeFocused();
+    await expect(confidence.first()).toHaveCSS("outline-style", "solid");
+    await page.keyboard.press("ArrowLeft");
+    await expect(confidence.last()).toBeFocused();
+    await expect(confidence.last()).toBeChecked();
+    await page.keyboard.press("ArrowLeft");
+    await expect(confidence.nth(3)).toBeChecked();
+    await score("Novelty")
+      .getByRole("radio", { name: "3", exact: true })
       .click();
     await expect(
       page.locator("canvas[data-pdf-rendered-scale]").first(),
@@ -1980,7 +2016,6 @@ for (const theme of ["light", "dark"] as const) {
       (await rating("1").boundingBox())!.y,
     );
     await shot("page");
-    await nav.screenshot({ path: path("sidebar"), animations: "disabled" });
 
     const handle = page.getByRole("separator", {
       name: "Resize review writing pane",
@@ -1993,14 +2028,21 @@ for (const theme of ["light", "dark"] as const) {
     await expect
       .poll(async () => (await card.boundingBox())?.width)
       .toBeCloseTo(280, -1);
-    await expect(score("Overall Assessment").getByRole("button")).toHaveCount(
+    await expect(score("Overall Assessment").getByRole("radio")).toHaveCount(
       10,
     );
     const first = (await rating("1").boundingBox())!;
     const last = (await rating("10").boundingBox())!;
-    expect(last.y).toBeGreaterThan(first.y);
+    expect(last.y).toBe(first.y);
+    const track = (await score("Overall Assessment").boundingBox())!;
+    const verdictBody = (await score("Overall Assessment")
+      .locator("..")
+      .boundingBox())!;
+    expect(track.width).toBeCloseTo(verdictBody.width, 0);
+    expect(first.x).toBeCloseTo(track.x, 0);
+    expect(last.x + last.width).toBeCloseTo(track.x + track.width, 0);
     await rating("10").click();
-    await expect(rating("10")).toHaveAttribute("aria-pressed", "true");
+    await expect(rating("10")).toBeChecked();
     await rating("7").click();
     for (const label of [title, status.locator("span")])
       expect(
@@ -2014,7 +2056,6 @@ for (const theme of ["light", "dark"] as const) {
       name: "Overall Assessment maximum",
     });
     await expect(maximum).toHaveValue("10");
-    await shot("scales");
     await maximum.fill("8");
     await button("Cancel").click();
     await expect(rating("10")).toBeVisible();
@@ -2037,16 +2078,14 @@ for (const theme of ["light", "dark"] as const) {
     await expect(dialog).toBeHidden();
     await expect(score("Novelty")).toHaveCount(0);
     await expect(rating("10")).toHaveCount(0);
-    await expect(rating("7")).toHaveAttribute("aria-pressed", "true");
+    await expect(rating("7")).toBeChecked();
     await expect(
       card.getByText("Enough detail to repeat the experiments."),
     ).toBeVisible();
     await expect(note).toHaveValue(comment);
 
     for (const label of ["Soundness", "Clarity", "Reproducibility"])
-      await score(label)
-        .getByRole("button", { name: "1", exact: true })
-        .click();
+      await score(label).getByRole("radio", { name: "1", exact: true }).click();
     const markDone = async () => {
       await expect(status).toHaveJSProperty("tagName", "BUTTON");
       await setStageStatus(page, "Done");
@@ -2078,6 +2117,14 @@ for (const theme of ["light", "dark"] as const) {
       page.getByRole("textbox", { name: "Review output", exact: true }),
     ).toContainText("The code is available.");
     expect((await inspect()).requestCount).toBe(0);
+
+    await row.click();
+    await editScales.click();
+    await button("Remove Overall Assessment").click();
+    await button("Save").click();
+    await expect(dialog).toBeHidden();
+    await expect(score("Overall Assessment")).toHaveCount(0);
+    await expect(tracks).toHaveCount(4);
   });
 }
 
