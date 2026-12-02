@@ -269,20 +269,63 @@ type ChatMessageSearch = {
   searchHost?: HTMLElement | null;
 };
 
+function useChatHistoryReveal(
+  revealHistory: boolean | undefined,
+  scrollerRef: { current: HTMLElement | null },
+) {
+  const [historyReady, setHistoryReady] = useState(false);
+  const revealFrame = useRef<number | null>(null);
+  const historyMeasured = useRef(false);
+  const reveal = useCallback((items: unknown[]) => {
+    if (!items.length || historyMeasured.current) return;
+    historyMeasured.current = true;
+    // Let the virtual list finish its initial measurement and scroll positioning
+    // before fading actual messages, rather than an empty container.
+    const revealWhenPositioned = () => {
+      const list = scrollerRef.current?.querySelector<HTMLElement>(
+        '[data-testid="virtuoso-item-list"]',
+      );
+      if (list && getComputedStyle(list).visibility !== "hidden") {
+        setHistoryReady(true);
+        return;
+      }
+      revealFrame.current = requestAnimationFrame(revealWhenPositioned);
+    };
+    revealFrame.current = requestAnimationFrame(revealWhenPositioned);
+  }, []);
+  useEffect(
+    () => () => {
+      if (revealFrame.current !== null)
+        cancelAnimationFrame(revealFrame.current);
+    },
+    [],
+  );
+  const fadeClass =
+    revealHistory === undefined
+      ? ""
+      : revealHistory && historyReady
+        ? "animate-[chat-history-reveal_200ms_ease-out_both] motion-reduce:animate-none"
+        : "opacity-0";
+  return { fadeClass, reveal };
+}
+
+export function toChatStreamMessage(
+  item: ControlledChatMessage,
+): AgentStreamMessage {
+  return {
+    type: item.role === "human" ? "user" : "assistant",
+    uuid: item.id,
+    message: { content: [{ type: "text", text: item.text }] },
+  };
+}
+
 export function ChatMessages(
   props:
+    | Parameters<typeof ControlledChatMessages>[0]
     | (ChatMessageSearch & {
         revealHistory?: boolean;
         reservePromptSpace?: boolean;
-      })
-    | {
-        reservePromptSpace?: boolean;
-        items: ControlledChatMessage[];
-        reviewerReferences?: boolean;
-        sessionKey: string;
-        activeGroupId?: string;
-        footer?: ReactNode;
-      },
+      }),
 ) {
   return "items" in props ? (
     <ControlledChatMessages {...props} />
@@ -297,6 +340,7 @@ function ControlledChatMessages({
   activeGroupId,
   reservePromptSpace = false,
   footer,
+  revealHistory,
 }: {
   reservePromptSpace?: boolean;
   items: ControlledChatMessage[];
@@ -304,11 +348,16 @@ function ControlledChatMessages({
   sessionKey: string;
   activeGroupId?: string;
   footer?: ReactNode;
+  revealHistory?: boolean;
 }) {
   const list = useRef<VirtuosoHandle>(null);
   const currentItems = useRef(items);
   const userScrolled = useRef(false);
   const viewport = useRef<HTMLElement | null>(null);
+  const { fadeClass, reveal } = useChatHistoryReveal(
+    !items.length && revealHistory ? undefined : revealHistory,
+    viewport,
+  );
   const followFrame = useRef<number | null>(null);
   const followTail = useCallback(() => {
     if (userScrolled.current) return;
@@ -347,7 +396,8 @@ function ControlledChatMessages({
       ref={list}
       // The drawer's intrinsic height does not establish a percentage-height basis.
       style={{ position: "absolute", inset: 0, height: "auto" }}
-      className="app-scrollbar absolute inset-0"
+      className={`app-scrollbar absolute inset-0 ${fadeClass}`}
+      itemsRendered={revealHistory === undefined ? undefined : reveal}
       data={items}
       initialTopMostItemIndex={initialPosition}
       scrollerRef={(element) => {
@@ -408,11 +458,7 @@ function ControlledChatMessages({
             reviewerReferences={reviewerReferences}
             referenceSources={item.referenceSources}
             streaming={item.streaming}
-            message={{
-              type: item.role === "human" ? "user" : "assistant",
-              uuid: item.id,
-              message: { content: [{ type: "text", text: item.text }] },
-            }}
+            message={toChatStreamMessage(item)}
           />
           {item.after}
         </div>
@@ -456,33 +502,6 @@ const ChatMessagesForTab: FC<
     reservePromptSpace: boolean;
   }
 > = ({ revealHistory, reservePromptSpace, search, searchHost }) => {
-  const [historyReady, setHistoryReady] = useState(false);
-  const revealFrame = useRef<number | null>(null);
-  const historyMeasured = useRef(false);
-  const revealRenderedHistory = useCallback((items: unknown[]) => {
-    if (!items.length || historyMeasured.current) return;
-    historyMeasured.current = true;
-    // Let the virtual list finish its initial measurement and scroll positioning
-    // before fading actual messages, rather than an empty container.
-    const revealWhenPositioned = () => {
-      const list = scrollerRef.current?.querySelector<HTMLElement>(
-        '[data-testid="virtuoso-item-list"]',
-      );
-      if (list && getComputedStyle(list).visibility !== "hidden") {
-        setHistoryReady(true);
-        return;
-      }
-      revealFrame.current = requestAnimationFrame(revealWhenPositioned);
-    };
-    revealFrame.current = requestAnimationFrame(revealWhenPositioned);
-  }, []);
-  useEffect(
-    () => () => {
-      if (revealFrame.current !== null)
-        cancelAnimationFrame(revealFrame.current);
-    },
-    [],
-  );
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
   const conversationMessages = useAgentChatStore((s) => s.messages);
   const isStreaming = useAgentChatStore((s) => s.isStreaming);
@@ -576,6 +595,10 @@ const ChatMessagesForTab: FC<
 
   const listRef = useRef<VirtuosoHandle>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
+  const { fadeClass, reveal } = useChatHistoryReveal(
+    revealHistory,
+    scrollerRef,
+  );
   const atBottom = useRef(true);
   const userScrolled = useRef(false);
   const initialPopOutPosition = useRef(chatPanel?.initialScroll?.chat);
@@ -967,15 +990,9 @@ const ChatMessagesForTab: FC<
       // Override Virtuoso's percentage height: Half's intrinsic drawer height
       // does not provide a definite percentage basis for this flex child.
       style={{ position: "absolute", inset: 0, height: "auto" }}
-      className={`app-scrollbar absolute inset-0 overflow-y-auto ${
-        revealHistory === undefined
-          ? ""
-          : revealHistory && historyReady
-            ? "animate-[chat-history-reveal_200ms_ease-out_both] motion-reduce:animate-none"
-            : "opacity-0"
-      }`}
+      className={`app-scrollbar absolute inset-0 overflow-y-auto ${fadeClass}`}
       itemsRendered={(items) => {
-        if (revealHistory !== undefined) revealRenderedHistory(items);
+        if (revealHistory !== undefined) reveal(items);
         if (!initialPopOutPosition.current) return;
         requestAnimationFrame(() => {
           const viewport = scrollerRef.current;

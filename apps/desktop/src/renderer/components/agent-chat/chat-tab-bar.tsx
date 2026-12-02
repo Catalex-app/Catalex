@@ -87,7 +87,6 @@ export function ChatTabBar({
     : (tabs.find((tab) => tab.id === activeTabId && isNewChatTab(tab)) ??
       tabs.find(isNewChatTab));
   const conversationTabs = tabs.filter((tab) => !isNewChatTab(tab));
-  const getStatus = useSessionStatus();
   const setActiveTab = useAgentChatStore((s) => s.setActiveTab);
   const requestNewChat = useAgentChatStore((s) => s.requestNewChat);
   const archiveTab = useAgentChatStore((s) => s.archiveTab);
@@ -98,13 +97,7 @@ export function ChatTabBar({
     () => tabs.find((tab) => tab.id === activeTabId),
     [tabs, activeTabId],
   );
-  const activeStatus = getStatus(activeTab);
-  const holdsReview = useInterruptedReviewHold();
   const statusMeta = useMemo(() => collapsedStatus(activeTab), [activeTab]);
-  const statusText =
-    activeStatus && activeStatus !== "working"
-      ? sessionStatusLabel[activeStatus]
-      : statusMeta.text;
   const updateEdgeFade = useCallback(() => {
     const container = scrollRef.current;
     if (!container) return;
@@ -264,6 +257,9 @@ export function ChatTabBar({
         title={activeTab?.title}
         onNew={handleCreate}
         showNew={showNewChatButton && !isNewChatActive}
+        statusMeta={isNewChatActive ? undefined : statusMeta}
+        activeTab={activeTab}
+        showPromptSuggestions={showPromptSuggestions}
         presentationKey={JSON.stringify([
           activeTabId,
           isNewChatActive,
@@ -271,88 +267,13 @@ export function ChatTabBar({
           keepMiniPromptsOpen,
         ])}
       >
-        {!isNewChatActive && (
-          <Hint content={activeStatus ? null : statusText}>
-            <span
-              data-mini-status-icon
-              role="img"
-              aria-label={statusText}
-              className="flex size-3.5 shrink-0 items-center justify-center"
-            >
-              {activeStatus ? (
-                <SessionStatusIndicator status={activeStatus} />
-              ) : statusMeta.state === "streaming" ? (
-                <LoaderCircleIcon
-                  className="size-3.5 shrink-0 animate-spin text-primary"
-                  aria-hidden="true"
-                />
-              ) : statusMeta.state === "finished" ? (
-                <CheckCircle2Icon
-                  className="size-3.5 shrink-0 text-emerald-500"
-                  aria-hidden="true"
-                />
-              ) : statusMeta.state === "error" ? (
-                <AlertCircleIcon
-                  className="size-3.5 shrink-0 text-destructive"
-                  aria-hidden="true"
-                />
-              ) : (
-                <CircleIcon
-                  className="size-3 shrink-0 text-muted-foreground/60"
-                  aria-hidden="true"
-                />
-              )}
-            </span>
-          </Hint>
-        )}
-        <div className="relative h-full min-w-0 flex-1">
-          {!isNewChatActive && (
-            <Hint content={statusText}>
-              <div
-                aria-hidden={showPromptSuggestions}
-                inert={showPromptSuggestions}
-                className={cn(
-                  "absolute inset-0 flex min-w-0 items-center gap-1.5 truncate pr-8 text-xs leading-none transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
-                  showPromptSuggestions
-                    ? "invisible opacity-0"
-                    : "visible opacity-100",
-                  activeTab?.isStreaming
-                    ? "text-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                {activeStatus === "review" ||
-                activeStatus === "queued" ||
-                holdsReview ? (
-                  <AgentDraftNotice compact />
-                ) : (
-                  <span
-                    data-testid="collapsed-chat-status"
-                    className="truncate"
-                  >
-                    {statusText}
-                  </span>
-                )}
-                {activeTab?.roundTiming &&
-                  activeTab.pauseState !== "paused" && (
-                    <span
-                      data-testid="collapsed-round-timer"
-                      className="shrink-0"
-                    >
-                      <RoundElapsedTime timing={activeTab.roundTiming} />
-                    </span>
-                  )}
-              </div>
-            </Hint>
-          )}
-          <PromptSuggestions
-            compact
-            compactExpanded={showPromptSuggestions}
-            onCompactExpandedChange={(expanded) =>
-              setMiniPromptsExpanded(authorActiveTabId, expanded)
-            }
-          />
-        </div>
+        <PromptSuggestions
+          compact
+          compactExpanded={showPromptSuggestions}
+          onCompactExpandedChange={(expanded) =>
+            setMiniPromptsExpanded(authorActiveTabId, expanded)
+          }
+        />
       </ChatMiniBar>
     );
   }
@@ -493,6 +414,10 @@ export function ChatMiniBar({
   presentationKey,
   className,
   children,
+  statusMeta,
+  activeTab,
+  showPromptSuggestions,
+  trailing,
 }: {
   title?: string;
   controller?: SessionNavigationController;
@@ -501,7 +426,18 @@ export function ChatMiniBar({
   presentationKey: string;
   className?: string;
   children: ReactNode;
+  statusMeta?: ReturnType<typeof collapsedStatus>;
+  activeTab?: TabState;
+  showPromptSuggestions: boolean;
+  trailing?: ReactNode;
 }) {
+  const getStatus = useSessionStatus();
+  const activeStatus = getStatus(activeTab);
+  const holdsReview = useInterruptedReviewHold();
+  const statusText =
+    activeStatus && activeStatus !== "working"
+      ? sessionStatusLabel[activeStatus]
+      : statusMeta?.text;
   const ref = useRef<HTMLDivElement>(null);
   const previous = useRef(presentationKey);
   useLayoutEffect(() => {
@@ -555,7 +491,83 @@ export function ChatMiniBar({
         )}
       </div>
       <div className="flex h-[30px] min-w-0 flex-1 items-center gap-2">
-        {children}
+        {statusMeta && (
+          <Hint content={activeStatus ? null : statusText}>
+            <span
+              data-mini-status-icon
+              role="img"
+              aria-label={statusText}
+              className="flex size-3.5 shrink-0 items-center justify-center"
+            >
+              {activeStatus ? (
+                <SessionStatusIndicator status={activeStatus} />
+              ) : statusMeta.state === "streaming" ? (
+                <LoaderCircleIcon
+                  className="size-3.5 shrink-0 animate-spin text-primary"
+                  aria-hidden="true"
+                />
+              ) : statusMeta.state === "finished" ? (
+                <CheckCircle2Icon
+                  className="size-3.5 shrink-0 text-emerald-500"
+                  aria-hidden="true"
+                />
+              ) : statusMeta.state === "error" ? (
+                <AlertCircleIcon
+                  className="size-3.5 shrink-0 text-destructive"
+                  aria-hidden="true"
+                />
+              ) : (
+                <CircleIcon
+                  className="size-3 shrink-0 text-muted-foreground/60"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
+          </Hint>
+        )}
+        <div className="relative h-full min-w-0 flex-1">
+          {statusMeta && (
+            <Hint content={statusText}>
+              <div
+                aria-hidden={showPromptSuggestions}
+                inert={showPromptSuggestions}
+                className={cn(
+                  "absolute inset-0 flex min-w-0 items-center gap-1.5 truncate pr-8 text-xs leading-none transition-[opacity,visibility] duration-150 ease-out motion-reduce:transition-none",
+                  showPromptSuggestions
+                    ? "invisible opacity-0"
+                    : "visible opacity-100",
+                  (activeTab?.isStreaming ?? statusMeta.state === "streaming")
+                    ? "text-foreground"
+                    : "text-muted-foreground",
+                )}
+              >
+                {activeStatus === "review" ||
+                activeStatus === "queued" ||
+                (!controller && holdsReview) ? (
+                  <AgentDraftNotice compact />
+                ) : (
+                  <span
+                    data-testid="collapsed-chat-status"
+                    className="truncate"
+                  >
+                    {statusText}
+                  </span>
+                )}
+                {activeTab?.roundTiming &&
+                  activeTab.pauseState !== "paused" && (
+                    <span
+                      data-testid="collapsed-round-timer"
+                      className="shrink-0"
+                    >
+                      <RoundElapsedTime timing={activeTab.roundTiming} />
+                    </span>
+                  )}
+              </div>
+            </Hint>
+          )}
+          {children}
+        </div>
+        {trailing}
       </div>
     </div>
   );

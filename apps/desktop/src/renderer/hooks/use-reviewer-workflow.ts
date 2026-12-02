@@ -165,6 +165,7 @@ export function useReviewerWorkflow(
     contexts?: ReviewerContext[];
   } | null>(null);
   const runningRef = useRef(running);
+  const [acceptedRequestId, setAcceptedRequestId] = useState<string>();
   const runningWork = useRef<Promise<void> | null>(null);
   const canceledRequests = useRef(new Set<string>());
   const [stream, setStream] = useState("");
@@ -456,8 +457,10 @@ export function useReviewerWorkflow(
       task: string;
       contexts?: ReviewerContext[];
     }>("reviewer-agent-request", ({ payload }) => {
-      if (runningRef.current?.requestId === payload.requestId)
+      if (runningRef.current?.requestId === payload.requestId) {
+        setAcceptedRequestId(payload.requestId);
         setRunning((value) => (value ? { ...value, ...payload } : value));
+      }
     }).then((unlisten) => {
       if (disposed) unlisten();
       else stop = unlisten;
@@ -859,6 +862,7 @@ export function useReviewerWorkflow(
     saving: saving > 0,
     acting: acting > 0,
     running,
+    acceptedRequestId,
     stream,
     discussionText,
     composerContexts,

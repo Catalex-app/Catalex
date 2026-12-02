@@ -43,7 +43,9 @@ export function latestAssistantSummary(
   return null;
 }
 
-export function collapsedStatus(tab: TabState | undefined): {
+type CollapsibleChat = Pick<TabState, "messages"> & Partial<TabState>;
+
+export function collapsedStatus(tab: CollapsibleChat | undefined): {
   text: string;
   state: "idle" | "streaming" | "finished" | "error";
 } {

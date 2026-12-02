@@ -1,12 +1,15 @@
 import type { ChatContextBadge } from "@/lib/chat-context";
 import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
 import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
+import { collapsedStatus } from "./agent-chat/collapsed-status";
 import {
   SessionSelector,
   type SessionNavigationController,
 } from "./agent-chat/session-selector";
 import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
+import { useSettingsStore } from "@/stores/settings-store";
+import { areLibraryPromptsExpanded } from "@/lib/prompt-library";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
@@ -14,6 +17,7 @@ import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
 import {
   ChatMessages,
+  toChatStreamMessage,
   type ControlledChatMessage,
 } from "@/components/agent-chat/chat-messages";
 import {
@@ -395,11 +399,9 @@ export function ReviewerWorkflowPanel({
   const { workflow, point, draft, error, running } = controller;
   const agent = useReviewerAgentSelection();
   const library = usePromptLibrary("reviewer");
-  const [promptsExpanded, setPromptsExpanded] = useState(true);
-  const [promptsPinned, setPromptsPinned] = useState(false);
-  useEffect(() => {
-    setPromptsExpanded(true);
-  }, [workflow?.viewingStep]);
+  const [promptsExpanded, setPromptsExpanded] = useState<boolean>();
+  const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
+  const setPromptsPinned = useSettingsStore((s) => s.setKeepMiniPromptsOpen);
   const [replaceDialog, setReplaceDialog] = useState(false);
   const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
   const status =
@@ -407,6 +409,12 @@ export function ReviewerWorkflowPanel({
   const locked = status === "locked";
   const hasChat = !locked && !!step?.hasPrompts;
   const conversationId = controller.activeConversation?.id;
+  useEffect(() => {
+    setPromptsExpanded(undefined);
+  }, [workflow?.viewingStep, conversationId]);
+  useEffect(() => {
+    if (controller.acceptedRequestId) setPromptsExpanded(false);
+  }, [controller.acceptedRequestId]);
   const stageExchanges = (workflow?.events ?? []).filter(
     (event) => event.kind === "agentExchange" && event.step === step?.id,
   );
@@ -424,7 +432,10 @@ export function ReviewerWorkflowPanel({
     controller.conversations.some(({ id }) => id.startsWith("legacy-"));
   // A stage's first turn needs a predefined prompt. Later chats can start with a message.
   const promptOnly = !running && !hasHistory;
-  const showPrompts = promptOnly || promptsPinned || promptsExpanded;
+  const hasConversation = exchanges.length > 0 || !!legacyPoint;
+  const showPrompts =
+    promptOnly ||
+    areLibraryPromptsExpanded(hasConversation, promptsPinned, promptsExpanded);
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const drawerMode: "mini" | "half" =
     (chatDisplay?.mode ?? localDrawerMode) === "mini" ? "mini" : "half";
@@ -574,6 +585,7 @@ export function ReviewerWorkflowPanel({
     !badge.selectionPinned &&
     badge.selectionKey?.startsWith("review:") === true;
   const items: ControlledChatMessage[] = [];
+  let exchangeError: string | null = null;
   for (const event of exchanges) {
     const exchange = event.detail as {
       requestId: string;
@@ -587,6 +599,7 @@ export function ReviewerWorkflowPanel({
       points?: string[];
       pointIds?: string[];
     };
+    exchangeError = exchange.error;
     // Earlier exchanges recorded the IDs of added suggestions. Split replies
     // could also contain points, but only displayed them in the split preview.
     const suggestedPoints =
@@ -663,6 +676,7 @@ export function ReviewerWorkflowPanel({
         after: point.proposedText ? proposalNotice : undefined,
       });
   }
+  const turnStart = running ? items.length : 0;
   if (
     running?.task &&
     !exchanges.some(
@@ -709,7 +723,6 @@ export function ReviewerWorkflowPanel({
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
-    if (!promptOnly && !promptsPinned) setPromptsExpanded(false);
     saveDrawer("half");
     if (prompt.action === "feedback") ask("critique");
     else if (prompt.action === "rewrite") ask("discuss", prompt.prompt);
@@ -797,39 +810,53 @@ export function ReviewerWorkflowPanel({
             controller={sessions}
             title={controller.activeConversation?.title ?? "New chat"}
             onNew={sessions.onNew}
+            showPromptSuggestions={showPrompts}
+            statusMeta={
+              hasConversation || running
+                ? collapsedStatus({
+                    messages: items.slice(turnStart).map(toChatStreamMessage),
+                    isStreaming: !!running,
+                    error: running ? null : exchangeError,
+                  })
+                : undefined
+            }
             presentationKey={JSON.stringify([
               controller.activeConversation?.id,
               promptsPinned,
-              promptsExpanded,
+              showPrompts,
             ])}
+            trailing={
+              promptOnly && (
+                <ChatModelPicker
+                  {...agent.picker}
+                  compact
+                  className="shrink-0"
+                />
+              )
+            }
           >
-            {running && (
-              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-primary" />
-            )}
-            <div className="relative h-full min-w-0 flex-1">
-              <PromptSuggestions
-                compact
-                compactExpanded={showPrompts}
-                collapsible={!promptOnly}
-                controller={{
-                  prompts,
-                  folded: !showPrompts,
-                  pinned: promptsPinned,
-                  setExpanded: setPromptsExpanded,
-                  setPinned: setPromptsPinned,
-                  unavailable: promptUnavailable,
-                  send: sendPrompt,
-                }}
-              />
-            </div>
-            {promptOnly && (
-              <ChatModelPicker {...agent.picker} compact className="shrink-0" />
-            )}
+            <PromptSuggestions
+              compact
+              compactExpanded={showPrompts}
+              collapsible={!promptOnly}
+              controller={{
+                prompts,
+                folded: !showPrompts,
+                pinned: promptsPinned,
+                setExpanded: setPromptsExpanded,
+                setPinned: setPromptsPinned,
+                unavailable: promptUnavailable,
+                send: sendPrompt,
+              }}
+            />
           </ChatMiniBar>
         </div>
       ),
     messages: (
       <ChatMessages
+        revealHistory={
+          drawerMotion?.composerTransferPhase !== "drawer_enter_prep"
+        }
         reservePromptSpace={!showPrompts}
         items={items}
         reviewerReferences

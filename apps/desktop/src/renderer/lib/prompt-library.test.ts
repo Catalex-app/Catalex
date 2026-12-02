@@ -4,6 +4,7 @@ import {
   resolvePromptCatalog,
 } from "../../prompt-library";
 import {
+  areLibraryPromptsExpanded,
   DEFAULT_PROMPT_LIBRARY,
   visiblePromptLibrary,
   normalizePromptLibrary,
@@ -20,6 +21,16 @@ const selection = {
 const file = { relativePath: "main.tex", content: "Hello world", type: "tex" };
 
 describe("prompt library", () => {
+  it("prefers the saved pin, then the manual choice, then the empty chat default", () => {
+    expect(areLibraryPromptsExpanded(true, true, false)).toBe(true);
+    expect(areLibraryPromptsExpanded(true, false, true)).toBe(true);
+    expect(areLibraryPromptsExpanded(false, false, false)).toBe(false);
+    expect(areLibraryPromptsExpanded(false, false)).toBe(true);
+    expect(areLibraryPromptsExpanded(true, false)).toBe(false);
+    expect(areLibraryPromptsExpanded(false, false, undefined, false)).toBe(
+      false,
+    );
+  });
   it("preserves icon choices and opt-out while accepting older prompts", () => {
     const { icon: _icon, ...older } = DEFAULT_PROMPT_LIBRARY[0];
     const custom = { ...older, id: "custom" };

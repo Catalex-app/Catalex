@@ -14,6 +14,7 @@ import {
 } from "@/lib/reviewer-workflow";
 import { prepareReviewFiles } from "@/lib/reviewer-evidence";
 import { invoke } from "@/lib/desktop/core";
+import { listen } from "@/lib/desktop/event";
 import { useSettingsStore } from "@/stores/settings-store";
 
 vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
@@ -204,6 +205,39 @@ it("preserves unsaved text when a stale write refreshes the authoritative workfl
   expect(controller.workflow?.revision).toBe(4);
   expect(controller.draft.text).toBe("My pending summary");
   expect(controller.draft.dirty).toBe(true);
+});
+
+it("tracks only a matching acknowledgement and retains it after the reply", async () => {
+  const event = "reviewer-agent-request";
+  const onRequest = vi
+    .mocked(listen)
+    .mock.calls.find(([name]) => name === event)![1];
+  let complete!: () => void;
+  vi.mocked(prepareReviewFiles).mockResolvedValue([]);
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command !== "reviewer_agent_start") return null;
+    await new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    return { workflow: null };
+  });
+  let starting!: Promise<void>;
+  await act(async () => {
+    starting = controller.startAgent("suggest", { provider: "codex" });
+  });
+  const requestId = controller.running!.requestId;
+  const acknowledge = (requestId: string) =>
+    onRequest({ event, id: 1, payload: { requestId, task: "Find gaps" } });
+  act(() => acknowledge("other-request"));
+  expect(controller.acceptedRequestId).toBeUndefined();
+  act(() => acknowledge(requestId));
+  expect(controller.acceptedRequestId).toBe(requestId);
+  await act(async () => {
+    complete();
+    await starting;
+  });
+  expect(controller.running).toBeNull();
+  expect(controller.acceptedRequestId).toBe(requestId);
 });
 
 it("cancels during paper preparation without starting a provider request afterward", async () => {

@@ -168,6 +168,86 @@ async function selectDrawerSize(drawer: Locator, size: "Mini" | "Half") {
   );
 }
 
+test("Guided shares Mini status, prompt visibility and the Half history fade", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  const button = (name: string) =>
+    drawer.getByRole("button", { name, exact: true });
+  const stage = (name: string) =>
+    page
+      .getByRole("navigation", { name: "Review steps" })
+      .getByRole("button", { name, exact: true });
+  const summary = drawer.getByTestId("collapsed-chat-status");
+  const icon = drawer.locator("[data-mini-status-icon]");
+  const shelf = drawer.locator("[data-prompt-shelf]");
+  const clearance = drawer.locator("[data-prompt-scroll-clearance]");
+  const shot = (state: string) =>
+    page.screenshot({
+      path: fileURLToPath(
+        new URL(
+          `../../../output/worker-reports/517/${state}.png`,
+          import.meta.url,
+        ),
+      ),
+      animations: "disabled",
+    });
+  const reply = "This is a useful point to include in your review.";
+
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveText(reply);
+  await expect(icon).toHaveAccessibleName(reply);
+  await summary.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(reply);
+  await page.mouse.move(5, 5);
+  await shot("guided-mini-folded");
+  await button("Show prompts").click();
+  await expect(summary).toBeHidden();
+  await shot("guided-mini-expanded");
+  await stage("Strong Points").click();
+  await expect(button("Show prompts")).toBeVisible();
+  await stage("Summary").click();
+  await expect(summary).toBeVisible();
+
+  await selectDrawerSize(drawer, "Half");
+  await expect(drawer.getByTestId("virtuoso-scroller")).toHaveCSS(
+    "animation-name",
+    "chat-history-reveal",
+  );
+  await expect(clearance).toBeVisible();
+  await shot("guided-half");
+  await button("Show prompt cards").click();
+  await expect(clearance).toHaveCount(0);
+  await button("Get feedback").click();
+  await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
+
+  const input = drawer.getByRole("textbox", { name: "Review message" });
+  await expect(input).toBeEnabled();
+  await button("New chat").click();
+  await expect(shelf).toHaveAttribute("data-prompt-shelf", "expanded");
+  await input.fill("Please explain the evaluation.");
+  await input.press("Enter");
+  await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
+  await expect(input).toBeEnabled();
+
+  await button("Show prompt cards").click();
+  await button("All prompts").click();
+  await page.getByRole("menuitemcheckbox", { name: "Pin prompt bar" }).click();
+  await input.fill("What could the authors clarify?");
+  await input.press("Enter");
+  await expect(
+    drawer.getByText("What could the authors clarify?", { exact: true }),
+  ).toBeVisible();
+  await expect(button("Unpin and collapse")).toBeVisible();
+  await expect(clearance).toHaveCount(0);
+  await page.reload();
+  await expect(button("Unpin and collapse")).toBeVisible();
+  await button("Unpin and collapse").click();
+  await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
+});
+
 async function selectReviewRange(editor: Locator, from: number, to: number) {
   await editor.evaluate(
     async (element, { from, to }) => {
@@ -957,6 +1037,7 @@ for (const theme of ["light", "dark"]) {
     await expect(editor).toHaveText(summary);
     await captureWordingCheck(page, theme, "summary-check");
     await setStageStatus(page, "Done");
+    await button("Show prompt cards").click();
     await expect(rewrite).toBeEnabled();
     await row("Strong Points").click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
@@ -999,6 +1080,7 @@ for (const theme of ["light", "dark"]) {
 
     const unsent = "An unsent draft stays here.";
     await input.fill(unsent);
+    await button("Show prompt cards").click();
     await rewrite.click();
     await expect(
       messages.getByText(

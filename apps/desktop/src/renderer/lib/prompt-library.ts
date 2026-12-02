@@ -1,4 +1,3 @@
-import type { TabState } from "@/stores/agent-chat-store";
 import {
   captureProposedDraft,
   isEarlierDraftContext,
@@ -8,21 +7,12 @@ import {
 
 /** One visibility rule for Mini, Half, and Full, including rejected sends. */
 export function areLibraryPromptsExpanded(
-  tab: TabState | undefined,
+  hasConversation: boolean,
   pinned: boolean,
+  manualOverride?: boolean,
   autoExpand = true,
 ): boolean {
-  const hasConversation = Boolean(
-    tab &&
-      (tab.messages.length ||
-        tab.history?.total ||
-        tab.sessionId ||
-        tab.sharedSessionId ||
-        Object.values(tab.providerSessionIds).some(Boolean)),
-  );
-  return (
-    pinned || (tab?.miniPromptsExpanded ?? (autoExpand && !hasConversation))
-  );
+  return pinned || (manualOverride ?? (autoExpand && !hasConversation));
 }
 
 export {

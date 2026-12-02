@@ -1,4 +1,5 @@
 import {
+  ChatPromptShelf,
   ControlledChatComposer,
   type ControlledChatComposerProps,
 } from "./chat-composer-input";
@@ -2566,22 +2567,11 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   return (
     <div ref={composerRef} className="relative flex min-h-0 flex-col p-3">
       {!isCollapsed && queueTab && (
-        <div
-          data-prompt-shelf=""
-          aria-hidden={isExpanded && !promptsExpanded ? true : undefined}
-          inert={isExpanded && !promptsExpanded}
-          className={cn(
-            "pointer-events-none relative z-10 mb-2 shrink-0 transition-[margin-top,opacity,visibility] duration-200 ease-out motion-reduce:transition-none [&>[data-prompt-suggestions]]:pointer-events-auto",
-            // Cancel the folded shell's 30px height and 8px gap, so it floats
-            // with the same bottom edge without reserving a composer row.
-            promptsExpanded ? "mt-0" : "-mt-[38px]",
-            isExpanded && !promptsExpanded && "invisible opacity-0",
-          )}
-        >
+        <ChatPromptShelf expanded={promptsExpanded} full={isExpanded}>
           <PromptSuggestions
             foldedPlacement={isExpanded ? undefined : "half"}
           />
-        </div>
+        </ChatPromptShelf>
       )}
       {/* / slash command picker — portal to body to escape all stacking contexts */}
       {slashQuery !== null && (

@@ -17,5 +17,14 @@ export function useLibraryPromptsExpanded(
       !file || (!file.isBinary && file.type !== "pdf" && file.type !== "image")
     );
   });
-  return areLibraryPromptsExpanded(tab, pinned, autoExpand);
+  const hasChat = Boolean(
+    tab &&
+      (tab.messages.length ||
+        tab.history?.total ||
+        tab.sessionId ||
+        tab.sharedSessionId ||
+        Object.values(tab.providerSessionIds).some(Boolean)),
+  );
+  const manual = tab?.miniPromptsExpanded;
+  return areLibraryPromptsExpanded(hasChat, pinned, manual, autoExpand);
 }
