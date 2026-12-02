@@ -236,7 +236,6 @@ fn decode(
     let mut workflow: Workflow =
         serde_json::from_value(metadata).map_err(|e| format!("Invalid saved HAD workflow: {e}"))?;
     if legacy_step.is_some() {
-        workflow.finish_summary()?;
         workflow.unlock_steps()?;
     }
     workflow.validate(true)?;
@@ -401,6 +400,7 @@ mod tests {
         point.proposed_text = Some("Proposed 🌊\n".into());
         point.final_text = Some("Final wording\n\n".into());
         point.status = Status::Accepted;
+        point.done = true;
         point.submitted_text = Some(point.original_text.clone());
         let sample = point.clone();
         state.summary.phase = workflow::SummaryPhase::Completed;
@@ -449,6 +449,7 @@ mod tests {
             let mut third = second.clone();
             third.id = uuid::Uuid::new_v4().to_string();
             third.original_text = "Third concern.".into();
+            third.done = done;
             third.status = if done {
                 Status::KeptOriginal
             } else {
@@ -460,6 +461,7 @@ mod tests {
             let mut discarded = third.clone();
             discarded.id = uuid::Uuid::new_v4().to_string();
             discarded.status = Status::Discarded;
+            discarded.done = false;
             discarded.final_text = None;
             let mut skipped = discarded.clone();
             skipped.id = uuid::Uuid::new_v4().to_string();

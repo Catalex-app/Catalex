@@ -85,6 +85,14 @@ async function selectReviewRange(editor: Locator, from: number, to: number) {
   );
 }
 
+const stageStatus = (page: Page) => page.locator("[data-review-stage-status]");
+
+async function setStageStatus(page: Page, status: "In progress" | "Done") {
+  await stageStatus(page).click();
+  await page.getByRole("menuitemradio", { name: status, exact: true }).click();
+  await expect(stageStatus(page)).toHaveText(status);
+}
+
 for (const theme of ["light", "dark"]) {
   test(`Guided shares stage, review range and PDF badges in ${theme}`, async ({
     page,
@@ -134,9 +142,11 @@ for (const theme of ["light", "dark"]) {
     ).toHaveCount(0);
     await expect(summaryMessage).not.toContainText(summary);
     expect(await lastExchange()).toBeUndefined();
-    await expect(
-      page.getByRole("button", { name: "Mark done", exact: true }),
-    ).toBeEnabled();
+    await expect(stageStatus(page)).toHaveText("In progress");
+    await expect(stageStatus(page).and(page.getByRole("button"))).toHaveCount(
+      0,
+    );
+    await expect(stageStatus(page).and(page.getByRole("button"))).toBeEnabled();
     expect(await lastExchange()).toMatchObject({
       detail: {
         task: "Check my summary against the paper.",
@@ -147,7 +157,7 @@ for (const theme of ["light", "dark"]) {
       composer.getByRole("button", { name: "Show file @Summary" }),
     ).toHaveCount(0);
     await captureGuidedContext(page, theme, "stage-text");
-    await page.getByRole("button", { name: "Mark done", exact: true }).click();
+    await setStageStatus(page, "Done");
     await page
       .getByRole("navigation", { name: "Review steps" })
       .getByRole("button", { name: "Weak Points", exact: true })
@@ -546,7 +556,7 @@ for (const theme of ["light", "dark"]) {
   test(`Guided stages unlock and keep one document per text stage in ${theme}`, async ({
     page,
     context,
-  }, testInfo) => {
+  }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
@@ -567,7 +577,7 @@ for (const theme of ["light", "dark"]) {
     const toolbar = page.getByTestId("markdown-editor-toolbar");
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
-    const markDone = toolbar.getByRole("button", { name: "Mark done" });
+    const chip = stageStatus(page);
     const edit = toolbar.getByRole("button", { name: "Edit", exact: true });
     const originalKept = toolbar.getByText("Original kept", { exact: true });
     const stages = [
@@ -579,45 +589,64 @@ for (const theme of ["light", "dark"]) {
       "Assessment",
       "Review",
     ];
-    const snapshot = async (state: string) => {
-      await page.mouse.move(5, 5);
-      await page.screenshot({
-        path: testInfo.outputPath(`${state}.png`),
+    const reportScreenshot = (state: string) =>
+      page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/worker-reports/492/${theme}-${state}.png`,
+            import.meta.url,
+          ),
+        ),
         animations: "disabled",
       });
-    };
 
     for (const name of stages.slice(1)) {
-      await expect(row(name)).toBeDisabled();
-      await expect(row(name)).toHaveAccessibleDescription(
-        "Finish Summary first",
-      );
+      await expect(row(name)).toBeEnabled();
+      await expect(row(name)).toHaveAccessibleDescription("Locked");
     }
+    await expect(chip).toHaveText("Not started");
+    await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
+    await reportScreenshot("not-started");
     await row("Weak Points").locator("..").hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Finish Summary first");
-    await snapshot("locked-start");
+    await expect(page.getByRole("tooltip")).toHaveText("Locked");
+    await row("Weak Points").click();
+    await expect(title).toHaveText("Weak Points");
+    await expect(chip).toHaveText("Locked");
+    await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
+    await expect(editor).toHaveAttribute("contenteditable", "false");
+    await expect(editor.locator(".cm-placeholder")).toHaveText(
+      "What should be improved or clarified? One point per line or paragraph.",
+    );
+    await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
+    await page.mouse.move(5, 5);
+    await reportScreenshot("locked");
+    await row("Summary").click();
 
     await editor.fill(
       "The paper presents a method for evaluating document analysis.",
     );
-    await expect(markDone).toBeDisabled();
-    await button("Get feedback").click();
-    await expect(markDone).toBeEnabled();
-    await expect(row("Summary")).toHaveAccessibleDescription("");
+    await expect(chip).toHaveText("In progress");
+    await expect(row("Summary")).toHaveAccessibleDescription("In progress");
+    await expect(
+      toolbar.getByRole("button", { name: "Mark done" }),
+    ).toHaveCount(0);
     await expect(button("Discard text")).toHaveCount(0);
-    await expect(row("Weak Points")).toBeDisabled();
-    await expect(button("Accept All")).toHaveCount(0);
-    await snapshot("summary-awaiting-decision");
-    await markDone.click();
-    await expect(originalKept).toBeVisible();
+    await reportScreenshot("in-progress");
+    await chip.click();
+    const items = page.getByRole("menuitemradio");
+    await expect(items).toHaveText(["In progress", "Done"]);
+    await expect(items.first()).toHaveAttribute("aria-checked", "true");
+    await reportScreenshot("menu");
+    await items.last().click();
+    await expect(chip).toHaveText("Done");
+    await expect(originalKept).toHaveCount(0);
     await expect(title).toHaveText("Summary");
     await expect(row("Summary")).toHaveAccessibleDescription("Done");
     for (const name of stages.slice(1)) {
       await expect(row(name)).toBeEnabled();
-      await expect(row(name)).toHaveAccessibleDescription(
-        ["Assessment", "Review"].includes(name) ? "Empty" : "",
-      );
+      await expect(row(name)).toHaveAccessibleDescription("Not started");
     }
+    await reportScreenshot("done");
     for (const name of stages.slice(0, 5)) {
       await expect(
         nav.getByRole("button", { name: `Expand ${name}` }),
@@ -657,24 +686,30 @@ for (const theme of ["light", "dark"]) {
         await page.keyboard.insertText(line);
       }
     }
-    await expect(markDone).toBeEnabled();
-    await expect(button("Discard text")).toBeVisible();
+    await expect(chip).toBeEnabled();
+    await expect(button("Discard text")).toHaveCount(0);
     await expect(editorLines).toHaveText(points);
-    await expect(weakPointsRow).toHaveAccessibleDescription("");
-    await expect(weakPointsRow.locator("svg")).toHaveCount(0);
+    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
+    await expect(weakPointsRow.locator("svg.lucide-contrast")).toBeVisible();
     await expect(nav.locator("#review-children-weakPoints")).toHaveCount(0);
     for (const name of stages)
       await expect(row(name)).toBeInViewport({ ratio: 1 });
     await captureSingleStage(page, theme, "weak-points");
 
-    await markDone.click();
+    await reportScreenshot("sidebar");
+    await setStageStatus(page, "Done");
     await expect(weakPointsRow).toHaveAccessibleDescription("Done");
-    await expect(weakPointsRow.locator("svg.lucide-check")).toBeVisible();
-    await expect(originalKept).toBeVisible();
+    await expect(
+      weakPointsRow.locator("svg.lucide-circle-check"),
+    ).toBeVisible();
+    await expect(originalKept).toHaveCount(0);
     await expect(edit).toHaveCount(0);
     await expect(editorLines).toHaveText(points);
     await captureSingleStage(page, theme, "weak-points-done");
     await captureWordingCheck(page, theme, "finished-point");
+    await setStageStatus(page, "In progress");
+    await expect(editorLines).toHaveText(points);
+    await setStageStatus(page, "Done");
 
     await button("Find gaps").click();
     const drawer = page.locator("[data-chat-drawer-panel]");
@@ -706,12 +741,14 @@ for (const theme of ["light", "dark"]) {
         "The point is clear. Consider making the reasoning more specific.",
       ),
     ).toBeVisible();
-    await expect(weakPointsRow).toHaveAccessibleDescription("");
-    await expect(weakPointsRow.locator("svg.lucide-check")).toHaveCount(0);
+    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
+    await expect(weakPointsRow.locator("svg.lucide-circle-check")).toHaveCount(
+      0,
+    );
     await expect(originalKept).toHaveCount(0);
-    await expect(markDone).toBeEnabled();
+    await expect(chip).toBeEnabled();
     await expect(editorLines).toHaveText(points);
-    await markDone.click();
+    await setStageStatus(page, "Done");
     await expect(weakPointsRow).toHaveAccessibleDescription("Done");
 
     if (await showPrompts.isVisible()) await showPrompts.click();
@@ -721,26 +758,27 @@ for (const theme of ["light", "dark"]) {
         exact: true,
       }),
     ).toBeVisible();
-    await expect(weakPointsRow).toHaveAccessibleDescription("");
+    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
     await expect(originalKept).toHaveCount(0);
-    await expect(markDone).toBeDisabled();
+    await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
     await expect(button("Reject All")).toBeVisible();
     await button("Reject All").click();
-    await expect(weakPointsRow).toHaveAccessibleDescription("Done");
+    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
     await expect(editorLines).toHaveText(points);
+    await setStageStatus(page, "Done");
 
     await editor.press("End");
     await page.keyboard.insertText(" Needs more detail.");
     await expect(originalKept).toHaveCount(0);
-    await expect(markDone).toBeEnabled();
-    await expect(weakPointsRow).toHaveAccessibleDescription("");
-    await markDone.click();
+    await expect(chip).toBeEnabled();
+    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
+    await setStageStatus(page, "Done");
     await expect(weakPointsRow).toHaveAccessibleDescription("Done");
 
     await row("Summary").click();
     await editor.press("End");
     await page.keyboard.insertText(" It also reports evaluation results.");
-    await expect(row("Summary")).toHaveAccessibleDescription("");
+    await expect(row("Summary")).toHaveAccessibleDescription("In progress");
     await expect(button("Discard text")).toHaveCount(0);
     await row("Weak Points").click();
     await expect(title).toHaveText("Weak Points");
@@ -822,7 +860,7 @@ for (const theme of ["light", "dark"]) {
     await expect(diff).toHaveCount(0);
     await expect(editor).toHaveText(summary);
     await captureWordingCheck(page, theme, "summary-check");
-    await button("Mark done").click();
+    await setStageStatus(page, "Done");
     await expect(rewrite).toBeEnabled();
     await row("Strong Points").click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
@@ -913,6 +951,7 @@ for (const theme of ["light", "dark"]) {
       ({ id }) => id === "strongPoints",
     )?.points;
     expect(decisions?.map(({ status }) => status)).toEqual(["accepted"]);
+    await expect(stageStatus(page)).toHaveText("In progress");
 
     const newChatMode = theme === "light" ? "Half" : "Mini";
     await selectDrawerSize(drawer, newChatMode);
@@ -933,20 +972,25 @@ for (const theme of ["light", "dark"]) {
       .getByTestId("markdown-editor-toolbar")
       .getByRole("button", { name: "Discard text" });
     await editor.fill("Please expand the description of the evaluation.");
-    await expect(button("Mark done")).toBeEnabled();
-    await expect(discard).toBeVisible();
+    await expect(stageStatus(page)).toHaveText("In progress");
+    await expect(discard).toHaveCount(0);
     await button("Get feedback").click();
     await expect(messages.getByText(checkReply)).toBeVisible();
     await expect(diff).toHaveCount(0);
     await input.fill("Please reword this feedback in my voice.");
     await input.press("Enter");
     await expect(button("Accept All")).toBeVisible();
-    await discard.click();
+    await button("Reject All").click();
+    await editor.fill("");
+    await expect(stageStatus(page)).toHaveText("Not started");
     await expect(discard).toHaveCount(0);
-    expect(
-      (await inspect()).workflow.steps.find(({ id }) => id === "feedback")
-        ?.points[0].status,
-    ).toBe("discarded");
+    await expect
+      .poll(
+        async () =>
+          (await inspect()).workflow.steps.find(({ id }) => id === "feedback")
+            ?.points[0].status,
+      )
+      .toBe("discarded");
 
     const beforeAssessment = (await inspect()).requestCount;
     await row("Assessment").click();
@@ -975,6 +1019,7 @@ test("Guided composer sizes content after drawer and width changes", async ({
       {
         id: "strength",
         revision: 0,
+        done: false,
         originalText: "A clear presentation.",
         submittedText: "A clear presentation.",
         proposedBy: "human",

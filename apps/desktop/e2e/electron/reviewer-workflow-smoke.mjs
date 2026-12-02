@@ -210,6 +210,13 @@ async function resolve(name, step, status) {
     `${step}: ${status}`,
   );
 }
+async function markDone(step) {
+  await reviewer.locator("[data-review-stage-status]").click();
+  await reviewer
+    .getByRole("menuitemradio", { name: "Done", exact: true })
+    .click();
+  await waitFor(async () => point(await state(), step)?.done, `${step}: Done`);
+}
 async function openStage(step, label) {
   await reviewer
     .getByRole("navigation", { name: "Review steps" })
@@ -251,7 +258,7 @@ async function checkPointStageControls(stage, label) {
   await reviewer.screenshot({
     path: path.join(output, `${stage}-controls.png`),
   });
-  await button("Discard text").click();
+  await editor.fill("");
   await waitFor(
     async () =>
       (await state()).steps.find(({ id }) => id === stage).points[0].status ===
@@ -815,10 +822,13 @@ try {
       "Session navigation never sends a provider turn",
     );
     await resolve("Accept All", "summary", "accepted");
+    assert.equal(point(await state(), "summary").done, false);
+    assert.equal((await state()).summary.phase, "discussion");
+    await markDone("summary");
     assert.equal(
       (await state()).summary.phase,
       "completed",
-      "Accepting wording completes Summary without changing stages",
+      "Marking Done completes Summary without changing stages",
     );
     await stepVisible("summary");
     assert.equal((await state()).unlockedSteps.length, 7);
@@ -1116,7 +1126,7 @@ try {
         { exact: true },
       )
       .waitFor();
-    await resolve("Mark done", "weakPoints", "keptOriginal");
+    await markDone("weakPoints");
     assert.equal(
       point(await state(), "weakPoints").finalText,
       "The experimental scope is limited.",
@@ -1133,7 +1143,7 @@ try {
       await editor.textContent(),
       "The experimental scope is limited.",
     );
-    await resolve("Mark done", "weakPoints", "keptOriginal");
+    await markDone("weakPoints");
     await openStage("questions", "Questions");
     await checkPointStageControls("questions", "Questions");
 
@@ -1156,7 +1166,7 @@ try {
       async () => point(await state(), "questions").status === "aiResponded",
       "question answer",
     );
-    await resolve("Mark done", "questions", "keptOriginal");
+    await markDone("questions");
     await openStage("feedback", "Feedback");
     assert.equal(await button("Edit").count(), 0);
     assert.equal(await button("Save changes").count(), 0);
@@ -1176,7 +1186,8 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "feedback-shared-editor.png"),
     });
-    await button("Discard text").click();
+    await resolve("Reject All", "feedback", "keptOriginal");
+    await editor.fill("");
     await waitFor(
       async () =>
         (await state()).steps.find(({ id }) => id === "feedback").points[0]

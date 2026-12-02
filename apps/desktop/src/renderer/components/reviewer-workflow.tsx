@@ -25,8 +25,10 @@ import {
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Trash2Icon,
   CheckIcon,
+  CircleCheckIcon,
+  CircleDashedIcon,
+  ContrastIcon,
   ChevronRightIcon,
   LockIcon,
   ChevronDownIcon,
@@ -45,8 +47,6 @@ import {
 } from "@/hooks/use-reviewer-workflow";
 import {
   REVIEW_STEPS,
-  REVIEW_STATUS_LABELS,
-  hasAssistantCheck,
   isListedPoint,
   isResolvedPoint,
   reviewStageStatus,
@@ -57,7 +57,15 @@ import {
 import { invoke } from "@/lib/desktop/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { badgeVariants } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -86,6 +94,18 @@ import {
   SidebarRowIcon,
   SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
+
+const stageStatuses = {
+  locked: { label: "Locked", Icon: LockIcon },
+  empty: { label: "Not started", Icon: CircleDashedIcon },
+  inProgress: { label: "In progress", Icon: ContrastIcon },
+  done: { label: "Done", Icon: CircleCheckIcon },
+};
+const stageIconProps = {
+  "aria-hidden": true,
+  className:
+    "size-3.5 shrink-0 text-muted-foreground [&.lucide-contrast>path]:origin-center [&.lucide-contrast>path]:scale-[1.55] [&.lucide-contrast>path]:fill-current [&.lucide-circle-check]:fill-current [&.lucide-circle-check>path]:stroke-background",
+};
 
 const submittedPointText = (point: ReviewPoint) =>
   point.submittedText ??
@@ -148,46 +168,30 @@ export function ReviewerWorkflowNavigation({
     <nav aria-label="Review steps" className="min-h-0">
       {REVIEW_STEPS.map((step) => {
         const selected = workflow.viewingStep === step.id;
-        const status = reviewStageStatus(workflow, step.id);
+        const status = reviewStageStatus(workflow, step.id, controller.draft);
+        const { label, Icon } = stageStatuses[status];
         const locked = status === "locked";
-        const lockReason = locked
-          ? `Finish ${step.requires
-              .filter((id) => reviewStageStatus(workflow, id) !== "done")
-              .map((id) => REVIEW_STEPS.find((item) => item.id === id)!.label)
-              .join(" and ")} first`
-          : undefined;
         const hasChildren =
           !locked && (step.id === "assessment" || step.id === "review");
         const isExpanded = expanded[step.id] ?? selected;
-        const disabled = locked || busy;
-        const statusDescription =
-          lockReason ??
-          (status === "done"
-            ? "Done"
-            : hasChildren
-              ? status === "inProgress"
-                ? "In progress"
-                : "Empty"
-              : undefined);
+        const disabled = busy;
         const childrenId = `review-children-${step.id}`;
         return (
           <div key={step.id} className="relative">
             {hasChildren && isExpanded && (
               <SidebarTreeGuide depth={0} data-review-tree-guide />
             )}
-            <Hint content={lockReason} side="left">
-              <div className={cn("relative", locked && "cursor-not-allowed")}>
+            <Hint content={label} side="left">
+              <div className="relative">
                 <SidebarRow
                   className={cn(
                     "py-1.5",
-                    locked && "pointer-events-none",
                     selected &&
-                      step.id !== "assessment" &&
-                      step.id !== "review" &&
+                      !hasChildren &&
                       "bg-sidebar-accent text-sidebar-accent-foreground",
                   )}
                   aria-current={selected ? "step" : undefined}
-                  aria-description={statusDescription}
+                  aria-description={label}
                   disabled={disabled}
                   onClick={() => {
                     setExpanded((previous) => ({
@@ -207,18 +211,7 @@ export function ReviewerWorkflowNavigation({
                     ) : null}
                   </SidebarRowIcon>
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                  {(locked || status === "done") && (
-                    <span
-                      aria-hidden="true"
-                      className="flex shrink-0 items-center justify-end text-muted-foreground"
-                    >
-                      {locked ? (
-                        <LockIcon className="size-3.5" />
-                      ) : (
-                        <CheckIcon className="size-3.5" />
-                      )}
-                    </span>
-                  )}
+                  <Icon {...stageIconProps} />
                 </SidebarRow>
                 {hasChildren && (
                   <button
@@ -373,7 +366,10 @@ export function ReviewerWorkflowPanel({
   }, [workflow?.viewingStep]);
   const [replaceDialog, setReplaceDialog] = useState(false);
   const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
-  const hasChat = !!step?.hasPrompts;
+  const status =
+    step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
+  const locked = status === "locked";
+  const hasChat = !locked && !!step?.hasPrompts;
   const conversationId = controller.activeConversation?.id;
   const stageExchanges = (workflow?.events ?? []).filter(
     (event) => event.kind === "agentExchange" && event.step === step?.id,
@@ -438,8 +434,6 @@ export function ReviewerWorkflowPanel({
   const isSummary = step?.id === "summary";
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
-  const showMarkDone = !!point?.originalText.trim();
-  const canDiscardText = isTextStep && !isSummary && !!point && !resolved;
   const documentText = draft.dirty
     ? draft.text
     : resolved
@@ -458,6 +452,19 @@ export function ReviewerWorkflowPanel({
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
   ) => fail(controller, () => controller.resolve(resolution));
+  const stageBadge = status && stageStatuses[status];
+  const chip = stageBadge && (
+    <>
+      <stageBadge.Icon {...stageIconProps} />
+      <span className="truncate">{stageBadge.label}</span>
+    </>
+  );
+  const chipProps = {
+    "data-review-stage-status": status,
+    className: cn(badgeVariants({ variant: "outline" }), "ml-2 min-w-0 gap-1"),
+  };
+  const setStageStatus = (value: string) =>
+    fail(controller, () => controller.setStageDone(value === "done"));
   const proposalNotice = (
     <p className="text-muted-foreground text-xs">
       Suggested a revision. Review it in the editor.
@@ -686,6 +693,33 @@ export function ReviewerWorkflowPanel({
           ? "Deliberation trace"
           : (step?.label ?? "Review")}
       </span>
+      {chip &&
+        (isTextStep &&
+        !busy &&
+        !(point?.proposedText && !resolved) &&
+        (status === "inProgress" || status === "done") ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger {...chipProps}>{chip}</DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuRadioGroup
+                value={status}
+                onValueChange={setStageStatus}
+              >
+                <DropdownMenuRadioItem
+                  value="inProgress"
+                  indicator={<CheckIcon />}
+                >
+                  In progress
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="done" indicator={<CheckIcon />}>
+                  Done
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <span {...chipProps}>{chip}</span>
+        ))}
     </>
   );
 
@@ -862,7 +896,7 @@ export function ReviewerWorkflowPanel({
         )}
       </div>
     </WorkspacePanel>
-  ) : isTextStep ? (
+  ) : isTextStep || locked ? (
     <WorkspacePanel
       expansion={expansion}
       className={cn(card, "relative")}
@@ -877,62 +911,9 @@ export function ReviewerWorkflowPanel({
         }
         revealRange={reveal?.stage === step?.id ? reveal : undefined}
         placeholder={step?.prompt}
-        value={documentText}
+        value={locked ? "" : documentText}
         onChange={controller.setPointText}
-        disabled={busy}
-        trailingContent={
-          resolved ? (
-            <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
-              <span className="text-muted-foreground text-xs">
-                {REVIEW_STATUS_LABELS[point.status]}
-              </span>
-            </div>
-          ) : showMarkDone || canDiscardText ? (
-            <div className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2">
-              {showMarkDone && point && (
-                <Hint
-                  content={
-                    point.proposedText
-                      ? "Review the suggested wording first"
-                      : isSummary && !hasAssistantCheck(point)
-                        ? "Check your summary first"
-                        : "Keep your wording and mark it done"
-                  }
-                >
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={
-                      busy ||
-                      draft.dirty ||
-                      !!point.proposedText ||
-                      (isSummary && !hasAssistantCheck(point))
-                    }
-                    onClick={() => resolvePoint("keptOriginal")}
-                  >
-                    <CheckIcon className="size-3.5" />
-                    Mark done
-                  </Button>
-                </Hint>
-              )}
-              {canDiscardText && (
-                <Hint content="Discard text">
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label="Discard text"
-                    disabled={busy}
-                    onClick={() =>
-                      resolvePoint(proposal ? "skipped" : "discarded")
-                    }
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </Hint>
-              )}
-            </div>
-          ) : undefined
-        }
+        disabled={busy || locked}
         review={
           point?.proposedText && !resolved
             ? {

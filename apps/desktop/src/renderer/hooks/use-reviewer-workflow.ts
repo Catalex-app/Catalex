@@ -302,13 +302,8 @@ export function useReviewerWorkflow(
     const save = async () => {
       while (draftRef.current.dirty) {
         const snapshot = draftRef.current;
-        if (!snapshot.text.trim()) {
-          if (snapshot.pointId)
-            throw new Error(
-              snapshot.step === "summary"
-                ? "Your summary cannot be empty."
-                : "Saved text cannot be empty. Enter text or use Discard text.",
-            );
+        if (!snapshot.text.trim() && !snapshot.pointId) {
+          setDraft({ ...snapshot, dirty: false });
           return;
         }
         const next = await mutate(
@@ -327,7 +322,9 @@ export function useReviewerWorkflow(
         ) {
           setDraft({
             ...latest,
-            pointId: snapshot.pointId ?? next.viewingPointId,
+            pointId: snapshot.text.trim()
+              ? (snapshot.pointId ?? next.viewingPointId)
+              : null,
             dirty: latest.generation !== snapshot.generation,
           });
         }
@@ -407,7 +404,7 @@ export function useReviewerWorkflow(
     [cancel, flush],
   );
   useEffect(() => {
-    if (!draft.dirty || !draft.text.trim()) return;
+    if (!draft.dirty) return;
     const timer = setTimeout(
       () => void flushPoint().catch((error) => setError(String(error))),
       600,
@@ -505,15 +502,11 @@ export function useReviewerWorkflow(
     if (!sameStage) selectDraft(next);
   };
   const resolve = async (
-    resolution: "accepted" | "keptOriginal" | "skipped" | "discarded",
+    resolution: "accepted" | "keptOriginal" | "skipped",
     finalText?: string,
   ) => {
     const snapshot = draftRef.current;
-    const discardEmptyDraft =
-      snapshot.pointId &&
-      !snapshot.text.trim() &&
-      (resolution === "discarded" || resolution === "skipped");
-    if (!discardEmptyDraft) await flushPoint();
+    await flushPoint();
     const pointId = draftRef.current.pointId;
     if (!pointId) throw new Error("Save your text first.");
     const saved = current.current?.steps
@@ -532,12 +525,13 @@ export function useReviewerWorkflow(
       if (point?.finalText)
         setDraft({ ...draftRef.current, text: point.finalText, dirty: false });
     }
-    if (discardEmptyDraft) {
-      const point = next.steps
-        .flatMap((step) => step.points)
-        .find((point) => point.id === pointId)!;
-      setDraft({ ...snapshot, text: point.originalText, dirty: false });
-    }
+    if (resolution === "skipped") selectDraft(next);
+  };
+
+  const setStageDone = async (done: boolean) => {
+    await flushPoint();
+    const pointId = draftRef.current.pointId;
+    if (pointId) await mutate({ type: "setStageDone", pointId, done });
   };
 
   const startAgent = async (
@@ -906,6 +900,7 @@ export function useReviewerWorkflow(
       perform(() => navigate(...args)),
     resolve: (...args: Parameters<typeof resolve>) =>
       perform(() => resolve(...args)),
+    setStageDone: (done: boolean) => perform(() => setStageDone(done)),
     startAgent: (...args: Parameters<typeof startAgent>) =>
       perform(() => startAgent(...args)),
     cancel,

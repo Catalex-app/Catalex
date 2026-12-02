@@ -389,7 +389,10 @@ for (const theme of ["modern", "classic"]) {
       await expect(formattingControl(editorCard)).toBeDisabled();
       await expect(
         editorCard.getByRole("button", { name: "Mark done" }),
-      ).toBeDisabled();
+      ).toHaveCount(0);
+      await expect(page.locator("[data-review-stage-status]")).toHaveText(
+        "In progress",
+      );
       await expect(diff.locator(".cm-content")).toHaveAttribute(
         "contenteditable",
         "false",

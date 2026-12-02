@@ -112,6 +112,7 @@ pub(crate) struct Message {
 pub(crate) struct Point {
     pub id: String,
     pub revision: u64,
+    pub done: bool,
     pub original_text: String,
     #[serde(default)]
     pub submitted_text: Option<String>,
@@ -184,6 +185,12 @@ pub(crate) struct StepData {
     pub selected_conversation_id: Option<String>,
     pub id: Step,
     pub points: Vec<Point>,
+}
+
+impl StepData {
+    fn active_point(&self) -> Option<&Point> {
+        self.points.iter().find(|point| point.status.listed())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,7 +280,6 @@ pub(crate) enum Resolution {
     Accepted,
     KeptOriginal,
     Skipped,
-    Discarded,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -323,6 +329,10 @@ pub(crate) enum Action {
     EditPoint {
         point_id: String,
         text: String,
+    },
+    SetStageDone {
+        point_id: String,
+        done: bool,
     },
     SubmitPoint {
         point_id: String,
@@ -540,15 +550,6 @@ pub(crate) fn update(
         return Err("The review changed; reload it before saving your changes".into());
     }
     workflow.apply(action)?;
-    if workflow.finish_summary()? {
-        workflow.event(
-            Speaker::System,
-            "summaryCompleted",
-            Some(Step::Summary),
-            None,
-            json!({}),
-        );
-    }
     workflow.unlock_steps()?;
     workflow.revision = workflow
         .revision
@@ -832,6 +833,7 @@ impl Workflow {
                 merged.proposed_by = Speaker::Human;
                 merged.proposed_text = None;
                 merged.ai_response.clear();
+                merged.done = false;
                 merged.final_text = done.then(|| merged.original_text.clone());
                 merged.status = if done {
                     Status::KeptOriginal
@@ -869,15 +871,15 @@ impl Workflow {
             }
         }
 
-        let summary = self.step(Step::Summary)?.points.first();
+        let summary = self.step(Step::Summary)?.active_point();
         if (self.summary.phase == SummaryPhase::Writing
             && self.summary.view != SummaryView::Writing)
             || (self.summary.phase != SummaryPhase::Writing
                 && summary
                     .and_then(|point| point.submitted_text.as_ref())
                     .is_none())
-            || (self.summary.phase == SummaryPhase::Completed
-                && !summary.is_some_and(|point| point.status.included()))
+            || ((self.summary.phase == SummaryPhase::Completed)
+                != summary.is_some_and(|point| point.done))
         {
             return Err("Invalid saved summary progress".into());
         }
@@ -886,7 +888,6 @@ impl Workflow {
         }
         if !self.unlocked_steps.contains(&Step::Summary)
             || self.unlocked_steps.iter().collect::<HashSet<_>>().len() != self.unlocked_steps.len()
-            || !self.unlocked_steps.contains(&self.viewing_step)
         {
             return Err("Invalid saved unlocked review steps".into());
         }
@@ -929,7 +930,9 @@ impl Workflow {
                 if let Some(value) = &point.final_text {
                     stage_text(step.id, value, false)?;
                 }
-                if point.status.included() != point.final_text.is_some() {
+                if point.status.included() != point.final_text.is_some()
+                    || (point.done && !point.status.included())
+                {
                     return Err("Saved point resolution is missing its final text".into());
                 }
                 if matches!(point.status, Status::KeptOriginal | Status::AutoApproved)
@@ -964,21 +967,6 @@ impl Workflow {
         Ok(())
     }
 
-    fn finish_summary(&mut self) -> Result<bool, String> {
-        if self.summary.phase != SummaryPhase::Discussion {
-            return Ok(false);
-        }
-        let complete = self
-            .step(Step::Summary)?
-            .points
-            .first()
-            .is_some_and(|point| point.checked_by_assistant() && point.status.included());
-        if complete {
-            self.summary.phase = SummaryPhase::Completed;
-        }
-        Ok(complete)
-    }
-
     fn unlock_steps(&mut self) -> Result<(), String> {
         for step in Step::ALL {
             if self.unlocked_steps.contains(&step) {
@@ -1009,10 +997,8 @@ impl Workflow {
             Step::Review => Ok(self.outputs.as_ref().is_some_and(|outputs| !outputs.stale)),
             _ => Ok(self
                 .step(step)?
-                .points
-                .iter()
-                .find(|point| point.status.listed())
-                .is_some_and(|point| point.status.resolved())),
+                .active_point()
+                .is_some_and(|point| point.done)),
         }
     }
 
@@ -1052,6 +1038,7 @@ impl Workflow {
         self.step_mut(step)?.points.push(Point {
             id: id.clone(),
             revision: 0,
+            done: false,
             original_text: value.clone(),
             submitted_text: None,
             proposed_by: Speaker::Human,
@@ -1075,7 +1062,7 @@ impl Workflow {
     }
 
     fn apply(&mut self, action: Action) -> Result<(), String> {
-        let changes_material = !matches!(
+        let mut changes_material = !matches!(
             &action,
             Action::NewConversation { .. }
                 | Action::SelectConversation { .. }
@@ -1147,21 +1134,20 @@ impl Workflow {
                 self.viewing_step = Step::Summary;
                 self.viewing_point_id = self
                     .step(Step::Summary)?
-                    .points
-                    .first()
+                    .active_point()
                     .map(|point| point.id.clone());
             }
             Action::View { step } => {
-                self.reachable(step)?;
-                if step != Step::Summary && self.step(step)?.conversations.is_empty() {
+                if self.unlocked_steps.contains(&step)
+                    && step != Step::Summary
+                    && self.step(step)?.conversations.is_empty()
+                {
                     self.new_conversation(step)?;
                 }
                 self.viewing_step = step;
                 self.viewing_point_id = self
                     .step(step)?
-                    .points
-                    .iter()
-                    .find(|point| point.status.listed())
+                    .active_point()
                     .map(|point| point.id.clone());
             }
             Action::AddPoint { step, text } => self.add_point(step, text)?,
@@ -1170,17 +1156,28 @@ impl Workflow {
                 text: value,
             } => {
                 let step = self.find_point(&point_id)?.0;
-                stage_text(step, &value, false)?;
-                if step == Step::Summary && self.summary.phase == SummaryPhase::Completed {
-                    self.summary.phase = SummaryPhase::Discussion;
+                stage_text(step, &value, true)?;
+                let clear = value.trim().is_empty();
+                if step == Step::Summary {
+                    if clear {
+                        self.summary.phase = SummaryPhase::Writing;
+                        self.summary.view = SummaryView::Writing;
+                    } else if self.summary.phase == SummaryPhase::Completed {
+                        self.summary.phase = SummaryPhase::Discussion;
+                    }
                 }
                 let point = self.point_mut(&point_id)?;
                 point.preserve_legacy_submission();
                 // Editing an AI proposal is a human-authored position from this moment.
                 let previous = point.original_text.clone();
-                point.original_text = value.clone();
-                point.proposed_by = Speaker::Human;
-                point.status = Status::Drafting;
+                point.done = false;
+                point.status = if clear {
+                    Status::Discarded
+                } else {
+                    point.original_text = value.clone();
+                    point.proposed_by = Speaker::Human;
+                    Status::Drafting
+                };
                 point.final_text = None;
                 point.proposed_text = None;
                 point.ai_response.clear();
@@ -1188,12 +1185,53 @@ impl Workflow {
                     .revision
                     .checked_add(1)
                     .ok_or("Point revision overflow")?;
+                if clear && self.viewing_point_id.as_ref() == Some(&point_id) {
+                    self.viewing_point_id = None;
+                }
                 self.event(
                     Speaker::Human,
                     "pointEdited",
                     Some(step),
                     Some(point_id),
                     json!({"before":previous,"after":value}),
+                );
+            }
+            Action::SetStageDone { point_id, done } => {
+                let (step, point) = self.find_point(&point_id)?;
+                let resolved = point.status.included();
+                if !point.status.listed() || (!resolved && point.proposed_text.is_some()) {
+                    return Err("Settle the suggested wording first".into());
+                }
+                changes_material = done && !resolved;
+                if changes_material {
+                    if step == Step::Summary && self.step(step)?.conversations.is_empty() {
+                        self.new_conversation(step)?;
+                    }
+                    self.apply(Action::SubmitPoint {
+                        point_id: point_id.clone(),
+                    })?;
+                    let point = self.point_mut(&point_id)?;
+                    point.status = Status::KeptOriginal;
+                    point.final_text = Some(point.original_text.clone());
+                    point.revision = point
+                        .revision
+                        .checked_add(1)
+                        .ok_or("Point revision overflow")?;
+                }
+                self.point_mut(&point_id)?.done = done;
+                if step == Step::Summary {
+                    self.summary.phase = if done {
+                        SummaryPhase::Completed
+                    } else {
+                        SummaryPhase::Discussion
+                    };
+                }
+                self.event(
+                    Speaker::Human,
+                    "stageDoneChanged",
+                    Some(step),
+                    Some(point_id),
+                    json!({"done":done}),
                 );
             }
             Action::SubmitPoint { point_id } => {
@@ -1262,6 +1300,7 @@ impl Workflow {
                     text: value.clone(),
                 });
                 point.status = Status::Discussing;
+                point.done = false;
                 point.final_text = None;
                 point.revision = point
                     .revision
@@ -1307,29 +1346,26 @@ impl Workflow {
                         }
                         (Status::KeptOriginal, Some(point.original_text.clone()))
                     }
-                    Resolution::Skipped | Resolution::Discarded => {
+                    Resolution::Skipped => {
                         if final_text.is_some() {
                             return Err("Excluded points cannot have final text".into());
                         }
                         if step == Step::Summary {
-                            return Err("The summary cannot be skipped or discarded".into());
+                            return Err("The summary cannot be skipped".into());
                         }
-                        (
-                            if matches!(resolution, Resolution::Skipped) {
-                                Status::Skipped
-                            } else {
-                                Status::Discarded
-                            },
-                            None,
-                        )
+                        (Status::Skipped, None)
                     }
                 };
                 point.status = status;
+                point.done = false;
                 point.final_text = selected.clone();
                 point.revision = point
                     .revision
                     .checked_add(1)
                     .ok_or("Point revision overflow")?;
+                if status == Status::Skipped && self.viewing_point_id.as_ref() == Some(&point_id) {
+                    self.viewing_point_id = None;
+                }
                 self.event(
                     Speaker::Human,
                     "pointResolved",
@@ -1372,6 +1408,7 @@ impl Workflow {
                     text: response.clone(),
                 });
                 point.status = Status::AiResponded;
+                point.done = false;
                 point.final_text = None;
                 point.revision = point
                     .revision
@@ -1725,6 +1762,14 @@ mod tests {
                 final_text: None,
             },
         );
+        apply(
+            app,
+            state,
+            Action::SetStageDone {
+                point_id: id.into(),
+                done: true,
+            },
+        );
     }
 
     #[test]
@@ -1869,13 +1914,16 @@ mod tests {
     }
 
     #[test]
-    fn summary_unlocks_every_stage_when_resolved_and_preserves_access_when_reopened() {
+    fn summary_unlocks_every_stage_when_marked_done_and_preserves_access_when_reopened() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         assert_eq!(state.summary.phase, SummaryPhase::Writing);
         assert_eq!(state.unlocked_steps, [Step::Summary]);
         for step in Step::ALL.into_iter().skip(1) {
-            assert!(update(&app, state.revision, Action::View { step }).is_err());
+            apply(&app, &mut state, Action::View { step });
+            assert_eq!(load(&app).unwrap().viewing_step, step);
+            assert_eq!(state.viewing_point_id, None);
+            assert!(state.step(step).unwrap().conversations.is_empty());
             assert!(update(
                 &app,
                 state.revision,
@@ -1937,6 +1985,16 @@ mod tests {
                 final_text: None,
             },
         );
+        assert!(!state.find_point(&id).unwrap().1.done);
+        assert_eq!(state.unlocked_steps, [Step::Summary]);
+        apply(
+            &app,
+            &mut state,
+            Action::SetStageDone {
+                point_id: id.clone(),
+                done: true,
+            },
+        );
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
         assert_eq!(state.unlocked_steps, Step::ALL);
         assert_eq!(state.viewing_step, Step::Summary);
@@ -1989,6 +2047,53 @@ mod tests {
         keep(&app, &mut state, &id);
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
         assert_eq!(state.viewing_step, Step::WeakPoints);
+    }
+
+    #[test]
+    fn summary_can_be_marked_done_without_assistance_reopened_and_cleared() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let id = add(&app, &mut state, Step::Summary, "Human summary.");
+        let mark = |done| Action::SetStageDone {
+            point_id: id.clone(),
+            done,
+        };
+        apply(&app, &mut state, mark(true));
+        assert_eq!(state.unlocked_steps, Step::ALL);
+        let done = load(&app).unwrap();
+        let point = done.find_point(&id).unwrap().1;
+        assert!(point.done);
+        assert!(!point.checked_by_assistant());
+        assert!(!done.steps[0].conversations[0].id.starts_with("legacy-"));
+        apply(&app, &mut state, mark(false));
+        let point = state.find_point(&id).unwrap().1;
+        assert!(!point.done);
+        assert_eq!(point.final_text.as_deref(), Some("Human summary."));
+        apply(&app, &mut state, mark(true));
+        apply(
+            &app,
+            &mut state,
+            Action::EditPoint {
+                point_id: id.clone(),
+                text: String::new(),
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Writing);
+        assert_eq!(state.viewing_point_id, None);
+        assert_eq!(state.unlocked_steps, Step::ALL);
+        let point = state.find_point(&id).unwrap().1;
+        assert!(!point.done);
+        assert_eq!(point.status, Status::Discarded);
+        let replacement = add(&app, &mut state, Step::Summary, "Replacement.");
+        apply(
+            &app,
+            &mut state,
+            Action::SetStageDone {
+                point_id: replacement,
+                done: true,
+            },
+        );
+        assert_eq!(state.summary.phase, SummaryPhase::Completed);
     }
 
     #[test]
@@ -2226,10 +2331,9 @@ mod tests {
         apply(
             &app,
             &mut state,
-            Action::ResolvePoint {
+            Action::EditPoint {
                 point_id: id,
-                resolution: Resolution::Discarded,
-                final_text: None,
+                text: String::new(),
             },
         );
         apply(&app, &mut state, generate());
@@ -2308,10 +2412,9 @@ mod tests {
         apply(
             &app,
             &mut state,
-            Action::ResolvePoint {
+            Action::EditPoint {
                 point_id: weak,
-                resolution: Resolution::Discarded,
-                final_text: None,
+                text: String::new(),
             },
         );
         apply(
@@ -2518,10 +2621,9 @@ mod tests {
         apply(
             &app,
             &mut state,
-            Action::ResolvePoint {
+            Action::SetStageDone {
                 point_id: id.clone(),
-                resolution: Resolution::KeptOriginal,
-                final_text: None,
+                done: true,
             },
         );
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
@@ -2583,17 +2685,16 @@ mod tests {
     fn invalid_progress_and_resolution_cannot_skip_human_decisions() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        assert!(update(
+        apply(
             &app,
-            0,
+            &mut state,
             Action::View {
-                step: Step::Assessment
-            }
-        )
-        .is_err());
+                step: Step::Assessment,
+            },
+        );
         assert!(update(
             &app,
-            0,
+            state.revision,
             Action::ConfigureAssessment {
                 dimensions: default_dimensions()
             }

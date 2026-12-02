@@ -8,6 +8,7 @@ import {
 import {
   REVIEW_STEPS,
   loadReviewWorkflow,
+  reviewStageStatus,
   updateReviewWorkflow,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
@@ -102,6 +103,7 @@ it("saves typing that continues during the first write into the same new point",
         saved.steps[0].points.push({
           id: "point-1",
           revision: 0,
+          done: false,
           originalText: action.text,
           submittedText: null,
           proposedBy: "human",
@@ -146,6 +148,7 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
   const point = {
     id: "point-1",
     revision: 1,
+    done: true,
     originalText: "Human original",
     submittedText: "Human original",
     proposedBy: "human" as const,
@@ -161,9 +164,12 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
   await act(async () => {
     await controller.reload();
   });
+  expect(reviewStageStatus(saved, "summary")).toBe("done");
+  expect(reviewStageStatus(saved, "strongPoints")).toBe("locked");
   vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
     if (action.type === "editPoint")
       Object.assign(point, {
+        done: false,
         originalText: action.text,
         finalText: null,
         proposedText: null,
@@ -178,6 +184,7 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
   });
   expect(controller.draft.text).toBe("Accepted wording with my addition");
   expect(controller.point?.status).toBe("drafting");
+  expect(reviewStageStatus(saved, "summary")).toBe("inProgress");
   expect(controller.point).toMatchObject({
     originalText: "Accepted wording with my addition",
     proposedText: null,
@@ -247,6 +254,7 @@ it("finishes a resolution before a rapidly requested navigation changes the sele
   saved.steps[0].points.push({
     id: "point-1",
     revision: 0,
+    done: false,
     originalText: "Original",
     submittedText: "Original",
     proposedBy: "human",

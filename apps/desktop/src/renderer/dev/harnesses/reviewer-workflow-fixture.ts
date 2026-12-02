@@ -104,6 +104,7 @@ export function createReviewerWorkflowFixture({
         {
           id: `demo-${data.id}`,
           revision: 0,
+          done: true,
           originalText: text,
           submittedText: text,
           proposedBy: "human",
@@ -132,6 +133,7 @@ export function createReviewerWorkflowFixture({
       });
     }
     const revision = initial.steps[2].points[0];
+    revision.done = false;
     revision.status = "aiResponded";
     revision.finalText = null;
     revision.proposedText = revision.originalText.replace(
@@ -220,6 +222,7 @@ export function createReviewerWorkflowFixture({
     const point: ReviewPoint = {
       id: crypto.randomUUID(),
       revision: 0,
+      done: false,
       originalText: text,
       submittedText: null,
       proposedBy: "human",
@@ -237,17 +240,6 @@ export function createReviewerWorkflowFixture({
     state.viewingStep = step;
     state.viewingPointId = point.id;
     return point;
-  };
-  const finishSummary = () => {
-    const point = state.steps[0].points[0];
-    if (
-      state.summary.phase === "discussion" &&
-      point &&
-      hasAssistantCheck(point) &&
-      isListedPoint(point) &&
-      isResolvedPoint(point)
-    )
-      state.summary.phase = "completed";
   };
   const unlockSteps = () => {
     for (const step of REVIEW_STEPS) {
@@ -268,7 +260,6 @@ export function createReviewerWorkflowFixture({
       skipped?: boolean;
     })[])
       delete step.skipped;
-    finishSummary();
     unlockSteps();
     save();
   }
@@ -285,6 +276,7 @@ export function createReviewerWorkflowFixture({
     data.selectedConversationId = id;
   };
   const ensureConversation = (step: ReviewStep) => {
+    if (!state.unlockedSteps.includes(step)) return;
     if (!state.steps.find((item) => item.id === step)?.conversations?.length)
       newConversation(step);
   };
@@ -293,7 +285,9 @@ export function createReviewerWorkflowFixture({
       throw new Error(
         "The review changed; reload it before saving your changes",
       );
-    if ("step" in action) requireUnlocked(action.step);
+    if ("step" in action && action.type !== "view")
+      requireUnlocked(action.step);
+    let statusOnly = false;
     switch (action.type) {
       case "newConversation":
         newConversation(action.step);
@@ -315,11 +309,27 @@ export function createReviewerWorkflowFixture({
           throw new Error("Check your summary before opening its discussion");
         state.summary.view = action.view;
         state.viewingStep = "summary";
-        state.viewingPointId = state.steps[0].points[0]?.id ?? null;
+        state.viewingPointId =
+          state.steps[0].points.find(isListedPoint)?.id ?? null;
         break;
+      case "setStageDone":
       case "submitPoint": {
         const point = find(action.pointId);
-        if (state.steps[0].points.includes(point)) {
+        const summary = state.steps[0].points.includes(point);
+        if (action.type === "setStageDone") {
+          const resolved = isResolvedPoint(point);
+          if (!isListedPoint(point) || (!resolved && point.proposedText))
+            throw new Error("Settle the suggested wording first");
+          point.done = action.done;
+          if (summary)
+            state.summary.phase = action.done ? "completed" : "discussion";
+          statusOnly = !action.done || resolved;
+          if (statusOnly) break;
+          point.status = "keptOriginal";
+          point.finalText = point.originalText;
+          point.revision++;
+        }
+        if (summary) {
           if (state.summary.phase === "writing")
             state.summary.phase = "discussion";
           state.summary.view = "discussion";
@@ -353,16 +363,18 @@ export function createReviewerWorkflowFixture({
         break;
       case "editPoint": {
         const point = find(action.pointId);
-        if (
-          state.steps[0].points.includes(point) &&
-          state.summary.phase === "completed"
-        )
-          state.summary.phase = "discussion";
-        if (!action.text.trim()) throw new Error("Enter some text first");
+        const clear = !action.text.trim();
+        if (state.steps[0].points.includes(point)) {
+          if (clear) state.summary = { phase: "writing", view: "writing" };
+          else if (state.summary.phase === "completed")
+            state.summary.phase = "discussion";
+        }
+        if (clear && state.viewingPointId === point.id)
+          state.viewingPointId = null;
         Object.assign(point, {
-          originalText: action.text,
-          proposedBy: "human",
-          status: "drafting",
+          ...(clear ? {} : { originalText: action.text, proposedBy: "human" }),
+          done: false,
+          status: clear ? "discarded" : "drafting",
           aiResponse: "",
           proposedText: null,
           finalText: null,
@@ -386,6 +398,7 @@ export function createReviewerWorkflowFixture({
         });
         point.revision++;
         point.status = "discussing";
+        point.done = false;
         point.finalText = null;
         break;
       }
@@ -394,11 +407,8 @@ export function createReviewerWorkflowFixture({
         if (state.steps[0].points.includes(point)) {
           if (state.summary.phase === "writing" || !hasAssistantCheck(point))
             throw new Error("Check your summary before choosing its wording");
-          if (
-            action.resolution === "skipped" ||
-            action.resolution === "discarded"
-          )
-            throw new Error("The summary cannot be skipped or discarded");
+          if (action.resolution === "skipped")
+            throw new Error("The summary cannot be skipped");
         }
         if (
           action.resolution === "keptOriginal" &&
@@ -406,6 +416,7 @@ export function createReviewerWorkflowFixture({
         )
           throw new Error("This suggestion has no human original");
         point.status = action.resolution;
+        point.done = false;
         point.finalText =
           action.resolution === "accepted"
             ? (action.finalText ?? point.proposedText)
@@ -413,6 +424,11 @@ export function createReviewerWorkflowFixture({
               ? point.originalText
               : null;
         point.revision++;
+        if (
+          action.resolution === "skipped" &&
+          state.viewingPointId === point.id
+        )
+          state.viewingPointId = null;
         break;
       }
       case "configureAssessment":
@@ -493,6 +509,7 @@ export function createReviewerWorkflowFixture({
     }
     if (
       state.outputs &&
+      !statusOnly &&
       ![
         "view",
         "viewSummary",
@@ -505,7 +522,6 @@ export function createReviewerWorkflowFixture({
       ].includes(action.type)
     )
       state.outputs.stale = true;
-    finishSummary();
     unlockSteps();
     event(action.type, action);
     state.revision++;
@@ -693,6 +709,7 @@ export function createReviewerWorkflowFixture({
       )
         point.proposedText = result.proposedText;
       point.status = "aiResponded";
+      point.done = false;
       point.finalText = null;
       point.revision++;
       point.discussion.push({
@@ -705,7 +722,6 @@ export function createReviewerWorkflowFixture({
     record();
     if (point) event("agentResult", result, point.id);
     if (state.outputs) state.outputs.stale = true;
-    finishSummary();
     unlockSteps();
     state.revision++;
     return { requestId: args.requestId, workflow: save(), result, sources };

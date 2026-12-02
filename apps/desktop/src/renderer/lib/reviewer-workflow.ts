@@ -21,13 +21,10 @@ export const REVIEW_STEPS: readonly {
     hasPrompts: prompts.length > 0,
   }),
 );
-export type ReviewResolution =
-  | "accepted"
-  | "keptOriginal"
-  | "skipped"
-  | "discarded";
+export type ReviewResolution = "accepted" | "keptOriginal" | "skipped";
 export type ReviewPointStatus =
   | ReviewResolution
+  | "discarded"
   | "drafting"
   | "aiResponded"
   | "discussing"
@@ -36,6 +33,7 @@ export type ReviewPointStatus =
 export interface ReviewPoint {
   id: string;
   revision: number;
+  done: boolean;
   originalText: string;
   submittedText: string | null;
   proposedBy: "human" | "assistant";
@@ -130,6 +128,7 @@ export type ReviewAction =
   | { type: "view"; step: ReviewStep }
   | { type: "addPoint"; step: ReviewStep; text: string }
   | { type: "editPoint"; pointId: string; text: string }
+  | { type: "setStageDone"; pointId: string; done: boolean }
   | { type: "discuss"; pointId: string; text: string }
   | {
       type: "resolvePoint";
@@ -157,10 +156,9 @@ export const hasAssistantCheck = (point: ReviewPoint) =>
 export function reviewStageStatus(
   workflow: ReviewWorkflow,
   step: ReviewStep,
+  draft?: { step: ReviewStep; dirty: boolean; text: string },
 ): "locked" | "empty" | "inProgress" | "done" {
   if (!workflow.unlockedSteps.includes(step)) return "locked";
-  if (step === "summary" && workflow.summary.phase === "completed")
-    return "done";
   if (step === "review")
     return workflow.outputs
       ? workflow.outputs.stale
@@ -183,24 +181,14 @@ export function reviewStageStatus(
       ? "inProgress"
       : "empty";
   }
+  if (draft?.step === step && draft.dirty)
+    return draft.text.trim() ? "inProgress" : "empty";
   const point = workflow.steps
     .find((data) => data.id === step)!
     .points.find(isListedPoint);
   if (!point) return "empty";
-  return step !== "summary" && isResolvedPoint(point) ? "done" : "inProgress";
+  return point.done ? "done" : "inProgress";
 }
-
-export const REVIEW_STATUS_LABELS: Record<ReviewPointStatus, string> = {
-  drafting: "Draft",
-  aiResponded: "Awaiting decision",
-  discussing: "In discussion",
-  accepted: "Accepted",
-  keptOriginal: "Original kept",
-  autoApproved: "No changes needed",
-  aiProposed: "AI suggestion",
-  skipped: "Skipped",
-  discarded: "Discarded",
-};
 
 export const loadReviewWorkflow = () =>
   invoke<ReviewWorkflow>("reviewer_workflow_load");

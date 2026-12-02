@@ -1355,6 +1355,26 @@ mod tests {
     }
 
     #[test]
+    fn viewing_a_locked_stage_does_not_enable_assistance() {
+        let (_dir, window, mut request, workflow) = fixture();
+        let workflow = reviewer_workflow::update(
+            &window.service,
+            workflow.revision,
+            Action::View {
+                step: Step::WeakPoints,
+            },
+        )
+        .unwrap();
+        request.operation = Operation::Suggest;
+        request.step = Some(Step::WeakPoints);
+        request.point_id = None;
+        request.point_revision = None;
+        assert!(validate_request(&request, &workflow)
+            .unwrap_err()
+            .contains("Finish Summary first"));
+    }
+
+    #[test]
     fn find_gaps_replies_do_not_create_points() {
         let (_dir, window, mut request, mut workflow) = fixture();
         let point_id = request.point_id.take().unwrap();
@@ -1369,10 +1389,9 @@ mod tests {
                 proposed_text: None,
                 verdict: Verdict::NoChanges,
             },
-            Action::ResolvePoint {
+            Action::SetStageDone {
                 point_id,
-                resolution: reviewer_workflow::Resolution::KeptOriginal,
-                final_text: None,
+                done: true,
             },
             Action::View {
                 step: Step::WeakPoints,

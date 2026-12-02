@@ -296,13 +296,9 @@ Assessment and Review stages expand to show their child rows and can be folded
 with their chevrons. Each text stage has a single row. The Review list takes the space left by Files and
 Outline, which can still be collapsed or resized.
 
-Summary opens first. After the first assistant response, the reviewer completes
-Summary by choosing its wording. Accepting a revision or keeping the original
-unlocks every other stage while keeping Summary open. The order of work after
-Summary is up to the reviewer.
-The sidebar shows a lock with its prerequisite or a check when the stage is
-done. Empty and in-progress text stages have no trailing indicator. Discarded
-and skipped text stays in the review history.
+Set Summary to **Done** to unlock every stage. An assistant reply is optional.
+Locked stages show read-only guidance. The title bar and sidebar share status
+icons. Assessment and Review update their status automatically.
 
 The unlocked stage IDs and selected stage live in workflow.json. Editing
 Summary reopens it and leaves earlier unlocks in place. Older workflow files
@@ -362,13 +358,10 @@ comment**. Both kinds of excerpt can go with a message or a preset. Composer
 attachments reset when switching stages or chats. Sent badges remain with their
 message. Click one to open the stage, select the editor range, or open the PDF
 at its page.
-Editing and autosaving documents never request assistance. Wording proposals
-remain pending until accepted or rejected in the editor. Strong Points, Weak
-Points, Questions and Feedback have a **Discard text** control while their
-text is unresolved. **Mark done** keeps the saved human wording when there is
-no pending proposal. It
-becomes available for Summary after an assistant response. The toolbar shows
-the saved wording decision. Typing in a finished point reopens it for editing.
+Editing and autosaving never request assistance. Accepting or rejecting a
+suggestion saves the decision and leaves the stage **In progress**. Reopen a
+Done stage by choosing **In progress** or typing. Clearing its text returns it
+to **Not started** and keeps the cleared text in the history.
 
 Point, discussion, assessment and output edits autosave and flush through the
 existing close gate. The first point-ID assignment preserves the mounted editor

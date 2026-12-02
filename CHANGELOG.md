@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Guided and Freeform share shorter Reviewer instructions. Use **Get feedback** in every Guided text stage. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
+- Guided Reviewer shows stage status in the title bar and sidebar. Set Summary to **Done** to unlock editing in later stages, or open any locked stage to read its guidance.
 
 - Use Rewind and save local checkpoints from the Reviewer title bar in Guided and Freeform.
 

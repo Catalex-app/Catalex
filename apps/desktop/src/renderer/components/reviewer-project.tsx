@@ -266,8 +266,6 @@ export function ReviewerProjectScreen({
   const [headerLayout, setHeaderLayout] = useState({
     body: 0,
     homeEnd: 0,
-    switchEnd: 0,
-    switchWidth: 0,
     tracks: [] as HeaderTrack[],
   });
   const [drawerBounds, setDrawerBounds] = useState<{
@@ -577,7 +575,10 @@ export function ReviewerProjectScreen({
   const guidedHasChat =
     !freeform &&
     REVIEW_STEPS.some(
-      (step) => step.id === workflow.workflow?.viewingStep && step.hasPrompts,
+      (step) =>
+        step.id === workflow.workflow?.viewingStep &&
+        step.hasPrompts &&
+        workflow.workflow.unlockedSteps.includes(step.id),
     );
   const { addPaperContext } = workflow;
   const reviewerPdf = useMemo<ReviewerPdfControls>(
@@ -766,8 +767,18 @@ export function ReviewerProjectScreen({
     const home = homeControl.current;
     const control = viewSwitch.current;
     const controls = rightControls.current;
+    const titlebar = control?.parentElement;
     const tracks = animatedPanels.map(({ ref }) => ref.current?.parentElement);
-    if (!body || !home || !control || !controls) return;
+    if (!body || !home || !control || !controls || !titlebar) return;
+    const positionSwitch = (bounds = body.getBoundingClientRect()) => {
+      const switchEnd = Math.min(
+        bounds.width,
+        controls.getBoundingClientRect().left - bounds.left - 8,
+      );
+      const titleEnd = switchEnd - control.getBoundingClientRect().width - 8;
+      control.style.right = `calc(100% - ${switchEnd}px)`;
+      titlebar.style.setProperty("--reviewer-title-end", `${titleEnd}px`);
+    };
     const measure = () => {
       const bounds = body.getBoundingClientRect();
       const positions = tracks.map((panel) => {
@@ -777,16 +788,10 @@ export function ReviewerProjectScreen({
           width: rect?.width ?? 0,
         };
       });
-      const switchEnd = Math.min(
-        bounds.width,
-        controls.getBoundingClientRect().left - bounds.left - 8,
-      );
-      control.style.right = `calc(100% - ${switchEnd}px)`;
+      positionSwitch(bounds);
       setHeaderLayout({
         body: bounds.width,
         homeEnd: home.getBoundingClientRect().right - bounds.left,
-        switchEnd,
-        switchWidth: control.getBoundingClientRect().width,
         tracks: positions,
       });
       const write = positions[1];
@@ -802,8 +807,20 @@ export function ReviewerProjectScreen({
       if (element) observer.observe(element);
     }
     measure();
-    return () => observer.disconnect();
-  }, [animatedPanels, trafficLightInset]);
+    let frame = 0;
+    if (sidebarTransitioning) {
+      // The sidebar's CSS transition can advance before ResizeObserver runs.
+      const followSidebar = () => {
+        positionSwitch();
+        frame = requestAnimationFrame(followSidebar);
+      };
+      frame = requestAnimationFrame(followSidebar);
+    }
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [animatedPanels, sidebarTransitioning, trafficLightInset]);
   useWorkspaceTheme("duet");
   useEffect(() => {
     let cancelled = false;
@@ -1278,10 +1295,6 @@ export function ReviewerProjectScreen({
             const visible = visibleColumns[index];
             if (!width || (!visible && !layoutMotion.isAnimating)) return null;
             const start = Math.max(left, headerLayout.homeEnd + 8);
-            const end = Math.min(
-              left + width,
-              headerLayout.switchEnd - headerLayout.switchWidth - 8,
-            );
             const read = index === 0;
             return (
               <div
@@ -1289,7 +1302,8 @@ export function ReviewerProjectScreen({
                 className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center overflow-hidden"
                 style={{
                   left: start,
-                  width: Math.max(0, end - start),
+                  right: "calc(100% - var(--reviewer-title-end, 0px))",
+                  maxWidth: Math.max(0, left + width - start),
                 }}
                 inert={!visible}
               >
