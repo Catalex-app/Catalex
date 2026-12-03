@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Guided **Trace** shows an estimated share from accepted suggestions, the consultation count and model names, and section cards with sentence bars and wording decisions. Copy the statement or export the disclosure as Markdown.
+- Guided **Trace** shows how many suggestions were accepted and how many of their words remain. Section rows compare wording shares and open to show decisions and wording. The copied statement and Markdown export include the word counts.
 
 - Guided **Full Review** and **Trace** have separate sidebar rows. Full Review includes the reviewer’s current wording, including drafts under discussion. Both records export once every text section has content and every Assessment scale has a score.
 - Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.

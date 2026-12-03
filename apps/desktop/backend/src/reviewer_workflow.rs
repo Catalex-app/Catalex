@@ -2441,7 +2441,11 @@ mod tests {
         let view = state.view().unwrap();
         let trace = &view["outputs"]["trace"];
         assert_eq!(trace["overview"], json!(["1 of 5", "3", "1 of 3", "25%"]));
+        assert_eq!(trace["word_count"], "1 of 4 words");
         let summary = &trace["stages"][0];
+        assert_eq!(summary["pending"], 1);
+        assert_eq!(summary["word_count"], "1 of 4 words");
+        assert_eq!(summary["accepted"][0]["rewritten"], false);
         assert_eq!(summary["accepted"][0]["before"], "The method works.");
         assert!(summary["accepted"][0]["after"].as_array().unwrap().contains(&json!(["useful ", true])));
         assert_eq!(summary["declined"][0]["before"], "The method always generalizes.");
@@ -2450,47 +2454,36 @@ mod tests {
         assert!(trace["earlier"].is_string());
         let statement = trace["statement"].as_str().unwrap();
         assert!(statement.contains("I consulted an AI assistant (Sample Model, fallback-model, Codex) 3 times."));
+        let wording = "1 of 4 words in the current text come from accepted suggestions (about 25%).";
+        assert!(statement.contains(wording));
         let markdown = state.render_trace();
         assert_eq!(load(&app).unwrap().render_trace(), markdown);
         assert!(markdown.contains(statement));
-        assert!(markdown.contains("## Summary\n\n- From accepted suggestions: 25%\n- First draft: Reviewer\n- Consultations: 3\n- Suggestions accepted: 1 of 3"));
-        assert!(markdown.contains("### Suggest wording · accepted"));
+        assert!(markdown.starts_with("# Trace\n\n**1 of 4 words** from accepted suggestions, still in the review.\n"));
+        assert!(markdown.contains("## Summary\n\n- From accepted suggestions: 1 of 4 words\n- First draft: Reviewer\n- Consultations: 3\n- Suggestions accepted: 1 of 3"));
+        assert!(markdown.contains("### Suggest wording · accepted\n"));
         assert!(markdown.contains("### Suggest wording · declined\n\nReviewer kept"));
+        assert!(markdown.contains("### Suggest wording · pending\n"));
         assert!(markdown.contains("> Exact first line.\n> Exact second line."));
         assert!(markdown.contains("Cancelled"));
         assert!(markdown.find("## Statement").unwrap() < markdown.find("## Full record").unwrap());
-        apply(&app, &mut state, Action::EditPoint { point_id: point, text: "The method works.".into() });
-        assert_eq!(json!(state.trace_disclosure())["overview"][3], "0%");
-    }
+        apply(&app, &mut state, Action::EditPoint { point_id: point.clone(), text: "The approach holds.".into() });
+        let rewritten = json!(load(&app).unwrap().trace_disclosure());
+        assert_eq!(rewritten["overview"], json!(["1 of 5", "3", "1 of 3", "0%"]));
+        assert_eq!(rewritten["word_count"], "0 of 3 words");
+        assert_eq!(rewritten["stages"][0]["accepted"][0]["rewritten"], true);
+        let markdown = state.render_trace();
+        assert!(markdown.contains("### Suggest wording · accepted, later rewritten\n"));
+        assert!(markdown.contains("Accepted wording no longer in the text\n"));
 
-    #[test]
-    fn reviewer_trace_marks_only_one_sentence_for_repeated_credit() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let point_id = add(&app, &mut state, Step::Summary, "It matters.");
-        apply(&app, &mut state, Action::SubmitPoint { point_id: point_id.clone() });
-        let point_revision = state.find_point(&point_id).unwrap().1.revision;
-        apply(&app, &mut state, Action::RecordAgentResult {
-            offer_id: Some("rewrite".into()), point_id: point_id.clone(), point_revision,
-            response: "Clarify the subject.".into(), proposed_text: Some("Calibration matters.".into()),
-            verdict: Verdict::ChangesSuggested,
-        });
-        apply(&app, &mut state, Action::RecordExchange {
-            step: Step::Summary, point_id: Some(point_id.clone()), detail: json!({
-                "requestId": "rewrite", "requestKind": "rewrite", "presetId": "reviewer.rewrite",
-                "provider": "codex", "selectedModel": null, "response": "Clarify the subject.",
-            }),
-        });
-        apply(&app, &mut state, Action::ResolvePoint {
-            point_id: point_id.clone(), resolution: Resolution::Accepted, final_text: Some("Calibration matters.".into()),
-        });
-        apply(&app, &mut state, Action::EditPoint {
-            point_id, text: "Calibration matters. Calibration matters.".into(),
-        });
-        let trace = json!(state.trace_disclosure());
-        assert_eq!(trace["overview"][3], "25%");
-        assert_eq!(trace["stages"][0]["share"], 25);
-        assert_eq!(trace["stages"][0]["sentences"], json!([[20, false], [20, true]]));
+        apply(&app, &mut state, Action::EditPoint { point_id: point.clone(), text: String::new() });
+        state = load(&app).unwrap();
+        assert_eq!(json!(state.trace_disclosure())["word_count"], "0 of 0 words");
+        let replacement = add(&app, &mut state, Step::Summary, "The useful method works.");
+        assert_ne!(replacement, point);
+        let retyped = json!(load(&app).unwrap().trace_disclosure());
+        assert_eq!(retyped["word_count"], "1 of 4 words");
+        assert_eq!(retyped["stages"][0]["accepted"][0]["rewritten"], false);
     }
 
     #[test]

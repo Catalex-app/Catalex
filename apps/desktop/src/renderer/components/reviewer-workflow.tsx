@@ -11,6 +11,7 @@ import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { areLibraryPromptsExpanded } from "@/lib/prompt-library";
 import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
+import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
@@ -1116,8 +1117,6 @@ function ReviewerScale({
   };
   const note = score?.rationale ?? "";
   const hasNote = !!note.trim();
-  const noteClass =
-    "block w-full whitespace-pre-wrap wrap-anywhere rounded-panel px-2.5 py-2 text-left text-xs leading-snug";
   const fill = (index: number) => `${((index + 1) / count) * 100}%`;
   const trackBackground = draft ? "bg-foreground/15" : "bg-foreground/10";
   const shown = hover >= 0 ? hover : chosen;
@@ -1201,7 +1200,7 @@ function ReviewerScale({
         ) : noteMode === "edit" ? (
           <div data-assessment-field className="relative rounded-panel after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border-ring focus-within:after:border">
             <Textarea aria-label={`${scale.label} justification`} rows={1} placeholder="Add justification"
-              className={cn(noteClass, "min-h-0 resize-none overflow-hidden border-0 bg-transparent starting:bg-muted shadow-none transition-colors duration-150 [box-shadow:none]! md:text-xs dark:bg-transparent dark:starting:bg-muted")}
+              className={cn(reviewerNoteClass, "min-h-0 resize-none overflow-hidden border-0 bg-transparent starting:bg-muted shadow-none transition-colors duration-150 [box-shadow:none]! md:text-xs dark:bg-transparent dark:starting:bg-muted")}
               autoFocus value={note}
               onFocus={({ currentTarget }) => currentTarget.setSelectionRange(note.length, note.length)}
               onChange={(event) => controller.setScore(scale.id, { rationale: event.target.value })}
@@ -1216,7 +1215,7 @@ function ReviewerScale({
           </div>
         ) : (
           <button ref={noteMode === "focus" ? focusAssessmentControl : undefined} type="button" disabled={busy} onClick={() => setNoteMode("edit")}
-            className={cn(noteClass, "cursor-text bg-muted starting:bg-transparent transition-colors duration-150", !hasNote && "text-muted-foreground")}
+            className={cn(reviewerNoteClass, "cursor-text bg-muted starting:bg-transparent transition-colors duration-150", !hasNote && "text-muted-foreground")}
           >
             {hasNote ? note : "Add justification"}
           </button>

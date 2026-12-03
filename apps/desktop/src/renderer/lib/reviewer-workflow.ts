@@ -105,14 +105,15 @@ export interface ReviewSource {
 export interface TraceDisclosure {
   statement: string;
   overview: string[];
+  word_count: string;
   models: string[];
   stages: {
     label: string;
     first: string;
     consultations: number;
     wording: string;
-    share: number | null;
-    sentences: [number, boolean][];
+    word_count: string;
+    pending: number;
     requests: [string, number][];
     accepted: TraceChange[];
     declined: TraceChange[];
@@ -125,6 +126,7 @@ export interface TraceDisclosure {
 export interface TraceChange {
   before: string;
   after: [string, boolean][];
+  rewritten: boolean;
 }
 
 export interface ReviewWorkflow {

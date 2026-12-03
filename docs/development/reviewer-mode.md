@@ -280,9 +280,9 @@ local Mini and Half preferences.
 
 Full Review and Trace have separate read-only rows. Summary text unlocks all rows. Clearing Summary relocks them and preserves later work. The six stages count toward **Review rounds** progress.
 
-Trace shows the estimated wording share, the consultation count and model names, and cards for each text section. Open a card to see accepted and declined wording side by side. Copy the statement or export the disclosure as `trace.md`. Consultations count only requests that returned a reply and include the recorded request kind and assistant selection. Full record includes failed turns and earlier exchanges without those fields.
+Trace shows how many suggestions were accepted and how many of their words remain, alongside consultation counts and model names. Each section’s track shows its word count relative to the longest section, with a violet fill for its share of words from accepted suggestions. Open a row to see pending offers, rewritten acceptances, and the recorded wording. Use **Expand all** or **Collapse all** to open or close every section. Copy the statement or export the disclosure as `trace.md`. Consultations count only requests that returned a reply and include the recorded request kind and assistant selection. Full record includes failed turns and earlier exchanges without those fields.
 
-The wording share estimates matching words from recorded acceptances that are still present in the five text sections of Full Review. It can miss paraphrases and manually copied or external AI text, or misattribute repeated words. Positions of repeated words are estimated. Assessment scores are entered by the reviewer.
+The wording count estimates matching words from recorded acceptances in the five text sections of Full Review. It can miss paraphrases and manually copied or external AI text, or credit matching words the reviewer retyped independently after deleting the original. When a word repeats in an accepted pair, the highlighted occurrence is estimated. Assessment scores are entered by the reviewer.
 
 When an older Strong Points, Weak Points or Questions stage contains multiple listed
 points, loading combines them in order as one Markdown bullet list. Each item

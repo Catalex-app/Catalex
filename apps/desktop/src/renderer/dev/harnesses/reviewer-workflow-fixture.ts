@@ -207,43 +207,40 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
           .split(/([\p{L}\p{N}]+)/u)
           .map((text): [string, boolean] => {
             const word = text.toLowerCase();
-            const index = beforeWords.indexOf(word);
-            if (index !== -1) {
-              beforeWords.splice(index, 1);
-              return [text, false];
-            }
+            const prior = beforeWords.indexOf(word);
             const offered = proposalWords.indexOf(word);
-            if (offered === -1) return [text, false];
-            proposalWords.splice(offered, 1);
+            if (prior !== -1) beforeWords.splice(prior, 1);
+            if (offered !== -1) proposalWords.splice(offered, 1);
+            if (prior !== -1 || offered === -1) return [text, false];
             credited.push(word);
             return [text, true];
           });
-        accepted.push({ before: beforeText, after: added });
+        const additions = added.filter(([, marked]) => marked);
+        accepted.push({
+          before: beforeText,
+          after: added,
+          rewritten:
+            additions.length > 0 &&
+            additions.every(
+              ([text]) => !stageWords.includes(text.toLowerCase()),
+            ),
+        });
       } else if (resolution === "keptOriginal" || resolution === "skipped") {
         declined.push({
           before: proposal,
           after: [[finalText ?? "", false]],
+          rewritten: false,
         });
       }
     }
     let stageRetained = 0;
-    const sentences: [number, boolean][] = currentText
-      .split(/(?<=[.!?])\s+|\n+/u)
-      .map((sentence) => sentence.trim())
-      .filter((sentence) => words(sentence).length > 0)
-      .reverse()
-      .map((sentence) => {
-        const previous = stageRetained;
-        for (const word of words(sentence)) {
-          const index = credited.indexOf(word);
-          if (index !== -1) {
-            credited.splice(index, 1);
-            stageRetained++;
-          }
-        }
-        return [Array.from(sentence).length, stageRetained > previous];
-      });
-    sentences.reverse();
+    for (const word of stageWords) {
+      const index = credited.indexOf(word);
+      if (index !== -1) {
+        credited.splice(index, 1);
+        stageRetained++;
+      }
+    }
     total += stageWords.length;
     retained += stageRetained;
     const first = events.some(({ kind }) => kind === "pointAdded")
@@ -256,13 +253,11 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       first,
       consultations: stageTurns.length,
       wording: `${accepted.length} of ${count}`,
-      sentences,
       requests: stageRequests,
       accepted,
       declined,
-      share: stageWords.length
-        ? Math.round((100 * stageRetained) / stageWords.length)
-        : null,
+      word_count: `${stageRetained} of ${stageWords.length} words`,
+      pending: offers.size,
     };
   });
   const accepted = stages.reduce(
@@ -275,19 +270,21 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
   const wording = !offered
     ? ""
     : accepted
-      ? ` I accepted ${accepted} of ${offered} recorded wording suggestions${total ? `, accounting for an estimated ${percentage} of the current text` : ""}.`
+      ? ` I accepted ${accepted} of ${offered} recorded wording suggestions.`
       : ` I accepted none of the ${offered} recorded wording suggestions.`;
   const use = turns.size
     ? `I consulted an AI assistant (${[...models].join(", ")}) ${turns.size} ${turns.size === 1 ? "time" : "times"}.`
     : "I had no recorded assistant consultations in Guided review.";
+  const wordCount = `${retained} of ${total} words`;
   return {
-    statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
+    statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${fixtureCurrentWording(wordCount, percentage)} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
     overview: [
       `${first} of ${stages.length}`,
       String(turns.size),
       `${accepted} of ${offered}`,
       percentage,
     ],
+    word_count: wordCount,
     models: [...models],
     stages,
     requests,
@@ -297,13 +294,17 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
   };
 }
 
+function fixtureCurrentWording(wordCount: string, percentage: string) {
+  return `${wordCount} in the current text come from accepted suggestions${percentage === "—" ? "" : ` (about ${percentage})`}.`;
+}
+
 function fixtureTraceMarkdown(trace: TraceDisclosure) {
   const requests = (values: TraceDisclosure["requests"]) =>
     values.map(([label, count]) => `${label} (${count})`).join(", ");
-  const [first, consultations, accepted, share] = trace.overview;
+  const [first, consultations, accepted] = trace.overview;
   return `${[
     "# Trace",
-    `**${share} from accepted suggestions** of the current review text.`,
+    `**${trace.word_count}** from accepted suggestions, still in the review.`,
     [
       `- Sections drafted by the reviewer: ${first}`,
       `- Consultations: ${consultations}`,
@@ -317,7 +318,7 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
     ...trace.stages.flatMap((row) => [
       `## ${row.label}`,
       [
-        `- From accepted suggestions: ${row.share === null ? "—" : `${row.share}%`}`,
+        `- From accepted suggestions: ${row.word_count}`,
         `- First draft: ${row.first}`,
         `- Consultations: ${row.consultations}`,
         `- Suggestions accepted: ${row.wording}`,
@@ -325,11 +326,15 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
       row.consultations
         ? `Requests: ${requests(row.requests)}`
         : "No assistant use.",
-      ...row.accepted.flatMap(({ before, after }) => [
-        "### Suggest wording · accepted",
+      ...row.accepted.flatMap(({ before, after, rewritten }) => [
+        rewritten
+          ? "### Suggest wording · accepted, later rewritten"
+          : "### Suggest wording · accepted",
         "Reviewer's wording",
         quote(before),
-        "Accepted wording",
+        rewritten
+          ? "Accepted wording no longer in the text"
+          : "Accepted wording",
         quote(after.map(([text]) => text).join("") || "No wording kept."),
       ]),
       ...row.declined.flatMap(({ before, after }) => [
@@ -339,6 +344,9 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
         "Assistant offered",
         quote(before),
       ]),
+      ...(row.pending
+        ? ["### Suggest wording · pending", "No decision recorded."]
+        : []),
     ]),
     "## Scores",
     trace.scores,
@@ -357,7 +365,7 @@ export function createReviewerWorkflowFixture({
 }: {
   demo?: boolean;
 } = {}) {
-  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v4` : STORAGE_KEY;
+  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v5` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
     version: 1,
     reviewId: "review-fixture",
@@ -454,7 +462,7 @@ export function createReviewerWorkflowFixture({
       const requestId = `demo-turn-${data.id}`;
       const sample = (kind: string, detail: unknown) =>
         initial.events.push({
-          id: `${kind}-${data.id}`,
+          id: `${kind}-${data.id}-${initial.events.length}`,
           at: createdAt,
           actor:
             kind === "agentExchange" || kind === "agentResult"
@@ -527,6 +535,34 @@ export function createReviewerWorkflowFixture({
         });
       }
       if (pending) point.proposedText = proposedText;
+      if (declined) {
+        const offerId = `${requestId}-rewritten`;
+        const acceptedText = text.replace(
+          "useful comparisons",
+          "helpful contrasts",
+        );
+        sample("agentExchange", {
+          conversationId,
+          requestId: offerId,
+          provider: "claude",
+          selectedModel: "claude-sonnet-4-5",
+          selectedModelLabel: "Claude Sonnet 4.5",
+          requestKind: "rewrite",
+          presetId: "reviewer.rewrite",
+          task: "Suggest another wording for the evaluation.",
+          response: point.aiResponse,
+          error: null,
+          proposedText: acceptedText,
+        });
+        sample("agentResult", { offerId, proposedText: acceptedText });
+        sample("pointResolved", {
+          offerId,
+          resolution: "accepted",
+          beforeText: text,
+          finalText: acceptedText,
+        });
+        sample("pointEdited", { before: acceptedText, after: text });
+      }
     }
     const revision = initial.steps[2].points[0];
     revision.done = false;
