@@ -19,7 +19,7 @@ const assistantTint = "bg-violet-500/15 text-violet-600 dark:text-violet-400";
 const neutral = "bg-foreground/15";
 // biome-ignore format: Keep the small disclosure sections and their shared styles together.
 export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure; exportButton: ReactNode }) {
-  const chevron = <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/disclosure:rotate-90 group-data-[state=open]/disclosure:rotate-90 motion-reduce:transition-none" />;
+  const chevron = <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/disclosure:rotate-90 motion-reduce:transition-none" />;
   const copy = () => navigator.clipboard.writeText(trace.statement).then(
     () => toast.success("Statement copied"), () => toast.error("Could not copy statement"),
   );
@@ -31,9 +31,7 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
   const toggleAllLabel = allOpen ? "Collapse all" : "Expand all";
   return (
     <>
-      <WorkspacePanelHeader className="@container" trailingContent={
-        <Hint content="Copy statement"><Button size="icon-sm" variant="ghost" aria-label="Copy statement" onClick={copy}><CopyIcon /></Button></Hint>
-      }>{exportButton}</WorkspacePanelHeader>
+      <WorkspacePanelHeader className="@container">{exportButton}</WorkspacePanelHeader>
       <article aria-label="Trace disclosure" className="app-scrollbar @container wrap-anywhere min-h-0 flex-1 overflow-y-auto p-3 text-sm">
         <div className="mx-auto space-y-6" style={{ maxWidth: MARKDOWN_READING_WIDTH }}>
           <div className="space-y-2">
@@ -56,7 +54,10 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
             </div>)}
           </dl>
           <section aria-label="Statement" className="space-y-2">
-            <DialogSectionTitle as="h2">Statement</DialogSectionTitle>
+            <div className="flex items-center gap-1">
+              <DialogSectionTitle as="h2">Statement</DialogSectionTitle>
+              <Hint content="Copy statement"><Button type="button" size="icon-xs" variant="ghost" aria-label="Copy statement" className="text-muted-foreground" onClick={copy}><CopyIcon aria-hidden="true" /></Button></Hint>
+            </div>
             <div className={`${reviewerNoteClass} select-text space-y-1 bg-muted`}><p>{trace.statement}</p>{trace.earlier && <p className="text-muted-foreground">{trace.earlier}</p>}</div>
           </section>
           <section aria-label="By section" className="space-y-2">
@@ -75,14 +76,14 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
               const count = words ? <><strong className="font-semibold text-foreground">{retained}</strong> of {wordTotal}</> : "0 words";
               return <Collapsible.Root asChild key={label} open={openSections.includes(label)}
                 onOpenChange={(open) => setOpenSections((sections) => open ? [...sections, label] : sections.filter((section) => section !== label))}><li className="col-span-full grid grid-cols-subgrid">
-                <Collapsible.Trigger className="group/disclosure col-span-full grid w-full cursor-pointer grid-cols-subgrid items-center gap-x-3 gap-y-1 rounded-sm px-1 py-2.5 text-left">
+                <Collapsible.Trigger className="group/disclosure relative col-span-full grid w-full cursor-pointer grid-cols-subgrid items-center gap-x-3 gap-y-1 rounded-sm px-1 py-2.5 text-left">
                   <span className="@min-[24rem]:col-span-1 col-span-2 col-start-1 row-start-1 font-medium">{label}</span>
                   <span className="@min-[24rem]:col-start-2 col-start-1 @min-[24rem]:row-start-1 row-start-2 flex min-w-0 items-center gap-1.5 whitespace-nowrap tabular-nums"><span role="img" aria-label={`${word_count} from accepted suggestions`}
                     className={words ? `h-1.5 shrink-0 rounded-full ${neutral}` : "sr-only"}
                     style={words ? { width: `${(100 * words) / longestSection}%` } : undefined}>
                     {share > 0 && <span className={`block h-full min-w-[3px] rounded-full ${assistant}`} style={{ width: `${share}%` }} />}
                   </span><span aria-hidden="true" className="text-muted-foreground">{count}</span></span>
-                  <span aria-hidden="true" className="invisible @min-[24rem]:col-start-3 col-start-2 @min-[24rem]:row-start-1 row-start-2 whitespace-nowrap tabular-nums">{count}</span><span className="@min-[24rem]:col-start-4 col-start-3 row-start-1">{chevron}</span>
+                  <span aria-hidden="true" className="invisible @min-[24rem]:col-start-3 col-start-2 @min-[24rem]:row-start-1 row-start-2 whitespace-nowrap tabular-nums">{count}</span><span className="@min-[24rem]:col-start-4 col-start-3 row-start-1 flex h-3.5 items-center [&>svg]:absolute [&>svg]:right-0">{chevron}</span>
                 </Collapsible.Trigger>
                 <Collapsible.Content className="col-span-full space-y-2 pb-3">
                   {consultations === 0 ? <Badge variant="outline" className="border-border text-muted-foreground">No assistant use</Badge> : <span className="flex flex-wrap gap-1">
@@ -108,12 +109,21 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
             </ul>
           </section>
           <section className="space-y-2"><DialogSectionTitle as="h2">Scores</DialogSectionTitle><p>{trace.scores}</p></section>
-          <details className="group/disclosure border-border border-y">
-            <summary className="flex cursor-pointer items-center gap-1 rounded-sm py-2 font-semibold focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">{chevron}Full record <span className="ml-1 font-normal text-muted-foreground text-xs">{trace.record.length} {trace.record.length === 1 ? "exchange" : "exchanges"}</span></summary>
-            {trace.record.length === 0 ? <p className="py-2 text-muted-foreground">No exchanges recorded.</p> : trace.record.map(([heading, ...parts], index) => <div key={index} className="space-y-1 border-border border-t py-2">
-              <p className="font-medium">{heading}</p>{parts.map((text, index) => <blockquote key={index} className="whitespace-pre-wrap border-l pl-2">{text}</blockquote>)}
-            </div>)}
-          </details>
+          <section aria-label="Full record" className="space-y-2">
+            <DialogSectionTitle as="h2">Full record</DialogSectionTitle>
+            <Collapsible.Root className={`${reviewerNoteClass} bg-muted`}>
+              {trace.record.length ? <>
+                <Collapsible.Trigger className="group/disclosure -mx-2.5 -my-2 flex w-[calc(100%+1.25rem)] cursor-pointer items-center gap-1.5 rounded-panel px-2.5 py-2 font-medium">
+                  {chevron}{trace.record.length} {trace.record.length === 1 ? "exchange" : "exchanges"}
+                </Collapsible.Trigger>
+                <Collapsible.Content className="pt-2">
+                  {trace.record.map(([heading, ...parts], index) => <div key={index} className="space-y-1 border-border border-t py-2">
+                    <p className="font-medium">{heading}</p>{parts.map((text, index) => <blockquote key={index} className="whitespace-pre-wrap border-l pl-2">{text}</blockquote>)}
+                  </div>)}
+                </Collapsible.Content>
+              </> : <p className="text-muted-foreground">No exchanges recorded</p>}
+            </Collapsible.Root>
+          </section>
         </div>
       </article>
     </>

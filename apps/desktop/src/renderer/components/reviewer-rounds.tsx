@@ -2,7 +2,7 @@ import { format } from "date-fns";
 import {
   DownloadIcon,
   FolderOpenIcon,
-  LayersIcon,
+  ClockIcon,
   PencilIcon,
   PlusIcon,
   Trash2Icon,
@@ -198,7 +198,7 @@ export function ReviewerRounds({
       {(["list", "create"] as const).map((kind) => (
         <SidebarSectionAction
           key={kind}
-          icon={kind === "create" ? PlusIcon : LayersIcon}
+          icon={kind === "create" ? PlusIcon : ClockIcon}
           aria-label={headerLabels[kind]}
           title={headerLabels[kind]}
           disabled={kind === "create" && busy}
@@ -213,7 +213,7 @@ export function ReviewerRounds({
           <DialogContent className={managing ? managerLayout : undefined}>
             <DialogHeader className="space-y-3">
               <DialogIconHeader closeDisabled={pending}>
-                {mode === "create" ? <PlusIcon /> : <LayersIcon />}
+                {mode === "create" ? <PlusIcon /> : <ClockIcon />}
               </DialogIconHeader>
               <DialogTitle>{titles[mode]}</DialogTitle>
               <DialogDescription

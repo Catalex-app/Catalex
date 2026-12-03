@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
+import { format } from "date-fns";
 import { _electron as electron } from "playwright";
 
 // Build the native helper and Electron entry point, then start Vite on 5177.
@@ -267,10 +268,11 @@ try {
     });
   });
   await button("Export").click();
+  const exportName = `full-review-${first.name.replace(":", "").replace(" ", "-")}-${format(new Date(), "yyyy-MM-dd")}.md`;
   await button("Continue").click();
   await expect
     .poll(() =>
-      fs.readFile(path.join(source, "full-review.md"), "utf8").catch(() => ""),
+      fs.readFile(path.join(source, exportName), "utf8").catch(() => ""),
     )
     .toBe(original.outputs.review);
   assert.equal((await review()).name, "Carried");

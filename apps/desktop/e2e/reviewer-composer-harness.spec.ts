@@ -21,6 +21,9 @@ for (const theme of ["light", "dark"]) {
         animations: "disabled",
       });
     await expect(button("Review rounds")).toBeVisible();
+    await expect(button("Review rounds").locator(".lucide-clock")).toHaveCount(
+      1,
+    );
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
     const renderedPage = page
       .locator("canvas[data-pdf-rendered-scale]")
@@ -56,6 +59,11 @@ for (const theme of ["light", "dark"]) {
         .locator(".cm-placeholder"),
     ).toBeVisible();
     await expect(stageStatus(page)).toHaveText("Not started");
+    await expect(
+      page
+        .getByRole("navigation", { name: "Review steps" })
+        .locator(".file-status-glyph"),
+    ).toHaveCount(0);
     expect(
       await page.evaluate(
         () => window.__reviewerHarness!.load().dimensions[0].step,
@@ -63,6 +71,7 @@ for (const theme of ["light", "dark"]) {
     ).toBe(0.5);
     await button("Review rounds").click();
     const manager = dialog("Manage review rounds");
+    await expect(manager.locator(".lucide-clock")).toHaveCount(1);
     await expect(manager.getByText(/5 of 6 done/)).toBeVisible();
     await manager.getByRole("checkbox", { name: "Initial review" }).check();
     await expect(renderedPage).toBeVisible();
@@ -112,6 +121,112 @@ for (const theme of ["light", "dark"]) {
     await expect(
       manager.getByText("Initial review", { exact: true }),
     ).toBeVisible();
+  });
+}
+
+for (const mode of ["light", "dark", "reduced"] as const) {
+  test(`Guided stage status reuses the sidebar bubble in ${mode}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      mode === "dark" ? "dark" : "light",
+    );
+    if (mode === "reduced")
+      await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/?debug=reviewer-workspace");
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const summary = nav.getByRole("button", { name: "Summary", exact: true });
+    const input = page.getByRole("textbox", {
+      name: "Review point",
+      exact: true,
+    });
+    await expect(summary).toHaveAccessibleDescription("Not started");
+    await expect(nav.locator(".file-status-glyph")).toHaveCount(0);
+    const indicator = summary.locator(".file-status-indicator");
+    await expect(indicator.locator(".lucide-circle-dashed")).toBeVisible();
+    if (mode === "reduced") {
+      await input.fill("A draft in progress.");
+      await expect(summary).toHaveAccessibleDescription("In progress");
+      await expect(indicator.locator(".lucide-contrast")).toBeVisible();
+      await expect(nav.locator(".file-status-glyph")).toHaveCount(0);
+      expect(
+        await indicator.evaluate(
+          (element) => element.getAnimations({ subtree: true }).length,
+        ),
+      ).toBe(0);
+      return;
+    }
+
+    const artifacts = process.env.CATALEX_481G_ARTIFACTS;
+    const shot = async (frame: string) => {
+      if (artifacts)
+        await nav.screenshot({ path: `${artifacts}/${mode}-${frame}.png` });
+    };
+    await page.mouse.move(0, 0);
+    await shot("01-before");
+    await summary.evaluate((row) => {
+      const phases = [
+        { animation: "file-status-pop", name: "exit", time: 110 },
+        { animation: "file-status-appear", name: "enter", time: 150 },
+      ];
+      const watch = new MutationObserver(() => {
+        const phase = phases[0];
+        const animations = row
+          .querySelector(".file-status-indicator")
+          ?.getAnimations({ subtree: true }) as CSSAnimation[] | undefined;
+        if (
+          !animations?.some(
+            (animation) => animation.animationName === phase.animation,
+          )
+        )
+          return;
+        for (const animation of animations) {
+          animation.pause();
+          animation.currentTime = phase.time;
+        }
+        row.setAttribute("data-capture-phase", phase.name);
+        phases.shift();
+        if (!phases.length) watch.disconnect();
+      });
+      watch.observe(row, {
+        childList: true,
+        subtree: true,
+        attributeFilter: ["data-exiting"],
+      });
+    });
+    const finishAnimations = () =>
+      indicator.evaluate((element) => {
+        for (const animation of element.getAnimations({ subtree: true }))
+          animation.finish();
+      });
+    const before = (await indicator.boundingBox())!;
+    await input.fill("A draft in progress.");
+    await expect(summary).toHaveAttribute("data-capture-phase", "exit");
+    await expect(indicator).toHaveAttribute("data-exiting", "true");
+    await expect(indicator.locator(".file-status-glyph")).toHaveCSS(
+      "animation-name",
+      "file-status-pop",
+    );
+    expect(
+      await indicator.evaluate(
+        (element) => getComputedStyle(element, "::before").animationName,
+      ),
+    ).toBe("file-status-burst");
+    await expect(indicator.locator(".lucide-circle-dashed")).toBeVisible();
+    await shot("02-exit");
+    await finishAnimations();
+    await expect(summary).toHaveAttribute("data-capture-phase", "enter");
+    await expect(indicator).toHaveAttribute("data-exiting", "false");
+    await expect(indicator.locator(".file-status-glyph")).toHaveCSS(
+      "animation-name",
+      "file-status-appear",
+    );
+    await expect(indicator.locator(".lucide-contrast")).toBeVisible();
+    expect(await indicator.boundingBox()).toEqual(before);
+    await shot("03-enter");
+    await finishAnimations();
   });
 }
 
@@ -638,22 +753,35 @@ for (const theme of ["light", "dark"]) {
       "0 of 14 words",
     ]);
     await expect(bySection.locator('[data-slot="badge"]')).toHaveCount(0);
-    const fullRecord = trace.locator("details").filter({
-      has: page.getByText("Full record", { exact: false }),
+    const recordSection = trace.getByRole("region", { name: "Full record" });
+    await expect(
+      recordSection.getByRole("heading", { name: "Full record", level: 2 }),
+    ).toBeVisible();
+    const fullRecord = recordSection.getByRole("button", {
+      name: "6 exchanges",
+      exact: true,
     });
-    await expect(fullRecord).not.toHaveAttribute("open", "");
-    await expect(fullRecord.locator("summary")).toHaveText(
-      "Full record 6 exchanges",
+    const recordCard = fullRecord.locator("..");
+    const recordChevron = fullRecord.locator(".lucide-chevron-right");
+    await expect(fullRecord).toHaveAttribute("aria-expanded", "false");
+    await expect(fullRecord.locator("svg:first-child")).toHaveCount(1);
+    expect(await noteStyle(recordCard)).toEqual(
+      await noteStyle(statementBlock),
     );
     await page.mouse.move(0, 0);
     await checkExport("Trace", false);
-    const copyButton = header.getByRole("button", {
+    const copyButton = statementSection.getByRole("button", {
       name: "Copy statement",
       exact: true,
     });
-    expect((await copyButton.boundingBox())!.x).toBeGreaterThan(
-      (await exportAction("Trace").boundingBox())!.x,
-    );
+    await expect(
+      header.getByRole("button", { name: "Copy statement" }),
+    ).toHaveCount(0);
+    await expect(
+      statementSection
+        .getByRole("heading", { name: "Statement" })
+        .locator("+ button"),
+    ).toHaveAttribute("aria-label", "Copy statement");
     const expandAll = bySection.getByRole("button", {
       name: "Expand all",
       exact: true,
@@ -681,6 +809,26 @@ for (const theme of ["light", "dark"]) {
     await headline.blur();
     const summaryButton = sectionButton("Summary");
     const evidence = sectionContent(summaryButton);
+    const checkChevronAlignment = async () => {
+      const inset = await summaryButton.evaluate((button) => {
+        const list = button.closest("ul")!.getBoundingClientRect();
+        const name = button.firstElementChild!.getBoundingClientRect();
+        const svg = button.querySelector("svg")!;
+        const icon = svg.getBoundingClientRect();
+        const path = svg.querySelector("path")!;
+        const halfStroke =
+          (parseFloat(getComputedStyle(path).strokeWidth) * icon.width) /
+          svg.viewBox.baseVal.width /
+          2;
+        return {
+          left: name.left - list.left,
+          paintedRight:
+            list.right - path.getBoundingClientRect().right - halfStroke,
+        };
+      });
+      expect(Math.abs(inset.left - inset.paintedRight)).toBeLessThan(1);
+    };
+    await checkChevronAlignment();
     const centers = (button: Locator) =>
       button.evaluate((element) => {
         const track = element.querySelector("[role=img]")!;
@@ -836,6 +984,7 @@ for (const theme of ["light", "dark"]) {
         element.scrollIntoView({ block: "center" }),
       );
     }
+    await fullRecord.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await shot("row-open");
     if (theme === "dark") await feedbackButton.click();
@@ -858,15 +1007,23 @@ for (const theme of ["light", "dark"]) {
       }
       await button.click();
     }
-    await fullRecord.locator("summary").click();
-    await expect(fullRecord.locator("summary .lucide-chevron-right")).toHaveCSS(
-      "rotate",
-      "90deg",
-    );
+    await fullRecord.press("Enter");
+    await expect(fullRecord).toBeFocused();
+    await expect(fullRecord).toHaveCSS("outline-style", "solid");
+    await expect(fullRecord).toHaveAttribute("aria-expanded", "true");
+    await expect(recordChevron).toHaveCSS("rotate", "90deg");
     await expect(
-      fullRecord.getByText("Your abstract here.", { exact: false }),
+      recordCard.getByText("Your abstract here.", { exact: false }),
     ).toBeVisible();
-    await fullRecord.locator("summary").click();
+    if (theme === "dark") {
+      await recordSection
+        .getByRole("heading")
+        .evaluate((element) => element.scrollIntoView({ block: "start" }));
+      await page.mouse.move(0, 0);
+      await shot("full-record-open");
+    }
+    await fullRecord.press("Space");
+    await expect(fullRecord).toHaveAttribute("aria-expanded", "false");
     await page
       .getByRole("button", { name: "Export Trace", exact: true })
       .click();
@@ -900,6 +1057,7 @@ for (const theme of ["light", "dark"]) {
     await viewMode.getByRole("tab", { name: "Review", exact: true }).click();
     const content = trace.locator(":scope > div");
     await expect(content).toHaveCSS("width", "980px");
+    await checkChevronAlignment();
     await expect
       .poll(async () => (await header.boundingBox())!.width)
       .toBeGreaterThan(1450);
@@ -983,6 +1141,7 @@ for (const theme of ["light", "dark"]) {
       await trace.evaluate((element) => element.clientWidth + 1),
     );
     await expect.poll(columns).toBe(2);
+    await checkChevronAlignment();
     const [nameCenter, trackCenter, countCenter, chevronCenter] =
       await centers(summaryButton);
     expect(trackCenter).toBeGreaterThan(nameCenter + 4);
@@ -1039,6 +1198,10 @@ for (const theme of ["light", "dark"]) {
     await expect(
       trace.getByText("0 of 6 words still in the review"),
     ).toBeVisible();
+    await expect(
+      recordSection.getByText("No exchanges recorded", { exact: true }),
+    ).toBeVisible();
+    await expect(recordSection.getByRole("button")).toHaveCount(0);
     await summaryButton.click();
     await expect(
       sectionContent(summaryButton).getByText("No assistant use", {

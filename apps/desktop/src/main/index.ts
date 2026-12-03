@@ -800,12 +800,10 @@ async function hostCommand(
         action: { type: "export", id, trace: args.kind === "trace" },
       });
       if ("error" in loaded) return loaded;
+      const [filename, markdown] = loaded.result as [string, string];
       const selected = await dialog.showSaveDialog(win, {
         title: args.kind === "review" ? "Export Full Review" : "Export Trace",
-        defaultPath: path.join(
-          reviewer.projectRoot,
-          args.kind === "review" ? "full-review.md" : "trace.md",
-        ),
+        defaultPath: path.join(reviewer.projectRoot, filename),
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
       if (selected.canceled || !selected.filePath) return { result: false };
@@ -816,7 +814,7 @@ async function hostCommand(
         `.${path.basename(target)}.${crypto.randomUUID()}.tmp`,
       );
       try {
-        await fs.writeFile(temporary, loaded.result as string, { flag: "wx" });
+        await fs.writeFile(temporary, markdown, { flag: "wx" });
         await fs.rename(temporary, target);
       } finally {
         await fs.rm(temporary, { force: true });

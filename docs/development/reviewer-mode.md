@@ -280,7 +280,7 @@ local Mini and Half preferences.
 
 Full Review and Trace have separate read-only rows. Summary text unlocks all rows. Clearing Summary relocks them and preserves later work. The six stages count toward **Review rounds** progress.
 
-Trace shows how many suggestions were accepted and how many of their words remain, alongside consultation counts and model names. Each section’s track shows its word count relative to the longest section, with a violet fill for its share of words from accepted suggestions. Open a row to see pending offers, rewritten acceptances, and the recorded wording. Use **Expand all** or **Collapse all** to open or close every section. Copy the statement or export the disclosure as `trace.md`. Consultations count only requests that returned a reply and include the recorded request kind and assistant selection. Full record includes failed turns and earlier exchanges without those fields.
+Trace shows how many suggestions were accepted and how many of their words remain, alongside consultation counts and model names. Each section’s track shows its word count relative to the longest section, with a violet fill for its share of words from accepted suggestions. Open a row to see pending offers, rewritten acceptances, and the recorded wording. Use **Expand all** or **Collapse all** to open or close every section. Copy the statement or export the disclosure as Markdown. Consultations count only requests that returned a reply and include the recorded request kind and assistant selection. Full record includes failed turns and earlier exchanges without those fields.
 
 The wording count estimates matching words from recorded acceptances in the five text sections of Full Review. It can miss paraphrases and manually copied or external AI text, or credit matching words the reviewer retyped independently after deleting the original. When a word repeats in an accepted pair, the highlighted occurrence is estimated. Assessment scores are entered by the reviewer.
 
@@ -397,7 +397,7 @@ keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 
-Both records show **Partial** until every text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables export with defaults `full-review.md` and `trace.md`.
+Both records show **Partial** until every text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables Markdown export. The suggested filename combines `full-review` or `trace`, the lowercase round name, and the local export date. The round name uses hyphens between words and drops characters that are invalid in filenames. A round named “Round 2” exported on December 3, 2026 yields `full-review-round-2-2026-12-03.md` or `trace-round-2-2026-12-03.md`. Without a usable round name, the filename omits that part.
 Full Review includes the reviewer’s current wording, including drafts under discussion. A resolved point uses its final wording.
 The trace omits system instructions and paper context from older exchanges.
 **Review rounds** renders the selected earlier round from its own workflow.

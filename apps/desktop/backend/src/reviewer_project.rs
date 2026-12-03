@@ -76,6 +76,12 @@ struct ReviewerStorage {
     paths: ProjectStoragePaths,
 }
 
+fn export_filename(kind: &str, name: Option<&str>, date: chrono::NaiveDate) -> String {
+    let clean = name.unwrap_or_default().replace(|ch: char| !ch.is_whitespace() && (ch.is_control() || r#"<>:"/\|?*"#.contains(ch)), "");
+    let slug = clean.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase();
+    if slug.is_empty() { format!("{kind}-{date}.md") } else { format!("{kind}-{slug}-{date}.md") }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewerContext {
@@ -238,9 +244,10 @@ impl ReviewerStorage {
                 return Ok(json!(rows));
             }
             RoundAction::Export { id, trace } => {
-                let saved = load(&self.member(&manifest, &id)?)?.ok_or("Missing: main paper")?;
+                let round = self.member(&manifest, &id)?;
+                let saved = load(&round)?.ok_or("Missing: main paper")?;
                 saved.missing().map_or(Ok(()), Err)?;
-                return Ok(Value::String(if trace { saved.render_trace() } else { saved.render_review()? }));
+                return Ok(json!([export_filename(if trace { "trace" } else { "full-review" }, Some(&round.name), chrono::Local::now().date_naive()), if trace { saved.render_trace() } else { saved.render_review()? }]));
             }
             RoundAction::Create { name, carry_files, carry_scales } => {
                 let current = self.member(&manifest, &manifest.current_review_id)?;
@@ -512,6 +519,17 @@ mod tests {
     }
 
     #[test]
+    fn reviewer_export_filename_uses_the_round_slug_and_export_date() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(export_filename("full-review", Some("  Round   2  "), date), "full-review-round-2-2026-12-03.md");
+        assert_eq!(export_filename("trace", Some("RÉSUMÉ:/\t東京<>\"\\|?*\u{7f}"), date), "trace-résumé-東京-2026-12-03.md");
+        for empty in ["", " \t/:?* "] {
+            assert_eq!(export_filename("trace", Some(empty), date), "trace-2026-12-03.md");
+        }
+        assert_eq!(export_filename("full-review", None, date), "full-review-2026-12-03.md");
+    }
+
+    #[test]
     fn inactive_round_exports_its_live_workflow() {
         use workflow::{Action, Dimension, Score, Step};
         let (_temp, context, root) = fixture();
@@ -542,15 +560,18 @@ mod tests {
         update(Action::SetAssessment { scores: vec![Score {
             dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),
         }] });
+        storage.rounds(RoundAction::Rename { id: first.id.clone(), name: "Round 2".into() }).unwrap();
         storage.rounds(RoundAction::Create { name: "Another round".into(), carry_files: true, carry_scales: false }).unwrap();
         assert_ne!(storage.open().unwrap().review.id, first.id);
-        for (trace, expected) in [(false, "Earlier round summary."), (true, "I wrote the first draft of every section.")] {
-            let markdown = export(trace).unwrap();
-            assert!(markdown.as_str().unwrap().contains(expected));
-        }
         let dir = registered.data_dir.parent().unwrap();
-        assert!(!dir.join("review.md").exists());
-        assert!(!dir.join("trace.md").exists());
+        for (trace, expected) in [(false, "Earlier round summary."), (true, "I wrote the first draft of every section.")] {
+            let exported = export(trace).unwrap();
+            let kind = if trace { "trace" } else { "full-review" };
+            let filename = exported[0].as_str().unwrap();
+            assert!(filename.starts_with(&format!("{kind}-round-2-")));
+            assert!(exported[1].as_str().unwrap().contains(expected));
+            assert!(!dir.join(filename).exists());
+        }
     }
 
     #[test]

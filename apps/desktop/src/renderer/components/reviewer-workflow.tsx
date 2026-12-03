@@ -145,6 +145,25 @@ const stageIconProps = (color: string) => ({
   className: `size-3.5 shrink-0 ${color} [&.lucide-contrast>path]:origin-center [&.lucide-contrast>path]:scale-[1.55] [&.lucide-contrast>path]:fill-current [&.lucide-circle-check]:fill-current [&.lucide-circle-check>path]:stroke-background`,
 });
 
+// biome-ignore format: Keep the shared file-status wrapper and glyph together.
+function ReviewStageMotion({ status }: { status: keyof typeof recordStatuses }) {
+  const [displayed, setDisplayed] = useState({ status, entering: false });
+  const slot = useRef<HTMLSpanElement>(null);
+  const exiting = displayed.status !== status;
+  useEffect(() => {
+    if (!exiting) return;
+    const element = slot.current!;
+    const { top, bottom } = element.getBoundingClientRect();
+    const viewport = element.closest("nav")!.parentElement!.getBoundingClientRect();
+    const animations = top < viewport.bottom && bottom > viewport.top && !element.closest("[inert]") ? element.getAnimations({ subtree: true }) : [];
+    let cancelled = false;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => { if (!cancelled) setDisplayed({ status, entering: animations.length > 0 }); });
+    return () => { cancelled = true; };
+  }, [exiting, status]);
+  const { Icon, color } = recordStatuses[displayed.status];
+  return <span ref={slot} aria-hidden="true" className="relative size-3.5 shrink-0"><span key={displayed.status} className={`file-status-indicator ${color}`} data-exiting={exiting}><span className={exiting || displayed.entering ? "file-status-glyph" : "inline-flex"}><Icon {...stageIconProps(color)} /></span></span></span>;
+}
+
 const submittedPointText = (point: ReviewPoint) =>
   point.submittedText ??
   (point.aiResponse ||
@@ -193,11 +212,11 @@ export function ReviewerWorkflowNavigation({
     );
   const busy = !!running || controller.acting;
   return (
-    <nav aria-label="Review steps" className="min-h-0">
+    <nav key={workflow.reviewId} aria-label="Review steps" className="min-h-0">
       {REVIEW_PAGES.map((step) => {
         const selected = workflow.viewingStep === step.id;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
-        const { label, Icon, color } = recordStatuses[status];
+        const { label } = recordStatuses[status];
         const StageIcon = stageIcons[step.id];
         return (
           <div key={step.id} className="relative">
@@ -219,7 +238,7 @@ export function ReviewerWorkflowNavigation({
                   <StageIcon className="size-4 shrink-0" aria-hidden="true" />
                 </SidebarRowIcon>
                 <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                <Icon {...stageIconProps(color)} />
+                <ReviewStageMotion status={status} />
               </SidebarRow>
             </Hint>
           </div>

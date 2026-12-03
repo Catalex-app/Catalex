@@ -88,6 +88,18 @@ it("renders the Trace summary and reveals wording evidence through the section b
     const statementBlock = statement.querySelector("p")?.parentElement;
     expect(statementBlock?.classList.contains("bg-muted")).toBe(true);
     expect(statementBlock?.classList.contains("select-text")).toBe(true);
+    expect(
+      statement.querySelector("h2 + button")?.getAttribute("aria-label"),
+    ).toBe("Copy statement");
+    expect(host.querySelectorAll('[aria-label="Copy statement"]')).toHaveLength(
+      1,
+    );
+    const record = host.querySelector('[aria-label="Full record"]')!;
+    expect(record.querySelector("h2")?.textContent).toBe("Full record");
+    expect(record.querySelector(".bg-muted")?.textContent).toBe(
+      "No exchanges recorded",
+    );
+    expect(record.querySelector("button")).toBeNull();
     const section = host.querySelector<HTMLLIElement>("ul > li")!;
     const trigger = section.querySelector("button")!;
     expect(trigger.getAttribute("aria-expanded")).toBe("false");

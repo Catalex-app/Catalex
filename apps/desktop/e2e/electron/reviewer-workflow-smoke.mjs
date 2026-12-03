@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { format } from "date-fns";
 import { _electron as electron } from "playwright";
 
 // Real Electron + native service + a local executable found through normal PATH.
@@ -22,8 +23,6 @@ const output = path.resolve(
   desktop,
   "../../output/playwright/electron/reviewer-workflow",
 );
-const exportedReview = path.join(source, "full-review.md");
-const exportedTrace = path.join(source, "trace.md");
 for (const directory of [source, bin, output])
   await fs.mkdir(directory, { recursive: true });
 await fs.copyFile(
@@ -1348,7 +1347,16 @@ try {
       "summary.md",
     );
     assert.equal(diskWorkflow.outputs, undefined);
-    for (const filename of ["full-review.md", "trace.md"])
+    const { name } = (await rpc(reviewer, "desktop:reviewer:context")).project
+      .review;
+    const roundSlug = name.replace(":", "").replace(" ", "-");
+    const exportName = (kind) =>
+      `${kind}-${roundSlug}-${format(new Date(), "yyyy-MM-dd")}.md`;
+    const reviewFilename = exportName("full-review");
+    const traceFilename = exportName("trace");
+    const exportedReview = path.join(source, reviewFilename);
+    const exportedTrace = path.join(source, traceFilename);
+    for (const filename of [reviewFilename, traceFilename])
       await assert.rejects(fs.stat(path.join(reviewDirectory, filename)), {
         code: "ENOENT",
       });
@@ -1370,7 +1378,7 @@ try {
           .catch(() => false),
       "review export",
     );
-    await files.getByLabel("full-review.md", { exact: true }).waitFor();
+    await files.getByLabel(reviewFilename, { exact: true }).waitFor();
     await reviewer
       .locator("nav")
       .getByRole("button", { name: "Trace", exact: true })
@@ -1389,7 +1397,7 @@ try {
           .catch(() => false),
       "trace export",
     );
-    await files.getByLabel("trace.md", { exact: true }).waitFor();
+    await files.getByLabel(traceFilename, { exact: true }).waitFor();
     await reviewer.screenshot({
       path: path.join(output, "completed-deliberation.png"),
     });
@@ -1437,7 +1445,7 @@ try {
       original,
     );
     const sourceNames = (await fs.readdir(source)).sort().join(", ");
-    assert.equal(sourceNames, "full-review.md, paper.pdf, trace.md");
+    assert.equal(sourceNames, `${reviewFilename}, paper.pdf, ${traceFilename}`);
     assert.deepEqual(errors, []);
     await quit();
     console.log(
