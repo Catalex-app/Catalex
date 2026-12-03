@@ -544,7 +544,7 @@ mod tests {
         }] });
         storage.rounds(RoundAction::Create { name: "Another round".into(), carry_files: true, carry_scales: false }).unwrap();
         assert_ne!(storage.open().unwrap().review.id, first.id);
-        for (trace, expected) in [(false, "Earlier round summary."), (true, "Round-specific rationale.")] {
+        for (trace, expected) in [(false, "Earlier round summary."), (true, "I wrote the first draft of every section.")] {
             let markdown = export(trace).unwrap();
             assert!(markdown.as_str().unwrap().contains(expected));
         }

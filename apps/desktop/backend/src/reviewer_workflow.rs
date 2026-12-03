@@ -7,6 +7,7 @@ use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 
 mod documents;
 mod guidance;
+mod trace;
 
 const VERSION: u32 = 1;
 const MAX_TEXT: usize = 200_000;
@@ -127,6 +128,11 @@ pub(crate) struct Point {
 }
 
 impl Point {
+    fn reviewer_text(&self) -> Option<&str> {
+        let original = (self.proposed_by == Speaker::Human).then_some(self.original_text.as_str());
+        self.status.listed().then(|| self.final_text.as_deref().or(original)).flatten().filter(|text| !text.trim().is_empty())
+    }
+
     fn checked_by_assistant(&self) -> bool {
         !self.ai_response.is_empty()
             || self
@@ -189,10 +195,7 @@ pub(crate) struct StepData {
 
 impl StepData {
     fn reviewer_text(&self) -> impl Iterator<Item = &str> {
-        self.points.iter().filter(|point| point.status.listed()).filter_map(|point| {
-            let original = (point.proposed_by == Speaker::Human).then_some(point.original_text.as_str());
-            point.final_text.as_deref().or(original).filter(|text| !text.trim().is_empty())
-        })
+        self.points.iter().filter_map(Point::reviewer_text)
     }
 
     fn active_point(&self) -> Option<&Point> {
@@ -350,6 +353,8 @@ pub(crate) enum Action {
         final_text: Option<String>,
     },
     RecordAgentResult {
+        #[serde(default)]
+        offer_id: Option<String>,
         point_id: String,
         point_revision: u64,
         response: String,
@@ -999,7 +1004,7 @@ impl Workflow {
         let mut view = serde_json::to_value(self).map_err(|error| error.to_string())?;
         view["emptyTextSteps"] = json!(self.empty_text_steps().collect::<Vec<_>>());
         if self.viewing_step >= Step::Review && self.reachable(self.viewing_step).is_ok() {
-            view["outputs"] = json!({"review": self.render_review()?, "trace": self.render_trace()});
+            view["outputs"] = json!({"review": self.render_review()?, "trace": self.trace_disclosure()});
         }
         Ok(view)
     }
@@ -1297,6 +1302,9 @@ impl Workflow {
                 {
                     return Err("Check your summary before choosing its wording".into());
                 }
+                let offer = self.events.iter().rev().find(|event| event.point_id.as_deref() == Some(&point_id)
+                    && matches!(event.kind.as_str(), "agentResult" | "pointEdited" | "pointResolved"))
+                    .and_then(|event| event.detail["offerId"].as_str().filter(|_| event.kind == "agentResult")).map(str::to_owned);
                 let point = self.point_mut(&point_id)?;
                 let (status, selected) = match resolution {
                     Resolution::Accepted => {
@@ -1327,6 +1335,7 @@ impl Workflow {
                         (Status::Skipped, None)
                     }
                 };
+                let before = point.original_text.clone();
                 point.status = status;
                 point.done = false;
                 point.final_text = selected.clone();
@@ -1342,10 +1351,11 @@ impl Workflow {
                     "pointResolved",
                     Some(step),
                     Some(point_id),
-                    json!({"resolution":status,"finalText":selected}),
+                    json!({"resolution":status,"finalText":selected,"offerId":offer,"beforeText":before}),
                 );
             }
             Action::RecordAgentResult {
+                offer_id,
                 point_id,
                 point_revision,
                 response,
@@ -1386,7 +1396,7 @@ impl Workflow {
                     .checked_add(1)
                     .ok_or("Point revision overflow")?;
                 self.event(Speaker::Assistant, "agentResult", Some(step), Some(point_id),
-                    json!({"response":response,"proposedText":proposed_text,"verdict":verdict}));
+                    json!({"response":response,"proposedText":proposed_text,"verdict":verdict,"offerId":offer_id}));
             }
             Action::ConfigureAssessment { dimensions } => {
                 self.reachable(Step::Assessment)?;
@@ -1497,101 +1507,8 @@ impl Workflow {
         format!("## {}\n\n{scores}", Step::Assessment.label())
     }
 
-    pub(crate) fn render_trace(&self) -> String {
-        // Synthesis is deterministic: no agent may invent a concession, change
-        // a retained disagreement, or add unrecorded decision provenance.
-        let mut out = format!(
-            "# Deliberation trace\n\nReview: {}\n\nPaper: {}\n",
-            self.review_id, self.main_pdf
-        );
-        for data in self.steps.iter().filter(|s| s.id < Step::Assessment) {
-            out.push_str(&format!("\n## {}\n", data.id.label()));
-            for (i, point) in data.points.iter().enumerate() {
-                out.push_str(&format!(
-                    "\n### Point {}\n\nOrigin: {:?}\n\nResolution: {:?}\n",
-                    i + 1,
-                    point.proposed_by,
-                    point.status
-                ));
-                if !point.original_text.is_empty() {
-                    out.push_str(&format!(
-                        "\nHuman original:\n\n{}\n",
-                        quote(&point.original_text)
-                    ));
-                }
-                if let Some(proposed) = &point.proposed_text {
-                    out.push_str(&format!("\nProposed text:\n\n{}\n", quote(proposed)));
-                }
-                for message in &point.discussion {
-                    out.push_str(&format!(
-                        "\n{:?} ({}):\n\n{}\n",
-                        message.role,
-                        message.at,
-                        quote(&message.text)
-                    ));
-
-                }
-                if let Some(final_text) = &point.final_text {
-                    out.push_str(&format!("\nFinal text:\n\n{}\n", quote(final_text)));
-                }
-            }
-        }
-        out.push_str(&format!("\n{}\n\n## Recorded events\n", self.render_assessment()));
-        for event in &self.events {
-            let detail = match event.detail.as_object() {
-                Some(fields) => {
-                    let visible = fields
-                        .iter()
-                        .filter(|(key, _)| !matches!(key.as_str(), "system" | "context" | "sources" | "sourceOrigin"))
-                        .collect::<std::collections::BTreeMap<_, _>>();
-                    serde_json::to_string(&visible).expect("event detail contains JSON values")
-                }
-                None => event.detail.to_string(),
-            };
-            out.push_str(&format!(
-                "\n- {} · {:?} · {}{}\n\n{}\n",
-                event.at,
-                event.actor,
-                event.kind,
-                event
-                    .point_id
-                    .as_ref()
-                    .map(|id| format!(" · {id}"))
-                    .unwrap_or_default(),
-                quote(&detail)
-            ));
-        }
-        let mut seen = HashSet::new();
-        let mut heading = false;
-        for event in self.events.iter().filter(|event| event.kind == "agentExchange") {
-            let Ok(sources) = serde_json::from_value::<Vec<ExchangeSource>>(event.detail["sources"].clone()) else {
-                continue;
-            };
-            for source in sources {
-                if !seen.insert((source.file.clone(), source.page, source.quote.split_whitespace().collect::<Vec<_>>().join(" "), source.document_revision.clone())) {
-                    continue;
-                }
-                if !heading {
-                    out.push_str("\n## PDF evidence\n");
-                    heading = true;
-                }
-                out.push_str(&format!(
-                    "\n### {}\n\nFile: {} · Page: {}\n\nDocument SHA1: {}\n\nOrigin: Assistant\n\n{}\n",
-                    source.id, source.file, source.page, source.document_revision, quote(&source.quote)
-                ));
-            }
-        }
-        out
-    }
 }
 
-fn quote(value: &str) -> String {
-    value
-        .lines()
-        .map(|line| format!("> {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 #[cfg(test)]
 mod tests {
@@ -1907,6 +1824,7 @@ mod tests {
             &app,
             &mut state,
             Action::RecordAgentResult {
+                offer_id: None,
                 point_id: id.clone(),
                 point_revision: revision,
                 response: "Clarify the contribution.".into(),
@@ -2133,6 +2051,7 @@ mod tests {
         verdict: Verdict,
     ) -> Action {
         Action::RecordAgentResult {
+            offer_id: None,
             point_id: id.into(),
             point_revision: state.find_point(id).unwrap().1.revision,
             response: response.into(),
@@ -2358,16 +2277,15 @@ mod tests {
         let review = output["outputs"]["review"].as_str().unwrap();
         assert_eq!(review.matches("None provided.").count(), 4);
         assert_eq!(state.render_review().unwrap(), review);
-        assert_eq!(state.render_trace(), output["outputs"]["trace"].as_str().unwrap());
+        assert_eq!(output["outputs"]["trace"], json!(state.trace_disclosure()));
 
         add(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
         apply(&app, &mut state, Action::SetAssessment { scores: vec![] });
         apply(&app, &mut state, Action::View { step: Step::Review });
         let output = state.view().unwrap();
         assert!(output["outputs"]["review"].as_str().unwrap().contains("Overall Assessment: Not scored"));
-        let trace = output["outputs"]["trace"].as_str().unwrap();
-        assert!(trace.contains("Unresolved concern."));
-        assert!(trace.contains("Overall Assessment: Not scored"));
+        assert_eq!(output["outputs"]["trace"]["stages"][2]["first"], "Reviewer");
+        assert!(state.render_trace().contains("No scores entered yet."));
     }
 
     #[test]
@@ -2469,18 +2387,76 @@ mod tests {
         assert!(review
             .contains("## Strong Points\n\n- The useful method improves this measured case.\n- Clear presentation.\n\n## Weak Points"));
         assert!(review.contains("Confidence: 3.5 / 5"));
-        assert!(trace.contains("Confidence: 3.5 / 5"));
+        assert!(trace.contains("Set by the reviewer."));
         for excluded in [
             "An unwanted claim.",
             "An unaccepted question.",
             "A discarded concern.",
         ] {
             assert!(!review.contains(excluded));
-            assert!(trace.contains(excluded));
+            assert!(!trace.contains(excluded));
         }
-        assert!(trace.contains("KeptOriginal"));
-        assert!(trace.contains("Keep the claim narrow."));
+        assert!(!trace.contains("KeptOriginal"));
+        assert!(trace.contains("I had no recorded assistant consultations"));
         assert_eq!(load(&app).unwrap().render_review().unwrap(), review);
+    }
+
+    #[test]
+    fn reviewer_trace_counts_only_linked_successful_offers_and_retains_wording_after_edits() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        let point = add(&app, &mut state, Step::Summary, "The method works.");
+        apply(&app, &mut state, Action::SubmitPoint { point_id: point.clone() });
+        for (id, proposal, error) in [
+            ("accepted", "The useful method works reliably.", None),
+            ("previous", "The method generalizes.", None),
+            ("declined", "The method always generalizes.", None),
+            ("canceled", "Unread proposal", Some("Cancelled")),
+        ] {
+            let action = Action::RecordAgentResult {
+                offer_id: Some(id.into()), point_id: point.clone(),
+                point_revision: state.find_point(&point).unwrap().1.revision,
+                response: "A response.".into(), proposed_text: Some(proposal.into()), verdict: Verdict::ChangesSuggested,
+            };
+            apply(&app, &mut state, action);
+            apply(&app, &mut state, Action::RecordExchange { step: Step::Summary, point_id: Some(point.clone()), detail: json!({
+                "requestId":id,"requestKind":"rewrite","presetId":"reviewer.rewrite","provider":"codex",
+                "selectedModel": match id { "accepted" => Some("sample-model"), "previous" => Some("fallback-model"), _ => None },
+                "selectedModelLabel": (id == "accepted").then_some("Sample Model"),
+                "task":"Suggest wording | please", "response":"A response.","proposedText":proposal,"error":error,
+                "sources":[{"file":"paper.pdf","page":2,"quote":"Exact first line.\nExact second line."}]
+            }) });
+            if id == "accepted" {
+                apply(&app, &mut state, Action::ResolvePoint { point_id: point.clone(), resolution: Resolution::Accepted,
+                    final_text: Some("The useful method works.".into()) });
+                apply(&app, &mut state, Action::EditPoint { point_id: point.clone(), text: "The useful method works.".into() });
+            } else if id == "declined" {
+                apply(&app, &mut state, Action::ResolvePoint { point_id: point.clone(), resolution: Resolution::KeptOriginal, final_text: None });
+            }
+        }
+        apply(&app, &mut state, Action::RecordExchange { step: Step::Summary, point_id: Some(point.clone()), detail: json!({
+            "task":"Earlier question", "response":"Earlier reply", "proposedText":"No linked decision"
+        }) });
+        apply(&app, &mut state, Action::View { step: Step::Trace });
+        let view = state.view().unwrap();
+        let trace = &view["outputs"]["trace"];
+        assert_eq!(trace["overview"], json!(["1 of 5", "3", "1 of 3", "25%"]));
+        assert_eq!(trace["accepted"][0]["before"], "The method works.");
+        assert!(trace["accepted"][0]["after"].as_array().unwrap().contains(&json!(["useful ", true])));
+        assert_eq!(trace["declined"][0]["before"], "The method always generalizes.");
+        assert_eq!(trace["record"].as_array().unwrap().len(), 5);
+        assert!(trace["earlier"].is_string());
+        let statement = trace["statement"].as_str().unwrap();
+        assert!(statement.contains("I consulted an AI assistant (Sample Model, fallback-model, Codex) 3 times."));
+        let markdown = state.render_trace();
+        assert_eq!(load(&app).unwrap().render_trace(), markdown);
+        assert!(markdown.contains(statement));
+        assert!(markdown.contains("| Summary | Reviewer | 3 | 1 of 3 | 25% |"));
+        assert!(markdown.contains("> Exact first line.\n> Exact second line."));
+        assert!(markdown.contains("Cancelled"));
+        assert!(markdown.find("## Statement").unwrap() < markdown.find("## Full record").unwrap());
+        apply(&app, &mut state, Action::EditPoint { point_id: point, text: "The method works.".into() });
+        assert_eq!(json!(state.trace_disclosure())["overview"][3], "0%");
     }
 
     #[test]
@@ -2506,7 +2482,7 @@ mod tests {
         keep(&app, &mut state, &summary);
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
         assert!(state.render_review().unwrap().contains("A corrected summary."));
-        assert!(state.render_trace().contains("Original human summary."));
+        assert!(state.render_trace().contains("I wrote the first draft of"));
     }
 
     #[test]
@@ -2637,6 +2613,7 @@ mod tests {
             ("No changes needed.", Some("Proposed text".into())),
         ] {
             let action = Action::RecordAgentResult {
+                offer_id: None,
                 point_id: id.clone(),
                 point_revision: state.find_point(&id).unwrap().1.revision,
                 response: response.into(),

@@ -15,8 +15,7 @@ struct Guidance {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Stage {
     id: Step,
-    #[serde(rename = "label")]
-    _label: String,
+    pub(super) label: String,
     pub(super) review_heading: String,
     pub(super) kind: Kind,
     #[serde(rename = "placeholder")]

@@ -2,9 +2,12 @@ import { CheckIcon, type LucideIcon } from "lucide-react";
 import type { PropsWithChildren } from "react";
 import { cn } from "@/lib/utils";
 
-export function DialogSectionTitle({ children }: PropsWithChildren) {
+export function DialogSectionTitle({
+  children,
+  as: Tag = "div",
+}: PropsWithChildren<{ as?: "div" | "h2" }>) {
   return (
-    <div className="font-semibold text-foreground text-sm">{children}</div>
+    <Tag className="font-semibold text-foreground text-sm">{children}</Tag>
   );
 }
 

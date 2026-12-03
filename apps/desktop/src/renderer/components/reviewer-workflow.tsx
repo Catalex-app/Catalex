@@ -11,6 +11,7 @@ import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { areLibraryPromptsExpanded } from "@/lib/prompt-library";
 import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
+import { ReviewerTrace } from "./reviewer-trace";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
@@ -351,10 +352,14 @@ export function ReviewerWorkflowPanel({
         : draft.text;
   const ask = (
     operation: "critique" | "discuss" | "suggest",
-    promptText?: string,
+    prompt?: LibraryPrompt,
   ) => {
     fail(controller, () =>
-      controller.startAgent(operation, agent.selection, { promptText }),
+      controller.startAgent(operation, agent.selection, {
+        promptText: prompt?.action === "rewrite" ? prompt.prompt : undefined,
+        requestKind: prompt?.action ?? "typed",
+        presetId: prompt?.id,
+      }),
     );
   };
   const resolvePoint = (
@@ -597,9 +602,9 @@ export function ReviewerWorkflowPanel({
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
     saveDrawer("half");
-    if (prompt.action === "feedback") ask("critique");
-    else if (prompt.action === "rewrite") ask("discuss", prompt.prompt);
-    else if (prompt.action === "suggest") ask("suggest");
+    if (prompt.action === "feedback") ask("critique", prompt);
+    else if (prompt.action === "rewrite") ask("discuss", prompt);
+    else if (prompt.action === "suggest") ask("suggest", prompt);
   };
   const StageIcon = stageIcons[step?.id ?? "review"];
   const header = (
@@ -1240,38 +1245,36 @@ function ReviewerOutputs({
   const kind = controller.workflow?.viewingStep;
   const output = controller.workflow?.outputs;
   if (!output || (kind !== "review" && kind !== "trace")) return null;
-  const label = REVIEW_PAGES.find((page) => page.id === kind)!.label;
+  const label = kind === "trace" ? "Trace" : "Full Review";
   const complete = reviewStageStatus(controller.workflow!, kind) === "complete";
   const busy = controller.saving || controller.acting;
+  const exportButton = (
+    <Hint content={complete ? `Export ${label}` : REVIEW_EXPORT_HINT}>
+      <div data-header-command tabIndex={complete ? undefined : 0}>
+        <Button
+          size="header"
+          variant="ghost"
+          aria-label={`Export ${label}`}
+          disabled={!complete || !!busy}
+          onClick={() => fail(controller, () => controller.exportOutput(kind))}
+        >
+          <DownloadIcon className="size-3.5" />
+          <span data-header-label>Export</span>
+        </Button>
+      </div>
+    </Hint>
+  );
+  if (kind === "trace")
+    return <ReviewerTrace trace={output.trace} exportButton={exportButton} />;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <MarkdownEditor
         key={kind}
         disabled
         hideMinimap
-        trailingContent={
-          <Hint content={complete ? `Export ${label}` : REVIEW_EXPORT_HINT}>
-            <div
-              className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2"
-              tabIndex={complete ? undefined : 0}
-            >
-              <Button
-                size="sm"
-                variant="secondary"
-                aria-label={`Export ${label}`}
-                disabled={!complete || !!busy}
-                onClick={() =>
-                  fail(controller, () => controller.exportOutput(kind))
-                }
-              >
-                <DownloadIcon className="size-3.5" />
-                Export
-              </Button>
-            </div>
-          </Hint>
-        }
+        leadingContent={exportButton}
         ariaLabel={`${label} output`}
-        value={output[kind]}
+        value={output.review}
       />
     </div>
   );

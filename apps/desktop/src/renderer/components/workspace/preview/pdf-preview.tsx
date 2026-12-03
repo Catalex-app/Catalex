@@ -2950,14 +2950,12 @@ export function PdfPreview({
             <Button
               ref={recompileButtonRef}
               variant="ghost"
-              size="sm"
+              size="header"
+              data-compact={hideRecompileLabel}
               className={cn(
-                "group/compile h-7 shrink-0 gap-1 rounded-md rounded-r-none text-xs transition-colors duration-150 ease-out motion-reduce:transition-none",
+                "group/compile rounded-r-none",
                 showCompileStop &&
                   "text-red-600 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400",
-                hideRecompileLabel
-                  ? "justify-center px-0"
-                  : "justify-start px-2",
               )}
               style={{
                 width: hideRecompileLabel
@@ -3002,11 +3000,7 @@ export function PdfPreview({
                   <SquareIcon className="col-start-1 row-start-1 size-3.5 opacity-0 transition-opacity duration-150 ease-out group-data-[stop-visible=true]/compile:opacity-100 motion-reduce:transition-none" />
                 )}
               </span>
-              <span
-                className={
-                  hideRecompileLabel ? "hidden" : "inline-grid text-left"
-                }
-              >
+              <span data-header-label className="inline-grid text-left">
                 {isStoppingCompilation ? (
                   "Stopping..."
                 ) : isCompiling ? (

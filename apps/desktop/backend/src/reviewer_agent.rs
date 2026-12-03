@@ -159,7 +159,12 @@ pub(crate) struct Request {
     pub project_root: String,
     pub provider: Provider,
     pub operation: Operation,
+    #[serde(default)]
+    pub request_kind: Option<String>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
     pub model: Option<String>,
+    pub model_label: Option<String>,
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub fast_mode: bool,
@@ -429,6 +434,7 @@ fn save_response(
                 proposed_text.clone_from(&point.proposed_text);
             }
             reviewer_workflow::update(app, current.revision, Action::RecordAgentResult {
+                offer_id: response.proposed_text.as_ref().map(|_| request.request_id.clone()),
                 point_id: id.clone(),
                 point_revision: point.revision,
                 response: response.response.clone(),
@@ -1082,6 +1088,8 @@ pub(crate) async fn start(
     let mut detail = json!({
         "conversationId": request.conversation_id, "requestId": request.request_id, "task": task,
         "response": text, "error": error, "sources": sources,
+        "requestKind": request.request_kind, "presetId": request.preset_id,
+        "provider": request.provider, "selectedModel": request.model, "selectedModelLabel": request.model_label,
         "contexts": contexts,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
         "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(),
@@ -1166,9 +1174,12 @@ mod tests {
             request_id: uuid::Uuid::new_v4().to_string(),
             reviewer_prompt: "Review only the submitted point using the supplied paper.".into(),
             project_root: source.to_string_lossy().into_owned(),
+            request_kind: Some("feedback".into()),
+            preset_id: Some("reviewer.feedback".into()),
             provider: Provider::Codex,
             operation: Operation::Critique,
             model: None,
+            model_label: None,
             reasoning_effort: None,
             fast_mode: false,
             pi_config: None,
@@ -1384,6 +1395,7 @@ mod tests {
                 point_id: point_id.clone(),
             },
             Action::RecordAgentResult {
+                offer_id: None,
                 point_revision: 1,
                 point_id: point_id.clone(),
                 response: "The summary is supported.".into(),

@@ -68,7 +68,7 @@ interface MarkdownEditorProps {
   disabled?: boolean;
   onSave?: () => void;
   onBlur?: () => void;
-  trailingContent?: ReactNode;
+  leadingContent?: ReactNode;
   infoBar?: ReactNode;
   placeholder?: string;
   overlayInset?: number;
@@ -92,7 +92,7 @@ export function MarkdownEditor({
   disabled = false,
   onSave,
   onBlur,
-  trailingContent,
+  leadingContent,
   infoBar,
   placeholder,
   overlayInset = 0,
@@ -369,7 +369,7 @@ export function MarkdownEditor({
             findOpen={find.open}
             selectedWords={countMarkdownWords(selection)}
             selectedCharacters={countMarkdownCharacters(selection)}
-            trailingContent={trailingContent}
+            leadingContent={leadingContent}
             onInlineFormat={(format) => {
               if (!disabled && !review && viewRef.current)
                 formatMarkdownInline(viewRef.current, format);

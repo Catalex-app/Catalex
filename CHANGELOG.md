@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Guided **Trace** shows a copyable AI-use disclosure, consultation counts, accepted and declined wording, and the full exchange history. Export saves the same disclosure as Markdown.
+
 - Guided **Full Review** and **Trace** have separate sidebar rows. Full Review includes the reviewer’s current wording, including drafts under discussion. Both records export once every text section has content and every Assessment scale has a score.
 - Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
 - Start a fresh Guided review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.

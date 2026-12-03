@@ -30,6 +30,7 @@ import type {
 export interface ReviewerAgentSelection {
   provider: ComposerProvider;
   model?: string;
+  modelLabel?: string;
   reasoningEffort?: string;
   fastMode?: boolean;
   piConfig?: { binaryPath: string; configDirectory: string };
@@ -220,7 +221,7 @@ export function useReviewerAgentSelection() {
     onRefresh: () => void setup.refreshModels(),
   };
   return {
-    selection,
+    selection: { ...selection, modelLabel: picker.label },
     picker,
     ready,
     error: setup.error ?? setup.modelsError ?? availabilityReason,

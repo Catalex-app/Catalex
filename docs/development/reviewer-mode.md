@@ -280,6 +280,10 @@ local Mini and Half preferences.
 
 Full Review and Trace have separate read-only rows. Summary text unlocks all rows. Clearing Summary relocks them and preserves later work. The six stages count toward **Review rounds** progress.
 
+Trace is a live disclosure of saved Guided review activity. Copy the statement or export all eight sections as `trace.md`. Consultations count only requests that returned a reply and include the recorded request kind and assistant selection. Full record includes failed turns and earlier exchanges without those fields.
+
+The wording share estimates matching words from recorded acceptances that are still present in the five text sections of Full Review. It can miss paraphrases and manually copied or external AI text, or misattribute repeated words. Assessment scores are entered by the reviewer.
+
 When an older Strong Points, Weak Points or Questions stage contains multiple listed
 points, loading combines them in order as one Markdown bullet list. Each item
 uses the point's final wording when available and its current wording

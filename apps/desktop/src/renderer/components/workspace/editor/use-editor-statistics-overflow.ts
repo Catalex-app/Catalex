@@ -28,7 +28,8 @@ export function useEditorStatisticsOverflow(showFind = false) {
       );
       const minimumFormattingWidth = formatting
         ? Number.parseFloat(getComputedStyle(formatting).minWidth)
-        : Math.min(120, typeLabel?.offsetWidth ?? 44);
+        : (header.querySelector<HTMLElement>("[data-header-command]")
+            ?.offsetWidth ?? Math.min(120, typeLabel?.offsetWidth ?? 44));
       const gestureWidth =
         header.querySelector<HTMLElement>("[data-panel-header-space]")
           ?.offsetWidth ?? 56;

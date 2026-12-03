@@ -194,10 +194,13 @@ async function displayChat(value) {
     "drawer mode changes",
   );
 }
-async function ask(text) {
+async function showPrompts() {
   for (const label of ["Show prompt cards", "Show prompts"]) {
     if (await button(label).isVisible()) await button(label).click();
   }
+}
+async function ask(text) {
+  await showPrompts();
   await reviewer
     .getByRole("textbox", { name: "Review point", exact: true })
     .fill(text);
@@ -1070,6 +1073,10 @@ try {
       gapExchange.detail.response,
       "One additional point may be worth considering.",
     );
+    assert.equal(gapExchange.detail.requestKind, "suggest");
+    assert.equal(gapExchange.detail.presetId, "reviewer.suggest");
+    assert.equal(gapExchange.detail.provider, "codex");
+    assert.ok(Object.hasOwn(gapExchange.detail, "selectedModel"));
     assert.equal("context" in gapExchange.detail, false);
     assert.equal("system" in gapExchange.detail, false);
     assert.equal(
@@ -1180,6 +1187,7 @@ try {
       )
       .waitFor();
     assert.equal(await diff.count(), 0);
+    await showPrompts();
     await button("Suggest wording").click();
     await button("Accept All").waitFor();
     await reviewer.screenshot({
@@ -1275,13 +1283,23 @@ try {
     assert.ok(live.review.includes("Human rationale for Overall Assessment."));
     assert.ok(!live.review.includes("Discarded fixture suggestion"));
     assert.ok(!live.review.includes("The evaluation adds value."));
-    assert.ok(live.trace.includes("The evaluation adds value."));
     assert.ok(
-      live.trace.includes("I still consider the dataset coverage a strength."),
+      live.trace.accepted.some(
+        ({ after }) =>
+          after.map(([text]) => text).join("") === rewrittenSummary,
+      ),
     );
-    assert.ok(live.trace.includes("KeptOriginal"));
-    assert.ok(live.trace.includes(summarySource.id));
-    assert.ok(!live.trace.includes("UNSENT PRIVATE DRAFT"));
+    assert.ok(
+      live.trace.declined.some(({ before }) =>
+        before.includes("The evaluation adds value."),
+      ),
+    );
+    const record = live.trace.record.flat().join("\n");
+    assert.ok(
+      record.includes("I still consider the dataset coverage a strength."),
+    );
+    assert.ok(record.includes(summarySource.quote));
+    assert.ok(!record.includes("UNSENT PRIVATE DRAFT"));
 
     assert.equal(
       await reviewer
@@ -1360,7 +1378,12 @@ try {
       async () =>
         fs
           .readFile(exportedTrace, "utf8")
-          .then((value) => value === live.trace)
+          .then(
+            (value) =>
+              value.includes(live.trace.statement) &&
+              value.includes("## Full record") &&
+              !value.includes("KeptOriginal"),
+          )
           .catch(() => false),
       "trace export",
     );
@@ -1368,6 +1391,7 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "completed-deliberation.png"),
     });
+    await openStage("review", "Full Review");
     const beforeRestart = await state();
     assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
     const beforeComments = await comments();
@@ -1386,6 +1410,12 @@ try {
     const reopened = await state();
     assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
     assert.deepEqual(reopened, beforeRestart);
+    await openStage("trace", "Trace");
+    assert.deepEqual((await state()).outputs.trace, live.trace);
+    await reviewer
+      .getByRole("article", { name: "Trace disclosure" })
+      .getByText(live.trace.statement, { exact: true })
+      .waitFor();
     await openStage("summary", "Summary");
     assert.equal(
       await reviewer

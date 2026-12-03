@@ -65,3 +65,7 @@
 [data-workspace-panel-header] [data-window-drag-region] {
   -webkit-app-region: no-drag;
 }
+@container (width <= 360px) {
+  [data-size="header"]:not([data-compact]) { width: 28px; justify-content: center; padding-inline: 0; }
+  [data-size="header"]:not([data-compact]) [data-header-label] { display: none; }
+}

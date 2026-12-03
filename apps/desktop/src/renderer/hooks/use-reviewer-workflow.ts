@@ -497,7 +497,11 @@ export function useReviewerWorkflow(
   const startAgent = async (
     operation: Operation,
     selection: ReviewerAgentSelection,
-    { promptText }: { promptText?: string } = {},
+    {
+      promptText,
+      requestKind,
+      presetId,
+    }: { promptText?: string; requestKind?: string; presetId?: string } = {},
   ) => {
     if (closing.current || runningRef.current || !projectRoot || !mainPdf)
       return;
@@ -634,6 +638,8 @@ export function useReviewerWorkflow(
           ...selection,
           reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
           operation,
+          requestKind,
+          presetId,
           paperFiles,
           contexts,
           ...(point

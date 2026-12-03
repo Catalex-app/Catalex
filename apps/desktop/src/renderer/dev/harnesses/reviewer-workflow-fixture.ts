@@ -17,6 +17,7 @@ import {
   type ReviewStep,
   type ReviewSource,
   type ReviewWorkflow,
+  type TraceDisclosure,
 } from "@/lib/reviewer-workflow";
 
 const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
@@ -25,7 +26,6 @@ const stageHeading = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!.reviewHeading;
 const stageDocuments = (state: ReviewWorkflow) =>
   state.steps.filter(({ id }) => id !== "assessment");
-const capitalize = (word: string) => word[0].toUpperCase() + word.slice(1);
 const quote = (text: string) =>
   text
     .split(/\r?\n/)
@@ -84,32 +84,256 @@ function renderFixtureOutputs(state: ReviewWorkflow) {
     ),
     assessment,
   ].join("\n\n");
-  let trace = `# Deliberation trace\n\nReview: ${state.reviewId}\n\nPaper: ${state.mainPdf}\n`;
-  for (const { id, points } of stages) {
-    trace += `\n## ${stageHeading(id)}\n`;
-    for (const [index, point] of points.entries()) {
-      trace += `\n### Point ${index + 1}\n\nOrigin: ${capitalize(point.proposedBy)}\n\nResolution: ${capitalize(point.status)}\n`;
-      if (point.originalText)
-        trace += `\nHuman original:\n\n${quote(point.originalText)}\n`;
-      if (point.proposedText !== null)
-        trace += `\nProposed text:\n\n${quote(point.proposedText)}\n`;
-      for (const message of point.discussion)
-        trace += `\n${capitalize(message.role)} (${message.at}):\n\n${quote(message.text)}\n`;
-      if (point.finalText !== null)
-        trace += `\nFinal text:\n\n${quote(point.finalText)}\n`;
+  return { review, trace: fixtureTrace(state) };
+}
+
+// Browser-only IPC substitute. Native tests verify the production projection and export.
+function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
+  const requests: TraceDisclosure["requests"] = [
+    ["Get feedback", 0],
+    ["Suggest wording", 0],
+    ["Find gaps", 0],
+    ["Typed question", 0],
+  ];
+  const kinds = ["feedback", "rewrite", "suggest", "typed"];
+  const accepted: TraceDisclosure["accepted"] = [];
+  const declined: TraceDisclosure["declined"] = [];
+  const record: string[][] = [];
+  const turns = new Map<string, ReviewWorkflow["events"][number]>();
+  const models = new Set<string>();
+  const words = (text: string): string[] =>
+    text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  let earlier: string | null = null;
+  let total = 0;
+  let retained = 0;
+  let offered = 0;
+  for (const event of state.events.filter(
+    ({ kind }) => kind === "agentExchange",
+  )) {
+    const detail = event.detail as {
+      task: string;
+      response: string;
+      error: string | null;
+      proposedText?: string;
+      requestId: string;
+      requestKind: string;
+      presetId?: string;
+      provider?: string;
+      selectedModel?: string | null;
+      selectedModelLabel?: string | null;
+      sources?: ReviewSource[];
+    };
+    const label =
+      REVIEW_STEPS.find(({ id }) => id === event.step)?.label ?? "Review";
+    record.push([
+      `${label} · ${event.at}`,
+      ...[
+        ["Reviewer", detail.task],
+        ["Assistant", detail.response],
+        ["Offered wording", detail.proposedText],
+        ["Failed", detail.error],
+      ].flatMap(([speaker, text]) => (text ? [`${speaker}\n${text}`] : [])),
+      ...(detail.sources ?? []).map(
+        ({ file, page, quote }) => `${file} · p. ${page}\n${quote}`,
+      ),
+    ]);
+    const kind = kinds.indexOf(detail.requestKind);
+    if (
+      kind < 0 ||
+      !detail.provider ||
+      detail.selectedModel === undefined ||
+      (!detail.presetId && kind !== 3)
+    ) {
+      earlier =
+        "Some earlier exchanges were recorded without these details and are not counted.";
+    } else if (
+      !detail.error &&
+      detail.response &&
+      !turns.has(detail.requestId)
+    ) {
+      turns.set(detail.requestId, event);
+      requests[kind][1]++;
+      models.add(
+        (detail.selectedModel
+          ? detail.selectedModelLabel || detail.selectedModel
+          : null) ??
+          { claude: "Claude", codex: "Codex", pi: "Pi" }[detail.provider] ??
+          detail.provider,
+      );
     }
   }
-  trace += `\n${assessment}\n\n## Recorded events\n`;
-  for (const { at, actor, kind, pointId, detail } of state.events) {
-    const fields = Object.entries(detail as Record<string, unknown>)
-      .sort(([a], [b]) => (a < b ? -1 : Number(a > b)))
-      .filter(
-        ([key]) =>
-          !["system", "context", "sources", "sourceOrigin"].includes(key),
-      );
-    trace += `\n- ${at} · ${capitalize(actor)} · ${kind}${pointId ? ` · ${pointId}` : ""}\n\n${quote(JSON.stringify(Object.fromEntries(fields)))}\n`;
-  }
-  return { review, trace };
+  const stages = stageDocuments(state).map((stage) => {
+    const label = REVIEW_STEPS.find(({ id }) => id === stage.id)!.label;
+    const events = state.events.filter(({ step }) => step === stage.id);
+    const stageWords = words(reviewerStageText(stage));
+    const offers = new Map<string, string>();
+    for (const event of events.filter(({ kind }) => kind === "agentResult")) {
+      const { offerId, proposedText } = event.detail as {
+        offerId: string;
+        proposedText: string;
+      };
+      if (turns.has(offerId)) offers.set(offerId, proposedText);
+    }
+    const count = offers.size;
+    offered += count;
+    let stageRetained = 0;
+    let stageAccepted = 0;
+    for (const event of events.filter(({ kind }) => kind === "pointResolved")) {
+      const { offerId, beforeText, finalText, resolution } = event.detail as {
+        offerId: string;
+        beforeText: string;
+        finalText: string | null;
+        resolution: string;
+      };
+      const proposal = offers.get(offerId);
+      if (!proposal || beforeText === undefined) continue;
+      offers.delete(offerId);
+      if (resolution === "accepted" && finalText) {
+        const beforeWords = words(beforeText);
+        const proposalWords = words(proposal);
+        const added = finalText
+          .split(/([\p{L}\p{N}]+)/u)
+          .map((text): [string, boolean] => {
+            const word = text.toLowerCase();
+            const index = beforeWords.indexOf(word);
+            if (index !== -1) {
+              beforeWords.splice(index, 1);
+              return [text, false];
+            }
+            const offered = proposalWords.indexOf(word);
+            if (offered === -1) return [text, false];
+            proposalWords.splice(offered, 1);
+            const remaining = stageWords.indexOf(word);
+            if (remaining !== -1) stageRetained++;
+            return [text, true];
+          });
+        accepted.push({ label, before: beforeText, after: added });
+        stageAccepted++;
+      } else if (resolution === "keptOriginal" || resolution === "skipped") {
+        declined.push({
+          label,
+          before: proposal,
+          after: [[finalText ?? "", false]],
+        });
+      }
+    }
+    for (const list of [accepted, declined]) {
+      const matching = list.filter((change) => change.label === label);
+      if (matching.length > 1)
+        matching.forEach((change, index) => {
+          change.label = `${label}, change ${index + 1}`;
+        });
+    }
+    total += stageWords.length;
+    retained += stageRetained;
+    const first = events.some(({ kind }) => kind === "pointAdded")
+      ? "Reviewer"
+      : stageWords.length
+        ? "Unknown"
+        : "Not started";
+    return {
+      label,
+      first,
+      consultations: [...turns.values()].filter(({ step }) => step === stage.id)
+        .length,
+      wording: `${stageAccepted} of ${count}`,
+      share: stageWords.length
+        ? Math.round((100 * stageRetained) / stageWords.length)
+        : null,
+    };
+  });
+  const first = stages.filter(({ first }) => first === "Reviewer").length;
+  const percentage = total ? `${Math.round((100 * retained) / total)}%` : "—";
+  const scored = state.assessment.some(({ value }) => value !== null);
+  const wording = !offered
+    ? ""
+    : accepted.length
+      ? ` I accepted ${accepted.length} of ${offered} recorded wording suggestions${total ? `, accounting for an estimated ${percentage} of the current text` : ""}.`
+      : ` I accepted none of the ${offered} recorded wording suggestions.`;
+  const use = turns.size
+    ? `I consulted an AI assistant (${[...models].join(", ")}) ${turns.size} ${turns.size === 1 ? "time" : "times"}.`
+    : "I had no recorded assistant consultations in Guided review.";
+  return {
+    statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
+    overview: [
+      `${first} of ${stages.length}`,
+      String(turns.size),
+      `${accepted.length} of ${offered}`,
+      percentage,
+    ],
+    stages,
+    requests,
+    accepted,
+    declined,
+    earlier,
+    record,
+    scores: `${scored ? "Set by the reviewer." : "No scores entered yet."} The assistant is unavailable in Assessment.`,
+  };
+}
+
+function fixtureTraceMarkdown(trace: TraceDisclosure) {
+  const table = (headers: string[], rows: (string | number)[][]) =>
+    [headers, headers.map(() => "---"), ...rows]
+      .map((row) => `| ${row.join(" | ")} |`)
+      .join("\n");
+  const changes = (
+    values: TraceDisclosure["accepted"],
+    before: string,
+    after: string,
+  ) =>
+    values
+      .map(
+        (change) =>
+          `### ${change.label}\n\n${before}\n\n${quote(change.before)}\n\n${after}\n\n${quote(change.after.map(([text]) => text).join("") || "No wording kept.")}`,
+      )
+      .join("\n\n") || "None recorded.";
+  return `${[
+    "# Trace",
+    "## Statement",
+    trace.statement,
+    ...(trace.earlier ? [trace.earlier] : []),
+    "## At a glance",
+    table(
+      ["Measure", "Value"],
+      [
+        "Reviewer wrote first",
+        "Consultations",
+        "Wording accepted",
+        "Share of final text",
+      ].map((label, i) => [label, trace.overview[i]]),
+    ),
+    "## By section",
+    table(
+      [
+        "Section",
+        "First draft",
+        "Consultations",
+        "Wording accepted",
+        "Share of final text",
+      ],
+      trace.stages.map((row) => [
+        row.label,
+        row.first,
+        row.consultations,
+        row.wording,
+        row.share === null ? "—" : `${row.share}%`,
+      ]),
+    ),
+    "## What the assistant was asked",
+    table(["Request", "Count"], trace.requests),
+    "## Wording taken from the assistant",
+    changes(trace.accepted, "Reviewer's wording", "Accepted wording"),
+    "## Suggestions the reviewer declined",
+    changes(trace.declined, "Assistant's proposal", "Wording kept"),
+    "## Scores",
+    trace.scores,
+    "## Full record",
+    trace.record
+      .map(([heading, ...parts]) =>
+        [`### ${heading}`, ...parts.map(quote)].join("\n\n"),
+      )
+      .join("\n\n") || "No exchanges recorded.",
+  ].join("\n\n")}\n`;
 }
 
 /** In-memory IPC fixture; native transition/persistence rules have separate Rust tests. */
@@ -118,7 +342,7 @@ export function createReviewerWorkflowFixture({
 }: {
   demo?: boolean;
 } = {}) {
-  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v3` : STORAGE_KEY;
+  const storageKey = demo ? `${STORAGE_KEY}-demo-all-v4` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
     version: 1,
     reviewId: "review-fixture",
@@ -211,30 +435,88 @@ export function createReviewerWorkflowFixture({
           discussionDraft: "",
         },
       ];
-      initial.events.push({
-        id: `demo-exchange-${data.id}`,
-        at: createdAt,
-        actor: "assistant",
-        kind: "agentExchange",
-        step: data.id,
-        pointId: data.points[0].id,
-        detail: {
-          conversationId,
-          requestId: `demo-turn-${data.id}`,
-          task: `Check my ${label.toLowerCase()} against the paper.`,
-          response: data.points[0].aiResponse,
-          error: null,
-        },
+      const point = data.points[0];
+      const requestId = `demo-turn-${data.id}`;
+      const sample = (kind: string, detail: unknown) =>
+        initial.events.push({
+          id: `${kind}-${data.id}`,
+          at: createdAt,
+          actor:
+            kind === "agentExchange" || kind === "agentResult"
+              ? "assistant"
+              : "human",
+          kind,
+          step: data.id,
+          pointId: point.id,
+          detail,
+        });
+      const accepted = data.id === "summary";
+      const declined = data.id === "strongPoints";
+      const pending = data.id === "weakPoints";
+      const proposedText = accepted
+        ? `${text} The authors also provide an ablation study.`
+        : declined
+          ? text.replace("easy to follow", "particularly accessible")
+          : pending
+            ? text.replace(
+                "The paper does not fully discuss computational cost at larger scales.",
+                "The paper would benefit from an analysis of runtime and memory usage as document size increases.",
+              )
+            : null;
+      sample("pointAdded", { text });
+      sample("agentExchange", {
+        conversationId,
+        requestId,
+        provider: "claude",
+        selectedModel: "claude-sonnet-4-5",
+        selectedModelLabel: "Claude Sonnet 4.5",
+        requestKind: proposedText
+          ? "rewrite"
+          : data.id === "questions"
+            ? "typed"
+            : "feedback",
+        presetId: proposedText
+          ? "reviewer.rewrite"
+          : data.id === "questions"
+            ? null
+            : "reviewer.feedback",
+        task: proposedText
+          ? "Suggest improved wording for this point."
+          : `Check my ${label.toLowerCase()} against the paper.`,
+        response: point.aiResponse,
+        error: null,
+        proposedText,
+        sources:
+          data.id === "summary"
+            ? [
+                {
+                  id: "demo-summary-reference",
+                  file: "paper.pdf",
+                  page: 1,
+                  quote: "Your abstract here.",
+                  documentRevision: "demo-paper",
+                },
+              ]
+            : [],
       });
+      if (proposedText)
+        sample("agentResult", { offerId: requestId, proposedText });
+      if (accepted || declined) {
+        point.status = accepted ? "accepted" : "keptOriginal";
+        point.finalText = accepted ? proposedText : text;
+        sample("pointResolved", {
+          offerId: requestId,
+          resolution: point.status,
+          beforeText: text,
+          finalText: point.finalText,
+        });
+      }
+      if (pending) point.proposedText = proposedText;
     }
     const revision = initial.steps[2].points[0];
     revision.done = false;
     revision.status = "aiResponded";
     revision.finalText = null;
-    revision.proposedText = revision.originalText.replace(
-      "The paper does not fully discuss computational cost at larger scales.",
-      "The paper would benefit from an analysis of runtime and memory usage as document size increases.",
-    );
     initial.summary = { phase: "completed", view: "discussion" };
     initial.viewingPointId = initial.steps[0].points[0].id;
     initial.assessmentDone = true;
@@ -324,6 +606,7 @@ export function createReviewerWorkflowFixture({
     data.points.push(point);
     state.viewingStep = step;
     state.viewingPointId = point.id;
+    event("pointAdded", { text }, point.id);
     return point;
   };
   const newConversation = (step: ReviewStep) => {
@@ -488,6 +771,29 @@ export function createReviewerWorkflowFixture({
             : action.resolution === "keptOriginal"
               ? point.originalText
               : null;
+        const result = [...state.events]
+          .reverse()
+          .find(
+            (event) =>
+              event.pointId === point.id &&
+              ["agentResult", "editPoint", "pointResolved"].includes(
+                event.kind,
+              ),
+          );
+        const offerId =
+          result?.kind === "agentResult"
+            ? (result.detail as { offerId: string }).offerId
+            : null;
+        event(
+          "pointResolved",
+          {
+            offerId,
+            beforeText: point.originalText,
+            finalText: point.finalText,
+            resolution: action.resolution,
+          },
+          point.id,
+        );
         point.revision++;
         if (
           action.resolution === "skipped" &&
@@ -647,6 +953,11 @@ export function createReviewerWorkflowFixture({
         {
           requestId: args.requestId,
           conversationId: args.conversationId,
+          requestKind: args.requestKind,
+          presetId: args.presetId,
+          provider: args.provider,
+          selectedModel: args.model ?? null,
+          selectedModelLabel: args.modelLabel ?? null,
           task,
           contexts,
           response: result.response,
@@ -731,6 +1042,12 @@ export function createReviewerWorkflowFixture({
         text: result.response,
       });
     }
+    if (args.pointId && result.proposedText)
+      event(
+        "agentResult",
+        { offerId: args.requestId, proposedText: result.proposedText },
+        args.pointId,
+      );
     record();
     if (point) event("agentResult", result, point.id);
     state.revision++;
@@ -754,7 +1071,11 @@ export function createReviewerWorkflowFixture({
       const output = renderFixtureOutputs(workflow);
       const missing = fixtureMissing(workflow);
       if (missing) throw new Error(missing);
-      exports.push({ kind, content: output[kind] });
+      exports.push({
+        kind,
+        content:
+          kind === "trace" ? fixtureTraceMarkdown(output.trace) : output.review,
+      });
     },
     inspect: () => ({
       workflow: clone(),

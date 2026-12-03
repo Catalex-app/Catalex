@@ -51,6 +51,7 @@ interface MarkdownEditorHeaderProps {
   selectedCharacters: number;
   wordCount: number;
   characterCount: number;
+  leadingContent?: ReactNode;
   trailingContent?: ReactNode;
   findAction?: () => void;
   findOpen?: boolean;
@@ -109,6 +110,7 @@ export function MarkdownEditorHeader({
   selectedCharacters,
   wordCount,
   characterCount,
+  leadingContent,
   trailingContent,
   findAction,
   findOpen,
@@ -191,13 +193,15 @@ export function MarkdownEditorHeader({
       data-testid="markdown-editor-toolbar"
       className="@container/editor-header flex h-12 shrink-0 items-center gap-2 border-border border-b bg-background px-2"
     >
-      <FormattingControls
-        statisticsOverflow={overflow}
-        actionTarget={actionTarget}
-        actionsEnabled={actionsEnabled}
-        onInlineFormat={onInlineFormat}
-        onBlockFormat={onBlockFormat}
-      />
+      {leadingContent ?? (
+        <FormattingControls
+          statisticsOverflow={overflow}
+          actionTarget={actionTarget}
+          actionsEnabled={actionsEnabled}
+          onInlineFormat={onInlineFormat}
+          onBlockFormat={onBlockFormat}
+        />
+      )}
     </WorkspacePanelHeader>
   );
 }

@@ -102,6 +102,29 @@ export interface ReviewSource {
   documentRevision: string;
 }
 
+export interface TraceDisclosure {
+  statement: string;
+  overview: string[];
+  stages: {
+    label: string;
+    first: string;
+    consultations: number;
+    wording: string;
+    share: number | null;
+  }[];
+  requests: [string, number][];
+  accepted: TraceChange[];
+  declined: TraceChange[];
+  scores: string;
+  earlier: string | null;
+  record: string[][];
+}
+export interface TraceChange {
+  label: string;
+  before: string;
+  after: [string, boolean][];
+}
+
 export interface ReviewWorkflow {
   version: 1;
   reviewId: string;
@@ -133,7 +156,7 @@ export interface ReviewWorkflow {
     pointId: string | null;
     detail: unknown;
   }[];
-  outputs?: Record<"review" | "trace", string>;
+  outputs?: { review: string; trace: TraceDisclosure };
 }
 export type ReviewAction =
   | { type: "newConversation"; step: ReviewStep }
