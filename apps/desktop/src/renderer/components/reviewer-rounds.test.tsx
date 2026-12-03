@@ -19,7 +19,7 @@ const rows = [
     name: "Current round",
     createdAt,
     done: 0,
-    missing: "Missing: completed Summary",
+    missing: "Available when every section has content.",
     current: true,
   },
   {
@@ -27,7 +27,7 @@ const rows = [
     name: "Third",
     createdAt,
     done: 1,
-    missing: "Missing: completed Summary",
+    missing: "Available when every section has content.",
     current: false,
   },
 ];
@@ -94,7 +94,7 @@ it("blocks round changes while busy and confirms deletion of two inactive rounds
   await render(true);
   expect(button("New review round").disabled).toBe(true);
   await click("Review rounds");
-  expect(document.body.textContent).toContain("5 of 7 done");
+  expect(document.body.textContent).toContain("5 of 6 done");
   await choose("a");
   expect(button("Open").disabled).toBe(true);
   expect(button("Delete").disabled).toBe(true);

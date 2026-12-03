@@ -201,22 +201,9 @@ fn decode(
         .ok_or("Invalid workflow metadata")?;
     object.remove("documents");
     let legacy_step = object.remove("currentStep");
-    if let Some(step) = &legacy_step {
-        let step: Step = serde_json::from_value(step.clone()).map_err(|e| e.to_string())?;
-        object.insert(
-            "unlockedSteps".into(),
-            json!(Step::ALL
-                .into_iter()
-                .take_while(|id| *id <= step)
-                .collect::<Vec<_>>()),
-        );
-    }
     metadata["version"] = json!(super::VERSION);
-    let mut workflow: Workflow =
+    let workflow: Workflow =
         serde_json::from_value(metadata).map_err(|e| format!("Invalid saved HAD workflow: {e}"))?;
-    if legacy_step.is_some() {
-        workflow.unlock_steps()?;
-    }
     workflow.validate(true)?;
     Ok((workflow, legacy_step.is_some()))
 }
@@ -384,7 +371,6 @@ mod tests {
         let sample = point.clone();
         state.summary.phase = workflow::SummaryPhase::Completed;
         state.summary.view = workflow::SummaryView::Discussion;
-        state.unlocked_steps = Step::ALL.to_vec();
         state.viewing_step = Step::Review;
         state.viewing_point_id = None;
         for step in &mut state.steps[1..5] {

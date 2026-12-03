@@ -361,21 +361,14 @@ for (const theme of ["modern", "classic"]) {
       await expect(assessment.locator(".cm-editor")).toHaveCount(0);
       await capture(page, "guided-assessment");
 
-      await step.getByRole("button", { name: /^Review$/ }).click();
+      await step.getByRole("button", { name: /^Full Review$/ }).click();
       const output = page.locator('[data-review-card="output"]');
       const outputEditor = await editorSurface(output, false);
       await compare(outputEditor);
       await compareHeader(output, outputEditor, authorHeader);
       await capture(page, "guided-output");
       await openEditorFind(output, "evaluation");
-      const infoBar = output
-        .getByRole("status")
-        .filter({ hasText: /^Missing:/ });
-      await expect(infoBar).toBeVisible();
-      expect(await findBarMetrics(output, infoBar)).toBeCloseTo(
-        authorFindHeight,
-        2,
-      );
+      expect(await findBarMetrics(output)).toBeCloseTo(authorFindHeight, 2);
 
       await step.getByRole("button", { name: /^Weak Points/ }).click();
       await expect(

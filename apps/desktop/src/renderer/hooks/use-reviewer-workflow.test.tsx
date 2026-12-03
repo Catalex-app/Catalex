@@ -8,6 +8,7 @@ import {
 import {
   REVIEW_STEPS,
   loadReviewWorkflow,
+  reviewRecordGaps,
   reviewStageStatus,
   updateReviewWorkflow,
   type ReviewWorkflow,
@@ -46,7 +47,9 @@ beforeEach(async () => {
     reviewerProjectId: "project",
     mainPdf: "paper.pdf",
     revision: 0,
-    unlockedSteps: ["summary"],
+    emptyTextSteps: REVIEW_STEPS.filter(({ id }) => id !== "assessment").map(
+      ({ id }) => id,
+    ),
     viewingStep: "summary",
     viewingPointId: null,
     summary: { phase: "writing", view: "writing" },
@@ -55,7 +58,6 @@ beforeEach(async () => {
     assessment: [],
     assessmentDone: false,
     events: [],
-    reviewDone: false,
   };
   vi.mocked(loadReviewWorkflow).mockImplementation(async () =>
     structuredClone(saved),
@@ -167,7 +169,7 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
     await controller.reload();
   });
   expect(reviewStageStatus(saved, "summary")).toBe("done");
-  expect(reviewStageStatus(saved, "strongPoints")).toBe("locked");
+  expect(reviewStageStatus(saved, "strongPoints")).toBe("empty");
   vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
     if (action.type === "editPoint")
       Object.assign(point, {
@@ -194,8 +196,83 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
   });
 });
 
+const summaryDraft = {
+  id: "summary-1",
+  revision: 0,
+  done: false,
+  originalText: "A draft.",
+  submittedText: null,
+  proposedBy: "human" as const,
+  status: "drafting" as const,
+  aiResponse: "",
+  proposedText: null,
+  finalText: null,
+  discussion: [],
+  discussionDraft: "",
+};
+
+it("derives record status from text and scores without requiring Done", () => {
+  saved.dimensions = [
+    { id: "overall", label: "Overall", min: 0, max: 5, step: 1 },
+  ];
+  const laterStages = REVIEW_STEPS.slice(1).map(({ id }) => id);
+  const records = ["review", "trace"] as const;
+  const statuses = () => records.map((id) => reviewStageStatus(saved, id));
+  expect(statuses()).toEqual(["locked", "locked"]);
+  expect(
+    laterStages.every((id) => reviewStageStatus(saved, id) === "locked"),
+  ).toBe(true);
+  const draft = { step: "summary", dirty: true, text: "A" } as const;
+  expect(reviewStageStatus(saved, "review", draft)).toBe("partial");
+  saved.steps[0].points.push({ ...summaryDraft });
+  saved.emptyTextSteps = saved.emptyTextSteps.filter((id) => id !== "summary");
+  expect(reviewStageStatus(saved, "summary")).toBe("inProgress");
+  expect(
+    laterStages.every((id) => reviewStageStatus(saved, id) === "empty"),
+  ).toBe(true);
+  expect(statuses()).toEqual(["partial", "partial"]);
+  expect(reviewRecordGaps(saved)).toEqual([
+    "Strong Points",
+    "Weak Points",
+    "Questions",
+    "Feedback",
+    "Overall score",
+  ]);
+  saved.steps[0].points[0].done = true;
+  expect(reviewStageStatus(saved, "summary")).toBe("done");
+  expect(statuses()).toEqual(["partial", "partial"]);
+  saved.steps[0].points[0].done = false;
+  for (const step of saved.steps.slice(1, 5))
+    step.points.push({
+      ...summaryDraft,
+      id: step.id,
+      proposedText: "Suggestion",
+    });
+  saved.steps[4].points[0].proposedText = null;
+  saved.steps[4].points[0].originalText = "  \n";
+  saved.emptyTextSteps = ["feedback"];
+  saved.assessment = [
+    { dimensionId: "overall", value: null, rationale: "Note" },
+  ];
+  expect(reviewRecordGaps(saved)).toEqual(["Feedback", "Overall score"]);
+  saved.assessment[0].value = 0;
+  expect(reviewRecordGaps(saved)).toEqual(["Feedback"]);
+  saved.steps[4].points[0].originalText = "Feedback text.";
+  saved.emptyTextSteps = [];
+  expect(statuses()).toEqual(["complete", "complete"]);
+  expect(reviewRecordGaps(saved)).toEqual([]);
+  expect(reviewStageStatus(saved, "trace", { ...draft, text: "" })).toBe(
+    "locked",
+  );
+  saved.steps[0].points[0].status = "discarded";
+  expect(statuses()).toEqual(["locked", "locked"]);
+  expect(
+    laterStages.every((id) => reviewStageStatus(saved, id) === "locked"),
+  ).toBe(true);
+});
+
 it("shows assessment edits immediately and saves them before marking it done", async () => {
-  saved.unlockedSteps.push("assessment");
+  saved.steps[0].points.push(summaryDraft);
   saved.viewingStep = "assessment";
   saved.dimensions = [
     { id: "overall", label: "Overall", min: 1, max: 10, step: 1 },
@@ -342,7 +419,6 @@ it("cancels during paper preparation without starting a provider request afterwa
 });
 
 it("finishes a resolution before a rapidly requested navigation changes the selected point", async () => {
-  saved.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
   saved.viewingPointId = "point-1";
   saved.steps[0].points.push({
     id: "point-1",

@@ -534,7 +534,10 @@ mod tests {
         }] });
         let export = |trace| storage.rounds(RoundAction::Export { id: first.id.clone(), trace });
         for trace in [false, true] {
-            assert!(export(trace).unwrap_err().contains("Overall score"));
+            assert_eq!(export(trace).unwrap_err(), "Available when every section has content.");
+        }
+        for step in [Step::StrongPoints, Step::WeakPoints, Step::Questions, Step::Feedback] {
+            update(Action::AddPoint { step, text: "Draft.".into() });
         }
         update(Action::SetAssessment { scores: vec![Score {
             dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),

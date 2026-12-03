@@ -109,20 +109,6 @@ export function useReviewerWorkflow(
   const [workflow, setWorkflow] = useState<ReviewWorkflow | null>(null);
   const current = useRef<ReviewWorkflow | null>(null);
   const summaryView = workflow?.summary.view ?? "writing";
-  const [outputKind, setOutputKind] = useState<"review" | "trace">("review");
-  useEffect(() => {
-    if (!workflow?.reviewId) return;
-    try {
-      setOutputKind(
-        localStorage.getItem(`catalex-review-output:${workflow.reviewId}`) ===
-          "trace"
-          ? "trace"
-          : "review",
-      );
-    } catch {
-      setOutputKind("review");
-    }
-  }, [workflow?.reviewId]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(0);
@@ -498,10 +484,9 @@ export function useReviewerWorkflow(
 
   const setStageDone = async (done: boolean) => {
     const step = current.current?.viewingStep;
-    if (step === "assessment" || step === "review") {
+    if (step === "assessment") {
       await flush();
-      const type = step === "review" ? "setReviewDone" : "setAssessmentDone";
-      await mutate({ type, done });
+      await mutate({ type: "setAssessmentDone", done });
       return;
     }
     await flushPoint();
@@ -876,22 +861,6 @@ export function useReviewerWorkflow(
     flush,
     exportOutput: (...args: Parameters<typeof exportOutput>) =>
       perform(() => exportOutput(...args)),
-    outputKind,
-    selectOutput: (kind: "review" | "trace") =>
-      perform(async () => {
-        await flush();
-        if (current.current?.viewingStep !== "review") await navigate("review");
-        setOutputKind(kind);
-        try {
-          if (current.current)
-            localStorage.setItem(
-              `catalex-review-output:${current.current.reviewId}`,
-              kind,
-            );
-        } catch {
-          /* Keep navigation available without local storage. */
-        }
-      }),
     configure: (...args: Parameters<typeof configure>) =>
       perform(() => configure(...args)),
     setPointText: (text: string) =>

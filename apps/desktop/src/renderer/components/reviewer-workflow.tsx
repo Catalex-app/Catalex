@@ -45,13 +45,11 @@ import {
   CircleMinusIcon,
   CirclePlusIcon,
   ContrastIcon,
-  ChevronRightIcon,
   LockIcon,
-  ChevronDownIcon,
   FileCheckIcon,
+  ListTreeIcon,
   GaugeIcon,
   GripVerticalIcon,
-  ListIcon,
   MessageSquareTextIcon,
   DownloadIcon,
   LoaderCircleIcon,
@@ -67,7 +65,9 @@ import {
   type ReviewerWorkflowController,
 } from "@/hooks/use-reviewer-workflow";
 import {
-  REVIEW_STEPS,
+  REVIEW_EXPORT_HINT,
+  REVIEW_PAGES,
+  reviewRecordGaps,
   assessmentHasScores,
   isListedPoint,
   isResolvedPoint,
@@ -102,7 +102,6 @@ import { Hint } from "@/components/ui/tooltip";
 import {
   SidebarRow,
   SidebarRowIcon,
-  SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
 
 const mutedStageColor = "text-muted-foreground";
@@ -124,6 +123,11 @@ const stageStatuses = {
     color: "text-green-600 dark:text-green-500",
   },
 };
+const recordStatuses = {
+  ...stageStatuses,
+  partial: { ...stageStatuses.inProgress, label: "Partial" },
+  complete: { ...stageStatuses.done, label: "Complete" },
+};
 const stageIcons = {
   summary: TextIcon,
   strongPoints: CirclePlusIcon,
@@ -132,6 +136,7 @@ const stageIcons = {
   feedback: MessageSquareTextIcon,
   assessment: GaugeIcon,
   review: FileCheckIcon,
+  trace: ListTreeIcon,
 };
 const stageIconProps = (color: string) => ({
   "aria-hidden": true,
@@ -176,16 +181,6 @@ export function ReviewerWorkflowNavigation({
   controller: ReviewerWorkflowController;
 }) {
   const { workflow, running } = controller;
-  const [expanded, setExpanded] = useState<
-    Partial<Record<ReviewStep, boolean>>
-  >({});
-  useEffect(() => {
-    if (workflow)
-      setExpanded((previous) => ({
-        ...previous,
-        [workflow.viewingStep]: true,
-      }));
-  }, [workflow?.reviewId, workflow?.viewingStep]);
   if (!workflow)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -197,119 +192,34 @@ export function ReviewerWorkflowNavigation({
   const busy = !!running || controller.acting;
   return (
     <nav aria-label="Review steps" className="min-h-0">
-      {REVIEW_STEPS.map((step) => {
+      {REVIEW_PAGES.map((step) => {
         const selected = workflow.viewingStep === step.id;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
-        const { label, Icon, color } = stageStatuses[status];
+        const { label, Icon, color } = recordStatuses[status];
         const StageIcon = stageIcons[step.id];
-        const locked = status === "locked";
-        const hasChildren = !locked && step.id === "review";
-        const isExpanded = expanded[step.id] ?? selected;
-        const disabled = busy;
-        const childrenId = `review-children-${step.id}`;
         return (
           <div key={step.id} className="relative">
-            {hasChildren && isExpanded && (
-              <SidebarTreeGuide depth={0} data-review-tree-guide />
-            )}
             <Hint content={label} side="left">
-              <div className="relative">
-                <SidebarRow
-                  className={cn(
-                    "py-1.5",
-                    selected &&
-                      !hasChildren &&
-                      "bg-sidebar-accent text-sidebar-accent-foreground",
-                  )}
-                  aria-current={selected ? "step" : undefined}
-                  aria-description={label}
-                  disabled={disabled}
-                  onClick={() => {
-                    setExpanded((previous) => ({
-                      ...previous,
-                      [step.id]: true,
-                    }));
-                    fail(controller, () => controller.navigate(step.id));
-                  }}
-                >
-                  <SidebarRowIcon
-                    className={hasChildren ? mutedStageColor : undefined}
-                  >
-                    {hasChildren ? (
-                      isExpanded ? (
-                        <ChevronDownIcon className="size-4" />
-                      ) : (
-                        <ChevronRightIcon className="size-4" />
-                      )
-                    ) : (
-                      <StageIcon
-                        className="size-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </SidebarRowIcon>
-                  <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                  <Icon {...stageIconProps(color)} />
-                </SidebarRow>
-                {hasChildren && (
-                  <button
-                    type="button"
-                    aria-label={`${isExpanded ? "Collapse" : "Expand"} ${step.label}`}
-                    aria-expanded={isExpanded}
-                    aria-controls={childrenId}
-                    disabled={disabled}
-                    className="absolute top-1/2 left-2 flex size-4 -translate-y-1/2 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:cursor-not-allowed"
-                    onClick={() =>
-                      setExpanded((previous) => ({
-                        ...previous,
-                        [step.id]: !isExpanded,
-                      }))
-                    }
-                  />
+              <SidebarRow
+                className={cn(
+                  "py-1.5",
+                  selected &&
+                    "bg-sidebar-accent text-sidebar-accent-foreground",
                 )}
-              </div>
+                aria-current={selected ? "step" : undefined}
+                aria-description={label}
+                disabled={busy}
+                onClick={() =>
+                  fail(controller, () => controller.navigate(step.id))
+                }
+              >
+                <SidebarRowIcon>
+                  <StageIcon className="size-4 shrink-0" aria-hidden="true" />
+                </SidebarRowIcon>
+                <span className="min-w-0 flex-1 truncate">{step.label}</span>
+                <Icon {...stageIconProps(color)} />
+              </SidebarRow>
             </Hint>
-            {hasChildren && isExpanded && (
-              <div id={childrenId}>
-                {step.id === "review" &&
-                  (
-                    [
-                      { id: "review", label: "Review" },
-                      { id: "trace", label: "Deliberation trace" },
-                    ] as const
-                  ).map((section) => (
-                    <SidebarRow
-                      key={section.id}
-                      depth={1}
-                      aria-label={section.label}
-                      disabled={disabled}
-                      aria-current={
-                        selected && controller.outputKind === section.id
-                          ? "true"
-                          : undefined
-                      }
-                      className={cn(
-                        "py-1.5",
-                        selected &&
-                          controller.outputKind === section.id &&
-                          "bg-sidebar-accent text-sidebar-accent-foreground",
-                      )}
-                      onClick={() =>
-                        fail(controller, () =>
-                          controller.selectOutput(section.id),
-                        )
-                      }
-                    >
-                      <SidebarRowIcon>
-                        <ListIcon className="size-4" />
-                      </SidebarRowIcon>
-                      <span className="min-w-0 flex-1 truncate">
-                        {section.label}
-                      </span>
-                    </SidebarRow>
-                  ))}
-              </div>
-            )}
           </div>
         );
       })}
@@ -354,7 +264,7 @@ export function ReviewerWorkflowPanel({
   const [promptsExpanded, setPromptsExpanded] = useState<boolean>();
   const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
   const setPromptsPinned = useSettingsStore((s) => s.setKeepMiniPromptsOpen);
-  const step = REVIEW_STEPS.find((item) => item.id === workflow?.viewingStep);
+  const step = REVIEW_PAGES.find((item) => item.id === workflow?.viewingStep);
   const status =
     step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
   const locked = status === "locked";
@@ -428,7 +338,7 @@ export function ReviewerWorkflowPanel({
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
   const busy = !!running || controller.acting;
-  const isTextStep = !!step && step.id !== "assessment" && step.id !== "review";
+  const isTextStep = !!step?.hasPrompts;
   const isSummary = step?.id === "summary";
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
@@ -450,11 +360,18 @@ export function ReviewerWorkflowPanel({
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
   ) => fail(controller, () => controller.resolve(resolution));
-  const stageBadge = status && stageStatuses[status];
+  const gaps = status === "partial" && reviewRecordGaps(workflow!, draft);
+  const statusHint = gaps
+    ? `Still empty: ${gaps.slice(0, 4).join(", ")}${gaps.length > 4 ? `, +${gaps.length - 4} more` : ""}.`
+    : status === "complete"
+      ? "Every section has content."
+      : undefined;
+  const stageBadge = status && recordStatuses[status];
   const chip = stageBadge && (
     <>
       <stageBadge.Icon {...stageIconProps(stageBadge.color)} />
       <span className="truncate">{stageBadge.label}</span>
+      {statusHint && <CircleHelpIcon {...stageIconProps(stageBadge.color)} />}
     </>
   );
   const chipProps = {
@@ -696,18 +613,14 @@ export function ReviewerWorkflowPanel({
         )}
         data-review-stage-title
       >
-        {step?.id === "review" && controller.outputKind === "trace"
-          ? "Deliberation trace"
-          : (step?.label ?? "Review")}
+        {step?.label ?? "Review"}
       </span>
       {chip &&
         (!busy &&
         (status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow
           ? assessmentHasScores(workflow)
-          : step?.id === "review"
-            ? workflow?.outputs?.missing === null
-            : isTextStep && !(point?.proposedText && !resolved)) ? (
+          : isTextStep && !(point?.proposedText && !resolved)) ? (
           <DropdownMenu>
             <DropdownMenuTrigger {...chipProps}>{chip}</DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -733,7 +646,9 @@ export function ReviewerWorkflowPanel({
             </DropdownMenuContent>
           </DropdownMenu>
         ) : (
-          <span {...chipProps}>{chip}</span>
+          <Hint content={statusHint} tabIndex={statusHint ? 0 : undefined}>
+            <span {...chipProps}>{chip}</span>
+          </Hint>
         ))}
     </>
   );
@@ -1322,10 +1237,11 @@ function ReviewerOutputs({
 }: {
   controller: ReviewerWorkflowController;
 }) {
-  const kind = controller.outputKind;
+  const kind = controller.workflow?.viewingStep;
   const output = controller.workflow?.outputs;
-  if (!output) return null;
-  const { missing } = output;
+  if (!output || (kind !== "review" && kind !== "trace")) return null;
+  const label = REVIEW_PAGES.find((page) => page.id === kind)!.label;
+  const complete = reviewStageStatus(controller.workflow!, kind) === "complete";
   const busy = controller.saving || controller.acting;
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1333,22 +1249,17 @@ function ReviewerOutputs({
         key={kind}
         disabled
         hideMinimap
-        infoBar={
-          <ProblemsMotion kind="bar" open={!!missing}>
-            <ReviewBarLayout role="status" heading={missing} actions={null} />
-          </ProblemsMotion>
-        }
         trailingContent={
-          <Hint content={missing || `Export ${kind}`}>
+          <Hint content={complete ? `Export ${label}` : REVIEW_EXPORT_HINT}>
             <div
               className="ml-2 flex shrink-0 items-center gap-2 border-border border-l pl-2"
-              tabIndex={missing ? 0 : undefined}
+              tabIndex={complete ? undefined : 0}
             >
               <Button
                 size="sm"
                 variant="secondary"
-                aria-label={`Export ${kind}`}
-                disabled={!!missing || !!busy}
+                aria-label={`Export ${label}`}
+                disabled={!complete || !!busy}
                 onClick={() =>
                   fail(controller, () => controller.exportOutput(kind))
                 }
@@ -1359,9 +1270,7 @@ function ReviewerOutputs({
             </div>
           </Hint>
         }
-        ariaLabel={
-          kind === "review" ? "Review output" : "Deliberation trace output"
-        }
+        ariaLabel={`${label} output`}
         value={output[kind]}
       />
     </div>

@@ -793,7 +793,7 @@ async function hostCommand(
     case "desktop:reviewer:export": {
       if (!reviewer) throw new Error("This is not a reviewer workspace.");
       if (args.kind !== "review" && args.kind !== "trace")
-        throw new Error("Choose a review or deliberation trace to export.");
+        throw new Error("Choose Full Review or Trace to export.");
       const id = args.roundId ?? reviewer.project.review.id;
       const loaded = await service.request(senderId, "reviewer_rounds", {
         projectRoot: reviewer.projectRoot,
@@ -801,13 +801,10 @@ async function hostCommand(
       });
       if ("error" in loaded) return loaded;
       const selected = await dialog.showSaveDialog(win, {
-        title:
-          args.kind === "review"
-            ? "Export review"
-            : "Export deliberation trace",
+        title: args.kind === "review" ? "Export Full Review" : "Export Trace",
         defaultPath: path.join(
           reviewer.projectRoot,
-          args.kind === "review" ? "review.md" : "deliberation-trace.md",
+          args.kind === "review" ? "full-review.md" : "trace.md",
         ),
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });

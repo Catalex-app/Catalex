@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
@@ -29,7 +29,6 @@ for (const theme of ["light", "dark"]) {
     await page.evaluate(() => {
       const harness = window.__reviewerHarness!;
       const workflow = harness.load();
-      workflow.reviewDone = true;
       const weakness = workflow.steps.find(({ id }) => id === "weakPoints")!
         .points[0];
       weakness.status = "keptOriginal";
@@ -64,7 +63,7 @@ for (const theme of ["light", "dark"]) {
     ).toBe(0.5);
     await button("Review rounds").click();
     const manager = dialog("Manage review rounds");
-    await expect(manager.getByText(/6 of 7 done/)).toBeVisible();
+    await expect(manager.getByText(/5 of 6 done/)).toBeVisible();
     await manager.getByRole("checkbox", { name: "Initial review" }).check();
     await expect(renderedPage).toBeVisible();
     await button("Export").click();
@@ -286,7 +285,9 @@ async function setStageStatus(page: Page, status: "In progress" | "Done") {
 }
 
 for (const theme of ["light", "dark"]) {
-  test(`Guided Review and trace stay live in ${theme}`, async ({ page }) => {
+  test(`Guided Full Review and Trace stay live in ${theme}`, async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
       (mode) => localStorage.setItem("theme", mode),
@@ -300,17 +301,17 @@ for (const theme of ["light", "dark"]) {
       workflow.assessment.find(
         ({ dimensionId }) => dimensionId === "confidence",
       )!.value = null;
+      workflow.steps.find(({ id }) => id === "questions")!.points = [];
       harness.replace(workflow);
     });
     const nav = page.getByRole("navigation", { name: "Review steps" });
     const row = (name: string) =>
       nav.getByRole("button", { name, exact: true }).first();
-    const reviewRow = nav
-      .locator("#review-children-review")
-      .getByRole("button", { name: "Review", exact: true });
-    const review = page.getByRole("textbox", { name: "Review output" });
+    const reviewRow = row("Full Review");
+    const traceRow = row("Trace");
+    const review = page.getByRole("textbox", { name: "Full Review output" });
     const trace = page.getByRole("textbox", {
-      name: "Deliberation trace output",
+      name: "Trace output",
     });
     const traceText = () =>
       trace.evaluate(async (element) => {
@@ -321,7 +322,8 @@ for (const theme of ["light", "dark"]) {
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
     const output = page.locator('[data-review-card="output"]');
-    const bar = output.getByRole("status");
+    const chip = stageStatus(page);
+    const tooltip = page.getByRole("tooltip");
     const shots = process.env.CATALEX_481_ARTIFACTS;
     const shot = async (name: string) => {
       if (shots)
@@ -336,14 +338,43 @@ for (const theme of ["light", "dark"]) {
     await expect(
       page.locator("canvas[data-pdf-rendered-scale]").first(),
     ).toBeVisible();
-    await row("Review").click();
+    await row("Full Review").click();
     await expect(review).toContainText("Confidence: Not scored");
-    await expect(bar).toHaveText(
-      "Missing: 1 unresolved point in Weak Points, Confidence score",
+    await expect(review).toContainText("The experimental scope is limited");
+    await expect(review).not.toContainText(
+      "The paper would benefit from an analysis of runtime and memory usage",
     );
-    await expect(button("Export review")).toBeDisabled();
-    await expect(stageStatus(page)).toHaveText("In progress");
-    await expect(stageStatus(page).and(button("In progress"))).toHaveCount(0);
+    await expect(output.getByRole("status")).toHaveCount(0);
+    await expect(button("Export Full Review")).toBeDisabled();
+    await expect(chip).toHaveText("Partial");
+    await expect(chip.locator(".lucide-contrast")).toHaveClass(
+      /text-yellow-500/,
+    );
+    await expect(chip.locator(".lucide-circle-question-mark")).toBeVisible();
+    await expect(chip).not.toHaveAttribute("aria-haspopup");
+    await chip.click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await shot("sidebar-partial");
+    await chip.hover();
+    await expect(tooltip).toHaveText(
+      "Still empty: Questions, Confidence score.",
+    );
+    await shot("tooltip-partial");
+    await page.mouse.move(0, 0);
+    for (const record of [reviewRow, traceRow]) {
+      await expect(record).toHaveCSS("padding-left", "8px");
+      await expect(record).toHaveAccessibleDescription("Partial");
+      await expect(record.locator(".lucide-contrast")).toHaveClass(
+        /text-yellow-500/,
+      );
+      await expect(
+        record.locator(".lucide-chevron-right, .lucide-chevron-down"),
+      ).toHaveCount(0);
+    }
+    await expect(
+      nav.getByRole("button", { name: /^(Expand|Collapse) / }),
+    ).toHaveCount(0);
     await expect(page.getByRole("button", { name: /generate/i })).toHaveCount(
       0,
     );
@@ -367,9 +398,10 @@ for (const theme of ["light", "dark"]) {
     await selectReviewRange(review, 0, 0);
     await review.blur();
     await page.mouse.move(0, 0);
-    await shot("review-missing");
-    await button("Export review").locator("..").focus();
-    await expect(page.getByRole("tooltip")).toHaveText(/Confidence score/);
+    await button("Export Full Review").locator("..").focus();
+    await expect(tooltip).toHaveText(
+      "Available when every section has content.",
+    );
 
     await row("Weak Points").click();
     await button("Reject All").click();
@@ -377,30 +409,46 @@ for (const theme of ["light", "dark"]) {
     await setStageStatus(page, "Done");
     await reviewRow.click();
     await expect(review).toContainText(edited);
-    await expect(bar).toHaveText("Missing: Confidence score");
-    await row("Deliberation trace").click();
+    await expect(chip).toHaveText("Partial");
+    await row("Trace").click();
     await expect.poll(traceText).toContain(edited);
     await expect(trace).toHaveAttribute("contenteditable", "false");
-    await expect(button("Export trace")).toBeDisabled();
+    await expect(chip).toHaveText("Partial");
+    await expect(output.getByRole("status")).toHaveCount(0);
+    await expect(button("Export Trace")).toBeDisabled();
 
+    await row("Questions").click();
+    await page
+      .getByRole("textbox", { name: "Review point" })
+      .fill("What is the baseline?");
+    await traceRow.click();
+    await chip.focus();
+    await expect(tooltip).toHaveText("Still empty: Confidence score.");
     await row("Assessment").click();
     await page.getByRole("slider", { name: "Confidence score" }).press("End");
     await reviewRow.click();
     await expect(review).toContainText("Confidence: 5 / 5");
-    await expect(bar).toBeHidden();
-    await expect(button("Export review")).toBeEnabled();
-    await setStageStatus(page, "Done");
+    await expect(review).toContainText("What is the baseline?");
+    await expect(button("Export Full Review")).toBeEnabled();
+    await expect(chip).toHaveText("Complete");
+    await expect(chip.locator(".lucide-circle-check")).toHaveClass(
+      /text-green-600/,
+    );
+    for (const record of [reviewRow, traceRow]) {
+      await expect(record).toHaveAccessibleDescription("Complete");
+      await expect(record.locator(".lucide-circle-check")).toBeVisible();
+    }
     await page.mouse.move(0, 0);
-    await shot("review-live");
-    await button("Export review").click();
-    await row("Deliberation trace").click();
+    await shot("sidebar-complete");
+    await chip.hover();
+    await expect(tooltip).toHaveText("Every section has content.");
+    await button("Export Full Review").click();
+    await row("Trace").click();
     await expect.poll(traceText).toContain("Confidence: 5 / 5");
-    await expect(bar).toBeHidden();
-    await expect(button("Export trace")).toBeEnabled();
-    await expect(stageStatus(page)).toHaveText("Done");
-    await page.mouse.move(0, 0);
-    await shot("trace-live");
-    await button("Export trace").click();
+    await expect(output.getByRole("status")).toHaveCount(0);
+    await expect(button("Export Trace")).toBeEnabled();
+    await expect(chip).toHaveText("Complete");
+    await button("Export Trace").click();
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -408,18 +456,6 @@ for (const theme of ["light", "dark"]) {
         ),
       )
       .toEqual(["review", "trace"]);
-
-    if (shots && theme === "light") {
-      const { outputs: _, ...workflow } = await page.evaluate(() =>
-        window.__reviewerHarness!.load(),
-      );
-      await writeFile(`${shots}/demo-workflow.json`, JSON.stringify(workflow));
-    }
-    await row("Assessment").click();
-    await page.getByRole("slider", { name: "Confidence score" }).press("Home");
-    await reviewRow.click();
-    await expect(review).toContainText("Confidence: 1 / 5");
-    await expect(stageStatus(page)).toHaveText("In progress");
   });
 }
 
@@ -917,7 +953,8 @@ for (const theme of ["light", "dark"]) {
       "Questions",
       "Feedback",
       "Assessment",
-      "Review",
+      "Full Review",
+      "Trace",
     ];
     const reportScreenshot = (state: string) =>
       page.screenshot({
@@ -937,7 +974,7 @@ for (const theme of ["light", "dark"]) {
     await expect(chip).toHaveText("Not started");
     await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
     await reportScreenshot("not-started");
-    await row("Weak Points").locator("..").hover();
+    await row("Weak Points").hover();
     await expect(page.getByRole("tooltip")).toHaveText("Locked");
     await row("Weak Points").click();
     await expect(title).toHaveText("Weak Points");
@@ -957,6 +994,14 @@ for (const theme of ["light", "dark"]) {
     );
     await expect(chip).toHaveText("In progress");
     await expect(row("Summary")).toHaveAccessibleDescription("In progress");
+    for (const name of stages.slice(1))
+      await expect(row(name).locator(".lucide-lock")).toHaveCount(0);
+    await row("Full Review").click();
+    await chip.focus();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Still empty: Strong Points, Weak Points, Questions, Feedback, +2 more.",
+    );
+    await row("Summary").click();
     await expect(
       toolbar.getByRole("button", { name: "Mark done" }),
     ).toHaveCount(0);
@@ -975,7 +1020,7 @@ for (const theme of ["light", "dark"]) {
     for (const name of stages.slice(1)) {
       await expect(row(name)).toBeEnabled();
       await expect(row(name)).toHaveAccessibleDescription(
-        name === "Review" ? "In progress" : "Not started",
+        name === "Full Review" || name === "Trace" ? "Partial" : "Not started",
       );
     }
     await reportScreenshot("done");
@@ -1108,12 +1153,43 @@ for (const theme of ["light", "dark"]) {
     await expect(weakPointsRow).toHaveAccessibleDescription("Done");
 
     await row("Summary").click();
-    await editor.press("End");
+    await editor.press("ControlOrMeta+End");
     await page.keyboard.insertText(" It also reports evaluation results.");
     await expect(row("Summary")).toHaveAccessibleDescription("In progress");
     await expect(button("Discard text")).toHaveCount(0);
     await row("Weak Points").click();
     await expect(title).toHaveText("Weak Points");
+
+    await row("Summary").click();
+    await expect(title).toHaveText("Summary");
+    await expect(editor).toHaveAttribute("contenteditable", "true");
+    await expect(editor).toContainText("It also reports evaluation results.");
+    // Use CodeMirror’s selection so a view update cannot replace a DOM-only range.
+    await editor.press("ControlOrMeta+a");
+    await editor.press("Backspace");
+    await expect(editor.locator(".cm-placeholder")).toBeVisible();
+    await expect(chip).toHaveText("Not started");
+    for (const name of stages.slice(1)) {
+      await expect(row(name)).toHaveAccessibleDescription("Locked");
+      await expect(row(name).locator(".lucide-lock")).toBeVisible();
+    }
+    for (const name of ["Trace", "Full Review"]) {
+      await row(name).click();
+      await expect(title).toHaveText(name);
+      await expect(chip).toHaveText("Locked");
+      await expect(editor).toHaveAttribute("contenteditable", "false");
+    }
+    if (process.env.CATALEX_481_ARTIFACTS) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: `${process.env.CATALEX_481_ARTIFACTS}/${theme}-sidebar-locked.png`,
+        animations: "disabled",
+      });
+    }
+    await row("Summary").click();
+    await editor.fill("A replacement Summary draft.");
+    await row("Weak Points").click();
+    await expect(editor).toContainText("The evaluation uses few datasets.");
   });
 }
 
@@ -1332,7 +1408,7 @@ for (const theme of ["light", "dark"]) {
     await expect(input).toHaveCount(0);
     await expect(button("Edit scales")).toBeVisible();
     await snapshot("assessment");
-    await row("Review").click();
+    await row("Full Review").click();
     await expect(drawer).toHaveCount(0);
     expect((await inspect()).requestCount).toBe(beforeAssessment);
   });
@@ -1346,9 +1422,7 @@ test("Guided composer sizes content after drawer and width changes", async ({
   await page.waitForFunction(() => !!window.__reviewerHarness);
   await page.evaluate(() => {
     const state: ReviewWorkflow = window.__reviewerHarness!.load();
-    state.unlockedSteps = state.steps.map(({ id }) => id);
     state.viewingStep = "strongPoints";
-    state.summary = { phase: "completed", view: "discussion" };
     state.steps[1].points = [
       {
         id: "strength",
@@ -1364,6 +1438,9 @@ test("Guided composer sizes content after drawer and width changes", async ({
         discussion: [],
         discussionDraft: "",
       },
+    ];
+    state.steps[0].points = [
+      { ...state.steps[1].points[0], id: "summary", originalText: "A draft." },
     ];
     state.viewingPointId = "strength";
     localStorage.setItem(
@@ -2034,7 +2111,6 @@ for (const theme of ["light", "dark"] as const) {
       const state = harness.load();
       state.assessment = [];
       state.assessmentDone = false;
-      state.reviewDone = false;
       for (const label of ["Novelty", "Soundness", "Clarity"]) {
         state.dimensions.push({
           id: label.toLowerCase(),
@@ -2490,7 +2566,7 @@ for (const theme of ["light", "dark"] as const) {
       .getByRole("textbox", { name: "Scale name" })
       .fill("Unsaved name");
     await nav
-      .getByRole("button", { name: "Review", exact: true })
+      .getByRole("button", { name: "Full Review", exact: true })
       .first()
       .click();
     await row.click();
@@ -2592,11 +2668,11 @@ for (const theme of ["light", "dark"] as const) {
     );
 
     await nav
-      .getByRole("button", { name: "Review", exact: true })
+      .getByRole("button", { name: "Full Review", exact: true })
       .first()
       .click();
     await expect(
-      page.getByRole("textbox", { name: "Review output", exact: true }),
+      page.getByRole("textbox", { name: "Full Review output", exact: true }),
     ).toContainText("Reviewer confidence: 3.6 / 5");
     expect((await inspect()).workflow.outputs?.trace).toContain(
       "Reviewer confidence: 3.6 / 5",

@@ -8,7 +8,6 @@
       "kind": "single",
       "placeholder": "Summarize the paper in your own words.",
       "optional": false,
-      "requires": [],
       "instructions": "Summary stage. The summary should state what the paper claims and does, without judging its quality. Check it for contributions the reviewer left out, claims the paper does not actually make, and results described more strongly or more broadly than the paper reports.",
       "prompts": [
         {
@@ -34,7 +33,6 @@
       "kind": "single",
       "placeholder": "What does this paper do well? One point per line or paragraph.",
       "optional": true,
-      "requires": ["summary"],
       "instructions": "Strong Points stage. Test whether each strength is really supported: does the paper show it, under what conditions, and does the paper contain a caveat or limitation the reviewer should acknowledge? When finding gaps, look for genuine strengths the reviewer missed.",
       "prompts": [
         {
@@ -67,7 +65,6 @@
       "kind": "single",
       "placeholder": "What should be improved or clarified? One point per line or paragraph.",
       "optional": true,
-      "requires": ["summary"],
       "instructions": "Weak Points stage. Test whether each weakness is factually right and whether it matters: does the paper already address it somewhere, is the criticism aimed at something the paper does not claim, and what is its consequence for the conclusions? When finding gaps, look for substantive weaknesses the reviewer missed, especially unsupported claims, missing baselines or controls, and limits on generality.",
       "prompts": [
         {
@@ -100,7 +97,6 @@
       "kind": "single",
       "placeholder": "What would you ask the authors? One question per line or paragraph.",
       "optional": true,
-      "requires": ["summary"],
       "instructions": "Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, use noChanges to keep the question and say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
       "prompts": [
         {
@@ -133,7 +129,6 @@
       "kind": "single",
       "placeholder": "Add any further feedback for the authors.",
       "optional": true,
-      "requires": ["summary"],
       "instructions": "Feedback stage. Check that the feedback is clear, specific enough for the authors to act on, consistent with the points already made, and constructive in tone.",
       "prompts": [
         {
@@ -159,18 +154,6 @@
       "kind": "assessment",
       "placeholder": "Enter your assessment and confidence.",
       "optional": false,
-      "requires": ["summary"],
-      "instructions": "",
-      "prompts": []
-    },
-    {
-      "id": "review",
-      "label": "Review",
-      "reviewHeading": "Review",
-      "kind": "output",
-      "placeholder": "View and export your review.",
-      "optional": false,
-      "requires": ["summary"],
       "instructions": "",
       "prompts": []
     }

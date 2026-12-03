@@ -1355,23 +1355,24 @@ mod tests {
     }
 
     #[test]
-    fn viewing_a_locked_stage_does_not_enable_assistance() {
+    fn assistance_follows_summary_text_even_when_the_target_is_viewable() {
         let (_dir, window, mut request, workflow) = fixture();
+        let point_id = request.point_id.take().unwrap();
+        let action = Action::View { step: Step::WeakPoints };
+        let workflow = reviewer_workflow::update(&window.service, workflow.revision, action).unwrap();
+        request.operation = Operation::Suggest;
+        request.step = Some(Step::WeakPoints);
+        request.point_revision = None;
+        request.conversation_id = workflow.steps[2].selected_conversation_id.clone();
+        assert_eq!(validate_request(&request, &workflow).unwrap(), Step::WeakPoints);
         let workflow = reviewer_workflow::update(
             &window.service,
             workflow.revision,
-            Action::View {
-                step: Step::WeakPoints,
-            },
+            Action::EditPoint { point_id, text: String::new() },
         )
         .unwrap();
-        request.operation = Operation::Suggest;
-        request.step = Some(Step::WeakPoints);
-        request.point_id = None;
-        request.point_revision = None;
-        assert!(validate_request(&request, &workflow)
-            .unwrap_err()
-            .contains("Finish Summary first"));
+        assert_eq!(workflow.viewing_step, Step::WeakPoints);
+        assert_eq!(validate_request(&request, &workflow).unwrap_err(), "Start Summary first");
     }
 
     #[test]

@@ -268,8 +268,7 @@ the original positions tied to the paper's exact bytes. Use **Manage comments**
 to see disconnected notes.
 
 The right workspace panel edits the selected Guided stage using the shared
-controlled Markdown editor, formatting toolbar/commands and word counts. Review
-and Deliberation trace are live and read-only. Each text stage opens its one saved text or an empty
+controlled Markdown editor, formatting toolbar/commands and word counts. Each text stage opens its one saved text or an empty
 editor with a stage-specific hint. The editor uses the stage Markdown file in
 review storage, separate from the source manuscript.
 
@@ -279,19 +278,9 @@ the shared drawer header. Expand and Pop out belong to the stage's main card.
 Standalone review pop-outs use the same card stack and editor drawer, with
 local Mini and Half preferences.
 
-Review expands to show its outputs in the sidebar. Assessment and each text
-stage have a single row. The Review list takes the space left by Files and
-Outline, which can still be collapsed or resized.
+Full Review and Trace have separate read-only rows. Summary text unlocks all rows. Clearing Summary relocks them and preserves later work. The six stages count toward **Review rounds** progress.
 
-Set Summary to **Done** to unlock every stage. An assistant reply is optional.
-Locked stages show read-only guidance. The title bar and sidebar share status
-icons. Review updates its status automatically.
-
-The unlocked stage IDs and selected stage live in workflow.json. Editing
-Summary reopens it and leaves earlier unlocks in place. Older workflow files
-use their previous current stage to restore access to that stage and every
-preceding one, and the saved stage skip flags are removed on load. When an
-older Strong Points, Weak Points or Questions stage contains multiple listed
+When an older Strong Points, Weak Points or Questions stage contains multiple listed
 points, loading combines them in order as one Markdown bullet list. Each item
 uses the point's final wording when available and its current wording
 otherwise. The merged text is human-authored and counts as **Original kept**
@@ -350,7 +339,7 @@ suggestion saves the decision and leaves the stage **In progress**. Reopen a
 Done stage by choosing **In progress** or typing. Clearing its text returns it
 to **Not started** and keeps the cleared text in the history.
 
-Point, discussion, assessment and output edits autosave and flush through the
+Point, discussion and assessment edits autosave and flush through the
 existing close gate. The first point-ID assignment preserves the mounted editor
 and its focus/history. Submitted messages remain in history when a point is edited.
 
@@ -367,12 +356,6 @@ filters. The native Add Comment menu item adds a reviewer note. Freeform shows t
 permission controls. Chat Find uses saved session history in Author and Reviewer Freeform;
 Guided workflow exchanges do not show it. Standalone PDF range edits
 save in the Reviewer project's comment store.
-
-The sequence is Summary, Strong Points, Weak Points, Questions, Feedback,
-Assessment and Review. Each text stage has one document. The reviewer can
-write multiple strengths, weaknesses or questions as lines or paragraphs within
-the stage's document. The viewed stage is saved independently of its completion. Earlier material stays editable, and modifying resolved
-material updates Review and Deliberation trace.
 
 Each point retains the human original, proposed wording, conversation and
 resolution. Accept adopts the proposal, Keep Original preserves the
@@ -410,27 +393,19 @@ keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 
-Export and the Review title-bar **Done** chip require a completed Summary, resolved points and a score for every dimension. The info bar lists what is missing.
-Changes to a stage, score, justification or scale return Review to **In progress**.
-Empty stages show “None provided.” Missing scores show “Not scored.” Review includes each resolved stage's text as written and
-omits skipped and discarded text. A separate
-trace records original/proposed/final positions, discussions, decisions and
-archived citation details. New exchanges save the messages and their results.
+Both records show **Partial** until every text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables export with defaults `full-review.md` and `trace.md`.
+Full Review includes the reviewer’s current wording, including drafts under discussion. A resolved point uses its final wording.
 The trace omits system instructions and paper context from older exchanges.
-Exports use native Save dialogs. **Review rounds** renders the selected earlier round from its own workflow.
+**Review rounds** renders the selected earlier round from its own workflow.
 
 ## Guidance file
 
 [reviewer-guidance.json](../../apps/desktop/src/reviewer-guidance.json) bundles
 the same stage definitions for the Rust service and desktop TypeScript code.
-`version` identifies the schema. The `stages` array lists the seven built-in
+`version` identifies the schema. The `stages` array lists the six built-in
 stage `id` values in workflow order. Each `label` appears in the sidebar and
 stage title. Each `reviewHeading` supplies the native review and trace headings
-and stage names in agent task text. `kind` distinguishes single-text,
-assessment, and output stages. `placeholder` supplies the editor
-hint and `optional` identifies stages that may be left empty. `requires` lists
-the stages that must be complete for the initial unlock. Opening, editing and
-requesting assistance require the target stage to be unlocked.
+and stage names in agent task text.
 
 Guided requests begin with the Reviewer Global Instructions, then append the
 current stage's `instructions` when present, followed by the fixed reply format.
@@ -552,7 +527,6 @@ another reference, or changing files clears the mark.
 Application spell-check preferences, personal dictionaries, appearance and native
 menus remain shared. Source editing and formatting follow the mounted editor’s
 editing state.
-Review output documents remain editable through their existing review storage.
 The right sidebar keeps the shared outline folding/navigation and resize behavior,
 with the drag direction reversed for its right-side placement.
 

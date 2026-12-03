@@ -22,8 +22,8 @@ const output = path.resolve(
   desktop,
   "../../output/playwright/electron/reviewer-workflow",
 );
-const exportedReview = path.join(source, "review.md");
-const exportedTrace = path.join(source, "deliberation-trace.md");
+const exportedReview = path.join(source, "full-review.md");
+const exportedTrace = path.join(source, "trace.md");
 for (const directory of [source, bin, output])
   await fs.mkdir(directory, { recursive: true });
 await fs.copyFile(
@@ -831,7 +831,6 @@ try {
       "Marking Done completes Summary without changing stages",
     );
     await stepVisible("summary");
-    assert.equal((await state()).unlockedSteps.length, 7);
     const summary = point(await state(), "summary");
     assert.equal(summary.originalText, originalSummary);
     assert.equal(summary.finalText, rewrittenSummary);
@@ -1194,6 +1193,7 @@ try {
           .status === "discarded",
       "feedback discarded",
     );
+    await editor.fill("Please clarify the evaluation details.");
     await displayChat("Expanded");
     await openStage("assessment", "Assessment");
     assert.equal(
@@ -1264,10 +1264,10 @@ try {
       "In progress",
     );
     await score("Overall Assessment").press("End");
-    await openStage("review", "Review");
+    await openStage("review", "Full Review");
     assert.equal(await button("Generate review").count(), 0);
     await reviewer
-      .getByRole("textbox", { name: "Review output", exact: true })
+      .getByRole("textbox", { name: "Full Review output", exact: true })
       .waitFor({ state: "visible" });
     const live = (await state()).outputs;
     assert.ok(live.review.includes(rewrittenSummary));
@@ -1285,15 +1285,14 @@ try {
 
     assert.equal(
       await reviewer
-        .getByRole("textbox", { name: "Review output", exact: true })
+        .getByRole("textbox", { name: "Full Review output", exact: true })
         .getAttribute("contenteditable"),
       "false",
     );
-    await reviewer.locator("[data-review-stage-status]").click();
-    await reviewer
-      .getByRole("menuitemradio", { name: "Done", exact: true })
-      .click();
-    await waitFor(async () => (await state()).reviewDone, "Review marked Done");
+    assert.equal(
+      await reviewer.locator("[data-review-stage-status]").textContent(),
+      "Complete",
+    );
     const savedWorkflow = await state();
     const reviewerProjectDirectory = path.join(
       profile,
@@ -1329,7 +1328,7 @@ try {
       "summary.md",
     );
     assert.equal(diskWorkflow.outputs, undefined);
-    for (const filename of ["review.md", "trace.md"])
+    for (const filename of ["full-review.md", "trace.md"])
       await assert.rejects(fs.stat(path.join(reviewDirectory, filename)), {
         code: "ENOENT",
       });
@@ -1342,7 +1341,7 @@ try {
         Promise.resolve({ canceled: false, filePath: defaultPath });
     });
     const files = reviewer.locator('[data-sidebar-section="files"]');
-    await button("Export review").click();
+    await button("Export Full Review").click();
     await waitFor(
       async () =>
         fs
@@ -1351,12 +1350,12 @@ try {
           .catch(() => false),
       "review export",
     );
-    await files.getByLabel("review.md", { exact: true }).waitFor();
+    await files.getByLabel("full-review.md", { exact: true }).waitFor();
     await reviewer
       .locator("nav")
-      .getByRole("button", { name: "Deliberation trace", exact: true })
+      .getByRole("button", { name: "Trace", exact: true })
       .click();
-    await button("Export trace").click();
+    await button("Export Trace").click();
     await waitFor(
       async () =>
         fs
@@ -1365,7 +1364,7 @@ try {
           .catch(() => false),
       "trace export",
     );
-    await files.getByLabel("deliberation-trace.md", { exact: true }).waitFor();
+    await files.getByLabel("trace.md", { exact: true }).waitFor();
     await reviewer.screenshot({
       path: path.join(output, "completed-deliberation.png"),
     });
@@ -1406,7 +1405,7 @@ try {
       original,
     );
     const sourceNames = (await fs.readdir(source)).sort().join(", ");
-    assert.equal(sourceNames, "deliberation-trace.md, paper.pdf, review.md");
+    assert.equal(sourceNames, "full-review.md, paper.pdf, trace.md");
     assert.deepEqual(errors, []);
     await quit();
     console.log(

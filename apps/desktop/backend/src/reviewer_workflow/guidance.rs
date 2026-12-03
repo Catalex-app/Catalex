@@ -23,7 +23,6 @@ pub(super) struct Stage {
     _placeholder: String,
     #[serde(rename = "optional")]
     _optional: bool,
-    pub(super) requires: Vec<Step>,
     pub(super) instructions: String,
     prompts: Vec<Prompt>,
 }
@@ -33,7 +32,6 @@ pub(super) struct Stage {
 pub(super) enum Kind {
     Single,
     Assessment,
-    Output,
 }
 
 #[derive(Deserialize)]
@@ -67,24 +65,13 @@ impl Guidance {
         if !guidance.stages.iter().map(|stage| stage.id).eq(Step::ALL) {
             return Err("Guidance stages must match the built-in stage order".into());
         }
-        for (index, stage) in guidance.stages.iter().enumerate() {
+        for stage in &guidance.stages {
             let expected_kind = match stage.id {
                 Step::Assessment => Kind::Assessment,
-                Step::Review => Kind::Output,
                 _ => Kind::Single,
             };
             if stage.kind != expected_kind {
                 return Err(format!("Invalid guidance kind for {:?}", stage.id));
-            }
-            if stage
-                .requires
-                .iter()
-                .any(|id| !Step::ALL[..index].contains(id))
-            {
-                return Err(format!(
-                    "Guidance for {:?} requires a later stage or itself",
-                    stage.id
-                ));
             }
             let mut prompts = HashSet::new();
             for prompt in &stage.prompts {

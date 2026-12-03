@@ -3,6 +3,7 @@ import type { ReviewerContext } from "@/hooks/use-reviewer-workflow";
 import { REVIEW_GUIDANCE_STAGES } from "../../../reviewer-guidance";
 import type { ReviewPaper } from "@/lib/reviewer-evidence";
 import {
+  REVIEW_EXPORT_HINT,
   REVIEW_STEPS,
   assessmentHasScores,
   hasAssistantCheck,
@@ -23,7 +24,7 @@ const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 const stageHeading = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!.reviewHeading;
 const stageDocuments = (state: ReviewWorkflow) =>
-  state.steps.filter(({ id }) => id !== "assessment" && id !== "review");
+  state.steps.filter(({ id }) => id !== "assessment");
 const capitalize = (word: string) => word[0].toUpperCase() + word.slice(1);
 const quote = (text: string) =>
   text
@@ -31,28 +32,29 @@ const quote = (text: string) =>
     .map((line) => `> ${line}`)
     .join("\n");
 
-export function fixtureMissing(state: ReviewWorkflow) {
-  const missing = [
-    ...(state.summary.phase === "completed" ? [] : ["completed Summary"]),
-    ...stageDocuments(state).flatMap(({ id, points }) => {
-      const count = points.filter((point) => !isResolvedPoint(point)).length;
-      return count
-        ? [
-            `${count} unresolved point${count === 1 ? "" : "s"} in ${stageHeading(id)}`,
-          ]
-        : [];
-    }),
-    ...state.dimensions
-      .filter(
-        ({ id }) =>
-          !state.assessment.some(
-            (score) => score.dimensionId === id && score.value !== null,
-          ),
-      )
-      .map(({ label }) => `${label} score`),
-  ];
-  return missing.length ? `Missing: ${missing.join(", ")}` : null;
-}
+const reviewerStageText = ({ points }: ReviewWorkflow["steps"][number]) =>
+  points
+    .filter(isListedPoint)
+    .map(
+      (point) =>
+        point.finalText ??
+        (point.proposedBy === "human" ? point.originalText : ""),
+    )
+    .filter((text) => text.trim())
+    .join("\n\n");
+
+const emptyTextSteps = (state: ReviewWorkflow) =>
+  stageDocuments(state)
+    .filter((stage) => !reviewerStageText(stage))
+    .map(({ id }) => id);
+
+export const fixtureMissing = (state: ReviewWorkflow) =>
+  reviewStageStatus(
+    { ...state, emptyTextSteps: emptyTextSteps(state) },
+    "review",
+  ) === "complete"
+    ? null
+    : REVIEW_EXPORT_HINT;
 
 function renderFixtureOutputs(state: ReviewWorkflow) {
   const allScores = [
@@ -77,8 +79,8 @@ function renderFixtureOutputs(state: ReviewWorkflow) {
   const stages = stageDocuments(state);
   const review = [
     ...stages.map(
-      ({ id, points }) =>
-        `## ${stageHeading(id)}\n\n${points.find((point) => isListedPoint(point) && isResolvedPoint(point))?.finalText ?? "None provided."}`,
+      (stage) =>
+        `## ${stageHeading(stage.id)}\n\n${reviewerStageText(stage) || "None provided."}`,
     ),
     assessment,
   ].join("\n\n");
@@ -107,7 +109,7 @@ function renderFixtureOutputs(state: ReviewWorkflow) {
       );
     trace += `\n- ${at} · ${capitalize(actor)} · ${kind}${pointId ? ` · ${pointId}` : ""}\n\n${quote(JSON.stringify(Object.fromEntries(fields)))}\n`;
   }
-  return { review, trace, missing: fixtureMissing(state) };
+  return { review, trace };
 }
 
 /** In-memory IPC fixture; native transition/persistence rules have separate Rust tests. */
@@ -123,7 +125,7 @@ export function createReviewerWorkflowFixture({
     reviewerProjectId: "reviewer-project-fixture",
     mainPdf: "paper.pdf",
     revision: 0,
-    unlockedSteps: ["summary"],
+    emptyTextSteps: [],
     viewingStep: "summary",
     viewingPointId: null,
     summary: { phase: "writing", view: "writing" },
@@ -152,7 +154,6 @@ export function createReviewerWorkflowFixture({
     assessment: [],
     assessmentDone: false,
     events: [],
-    reviewDone: false,
   };
   if (demo) {
     const samples: Partial<Record<ReviewStep, string[]>> = {
@@ -234,7 +235,6 @@ export function createReviewerWorkflowFixture({
       "The paper does not fully discuss computational cost at larger scales.",
       "The paper would benefit from an analysis of runtime and memory usage as document size increases.",
     );
-    initial.unlockedSteps = REVIEW_STEPS.map(({ id }) => id);
     initial.summary = { phase: "completed", view: "discussion" };
     initial.viewingPointId = initial.steps[0].points[0].id;
     initial.assessmentDone = true;
@@ -253,9 +253,7 @@ export function createReviewerWorkflowFixture({
     ];
   }
   const saved = localStorage.getItem(storageKey);
-  let state: ReviewWorkflow & { currentStep?: ReviewStep } = saved
-    ? JSON.parse(saved)
-    : initial;
+  let state: ReviewWorkflow = saved ? JSON.parse(saved) : initial;
   let requestCount = 0;
   let delay = 200;
   let failNext = false;
@@ -264,9 +262,10 @@ export function createReviewerWorkflowFixture({
   const clone = () => {
     const workflow = structuredClone(state);
     delete workflow.outputs;
+    workflow.emptyTextSteps = emptyTextSteps(workflow);
     if (
-      workflow.viewingStep === "review" &&
-      workflow.unlockedSteps.includes("review")
+      (workflow.viewingStep === "review" || workflow.viewingStep === "trace") &&
+      reviewStageStatus(workflow, workflow.viewingStep) !== "locked"
     )
       workflow.outputs = renderFixtureOutputs(workflow);
     return workflow;
@@ -291,13 +290,8 @@ export function createReviewerWorkflowFixture({
     });
   };
   const requireUnlocked = (id: ReviewStep) => {
-    if (!state.unlockedSteps.includes(id)) {
-      const stage = REVIEW_STEPS.find((step) => step.id === id)!;
-      const labels = stage.requires.map(
-        (required) => REVIEW_STEPS.find((step) => step.id === required)!.label,
-      );
-      throw new Error(`Finish ${labels.join(" and ")} first`);
-    }
+    if (reviewStageStatus(state, id) === "locked")
+      throw new Error("Start Summary first");
   };
   const find = (id: string) => {
     for (const stage of state.steps) {
@@ -332,28 +326,6 @@ export function createReviewerWorkflowFixture({
     state.viewingPointId = point.id;
     return point;
   };
-  const unlockSteps = () => {
-    for (const step of REVIEW_STEPS) {
-      if (
-        !state.unlockedSteps.includes(step.id) &&
-        step.requires.every((id) => reviewStageStatus(state, id) === "done")
-      )
-        state.unlockedSteps.push(step.id);
-    }
-  };
-  if (state.currentStep) {
-    const index = REVIEW_STEPS.findIndex(
-      (step) => step.id === state.currentStep,
-    );
-    state.unlockedSteps = REVIEW_STEPS.slice(0, index + 1).map(({ id }) => id);
-    delete state.currentStep;
-    for (const step of state.steps as (ReviewWorkflow["steps"][number] & {
-      skipped?: boolean;
-    })[])
-      delete step.skipped;
-    unlockSteps();
-    save();
-  }
   const newConversation = (step: ReviewStep) => {
     const data = state.steps.find((item) => item.id === step)!;
     const conversations = (data.conversations ??= []);
@@ -367,7 +339,7 @@ export function createReviewerWorkflowFixture({
     data.selectedConversationId = id;
   };
   const ensureConversation = (step: ReviewStep) => {
-    if (!state.unlockedSteps.includes(step)) return;
+    if (reviewStageStatus(state, step) === "locked") return;
     if (!state.steps.find((item) => item.id === step)?.conversations?.length)
       newConversation(step);
   };
@@ -441,7 +413,10 @@ export function createReviewerWorkflowFixture({
         break;
       case "view": {
         state.viewingStep = action.step;
-        if (action.step !== "summary") ensureConversation(action.step);
+        if (
+          state.steps.some(({ id }) => id === action.step && id !== "summary")
+        )
+          ensureConversation(action.step);
         state.viewingPointId =
           state.steps
             .find((step) => step.id === action.step)
@@ -559,28 +534,8 @@ export function createReviewerWorkflowFixture({
           );
         state.assessmentDone = action.done;
         break;
-      case "setReviewDone": {
-        requireUnlocked("review");
-        const missing = fixtureMissing(state);
-        if (action.done && missing) throw new Error(missing);
-        state.reviewDone = action.done;
-        break;
-      }
     }
-    if (
-      ![
-        "view",
-        "viewSummary",
-        "newConversation",
-        "selectConversation",
-        "setConversationDraft",
-        "setDiscussionDraft",
-        "setReviewDone",
-      ].includes(action.type)
-    )
-      state.reviewDone = false;
-    unlockSteps();
-    if (action.type !== "setReviewDone") event(action.type, action);
+    event(action.type, action);
     state.revision++;
     return save();
   };
@@ -778,8 +733,6 @@ export function createReviewerWorkflowFixture({
     }
     record();
     if (point) event("agentResult", result, point.id);
-    state.reviewDone = false;
-    unlockSteps();
     state.revision++;
     return { requestId: args.requestId, workflow: save(), result, sources };
   };
@@ -799,7 +752,8 @@ export function createReviewerWorkflowFixture({
     },
     export: (kind: "review" | "trace", workflow = state) => {
       const output = renderFixtureOutputs(workflow);
-      if (output.missing) throw new Error(output.missing);
+      const missing = fixtureMissing(workflow);
+      if (missing) throw new Error(missing);
       exports.push({ kind, content: output[kind] });
     },
     inspect: () => ({

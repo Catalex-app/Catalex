@@ -4,7 +4,7 @@ import {
   REVIEWER_REFERENCE_EVENT,
   type ReviewerReferenceRequest,
 } from "@/lib/reviewer-references";
-import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
+import { REVIEW_STEPS, reviewStageStatus } from "@/lib/reviewer-workflow";
 import { ReferenceLinks } from "./agent-chat/markdown-renderer";
 import {
   afterDrawerMotion,
@@ -581,7 +581,7 @@ export function ReviewerProjectScreen({
       (step) =>
         step.id === workflow.workflow?.viewingStep &&
         step.hasPrompts &&
-        workflow.workflow.unlockedSteps.includes(step.id),
+        reviewStageStatus(workflow.workflow, step.id) !== "locked",
     );
   const { addPaperContext } = workflow;
   const reviewerPdf = useMemo<ReviewerPdfControls>(

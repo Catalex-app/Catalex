@@ -8,7 +8,8 @@ export type ReviewStep =
   | "questions"
   | "feedback"
   | "assessment"
-  | "review";
+  | "review"
+  | "trace";
 
 export type ReviewerPromptAction = "feedback" | "rewrite" | "suggest";
 
@@ -16,10 +17,8 @@ interface ReviewStageGuidance {
   id: ReviewStep;
   label: string;
   reviewHeading: string;
-  kind: "single" | "assessment" | "output";
   placeholder: string;
   optional: boolean;
-  requires: ReviewStep[];
   instructions: string;
   prompts: {
     id: string;

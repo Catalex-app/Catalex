@@ -3,7 +3,7 @@ import { ErrorFallback } from "@/components/error-fallback";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useEffect, useSyncExternalStore } from "react";
 import { ReviewerWorkflowPanel } from "../reviewer-workflow";
-import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
+import { REVIEW_PAGES } from "@/lib/reviewer-workflow";
 import { ArrowUpRightIcon, MessagesSquareIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -87,12 +87,9 @@ function PanelContent() {
   };
   const windowTitle =
     session.kind === "reviewer-review"
-      ? reviewer?.workflow.workflow?.viewingStep === "review" &&
-        reviewer.workflow.outputKind === "trace"
-        ? "Deliberation trace"
-        : (REVIEW_STEPS.find(
-            (step) => step.id === reviewer?.workflow.workflow?.viewingStep,
-          )?.label ?? "Review")
+      ? (REVIEW_PAGES.find(
+          (step) => step.id === reviewer?.workflow.workflow?.viewingStep,
+        )?.label ?? "Review")
       : session.kind === "reviewer-paper"
         ? (reviewer?.paper?.filePath ?? "PDF")
         : session.kind === "chat"

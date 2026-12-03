@@ -231,8 +231,10 @@ try {
     ],
   });
   await update({ type: "setAssessmentDone", done: true });
-  await update({ type: "view", step: "review" });
-  const original = await update({ type: "setReviewDone", done: true });
+  for (const step of ["strongPoints", "weakPoints", "questions", "feedback"]) {
+    await update({ type: "addPoint", step, text: "Draft wording." });
+  }
+  const original = await update({ type: "view", step: "review" });
   const snapshotId = await saveSharedData();
 
   await create("Carried", true);
@@ -243,7 +245,6 @@ try {
   assert.deepEqual(carried.events, []);
   assert.deepEqual(carried.assessment, []);
   assert.equal(carried.assessmentDone, false);
-  assert.equal(carried.reviewDone, false);
   await assertSharedData(snapshotId);
 
   await app.close();
@@ -256,6 +257,9 @@ try {
 
   await button("Review rounds").click();
   await row(first.name).check();
+  await expect(
+    dialog("Manage review rounds").getByText(/2 of 6 done/),
+  ).toBeVisible();
   await app.evaluate(({ dialog }) => {
     dialog.showSaveDialog = async (_window, options) => ({
       canceled: false,
@@ -266,7 +270,7 @@ try {
   await button("Continue").click();
   await expect
     .poll(() =>
-      fs.readFile(path.join(source, "review.md"), "utf8").catch(() => ""),
+      fs.readFile(path.join(source, "full-review.md"), "utf8").catch(() => ""),
     )
     .toBe(original.outputs.review);
   assert.equal((await review()).name, "Carried");
