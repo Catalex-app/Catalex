@@ -2,7 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
-import type { ReviewWorkflow } from "../src/renderer/lib/reviewer-workflow";
+import type {
+  ReviewAction,
+  ReviewWorkflow,
+} from "../src/renderer/lib/reviewer-workflow";
 
 for (const theme of ["light", "dark"]) {
   test(`manages review rounds in ${theme}`, async ({ page }) => {
@@ -398,6 +401,94 @@ async function setStageStatus(page: Page, status: "In progress" | "Done") {
   await page.getByRole("menuitemradio", { name: status, exact: true }).click();
   await expect(stageStatus(page)).toHaveText(status);
 }
+
+test("Guided stages stay enabled during pending updates", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const nav = page.locator('nav[aria-label="Review steps"]');
+  const row = (name: string) => nav.getByRole("button", { name, exact: true });
+  const chip = stageStatus(page);
+  await expect(row("Summary")).toHaveAttribute("aria-current", "step");
+  await expect(chip).toHaveAttribute("aria-haspopup", "menu");
+
+  let holdResponse: ((action: ReviewAction) => Promise<void>) | undefined;
+  await page.exposeFunction("holdReviewResponse", (action: ReviewAction) =>
+    holdResponse?.(action),
+  );
+  await page.evaluate(() => {
+    const browser = window as Window & {
+      __TAURI_INTERNALS__: BrowserHarness;
+      holdReviewResponse: (action: ReviewAction) => Promise<void>;
+    };
+    const harness = browser.__TAURI_INTERNALS__;
+    const invoke = harness.invoke;
+    harness.invoke = async (command, args, options) => {
+      const result = await invoke(command, args, options);
+      if (command === "reviewer_workflow_update")
+        await browser.holdReviewResponse(
+          (args as { action: ReviewAction }).action,
+        );
+      return result;
+    };
+  });
+  const hold = (type: ReviewAction["type"]) => {
+    let received: ReviewAction | undefined;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    holdResponse = async (action) => {
+      if (action.type !== type || received) return;
+      received = action;
+      await promise;
+    };
+    return { received: () => received, release: resolve };
+  };
+  const rows = nav.locator("button[data-sidebar-row]");
+  const appearances = () =>
+    rows.evaluateAll((elements) =>
+      elements.map((element) => {
+        const { opacity, cursor } = getComputedStyle(element);
+        return { opacity, cursor };
+      }),
+    );
+  const enabledAppearance = await appearances();
+  const expectEnabled = async () => {
+    await expect(nav.locator("button[disabled]")).toHaveCount(0, {
+      timeout: 1000,
+    });
+    expect(await appearances()).toEqual(enabledAppearance);
+    await expect(chip).toHaveAttribute("aria-haspopup", "menu");
+    for (const name of ["Review rounds", "New review round"])
+      await expect(
+        page.getByRole("button", { name, exact: true }),
+      ).toBeEnabled();
+  };
+
+  const navigation = hold("view");
+  await row("Strong Points").click();
+  await expect.poll(navigation.received).toEqual({
+    type: "view",
+    step: "strongPoints",
+  });
+  await expectEnabled();
+  await row("Questions").click();
+  navigation.release();
+  await expect(row("Questions")).toHaveAttribute("aria-current", "step");
+  await expect(chip).toHaveText("Done");
+
+  for (const status of ["In progress", "Done"] as const) {
+    const update = hold("setStageDone");
+    await chip.click();
+    await page
+      .getByRole("menuitemradio", { name: status, exact: true })
+      .click();
+    await expect
+      .poll(update.received)
+      .toMatchObject({ done: status === "Done" });
+    await expectEnabled();
+    update.release();
+    await expect(chip).toHaveText(status);
+  }
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
 
 for (const theme of ["light", "dark"]) {
   test(`Guided Full Review and Trace stay live in ${theme}`, async ({
@@ -1282,11 +1373,8 @@ for (const theme of ["light", "dark"]) {
     await expect(summaryMessage).not.toContainText(summary);
     expect(await lastExchange()).toBeUndefined();
     await expect(stageStatus(page)).toHaveText("In progress");
-    await expect(stageStatus(page).and(page.getByRole("button"))).toHaveCount(
-      0,
-    );
-    await expect(stageStatus(page).and(page.getByRole("button"))).toBeEnabled();
-    expect(await lastExchange()).toMatchObject({
+    expect(await stageStatus(page).getAttribute("aria-haspopup")).toBe("menu");
+    await expect.poll(lastExchange).toMatchObject({
       detail: {
         task: "Check my summary against the paper.",
         contexts: [{ kind: "reviewText", label: "@Summary", file: "summary" }],

@@ -1000,8 +1000,7 @@ export function ReviewerProjectScreen({
     (state) =>
       state.isSaving || state.hasPendingFileSave || state.isApplyingAgentDraft,
   );
-  const roundsBusy =
-    reviewFilesBusy || freeformBusy || fileSaveBusy || workflow.saving;
+  const roundsBusy = busy || !!workflow.running || freeformBusy || fileSaveBusy;
   // Workspace chat and its composer transfer remain available for future use.
   const selectChatDisplay = (mode: ChatDisplayMode) => {
     if (

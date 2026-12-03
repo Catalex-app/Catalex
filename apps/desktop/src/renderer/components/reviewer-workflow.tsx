@@ -201,7 +201,7 @@ export function ReviewerWorkflowNavigation({
 }: {
   controller: ReviewerWorkflowController;
 }) {
-  const { workflow, running } = controller;
+  const { workflow } = controller;
   if (!workflow)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -210,7 +210,6 @@ export function ReviewerWorkflowNavigation({
           : "Choose the files to review to begin"}
       </p>
     );
-  const busy = !!running || controller.acting;
   return (
     <nav key={workflow.reviewId} aria-label="Review steps" className="min-h-0">
       {REVIEW_PAGES.map((step) => {
@@ -229,7 +228,6 @@ export function ReviewerWorkflowNavigation({
                 )}
                 aria-current={selected ? "step" : undefined}
                 aria-description={label}
-                disabled={busy}
                 onClick={() =>
                   fail(controller, () => controller.navigate(step.id))
                 }
@@ -641,8 +639,7 @@ export function ReviewerWorkflowPanel({
         {step?.label ?? "Review"}
       </span>
       {chip &&
-        (!busy &&
-        (status === "inProgress" || status === "done") &&
+        ((status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow
           ? assessmentHasScores(workflow)
           : isTextStep && !(point?.proposedText && !resolved)) ? (

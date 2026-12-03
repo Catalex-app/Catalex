@@ -482,8 +482,8 @@ export function useReviewerWorkflow(
     if (resolution === "skipped") selectDraft(next);
   };
 
-  const setStageDone = async (done: boolean) => {
-    const step = current.current?.viewingStep;
+  const setStageDone = async (step: ReviewStep | undefined, done: boolean) => {
+    if (current.current?.viewingStep !== step) return;
     if (step === "assessment") {
       await flush();
       await mutate({ type: "setAssessmentDone", done });
@@ -491,7 +491,12 @@ export function useReviewerWorkflow(
     }
     await flushPoint();
     const pointId = draftRef.current.pointId;
-    if (pointId) await mutate({ type: "setStageDone", pointId, done });
+    if (!pointId) return;
+    const point = current.current?.steps
+      .find((data) => data.id === step)
+      ?.points.find(({ id }) => id === pointId);
+    if (point?.proposedText && !isResolvedPoint(point)) return;
+    await mutate({ type: "setStageDone", pointId, done });
   };
 
   const startAgent = async (
@@ -860,7 +865,8 @@ export function useReviewerWorkflow(
       perform(() => navigate(...args)),
     resolve: (...args: Parameters<typeof resolve>) =>
       perform(() => resolve(...args)),
-    setStageDone: (done: boolean) => perform(() => setStageDone(done)),
+    setStageDone: (done: boolean) =>
+      perform(() => setStageDone(workflow?.viewingStep, done)),
     startAgent: (...args: Parameters<typeof startAgent>) =>
       perform(() => startAgent(...args)),
     cancel,
