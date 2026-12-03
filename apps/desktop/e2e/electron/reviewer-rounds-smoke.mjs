@@ -268,7 +268,11 @@ try {
     });
   });
   await button("Export").click();
-  const exportName = `full-review-${first.name.replace(":", "").replace(" ", "-")}-${format(new Date(), "yyyy-MM-dd")}.md`;
+  const roundSlug = first.name
+    .replaceAll("-", "")
+    .replace(":", "")
+    .replace(" ", "-");
+  const exportName = `full-review-${roundSlug}-${format(new Date(), "yyyyMMdd")}.md`;
   await button("Continue").click();
   await expect
     .poll(() =>

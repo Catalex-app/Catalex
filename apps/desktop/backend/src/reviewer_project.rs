@@ -78,8 +78,15 @@ struct ReviewerStorage {
 
 fn export_filename(kind: &str, name: Option<&str>, date: chrono::NaiveDate) -> String {
     let clean = name.unwrap_or_default().replace(|ch: char| !ch.is_whitespace() && (ch.is_control() || r#"<>:"/\|?*"#.contains(ch)), "");
-    let slug = clean.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase();
-    if slug.is_empty() { format!("{kind}-{date}.md") } else { format!("{kind}-{slug}-{date}.md") }
+    let mut compact = clean.clone();
+    for (start, part) in clean.as_bytes().windows(10).enumerate().rev() {
+        let [year @ .., b'-', m1, m2, b'-', d1, d2] = part else { continue };
+        let adjacent_digit = (start > 0 && clean.as_bytes()[start - 1].is_ascii_digit()) || clean.as_bytes().get(start + 10).is_some_and(u8::is_ascii_digit);
+        if adjacent_digit || !year.iter().chain([m1, m2, d1, d2]).all(u8::is_ascii_digit) { continue; }
+        compact.replace_range(start..start + 10, &clean[start..start + 10].replace('-', ""));
+    }
+    let slug = compact.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase();
+    format!("{kind}{}{slug}-{}.md", if slug.is_empty() { "" } else { "-" }, date.format("%Y%m%d"))
 }
 
 #[derive(Serialize)]
@@ -521,12 +528,15 @@ mod tests {
     #[test]
     fn reviewer_export_filename_uses_the_round_slug_and_export_date() {
         let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
-        assert_eq!(export_filename("full-review", Some("  Round   2  "), date), "full-review-round-2-2026-12-03.md");
-        assert_eq!(export_filename("trace", Some("RÉSUMÉ:/\t東京<>\"\\|?*\u{7f}"), date), "trace-résumé-東京-2026-12-03.md");
+        assert_eq!(export_filename("full-review", Some("2026-12-01 14:20"), date), "full-review-20261201-1420-20261203.md");
+        assert_eq!(export_filename("full-review", Some("  Round   2  "), date), "full-review-round-2-20261203.md");
+        assert_eq!(export_filename("trace", Some("RÉSUMÉ:/\t東京<>\"\\|?*\u{7f}"), date), "trace-résumé-東京-20261203.md");
+        assert_eq!(export_filename("trace", Some("東京-pre-2026-12-01-to-2026-12-02-final"), date), "trace-東京-pre-20261201-to-20261202-final-20261203.md");
+        assert_eq!(export_filename("trace", Some("20261-12-01 2026-12-031 2026 12 02"), date), "trace-20261-12-01-2026-12-031-2026-12-02-20261203.md");
         for empty in ["", " \t/:?* "] {
-            assert_eq!(export_filename("trace", Some(empty), date), "trace-2026-12-03.md");
+            assert_eq!(export_filename("trace", Some(empty), date), "trace-20261203.md");
         }
-        assert_eq!(export_filename("full-review", None, date), "full-review-2026-12-03.md");
+        assert_eq!(export_filename("trace", None, date), "trace-20261203.md");
     }
 
     #[test]
@@ -568,7 +578,9 @@ mod tests {
             let exported = export(trace).unwrap();
             let kind = if trace { "trace" } else { "full-review" };
             let filename = exported[0].as_str().unwrap();
-            assert!(filename.starts_with(&format!("{kind}-round-2-")));
+            let date = filename.strip_prefix(&format!("{kind}-round-2-")).unwrap().strip_suffix(".md").unwrap();
+            assert_eq!(date.len(), 8);
+            assert!(date.bytes().all(|byte| byte.is_ascii_digit()));
             assert!(exported[1].as_str().unwrap().contains(expected));
             assert!(!dir.join(filename).exists());
         }

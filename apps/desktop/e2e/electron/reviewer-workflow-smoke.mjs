@@ -1349,9 +1349,12 @@ try {
     assert.equal(diskWorkflow.outputs, undefined);
     const { name } = (await rpc(reviewer, "desktop:reviewer:context")).project
       .review;
-    const roundSlug = name.replace(":", "").replace(" ", "-");
+    const roundSlug = name
+      .replaceAll("-", "")
+      .replace(":", "")
+      .replace(" ", "-");
     const exportName = (kind) =>
-      `${kind}-${roundSlug}-${format(new Date(), "yyyy-MM-dd")}.md`;
+      `${kind}-${roundSlug}-${format(new Date(), "yyyyMMdd")}.md`;
     const reviewFilename = exportName("full-review");
     const traceFilename = exportName("trace");
     const exportedReview = path.join(source, reviewFilename);

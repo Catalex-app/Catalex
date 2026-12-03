@@ -397,7 +397,7 @@ keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 
-Both records show **Partial** until every text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables Markdown export. The suggested filename combines `full-review` or `trace`, the lowercase round name, and the local export date. The round name uses hyphens between words and drops characters that are invalid in filenames. A round named “Round 2” exported on December 3, 2026 yields `full-review-round-2-2026-12-03.md` or `trace-round-2-2026-12-03.md`. Without a usable round name, the filename omits that part.
+Both records show **Partial** until every text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables Markdown export. The suggested filename combines `full-review` or `trace`, the lowercase round name, and the local export date in `YYYYMMDD` format. The round name uses hyphens between words, drops characters that are invalid in filenames, and compacts `YYYY-MM-DD` dates to `YYYYMMDD`. A round named “Round 2” exported on December 3, 2026 yields `full-review-round-2-20261203.md` or `trace-round-2-20261203.md`. Without a usable round name, the filename omits that part.
 Full Review includes the reviewer’s current wording, including drafts under discussion. A resolved point uses its final wording.
 The trace omits system instructions and paper context from older exchanges.
 **Review rounds** renders the selected earlier round from its own workflow.
