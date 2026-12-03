@@ -91,10 +91,16 @@ export function SidebarRowIcon({
 
 export function SidebarSectionAction({
   icon: Icon,
+  className,
   ...props
 }: ComponentProps<"button"> & { icon: LucideIcon }) {
   return (
-    <Button {...props} variant="ghost" size="icon" className="size-5">
+    <Button
+      {...props}
+      variant="ghost"
+      size="icon"
+      className={cn("size-5", className)}
+    >
       <Icon className="size-3" />
     </Button>
   );

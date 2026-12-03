@@ -411,6 +411,7 @@ export function ChatMiniBar({
   controller,
   onNew,
   showNew = true,
+  hideSessions = false,
   presentationKey,
   className,
   children,
@@ -423,6 +424,7 @@ export function ChatMiniBar({
   controller?: SessionNavigationController;
   onNew: () => void;
   showNew?: boolean;
+  hideSessions?: boolean;
   presentationKey: string;
   className?: string;
   children: ReactNode;
@@ -464,7 +466,7 @@ export function ChatMiniBar({
         className,
       )}
     >
-      <div className="flex shrink-0 items-center gap-1">
+      <div hidden={hideSessions} className="flex shrink-0 items-center gap-1">
         <SessionSelector
           controller={controller}
           triggerMode="title"

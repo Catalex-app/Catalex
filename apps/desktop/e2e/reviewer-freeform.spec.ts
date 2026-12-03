@@ -27,7 +27,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveClass(
       new RegExp(`\\b${theme}\\b`),
     );
-    await expect(paper).toBeVisible();
+    await expect(paper).toBeHidden();
     await page.evaluate(async () => {
       const storePath = "/src/renderer/stores/document-store.ts";
       const { useDocumentStore } = await import(storePath);
@@ -158,6 +158,7 @@ for (const theme of ["light", "dark"] as const) {
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(dialog).toBeHidden();
 
+    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
     const paper = page.locator('[data-sidebar-file-id="paper.pdf"]');
     const supplement = page.locator('[data-sidebar-file-id="supplement.pdf"]');
     const notes = page.locator('[data-sidebar-file-id="notes.md"]');
@@ -561,6 +562,7 @@ test("whole-file shortcuts follow Reviewer pane focus and default to the right",
   page,
 }) => {
   await page.goto("/?debug=reviewer-workspace");
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
   await page.locator('[data-sidebar-file-id="proofs.pdf"]').click();
   await page.getByRole("combobox", { name: "Writing file" }).waitFor();
   await page.evaluate(async () => {

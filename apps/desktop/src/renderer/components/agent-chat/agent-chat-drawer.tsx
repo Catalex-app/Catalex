@@ -524,7 +524,9 @@ function ChatDrawerSurface({
     sessionsInHeader,
   };
   const isComposerTransferActive = composerTransferPhase !== "idle";
-  const chromeTransition = transitionMorphActive
+  const hideChrome = nano || (transitionMorphActive && morphToPanel);
+  const morphChrome = transitionMorphActive || controller.nano !== undefined;
+  const chromeTransition = morphChrome
     ? morphToPanel
       ? "opacity 80ms cubic-bezier(0.2, 0.9, 0.25, 1), transform 120ms cubic-bezier(0.2, 0.9, 0.25, 1), max-height 120ms cubic-bezier(0.2, 0.9, 0.25, 1)"
       : "opacity 110ms cubic-bezier(0.2, 0.9, 0.25, 1) 40ms, transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1) 20ms, max-height 140ms cubic-bezier(0.2, 0.9, 0.25, 1) 20ms"
@@ -535,12 +537,13 @@ function ChatDrawerSurface({
     clearHandleHoverTimer();
     setIsHandleHovered(false);
     if (nano) {
+      setTransitionFor();
       dragCleanupRef.current?.();
       setIsDragging(false);
       setIsCollapsePreview(false);
       setIsHandleFocused(false);
     }
-  }, [transitionMorphActive, nano, clearHandleHoverTimer]);
+  }, [transitionMorphActive, nano, clearHandleHoverTimer, setTransitionFor]);
 
   const handle = (
     <div
@@ -661,6 +664,8 @@ function ChatDrawerSurface({
             : "border-border shadow-2xl",
           "scale-100 opacity-100",
           introRevealActive && !isExiting && "motion-reduce:animate-none!",
+          controller.nano !== undefined &&
+            "data-[chat-drawer-mode=nano]:transition-none! motion-reduce:transition-none! motion-reduce:[&_[data-drawer-chrome]]:transition-none!",
           isDragging && "!transition-none",
         )}
         style={{
@@ -678,14 +683,12 @@ function ChatDrawerSurface({
       >
         {/* Header with drag handle, tab bar, and session selector */}
         <div
+          data-drawer-chrome
           className="@container/chat-drawer shrink-0 transition-[opacity,transform,max-height] duration-200 ease-out"
           style={{
-            opacity: transitionMorphActive ? (morphToPanel ? 0 : 1) : 1,
-            transform:
-              transitionMorphActive && morphToPanel
-                ? "translate3d(0, -8px, 0)"
-                : "translate3d(0, 0, 0)",
-            maxHeight: transitionMorphActive && morphToPanel ? 0 : 160,
+            opacity: hideChrome ? 0 : 1,
+            transform: `translate3d(0, ${hideChrome ? -8 : 0}px, 0)`,
+            maxHeight: hideChrome ? 0 : 160,
             transition: chromeTransition,
             pointerEvents: transitionMorphActive ? "none" : undefined,
           }}
@@ -711,7 +714,7 @@ function ChatDrawerSurface({
               )}
             </div>
           )}
-          {controller.header(presentation)}
+          {!nano && controller.header(presentation)}
         </div>
 
         {/* History fills the remaining space without increasing the autofit height. */}

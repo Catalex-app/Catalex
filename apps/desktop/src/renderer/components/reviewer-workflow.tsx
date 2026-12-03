@@ -619,6 +619,11 @@ export function ReviewerWorkflowPanel({
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
+    const nano = document.querySelector<HTMLElement>(
+      "[data-chat-drawer-mode=nano]",
+    );
+    if (nano) nano.style.height = `${nano.offsetHeight}px`;
+    nano?.getBoundingClientRect();
     saveDrawer("half");
     if (prompt.action === "feedback") ask("critique", prompt);
     else if (prompt.action === "rewrite") ask("discuss", prompt);
@@ -688,14 +693,14 @@ export function ReviewerWorkflowPanel({
       <PlusIcon className="size-3.5" />
     </Button>
   );
-  const chatController: ChatDrawerController = {
+  const chatController = {
     nano: promptOnly,
     contentKey:
       controller.activeConversation?.id ??
       `${workflow?.reviewId}:${draft.step}`,
     headerLeading: <SessionSelector controller={sessions} />,
     headerTrailing: newChatButton,
-    header: ({ open, sessionsInHeader }) =>
+    header: ({ open, sessionsInHeader }, promptOnly = false) =>
       open ? (
         <ChatTabBar
           controller={sessions}
@@ -707,12 +712,14 @@ export function ReviewerWorkflowPanel({
         <div className={promptOnly ? "@container/mini-composer" : "contents"}>
           <ChatMiniBar
             className={promptOnly ? "py-3" : undefined}
+            hideSessions={promptOnly}
+            showNew={!promptOnly}
             controller={sessions}
             title={controller.activeConversation?.title ?? "New chat"}
             onNew={sessions.onNew}
             showPromptSuggestions={showPrompts}
             statusMeta={
-              hasConversation || running
+              !promptOnly && (hasConversation || running)
                 ? collapsedStatus({
                     messages: items.slice(turnStart).map(toChatStreamMessage),
                     isStreaming: !!running,
@@ -721,9 +728,9 @@ export function ReviewerWorkflowPanel({
                 : undefined
             }
             presentationKey={JSON.stringify([
-              controller.activeConversation?.id,
+              promptOnly ? null : controller.activeConversation?.id,
               promptsPinned,
-              showPrompts,
+              promptOnly || showPrompts,
             ])}
             trailing={
               promptOnly && (
@@ -737,7 +744,7 @@ export function ReviewerWorkflowPanel({
           >
             <PromptSuggestions
               compact
-              compactExpanded={showPrompts}
+              compactExpanded={promptOnly || showPrompts}
               collapsible={!promptOnly}
               controller={{
                 prompts,
@@ -778,8 +785,16 @@ export function ReviewerWorkflowPanel({
         }
       />
     ),
-    composer: ({ open }) => (
+    composer: ({ open, ...presentation }): ReactNode => [
+      <div
+        key="nano"
+        inert={!promptOnly}
+        className="inert:pointer-events-none inert:absolute inert:inset-x-0 inert:bottom-0 z-20 inert:hidden bg-background inert:opacity-0 transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none"
+      >
+        {chatController.header({ ...presentation, open: false }, true)}
+      </div>,
       <ChatComposer
+        key="chat"
         controller={{
           promptBar:
             open && prompts.length ? (
@@ -843,9 +858,9 @@ export function ReviewerWorkflowPanel({
             </div>
           ) : undefined,
         }}
-      />
-    ),
-  };
+      />,
+    ],
+  } satisfies ChatDrawerController;
   const card = "flex min-h-0 flex-1 flex-col";
   const stageCards = !workflow ? (
     <WorkspacePanel className={card}>

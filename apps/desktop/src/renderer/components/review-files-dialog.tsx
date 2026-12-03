@@ -14,7 +14,14 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { FilesIcon, GripVerticalIcon, XIcon } from "lucide-react";
+import {
+  FilesIcon,
+  GripVerticalIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
+import { Hint } from "@/components/ui/tooltip";
+import type { useSidebarFileRefresh } from "./workspace/sidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -145,12 +152,14 @@ function ReviewFileRow({
  * Shown when a review has no files yet and from the Guided file list.
  */
 export function ReviewFilesDialog({
+  fileRefresh: { refreshing, refresh },
   open,
   pdfs,
   selected,
   onSave,
   onClose,
 }: {
+  fileRefresh: ReturnType<typeof useSidebarFileRefresh>;
   open: boolean;
   /** Project-relative paths of the PDFs in the project. */
   pdfs: readonly string[];
@@ -235,7 +244,24 @@ export function ReviewFilesDialog({
         aria-describedby={undefined}
       >
         <DialogHeader className="space-y-3">
-          <DialogIconHeader closeDisabled={busy}>
+          <DialogIconHeader
+            closeDisabled={busy}
+            afterIcon={
+              <Hint content="Refresh files">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Refresh files"
+                  className="mr-auto cursor-pointer text-muted-foreground motion-safe:disabled:[&_svg]:animate-spin"
+                  disabled={refreshing}
+                  onClick={refresh}
+                >
+                  <RefreshCwIcon aria-hidden="true" />
+                </Button>
+              </Hint>
+            }
+          >
             <FilesIcon />
           </DialogIconHeader>
           <DialogTitle>Files to Review</DialogTitle>

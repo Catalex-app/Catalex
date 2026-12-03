@@ -105,10 +105,12 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
 
 function DialogIconHeader({
   children,
+  afterIcon,
   closeDisabled = false,
   showCloseButton = true,
 }: {
   children: React.ReactNode;
+  afterIcon?: React.ReactNode;
   closeDisabled?: boolean;
   showCloseButton?: boolean;
 }) {
@@ -117,6 +119,7 @@ function DialogIconHeader({
       <div className="inline-flex min-h-8 min-w-8 items-center justify-center gap-2 rounded-lg border border-border/70 bg-background px-1.5 py-1.5 text-muted-foreground dark:bg-muted [&_svg]:size-4 [&_svg]:shrink-0">
         {children}
       </div>
+      {afterIcon}
       {showCloseButton && (
         <DialogClose asChild>
           <button

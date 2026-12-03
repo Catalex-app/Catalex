@@ -52,6 +52,7 @@ import {
   memo,
   type CSSProperties,
   useState,
+  useTransition,
   useCallback,
   useMemo,
   useRef,
@@ -1894,6 +1895,27 @@ const emptyFilePaths = new Set<string>();
 const emptyLineStats = new Map<string, GitFileLineStats>();
 const emptyCommentCounts = new Map<string, FileCommentCounts>();
 
+export function useSidebarFileRefresh(projectRoot?: string | null) {
+  const [refreshing, startRefresh] = useTransition();
+  const refresh = useCallback(
+    () =>
+      startRefresh(async () => {
+        try {
+          await useDocumentStore.getState().refreshFiles();
+          window.dispatchEvent(
+            new CustomEvent(PROJECT_COMMENTS_REFRESH_EVENT, {
+              detail: { projectRoot },
+            }),
+          );
+        } catch (error) {
+          toast.error(`Could not refresh files: ${String(error)}`);
+        }
+      }),
+    [projectRoot],
+  );
+  return { refreshing, refresh };
+}
+
 export function EditableSidebarFiles({
   collapsible = false,
   collapsed = false,
@@ -1949,7 +1971,9 @@ export function EditableSidebarFiles({
   const moveFile = useDocumentStore((s) => s.moveFile);
   const moveFolder = useDocumentStore((s) => s.moveFolder);
   const renameFolder = useDocumentStore((s) => s.renameFolder);
-  const refreshFiles = useDocumentStore((s) => s.refreshFiles);
+  const { refreshing, refresh } = useSidebarFileRefresh(
+    commentScope ?? projectRoot,
+  );
   const folders = useDocumentStore((s) => s.folders);
   // ─── Native OS file drop ───
   const sidebarFilesRef = useRef<HTMLDivElement>(null);
@@ -2755,15 +2779,9 @@ export function EditableSidebarFiles({
                 <SidebarSectionAction
                   icon={RefreshCwIcon}
                   aria-label="Refresh"
-                  onClick={async () => {
-                    const root = commentScope ?? projectRoot;
-                    await refreshFiles();
-                    window.dispatchEvent(
-                      new CustomEvent(PROJECT_COMMENTS_REFRESH_EVENT, {
-                        detail: { projectRoot: root },
-                      }),
-                    );
-                  }}
+                  className="motion-safe:disabled:[&_svg]:animate-spin"
+                  disabled={refreshing}
+                  onClick={refresh}
                 />
               </Hint>
               <DropdownMenu>

@@ -130,6 +130,7 @@ import {
   EditableSidebarFiles,
   SidebarUtilityControls,
   useBottomSectionResize,
+  useSidebarFileRefresh,
 } from "@/components/workspace/sidebar";
 import {
   SidebarSectionFrame,
@@ -337,8 +338,7 @@ export function ReviewerProjectScreen({
   const trafficLightInset = useTrafficLightInset();
   const sidebarStack = useSidebarStackHeight();
   const [resizing, setResizing] = useState(false);
-  const guidedFilesSize = useBottomSectionResize(160, undefined, setResizing);
-  const freeformFilesSize = useBottomSectionResize(220, undefined, setResizing);
+  const filesSize = useBottomSectionResize(220, undefined, setResizing);
   const outlineSize = useBottomSectionResize(180, undefined, setResizing);
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
   const files = useDocumentStore(useMemo(createFileListSelector, []));
@@ -431,6 +431,7 @@ export function ReviewerProjectScreen({
     projectId && sourceRoot
       ? reviewerProjectCommentScope(sourceRoot, projectId)
       : null;
+  const fileRefresh = useSidebarFileRefresh(commentScope ?? sourceRoot);
   useEffect(() => {
     if (commentScope)
       return registerReviewerWorkflowFlush(() =>
@@ -730,11 +731,10 @@ export function ReviewerProjectScreen({
   const openSidebarSections =
     (freeform ? 0 : 1) +
     (sessionsOpen ? 1 : 0) +
-    (sidebarFilesCollapsed ? 0 : 1) +
+    (freeform && !sidebarFilesCollapsed ? 1 : 0) +
     (outlineCollapsed ? 0 : 1);
   const canCollapseSidebarSection = (collapsed: boolean) =>
     collapsed || openSidebarSections > 1;
-  const filesSize = freeform ? freeformFilesSize : guidedFilesSize;
   const activeChatTitle = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.title ||
@@ -763,6 +763,7 @@ export function ReviewerProjectScreen({
         primarySidebarSection === "files",
         filesSize.height,
       ),
+      ...(!freeform && { files: 0 }),
     },
   );
   useLayoutEffect(() => {
@@ -1351,6 +1352,7 @@ export function ReviewerProjectScreen({
                             icon: Settings2Icon,
                             disabled: !context || reviewFilesBusy,
                             onSelect: () => setFilesDialogOpen(true),
+                            refresh: freeform ? undefined : fileRefresh.refresh,
                           }
                         : undefined
                     }
@@ -1678,6 +1680,7 @@ export function ReviewerProjectScreen({
                 </SidebarSectionFrame>
                 <SidebarSectionFrame
                   section="files"
+                  className={freeform ? "overflow-hidden" : "invisible"}
                   height={sectionHeights.files}
                   transitionDuration={resizing ? "0ms" : undefined}
                   onResize={
@@ -1780,6 +1783,7 @@ export function ReviewerProjectScreen({
   const workspace = (
     <ReferenceLinks reviewId={reviewId}>
       <ReviewFilesDialog
+        fileRefresh={fileRefresh}
         open={filesDialogOpen && !!context}
         pdfs={pdfs.map((file) => file.relativePath)}
         selected={reviewPaths}

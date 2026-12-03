@@ -12,6 +12,7 @@ import {
   FileSpreadsheetIcon,
   FileTextIcon,
   MessagesSquareIcon,
+  RefreshCwIcon,
   SplitSquareHorizontalIcon,
 } from "lucide-react";
 import type { FileListEntry } from "@/lib/file-selectors";
@@ -227,6 +228,7 @@ function WorkspaceFileOption({
 
 /** Never a file ID: file IDs are project paths or generated identifiers. */
 const FILE_SWITCHER_ACTION = "\0file-switcher-action";
+const FILE_SWITCHER_REFRESH = "\0file-switcher-refresh";
 
 export function WorkspaceFileSwitcher({
   fileId,
@@ -249,6 +251,7 @@ export function WorkspaceFileSwitcher({
     icon: ComponentType<{ className?: string }>;
     disabled?: boolean;
     onSelect: () => void;
+    refresh?: () => void;
   };
   onSelect: (fileId: string) => void;
 }) {
@@ -259,6 +262,7 @@ export function WorkspaceFileSwitcher({
       value={fileId || undefined}
       onValueChange={(value) => {
         if (value === FILE_SWITCHER_ACTION) action?.onSelect();
+        else if (value === FILE_SWITCHER_REFRESH) action?.refresh?.();
         else onSelect(value);
       }}
     >
@@ -279,18 +283,27 @@ export function WorkspaceFileSwitcher({
         sideOffset={1}
         className="max-w-[min(22.5rem,calc(100vw-1rem))]"
         footer={
-          action && ActionIcon ? (
-            <SelectItem
-              value={FILE_SWITCHER_ACTION}
-              disabled={action.disabled}
-              data-file-switcher-action
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <ActionIcon className="size-4 shrink-0" />
-                <span className="truncate">{action.label}</span>
-              </div>
-            </SelectItem>
-          ) : undefined
+          action && ActionIcon
+            ? [
+                <SelectItem
+                  key="configure"
+                  value={FILE_SWITCHER_ACTION}
+                  disabled={action.disabled}
+                  data-file-switcher-action
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ActionIcon className="size-4 shrink-0" />
+                    <span className="truncate">{action.label}</span>
+                  </div>
+                </SelectItem>,
+                action.refresh && <SelectSeparator key="separator" />,
+                action.refresh && (
+                  <SelectItem key="refresh" value={FILE_SWITCHER_REFRESH}>
+                    <RefreshCwIcon className="size-4 shrink-0" /> Refresh
+                  </SelectItem>
+                ),
+              ]
+            : undefined
         }
       >
         {groups

@@ -46,20 +46,19 @@ it("keeps reviewer content independent of author state while switching Mini/Half
         }
         controller={{
           nano,
-          header: ({ sessionsInHeader }) =>
+          header: ({ sessionsInHeader }) => (
+            <span>
+              {sessionsInHeader ? "Point discussion" : "Mini session"}
+            </span>
+          ),
+          headerLeading: <button type="button">Session history</button>,
+          headerTrailing: <button type="button">New chat</button>,
+          composer: () =>
             nano ? (
               <button type="button" onClick={() => setNano(false)}>
                 Get feedback
               </button>
             ) : (
-              <span>
-                {sessionsInHeader ? "Point discussion" : "Mini session"}
-              </span>
-            ),
-          headerLeading: <button type="button">Session history</button>,
-          headerTrailing: <button type="button">New chat</button>,
-          composer: () =>
-            nano ? null : (
               <textarea
                 aria-label="Review discussion"
                 defaultValue="Unsent reply"

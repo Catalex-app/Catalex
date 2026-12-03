@@ -277,6 +277,296 @@ async function addReviewedPdf(page: Page, file: string) {
   await expect(dialog).toBeHidden();
 }
 
+async function viewReviewedPdf(page: Page, file: string) {
+  const viewed = page.getByRole("combobox", { name: "Viewed file" });
+  await viewed.click();
+  await page.getByRole("option").filter({ hasText: file }).click();
+  await expect(viewed).toContainText(file);
+}
+
+function worker518Image(theme: string, name: string) {
+  return fileURLToPath(
+    new URL(
+      `../../../output/worker-reports/518-a/${theme}-${name}.png`,
+      import.meta.url,
+    ),
+  );
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`Guided nano hands off to Half and keeps Files in Freeform in ${theme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const drawer = page.locator("[data-chat-drawer-panel]");
+    const chrome = drawer.locator("[data-drawer-chrome]");
+    const model = drawer.getByRole("button", { name: "Model settings" });
+    const prompt = drawer.getByRole("button", { name: "Get feedback" });
+    const history = drawer.getByRole("button", { name: "Session history" });
+    const newChat = drawer.getByRole("button", { name: "New chat" });
+    const capture = (name: string) =>
+      page.screenshot({ path: worker518Image(theme, name) });
+    await page
+      .getByRole("textbox", { name: "Review point" })
+      .fill(
+        "The paper evaluates a document analysis method across several datasets.",
+      );
+    await expect(
+      page.getByTestId("pdf-scroll-container").locator("canvas").first(),
+    ).toBeVisible();
+    for (const [size, width, height] of [
+      ["wide", 1440, 900],
+      ["narrow", 800, 660],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+      await expect(history).toHaveCount(0);
+      await expect(newChat).toHaveCount(0);
+      await expect(model).toBeVisible();
+      await expect(prompt).toBeEnabled();
+      await expect(
+        drawer.getByRole("button", { name: "Suggest wording" }),
+      ).toBeVisible();
+      if (size === "narrow")
+        expect((await drawer.boundingBox())!.width).toBeLessThan(280);
+      await capture(`nano-${size}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(chrome).toHaveCSS("opacity", "0");
+    const nanoHeight = (await drawer.boundingBox())!.height;
+    const motion = await drawer.evaluateHandle(async (panel) => {
+      const row = panel.querySelector("[data-mini-chat-bar]")!;
+      const header = panel.querySelector("[data-drawer-chrome]")!;
+      const overlay = row.parentElement!.parentElement!;
+      const firstTransition = new Promise<void>((resolve) =>
+        header.addEventListener("transitionrun", () => resolve(), {
+          once: true,
+        }),
+      );
+      row
+        .querySelector<HTMLButtonElement>('[aria-label="Get feedback"]')!
+        .click();
+      await firstTransition;
+      const animations = [panel, header, overlay].flatMap((node) =>
+        node.getAnimations(),
+      );
+      animations.forEach((animation) => animation.pause());
+      return { animations, row };
+    });
+    const seek = (time: number) =>
+      motion.evaluate(({ animations }, time) => {
+        animations.forEach((animation) => {
+          animation.currentTime = time;
+        });
+      }, time);
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    await expect(history).toBeVisible();
+    await expect(newChat).toBeVisible();
+    expect(await motion.evaluate(({ row }) => row.isConnected)).toBe(true);
+    await seek(0);
+    await expect(chrome).toHaveCSS("opacity", "0");
+    expect((await drawer.boundingBox())!.height).toBeCloseTo(nanoHeight, 0);
+    await capture("handover-01-start");
+    await seek(75);
+    const opacity = Number(
+      await chrome.evaluate((node) => getComputedStyle(node).opacity),
+    );
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+    await capture("handover-02-mid");
+    await motion.evaluate(({ animations }) =>
+      animations.forEach((animation) => animation.finish()),
+    );
+    await expect(chrome).toHaveCSS("opacity", "1");
+    await capture("handover-03-half");
+
+    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+    const files = sidebar.getByRole("button", { name: "Files", exact: true });
+    const fileSection = sidebar.locator('[data-sidebar-section="files"]');
+    const section = (name: string) =>
+      sidebar.locator(`[data-sidebar-section="${name}"]`);
+    const checkGuided = async () => {
+      await expect(files).toHaveCount(0);
+      await expect(fileSection).toHaveCSS("height", "0px");
+      await expect(
+        fileSection.getByRole("button", { name: "Refresh", exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        fileSection.getByRole("button", { name: "Add", exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        sidebar.getByRole("button", { name: "Outline" }),
+      ).toBeVisible();
+      await expect(
+        sidebar.getByRole("button", { name: "Comments" }),
+      ).toBeVisible();
+      await expect
+        .poll(async () => {
+          const review = (await section("review").boundingBox())!;
+          const outline = (await section("outline").boundingBox())!;
+          return Math.round(outline.y - (review.y + review.height));
+        })
+        .toBe(0);
+    };
+    await checkGuided();
+    await sidebar.screenshot({ path: worker518Image(theme, "guided-sidebar") });
+    const mode = (name: string) =>
+      sidebar.getByRole("tab", { name, exact: true });
+    await mode("Freeform").click();
+    await expect(files).toHaveAttribute("aria-expanded", "true");
+    await files.click();
+    await expect(files).toHaveAttribute("aria-expanded", "false");
+    await mode("Guided").click();
+    await checkGuided();
+    await mode("Freeform").click();
+    await expect(files).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test(`Guided refreshes review files from the dropdown and dialog in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    const viewed = page.getByRole("combobox", { name: "Viewed file" });
+    await expect(viewed).toContainText("paper.pdf");
+    const filesystem = await page.evaluateHandle(() => {
+      const { __TAURI_INTERNALS__: browser } = window as Window & {
+        __TAURI_INTERNALS__: BrowserHarness;
+      };
+      const invoke = browser.invoke;
+      const fixture = { reads: 0, added: ["late.pdf"] };
+      browser.invoke = async (command, args, options) => {
+        if (
+          command !== "plugin:fs|read_dir" ||
+          (args as { path: string }).path !== "/tmp/reviewer-workspace-harness"
+        )
+          return invoke(command, args, options);
+        fixture.reads++;
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        return [
+          "paper.pdf",
+          "supplement.pdf",
+          "proofs.pdf",
+          "notes.md",
+          "appendix.md",
+          ...fixture.added,
+        ].map((name) => ({
+          name,
+          isFile: true,
+          isDirectory: false,
+          isSymlink: false,
+        }));
+      };
+      return fixture;
+    });
+    const reads = () => filesystem.evaluate((fixture) => fixture.reads);
+    await viewed.click();
+    const list = page.getByRole("listbox");
+    await expect(list.getByRole("option")).toHaveText([
+      "paper.pdfMain",
+      "Configure files",
+      "Refresh",
+    ]);
+    await expect(list.locator('[data-slot="select-separator"]')).toBeVisible();
+    expect(await reads()).toBe(0);
+    await list.screenshot({
+      path: worker518Image(theme, "viewed-file-refresh"),
+      animations: "disabled",
+    });
+    await list.getByRole("option", { name: "Refresh", exact: true }).click();
+    await expect.poll(reads).toBe(1);
+    await expect(list).toBeHidden();
+    await expect(viewed).toContainText("paper.pdf");
+
+    await viewed.click();
+    await list.getByRole("option", { name: "Configure files" }).click();
+    const dialog = page.getByRole("dialog", { name: "Files to Review" });
+    const title = dialog.getByRole("heading", { name: "Files to Review" });
+    const titleIcon = dialog.locator("svg.lucide-files");
+    const refresh = dialog.getByRole("button", { name: "Refresh files" });
+    await expect(refresh).toBeEnabled();
+    expect(await reads()).toBe(1);
+    const [iconBox, titleBox, refreshBox] = await Promise.all([
+      titleIcon.boundingBox(),
+      title.boundingBox(),
+      refresh.boundingBox(),
+    ]);
+    expect(refreshBox!.x).toBeGreaterThan(iconBox!.x + iconBox!.width);
+    expect(refreshBox!.x - (iconBox!.x + iconBox!.width)).toBeLessThanOrEqual(
+      20,
+    );
+    expect(titleBox!.y).toBeGreaterThan(refreshBox!.y + refreshBox!.height);
+    expect(
+      Math.abs(
+        iconBox!.y +
+          iconBox!.height / 2 -
+          refreshBox!.y -
+          refreshBox!.height / 2,
+      ),
+    ).toBeLessThan(2);
+    expect(refreshBox!.width).toBe(24);
+    await dialog.locator('[data-slot="dialog-header"]').screenshot({
+      path: worker518Image(theme, "review-files-dialog-header"),
+      animations: "disabled",
+    });
+    const add = dialog.getByRole("combobox", { name: "Add file" });
+    await add.click();
+    await expect(page.getByRole("option", { name: "late.pdf" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await filesystem.evaluate((fixture) => {
+      fixture.added.push("latest.pdf");
+    });
+    await refresh.focus();
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(refresh).toBeDisabled();
+    await expect(refresh.locator("svg")).toHaveCSS("animation-name", "spin");
+    await expect.poll(reads).toBe(2);
+    await expect(refresh).toBeEnabled();
+    await add.click();
+    await expect(
+      page.getByRole("option", { name: "latest.pdf" }),
+    ).toBeVisible();
+  });
+}
+
+test("Guided nano opens Half immediately with reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?debug=reviewer-workspace");
+  await page
+    .getByRole("textbox", { name: "Review point" })
+    .fill("A review summary.");
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+  await drawer.getByRole("button", { name: "Get feedback" }).click();
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await expect(
+    drawer.getByRole("button", { name: "Session history" }),
+  ).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "New chat" })).toBeVisible();
+  await expect(drawer.locator("[data-drawer-chrome]")).toHaveCSS(
+    "opacity",
+    "1",
+  );
+  expect(await drawer.evaluate((node) => node.getAnimations().length)).toBe(0);
+  await expect(
+    drawer.getByRole("button", { name: "Model settings" }),
+  ).toHaveCount(1);
+});
+
 async function enlargeChat(page: Page) {
   const half = page.getByRole("button", { name: "Half", exact: true });
   await expect(half).toHaveAttribute("aria-pressed", "true");
@@ -1486,7 +1776,7 @@ for (const theme of ["light", "dark"]) {
 
     const viewedFile = page.getByRole("combobox", { name: "Viewed file" });
     await addReviewedPdf(page, "supplement.pdf");
-    await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
+    await viewReviewedPdf(page, "supplement.pdf");
     await expect(viewedFile).toContainText("supplement.pdf");
     const excerpt = page
       .locator(".mupdf-text-layer text")
@@ -1540,7 +1830,7 @@ for (const theme of ["light", "dark"]) {
         ],
       },
     });
-    await page.locator('[data-sidebar-file-id="paper.pdf"]').click();
+    await viewReviewedPdf(page, "paper.pdf");
     await expect(viewedFile).toContainText("paper.pdf");
     await materialMessage.getByRole("button", { name: materialName }).click();
     await expect(viewedFile).toContainText("supplement.pdf");
@@ -1716,8 +2006,8 @@ async function verifyInlineReferences(
   await expect(page.getByRole("tooltip")).toHaveText("Your abstract here.");
   await secondChip.click();
   await expect(
-    page.locator('[data-sidebar-file-id="supplement.pdf"]'),
-  ).toHaveAttribute("aria-current", "true");
+    page.getByRole("combobox", { name: "Viewed file" }),
+  ).toContainText("supplement.pdf");
   await expect(highlight).toHaveCount(1);
   await expect(highlight).toBeInViewport();
   await expect(firstEntry).not.toHaveAttribute("data-reference-marked", "true");
@@ -1736,9 +2026,9 @@ async function verifyInlineReferences(
   expect(await count()).toBe(initialComments);
   await second.click();
   await expect(highlight).toBeVisible();
-  await page.locator('[data-sidebar-file-id="paper.pdf"]').click();
+  await viewReviewedPdf(page, "paper.pdf");
   await expect(highlight).toHaveCount(0);
-  await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
+  await viewReviewedPdf(page, "supplement.pdf");
   await expect(highlight).toHaveCount(0);
 }
 
@@ -2404,7 +2694,6 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
 }) => {
   await page.goto("/?debug=reviewer-workspace&demo=all");
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
-  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
   const reading = page.locator('[data-reviewer-workspace="paper"]');
   const stage = page.locator('[data-reviewer-workspace="discussion"]');
   const writing = page.locator('[data-reviewer-workspace="writing"]');
@@ -2412,9 +2701,7 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   const sessions = page.locator('[data-sidebar-section="sessions"]');
   const drawer = page.locator("[data-chat-drawer-panel]");
   await addReviewedPdf(page, "supplement.pdf");
-  await sidebar
-    .getByRole("button", { name: "supplement.pdf", exact: true })
-    .click();
+  await viewReviewedPdf(page, "supplement.pdf");
   const pdf = reading.getByTestId("pdf-scroll-container");
   await expect(pdf).toBeVisible();
   const leftPdf = await pdf.elementHandle();
@@ -2535,6 +2822,8 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
   const guided = page.getByRole("tab", { name: "Guided", exact: true });
   await guided.click();
   await expect(guided).toBeEnabled();
+  await expect(files).toBeHidden();
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
   await files.getByRole("button", { name: "notes.md", exact: true }).click();
   await expect(write.locator(".cm-content")).toHaveAttribute(
     "contenteditable",
@@ -2571,10 +2860,15 @@ test("Reviewer file switches list their pane's files and restore the main paper"
       "paper.pdfMain",
       "supplement.pdf2",
       "Configure files",
+      ...(mode === "Guided" ? ["Refresh"] : []),
     ]);
     await options.filter({ hasText: "supplement.pdf" }).click();
     await expect(read).toContainText("supplement.pdf");
-    await files.getByRole("button", { name: "paper.pdf", exact: true }).click();
+    if (mode === "Guided") await viewReviewedPdf(page, "paper.pdf");
+    else
+      await files
+        .getByRole("button", { name: "paper.pdf", exact: true })
+        .click();
     await expect(read).toContainText("paper.pdf");
   }
   await write.click();
@@ -2834,7 +3128,10 @@ for (const theme of ["light", "dark"]) {
       await expect(prompt).toBeVisible();
       await expect(
         drawer.getByRole("button", { name: "New chat" }),
-      ).toBeVisible();
+      ).toHaveCount(0);
+      await expect(
+        drawer.getByRole("button", { name: "Session history" }),
+      ).toHaveCount(0);
       const [promptsBox, modelBox] = await Promise.all([
         drawer.locator('[data-prompt-suggestions="compact"]').boundingBox(),
         model.boundingBox(),
@@ -3928,6 +4225,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
       );
     }
   };
+  await view("Freeform").click();
   await verifyFileColors("rgb(3, 105, 161)");
   const switchWidth = (await switcher.boundingBox())!.width;
 
