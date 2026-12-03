@@ -87,6 +87,7 @@ import {
   type InstalledMarkdownTheme,
   isBuiltInMarkdownTheme,
   listMarkdownThemes,
+  MARKDOWN_READING_WIDTH,
   pathFromExternalMarkdownThemeId,
   readMarkdownTheme,
   resolveMarkdownThemeDirectory,
@@ -876,7 +877,7 @@ export function MarkdownPreview({
       style.id = "catalex-markdown-preview-style";
       frameDocument.head.appendChild(style);
     }
-    style.textContent = `${markdownPreviewThemeCss}\n${katexThemeCss}\n${customThemeCss}`;
+    style.textContent = `:root { --markdown-reading-width: ${MARKDOWN_READING_WIDTH}; }\n${markdownPreviewThemeCss}\n${katexThemeCss}\n${customThemeCss}`;
 
     const frameId = requestAnimationFrame(() => {
       const frameWindow = frameDocument.defaultView;

@@ -1284,15 +1284,17 @@ try {
     assert.ok(!live.review.includes("Discarded fixture suggestion"));
     assert.ok(!live.review.includes("The evaluation adds value."));
     assert.ok(
-      live.trace.accepted.some(
-        ({ after }) =>
-          after.map(([text]) => text).join("") === rewrittenSummary,
-      ),
+      live.trace.stages
+        .flatMap(({ accepted }) => accepted)
+        .some(
+          ({ after }) =>
+            after.map(([text]) => text).join("") === rewrittenSummary,
+        ),
     );
     assert.ok(
-      live.trace.declined.some(({ before }) =>
-        before.includes("The evaluation adds value."),
-      ),
+      live.trace.stages
+        .flatMap(({ declined }) => declined)
+        .some(({ before }) => before.includes("The evaluation adds value.")),
     );
     const record = live.trace.record.flat().join("\n");
     assert.ok(

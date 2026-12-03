@@ -3,6 +3,7 @@ import { exists, readDir, readTextFile } from "@/lib/desktop/fs";
 
 const DIRECT_URL_PATTERN = /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i;
 
+export const MARKDOWN_READING_WIDTH = "980px";
 export const GITHUB_LIGHT_MARKDOWN_THEME_ID = "__catalex_github_light__";
 export const GITHUB_DARK_MARKDOWN_THEME_ID = "__catalex_github_dark__";
 export const LEGACY_GITHUB_MARKDOWN_THEME_ID = "__catalex_github__";

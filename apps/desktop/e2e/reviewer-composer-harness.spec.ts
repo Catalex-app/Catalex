@@ -404,7 +404,7 @@ for (const theme of ["light", "dark"]) {
     await expect(chip).toHaveText("Partial");
     await row("Trace").click();
     await expect(
-      trace.getByRole("heading", { name: "Statement" }),
+      trace.getByRole("region", { name: "Statement" }),
     ).toBeVisible();
     await expect(trace.getByRole("textbox")).toHaveCount(0);
     await expect(chip).toHaveText("Partial");
@@ -462,6 +462,7 @@ for (const theme of ["light", "dark"]) {
     page,
     context,
   }) => {
+    test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.addInitScript(
@@ -472,6 +473,19 @@ for (const theme of ["light", "dark"]) {
     await expect(
       page.locator("canvas[data-pdf-rendered-scale]").first(),
     ).toBeVisible();
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    await page.evaluate(() => {
+      const harness = window.__reviewerHarness!;
+      const state = harness.load();
+      const feedback = state.events.find(
+        ({ step, kind }) => step === "feedback" && kind === "agentExchange",
+      )!;
+      feedback.step = "summary";
+      feedback.pointId = state.steps[0].points[0].id;
+      (feedback.detail as { task: string }).task =
+        "Check my summary against the paper.";
+      harness.replace(state);
+    });
     const nav = page.getByRole("navigation", { name: "Review steps" });
     const row = nav.getByRole("button", { name: "Trace", exact: true });
     const fullReviewRow = nav.getByRole("button", {
@@ -506,22 +520,11 @@ for (const theme of ["light", "dark"]) {
     };
     await row.click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
+    const artifactDirectory = process.env.CATALEX_481D_ARTIFACTS;
     const shot = async (name: string) => {
-      const directory =
-        process.env.CATALEX_481C_POLISH_ARTIFACTS ??
-        process.env.CATALEX_481C_ARTIFACTS;
-      if (
-        process.env.CATALEX_481C_POLISH_ARTIFACTS &&
-        ![
-          "page-top",
-          "full-review-header-wide",
-          "full-review-header-narrow",
-        ].includes(name)
-      )
-        return;
-      if (directory)
+      if (artifactDirectory)
         await page.screenshot({
-          path: `${directory}/${theme}-${name}.png`,
+          path: `${artifactDirectory}/${theme}-${name}.png`,
           animations: "disabled",
         });
     };
@@ -532,7 +535,40 @@ for (const theme of ["light", "dark"]) {
     await expect(statement).toContainText(
       "I accepted 1 of 3 recorded wording suggestions",
     );
-    await expect(trace.getByRole("table").getByRole("row")).toHaveCount(6);
+    const percentage = trace.getByRole("button", { name: /^\d+%$/ });
+    const share = Number.parseInt((await percentage.textContent()) ?? "", 10);
+    const strip = trace.getByRole("img", {
+      name: `${share} of 100 squares from accepted suggestions`,
+    });
+    expect(share).toBeGreaterThan(0);
+    await expect(strip.locator("[data-credited]")).toHaveCount(100);
+    expect(
+      await strip
+        .locator("[data-credited]")
+        .evaluateAll((squares) =>
+          squares.map(
+            (square) => square.getAttribute("data-credited") === "true",
+          ),
+        ),
+    ).toEqual(Array.from({ length: 100 }, (_, index) => index < share));
+    for (const [label, ...values] of [
+      ["Sections drafted by the reviewer", "5 of 5"],
+      ["Consultations", "5", "Claude Sonnet 4.5"],
+      ["Suggestions accepted", "1 of 3"],
+    ]) {
+      await expect(
+        trace.getByText(label, { exact: true }).locator("..").locator("dd"),
+      ).toHaveText(values);
+    }
+    const sections = trace.locator("[data-trace-section]");
+    await expect(sections).toHaveCount(5);
+    const unused = sections
+      .filter({ hasText: "Feedback" })
+      .filter({ hasText: "No assistant use" });
+    await expect(unused.getByText("No assistant use")).toBeVisible();
+    expect(
+      await unused.locator('[data-credited="false"]').count(),
+    ).toBeGreaterThan(0);
     await expect(
       trace.getByText("Typed question", { exact: true }),
     ).toBeVisible();
@@ -550,25 +586,46 @@ for (const theme of ["light", "dark"]) {
       (await exportAction("Trace").boundingBox())!.x,
     );
     await shot("page-top");
-    await page
-      .getByRole("button", { name: "Copy statement", exact: true })
-      .click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(await statement.textContent());
-    const evidence = trace
-      .locator("details")
-      .filter({ has: page.locator("summary", { hasText: /^Summary$/ }) });
+    await percentage.focus();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "Positions of repeated words are estimated.",
+    );
+    await percentage.blur();
+    const evidence = sections.filter({
+      has: page.locator("summary", { hasText: /^Summary/ }),
+    });
+    await expect(
+      evidence.getByText("Get feedback", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      evidence.getByText("Suggest wording · accepted", { exact: true }),
+    ).toBeVisible();
+    expect(
+      await evidence.locator('[data-credited="true"]').count(),
+    ).toBeGreaterThan(0);
     const chevron = evidence.locator("summary .lucide-chevron-right");
     await expect(chevron).toHaveCSS("rotate", "none");
     await evidence.locator("summary").click();
     await expect(chevron).toHaveCSS("rotate", "90deg");
     await expect(evidence.locator("mark").first()).toBeVisible();
+    await expect(evidence.getByText("Reviewer's wording")).toBeVisible();
+    await expect(
+      evidence.getByText("Accepted wording", { exact: true }),
+    ).toBeVisible();
     await expect(evidence).toContainText("ablation study");
-    const declined = trace
-      .locator("details")
-      .filter({ has: page.locator("summary", { hasText: /^Strong Points$/ }) });
+    await page.mouse.move(0, 0);
+    await shot("card-open");
+    await evidence.locator("summary").click();
+    await copyButton.click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(await statement.textContent());
+    const declined = sections.filter({
+      has: page.locator("summary", { hasText: /^Strong Points/ }),
+    });
     await declined.locator("summary").click();
+    await expect(declined.getByText("Reviewer kept")).toBeVisible();
+    await expect(declined.getByText("Assistant offered")).toBeVisible();
     await expect(declined).toContainText("particularly accessible");
     await declined.locator("summary").click();
     await fullRecord.locator("summary").click();
@@ -580,12 +637,6 @@ for (const theme of ["light", "dark"]) {
       fullRecord.getByText("Your abstract here.", { exact: false }),
     ).toBeVisible();
     await fullRecord.locator("summary").click();
-    await trace.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-    });
-    await page.mouse.move(0, 0);
-    await shot("page-bottom");
-
     await page
       .getByRole("button", { name: "Export Trace", exact: true })
       .click();
@@ -593,21 +644,47 @@ for (const theme of ["light", "dark"]) {
       () => window.__reviewerHarness!.inspect().exports.at(-1)?.content,
     );
     expect(markdown).toContain((await statement.textContent())!);
+    expect(markdown).toContain(`**${share}% from accepted suggestions**`);
+    expect(markdown).toContain("### Suggest wording · accepted");
+    expect(markdown).toContain("### Suggest wording · declined");
     expect(markdown?.match(/^## .+$/gm)).toEqual([
       "## Statement",
-      "## At a glance",
-      "## By section",
-      "## What the assistant was asked",
-      "## Wording taken from the assistant",
-      "## Suggestions the reviewer declined",
+      "## Summary",
+      "## Strong Points",
+      "## Weak Points",
+      "## Questions",
+      "## Feedback",
       "## Scores",
       "## Full record",
     ]);
-    const artifactDirectory =
-      process.env.CATALEX_481C_POLISH_ARTIFACTS ??
-      process.env.CATALEX_481C_ARTIFACTS;
     if (theme === "light" && artifactDirectory && markdown)
       await writeFile(`${artifactDirectory}/trace-sample.md`, markdown);
+
+    const viewMode = page.getByRole("tablist", { name: "Workspace view mode" });
+    await page.setViewportSize({ width: 1920, height: 1050 });
+    await viewMode.getByRole("tab", { name: "Review", exact: true }).click();
+    const content = trace.locator(":scope > div");
+    await expect(content).toHaveCSS("width", "980px");
+    await expect
+      .poll(async () => (await header.boundingBox())!.width)
+      .toBeGreaterThan(1450);
+    const { left, right } = await content.evaluate((element) => {
+      const content = element.getBoundingClientRect();
+      const viewport = element.parentElement!;
+      const offset = viewport.getBoundingClientRect().left;
+      return {
+        left: content.left - offset,
+        right: offset + viewport.clientWidth - content.right,
+      };
+    });
+    expect(left).toBeCloseTo(right, 0);
+    await trace.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await page.mouse.move(0, 0);
+    await shot("wide");
+    await viewMode.getByRole("tab", { name: "Split", exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     const checkFullReview = async (compact: boolean) => {
       await fullReviewRow.click();
@@ -643,7 +720,6 @@ for (const theme of ["light", "dark"]) {
           header.getByRole("button", { name: "Find", exact: true }),
         ).toBeVisible();
       await page.mouse.move(0, 0);
-      await shot(`full-review-header-${compact ? "narrow" : "wide"}`);
       if (await page.locator("[data-editor-statistics-menu]").isVisible())
         await page.keyboard.press("Escape");
     };
@@ -671,6 +747,16 @@ for (const theme of ["light", "dark"]) {
     ).toBeLessThanOrEqual(
       await trace.evaluate((element) => element.clientWidth + 1),
     );
+    await expect
+      .poll(() =>
+        trace
+          .locator("dl")
+          .evaluate(
+            (facts) =>
+              getComputedStyle(facts).gridTemplateColumns.split(" ").length,
+          ),
+      )
+      .toBe(2);
     await expect(
       page.getByRole("button", { name: "Export Trace", exact: true }),
     ).toBeInViewport();
@@ -689,14 +775,22 @@ for (const theme of ["light", "dark"]) {
       "I had no recorded assistant consultations",
     );
     await expect(
-      trace.getByText("None recorded.", { exact: true }),
-    ).toHaveCount(2);
+      trace.getByText("No assistant use", { exact: true }),
+    ).toHaveCount(5);
+    await expect(
+      trace
+        .getByRole("img", {
+          name: "0 of 100 squares from accepted suggestions",
+        })
+        .locator('[data-credited="true"]'),
+    ).toHaveCount(0);
     await expect(exportAction("Trace")).toBeDisabled();
     await exportAction("Trace").locator("..").focus();
     await expect(page.getByRole("tooltip")).toHaveText(
       "Available when every section has content.",
     );
     await exportAction("Trace").locator("..").blur();
+    await expect(page.locator("[data-tooltip-exit]")).toHaveCount(0);
     await shot("empty");
   });
 }

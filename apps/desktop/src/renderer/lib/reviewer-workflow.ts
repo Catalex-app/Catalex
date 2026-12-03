@@ -105,22 +105,24 @@ export interface ReviewSource {
 export interface TraceDisclosure {
   statement: string;
   overview: string[];
+  models: string[];
   stages: {
     label: string;
     first: string;
     consultations: number;
     wording: string;
     share: number | null;
+    sentences: [number, boolean][];
+    requests: [string, number][];
+    accepted: TraceChange[];
+    declined: TraceChange[];
   }[];
   requests: [string, number][];
-  accepted: TraceChange[];
-  declined: TraceChange[];
   scores: string;
   earlier: string | null;
   record: string[][];
 }
 export interface TraceChange {
-  label: string;
   before: string;
   after: [string, boolean][];
 }

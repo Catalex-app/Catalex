@@ -96,8 +96,6 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     ["Typed question", 0],
   ];
   const kinds = ["feedback", "rewrite", "suggest", "typed"];
-  const accepted: TraceDisclosure["accepted"] = [];
-  const declined: TraceDisclosure["declined"] = [];
   const record: string[][] = [];
   const turns = new Map<string, ReviewWorkflow["events"][number]>();
   const models = new Set<string>();
@@ -165,7 +163,23 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
   const stages = stageDocuments(state).map((stage) => {
     const label = REVIEW_STEPS.find(({ id }) => id === stage.id)!.label;
     const events = state.events.filter(({ step }) => step === stage.id);
-    const stageWords = words(reviewerStageText(stage));
+    const currentText = reviewerStageText(stage);
+    const stageWords = words(currentText);
+    const stageTurns = [...turns.values()].filter(
+      ({ step }) => step === stage.id,
+    );
+    const stageRequests: TraceDisclosure["requests"] = requests.map(
+      ([request], i) => [
+        request,
+        stageTurns.filter(
+          ({ detail }) =>
+            (detail as { requestKind: string }).requestKind === kinds[i],
+        ).length,
+      ],
+    );
+    const accepted: TraceDisclosure["stages"][number]["accepted"] = [];
+    const declined: typeof accepted = [];
+    const credited: string[] = [];
     const offers = new Map<string, string>();
     for (const event of events.filter(({ kind }) => kind === "agentResult")) {
       const { offerId, proposedText } = event.detail as {
@@ -176,8 +190,6 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     }
     const count = offers.size;
     offered += count;
-    let stageRetained = 0;
-    let stageAccepted = 0;
     for (const event of events.filter(({ kind }) => kind === "pointResolved")) {
       const { offerId, beforeText, finalText, resolution } = event.detail as {
         offerId: string;
@@ -203,27 +215,35 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
             const offered = proposalWords.indexOf(word);
             if (offered === -1) return [text, false];
             proposalWords.splice(offered, 1);
-            const remaining = stageWords.indexOf(word);
-            if (remaining !== -1) stageRetained++;
+            credited.push(word);
             return [text, true];
           });
-        accepted.push({ label, before: beforeText, after: added });
-        stageAccepted++;
+        accepted.push({ before: beforeText, after: added });
       } else if (resolution === "keptOriginal" || resolution === "skipped") {
         declined.push({
-          label,
           before: proposal,
           after: [[finalText ?? "", false]],
         });
       }
     }
-    for (const list of [accepted, declined]) {
-      const matching = list.filter((change) => change.label === label);
-      if (matching.length > 1)
-        matching.forEach((change, index) => {
-          change.label = `${label}, change ${index + 1}`;
-        });
-    }
+    let stageRetained = 0;
+    const sentences: [number, boolean][] = currentText
+      .split(/(?<=[.!?])\s+|\n+/u)
+      .map((sentence) => sentence.trim())
+      .filter((sentence) => words(sentence).length > 0)
+      .reverse()
+      .map((sentence) => {
+        const previous = stageRetained;
+        for (const word of words(sentence)) {
+          const index = credited.indexOf(word);
+          if (index !== -1) {
+            credited.splice(index, 1);
+            stageRetained++;
+          }
+        }
+        return [Array.from(sentence).length, stageRetained > previous];
+      });
+    sentences.reverse();
     total += stageWords.length;
     retained += stageRetained;
     const first = events.some(({ kind }) => kind === "pointAdded")
@@ -234,21 +254,28 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     return {
       label,
       first,
-      consultations: [...turns.values()].filter(({ step }) => step === stage.id)
-        .length,
-      wording: `${stageAccepted} of ${count}`,
+      consultations: stageTurns.length,
+      wording: `${accepted.length} of ${count}`,
+      sentences,
+      requests: stageRequests,
+      accepted,
+      declined,
       share: stageWords.length
         ? Math.round((100 * stageRetained) / stageWords.length)
         : null,
     };
   });
+  const accepted = stages.reduce(
+    (count, stage) => count + stage.accepted.length,
+    0,
+  );
   const first = stages.filter(({ first }) => first === "Reviewer").length;
   const percentage = total ? `${Math.round((100 * retained) / total)}%` : "—";
   const scored = state.assessment.some(({ value }) => value !== null);
   const wording = !offered
     ? ""
-    : accepted.length
-      ? ` I accepted ${accepted.length} of ${offered} recorded wording suggestions${total ? `, accounting for an estimated ${percentage} of the current text` : ""}.`
+    : accepted
+      ? ` I accepted ${accepted} of ${offered} recorded wording suggestions${total ? `, accounting for an estimated ${percentage} of the current text` : ""}.`
       : ` I accepted none of the ${offered} recorded wording suggestions.`;
   const use = turns.size
     ? `I consulted an AI assistant (${[...models].join(", ")}) ${turns.size} ${turns.size === 1 ? "time" : "times"}.`
@@ -258,13 +285,12 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     overview: [
       `${first} of ${stages.length}`,
       String(turns.size),
-      `${accepted.length} of ${offered}`,
+      `${accepted} of ${offered}`,
       percentage,
     ],
+    models: [...models],
     stages,
     requests,
-    accepted,
-    declined,
     earlier,
     record,
     scores: `${scored ? "Set by the reviewer." : "No scores entered yet."} The assistant is unavailable in Assessment.`,
@@ -272,59 +298,48 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
 }
 
 function fixtureTraceMarkdown(trace: TraceDisclosure) {
-  const table = (headers: string[], rows: (string | number)[][]) =>
-    [headers, headers.map(() => "---"), ...rows]
-      .map((row) => `| ${row.join(" | ")} |`)
-      .join("\n");
-  const changes = (
-    values: TraceDisclosure["accepted"],
-    before: string,
-    after: string,
-  ) =>
-    values
-      .map(
-        (change) =>
-          `### ${change.label}\n\n${before}\n\n${quote(change.before)}\n\n${after}\n\n${quote(change.after.map(([text]) => text).join("") || "No wording kept.")}`,
-      )
-      .join("\n\n") || "None recorded.";
+  const requests = (values: TraceDisclosure["requests"]) =>
+    values.map(([label, count]) => `${label} (${count})`).join(", ");
+  const [first, consultations, accepted, share] = trace.overview;
   return `${[
     "# Trace",
+    `**${share} from accepted suggestions** of the current review text.`,
+    [
+      `- Sections drafted by the reviewer: ${first}`,
+      `- Consultations: ${consultations}`,
+      `- Suggestions accepted: ${accepted}`,
+      ...(trace.models.length ? [`- Models: ${trace.models.join(", ")}`] : []),
+    ].join("\n"),
     "## Statement",
     trace.statement,
     ...(trace.earlier ? [trace.earlier] : []),
-    "## At a glance",
-    table(
-      ["Measure", "Value"],
+    `Requests across the review: ${requests(trace.requests)}`,
+    ...trace.stages.flatMap((row) => [
+      `## ${row.label}`,
       [
-        "Reviewer wrote first",
-        "Consultations",
-        "Wording accepted",
-        "Share of final text",
-      ].map((label, i) => [label, trace.overview[i]]),
-    ),
-    "## By section",
-    table(
-      [
-        "Section",
-        "First draft",
-        "Consultations",
-        "Wording accepted",
-        "Share of final text",
-      ],
-      trace.stages.map((row) => [
-        row.label,
-        row.first,
-        row.consultations,
-        row.wording,
-        row.share === null ? "—" : `${row.share}%`,
+        `- From accepted suggestions: ${row.share === null ? "—" : `${row.share}%`}`,
+        `- First draft: ${row.first}`,
+        `- Consultations: ${row.consultations}`,
+        `- Suggestions accepted: ${row.wording}`,
+      ].join("\n"),
+      row.consultations
+        ? `Requests: ${requests(row.requests)}`
+        : "No assistant use.",
+      ...row.accepted.flatMap(({ before, after }) => [
+        "### Suggest wording · accepted",
+        "Reviewer's wording",
+        quote(before),
+        "Accepted wording",
+        quote(after.map(([text]) => text).join("") || "No wording kept."),
       ]),
-    ),
-    "## What the assistant was asked",
-    table(["Request", "Count"], trace.requests),
-    "## Wording taken from the assistant",
-    changes(trace.accepted, "Reviewer's wording", "Accepted wording"),
-    "## Suggestions the reviewer declined",
-    changes(trace.declined, "Assistant's proposal", "Wording kept"),
+      ...row.declined.flatMap(({ before, after }) => [
+        "### Suggest wording · declined",
+        "Reviewer kept",
+        quote(after.map(([text]) => text).join("") || "No wording kept."),
+        "Assistant offered",
+        quote(before),
+      ]),
+    ]),
     "## Scores",
     trace.scores,
     "## Full record",
