@@ -402,6 +402,39 @@ async function setStageStatus(page: Page, status: "In progress" | "Done") {
   await expect(stageStatus(page)).toHaveText(status);
 }
 
+test("Guided stage status shows a focus ring only after keyboard dismissal", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page.getByRole("button", { name: "Summary", exact: true }).click();
+  const badge = stageStatus(page);
+  await expect(badge).toHaveText("Done");
+  await setStageStatus(page, "In progress");
+  await expect(badge).toBeFocused();
+  await expect(badge).toHaveCSS("outline-style", "none");
+  await expect(badge).toHaveCSS(
+    "box-shadow",
+    /^(?:none|rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, rgba\(0, 0, 0, 0\) 0px 0px 0px 0px)*)$/,
+  );
+
+  await badge.press("Enter");
+  await expect(
+    page.getByRole("menuitemradio", { name: "In progress" }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitemradio", { name: "Done" })).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(badge).toHaveText("Done");
+  await expect(badge).toBeFocused();
+  await expect(badge).toHaveCSS("outline-style", "solid");
+
+  await badge.press("Space");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(badge).toBeFocused();
+  await expect(badge).toHaveCSS("outline-style", "solid");
+});
+
 test("Guided stages stay enabled during pending updates", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace&demo=all");

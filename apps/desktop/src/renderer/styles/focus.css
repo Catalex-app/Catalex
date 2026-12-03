@@ -33,6 +33,12 @@
   outline: none;
 }
 
+/* The Guided status badge also draws its ring on plain :focus. */
+:root[data-input-modality="pointer"] button[data-review-stage-status]:focus {
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-ring-offset-shadow: 0 0 #0000;
+}
+
 :root:not([data-input-modality="pointer"]) button.reviewer-reference-disclosure:focus-visible {
   outline-width: 1px;
   outline-offset: 1px;
