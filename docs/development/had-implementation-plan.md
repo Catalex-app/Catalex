@@ -139,8 +139,7 @@ and Storage role labels were visually inspected. Changes remain uncommitted.
   expose unrestricted author chat controls as a substitute for the workflow.
 - [x] Implement Accept / Keep Original / Discuss. Preserve the human's original
   position unless they adopt the proposed change; discussion remains resumable.
-- [x] Implement per-point input splitting, no-issue auto-approval, gap suggestions
-  and paper-grounded question answering following the active HAD implementation.
+- [x] Implement draft checks, wording proposals, and paper-grounded question answering.
 - [x] Constrain capabilities to review-owned outputs and paper/evidence access.
   Preserve source protection and enforce capabilities below prompt text.
 - [x] Require a reviewer action before sending paper content to a provider; handle
@@ -303,7 +302,7 @@ controls remain shared. Reviewer supports Mini/Half only and stores presentation
 preferences by review UUID. The right panel reserves the measured drawer area,
 and the selected-point discussion follows the same document.
 
-Get feedback submits the editor text. The drawer's Send submits discussion only;
+Check my draft submits the editor text. The drawer's Send submits discussion only;
 new wording must be submitted before continuing discussion about it. AI wording
 stays pending. Resolved points show final text until explicitly reopened; pending
 human points retain their human wording when edited. Editor autosave preserves

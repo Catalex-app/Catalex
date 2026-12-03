@@ -298,7 +298,8 @@ function PromptSuggestionsSurface({
           ? "flex shrink-0"
           : compact
             ? cn(
-                "absolute top-0 right-0 flex h-[30px] min-w-0 items-stretch overflow-hidden rounded-md border border-border/70 bg-muted/30 p-0 outline-none transition-[width] duration-200 ease-out motion-reduce:transition-none",
+                "absolute top-0 right-0 flex h-[30px] min-w-0 items-stretch overflow-hidden rounded-md p-0 outline-none transition-[width] duration-200 ease-out motion-reduce:transition-none",
+                collapsible && "border border-border/70 bg-muted/30",
                 compactExpanded ? "w-full" : "w-[23px]",
               )
             : cn(
@@ -383,8 +384,10 @@ function PromptSuggestionsSurface({
           {prompts.map((prompt, index) => {
             const { unavailable } = resolve(prompt);
             const Icon = libraryPromptIcon(prompt);
+            const description =
+              unavailable ?? prompt.description ?? prompt.prompt;
             return (
-              <Hint key={prompt.id} content={unavailable ?? prompt.prompt}>
+              <Hint key={prompt.id} content={description}>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -420,7 +423,7 @@ function PromptSuggestionsSurface({
                   </span>
                   {!compact && (
                     <span className="line-clamp-2 text-[11px] text-muted-foreground leading-4">
-                      {unavailable ?? prompt.prompt}
+                      {description}
                     </span>
                   )}
                 </Button>
@@ -429,7 +432,7 @@ function PromptSuggestionsSurface({
           })}
         </div>
       )}
-      {compact && (
+      {compact && collapsible && (
         <div
           aria-hidden={!compactExpanded}
           inert={!compactExpanded}

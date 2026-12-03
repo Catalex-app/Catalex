@@ -303,7 +303,7 @@ for (const theme of ["modern", "classic"]) {
         .getByRole("textbox", { name: "Review point", exact: true })
         .fill("The paper presents and evaluates a document analysis method.");
       await page
-        .getByRole("button", { name: "Get feedback", exact: true })
+        .getByRole("button", { name: "Check my draft", exact: true })
         .click();
       const messages = page.locator("[data-chat-messages]");
       const source = messages.getByRole("button", {

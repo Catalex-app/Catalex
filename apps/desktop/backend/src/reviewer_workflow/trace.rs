@@ -1,8 +1,8 @@
 use super::{Speaker, Step, Workflow, guidance};
 use std::{collections::HashMap, fmt::Write};
 const EARLIER: &str = "Some earlier exchanges were recorded without these details and are not counted.";
-const REQUESTS: [(&str, &str); 4] = [
-    ("feedback", "Get feedback"), ("rewrite", "Suggest wording"), ("suggest", "Find gaps"), ("typed", "Typed question"),
+const REQUESTS: [(&str, &str); 3] = [
+    ("feedback", "Check my draft"), ("rewrite", "Suggest wording"), ("typed", "Typed question"),
 ];
 type Words = HashMap<String, usize>;
 type MarkedText = Vec<(String, bool)>;
@@ -72,7 +72,6 @@ impl Workflow {
             for (key, speaker) in [("task", "Reviewer"), ("response", "Assistant"), ("proposedText", "Offered wording"), ("error", "Failed")] {
                 if let Some(text) = d[key].as_str().filter(|text| !text.is_empty()) { turn.push(format!("{speaker}\n{text}")); }
             }
-            for point in d["points"].as_array().into_iter().flatten().filter_map(|value| value.as_str()) { turn.push(point.into()); }
             for source in d["sources"].as_array().into_iter().flatten() {
                 if let Some(quote) = source["quote"].as_str() {
                     turn.push(format!("{} · p. {}\n{quote}", source["file"].as_str().unwrap_or("Paper"), source["page"]));
@@ -82,7 +81,7 @@ impl Workflow {
             let kind = REQUESTS.iter().position(|(key, _)| d["requestKind"].as_str() == Some(*key));
             let (Some(kind), Some(provider), Some(id), Some(selection)) = (kind, d["provider"].as_str(), d["requestId"].as_str(), d.get("selectedModel"))
                 else { earlier = true; continue };
-            if kind != 3 && !d["presetId"].is_string() { earlier = true; continue; }
+            if REQUESTS[kind].0 != "typed" && !d["presetId"].is_string() { earlier = true; continue; }
             if !d["error"].is_null() || !d["response"].as_str().is_some_and(|reply| !reply.trim().is_empty()) { continue; }
             if let std::collections::hash_map::Entry::Vacant(entry) = replies.entry(id) { entry.insert(event.step); } else { continue; }
             requests[kind] += 1;

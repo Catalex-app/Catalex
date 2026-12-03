@@ -56,7 +56,7 @@ it("keeps reviewer content independent of author state while switching Mini/Half
           composer: () =>
             nano ? (
               <button type="button" onClick={() => setNano(false)}>
-                Get feedback
+                Check my draft
               </button>
             ) : (
               <textarea

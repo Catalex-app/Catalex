@@ -85,18 +85,8 @@ function review(params) {
       response: "The stated contribution can be made more precise.",
       verdict: "changesSuggested",
       proposedText: "Accepted fixture summary grounded in the paper.",
-      points: [],
     };
-    if (context.operation === "suggest") {
-      result.response = "One additional point may be worth considering.";
-      result.proposedText = null;
-      result.points = [
-        "Discarded fixture suggestion must not enter the review.",
-      ];
-    } else if (
-      context.operation === "discuss" &&
-      context.currentPoint === null
-    ) {
+    if (context.operation === "discuss" && context.currentPoint === null) {
       result.response =
         "The paper compares the method across several datasets.";
       result.verdict = "answer";
@@ -135,7 +125,7 @@ function review(params) {
       result.verdict = "answer";
       result.proposedText = null;
     }
-    if (context.operation !== "suggest" && result.verdict !== "noChanges") {
+    if (result.verdict !== "noChanges") {
       result.response += ` <ref file="${paper.file}" page="${page.page}">${quote}</ref>`;
       if (context.operation === "discuss" && context.currentPoint === null)
         result.response += ` <ref file="unknown.pdf" page="${page.page}">${quote}</ref>`;

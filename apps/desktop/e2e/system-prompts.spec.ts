@@ -349,13 +349,15 @@ test("Global Instructions and the Prompt Library follow the shared role tabs", a
   await instructions.fill("Keep Author terminology.");
   await selectRole("Reviewer");
   await expect(instructions).toHaveValue(/You are the second reader/);
-  await expect(library.getByText("Get feedback", { exact: true })).toHaveCount(
-    1,
-  );
+  await expect(
+    library.getByText("Check my draft", { exact: true }),
+  ).toHaveCount(1);
   await expect(
     library.getByText("Retry response", { exact: true }),
   ).toHaveCount(0);
-  await expect(library.getByText("Find gaps", { exact: true })).toBeVisible();
+  await expect(
+    library.getByText("Suggest wording", { exact: true }),
+  ).toBeVisible();
   await expect(
     library.getByText("Improve writing", { exact: true }),
   ).toHaveCount(0);
@@ -430,7 +432,9 @@ test("the Prompts tabs and library stay available with all agents disabled", asy
   await expect(
     panel.getByText("Global Instructions", { exact: true }),
   ).toBeHidden();
-  await expect(panel.getByText("Find gaps", { exact: true })).toBeVisible();
+  await expect(
+    panel.getByText("Suggest wording", { exact: true }),
+  ).toBeVisible();
 });
 
 test("Settings search jumps to each Prompts row", async ({ page }) => {

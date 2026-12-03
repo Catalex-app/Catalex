@@ -308,19 +308,39 @@ for (const theme of ["light", "dark"]) {
     const drawer = page.locator("[data-chat-drawer-panel]");
     const chrome = drawer.locator("[data-drawer-chrome]");
     const model = drawer.getByRole("button", { name: "Model settings" });
-    const prompt = drawer.getByRole("button", { name: "Get feedback" });
+    const prompt = drawer.getByRole("button", { name: "Check my draft" });
     const history = drawer.getByRole("button", { name: "Session history" });
     const newChat = drawer.getByRole("button", { name: "New chat" });
     const capture = (name: string) =>
-      page.screenshot({ path: worker518Image(theme, name) });
+      page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/worker-reports/518-b/${theme}-${name}.png`,
+            import.meta.url,
+          ),
+        ),
+        animations: "disabled",
+      });
+    await expect(
+      page.getByTestId("pdf-scroll-container").locator("canvas").first(),
+    ).toBeVisible();
+    await expect(prompt).toBeDisabled();
+    await expect(prompt).toHaveAttribute("data-variant", "ghost");
+    await expect(prompt).toHaveCSS("opacity", "0.5");
+    await expect(prompt).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await prompt.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Write your summary first",
+    );
+    await capture("nano-empty");
+    await page.mouse.move(5, 5);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toBeHidden();
     await page
       .getByRole("textbox", { name: "Review point" })
       .fill(
         "The paper evaluates a document analysis method across several datasets.",
       );
-    await expect(
-      page.getByTestId("pdf-scroll-container").locator("canvas").first(),
-    ).toBeVisible();
     for (const [size, width, height] of [
       ["wide", 1440, 900],
       ["narrow", 800, 660],
@@ -331,9 +351,12 @@ for (const theme of ["light", "dark"]) {
       await expect(newChat).toHaveCount(0);
       await expect(model).toBeVisible();
       await expect(prompt).toBeEnabled();
-      await expect(
-        drawer.getByRole("button", { name: "Suggest wording" }),
-      ).toBeVisible();
+      await expect(prompt).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(prompt).toHaveCSS("border-right-width", "0px");
+      await expect(drawer.getByRole("button")).toHaveCount(2);
+      await expect(drawer.locator("[data-prompt-divider]")).toHaveCount(0);
+      await expect(prompt.locator("svg.lucide-message-circle")).toBeVisible();
+      await expect(prompt.getByText("Check my draft")).toBeInViewport();
       if (size === "narrow")
         expect((await drawer.boundingBox())!.width).toBeLessThan(280);
       await capture(`nano-${size}`);
@@ -351,7 +374,9 @@ for (const theme of ["light", "dark"]) {
         }),
       );
       row
-        .querySelector<HTMLButtonElement>('[aria-label="Get feedback"]')!
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Check my draft"]',
+        )!
         .click();
       await firstTransition;
       const animations = [panel, header, overlay].flatMap((node) =>
@@ -373,19 +398,38 @@ for (const theme of ["light", "dark"]) {
     await seek(0);
     await expect(chrome).toHaveCSS("opacity", "0");
     expect((await drawer.boundingBox())!.height).toBeCloseTo(nanoHeight, 0);
-    await capture("handover-01-start");
     await seek(75);
     const opacity = Number(
       await chrome.evaluate((node) => getComputedStyle(node).opacity),
     );
     expect(opacity).toBeGreaterThan(0);
     expect(opacity).toBeLessThan(1);
-    await capture("handover-02-mid");
     await motion.evaluate(({ animations }) =>
       animations.forEach((animation) => animation.finish()),
     );
     await expect(chrome).toHaveCSS("opacity", "1");
-    await capture("handover-03-half");
+
+    await expect(
+      drawer.getByText("The point is clear.", { exact: false }),
+    ).toBeVisible();
+    const openPrompts = drawer.getByRole("button", {
+      name: "Show prompt cards",
+    });
+    if (await openPrompts.isVisible()) await openPrompts.click();
+    const chatPrompts = drawer
+      .locator("[data-prompt-scroll]")
+      .getByRole("button");
+    await expect(chatPrompts).toHaveCount(2);
+    await expect(chatPrompts.nth(0)).toHaveAccessibleName("Check my draft");
+    await expect(chatPrompts.nth(1)).toHaveAccessibleName("Suggest wording");
+    await expect(chatPrompts.nth(0)).toContainText(
+      "Checks your text against the paper.",
+    );
+    await expect(chatPrompts.nth(1)).toContainText(
+      "Proposes wording that keeps your position and voice.",
+    );
+    await page.mouse.move(5, 5);
+    await capture("chat-prompt-row");
 
     const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
     const files = sidebar.getByRole("button", { name: "Files", exact: true });
@@ -551,7 +595,7 @@ test("Guided nano opens Half immediately with reduced motion", async ({
     .fill("A review summary.");
   const drawer = page.locator("[data-chat-drawer-panel]");
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-  await drawer.getByRole("button", { name: "Get feedback" }).click();
+  await drawer.getByRole("button", { name: "Check my draft" }).click();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
   await expect(
     drawer.getByRole("button", { name: "Session history" }),
@@ -643,7 +687,7 @@ test("Guided shares Mini status, prompt visibility and the Half history fade", a
   await shot("guided-half");
   await button("Show prompt cards").click();
   await expect(clearance).toHaveCount(0);
-  await button("Get feedback").click();
+  await button("Check my draft").click();
   await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
 
   const input = drawer.getByRole("textbox", { name: "Review message" });
@@ -1333,7 +1377,7 @@ for (const theme of ["light", "dark"]) {
     await expect(summaryChevron).toHaveCSS("rotate", "90deg");
     await expect(expandAll).toBeVisible();
     await expect(
-      evidence.getByText("Get feedback", { exact: true }),
+      evidence.getByText("Check my draft", { exact: true }),
     ).toBeVisible();
     await expect(
       evidence.getByText("Suggest wording · accepted", { exact: true }),
@@ -1456,6 +1500,7 @@ for (const theme of ["light", "dark"]) {
     );
     expect(markdown).toContain("Accepted wording no longer in the text");
     expect(markdown).toContain("### Suggest wording · pending");
+    expect(markdown).not.toContain("Find gaps");
     expect(markdown?.match(/^## .+$/gm)).toEqual([
       "## Statement",
       "## Summary",
@@ -1679,7 +1724,7 @@ for (const theme of ["light", "dark"]) {
       drawer.getByRole("button", { name: "Show file @Summary" }),
     ).toHaveCount(0);
     await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(2000));
-    await drawer.getByRole("button", { name: "Get feedback" }).click();
+    await drawer.getByRole("button", { name: "Check my draft" }).click();
     const summaryMessage = messages
       .locator('[data-review-message="human"]')
       .filter({
@@ -1728,7 +1773,7 @@ for (const theme of ["light", "dark"]) {
     await captureGuidedContext(page, theme, "nano");
     await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(200));
     await drawer
-      .getByRole("button", { name: "Get feedback", exact: true })
+      .getByRole("button", { name: "Check my draft", exact: true })
       .click();
     const sent = messages.getByRole("button", { name: selectionName });
     await expect(sent).toBeVisible();
@@ -2047,7 +2092,7 @@ for (const theme of ["light", "dark"]) {
     await page
       .getByRole("textbox", { name: "Review point", exact: true })
       .fill("The paper presents and evaluates a document analysis method.");
-    await page.getByRole("button", { name: "Get feedback" }).click();
+    await page.getByRole("button", { name: "Check my draft" }).click();
     const reply = page.locator('[data-review-message="assistant"]');
     await expect(
       reply.getByRole("button", { name: "Show reference 2", exact: true }),
@@ -2228,7 +2273,7 @@ for (const theme of ["light", "dark"]) {
     const weakPointsRow = row("Weak Points");
     const editorLines = editor.locator(".cm-line");
     await expect(editor).toHaveCount(1);
-    await expect(button("Find gaps")).toBeEnabled();
+    await expect(button("Check my draft")).toBeDisabled();
     await expect(button("Split")).toHaveCount(0);
     await expect(editor.locator(".cm-placeholder")).toHaveText(
       "What should be improved or clarified? One point per line or paragraph.",
@@ -2272,29 +2317,9 @@ for (const theme of ["light", "dark"]) {
     await expect(editorLines).toHaveText(points);
     await setStageStatus(page, "Done");
 
-    await button("Find gaps").click();
     const drawer = page.locator("[data-chat-drawer-panel]");
-    const gapItems = drawer.locator("ol li");
-    await expect(gapItems).toHaveText([
-      "Consider whether the evaluation supports the central claim.",
-      "Consider whether the results hold across all datasets.",
-    ]);
-    await expect(editorLines).toHaveText(points);
-    await expect(weakPointsRow).toHaveAccessibleDescription("Done");
-    await expect(button("Split")).toHaveCount(0);
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
-    await expect(
-      page.locator('[data-workspace-layout-animating="true"]'),
-    ).toHaveCount(0);
-    const hidePrompts = button("Hide prompt cards");
-    if (await hidePrompts.isVisible()) await hidePrompts.click();
-    await expect(gapItems.first()).toBeInViewport({ ratio: 1 });
-    await expect(gapItems.last()).toBeInViewport({ ratio: 1 });
-    await captureSingleStage(page, theme, "find-gaps-reply");
-
     const showPrompts = button("Show prompt cards");
-    if (await showPrompts.isVisible()) await showPrompts.click();
-    const feedback = button("Get feedback");
+    const feedback = button("Check my draft");
     await expect(feedback).toBeEnabled();
     await feedback.click();
     await expect(
@@ -2422,30 +2447,19 @@ for (const theme of ["light", "dark"]) {
     const inspect = () =>
       page.evaluate(() => window.__reviewerHarness!.inspect());
 
-    const capturePromptRow = async (name: string, titles: string[]) => {
-      const promptRow = drawer.locator("[data-prompt-scroll]");
-      await expect(promptRow.getByRole("button")).toHaveText(titles);
-      if (theme === "light" && process.env.CATALEX_501_SCREENSHOTS) {
-        await page.mouse.move(5, 5);
-        await page.screenshot({
-          path: `${process.env.CATALEX_501_SCREENSHOTS}/${name}-prompts.png`,
-          animations: "disabled",
-        });
-      }
-    };
-
+    const check = button("Check my draft");
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
     await expect(input).toHaveCount(0);
-    await capturePromptRow("summary", ["Get feedback", "Suggest wording"]);
+    await expect(rewrite).toHaveCount(0);
     const summary =
       "The paper presents and evaluates a document analysis method.";
-    await expect(rewrite).toBeDisabled();
-    await rewrite.hover();
+    await expect(check).toBeDisabled();
+    await check.hover();
     await expect(page.getByRole("tooltip")).toHaveText(
       "Write your summary first",
     );
     await editor.fill(summary);
-    await button("Get feedback").click();
+    await check.click();
     const checkReply =
       "The point is clear. Consider making the reasoning more specific.";
     await expect(messages.getByText(checkReply)).toBeVisible();
@@ -2457,22 +2471,17 @@ for (const theme of ["light", "dark"]) {
     await expect(rewrite).toBeEnabled();
     await row("Strong Points").click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-    await capturePromptRow("strong-points", [
-      "Get feedback",
-      "Suggest wording",
-      "Find gaps",
-    ]);
     await expect(input).toHaveCount(0);
-    await expect(rewrite).toBeDisabled();
-    await rewrite.hover();
+    await expect(rewrite).toHaveCount(0);
+    await expect(check).toBeDisabled();
+    await check.hover();
     await expect(page.getByRole("tooltip")).toHaveText("Write your text first");
     await snapshot("strong-points-nano");
 
     const strength = "The evaluation uses several datasets.";
     await editor.fill(strength);
-    await expect(rewrite).toBeEnabled();
-    await captureWordingCheck(page, theme, "suggest-wording-prompt");
-    await button("Get feedback").click();
+    await expect(check).toBeEnabled();
+    await check.click();
     await expect(input).toBeEnabled();
     await expect(input).toHaveAttribute(
       "placeholder",
@@ -2534,8 +2543,8 @@ for (const theme of ["light", "dark"]) {
     expect(reply?.detail).toMatchObject({
       task: message,
       proposedText: null,
-      points: [],
     });
+    expect(reply?.detail).not.toHaveProperty("points");
     expect(
       afterDiscussion.steps.find(({ id }) => id === "strongPoints")?.points,
     ).toHaveLength(1);
@@ -2568,7 +2577,7 @@ for (const theme of ["light", "dark"]) {
     await editor.fill("Please expand the description of the evaluation.");
     await expect(stageStatus(page)).toHaveText("In progress");
     await expect(discard).toHaveCount(0);
-    await button("Get feedback").click();
+    await button("Check my draft").click();
     await expect(messages.getByText(checkReply)).toBeVisible();
     await expect(diff).toHaveCount(0);
     await input.fill("Please reword this feedback in my voice.");
@@ -2637,7 +2646,9 @@ test("Guided composer sizes content after drawer and width changes", async ({
     name: "Review message",
     exact: true,
   });
-  await page.getByRole("button", { name: "Get feedback", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Check my draft", exact: true })
+    .click();
   await expect(input).toBeEnabled();
   const drawer = page.locator("[data-chat-drawer-panel]");
   await selectDrawerSize(drawer, "Mini");
@@ -3103,7 +3114,7 @@ for (const theme of ["light", "dark"]) {
       }).toPass();
     };
 
-    const prompt = drawer.getByRole("button", { name: "Get feedback" });
+    const prompt = drawer.getByRole("button", { name: "Check my draft" });
     const model = drawer.getByRole("button", {
       name: "Model settings",
       exact: true,
@@ -3133,7 +3144,7 @@ for (const theme of ["light", "dark"]) {
         drawer.getByRole("button", { name: "Session history" }),
       ).toHaveCount(0);
       const [promptsBox, modelBox] = await Promise.all([
-        drawer.locator('[data-prompt-suggestions="compact"]').boundingBox(),
+        prompt.boundingBox(),
         model.boundingBox(),
       ]);
       expect(modelBox!.x).toBeGreaterThanOrEqual(
@@ -3173,9 +3184,7 @@ for (const theme of ["light", "dark"]) {
     await editor.fill(
       "The paper presents and evaluates a document analysis method.",
     );
-    await expect(
-      drawer.getByRole("button", { name: "Suggest wording" }),
-    ).toBeEnabled();
+    await expect(prompt).toBeEnabled();
     await expect(modelLabel).toBeVisible();
     await capture("guided-nano");
 

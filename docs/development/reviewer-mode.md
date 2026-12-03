@@ -292,15 +292,13 @@ if every item was resolved. Otherwise it opens as a draft. Discarded and
 skipped entries and recorded events remain in the review history.
 
 A prompted stage with no conversation history starts in Nano. Its floating drawer
-shows sessions, predefined prompts and the model picker on one row. The input
-and size controls appear after a prompt opens Half. After the first exchange,
-the composer accepts free messages. **New chat** in a stage with history keeps
+shows **Check my draft** and the assistant picker. The button is disabled
+until the stage has text. It opens Half, where the composer accepts messages
+and the prompt row offers **Check my draft** and **Suggest wording**. **New chat** in a stage with history keeps
 the current Mini or Half mode and opens with the composer ready. Mini uses the
 same single-row composer as Author mode. Proposed wording appears in the shared editor diff and Accept
 All / Reject All controls. The chat shows a short notice when a reply includes
-a revision. **Find gaps** is available even on an empty stage and shows a
-numbered list of suggestions in the chat for the reviewer to consider. A failed
-turn shows **Failed** under the reply. Click the prompt again or resend the
+a revision. A failed turn shows **Failed** under the reply. Click the prompt again or resend the
 message to make a new request.
 
 Guided and Freeform share fixed Reviewer instructions for the role and paper
@@ -313,22 +311,22 @@ the fixed pieces under **Reviewer (Guided and Freeform)**, **Freeform adds**,
 and **Guided adds**. The editable stance is stored as `reviewerAgentPrompt` in
 `catalex-settings`, separately from Author's `globalAgentPrompt`.
 
-**Get feedback** submits the editor's wording and returns concerns and
+**Check my draft** submits the editor's wording and returns concerns and
 evidence in chat. Check replies discard any replacement wording returned by
 the provider. A `changesSuggested` verdict can record a concern without a
 proposal.
 
-**Get feedback** and **Suggest wording** reopen finished text with its saved
+**Check my draft** and **Suggest wording** reopen finished text with its saved
 final wording before sending the request. The reviewer can mark the text done
 again after the response or resolve a pending wording proposal.
-**Suggest wording** is available in an empty chat and can use saved text. It
+**Suggest wording** can use saved text. It
 sends a point discussion message and preserves any unsent chat draft. The
 reviewer can also request wording in a typed message. The default instructions
 ask the assistant to keep the reviewer's position and voice in the replacement
 and put its commentary in chat. A typed message on a stage with saved,
 unfinished wording saves edits and continues the discussion about that text.
 A typed message on an empty or finished stage also belongs to the stage.
-**Get feedback** and **Suggest wording** attach the stage text automatically. The open stage's text is implicit in the composer and sent
+**Check my draft** and **Suggest wording** attach the stage text automatically. The open stage's text is implicit in the composer and sent
 message. Selected passages and other explicit attachments appear as badges.
 
 Selecting text in the review editor adds a live range badge. Pin it to keep the
@@ -363,8 +361,7 @@ save in the Reviewer project's comment store.
 
 Each point retains the human original, proposed wording, conversation and
 resolution. Accept adopts the proposal, Keep Original preserves the
-human text verbatim, and Discuss continues the saved conversation. Find gaps
-suggestions stay in their conversation. The Reviewer assistant acts as a
+human text verbatim, and Discuss continues the saved conversation. The Reviewer assistant acts as a
 second reader and tests the review for omissions, misreadings, overstatements
 and unsupported claims. It leads with its strongest concern and grounds each
 factual challenge in an exact sentence from a file under review with its path
@@ -413,13 +410,12 @@ and stage names in agent task text.
 
 Guided requests begin with the Reviewer Global Instructions, then append the
 current stage's `instructions` when present, followed by the fixed reply format.
-The fixed format includes the critique, discussion, suggestion and citation rules.
+The fixed format includes the critique, discussion, and citation rules.
 Each stage's `prompts` list contains the built-in prompts available there.
-A prompt's `id` identifies saved preferences, `title` and
-`icon` identify it in the UI, `prompt` supplies its text, and `action` routes
-its behavior. Prompts shared by several stages use the same ID in each stage.
-The saved library skips retired preset IDs on load. The saved **Get feedback**
-preference now covers every text stage, including Summary.
+A prompt's `id` identifies saved preferences, `icon` identifies it in the UI,
+and `action` selects its label, description, and behavior. For **Suggest wording**,
+`prompt` supplies the message sent to the assistant. Prompts shared by several stages use the same ID in each stage.
+The saved library skips retired preset IDs on load. Prompt toggles apply to the chat row. Each text stage starts with **Check my draft**.
 
 ## PDF evidence and provider boundary
 
@@ -503,8 +499,7 @@ deterministic workflow/provider fixtures, including cancellation and failures.
 
 Reviewer exchanges are retained as `agentExchange` workflow events. Each event
 captures the human task included in the provider request, the complete readable
-reply, proposal and evidence references, and any application failure. Find gaps
-retains its reply even when the suggestion list is empty. The shared chat
+reply, proposal and evidence references, and any application failure. The shared chat
 renders these records by stage and keeps request-based message IDs through
 streaming completion. The provider receives the review PDFs' text and the
 instructions for the turn. The window receives the task for display while the

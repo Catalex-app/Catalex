@@ -203,7 +203,7 @@ async function ask(text) {
   await reviewer
     .getByRole("textbox", { name: "Review point", exact: true })
     .fill(text);
-  await button("Get feedback").click();
+  await button("Check my draft").click();
 }
 async function resolve(name, step, status) {
   await button(name).click();
@@ -432,15 +432,13 @@ try {
       true,
     );
 
-    const promptBar = reviewer.locator('[data-prompt-suggestions="compact"]');
-    await promptBar.waitFor({ state: "visible" });
-    assert.equal(
-      await promptBar.locator("[data-prompt-scroll] button").count(),
-      2,
-    );
-    assert.equal(await button("Get feedback").isDisabled(), true);
-    assert.equal(await button("Suggest wording").isDisabled(), true);
     await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
+    assert.equal(await button("Check my draft").isDisabled(), true);
+    assert.equal(
+      await button("Check my draft").getAttribute("data-variant"),
+      "ghost",
+    );
+    assert.equal(await button("Suggest wording").count(), 0);
     await reviewer.evaluate(
       (reviewId) =>
         localStorage.setItem(
@@ -981,7 +979,6 @@ try {
         !exchange.detail.response.includes("unknown.pdf") &&
         exchange.pointId === null &&
         exchange.detail.proposedText === null &&
-        exchange.detail.points.length === 0 &&
         exchange.detail.sources.length === 1 &&
         exchange.detail.droppedEvidence === 1
       );
@@ -1048,54 +1045,6 @@ try {
     assert.equal(await editor.textContent(), savedStrength.originalText);
     assert.equal(await button("Split").count(), 0);
 
-    await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
-      .fill("UNSENT PRIVATE DRAFT");
-    if (await button("Show prompt cards").isVisible())
-      await button("Show prompt cards").click();
-    await button("Find gaps").click();
-    await waitFor(
-      async () =>
-        (await state()).events.some(
-          (event) =>
-            event.kind === "agentExchange" &&
-            event.step === "strongPoints" &&
-            event.detail.response ===
-              "One additional point may be worth considering.",
-        ),
-      "saved gap exchange",
-    );
-    const gapExchange = (await state()).events
-      .filter((event) => event.kind === "agentExchange")
-      .slice(-1)[0];
-    assert.equal(
-      gapExchange.detail.response,
-      "One additional point may be worth considering.",
-    );
-    assert.equal(gapExchange.detail.requestKind, "suggest");
-    assert.equal(gapExchange.detail.presetId, "reviewer.suggest");
-    assert.equal(gapExchange.detail.provider, "codex");
-    assert.ok(Object.hasOwn(gapExchange.detail, "selectedModel"));
-    assert.equal("context" in gapExchange.detail, false);
-    assert.equal("system" in gapExchange.detail, false);
-    assert.equal(
-      await reviewer.getByText("Sent context", { exact: true }).count(),
-      0,
-    );
-    await reviewer
-      .getByText(gapExchange.detail.response, { exact: true })
-      .waitFor();
-    await reviewer
-      .locator("[data-chat-drawer-panel] ol li")
-      .filter({
-        hasText: gapExchange.detail.points[0],
-      })
-      .waitFor();
-    assert.deepEqual(
-      (await state()).steps.find(({ id }) => id === "strongPoints").points,
-      [savedStrength],
-    );
-    assert.equal(await editor.textContent(), savedStrength.originalText);
     await openStage("weakPoints", "Weak Points");
     await checkPointStageControls("weakPoints", "Weak Points");
 
@@ -1113,7 +1062,7 @@ try {
     if (await button("Show prompt cards").isVisible())
       await button("Show prompt cards").click();
     assert.equal(await button("Retry response").count(), 0);
-    await button("Get feedback").click();
+    await button("Check my draft").click();
     await waitFor(
       async () => point(await state(), "weakPoints").status === "aiResponded",
       "no-change reply awaiting the reviewer",
@@ -1138,7 +1087,7 @@ try {
     );
     if (await button("Show prompt cards").isVisible())
       await button("Show prompt cards").click();
-    await button("Get feedback").click();
+    await button("Check my draft").click();
     await waitFor(
       async () => point(await state(), "weakPoints").status === "aiResponded",
       "feedback reopens finished Weak Points",
@@ -1280,7 +1229,6 @@ try {
     assert.ok(live.review.includes(rewrittenSummary));
     assert.ok(live.review.includes("The evaluation is useful."));
     assert.ok(live.review.includes("Human rationale for Overall Assessment."));
-    assert.ok(!live.review.includes("Discarded fixture suggestion"));
     assert.ok(!live.review.includes("The evaluation adds value."));
     assert.ok(
       live.trace.stages

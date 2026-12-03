@@ -359,11 +359,16 @@ it("tracks only a matching acknowledgement and retains it after the reply", asyn
   });
   let starting!: Promise<void>;
   await act(async () => {
-    starting = controller.startAgent("suggest", { provider: "codex" });
+    controller.setDiscussionText("What did the authors evaluate?");
+    starting = controller.startAgent("discuss", { provider: "codex" });
   });
   const requestId = controller.running!.requestId;
   const acknowledge = (requestId: string) =>
-    onRequest({ event, id: 1, payload: { requestId, task: "Find gaps" } });
+    onRequest({
+      event,
+      id: 1,
+      payload: { requestId, task: "What did the authors evaluate?" },
+    });
   act(() => acknowledge("other-request"));
   expect(controller.acceptedRequestId).toBeUndefined();
   act(() => acknowledge(requestId));
@@ -386,7 +391,8 @@ it("cancels during paper preparation without starting a provider request afterwa
   );
   let starting!: Promise<void>;
   await act(async () => {
-    starting = controller.startAgent("suggest", { provider: "codex" });
+    controller.setDiscussionText("What did the authors evaluate?");
+    starting = controller.startAgent("discuss", { provider: "codex" });
     for (let index = 0; index < 5; index++) await Promise.resolve();
   });
   await vi.waitFor(() =>
@@ -525,16 +531,16 @@ it("reads the saved reviewer instructions for every turn without sending author 
       },
     ]);
     vi.mocked(invoke).mockImplementation(async (command) =>
-      command === "reviewer_agent_start"
-        ? { workflow: null, result: { points: [] } }
-        : null,
+      command === "reviewer_agent_start" ? { workflow: null } : null,
     );
     await act(async () => {
-      await controller.startAgent("suggest", { provider: "codex" });
+      controller.setDiscussionText("What did the authors evaluate?");
+      await controller.startAgent("discuss", { provider: "codex" });
     });
     useSettingsStore.getState().setReviewerAgentPrompt("Review instructions B");
     await act(async () => {
-      await controller.startAgent("suggest", { provider: "codex" });
+      controller.setDiscussionText("What did the authors evaluate?");
+      await controller.startAgent("discuss", { provider: "codex" });
     });
     const requests = vi
       .mocked(invoke)

@@ -11,7 +11,7 @@ export type ReviewStep =
   | "review"
   | "trace";
 
-export type ReviewerPromptAction = "feedback" | "rewrite" | "suggest";
+export type ReviewerPromptAction = "feedback" | "rewrite";
 
 interface ReviewStageGuidance {
   id: ReviewStep;
@@ -22,7 +22,6 @@ interface ReviewStageGuidance {
   instructions: string;
   prompts: {
     id: string;
-    title: string;
     prompt: string;
     action: ReviewerPromptAction;
     icon: PromptIconName;

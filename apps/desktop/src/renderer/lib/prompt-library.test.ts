@@ -408,30 +408,36 @@ describe("release prompt library", () => {
   });
 
   it("keeps the Guided prompt order, stage membership, and saved preferences", () => {
-    const [feedback, rewrite, suggest] = DEFAULT_REVIEWER_PROMPTS;
+    const [feedback, rewrite] = DEFAULT_REVIEWER_PROMPTS;
     expect(DEFAULT_REVIEWER_PROMPTS.map(({ id }) => id)).toEqual([
       "reviewer.feedback",
       "reviewer.rewrite",
-      "reviewer.suggest",
     ]);
     const promptsFor = (stage: NonNullable<typeof feedback.stages>[number]) =>
       DEFAULT_REVIEWER_PROMPTS.filter(({ stages }) =>
         stages?.includes(stage),
       ).map(({ title }) => title);
-    const checkAndRewrite = ["Get feedback", "Suggest wording"];
-    for (const stage of ["summary", "feedback"] as const)
+    expect(feedback.description).toBe("Checks your text against the paper.");
+    expect(rewrite.description).toBe(
+      "Proposes wording that keeps your position and voice.",
+    );
+    const checkAndRewrite = ["Check my draft", "Suggest wording"];
+    for (const stage of [
+      "summary",
+      "strongPoints",
+      "weakPoints",
+      "questions",
+      "feedback",
+    ] as const)
       expect(promptsFor(stage)).toEqual(checkAndRewrite);
-    for (const stage of ["strongPoints", "weakPoints", "questions"] as const)
-      expect(promptsFor(stage)).toEqual([...checkAndRewrite, "Find gaps"]);
     for (const stage of ["assessment", "review"] as const)
       expect(promptsFor(stage)).toEqual([]);
     expect(
       resolvePromptCatalog("reviewer", [
         { id: "reviewer.retry", enabled: true },
         { id: "reviewer.summary.check", enabled: false },
-        { id: suggest.id, enabled: true },
         { id: rewrite.id, enabled: false },
       ]),
-    ).toEqual([suggest, { ...rewrite, enabled: false }, feedback]);
+    ).toEqual([{ ...rewrite, enabled: false }, feedback]);
   });
 });

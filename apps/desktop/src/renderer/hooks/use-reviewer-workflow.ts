@@ -25,7 +25,7 @@ import {
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
 
-type Operation = "critique" | "discuss" | "suggest";
+type Operation = "critique" | "discuss";
 export type ReviewerContext =
   | { kind: "reviewText"; label: string; file?: ReviewStep }
   | ({

@@ -2449,7 +2449,7 @@ mod tests {
         assert_eq!(summary["accepted"][0]["before"], "The method works.");
         assert!(summary["accepted"][0]["after"].as_array().unwrap().contains(&json!(["useful ", true])));
         assert_eq!(summary["declined"][0]["before"], "The method always generalizes.");
-        assert_eq!(summary["requests"][1], json!(["Suggest wording", 3]));
+        assert_eq!(summary["requests"], json!([["Check my draft", 0], ["Suggest wording", 3], ["Typed question", 0]]));
         assert_eq!(trace["record"].as_array().unwrap().len(), 5);
         assert!(trace["earlier"].is_string());
         let statement = trace["statement"].as_str().unwrap();

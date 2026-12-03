@@ -368,10 +368,7 @@ export function ReviewerWorkflowPanel({
       : proposal
         ? (point.proposedText ?? draft.text)
         : draft.text;
-  const ask = (
-    operation: "critique" | "discuss" | "suggest",
-    prompt?: LibraryPrompt,
-  ) => {
+  const ask = (operation: "critique" | "discuss", prompt?: LibraryPrompt) => {
     fail(controller, () =>
       controller.startAgent(operation, agent.selection, {
         promptText: prompt?.action === "rewrite" ? prompt.prompt : undefined,
@@ -492,22 +489,8 @@ export function ReviewerWorkflowPanel({
       contexts?: ReviewerContext[];
       droppedEvidence?: number;
       proposedText?: string | null;
-      points?: string[];
-      pointIds?: string[];
     };
     exchangeError = exchange.error;
-    // Earlier exchanges recorded the IDs of added suggestions. Split replies
-    // could also contain points, but only displayed them in the split preview.
-    const suggestedPoints =
-      exchange.pointIds?.length === 0 ? [] : (exchange.points ?? []);
-    const text = suggestedPoints.length
-      ? `${exchange.response}\n\n${suggestedPoints
-          .map(
-            (point, index) =>
-              `${index + 1}. ${point.trim().replace(/\n/g, "\n    ")}`,
-          )
-          .join("\n")}`
-      : exchange.response;
     items.push({
       id: `task-${exchange.requestId}`,
       role: "human",
@@ -517,7 +500,7 @@ export function ReviewerWorkflowPanel({
     items.push({
       id: `stream-${exchange.requestId}`,
       role: "assistant",
-      text,
+      text: exchange.response,
       referenceSources: exchange.error ? [] : (exchange.sources ?? []),
       after: (
         <>
@@ -605,8 +588,8 @@ export function ReviewerWorkflowPanel({
   );
   const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
     if (busy) return "Wait for the current action";
-    if (!agent.ready) return "Choose an available assistant";
-    if (prompt.action === "suggest") return undefined;
+    if (!agent.ready && (!promptOnly || documentText.trim()))
+      return "Choose an available assistant";
     if (
       !documentText.trim() ||
       (point && !isListedPoint(point) && !draft.dirty) ||
@@ -627,7 +610,6 @@ export function ReviewerWorkflowPanel({
     saveDrawer("half");
     if (prompt.action === "feedback") ask("critique", prompt);
     else if (prompt.action === "rewrite") ask("discuss", prompt);
-    else if (prompt.action === "suggest") ask("suggest", prompt);
   };
   const StageIcon = stageIcons[step?.id ?? "review"];
   const header = (
@@ -747,7 +729,9 @@ export function ReviewerWorkflowPanel({
               compactExpanded={promptOnly || showPrompts}
               collapsible={!promptOnly}
               controller={{
-                prompts,
+                prompts: promptOnly
+                  ? library.filter(({ action }) => action === "feedback")
+                  : prompts,
                 folded: !showPrompts,
                 pinned: promptsPinned,
                 setExpanded: setPromptsExpanded,

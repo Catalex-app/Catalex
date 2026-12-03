@@ -108,7 +108,6 @@ pub(crate) enum Provider {
 pub(crate) enum Operation {
     Critique,
     Discuss,
-    Suggest,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -199,7 +198,6 @@ pub(crate) struct AgentResponse {
     pub response: String,
     pub verdict: Verdict,
     pub proposed_text: Option<String>,
-    pub points: Vec<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,11 +213,10 @@ pub(crate) struct TurnResult {
 pub(crate) const GUIDED_ADDITION: &str = r#"You have no tools. Use only the supplied pages and copy passages and file paths exactly.
 Check the point, or the reviewer's message, against the paper: is it accurate, complete, overstated, or contradicted by evidence the reviewer has not addressed?
 Reply with one JSON object and nothing else:
-{"response":"…","verdict":"changesSuggested|noChanges|answer","proposedText":null,"points":[]}
+{"response":"…","verdict":"changesSuggested|noChanges|answer","proposedText":null}
 - response: your feedback. References go only here.
-- verdict: changesSuggested when you raise a concern, offer points or propose wording. noChanges when you checked and it holds: say in one or two sentences what you checked, with no references. answer for anything else.
-- proposedText: null unless the reviewer asks for wording. Then the complete replacement for that point, in their voice and position, with no commentary.
-- points: only when asked for missing points. Up to three for this stage, one or two sentences each, not repeating the reviewer. Empty is valid. They are suggestions and are not added to the review."#;
+- verdict: changesSuggested when you raise a concern or propose wording. noChanges when you checked and it holds: say in one or two sentences what you checked, with no references. answer for anything else.
+- proposedText: null unless the reviewer asks for wording. Then the complete replacement for that point, in their voice and position, with no commentary."#;
 
 fn system_prompt(request: &Request, step: Step) -> String {
     [
@@ -280,18 +277,6 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
                     .is_some_and(|m| m.role == Speaker::Human)
             {
                 return Err("Write a discussion reply before continuing".into());
-            }
-            step
-        }
-        Operation::Suggest => {
-            let step = request.step.ok_or("Choose a review step")?;
-            if !matches!(
-                step,
-                Step::StrongPoints | Step::WeakPoints | Step::Questions
-            ) {
-                return Err(
-                    "Find gaps is available for Strong Points, Weak Points, and Questions".into(),
-                );
             }
             step
         }
@@ -413,14 +398,9 @@ fn save_response(
     app: &ServiceContext,
     request: &Request,
     response: &AgentResponse,
-    started_revision: u64,
 ) -> Result<Option<Workflow>, String> {
     let current = reviewer_workflow::load(app)?;
-    if request.operation == Operation::Suggest && current.revision != started_revision {
-        return Err("The review changed while checking gaps; retry the check".into());
-    }
     let saved = request.point_id.as_ref()
-        .filter(|_| matches!(request.operation, Operation::Critique | Operation::Discuss))
         .map(|id| {
             let (_, point) = current.find_point(id)?;
             if Some(point.revision) != request.point_revision {
@@ -468,7 +448,6 @@ fn committed_point_text(point: &crate::reviewer_workflow::Point) -> Option<&str>
 
 fn task_message(request: &Request, workflow: &Workflow, step: Step) -> Result<String, String> {
     Ok(match request.operation {
-        Operation::Suggest => format!("Find gaps in my {} against the paper.", step.label()),
         Operation::Critique => format!("Check my {} against the paper.", step.label().to_lowercase()),
         Operation::Discuss if request.point_id.is_none() => {
             request.text.clone().ok_or("Enter a message")?
@@ -539,11 +518,6 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         .map(|event| {
             let detail = &event.detail;
             let mut turn = json!({"task":detail["task"],"response":detail["response"],"proposedText":detail["proposedText"],"error":detail["error"]});
-            if detail.get("pointIds").is_none()
-                && detail["points"].as_array().is_some_and(|points| !points.is_empty())
-            {
-                turn["points"] = detail["points"].clone();
-            }
             if let Some(contexts) = detail["contexts"].as_array() {
                 let selections = contexts.iter()
                     .filter(|context| matches!(context["kind"].as_str(), Some("reviewSelection" | "paperSelection")))
@@ -576,7 +550,7 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         "currentPoint": current, "existingPoints": committed,
         "paperFiles": paper_files});
     if request.operation == Operation::Discuss && point.is_none() {
-        prompt["responseInstructions"] = json!("Answer the reviewer at the stage level. Use verdict answer, proposedText null, and an empty points array. Cite the paper when relevant.");
+        prompt["responseInstructions"] = json!("Answer the reviewer at the stage level. Use verdict answer and proposedText null. Cite the paper when relevant.");
     }
     prompt["reviewerContexts"] = json!(request.contexts.iter().map(|context| {
         if context.kind == ContextKind::ReviewText {
@@ -797,11 +771,6 @@ fn parse_response(
             .proposed_text
             .as_ref()
             .is_some_and(|s| s.trim().is_empty() || s.len() > 200_000)
-        || response.points.len() > 200
-        || response
-            .points
-            .iter()
-            .any(|s| s.trim().is_empty() || s.len() > 200_000)
     {
         return Err("Provider returned invalid review text".into());
     }
@@ -811,7 +780,6 @@ fn parse_response(
     }
     if matches!(response.verdict, Verdict::NoChanges)
         && (response.proposed_text.is_some()
-            || !response.points.is_empty()
             || clean != response.response
             || !sources.is_empty())
     {
@@ -822,16 +790,9 @@ fn parse_response(
     }
     match request.operation {
         Operation::Discuss
-            if request.point_id.is_none()
-                && (response.proposed_text.is_some() || !response.points.is_empty()) =>
+            if request.point_id.is_none() && response.proposed_text.is_some() =>
         {
             return Err("Provider returned a proposal during stage discussion".into())
-        }
-        Operation::Critique | Operation::Discuss if !response.points.is_empty() => {
-            return Err("Provider returned unrelated points during point deliberation".into())
-        }
-        Operation::Suggest if response.points.len() > 3 || response.proposed_text.is_some() => {
-            return Err("Provider returned too many gap suggestions".into())
         }
         _ => {}
     }
@@ -1073,7 +1034,7 @@ pub(crate) async fn start(
         }
         verify_paper(&request)?;
         let (response, sources, dropped_evidence) = parse_response(response, &request)?;
-        save_response(&window.service, &request, &response, workflow.revision)?;
+        save_response(&window.service, &request, &response)?;
         Ok((response, sources, dropped_evidence))
     })();
     let current = reviewer_workflow::load(&window.service)?;
@@ -1092,7 +1053,6 @@ pub(crate) async fn start(
         "provider": request.provider, "selectedModel": request.model, "selectedModelLabel": request.model_label,
         "contexts": contexts,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
-        "points": outcome.as_ref().ok().map(|(response, _, _)| response.points.clone()).unwrap_or_default(),
     });
     if let Ok((_, _, dropped)) = &outcome {
         if *dropped > 0 {
@@ -1217,7 +1177,7 @@ mod tests {
     fn response() -> Value {
         json!({"response":format!("Mention the evaluation scope. {}", citation("paper.pdf", 1, EVALUATION)),
             "verdict":"changesSuggested",
-            "proposedText":"The paper proposes and evaluates a method on three datasets.","points":[]})
+            "proposedText":"The paper proposes and evaluates a method on three datasets."})
     }
 
     fn add_supporting_paper(request: &mut Request) {
@@ -1331,15 +1291,9 @@ mod tests {
             .contains("stage discussion"));
         answer["proposedText"] = Value::Null;
         answer["verdict"] = json!("answer");
-        answer["points"] = json!(["A proposed point"]);
-        assert!(parse_response(&answer.to_string(), &request)
-            .unwrap_err()
-            .contains("stage discussion"));
-        answer["points"] = json!([]);
         let (answer, ids, dropped) = parse_response(&answer.to_string(), &request).unwrap();
         assert_eq!(dropped, 0);
-        let updated =
-            save_response(&window.service, &request, &answer, workflow.revision).unwrap();
+        let updated = save_response(&window.service, &request, &answer).unwrap();
         assert!(updated.is_none());
         assert_eq!(ids.len(), 1);
 
@@ -1363,79 +1317,6 @@ mod tests {
             saved.steps[0].points[0].revision,
             workflow.steps[0].points[0].revision
         );
-    }
-
-    #[test]
-    fn assistance_follows_summary_text_even_when_the_target_is_viewable() {
-        let (_dir, window, mut request, workflow) = fixture();
-        let point_id = request.point_id.take().unwrap();
-        let action = Action::View { step: Step::WeakPoints };
-        let workflow = reviewer_workflow::update(&window.service, workflow.revision, action).unwrap();
-        request.operation = Operation::Suggest;
-        request.step = Some(Step::WeakPoints);
-        request.point_revision = None;
-        request.conversation_id = workflow.steps[2].selected_conversation_id.clone();
-        assert_eq!(validate_request(&request, &workflow).unwrap(), Step::WeakPoints);
-        let workflow = reviewer_workflow::update(
-            &window.service,
-            workflow.revision,
-            Action::EditPoint { point_id, text: String::new() },
-        )
-        .unwrap();
-        assert_eq!(workflow.viewing_step, Step::WeakPoints);
-        assert_eq!(validate_request(&request, &workflow).unwrap_err(), "Start Summary first");
-    }
-
-    #[test]
-    fn find_gaps_replies_do_not_create_points() {
-        let (_dir, window, mut request, mut workflow) = fixture();
-        let point_id = request.point_id.take().unwrap();
-        for action in [
-            Action::SubmitPoint {
-                point_id: point_id.clone(),
-            },
-            Action::RecordAgentResult {
-                offer_id: None,
-                point_revision: 1,
-                point_id: point_id.clone(),
-                response: "The summary is supported.".into(),
-                proposed_text: None,
-                verdict: Verdict::NoChanges,
-            },
-            Action::SetStageDone {
-                point_id,
-                done: true,
-            },
-            Action::View {
-                step: Step::WeakPoints,
-            },
-        ] {
-            workflow =
-                reviewer_workflow::update(&window.service, workflow.revision, action).unwrap();
-        }
-        request.operation = Operation::Suggest;
-        request.step = Some(Step::WeakPoints);
-        request.point_revision = None;
-        request.conversation_id = workflow.steps[2].selected_conversation_id.clone();
-        let step = validate_request(&request, &workflow).unwrap();
-        let (answer, _, _) = parse_response(
-            &json!({
-                "response":"Explain the effect of the datasets on generality.",
-                "verdict":"changesSuggested",
-                "proposedText":null,
-                "points":["The evaluation uses only three datasets."]
-            })
-            .to_string(),
-            &request,
-        )
-        .unwrap();
-        let saved =
-            save_response(&window.service, &request, &answer, workflow.revision).unwrap();
-        assert!(saved.is_none());
-        let loaded = reviewer_workflow::load(&window.service).unwrap();
-        assert!(loaded.steps[2].points.is_empty());
-        assert_eq!(loaded.viewing_step, step);
-        assert_eq!(loaded.revision, workflow.revision);
     }
 
     #[test]
@@ -1522,7 +1403,7 @@ mod tests {
         let (_dir, window, mut request, mut workflow) = fixture();
         workflow.steps[0].points[0].submitted_text =
             Some(workflow.steps[0].points[0].original_text.clone());
-        for operation in [Operation::Critique, Operation::Suggest] {
+        for operation in [Operation::Critique, Operation::Discuss] {
             request.operation = operation;
             request.text = Some("First point. Second point.".into());
             let prompt: Value =
@@ -1538,7 +1419,7 @@ mod tests {
                 request.paper_files[0].pages[0].text
             );
         }
-        let detail = json!({"requestId": request.request_id, "response": "Complete explanation.\nSecond paragraph.", "points": [], "error": "Invalid proposal"});
+        let detail = json!({"requestId": request.request_id, "response": "Complete explanation.\nSecond paragraph.", "error": "Invalid proposal"});
         reviewer_workflow::update(
             &window.service,
             workflow.revision,
@@ -1601,7 +1482,7 @@ mod tests {
             assert_eq!(prompt.matches(instruction).count(), 1);
         }
         assert!(prompt.contains(
-            "- verdict: changesSuggested when you raise a concern, offer points or propose wording."
+            "- verdict: changesSuggested when you raise a concern or propose wording."
         ));
         assert_eq!(prompt.matches("<ref file=").count(), 1);
     }
@@ -1657,7 +1538,7 @@ mod tests {
 
     #[test]
     fn drops_unmatched_citations_and_keeps_the_reply() {
-        let (_dir, window, mut request, workflow) = fixture();
+        let (_dir, window, mut request, _workflow) = fixture();
         add_supporting_paper(&mut request);
         let mut mixed = response();
         let original = mixed["response"].as_str().unwrap();
@@ -1673,8 +1554,7 @@ mod tests {
         assert_eq!(parsed.response, response()["response"]);
         assert!(parsed.proposed_text.is_none());
         assert_eq!(ids.len(), 1);
-        let saved =
-            save_response(&window.service, &request, &parsed, workflow.revision).unwrap();
+        let saved = save_response(&window.service, &request, &parsed).unwrap();
         assert_eq!(
             saved.unwrap().steps[0].points[0].ai_response,
             parsed.response
@@ -1785,11 +1665,10 @@ mod tests {
             "This is clear and consistent with the paper; I have no changes to suggest.",
             "This is a reasonable question that the paper does not answer.",
         ] {
-            let approved = json!({"response":agreement,"verdict":"noChanges","proposedText":null,"points":[]});
+            let approved = json!({"response":agreement,"verdict":"noChanges","proposedText":null});
             assert!(parse_response(&approved.to_string(), &request).is_ok());
             for (key, value) in [
                 ("proposedText", json!("A new draft.")),
-                ("points", json!(["An additional point."])),
                 ("response", json!(format!("Agreed. {}", citation("paper.pdf", 1, EVALUATION)))),
             ] {
                 let mut contradictory = approved.clone();
@@ -1837,11 +1716,6 @@ mod tests {
         assert!(!prompt.contains("UNSENT"));
         assert!(!prompt.contains("never-submitted"));
 
-        request.operation = Operation::Suggest;
-        request.point_id = None;
-        let prompt = build_prompt(&request, &workflow, Step::Summary).unwrap();
-        assert!(!prompt.contains("UNSENT"));
-
         request.operation = Operation::Critique;
         request.point_id = Some(workflow.steps[0].points[0].id.clone());
         let prompt = build_prompt(&request, &workflow, Step::Summary).unwrap();
@@ -1861,7 +1735,7 @@ mod tests {
     fn readable_stream_decodes_partial_json_without_exposing_protocol_fields() {
         let text = "A quote: \"clear\".\nEvidence supports café 🧪.";
         let raw = format!(
-            "{{\"response\":{},\"verdict\":\"answer\",\"points\":[]}}",
+            "{{\"response\":{},\"verdict\":\"answer\"}}",
             serde_json::to_string(text).unwrap()
         );
         let mut stream = ReviewTextStream::default();
@@ -1874,18 +1748,17 @@ mod tests {
         assert_eq!(rendered, text);
         assert!(!rendered.contains("verdict"));
         let mut reordered = ReviewTextStream::default();
-        let complete = json!({"points":[],"response":text,"verdict":"answer"}).to_string();
+        let complete = json!({"verdict":"answer","response":text}).to_string();
         assert_eq!(reordered.preview(&complete).unwrap(), text);
     }
 
     #[test]
     fn response_and_grounded_citation_survive_reload_without_invented_rectangles() {
-        let (_dir, window, request, workflow) = fixture();
+        let (_dir, window, request, _workflow) = fixture();
         let (response, ids, _) = parse_response(&response().to_string(), &request).unwrap();
         assert!(matches!(response.verdict, Verdict::ChangesSuggested));
         assert!(response.proposed_text.is_none());
-        let saved =
-            save_response(&window.service, &request, &response, workflow.revision).unwrap();
+        let saved = save_response(&window.service, &request, &response).unwrap();
         assert_eq!(ids.len(), 1);
         let saved = saved.unwrap();
         let point = saved
@@ -1932,8 +1805,7 @@ mod tests {
         );
 
         let (response, _, _) = parse_response(&response().to_string(), &request).unwrap();
-        let saved =
-            save_response(&window.service, &request, &response, workflow.revision).unwrap();
+        let saved = save_response(&window.service, &request, &response).unwrap();
         let saved = saved.unwrap();
         let (_, point) = saved.find_point(&point_id).unwrap();
         assert_eq!(point.original_text, "The paper proposes a method.");
@@ -1948,7 +1820,7 @@ mod tests {
         let (mut response, _, _) = parse_response(&response().to_string(), &request).unwrap();
         // A failure in final workflow validation rolls back the newly saved quote.
         response.response.clear();
-        assert!(save_response(&window.service, &request, &response, workflow.revision).is_err());
+        assert!(save_response(&window.service, &request, &response).is_err());
         response.response = "Grounded response".into();
         let changed = reviewer_workflow::update(
             &window.service,
@@ -1960,7 +1832,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            save_response(&window.service, &request, &response, workflow.revision)
+            save_response(&window.service, &request, &response)
                 .unwrap_err()
                 .contains("point changed")
         );

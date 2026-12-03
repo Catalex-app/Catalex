@@ -37,8 +37,6 @@ pub(super) enum Kind {
 #[serde(deny_unknown_fields)]
 struct Prompt {
     id: String,
-    #[serde(rename = "title")]
-    _title: String,
     #[serde(rename = "prompt")]
     _prompt: String,
     #[serde(rename = "action")]
@@ -52,7 +50,6 @@ struct Prompt {
 enum PromptAction {
     Feedback,
     Rewrite,
-    Suggest,
 }
 
 impl Guidance {

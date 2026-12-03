@@ -90,12 +90,11 @@ function renderFixtureOutputs(state: ReviewWorkflow) {
 // Browser-only IPC substitute. Native tests verify the production projection and export.
 function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
   const requests: TraceDisclosure["requests"] = [
-    ["Get feedback", 0],
+    ["Check my draft", 0],
     ["Suggest wording", 0],
-    ["Find gaps", 0],
     ["Typed question", 0],
   ];
-  const kinds = ["feedback", "rewrite", "suggest", "typed"];
+  const kinds = ["feedback", "rewrite", "typed"];
   const record: string[][] = [];
   const turns = new Map<string, ReviewWorkflow["events"][number]>();
   const models = new Set<string>();
@@ -140,7 +139,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       kind < 0 ||
       !detail.provider ||
       detail.selectedModel === undefined ||
-      (!detail.presetId && kind !== 3)
+      (!detail.presetId && detail.requestKind !== "typed")
     ) {
       earlier =
         "Some earlier exchanges were recorded without these details and are not counted.";
@@ -944,13 +943,10 @@ export function createReviewerWorkflowFixture({
       (item) => item.id === step,
     )!.reviewHeading;
     const task =
-      args.operation === "suggest"
-        ? `Find gaps in my ${heading} against the paper.`
-        : args.operation === "discuss"
-          ? (point?.discussion
-              .filter((message) => message.role === "human")
-              .pop()?.text ?? args.text)
-          : `Check my ${heading.toLowerCase()} against the paper.`;
+      args.operation === "discuss"
+        ? (point?.discussion.filter((message) => message.role === "human").pop()
+            ?.text ?? args.text)
+        : `Check my ${heading.toLowerCase()} against the paper.`;
     await emit("reviewer-agent-request", {
       requestId: args.requestId,
       task,
@@ -969,7 +965,6 @@ export function createReviewerWorkflowFixture({
         "The point is clear. Consider making the reasoning more specific.",
       verdict: "changesSuggested",
       proposedText: null as string | null,
-      points: [] as string[],
     };
     const sources: ReviewSource[] = [];
     const cite = (paper: ReviewPaper) => {
@@ -1013,19 +1008,12 @@ export function createReviewerWorkflowFixture({
           contexts,
           response: result.response,
           proposedText: result.proposedText,
-          points: result.points,
           sources,
           error: null,
         },
         args.pointId,
       );
-    if (args.operation === "suggest") {
-      result.response = "Two additional points may be worth considering.";
-      result.points = [
-        "Consider whether the evaluation supports the central claim.",
-        "Consider whether the results hold across all datasets.",
-      ];
-    } else if (stageDiscussion) {
+    if (stageDiscussion) {
       result.response =
         "The paper compares the method across several datasets.";
       result.verdict = "answer";

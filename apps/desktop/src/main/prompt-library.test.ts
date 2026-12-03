@@ -42,7 +42,7 @@ test("imports author order and toggles once, isolates modes, and retains concurr
   await Promise.all([
     store.request("author", { id: "improve-writing", enabled: false }),
     store.request("author", { id: "fix-issues", enabled: false }),
-    store.request("reviewer", { id: "reviewer.suggest", enabled: false }),
+    store.request("reviewer", { id: "reviewer.rewrite", enabled: false }),
   ]);
   const restarted = new PromptLibraryFiles(
     directory,
@@ -57,7 +57,7 @@ test("imports author order and toggles once, isolates modes, and retains concurr
   ).toEqual(["tighten-layout", "improve-writing", "fix-issues"]);
   const reviewer = await restarted.request("reviewer");
   expect(
-    reviewer.prompts.find((item) => item.id === "reviewer.suggest")?.enabled,
+    reviewer.prompts.find((item) => item.id === "reviewer.rewrite")?.enabled,
   ).toBe(false);
   expect(
     reviewer.prompts.every((item) => item.id.startsWith("reviewer.")),
@@ -86,7 +86,7 @@ test("keeps broken and newer files intact and rejects arbitrary paths and action
         { id: "reviewer.retry", enabled: true },
         {
           id: "reviewer.feedback",
-          action: "suggest",
+          action: "rewrite",
           stages: ["review"],
           enabled: false,
         },
@@ -97,7 +97,6 @@ test("keeps broken and newer files intact and rejects arbitrary paths and action
   expect(snapshot.prompts.map(({ id }) => id)).toEqual([
     "reviewer.feedback",
     "reviewer.rewrite",
-    "reviewer.suggest",
   ]);
   expect(snapshot.prompts[0]).toMatchObject({
     action: "feedback",

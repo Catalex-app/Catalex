@@ -29,6 +29,7 @@ export interface LibraryPrompt {
   id: string;
   title: string;
   prompt: string;
+  description?: string;
   availability: "always" | "selection" | "issues";
   enabled: boolean;
   stages?: ReviewPromptStage[];
@@ -299,6 +300,12 @@ for (const stage of REVIEW_GUIDANCE_STAGES) {
     } else {
       reviewerPrompts.set(prompt.id, {
         ...prompt,
+        title:
+          prompt.action === "feedback" ? "Check my draft" : "Suggest wording",
+        description:
+          prompt.action === "feedback"
+            ? "Checks your text against the paper."
+            : "Proposes wording that keeps your position and voice.",
         availability: "always",
         enabled: true,
         stages: [stage.id],

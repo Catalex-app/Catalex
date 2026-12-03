@@ -96,18 +96,20 @@ try {
       .getByRole("tablist", { name: "Instructions role" })
       .getByRole("tab", { name: "Reviewer", exact: true })
       .click();
-    await library.getByRole("switch", { name: "Enable Find gaps" }).click();
+    await library
+      .getByRole("switch", { name: "Enable Suggest wording" })
+      .click();
     await expect
       .poll(
         async () =>
           (await saved(main, "reviewer")).find(
-            (item) => item.id === "reviewer.suggest",
+            (item) => item.id === "reviewer.rewrite",
           )?.enabled,
       )
       .toBe(false);
     assert.deepEqual(await saved(main), expected);
     assert.equal(
-      reviewerBefore.find((item) => item.id === "reviewer.suggest").enabled,
+      reviewerBefore.find((item) => item.id === "reviewer.rewrite").enabled,
       true,
     );
     for (const mode of ["author", "reviewer"]) {
@@ -130,7 +132,7 @@ try {
     await expect.poll(() => saved(main)).toEqual(expected);
     assert.equal(
       (await saved(main, "reviewer")).find(
-        (item) => item.id === "reviewer.suggest",
+        (item) => item.id === "reviewer.rewrite",
       ).enabled,
       false,
     );
@@ -175,18 +177,20 @@ try {
       .getByRole("tablist", { name: "Instructions role" })
       .getByRole("tab", { name: "Reviewer", exact: true })
       .click();
-    await library.getByRole("switch", { name: "Enable Find gaps" }).click();
+    await library
+      .getByRole("switch", { name: "Enable Suggest wording" })
+      .click();
     await expect
       .poll(
         async () =>
           (await saved(main, "reviewer")).find(
-            (item) => item.id === "reviewer.suggest",
+            (item) => item.id === "reviewer.rewrite",
           )?.enabled,
       )
       .toBe(false);
     assert.deepEqual(await saved(main), expected);
     assert.equal(
-      reviewerBefore.find((item) => item.id === "reviewer.suggest").enabled,
+      reviewerBefore.find((item) => item.id === "reviewer.rewrite").enabled,
       true,
     );
     for (const mode of ["author", "reviewer"]) {
@@ -208,7 +212,7 @@ try {
     await expect.poll(() => saved(main)).toEqual(expected);
     assert.equal(
       (await saved(main, "reviewer")).find(
-        (item) => item.id === "reviewer.suggest",
+        (item) => item.id === "reviewer.rewrite",
       ).enabled,
       false,
     );
