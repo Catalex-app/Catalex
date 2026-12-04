@@ -64,13 +64,14 @@ beforeEach(async () => {
     structuredClone(saved),
   );
   vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
-    const step = saved.steps.find((item) => item.id === saved.viewingStep)!;
+    const targetStage = "step" in action ? action.step : saved.viewingStep;
+    const step = saved.steps.find((item) => item.id === targetStage)!;
     if (action.type === "newConversation") {
       const conversations = (step.conversations ??= []);
       const id = `chat-${conversations.length + 1}`;
       conversations.push({
         id,
-        title: `Summary chat ${conversations.length + 1}`,
+        title: `Chat ${conversations.length + 1}`,
         createdAt: new Date().toISOString(),
         draft: "",
       });
@@ -81,6 +82,15 @@ beforeEach(async () => {
       step.conversations!.find(
         (chat) => chat.id === action.conversationId,
       )!.draft = action.text;
+    }
+    if (
+      action.type === "view" ||
+      ((action.type === "newConversation" ||
+        action.type === "selectConversation") &&
+        action.openStage)
+    ) {
+      saved.viewingStep = action.step;
+      saved.viewingPointId = null;
     }
     saved.revision++;
     return structuredClone(saved);
@@ -677,4 +687,40 @@ it("restores each conversation draft without replacing the editor document", asy
   expect(
     saved.steps.find((step) => step.id === "summary")!.points,
   ).toHaveLength(0);
+});
+
+it("opens a sidebar conversation with one workflow write", async () => {
+  const initialDocument = controller.documentKey;
+  await act(async () => {
+    await controller.newConversation("freeDiscussion");
+  });
+  expect(updateReviewWorkflow).toHaveBeenCalledExactlyOnceWith(0, {
+    type: "newConversation",
+    step: "freeDiscussion",
+    openStage: true,
+  });
+  expect(controller.workflow?.viewingStep).toBe("freeDiscussion");
+  expect(controller.documentKey).not.toBe(initialDocument);
+  const firstConversation = controller.activeConversation!.id;
+
+  await act(async () => {
+    await controller.newConversation();
+    await controller.navigate("summary");
+  });
+  vi.mocked(updateReviewWorkflow).mockClear();
+  const previousRevision = saved.revision;
+  await act(async () => {
+    await controller.selectConversation(firstConversation, "freeDiscussion");
+  });
+  expect(updateReviewWorkflow).toHaveBeenCalledExactlyOnceWith(
+    previousRevision,
+    {
+      type: "selectConversation",
+      step: "freeDiscussion",
+      conversationId: firstConversation,
+      openStage: true,
+    },
+  );
+  expect(controller.workflow?.viewingStep).toBe("freeDiscussion");
+  expect(controller.activeConversation?.id).toBe(firstConversation);
 });

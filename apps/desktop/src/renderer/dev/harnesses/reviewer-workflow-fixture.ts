@@ -690,6 +690,14 @@ export function createReviewerWorkflowFixture({
     if (!state.steps.find((item) => item.id === step)?.conversations?.length)
       newConversation(step);
   };
+  const viewStage = (step: ReviewStep) => {
+    state.viewingStep = step;
+    if (state.steps.some(({ id }) => id === step && id !== "summary"))
+      ensureConversation(step);
+    state.viewingPointId =
+      state.steps.find(({ id }) => id === step)?.points.find(isListedPoint)
+        ?.id ?? null;
+  };
   const update = (expectedRevision: number, action: ReviewAction) => {
     if (state.revision !== expectedRevision)
       throw new Error(
@@ -701,11 +709,15 @@ export function createReviewerWorkflowFixture({
     switch (action.type) {
       case "newConversation":
         newConversation(action.step);
+        if (action.openStage && state.viewingStep !== action.step)
+          viewStage(action.step);
         break;
       case "selectConversation":
         state.steps.find(
           (item) => item.id === action.step,
         )!.selectedConversationId = action.conversationId;
+        if (action.openStage && state.viewingStep !== action.step)
+          viewStage(action.step);
         break;
       case "setConversationDraft":
         state.steps
@@ -762,18 +774,9 @@ export function createReviewerWorkflowFixture({
       case "setDiscussionDraft":
         find(action.pointId).discussionDraft = action.text;
         break;
-      case "view": {
-        state.viewingStep = action.step;
-        if (
-          state.steps.some(({ id }) => id === action.step && id !== "summary")
-        )
-          ensureConversation(action.step);
-        state.viewingPointId =
-          state.steps
-            .find((step) => step.id === action.step)
-            ?.points.find(isListedPoint)?.id ?? null;
+      case "view":
+        viewStage(action.step);
         break;
-      }
       case "addPoint":
         add(action.step, action.text);
         break;

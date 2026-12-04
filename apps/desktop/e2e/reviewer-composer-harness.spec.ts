@@ -40,12 +40,20 @@ for (const theme of ["light", "dark"]) {
     await expect(nav.getByRole("button").first()).toHaveText("Free discussion");
     await expect(free).not.toHaveAttribute("aria-description");
     await expect(summary).toHaveAttribute("aria-current", "step");
-    await expect(free).toHaveAttribute("aria-expanded", "true");
-    const disclosure = free.locator("[data-sidebar-row-icon]");
-    await expect(disclosure).toHaveCount(1);
+    const disclosure = row("Toggle Free discussion chats");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(disclosure.locator(".lucide-chevron-down")).toBeVisible();
+    await free.focus();
+    await page.keyboard.press("Tab");
+    await expect(disclosure).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(firstChat).toHaveCount(0);
+    await page.keyboard.press("Space");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect(summary).toHaveAttribute("aria-current", "step");
     await disclosure.click();
-    await expect(free).toHaveAttribute("aria-expanded", "false");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await expect(disclosure.locator(".lucide-chevron-right")).toBeVisible();
     await expect(firstChat).toHaveCount(0);
     await expect(row("Strong Points")).toHaveAttribute(
@@ -61,6 +69,8 @@ for (const theme of ["light", "dark"]) {
     await page.keyboard.press("Shift+Tab");
     await expect(newChat).toBeFocused();
     await page.keyboard.press("Shift+Tab");
+    await expect(disclosure).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
     await expect(free).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(free).toHaveAttribute("aria-current", "step");
@@ -72,7 +82,7 @@ for (const theme of ["light", "dark"]) {
     const pane = page.locator('[data-review-step="freeDiscussion"]');
     const composer = pane.getByRole("textbox", { name: "Review message" });
     await expect(composer).toBeEditable();
-    await expect(free).toHaveAttribute("aria-expanded", "true");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(newChat).toBeVisible();
     await expect(pane.getByRole("button", { name: "New chat" })).toHaveCount(0);
     await expect(pane.getByText("Check my draft", { exact: true })).toHaveCount(
@@ -106,7 +116,7 @@ for (const theme of ["light", "dark"]) {
         review.evaluate((section) => {
           const bounds = section.getBoundingClientRect();
           const leading = section.querySelector(
-            "nav [aria-expanded] [data-sidebar-row-icon] svg",
+            "nav [data-review-discussion-toggle] svg",
           )!;
           const inset = leading.getBoundingClientRect().left - bounds.left;
           const trailing = [
@@ -130,17 +140,22 @@ for (const theme of ["light", "dark"]) {
       .toBeLessThanOrEqual(0.5);
     await summary.click();
     await expect(firstChat).not.toHaveAttribute("aria-current", "true");
+    await disclosure.press("Enter");
+    await expect(firstChat).toHaveCount(0);
+    await disclosure.press("Space");
+    await expect(firstChat).toBeVisible();
+    await expect(summary).toHaveAttribute("aria-current", "step");
     await newChat.click();
     await expect(free).toHaveAttribute("aria-current", "step");
     await expect(secondChat).toHaveAttribute("aria-current", "true");
     await expect(pane.getByText(question, { exact: true })).toHaveCount(0);
     await disclosure.click();
-    await expect(free).toHaveAttribute("aria-expanded", "false");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await expect(firstChat).toHaveCount(0);
     await summary.click();
-    await expect(free).toHaveAttribute("aria-expanded", "false");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await free.click();
-    await expect(free).toHaveAttribute("aria-expanded", "true");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(secondChat).toHaveAttribute("aria-current", "true");
     await newChat.focus();
     await page.keyboard.press("Tab");
@@ -463,6 +478,40 @@ async function viewReviewedPdf(page: Page, file: string) {
   await page.getByRole("option").filter({ hasText: file }).click();
   await expect(viewed).toContainText(file);
 }
+
+test("Guided file arrows skip an unavailable PDF in both directions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace");
+  const viewed = page.getByRole("combobox", { name: "Viewed file" });
+  await expect(viewed).toContainText("paper.pdf");
+  await addReviewedPdf(page, "supplement.pdf");
+  await addReviewedPdf(page, "proofs.pdf");
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    useDocumentStore.setState(
+      (state: ReturnType<typeof useDocumentStore.getState>) => ({
+        files: state.files.filter(
+          (file) => file.relativePath !== "supplement.pdf",
+        ),
+      }),
+    );
+  });
+
+  const next = page.getByRole("button", { name: "Next file", exact: true });
+  const previous = page.getByRole("button", {
+    name: "Previous file",
+    exact: true,
+  });
+  await next.click();
+  await expect(viewed).toContainText("proofs.pdf");
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(viewed).toContainText("paper.pdf");
+  await expect(previous).toBeDisabled();
+});
 
 for (const theme of ["light", "dark"]) {
   test(`Guided header arrows follow saved files and Review stages in ${theme}`, async ({
@@ -1239,6 +1288,9 @@ test("Guided stages stay enabled during pending updates", async ({ page }) => {
   await expectEnabled();
   await row("Questions").click();
   navigation.release();
+  await expect(row("Strong Points")).toHaveAttribute("aria-current", "step");
+  await expect(row("Questions")).not.toHaveAttribute("aria-current", "step");
+  await row("Questions").click();
   await expect(row("Questions")).toHaveAttribute("aria-current", "step");
   await expect(chip).toHaveText("Done");
 

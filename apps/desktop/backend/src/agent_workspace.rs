@@ -120,7 +120,6 @@ pub struct AgentWorkspaceApplyResult {
 pub struct AgentWorkspacePreview {
     session: AgentWorkspaceSession,
     changes: Vec<AgentWorkspaceChange>,
-    protected_paths: Vec<String>,
     conflicts: Vec<AgentWorkspaceConflict>,
     source_revision: String,
     project_revision: String,
@@ -370,7 +369,6 @@ fn preview_workspace(
     Ok(AgentWorkspacePreview {
         session,
         changes,
-        protected_paths: Vec::new(),
         conflicts,
         source_revision: revision,
         project_revision,

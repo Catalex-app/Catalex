@@ -311,10 +311,14 @@ pub(crate) enum Verdict {
 pub(crate) enum Action {
     NewConversation {
         step: Step,
+        #[serde(default)]
+        open_stage: bool,
     },
     SelectConversation {
         step: Step,
         conversation_id: String,
+        #[serde(default)]
+        open_stage: bool,
     },
     SetConversationDraft {
         step: Step,
@@ -579,10 +583,15 @@ pub(crate) fn update(
 }
 
 pub(crate) fn record_free_discussion(app: &ServiceContext, detail: Value) -> Result<Workflow, String> {
+    // Append to the latest revision under the workflow lock, preserving human edits.
     update_saved(
         app,
         None,
-        Action::RecordExchange { step: Step::FreeDiscussion, point_id: None, detail },
+        Action::RecordExchange {
+            step: Step::FreeDiscussion,
+            point_id: None,
+            detail,
+        },
     )
 }
 
@@ -595,8 +604,10 @@ fn update_saved(
         .lock()
         .map_err(|_| "HAD workflow lock is poisoned")?;
     let (path, mut workflow) = load_saved(app)?;
-    if expected_revision.is_some_and(|revision| workflow.revision != revision) {
-        return Err("The review changed; reload it before saving your changes".into());
+    if let Some(expected) = expected_revision {
+        if workflow.revision != expected {
+            return Err("The review changed; reload it before saving your changes".into());
+        }
     }
     workflow.apply(action)?;
     workflow.revision = workflow
@@ -1085,16 +1096,42 @@ impl Workflow {
         Ok(())
     }
 
+    fn view_stage(&mut self, step: Step) -> Result<(), String> {
+        if step != Step::Summary
+            && !matches!(step, Step::Review | Step::Trace)
+            && self.reachable(step).is_ok()
+            && self.step(step)?.conversations.is_empty()
+        {
+            self.new_conversation(step)?;
+        }
+        self.viewing_step = step;
+        self.viewing_point_id = self
+            .step(step)
+            .ok()
+            .and_then(StepData::active_point)
+            .map(|point| point.id.clone());
+        Ok(())
+    }
+
     fn apply(&mut self, action: Action) -> Result<(), String> {
         match action {
-            Action::NewConversation { step } => self.new_conversation(step)?,
+            Action::NewConversation { step, open_stage } => {
+                self.new_conversation(step)?;
+                if open_stage && self.viewing_step != step {
+                    self.view_stage(step)?;
+                }
+            }
             Action::SelectConversation {
                 step,
                 conversation_id,
+                open_stage,
             } => {
                 self.reachable(step)?;
                 self.conversation(step, &conversation_id)?;
                 self.step_mut(step)?.selected_conversation_id = Some(conversation_id);
+                if open_stage && self.viewing_step != step {
+                    self.view_stage(step)?;
+                }
             }
             Action::SetConversationDraft {
                 step,
@@ -1150,21 +1187,7 @@ impl Workflow {
                     .active_point()
                     .map(|point| point.id.clone());
             }
-            Action::View { step } => {
-                if step != Step::Summary
-                    && !matches!(step, Step::Review | Step::Trace)
-                    && self.reachable(step).is_ok()
-                    && self.step(step)?.conversations.is_empty()
-                {
-                    self.new_conversation(step)?;
-                }
-                self.viewing_step = step;
-                self.viewing_point_id = self
-                    .step(step)
-                    .ok()
-                    .and_then(StepData::active_point)
-                    .map(|point| point.id.clone());
-            }
+            Action::View { step } => self.view_stage(step)?,
             Action::AddPoint { step, text } => self.add_point(step, text)?,
             Action::EditPoint {
                 point_id,
@@ -1706,6 +1729,7 @@ mod tests {
             &mut state,
             Action::NewConversation {
                 step: Step::Summary,
+                open_stage: false,
             },
         );
         let second = state.step(Step::Summary).unwrap().selected_conversation_id.clone().unwrap();
@@ -1725,6 +1749,7 @@ mod tests {
             Action::SelectConversation {
                 step: Step::Summary,
                 conversation_id: first.clone(),
+                open_stage: false,
             },
         );
         assert_eq!(
@@ -1754,8 +1779,9 @@ mod tests {
             state.revision,
             Action::SelectConversation {
                 step: Step::StrongPoints,
-                conversation_id: first.clone()
-            }
+                conversation_id: first.clone(),
+                open_stage: false,
+            },
         )
         .is_err());
         apply(
@@ -1772,6 +1798,81 @@ mod tests {
         assert_eq!(
             serde_json::to_value(state.find_point(&point_id).unwrap().1).unwrap(),
             before
+        );
+    }
+
+    #[test]
+    fn sidebar_conversation_creation_and_selection_save_the_stage_in_one_revision() {
+        let (_temp, app) = fixture();
+        let initial = load(&app).unwrap();
+        let step = Step::FreeDiscussion;
+        let initial_count = initial.step(step).unwrap().conversations.len();
+
+        let created = update(
+            &app,
+            initial.revision,
+            Action::NewConversation {
+                step,
+                open_stage: true,
+            },
+        )
+        .unwrap();
+        let saved = load(&app).unwrap();
+        assert_eq!(saved.revision, initial.revision + 1);
+        assert_eq!(saved.viewing_step, step);
+        assert_eq!(saved.viewing_point_id, None);
+        let first = saved
+            .step(step)
+            .unwrap()
+            .selected_conversation_id
+            .clone()
+            .unwrap();
+        assert_eq!(
+            saved.step(step).unwrap().conversations.len(),
+            initial_count + 1
+        );
+
+        let other = update(
+            &app,
+            created.revision,
+            Action::NewConversation {
+                step,
+                open_stage: false,
+            },
+        )
+        .unwrap();
+        let summary = update(
+            &app,
+            other.revision,
+            Action::View {
+                step: Step::Summary,
+            },
+        )
+        .unwrap();
+        update(
+            &app,
+            summary.revision,
+            Action::SelectConversation {
+                step,
+                conversation_id: first.clone(),
+                open_stage: true,
+            },
+        )
+        .unwrap();
+        let saved = load(&app).unwrap();
+        assert_eq!(saved.revision, summary.revision + 1);
+        assert_eq!(saved.viewing_step, step);
+        assert_eq!(
+            saved
+                .step(step)
+                .unwrap()
+                .selected_conversation_id
+                .as_deref(),
+            Some(first.as_str())
+        );
+        assert_eq!(
+            saved.step(step).unwrap().conversations.len(),
+            initial_count + 2
         );
     }
 
@@ -1823,7 +1924,7 @@ mod tests {
                 }
             )
             .is_err());
-            assert!(update(&app, state.revision, Action::NewConversation { step }).is_err());
+            assert!(update(&app, state.revision, Action::NewConversation { step, open_stage: false }).is_err());
         }
         assert!(update(
             &app,

@@ -95,7 +95,7 @@ import { useReviewerWorkflow } from "@/hooks/use-reviewer-workflow";
 import {
   ReviewerWorkflowNavigation,
   ReviewerWorkflowPanel,
-  reviewerArrows,
+  reviewerArrow,
 } from "@/components/reviewer-workflow";
 import {
   PdfPreview,
@@ -829,9 +829,12 @@ export function ReviewerProjectScreen({
   }, [context?.projectRoot, viewing]);
 
   const pdfs = files.filter((file) => file.type === "pdf");
+  const openableReviewFiles = reviewPaths.map((path) =>
+    files.find((file) => file.relativePath === path),
+  );
   const reviewFiles = reviewPaths.map(
-    (path) =>
-      files.find((item) => item.relativePath === path) ?? {
+    (path, index) =>
+      openableReviewFiles[index] ?? {
         id: path,
         name: path,
         relativePath: path,
@@ -840,10 +843,14 @@ export function ReviewerProjectScreen({
       },
   );
   const fileIndex = reviewPaths.indexOf(viewing);
-  const fileArrows = reviewerArrows("file", (offset) => {
-    const file = reviewFiles[fileIndex + offset];
-    return file && (() => openFile(file.id));
-  });
+  const hasCurrentFile = fileIndex >= 0;
+  const previousFile = hasCurrentFile
+    ? openableReviewFiles.slice(0, fileIndex).reverse().find(Boolean)
+    : undefined;
+  const nextFiles = hasCurrentFile
+    ? openableReviewFiles.slice(fileIndex + 1)
+    : openableReviewFiles;
+  const nextFile = nextFiles.find(Boolean);
   const writeFiles = files.filter(
     (file) => !reviewPaths.includes(file.relativePath),
   );
@@ -890,7 +897,10 @@ export function ReviewerProjectScreen({
       finishLayoutMotion();
     } else if (modeMotion === "panels" && showRead && showReview) {
       const from = group.getLayout();
-      layoutMotion.animate(from, [from[0], from[2], from[1]]);
+      const [paperWidth, freeformWidth, guidedWidth] = from;
+      // Keep the Paper width fixed while the two writing panels trade space.
+      const to = [paperWidth, guidedWidth, freeformWidth];
+      layoutMotion.animate(from, to);
     } else {
       layoutMotion.animate(group.getLayout(), layoutTarget);
     }
@@ -1118,7 +1128,12 @@ export function ReviewerProjectScreen({
                 }}
                 inert={!visible}
               >
-                {stepFiles && fileArrows[0]}
+                {stepFiles &&
+                  reviewerArrow(
+                    "previous",
+                    "Previous file",
+                    previousFile && (() => openFile(previousFile.id)),
+                  )}
                 {index === 2 ? (
                   <div className="flex min-w-0 max-w-full items-center">
                     {reviewHeader}
@@ -1151,7 +1166,12 @@ export function ReviewerProjectScreen({
                     onSelect={openFile}
                   />
                 )}
-                {stepFiles && fileArrows[1]}
+                {stepFiles &&
+                  reviewerArrow(
+                    "next",
+                    "Next file",
+                    nextFile && (() => openFile(nextFile.id)),
+                  )}
               </div>
             );
           })}

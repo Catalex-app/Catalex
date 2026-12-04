@@ -1140,15 +1140,45 @@ pub async fn run() -> Result<(), String> {
                         Err(error) => return Err(error.to_string()),
                     }
                 }
-                if matches!(command, "execute_claude_code" | "resume_claude_code" | "continue_claude_code"
-                    | "execute_codex_code" | "resume_codex_code" | "reconnect_codex_session"
-                    | "execute_pi_code" | "resume_pi_code" | "execute_antigravity_code" | "resume_antigravity_code"
-                    | "compact_claude_session" | "compact_codex_session" | "compact_pi_session"
-                    | "prepare_agent_workspace" | "resume_agent_workspace" | "preview_agent_workspace"
-                    | "apply_agent_workspace" | "reconcile_agent_workspace" | "discard_agent_workspace"
-                    | "inspect_paused_workspace" | "set_agent_workspace_backup" | "agent_workspace_source_changed"
-                    | "list_agent_workspaces" | "list_shared_sessions" | "shared_session_metadata"
-                    | "load_shared_session" | "save_shared_session" | "set_shared_session_archived") {
+                let provider_turn = matches!(
+                    command,
+                    "execute_claude_code"
+                        | "resume_claude_code"
+                        | "continue_claude_code"
+                        | "execute_codex_code"
+                        | "resume_codex_code"
+                        | "reconnect_codex_session"
+                        | "execute_pi_code"
+                        | "resume_pi_code"
+                        | "execute_antigravity_code"
+                        | "resume_antigravity_code"
+                );
+                let compaction = matches!(
+                    command,
+                    "compact_claude_session" | "compact_codex_session" | "compact_pi_session"
+                );
+                let agent_workspace = matches!(
+                    command,
+                    "prepare_agent_workspace"
+                        | "resume_agent_workspace"
+                        | "preview_agent_workspace"
+                        | "apply_agent_workspace"
+                        | "reconcile_agent_workspace"
+                        | "discard_agent_workspace"
+                        | "inspect_paused_workspace"
+                        | "set_agent_workspace_backup"
+                        | "agent_workspace_source_changed"
+                        | "list_agent_workspaces"
+                );
+                let session_storage = matches!(
+                    command,
+                    "list_shared_sessions"
+                        | "shared_session_metadata"
+                        | "load_shared_session"
+                        | "save_shared_session"
+                        | "set_shared_session_archived"
+                );
+                if provider_turn || compaction || agent_workspace || session_storage {
                     return Err("This action is unavailable in Reviewer mode".into());
                 }
                 Ok(())

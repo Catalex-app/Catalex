@@ -643,14 +643,7 @@ export const useAgentReviewQueueStore = create<{
             return;
           }
           const autoApply =
-            head.session.mode === "edit" &&
-            !head.refinementRound &&
-            !preview.changes.some((change) =>
-              [change.filePath, change.oldFilePath, change.newFilePath].some(
-                (path) =>
-                  path !== null && preview.protectedPaths?.includes(path),
-              ),
-            );
+            head.session.mode === "edit" && !head.refinementRound;
           if (preview.changes.length === 0 && head.session.dirtyBuffers?.length)
             throw new Error(
               "This recovered draft contains unsaved editor text. Its sandbox has been retained; copy the text before discarding it.",

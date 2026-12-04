@@ -103,7 +103,6 @@ export interface AgentWorkspaceApplyResult {
 }
 
 export interface AgentWorkspacePreview extends AgentWorkspaceReconciliation {
-  protectedPaths?: string[];
   conflicts: AgentWorkspaceConflict[];
   sourceRevision: string;
   projectRevision?: string;

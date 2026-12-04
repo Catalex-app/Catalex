@@ -57,6 +57,8 @@
 
 :root {
   --sidebar-inset: 8px;
+  /* A centered 12px icon leaves 4px inside a 20px action button. */
+  --sidebar-action-overhang: 4px;
   --segmented-control-outline: color-mix(in oklab, var(--border) 70%, transparent);
   --radius: 0.625rem;
   /* Electron also uses this token for the native window background. */
@@ -310,7 +312,34 @@ html.solar-mode body::after {
   inset-block: var(--button-group-separator-inset, 8px);
 }
 
+.sidebar-overlay-action-space {
+  padding-right: calc(var(--sidebar-inset) + 20px);
+}
+
 @layer components {
+  .sidebar-overlay-action {
+    right: calc(var(--sidebar-inset) - var(--sidebar-action-overhang));
+  }
+
+  [data-sidebar-row] > .sidebar-action:last-child {
+    margin-right: calc(-1 * var(--sidebar-action-overhang));
+  }
+
+  .sidebar-session-restore {
+    @apply size-6;
+    /* A centered 14px icon leaves 5px inside the 24px restore button. */
+    --sidebar-action-overhang: 5px;
+  }
+
+  .sidebar-zotero-actions {
+    /* A centered 12px icon has 2px of padding in each 16px button. */
+    --sidebar-action-overhang: 2px;
+  }
+
+  [data-review-discussion-row]:has(> [data-review-discussion-toggle]:hover) > [data-sidebar-row] {
+    @apply bg-sidebar-accent/50;
+  }
+
   /* Half-mode tabs touch; outlined tabs supply their own edge separation. */
   [data-chat-tab-dividers] [data-chat-tab-strip] > [data-chat-tab] + [data-chat-tab]::before,
   [data-chat-tab-dividers] > [data-new-chat-tab]::before {

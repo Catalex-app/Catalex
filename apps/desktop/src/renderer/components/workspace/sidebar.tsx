@@ -33,7 +33,6 @@ import {
   SidebarRow,
   SidebarRowIcon,
   SidebarTreeGuide,
-  SIDEBAR_ACTION_EDGE,
   SIDEBAR_OVERLAY_ACTION_SPACE,
 } from "./sidebar-layout";
 import {
@@ -2956,7 +2955,6 @@ function FileTreeNode({
                 <div
                   className={cn(
                     "absolute top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100",
-                    SIDEBAR_ACTION_EDGE,
                     folderAddMenuOpen && "opacity-100",
                   )}
                   onClick={(event) => event.stopPropagation()}

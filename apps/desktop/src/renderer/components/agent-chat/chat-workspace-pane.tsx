@@ -35,9 +35,14 @@ import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 
+export type ChatReadinessTitle = {
+  label: string;
+  tone: "ready" | "pending" | "error";
+};
+
 type ChatWorkspacePaneProps = {
   controller?: ChatDrawerController;
-  controlledStatus?: "ready" | "checking" | "error";
+  controlledTitle?: ChatReadinessTitle;
   expansion?: WorkspacePanelExpansion;
   displayControl?: ReactNode;
   header?: ReactNode;
@@ -68,7 +73,7 @@ export function ChatWorkspacePane({
   acceptPendingAttachments = true,
   searchAvailable = true,
   controller,
-  controlledStatus,
+  controlledTitle,
 }: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
@@ -91,7 +96,7 @@ export function ChatWorkspacePane({
       lastCommunicationDetails(s.tabs.find((tab) => tab.id === s.activeTabId)),
     ),
   );
-  const provider = controller ? undefined : lastExchange?.provider;
+  const provider = lastExchange?.provider;
   const selectedProvider = useAgentChatStore((s) => s.selectedProvider);
   // Read existing setup state only. Rendering this label never starts a check.
   const claudeStatus = useClaudeSetupStore((s) =>
@@ -111,19 +116,27 @@ export function ChatWorkspacePane({
   );
   const authorStatus =
     claudeStatus ?? codexStatus ?? piStatus ?? antigravityStatus;
-  const setupStatus = controlledStatus ?? authorStatus;
-  const readiness =
-    setupStatus === "checking"
+  const authorReadinessLabel =
+    authorStatus === "checking"
       ? "Checking agent…"
-      : setupStatus === "not-authenticated"
+      : authorStatus === "not-authenticated"
         ? "Sign-in required"
-        : setupStatus === "disabled" ||
-            setupStatus === "not-installed" ||
-            setupStatus === "missing-git"
+        : authorStatus === "disabled" ||
+            authorStatus === "not-installed" ||
+            authorStatus === "missing-git"
           ? "Setup required"
-          : setupStatus === "error"
+          : authorStatus === "error"
             ? "Agent unavailable"
             : "Ready";
+  const readiness: ChatReadinessTitle = controlledTitle ?? {
+    label: authorReadinessLabel,
+    tone:
+      authorReadinessLabel === "Ready"
+        ? "ready"
+        : authorStatus === "error"
+          ? "error"
+          : "pending",
+  };
   const model = lastExchange?.model
     ? provider === "claude"
       ? formatClaudeModelName(lastExchange.model)
@@ -144,13 +157,13 @@ export function ChatWorkspacePane({
   ]
     .filter(Boolean)
     .join(" · ");
-  const titleTransitionKey = JSON.stringify([
-    provider,
-    model,
-    lastExchange?.effort,
-    provider ? undefined : readiness,
-  ]);
-  const title = provider ? (
+  const showAuthorExchange = !controlledTitle && !!provider;
+  const titleTransitionKey = JSON.stringify(
+    showAuthorExchange
+      ? [provider, model, lastExchange?.effort]
+      : [readiness.label, readiness.tone],
+  );
+  const title = showAuthorExchange ? (
     <span className="flex min-w-0 items-baseline gap-2">
       <span data-chat-last-provider="" className="shrink-0">
         {provider === "claude"
@@ -175,14 +188,14 @@ export function ChatWorkspacePane({
     </span>
   ) : (
     <span data-chat-readiness="" className="flex min-w-0 items-center gap-2">
-      <span className="truncate">{readiness}</span>
+      <span className="truncate">{readiness.label}</span>
       <span
         data-chat-readiness-dot=""
         aria-hidden="true"
         className={
-          readiness === "Ready"
+          readiness.tone === "ready"
             ? "size-1.5 shrink-0 rounded-full bg-emerald-500"
-            : setupStatus === "error"
+            : readiness.tone === "error"
               ? "size-1.5 shrink-0 rounded-full bg-red-500"
               : "size-1.5 shrink-0 rounded-full bg-amber-500"
         }

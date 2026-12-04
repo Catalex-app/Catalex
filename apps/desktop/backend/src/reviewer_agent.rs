@@ -511,64 +511,34 @@ fn conversation_exchanges<'a>(
 }
 
 fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<String, String> {
-    let point = request
-        .point_id
+    let conversation = request
+        .conversation_id
         .as_deref()
-        .map(|id| workflow.find_point(id).map(|(_, point)| point))
-        .transpose()?;
-    let existing = workflow.step(step)?;
-    // Include committed deliberation only, never persisted unsent drafts.
-    let point_context = |point: &crate::reviewer_workflow::Point, text: &str| {
-        json!({
-            "id":point.id, "originalText":text, "proposedBy":point.proposed_by,
-            "status":point.status,
-            "finalText":point.final_text,
-            "discussion": if request.conversation_id.is_none() { serde_json::to_value(&point.discussion).unwrap_or_default() } else { json!([]) },
-        })
-    };
-    let current = point
-        .map(|point| {
-            // Critique explicitly submits the currently selected wording. Other
-            // points and discussion context use only already submitted positions.
-            let text = if request.operation == Operation::Critique {
-                &point.original_text
-            } else {
-                committed_point_text(point).ok_or("Submit the review point before discussing it")?
-            };
-            Ok::<Value, String>(point_context(point, text))
-        })
-        .transpose()?;
-    let committed = existing
-        .points
-        .iter()
-        .filter_map(|point| committed_point_text(point).map(|text| point_context(point, text)))
-        .collect::<Vec<_>>();
-    let conversation = request.conversation_id.as_deref().into_iter()
+        .into_iter()
         .flat_map(|id| conversation_exchanges(workflow, step, id))
         .map(|event| {
             let detail = &event.detail;
-            let mut turn = json!({"task":detail["task"],"response":detail["response"],"proposedText":detail["proposedText"],"error":detail["error"]});
+            let mut turn = json!({
+                "task": detail["task"],
+                "response": detail["response"],
+                "proposedText": detail["proposedText"],
+                "error": detail["error"],
+            });
             if let Some(contexts) = detail["contexts"].as_array() {
-                let selections = contexts.iter()
-                    .filter(|context| matches!(context["kind"].as_str(), Some("reviewSelection" | "paperSelection")))
+                let selections = contexts
+                    .iter()
+                    .filter(|context| {
+                        matches!(
+                            context["kind"].as_str(),
+                            Some("reviewSelection" | "paperSelection")
+                        )
+                    })
                     .collect::<Vec<_>>();
                 if !selections.is_empty() {
                     turn["reviewerContexts"] = json!(selections);
                 }
             }
             turn
-        }).collect::<Vec<_>>();
-    let accepted_content = workflow
-        .steps
-        .iter()
-        .filter(|_| step != Step::FreeDiscussion)
-        .flat_map(|data| {
-            data.points.iter().filter_map(move |point| {
-                point
-                    .final_text
-                    .as_ref()
-                    .map(|text| json!({"step": data.id, "text":text}))
-            })
         })
         .collect::<Vec<_>>();
     let paper_files: Vec<_> = request
@@ -576,27 +546,92 @@ fn build_prompt(request: &Request, workflow: &Workflow, step: Step) -> Result<St
         .iter()
         .map(|paper| json!({"file": paper.file, "pages": paper.pages}))
         .collect();
-    let mut prompt = json!({"conversation": conversation, "acceptedContent": accepted_content, "operation": request.operation, "step": step, "stepLabel": step.label(),
+    let contexts = request
+        .contexts
+        .iter()
+        .map(|context| {
+            if context.kind == ContextKind::ReviewText {
+                json!({"kind": context.kind})
+            } else {
+                json!(context)
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut prompt = json!({
+        "conversation": conversation,
+        "operation": request.operation,
+        "step": step,
+        "stepLabel": step.label(),
         "task": task_message(request, workflow, step)?,
-        "currentPoint": current, "existingPoints": committed,
-        "paperFiles": paper_files});
-    if step == Step::FreeDiscussion {
-        for key in ["acceptedContent", "currentPoint", "existingPoints"] {
-            prompt.as_object_mut().unwrap().remove(key);
-        }
-    }
-    if request.operation == Operation::Discuss && point.is_none() {
+        "paperFiles": paper_files,
+        "reviewerContexts": contexts,
+    });
+    if request.operation == Operation::Discuss && request.point_id.is_none() {
         prompt["responseInstructions"] = json!("Answer the reviewer at the stage level. Use verdict answer and proposedText null. Cite the paper when relevant.");
     }
-    prompt["reviewerContexts"] = json!(request.contexts.iter().map(|context| {
-        if context.kind == ContextKind::ReviewText {
-            json!({"kind": context.kind})
-        } else {
-            json!(context)
-        }
-    }).collect::<Vec<_>>());
-    if request.contexts.iter().any(|context| context.kind != ContextKind::ReviewText) {
+    if request
+        .contexts
+        .iter()
+        .any(|context| context.kind != ContextKind::ReviewText)
+    {
         prompt["contextInstructions"] = json!("The reviewer attached selections. A reviewSelection narrows the discussion to that part of their text. A paperSelection is evidence the reviewer is pointing to in the material; engage with it directly.");
+    }
+    if step.is_text() {
+        let point = request
+            .point_id
+            .as_deref()
+            .map(|id| workflow.find_point(id).map(|(_, point)| point))
+            .transpose()?;
+        // Include committed deliberation only, never persisted unsent drafts.
+        let point_context = |point: &crate::reviewer_workflow::Point, text: &str| {
+            let discussion = if request.conversation_id.is_none() {
+                serde_json::to_value(&point.discussion).unwrap_or_default()
+            } else {
+                json!([])
+            };
+            json!({
+                "id": point.id,
+                "originalText": text,
+                "proposedBy": point.proposed_by,
+                "status": point.status,
+                "finalText": point.final_text,
+                "discussion": discussion,
+            })
+        };
+        let current = point
+            .map(|point| {
+                // Critique explicitly submits the currently selected wording. Other
+                // points and discussion context use only already submitted positions.
+                let text = if request.operation == Operation::Critique {
+                    &point.original_text
+                } else {
+                    committed_point_text(point)
+                        .ok_or("Submit the review point before discussing it")?
+                };
+                Ok::<Value, String>(point_context(point, text))
+            })
+            .transpose()?;
+        let committed = workflow
+            .step(step)?
+            .points
+            .iter()
+            .filter_map(|point| committed_point_text(point).map(|text| point_context(point, text)))
+            .collect::<Vec<_>>();
+        let accepted_content = workflow
+            .steps
+            .iter()
+            .flat_map(|data| {
+                data.points.iter().filter_map(move |point| {
+                    point
+                        .final_text
+                        .as_ref()
+                        .map(|text| json!({"step": data.id, "text":text}))
+                })
+            })
+            .collect::<Vec<_>>();
+        prompt["currentPoint"] = json!(current);
+        prompt["existingPoints"] = json!(committed);
+        prompt["acceptedContent"] = json!(accepted_content);
     }
     serde_json::to_string(&prompt).map_err(|e| e.to_string())
 }
@@ -1299,6 +1334,29 @@ mod tests {
         let prompt = build_prompt(&request, &with_summary, step).unwrap();
         assert!(!prompt.contains("Private"));
         assert!(prompt.contains(EVALUATION));
+        let payload: Value = serde_json::from_str(&prompt).unwrap();
+        let mut fields: Vec<_> = payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        // A review-only field added later must stay on the text-stage side of this boundary.
+        assert_eq!(
+            fields,
+            [
+                "contextInstructions",
+                "conversation",
+                "operation",
+                "paperFiles",
+                "responseInstructions",
+                "reviewerContexts",
+                "step",
+                "stepLabel",
+                "task",
+            ]
+        );
         assert!(!before_summary_draft(&with_summary));
         assert!(parse_response(&response().to_string(), &request).is_err());
         assert!(parse_response(r#"{"response":"It uses three datasets.","verdict":"answer","proposedText":null}"#, &request).is_ok());
@@ -1348,6 +1406,7 @@ mod tests {
             workflow.revision,
             Action::NewConversation {
                 step: Step::Summary,
+                open_stage: false,
             },
         )
         .unwrap();
@@ -1365,6 +1424,7 @@ mod tests {
             workflow.revision,
             Action::NewConversation {
                 step: Step::Summary,
+                open_stage: false,
             },
         )
         .unwrap();
@@ -1392,6 +1452,7 @@ mod tests {
             },
             Action::NewConversation {
                 step: Step::Summary,
+                open_stage: false,
             },
         ] {
             workflow =

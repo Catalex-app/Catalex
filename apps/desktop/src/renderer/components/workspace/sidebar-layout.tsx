@@ -18,12 +18,10 @@ import { cn } from "@/lib/utils";
 
 // 16px to the parent glyph plus 6px so a nested row's highlight clears the guide.
 const SIDEBAR_TREE_INDENT = 22;
+// Center a 1px guide under the midpoint of the parent's 16px icon slot.
+const SIDEBAR_GUIDE_ICON_OFFSET = (16 - 1) / 2;
 export const SIDEBAR_ROW_INSET = "px-[var(--sidebar-inset)]";
-// A centered 12px glyph leaves 4px on each side of a 20px hit area.
-export const SIDEBAR_ACTION_EDGE =
-  "right-[calc(var(--sidebar-inset)-var(--sidebar-action-overhang,4px))]";
-export const SIDEBAR_OVERLAY_ACTION_SPACE =
-  "pr-[calc(var(--sidebar-inset)+20px)]";
+export const SIDEBAR_OVERLAY_ACTION_SPACE = "sidebar-overlay-action-space";
 
 export function SidebarSectionBody({
   className,
@@ -57,7 +55,7 @@ export function SidebarRow({
       aria-label={hasTrailing ? undefined : label}
       data-sidebar-row
       className={cn(
-        "flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md menu-open:bg-sidebar-accent/50 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45 [&>.sidebar-action:last-child]:-mr-[var(--sidebar-action-overhang,4px)]",
+        "flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md menu-open:bg-sidebar-accent/50 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45",
         SIDEBAR_ROW_INSET,
         className,
       )}
@@ -184,7 +182,7 @@ export function SidebarSectionHeader({
       {actions && (
         <div
           data-sidebar-header-actions
-          className={`absolute inset-y-0 flex items-center gap-0.5 ${SIDEBAR_ACTION_EDGE}`}
+          className="sidebar-overlay-action absolute inset-y-0 flex items-center gap-0.5"
         >
           {actions}
         </div>
@@ -249,7 +247,7 @@ export function SidebarTreeGuide({
   top?: number | string;
   bottom?: number | string;
 }) {
-  const left = `calc(var(--sidebar-inset) + ${depth * SIDEBAR_TREE_INDENT + 7.5}px)`;
+  const left = `calc(var(--sidebar-inset) + ${depth * SIDEBAR_TREE_INDENT + SIDEBAR_GUIDE_ICON_OFFSET}px)`;
   return (
     <span
       aria-hidden="true"

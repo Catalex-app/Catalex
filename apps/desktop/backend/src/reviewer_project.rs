@@ -126,7 +126,6 @@ pub fn reviewer_context(
     })
 }
 
-/// Read the current selection for the review already bound by the host.
 impl ReviewerStorage {
     fn resolve(app: &ServiceContext, project_root: &str) -> Result<Self, String> {
         let source = fs::canonicalize(project_root).map_err(|e| e.to_string())?;

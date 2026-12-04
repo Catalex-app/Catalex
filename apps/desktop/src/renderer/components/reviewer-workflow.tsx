@@ -18,7 +18,10 @@ import type { LibraryPrompt } from "../../prompt-library";
 import { PRODUCT_NAME } from "../../branding";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
-import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
+import {
+  ChatWorkspacePane,
+  type ChatReadinessTitle,
+} from "./agent-chat/chat-workspace-pane";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
 import {
@@ -115,7 +118,6 @@ import {
   SidebarRowIcon,
   SidebarSectionAction,
   SidebarTreeGuide,
-  SIDEBAR_ACTION_EDGE,
   SIDEBAR_OVERLAY_ACTION_SPACE,
 } from "@/components/workspace/sidebar-layout";
 
@@ -192,49 +194,56 @@ const fail = (
   void action().catch((error) => controller.setError(String(error)));
 };
 
-export function reviewerArrows(
-  kind: "file" | "section",
-  action: (offset: number) => (() => void) | undefined,
+export function reviewerArrow(
+  direction: "previous" | "next",
+  label: string,
+  onClick: (() => void) | undefined,
 ) {
-  return [-1, 1].map((offset) => {
-    const Icon = offset < 0 ? ChevronLeftIcon : ChevronRightIcon;
-    const label = `${offset < 0 ? "Previous" : "Next"} ${kind}`;
-    const onClick = action(offset);
-    const props = { "aria-label": label, disabled: !onClick, onClick };
-    return (
-      <Hint key={label} content={label}>
-        <Button
-          {...props}
-          variant="ghost"
-          size="icon"
-          className={documentStepButtonClassName}
-        >
-          <Icon className="size-3.5" />
-        </Button>
-      </Hint>
-    );
-  });
+  const Icon = direction === "previous" ? ChevronLeftIcon : ChevronRightIcon;
+  return (
+    <Hint content={label}>
+      <Button
+        variant="ghost"
+        size="icon"
+        className={documentStepButtonClassName}
+        aria-label={label}
+        disabled={!onClick}
+        onClick={onClick}
+      >
+        <Icon className="size-3.5" />
+      </Button>
+    </Hint>
+  );
 }
 
 function reviewerSessionNavigation(
   review: ReviewerWorkflowController,
-  step?: ReviewStep,
+  sidebarStage?: ReviewStep,
 ): SessionNavigationController {
   const { workflow } = review;
-  const viewing = workflow?.viewingStep;
-  const data = workflow?.steps.find(({ id }) => id === (step ?? viewing));
+  const viewingStage = workflow?.viewingStep;
+  const targetStage = sidebarStage ?? viewingStage;
+  const stage = workflow?.steps.find(({ id }) => id === targetStage);
+  const selectedConversationId =
+    targetStage === viewingStage
+      ? (stage?.selectedConversationId ?? null)
+      : null;
   return {
-    sessions: (data?.conversations ?? []).map((conversation) => ({
+    sessions: (stage?.conversations ?? []).map((conversation) => ({
       shared_session_id: conversation.id,
-      title: conversation.title.replace(/^Free discussion chat /, "Chat "),
+      title:
+        targetStage === "freeDiscussion"
+          ? conversation.title.replace(/^Free discussion chat /, "Chat ")
+          : conversation.title,
       last_modified: Date.parse(conversation.createdAt) / 1000 || 0,
       archived: false,
       last_provider: "",
     })),
-    selectedId: (data?.id === viewing && data?.selectedConversationId) || null,
+    selectedId: selectedConversationId,
     busy: !!review.running || review.acting,
-    onSelect: (id) => fail(review, () => review.selectConversation(id, step)),
-    onNew: () => fail(review, () => review.newConversation(step)),
+    onSelect: (id) =>
+      fail(review, () => review.selectConversation(id, sidebarStage)),
+    onNew: () => fail(review, () => review.newConversation(sidebarStage)),
   };
 }
 
@@ -266,7 +275,11 @@ export function ReviewerWorkflowNavigation({
         const label = discussion ? undefined : recordStatuses[status].label;
         const StageIcon = stageIcons[step.id];
         return (
-          <div key={step.id} className="relative">
+          <div
+            key={step.id}
+            className="relative"
+            data-review-discussion-row={discussion || undefined}
+          >
             {showSessions && <SidebarTreeGuide depth={0} />}
             <Hint content={label ?? ""} side="left">
               <SidebarRow
@@ -279,27 +292,20 @@ export function ReviewerWorkflowNavigation({
                 )}
                 aria-current={selected ? "step" : undefined}
                 aria-description={label}
-                aria-expanded={discussion ? expanded : undefined}
                 onKeyDown={(event) => {
                   if (!discussion || event.key !== "ArrowLeft") return;
                   consumeKey(event);
-                  setExpanded(false);
+                  if (!controller.acting) setExpanded(false);
                 }}
                 onClick={() => {
+                  // Keep review-list controls enabled while a short action settles.
+                  if (controller.acting) return;
                   if (discussion) setExpanded(true);
                   fail(controller, () => controller.navigate(step.id));
                 }}
               >
                 {discussion ? (
-                  <SidebarRowIcon
-                    className="text-muted-foreground"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setExpanded(!expanded);
-                    }}
-                  >
-                    <Chevron className="size-4" />
-                  </SidebarRowIcon>
+                  <SidebarRowIcon aria-hidden="true" />
                 ) : (
                   <SidebarRowIcon>
                     <StageIcon className="size-4 shrink-0" aria-hidden="true" />
@@ -310,22 +316,35 @@ export function ReviewerWorkflowNavigation({
               </SidebarRow>
             </Hint>
             {discussion && (
-              <SidebarSectionAction
-                icon={PlusIcon}
-                aria-label="New chat"
-                className={cn("absolute top-1.5", SIDEBAR_ACTION_EDGE)}
-                onClick={() => {
-                  if (sessions.busy) return;
-                  setExpanded(true);
-                  sessions.onNew();
-                }}
-              />
+              <>
+                <button
+                  type="button"
+                  data-review-discussion-toggle=""
+                  aria-label="Toggle Free discussion chats"
+                  aria-expanded={expanded}
+                  className="absolute top-2 left-[var(--sidebar-inset)] flex size-4 items-center justify-center rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                  onClick={() => {
+                    if (controller.acting) return;
+                    setExpanded((previous) => !previous);
+                  }}
+                >
+                  <Chevron className="size-4" aria-hidden="true" />
+                </button>
+                <SidebarSectionAction
+                  icon={PlusIcon}
+                  aria-label="New chat"
+                  className="sidebar-overlay-action absolute top-1.5"
+                  onClick={() => {
+                    // Keep the action enabled and drop clicks while busy.
+                    if (sessions.busy) return;
+                    setExpanded(true);
+                    sessions.onNew();
+                  }}
+                />
+              </>
             )}
             {showSessions && (
-              <SessionListPanel
-                controller={sessions}
-                className="[&>[data-sidebar-header]]:hidden"
-              />
+              <SessionListPanel controller={sessions} showHeader={false} />
             )}
           </div>
         );
@@ -378,11 +397,13 @@ export function ReviewerWorkflowPanel({
   const isTextStep = !!step && isTextStage(step.id);
   const freeDiscussion = step?.id === "freeDiscussion";
   const hasChat = !locked && isTextStep;
-  const running =
-    (controller.running?.step === "freeDiscussion" || freeDiscussion) &&
-    controller.running?.step !== step?.id
-      ? null
-      : controller.running;
+  const turnStage = controller.running?.step;
+  const switchingBetweenDiscussionAndReview =
+    turnStage !== step?.id &&
+    (turnStage === "freeDiscussion" || freeDiscussion);
+  const running = switchingBetweenDiscussionAndReview
+    ? null
+    : controller.running;
   const conversationId = controller.activeConversation?.id;
   useEffect(() => {
     setPromptsExpanded(undefined);
@@ -715,16 +736,28 @@ export function ReviewerWorkflowPanel({
     else if (prompt.action === "rewrite") ask("discuss", prompt);
   };
   const StageIcon = stageIcons[step?.id ?? "review"];
-  const sectionArrows = reviewerArrows("section", (offset) => {
-    if (!workflow || !step) return;
-    const target = REVIEW_PAGES[REVIEW_PAGES.indexOf(step) + offset];
-    if (!target || reviewStageStatus(workflow, target.id, draft) === "locked")
+  const sectionIndex = step ? REVIEW_PAGES.indexOf(step) : -1;
+  const previousSection = REVIEW_PAGES[sectionIndex - 1];
+  const nextSection = REVIEW_PAGES[sectionIndex + 1];
+  const navigateToSection = (
+    target: (typeof REVIEW_PAGES)[number] | undefined,
+  ) => {
+    if (
+      !workflow ||
+      !target ||
+      reviewStageStatus(workflow, target.id, draft) === "locked"
+    )
       return;
     return () => fail(controller, () => controller.navigate(target.id));
-  });
+  };
   const header = (
     <>
-      {step && sectionArrows[0]}
+      {step &&
+        reviewerArrow(
+          "previous",
+          "Previous section",
+          navigateToSection(previousSection),
+        )}
       <StageIcon className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
       <span
         className={cn(
@@ -736,7 +769,8 @@ export function ReviewerWorkflowPanel({
       >
         {step?.label ?? "Review"}
       </span>
-      {step && sectionArrows[1]}
+      {step &&
+        reviewerArrow("next", "Next section", navigateToSection(nextSection))}
       {chip &&
         ((status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow
@@ -962,6 +996,11 @@ export function ReviewerWorkflowPanel({
       />,
     ],
   } satisfies ChatDrawerController;
+  const chatTitle: ChatReadinessTitle = agent.ready
+    ? { label: "Ready", tone: "ready" }
+    : agent.checking
+      ? { label: "Checking agent…", tone: "pending" }
+      : { label: agent.error ?? agent.picker.label, tone: "error" };
   const card = "flex min-h-0 flex-1 flex-col";
   const stageCards = !workflow ? (
     <WorkspacePanel className={card}>
@@ -983,9 +1022,7 @@ export function ReviewerWorkflowPanel({
       key={chatController.contentKey}
       controller={chatController}
       expansion={expansion}
-      controlledStatus={
-        agent.ready ? "ready" : agent.checking ? "checking" : "error"
-      }
+      controlledTitle={chatTitle}
     />
   ) : locked && step ? (
     <WorkspacePanel

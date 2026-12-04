@@ -32,6 +32,10 @@ import { prepareProjectExit } from "@/lib/project-chat-lifecycle";
 import type { ReviewRound, ReviewRoundAction } from "@/lib/reviewer-project";
 import { isTextStage, REVIEW_STEPS } from "@/lib/reviewer-workflow";
 
+const REVIEW_PROGRESS_STAGE_COUNT = REVIEW_STEPS.filter(
+  ({ id }) => isTextStage(id) || id === "assessment",
+).length;
+
 const titles = {
   create: "New review round",
   list: "Manage review rounds",
@@ -273,7 +277,7 @@ export function ReviewerRounds({
                           <div className="min-w-0 space-y-1">
                             <p className="break-words text-sm">{row.name}</p>
                             <p className="text-muted-foreground text-xs">
-                              {`${dateLabel(new Date(row.createdAt))} · ${row.done} of ${REVIEW_STEPS.filter(({ id }) => isTextStage(id) || id === "assessment").length} done`}
+                              {`${dateLabel(new Date(row.createdAt))} · ${row.done} of ${REVIEW_PROGRESS_STAGE_COUNT} done`}
                               {row.current && <strong> · Current</strong>}
                             </p>
                           </div>

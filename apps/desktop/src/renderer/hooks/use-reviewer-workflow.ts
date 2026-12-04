@@ -427,37 +427,27 @@ export function useReviewerWorkflow(
     await flush();
     selectDraft(await mutate({ type: "view", step }));
   };
-  const showConversation = async (next: ReviewWorkflow, step?: ReviewStep) => {
-    if (step && next.viewingStep !== step) await navigate(step);
-    else selectConversationDraft(next);
-  };
-  const newConversation = async (step?: ReviewStep) => {
-    if (runningRef.current)
-      throw new Error("Wait for the current response before starting a chat.");
-    await flush();
-    await showConversation(
-      await mutate({
-        type: "newConversation",
-        step: step ?? current.current!.viewingStep,
-      }),
-      step,
-    );
-  };
-  const selectConversation = async (
-    conversationId: string,
-    step?: ReviewStep,
+  const changeConversation = async (
+    conversationId: string | null,
+    sidebarStage?: ReviewStep,
   ) => {
     if (runningRef.current)
-      throw new Error("Wait for the current response before switching chats.");
+      throw new Error(
+        conversationId === null
+          ? "Wait for the current response before starting a chat."
+          : "Wait for the current response before switching chats.",
+      );
     await flush();
-    await showConversation(
-      await mutate({
-        type: "selectConversation",
-        step: step ?? current.current!.viewingStep,
-        conversationId,
-      }),
-      step,
+    const previousStage = current.current!.viewingStep;
+    const step = sidebarStage ?? previousStage;
+    const openStage = sidebarStage !== undefined;
+    const next = await mutate(
+      conversationId === null
+        ? { type: "newConversation", step, openStage }
+        : { type: "selectConversation", step, conversationId, openStage },
     );
+    if (next.viewingStep !== previousStage) selectDraft(next);
+    else selectConversationDraft(next);
   };
   const navigateSummary = async (view: "writing" | "discussion") => {
     await flush();
@@ -883,10 +873,10 @@ export function useReviewerWorkflow(
     },
     setError,
     reload,
-    newConversation: (step?: ReviewStep) =>
-      perform(() => newConversation(step)),
-    selectConversation: (id: string, step?: ReviewStep) =>
-      perform(() => selectConversation(id, step)),
+    newConversation: (sidebarStage?: ReviewStep) =>
+      perform(() => changeConversation(null, sidebarStage)),
+    selectConversation: (id: string, sidebarStage?: ReviewStep) =>
+      perform(() => changeConversation(id, sidebarStage)),
     navigateSummary: (view: "writing" | "discussion") =>
       perform(() => navigateSummary(view)),
     navigate: (...args: Parameters<typeof navigate>) =>

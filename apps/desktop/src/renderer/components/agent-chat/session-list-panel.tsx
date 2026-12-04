@@ -18,7 +18,6 @@ import {
   updateArchivedChatTab,
 } from "@/lib/project-chat-lifecycle";
 import {
-  SIDEBAR_ACTION_EDGE,
   SIDEBAR_ROW_INSET,
   SidebarRow,
   SidebarSectionHeader,
@@ -123,6 +122,7 @@ function providerBubbleColor(provider: ChatProvider): string {
 export function SessionListPanel({
   controller,
   className,
+  showHeader = true,
   collapsible = false,
   collapsed = false,
   onToggleCollapse,
@@ -130,6 +130,7 @@ export function SessionListPanel({
 }: {
   className?: string;
   controller?: SessionNavigationController;
+  showHeader?: boolean;
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -165,7 +166,6 @@ export function SessionListPanel({
   const activeSharedSessionId = controller
     ? controller.selectedId
     : (tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null);
-  const Row = controller ? SidebarRow : "button";
 
   const loadSessions = useCallback(async () => {
     if (controller || !projectRoot) return;
@@ -234,6 +234,7 @@ export function SessionListPanel({
 
   const handleSelectSession = useCallback(
     async (session: SharedSessionInfo, popOut = false) => {
+      // Guided rows stay enabled and drop clicks while busy.
       if (isResolvingSession) return;
       if (controller) {
         controller.onSelect(session.shared_session_id);
@@ -405,44 +406,46 @@ export function SessionListPanel({
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
-      <SidebarSectionHeader
-        section="sessions"
-        wideActions
-        title="Sessions"
-        icon={<HistoryIcon className="size-3.5" />}
-        collapsed={collapsed}
-        onToggle={collapsible ? onToggleCollapse : undefined}
-        actions={
-          <>
-            <Hint content="Refresh">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-5"
-                aria-label="Refresh"
-                hidden={!!controller}
-                onClick={() => void loadSessions()}
-              >
-                <RefreshCwIcon
-                  className={cn("size-3", isLoading && "animate-spin")}
-                />
-              </Button>
-            </Hint>
-            <Hint content="New chat">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-5"
-                aria-label="New chat"
-                onClick={handleNewChat}
-                disabled={authorResolvingSession}
-              >
-                <PlusIcon className="size-3" />
-              </Button>
-            </Hint>
-          </>
-        }
-      />
+      {showHeader && (
+        <SidebarSectionHeader
+          section="sessions"
+          wideActions
+          title="Sessions"
+          icon={<HistoryIcon className="size-3.5" />}
+          collapsed={collapsed}
+          onToggle={collapsible ? onToggleCollapse : undefined}
+          actions={
+            <>
+              <Hint content="Refresh">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-5"
+                  aria-label="Refresh"
+                  hidden={!!controller}
+                  onClick={() => void loadSessions()}
+                >
+                  <RefreshCwIcon
+                    className={cn("size-3", isLoading && "animate-spin")}
+                  />
+                </Button>
+              </Hint>
+              <Hint content="New chat">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-5"
+                  aria-label="New chat"
+                  onClick={handleNewChat}
+                  disabled={authorResolvingSession}
+                >
+                  <PlusIcon className="size-3" />
+                </Button>
+              </Hint>
+            </>
+          }
+        />
+      )}
 
       <div
         aria-hidden={collapsed}
@@ -474,64 +477,80 @@ export function SessionListPanel({
                   const status = controller ? undefined : getStatus(liveTab);
                   const isCurrentSession =
                     session.shared_session_id === activeSharedSessionId;
+                  const selectSession = () => void handleSelectSession(session);
+                  const contents = (
+                    <>
+                      {status ? (
+                        <SessionStatusIndicator
+                          status={status}
+                          workingClassName={providerBubbleColor(
+                            liveTab?.provider ?? provider,
+                          )}
+                        />
+                      ) : (
+                        <MessagesSquareIcon
+                          className={cn(
+                            "shrink-0",
+                            controller
+                              ? "size-4 text-muted-foreground"
+                              : cn("size-3.5", providerBubbleColor(provider)),
+                          )}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-sm",
+                          isCurrentSession
+                            ? "text-sidebar-accent-foreground"
+                            : "text-foreground",
+                        )}
+                      >
+                        {session.title}
+                      </span>
+                      <span className="shrink-0 text-muted-foreground text-xs">
+                        {formatRelativeTime(session.last_modified)}
+                      </span>
+                    </>
+                  );
+                  if (controller) {
+                    return (
+                      <SidebarRow
+                        key={session.shared_session_id}
+                        depth={1}
+                        aria-current={isCurrentSession}
+                        className={cn(
+                          "py-1.5",
+                          isCurrentSession && ROW_SELECTED,
+                        )}
+                        onClick={selectSession}
+                      >
+                        {contents}
+                      </SidebarRow>
+                    );
+                  }
                   return (
                     <ContextMenu key={session.shared_session_id}>
-                      <ContextMenuTrigger asChild disabled={!!controller}>
+                      <ContextMenuTrigger asChild>
                         <div
                           className={cn(
-                            "relative transition-colors",
-                            !controller && "group overflow-hidden rounded-lg",
-                            !controller && isCurrentSession
+                            "group relative overflow-hidden rounded-lg transition-colors",
+                            isCurrentSession
                               ? ROW_SELECTED
-                              : !controller &&
-                                  "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
+                              : "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
                           )}
                         >
-                          <Row
+                          <button
                             type="button"
-                            depth={controller ? 1 : undefined}
-                            aria-current={controller && isCurrentSession}
-                            className={
-                              controller
-                                ? cn("py-1.5", isCurrentSession && ROW_SELECTED)
-                                : `flex w-full min-w-0 items-center gap-1.5 py-2 text-left transition-transform duration-200 ${SIDEBAR_ROW_INSET}`
-                            }
-                            onClick={() => void handleSelectSession(session)}
+                            className={cn(
+                              "flex w-full min-w-0 items-center gap-1.5 py-2 text-left transition-transform duration-200",
+                              SIDEBAR_ROW_INSET,
+                            )}
+                            onClick={selectSession}
                             disabled={authorResolvingSession}
                           >
-                            {status ? (
-                              <SessionStatusIndicator
-                                status={status}
-                                workingClassName={providerBubbleColor(
-                                  liveTab?.provider ?? provider,
-                                )}
-                              />
-                            ) : (
-                              <MessagesSquareIcon
-                                className={cn(
-                                  "shrink-0",
-                                  controller ? "size-4" : "size-3.5",
-                                  controller
-                                    ? "text-muted-foreground"
-                                    : providerBubbleColor(provider),
-                                )}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span
-                              className={cn(
-                                "min-w-0 flex-1 truncate text-sm",
-                                isCurrentSession
-                                  ? "text-sidebar-accent-foreground"
-                                  : "text-foreground",
-                              )}
-                            >
-                              {session.title}
-                            </span>
-                            <span className="shrink-0 text-muted-foreground text-xs">
-                              {formatRelativeTime(session.last_modified)}
-                            </span>
-                          </Row>
+                            {contents}
+                          </button>
                         </div>
                       </ContextMenuTrigger>
                       {!isReviewer && (
@@ -642,7 +661,7 @@ export function SessionListPanel({
                               <Hint content="Restore chat">
                                 <button
                                   type="button"
-                                  className={`absolute top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 [--sidebar-action-overhang:5px] hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0 ${SIDEBAR_ACTION_EDGE}`}
+                                  className="sidebar-overlay-action sidebar-session-restore absolute top-1/2 z-10 flex -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0"
                                   data-hidden={isRestoreConfirmOpen}
                                   onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {

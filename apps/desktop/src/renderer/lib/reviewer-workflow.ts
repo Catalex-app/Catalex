@@ -178,8 +178,13 @@ export interface ReviewWorkflow {
   outputs?: { review: string; trace: TraceDisclosure };
 }
 export type ReviewAction =
-  | { type: "newConversation"; step: ReviewStep }
-  | { type: "selectConversation"; step: ReviewStep; conversationId: string }
+  | { type: "newConversation"; step: ReviewStep; openStage?: boolean }
+  | {
+      type: "selectConversation";
+      step: ReviewStep;
+      conversationId: string;
+      openStage?: boolean;
+    }
   | {
       type: "setConversationDraft";
       step: ReviewStep;

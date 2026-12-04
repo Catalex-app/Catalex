@@ -1252,11 +1252,10 @@ describe("three-way agent review", () => {
   });
 });
 
-it("holds protected changes for manual review in Auto-apply and isolates both roles", async () => {
+it("isolates pending reviews for both project roles", async () => {
   const author = session("a");
   const reviewer: AgentWorkspaceSession = {
     ...session("b"),
-    mode: "edit",
     projectRole: "reviewer",
   };
   const queue = useAgentReviewQueueStore.getState();
@@ -1273,7 +1272,6 @@ it("holds protected changes for manual review in Auto-apply and isolates both ro
       return {
         ...preview("b"),
         session: reviewer,
-        protectedPaths: ["main.tex"],
       };
     }
   });
