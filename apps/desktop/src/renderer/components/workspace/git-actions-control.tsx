@@ -362,7 +362,7 @@ export const GitActionsControl = memo(function GitActionsControl({
   compact,
 }: {
   projectPath: string | null;
-  compact?: boolean;
+  compact?: "measured";
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rebaseGraphScrollRef = useRef<HTMLDivElement | null>(null);
@@ -442,7 +442,7 @@ export const GitActionsControl = memo(function GitActionsControl({
   const [pullBehindCount, setPullBehindCount] = useState(0);
   const [pullBehindCommits, setPullBehindCommits] = useState<string[]>([]);
   const [isAutoCompact, setIsAutoCompact] = useState(false);
-  const isCompact = compact ?? isAutoCompact;
+  const isCompact = !compact && isAutoCompact;
   const pullCheckRequestIdRef = useRef(0);
   const actionAvailabilityRequestIdRef = useRef(0);
 
@@ -1629,7 +1629,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       <div
         ref={rootRef}
         data-git-actions-control
-        data-git-actions-compact={isCompact ? "true" : "false"}
+        data-git-actions-compact={compact ? undefined : String(isCompact)}
         data-git-actions-standard={
           !isManagedOperation || isAbortMergeAction ? "true" : undefined
         }
@@ -1638,7 +1638,7 @@ export const GitActionsControl = memo(function GitActionsControl({
         data-rebase-actions={isRebaseOperation ? "true" : undefined}
         data-ai-review-blocked={hasUnresolvedAiSuggestions ? "true" : undefined}
         className={cn(
-          "git-actions-control flex h-8 shrink-0 items-center rounded-lg transition-opacity",
+          "git-actions-control group/git flex h-8 shrink-0 items-center rounded-lg transition-opacity",
           isManagedOperation
             ? isAbortManagedOperationAction
               ? abortOperationSurfaceClass
@@ -1683,6 +1683,11 @@ export const GitActionsControl = memo(function GitActionsControl({
               isCompact && !isManagedOperation
                 ? "w-8 gap-0 px-0 text-xs has-[>svg]:px-0"
                 : "gap-1 px-2 text-xs",
+              compact &&
+                "transition-colors group-data-[git-actions-compact=true]/git:[&_svg]:size-4",
+              compact &&
+                !isManagedOperation &&
+                "group-data-[git-actions-compact=true]/git:w-8 group-data-[git-actions-compact=true]/git:gap-0 group-data-[git-actions-compact=true]/git:has-[>svg]:px-0 group-data-[git-actions-compact=true]/git:[&_.git-actions-label]:hidden",
               isAbortManagedOperationAction
                 ? abortOperationButtonClass
                 : isManagedOperation &&

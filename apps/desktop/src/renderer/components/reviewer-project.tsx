@@ -222,10 +222,6 @@ export function ReviewerProjectScreen({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarTransitioning, setSidebarTransitioning] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
-  const [sidebarToolbarWidth, setSidebarToolbarWidth] = useState(0);
-  // Budget for the Git label with Rewind compact, then for both labels.
-  const compactGit = sidebarToolbarWidth < 230;
-  const compactRewind = sidebarToolbarWidth < 275;
   const sidebarTimer = useRef(0);
   useEffect(() => () => clearTimeout(sidebarTimer.current), []);
   const toggleSidebar = () => {
@@ -709,12 +705,28 @@ export function ReviewerProjectScreen({
       titlebar.style.setProperty("--reviewer-title-end", `${titleEnd}px`);
     };
     const measure = () => {
+      for (const element of titlebar.children) observer.observe(element);
       const bounds = body.getBoundingClientRect();
       const openIn = controls.querySelector(".external-app-selector");
       const openInWidth = openIn ? openIn.getBoundingClientRect().width + 8 : 0;
-      setSidebarToolbarWidth(
-        (sidebar.current?.getBoundingClientRect().width ?? 0) - openInWidth,
-      );
+      const sidebarWidth = sidebar.current?.parentElement?.inert
+        ? Infinity
+        : (sidebar.current?.getBoundingClientRect().width ?? 0) - openInWidth;
+      const git = controls.querySelector<HTMLElement>(".git-actions-control");
+      if (!git) return;
+      const rewind = "data-reviewer-rewind-compact";
+      const fits = () => {
+        positionSwitch(bounds);
+        return Array.from(
+          titlebar.querySelectorAll(
+            ":scope > :not([inert]), :scope > :not([inert]) .truncate",
+          ),
+        ).every((title) => title.scrollWidth <= title.clientWidth);
+      };
+      git.dataset.gitActionsCompact = "false";
+      titlebar.removeAttribute(rewind);
+      titlebar.toggleAttribute(rewind, sidebarWidth < 275 || !fits());
+      git.dataset.gitActionsCompact = String(sidebarWidth < 230 || !fits());
       const positions = tracks.map((panel) => {
         const rect = panel?.getBoundingClientRect();
         return {
@@ -730,6 +742,12 @@ export function ReviewerProjectScreen({
       });
     };
     const observer = new ResizeObserver(measure);
+    const titles = new MutationObserver(measure);
+    titles.observe(titlebar, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
     for (const element of [
       body,
       home,
@@ -753,6 +771,7 @@ export function ReviewerProjectScreen({
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      titles.disconnect();
     };
   }, [animatedPanels, sidebarTransitioning, trafficLightInset]);
   useWorkspaceTheme("duet");
@@ -1292,10 +1311,6 @@ export function ReviewerProjectScreen({
           dragRegion
           data-reviewer-layout-controls
           data-git-actions-compact-root
-          data-git-actions-compact-threshold="860"
-          data-reviewer-rewind-compact={
-            !sidebarCollapsed && compactRewind ? true : undefined
-          }
         >
           <div
             ref={homeControl}
@@ -1390,7 +1405,7 @@ export function ReviewerProjectScreen({
           </div>
           <div
             ref={rightControls}
-            className="ml-auto flex h-full shrink-0 items-center gap-2"
+            className="ml-auto flex h-full shrink-0 items-center gap-2 [&_.workspace-history-rewind-control]:transition-colors"
           >
             <div
               data-workspace-header-git
@@ -1406,7 +1421,7 @@ export function ReviewerProjectScreen({
               )}
               <GitActionsControl
                 projectPath={sourceRoot ?? null}
-                compact={sidebarCollapsed ? undefined : compactGit}
+                compact="measured"
               />
             </div>
             <WorkspaceHistoryControl />
