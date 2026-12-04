@@ -17,6 +17,8 @@ import {
 import { cn } from "@/lib/utils";
 
 const SIDEBAR_TREE_INDENT = 16;
+// Keeps an indented row's highlight clear of its tree guide.
+const SIDEBAR_GUIDE_GAP = 4;
 export const SIDEBAR_ROW_INSET = "px-[var(--sidebar-inset)]";
 // A centered 12px glyph leaves 4px on each side of a 20px hit area.
 export const SIDEBAR_ACTION_EDGE =
@@ -49,7 +51,7 @@ export function SidebarRow({
   // Keep the file-selection button and interactive status controls as siblings.
   const hasTrailing = trailing != null;
   const Comp = asChild || hasTrailing ? Slot.Root : "button";
-  const indent = depth * SIDEBAR_TREE_INDENT;
+  const indent = depth && depth * SIDEBAR_TREE_INDENT + SIDEBAR_GUIDE_GAP;
   return (
     <Comp
       type={asChild || hasTrailing ? undefined : type}
@@ -63,6 +65,9 @@ export function SidebarRow({
       style={{
         marginInlineStart: indent || undefined,
         width: indent ? `calc(100% - ${indent}px)` : undefined,
+        paddingInlineStart: indent
+          ? `calc(var(--sidebar-inset) - ${SIDEBAR_GUIDE_GAP}px)`
+          : undefined,
         ...style,
       }}
       {...props}

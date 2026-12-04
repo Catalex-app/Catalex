@@ -477,7 +477,8 @@ test("sidebar sections align their rows and keep header actions separate", async
   );
   await nestedFile.hover();
   const highlight = (await nestedFile.boundingBox())!;
-  expect(highlight.x).toBe(guideBounds.x + guideBounds.width / 2);
+  // The highlight starts 4px clear of the guide.
+  expect(highlight.x).toBe(guideBounds.x + guideBounds.width / 2 + 4);
   await sidebar.screenshot({ path: "test-results/sidebar-folder-guides.png" });
   await folder.click();
   await expect(nestedFile).toHaveCount(0);
