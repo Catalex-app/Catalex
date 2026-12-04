@@ -457,13 +457,13 @@
   display: none;
 }
 
-/* Follow the toolbar's existing compact state, including narrower split headers. */
-[data-git-actions-compact-root]:has([data-git-actions-compact="true"]) .workspace-history-rewind-control {
+/* Reviewer can compact Rewind before Git when its sidebar is open. */
+[data-git-actions-compact-root]:is([data-reviewer-rewind-compact], :has([data-git-actions-compact="true"])) .workspace-history-rewind-control {
   width: 2rem;
   padding-inline: 0;
 }
 
-[data-git-actions-compact-root]:has([data-git-actions-compact="true"]) .workspace-history-rewind-label {
+[data-git-actions-compact-root]:is([data-reviewer-rewind-compact], :has([data-git-actions-compact="true"])) .workspace-history-rewind-label {
   display: none;
 }
 

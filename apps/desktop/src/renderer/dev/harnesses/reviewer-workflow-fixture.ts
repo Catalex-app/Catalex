@@ -284,7 +284,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     ({ detail }) => (detail as { beforeSummary?: boolean }).beforeSummary,
   ).length;
   return {
-    free_discussion: `Free discussion: ${free.length} ${free.length === 1 ? "exchange" : "exchanges"}${before ? ` · ${before} before the first Summary draft` : ""}`,
+    free_discussion: `Free Discussion: ${free.length} ${free.length === 1 ? "exchange" : "exchanges"}${before ? ` · ${before} before the first Summary draft` : ""}`,
     statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${fixtureCurrentWording(wordCount, percentage)} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
     overview: [
       `${first} of ${stages.length}`,

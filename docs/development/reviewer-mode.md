@@ -164,13 +164,15 @@ adding never moves another file; a project with a single PDF starts with it as
 the main paper. Each row has a grip to drag it (the arrow keys move it one
 place) and a remove button. Moving a file to the top makes it the main paper.
 Rows show the file name before its folder. Closing the popup without saving leaves a
-**Choose files** card in its place. In Guided, the title-bar file list shows only the files under review: the
+**Choose files** card in its place. The title-bar file list shows the files under review: the
 main file, a divider, then the other files in their order. A supporting file
 opened from the sidebar is listed after another divider while it is viewed. The
 list has a width limit, and a **Configure files** row stays in view at its
 bottom while the files scroll; it reopens the popup and is unavailable while
 assistance is running. Saving shows the main
-paper after the first choice, or when the viewed file left the review. The
+paper after the first choice, or when the viewed file left the review.
+In Guided and Freeform, the arrows beside the viewed file follow review order,
+skip unavailable files, and are hidden for a one-file review. The
 sidebar uses Author’s editable Files section in both Reviewer modes. It marks
 the files shown in the reading and writing panes and labels reviewed PDFs with
 plain Main or position text. You can create, import, rename, move and trash
@@ -210,7 +212,9 @@ if the main paper is unavailable.
 
 Guided opens every file in the reading pane. Text opens as read-only plain text
 with line numbers, a minimap, and Find. PDFs and images use their existing
-viewers. Guided shows the active review stage above the writing pane. A single
+viewers. Guided shows the active review stage above the writing pane.
+**Free Discussion** accepts typed questions before or after drafting the
+Summary. Its exchanges appear in Trace and its Markdown export. A single
 Assessment panel holds the scale cards in saved order with 12 px gaps and scrolls below its
 header. In stages with predefined prompts, the shared chat drawer floats over the bottom of the
 editor card, within the card's edges. The editor can scroll its last lines above

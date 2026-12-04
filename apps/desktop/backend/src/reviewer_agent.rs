@@ -300,7 +300,7 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
             .ok_or("Choose a review chat")?;
         if step == Step::FreeDiscussion {
             if request.preset_id.is_some() {
-                return Err("Free discussion accepts typed questions only".into());
+                return Err("Free Discussion accepts typed questions only".into());
             }
         } else if conversation_exchanges(workflow, step, id).next().is_none() && !id.starts_with("legacy-") {
             return Err("Use a preset prompt before sending a message".into());
@@ -1311,6 +1311,7 @@ mod tests {
         request.preset_id = None;
         assert!(validate_request(&request, &admission).is_err());
         request.conversation_id = admission.step(step).unwrap().selected_conversation_id.clone();
+        assert_eq!(admission.step(step).unwrap().conversations[0].title, "Free Discussion chat 1");
         assert_eq!(validate_request(&request, &admission).unwrap(), step);
         request.contexts = serde_json::from_value(json!([{
             "kind":"paperSelection","label":"PDF p.1","file":"paper.pdf","page":1,"text":EVALUATION
@@ -1382,10 +1383,10 @@ mod tests {
         assert_eq!(trace["record"].as_array().unwrap().len(), 3);
         assert!(trace["record"][2][0].as_str().unwrap().contains("Before the first Summary draft"));
         assert_eq!(trace["record"][2][2], "Failed\nUnavailable");
-        let line = "Free discussion: 1 exchange · 1 before the first Summary draft";
+        let line = "Free Discussion: 1 exchange · 1 before the first Summary draft";
         assert_eq!(trace["free_discussion"], line);
         assert!(viewed.render_trace().contains(line));
-        assert!(!view["outputs"]["review"].as_str().unwrap().contains("Free discussion"));
+        assert!(!view["outputs"]["review"].as_str().unwrap().contains("Free Discussion"));
         assert!(saved.step(step).unwrap().points.is_empty());
         assert_eq!(saved.done_count(), 0);
         let review_root = app.data_dir.parent().unwrap();

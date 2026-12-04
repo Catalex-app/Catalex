@@ -3,8 +3,8 @@
   "stages": [
     {
       "id": "freeDiscussion",
-      "label": "Free discussion",
-      "reviewHeading": "Free discussion",
+      "label": "Free Discussion",
+      "reviewHeading": "Free Discussion",
       "kind": "discussion",
       "placeholder": "",
       "optional": true,

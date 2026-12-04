@@ -8,7 +8,7 @@ import type {
 } from "../src/renderer/lib/reviewer-workflow";
 
 for (const theme of ["light", "dark"]) {
-  test(`Free discussion works before Summary in ${theme}`, async ({ page }) => {
+  test(`Free Discussion works before Summary in ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
       (theme) => localStorage.setItem("theme", theme),
@@ -19,7 +19,7 @@ for (const theme of ["light", "dark"]) {
     const nav = page.getByRole("navigation", { name: "Review steps" });
     const row = (name: string) =>
       nav.getByRole("button", { name, exact: true });
-    const free = row("Free discussion");
+    const free = row("Free Discussion");
     const summary = row("Summary");
     const newChat = row("New chat");
     const firstChat = nav.getByRole("button", {
@@ -37,10 +37,10 @@ for (const theme of ["light", "dark"]) {
       });
     };
 
-    await expect(nav.getByRole("button").first()).toHaveText("Free discussion");
+    await expect(nav.getByRole("button").first()).toHaveText("Free Discussion");
     await expect(free).not.toHaveAttribute("aria-description");
     await expect(summary).toHaveAttribute("aria-current", "step");
-    const disclosure = row("Toggle Free discussion chats");
+    const disclosure = row("Toggle Free Discussion chats");
     await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(disclosure.locator(".lucide-chevron-down")).toBeVisible();
     await free.focus();
@@ -75,7 +75,7 @@ for (const theme of ["light", "dark"]) {
     await page.keyboard.press("Enter");
     await expect(free).toHaveAttribute("aria-current", "step");
     const title = page.locator("[data-review-stage-title]");
-    await expect(title).toHaveText("Free discussion");
+    await expect(title).toHaveText("Free Discussion");
     await expect(
       title.locator("..").locator(".lucide-message-circle"),
     ).toBeVisible();
@@ -176,16 +176,16 @@ for (const theme of ["light", "dark"]) {
     await row("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
     const timing =
-      "Free discussion: 1 exchange · 1 before the first Summary draft";
+      "Free Discussion: 1 exchange · 1 before the first Summary draft";
     await expect(trace.getByText(timing, { exact: true })).toBeVisible();
     await expect(
       trace.getByRole("region", { name: "By section" }),
-    ).not.toContainText("Free discussion");
+    ).not.toContainText("Free Discussion");
     await trace
       .getByRole("button", { name: "1 exchange", exact: true })
       .click();
     await expect(
-      trace.getByText(/Free discussion · .*Before the first Summary draft/),
+      trace.getByText(/Free Discussion · .*Before the first Summary draft/),
     ).toBeVisible();
     await shot("trace");
 
@@ -479,38 +479,58 @@ async function viewReviewedPdf(page: Page, file: string) {
   await expect(viewed).toContainText(file);
 }
 
-test("Guided file arrows skip an unavailable PDF in both directions", async ({
+test("Guided and Freeform file arrows skip an unavailable PDF in both directions", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace");
   const viewed = page.getByRole("combobox", { name: "Viewed file" });
-  await expect(viewed).toContainText("paper.pdf");
-  await addReviewedPdf(page, "supplement.pdf");
-  await addReviewedPdf(page, "proofs.pdf");
-  await page.evaluate(async () => {
-    const path = "/src/renderer/stores/document-store.ts";
-    const { useDocumentStore } = await import(path);
-    useDocumentStore.setState(
-      (state: ReturnType<typeof useDocumentStore.getState>) => ({
-        files: state.files.filter(
-          (file) => file.relativePath !== "supplement.pdf",
-        ),
-      }),
-    );
-  });
-
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
   const next = page.getByRole("button", { name: "Next file", exact: true });
   const previous = page.getByRole("button", {
     name: "Previous file",
     exact: true,
   });
+  await expect(viewed).toContainText("paper.pdf");
+  await sidebar.getByRole("tab", { name: "Freeform" }).click();
+  await expect(next).toHaveCount(0);
+  await expect(previous).toHaveCount(0);
+  await addReviewedPdf(page, "supplement.pdf");
+  await addReviewedPdf(page, "proofs.pdf");
   await next.click();
-  await expect(viewed).toContainText("proofs.pdf");
-  await expect(next).toBeDisabled();
+  await expect(viewed).toContainText("supplement.pdf");
   await previous.click();
   await expect(viewed).toContainText("paper.pdf");
-  await expect(previous).toBeDisabled();
+  for (const mode of ["Freeform", "Guided"]) {
+    const tab = sidebar.getByRole("tab", { name: mode });
+    await tab.click();
+    await expect(tab).toBeEnabled();
+    await expect(
+      sidebar.getByRole("button", { name: "Next file" }),
+    ).toHaveCount(0);
+    await page.evaluate(async () => {
+      const path = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(path);
+      useDocumentStore.setState(
+        (state: ReturnType<typeof useDocumentStore.getState>) => ({
+          files: state.files.filter(
+            (file) => file.relativePath !== "supplement.pdf",
+          ),
+        }),
+      );
+    });
+    if (mode === "Freeform") {
+      await expect(
+        sidebar.locator('[data-sidebar-file-id="supplement.pdf"]'),
+      ).toHaveCount(0);
+    }
+    await next.click();
+    await expect(viewed).toContainText("proofs.pdf");
+    await expect(next).toBeDisabled();
+    await previous.click();
+    await expect(viewed).toContainText("paper.pdf");
+    await expect(previous).toBeDisabled();
+  }
 });
 
 for (const theme of ["light", "dark"]) {
@@ -572,7 +592,7 @@ for (const theme of ["light", "dark"]) {
     }
 
     const stages = [
-      "Free discussion",
+      "Free Discussion",
       "Summary",
       "Strong Points",
       "Weak Points",
@@ -583,7 +603,7 @@ for (const theme of ["light", "dark"]) {
       "Trace",
     ];
     await row("New chat").click();
-    await expect(row("Free discussion")).toHaveAttribute(
+    await expect(row("Free Discussion")).toHaveAttribute(
       "aria-current",
       "step",
     );
@@ -616,7 +636,9 @@ for (const theme of ["light", "dark"]) {
 
     const mode = (name: string) => page.getByRole("tab", { name, exact: true });
     await mode("Freeform").click();
-    for (const arrow of [previousFile, nextFile, previousSection, nextSection])
+    await expect(previousFile).toBeEnabled();
+    await expect(nextFile).toBeEnabled();
+    for (const arrow of [previousSection, nextSection])
       await expect(arrow).toHaveCount(0);
     await mode("Guided").click();
     await page.goto("/?debug=reviewer-workspace&many");
@@ -4754,7 +4776,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
         .click();
-    const readingStart = mode === "Guided" ? previousFile : read;
+    const readingStart = previousFile;
     const writingTitle = mode === "Guided" ? stage : write;
     for (const width of [1440, 1140]) {
       await page.setViewportSize({ width, height: 900 });

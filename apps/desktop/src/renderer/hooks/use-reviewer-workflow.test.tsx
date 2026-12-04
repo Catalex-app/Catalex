@@ -598,7 +598,7 @@ it("reads the saved reviewer instructions for every turn without sending author 
   }
 });
 
-it("sends a first Free discussion question with only the attached paper passage", async () => {
+it("sends a first Free Discussion question with only the attached paper passage", async () => {
   saved.viewingStep = "freeDiscussion";
   vi.mocked(prepareReviewFiles).mockResolvedValue([
     {

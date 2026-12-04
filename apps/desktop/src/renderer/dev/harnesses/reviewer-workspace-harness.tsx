@@ -105,14 +105,14 @@ export function ReviewerWorkspaceHarness() {
           repo_found: !!git,
           branch: git ? "main" : null,
           upstream_branch: git ? "origin/main" : null,
-          ahead: 0,
+          ahead: git === "push" ? 1 : 0,
           behind: 0,
           staged: operationActive ? conflictPaths.length - conflicts.length : 0,
           unstaged: git === "ready" ? 1 : 0,
           untracked: 0,
           conflicted: conflicts.length,
           operation: operationActive ? operation : null,
-          can_push: false,
+          can_push: git === "push",
         };
       if (command === "git_panel_changed_files")
         return operationActive

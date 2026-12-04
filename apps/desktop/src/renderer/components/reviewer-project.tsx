@@ -215,6 +215,11 @@ export function ReviewerProjectScreen({
   }>();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarTransitioning, setSidebarTransitioning] = useState(false);
+  const sidebar = useRef<HTMLElement>(null);
+  const [sidebarToolbarWidth, setSidebarToolbarWidth] = useState(0);
+  // Budget for the Git label with Rewind compact, then for both labels.
+  const compactGit = sidebarToolbarWidth < 230;
+  const compactRewind = sidebarToolbarWidth < 275;
   const sidebarTimer = useRef(0);
   useEffect(() => () => clearTimeout(sidebarTimer.current), []);
   const toggleSidebar = () => {
@@ -683,6 +688,11 @@ export function ReviewerProjectScreen({
     };
     const measure = () => {
       const bounds = body.getBoundingClientRect();
+      const openIn = controls.querySelector(".external-app-selector");
+      const openInWidth = openIn ? openIn.getBoundingClientRect().width + 8 : 0;
+      setSidebarToolbarWidth(
+        (sidebar.current?.getBoundingClientRect().width ?? 0) - openInWidth,
+      );
       const positions = tracks.map((panel) => {
         const rect = panel?.getBoundingClientRect();
         return {
@@ -698,7 +708,14 @@ export function ReviewerProjectScreen({
       });
     };
     const observer = new ResizeObserver(measure);
-    for (const element of [body, home, control, controls, ...tracks]) {
+    for (const element of [
+      body,
+      home,
+      control,
+      controls,
+      sidebar.current,
+      ...tracks,
+    ]) {
       if (element) observer.observe(element);
     }
     measure();
@@ -1227,6 +1244,9 @@ export function ReviewerProjectScreen({
           data-reviewer-layout-controls
           data-git-actions-compact-root
           data-git-actions-compact-threshold="860"
+          data-reviewer-rewind-compact={
+            !sidebarCollapsed && compactRewind ? true : undefined
+          }
         >
           <div
             ref={homeControl}
@@ -1243,7 +1263,7 @@ export function ReviewerProjectScreen({
             if (!width || (!visible && !layoutMotion.isAnimating)) return null;
             const start = Math.max(left, headerLayout.homeEnd + 8);
             const read = index === 0;
-            const stepFiles = read && !freeform && reviewFiles.length > 1;
+            const stepFiles = read && reviewFiles.length > 1;
             return (
               <div
                 key={index}
@@ -1332,7 +1352,10 @@ export function ReviewerProjectScreen({
                   onNext={() => selectConflict(1)}
                 />
               )}
-              <GitActionsControl projectPath={sourceRoot ?? null} />
+              <GitActionsControl
+                projectPath={sourceRoot ?? null}
+                compact={sidebarCollapsed ? undefined : compactGit}
+              />
             </div>
             <WorkspaceHistoryControl />
             <ExternalAppSelector
@@ -1473,6 +1496,7 @@ export function ReviewerProjectScreen({
             onToggle={toggleSidebar}
           >
             <aside
+              ref={sidebar}
               className="flex h-full min-h-0 flex-col bg-background text-sidebar-foreground"
               aria-label="Review sidebar"
             >

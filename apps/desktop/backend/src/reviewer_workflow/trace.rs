@@ -164,7 +164,7 @@ impl Workflow {
             ("Set by the reviewer. The assistant is unavailable in Assessment.", "I set the scores entered in Assessment.")
         } else { ("No scores entered yet. The assistant is unavailable in Assessment.", "I have not entered scores yet.") };
         let noun = if discussion == 1 { "exchange" } else { "exchanges" };
-        let mut free_discussion = format!("Free discussion: {discussion} {noun}");
+        let mut free_discussion = format!("Free Discussion: {discussion} {noun}");
         if before_summary > 0 {
             let _ = write!(free_discussion, " · {before_summary} before the first Summary draft");
         }

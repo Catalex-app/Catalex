@@ -233,7 +233,7 @@ function reviewerSessionNavigation(
       shared_session_id: conversation.id,
       title:
         targetStage === "freeDiscussion"
-          ? conversation.title.replace(/^Free discussion chat /, "Chat ")
+          ? conversation.title.replace(/^Free [Dd]iscussion chat /, "Chat ")
           : conversation.title,
       last_modified: Date.parse(conversation.createdAt) / 1000 || 0,
       archived: false,
@@ -320,7 +320,7 @@ export function ReviewerWorkflowNavigation({
                 <button
                   type="button"
                   data-review-discussion-toggle=""
-                  aria-label="Toggle Free discussion chats"
+                  aria-label="Toggle Free Discussion chats"
                   aria-expanded={expanded}
                   className="absolute top-2 left-[var(--sidebar-inset)] flex size-4 items-center justify-center rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
                   onClick={() => {

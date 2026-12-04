@@ -359,8 +359,10 @@ function formatGraphCommitTime(timestamp: number, full = false) {
 
 export const GitActionsControl = memo(function GitActionsControl({
   projectPath,
+  compact,
 }: {
   projectPath: string | null;
+  compact?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rebaseGraphScrollRef = useRef<HTMLDivElement | null>(null);
@@ -439,7 +441,8 @@ export const GitActionsControl = memo(function GitActionsControl({
   const [canPullAvailable, setCanPullAvailable] = useState(false);
   const [pullBehindCount, setPullBehindCount] = useState(0);
   const [pullBehindCommits, setPullBehindCommits] = useState<string[]>([]);
-  const [isCompact, setIsCompact] = useState(false);
+  const [isAutoCompact, setIsAutoCompact] = useState(false);
+  const isCompact = compact ?? isAutoCompact;
   const pullCheckRequestIdRef = useRef(0);
   const actionAvailabilityRequestIdRef = useRef(0);
 
@@ -658,7 +661,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       "[data-git-actions-compact-root]",
     );
     if (!compactRoot) {
-      setIsCompact(false);
+      setIsAutoCompact(false);
       return;
     }
     const containerWidth = compactRoot.clientWidth;
@@ -678,12 +681,13 @@ export const GitActionsControl = memo(function GitActionsControl({
     const anchorCrowded = overlapAnchor
       ? overlapAnchor.scrollWidth > overlapAnchor.clientWidth + 1
       : false;
-    setIsCompact(
+    setIsAutoCompact(
       containerWidth <= widthThreshold || isOverflowing || anchorCrowded,
     );
   }, []);
 
   useEffect(() => {
+    if (compact !== undefined) return;
     recomputeCompactMode();
     const rootEl = rootRef.current;
     if (!rootEl) return;
@@ -716,7 +720,7 @@ export const GitActionsControl = memo(function GitActionsControl({
         window.removeEventListener("resize", recomputeCompactMode);
       }
     };
-  }, [recomputeCompactMode, gitStatsRefreshKey, projectPath]);
+  }, [compact, recomputeCompactMode, gitStatsRefreshKey, projectPath]);
 
   const trackedChangedFiles = useMemo(
     () => changedFiles.filter((file) => !file.untracked),

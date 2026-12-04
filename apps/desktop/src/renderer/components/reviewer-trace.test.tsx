@@ -64,7 +64,7 @@ it("renders the Trace summary and reveals wording evidence through the section b
     scores: "No scores entered yet.",
     record: [],
     free_discussion:
-      "Free discussion: 1 exchange · 1 before the first Summary draft",
+      "Free Discussion: 1 exchange · 1 before the first Summary draft",
   };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
@@ -99,7 +99,7 @@ it("renders the Trace summary and reveals wording evidence through the section b
     expect(host.textContent).toContain(trace.free_discussion);
     expect(
       host.querySelector('[aria-label="By section"]')?.textContent,
-    ).not.toContain("Free discussion");
+    ).not.toContain("Free Discussion");
     const record = host.querySelector('[aria-label="Full record"]')!;
     expect(record.querySelector("h2")?.textContent).toBe("Full record");
     expect(record.querySelector(".bg-muted")?.textContent).toBe(
