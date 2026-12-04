@@ -45,6 +45,7 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -108,6 +109,7 @@ import {
   type WorkspacePanelExpansion,
 } from "@/components/workspace/workspace-panel";
 import { Hint } from "@/components/ui/tooltip";
+import { documentStepButtonClassName } from "./workspace/document-navigation-styles";
 import {
   SidebarRow,
   SidebarRowIcon,
@@ -189,6 +191,30 @@ const fail = (
 ) => {
   void action().catch((error) => controller.setError(String(error)));
 };
+
+export function reviewerArrows(
+  kind: "file" | "section",
+  action: (offset: number) => (() => void) | undefined,
+) {
+  return [-1, 1].map((offset) => {
+    const Icon = offset < 0 ? ChevronLeftIcon : ChevronRightIcon;
+    const label = `${offset < 0 ? "Previous" : "Next"} ${kind}`;
+    const onClick = action(offset);
+    const props = { "aria-label": label, disabled: !onClick, onClick };
+    return (
+      <Hint key={label} content={label}>
+        <Button
+          {...props}
+          variant="ghost"
+          size="icon"
+          className={documentStepButtonClassName}
+        >
+          <Icon className="size-3.5" />
+        </Button>
+      </Hint>
+    );
+  });
+}
 
 function reviewerSessionNavigation(
   review: ReviewerWorkflowController,
@@ -689,19 +715,28 @@ export function ReviewerWorkflowPanel({
     else if (prompt.action === "rewrite") ask("discuss", prompt);
   };
   const StageIcon = stageIcons[step?.id ?? "review"];
+  const sectionArrows = reviewerArrows("section", (offset) => {
+    if (!workflow || !step) return;
+    const target = REVIEW_PAGES[REVIEW_PAGES.indexOf(step) + offset];
+    if (!target || reviewStageStatus(workflow, target.id, draft) === "locked")
+      return;
+    return () => fail(controller, () => controller.navigate(target.id));
+  });
   const header = (
     <>
+      {step && sectionArrows[0]}
       <StageIcon className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
       <span
         className={cn(
           WORKSPACE_TITLE_CLASS_NAME,
-          "min-w-0 flex-1",
+          "min-w-0",
           assessmentOnly && "@max-[12rem]/file-switcher:text-xs",
         )}
         data-review-stage-title
       >
         {step?.label ?? "Review"}
       </span>
+      {step && sectionArrows[1]}
       {chip &&
         ((status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow

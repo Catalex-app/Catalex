@@ -464,6 +464,140 @@ async function viewReviewedPdf(page: Page, file: string) {
   await expect(viewed).toContainText(file);
 }
 
+for (const theme of ["light", "dark"]) {
+  test(`Guided header arrows follow saved files and Review stages in ${theme}`, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+
+    const bar = page.locator("[data-reviewer-layout-controls]");
+    const button = (name: string) =>
+      bar.getByRole("button", { name, exact: true });
+    const previousFile = button("Previous file");
+    const nextFile = button("Next file");
+    const previousSection = button("Previous section");
+    const nextSection = button("Next section");
+    const viewed = bar.getByRole("combobox", { name: "Viewed file" });
+    const title = bar.locator("[data-review-stage-title]");
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const row = (name: string) =>
+      nav.getByRole("button", { name, exact: true });
+    const shot = async (state: string) => {
+      await page.mouse.move(5, 5);
+      await bar.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/worker-reports/518-e/${theme}-${state}.png`,
+            import.meta.url,
+          ),
+        ),
+        animations: "disabled",
+      });
+    };
+
+    await expect(viewed).toContainText("paper.pdf");
+    await expect(previousFile).toHaveCount(0);
+    await expect(nextFile).toHaveCount(0);
+    await addReviewedPdf(page, "supplement.pdf");
+    await addReviewedPdf(page, "proofs.pdf");
+    await expect(previousFile).toBeDisabled();
+    await expect(row("Strong Points")).toHaveAccessibleDescription("Locked");
+    await expect(nextSection).toBeDisabled();
+    await shot("disabled");
+    for (const [arrow, file] of [
+      [nextFile, "supplement.pdf"],
+      [nextFile, "proofs.pdf"],
+      [previousFile, "supplement.pdf"],
+    ] as const) {
+      await arrow.click();
+      await expect(viewed).toContainText(file);
+      if (file === "proofs.pdf") await expect(nextFile).toBeDisabled();
+    }
+
+    const stages = [
+      "Free discussion",
+      "Summary",
+      "Strong Points",
+      "Weak Points",
+      "Questions",
+      "Feedback",
+      "Assessment",
+      "Full Review",
+      "Trace",
+    ];
+    await row("New chat").click();
+    await expect(row("Free discussion")).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+    await row("New chat").click();
+    await expect(nav.getByRole("button", { name: /^Chat 2\b/ })).toBeVisible();
+    await expect(previousSection).toBeDisabled();
+    await nextSection.click();
+    await expect(title).toHaveText("Summary");
+    await page
+      .getByRole("textbox", { name: "Review point", exact: true })
+      .fill("The paper compares methods across four datasets.");
+    await expect(nextSection).toBeEnabled();
+    await shot("normal");
+    const titleStart = (await title.boundingBox())!.x;
+    for (const stage of stages.slice(2)) {
+      await nextSection.click();
+      await expect(title).toHaveText(stage);
+      await expect(row(stage)).toHaveAttribute("aria-current", "step");
+      expect((await title.boundingBox())!.x).toBeCloseTo(titleStart, 0);
+    }
+    await expect(nextSection).toBeDisabled();
+    for (const stage of stages.slice(0, -1).reverse()) {
+      await previousSection.click();
+      await expect(title).toHaveText(stage);
+    }
+    await expect(previousSection).toBeDisabled();
+    await expect(
+      nav.getByRole("button", { name: /^Chat 2\b/ }),
+    ).toHaveAttribute("aria-current", "true");
+
+    const mode = (name: string) => page.getByRole("tab", { name, exact: true });
+    await mode("Freeform").click();
+    for (const arrow of [previousFile, nextFile, previousSection, nextSection])
+      await expect(arrow).toHaveCount(0);
+    await mode("Guided").click();
+    await page.goto("/?debug=reviewer-workspace&many");
+    await expect(nextFile).toBeEnabled();
+    await viewed.click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: "extra_ablations_router" })
+      .first()
+      .click();
+    await expect(viewed).toContainText("extra_ablations_router");
+    await row("Strong Points").click();
+    await expect(title).toHaveText("Strong Points");
+    await page.setViewportSize({ width: 800, height: 660 });
+    for (const arrow of [previousFile, nextFile, previousSection, nextSection])
+      await expect(arrow).toBeInViewport({ ratio: 1 });
+    for (const name of [viewed.getByText(/extra_ablations_router/), title]) {
+      await expect
+        .poll(() =>
+          name.evaluate(
+            (node) =>
+              node.clientWidth > 12 && node.scrollWidth > node.clientWidth,
+          ),
+        )
+        .toBe(true);
+    }
+    await shot("narrow");
+  });
+}
+
 function worker518Image(theme: string, name: string) {
   return fileURLToPath(
     new URL(
@@ -4432,6 +4566,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   });
   const read = header.getByRole("combobox", { name: "Viewed file" });
   const write = header.getByRole("combobox", { name: "Writing file" });
+  const previousFile = header.getByRole("button", { name: "Previous file" });
   const stage = header.locator("[data-review-stage-title]").locator("..");
   const left = page.locator('[data-panel-id="reviewer-file"]');
   const right = (mode: string) =>
@@ -4566,6 +4701,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
         .click();
+    const readingStart = mode === "Guided" ? previousFile : read;
     const writingTitle = mode === "Guided" ? stage : write;
     for (const width of [1440, 1140]) {
       await page.setViewportSize({ width, height: 900 });
@@ -4623,8 +4759,8 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
                 .getAttribute("aria-label"),
             ).toBe("Close project");
             if (showRead) {
-              const readBox = (await read.boundingBox())!;
-              expect(Math.abs(readBox.x - homeEnd - 8)).toBeLessThanOrEqual(1);
+              const start = (await readingStart.boundingBox())!.x;
+              expect(Math.abs(start - homeEnd - 8)).toBeLessThanOrEqual(1);
             }
             if (showWrite)
               expect(

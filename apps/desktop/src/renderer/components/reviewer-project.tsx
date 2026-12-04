@@ -93,6 +93,7 @@ import { useReviewerWorkflow } from "@/hooks/use-reviewer-workflow";
 import {
   ReviewerWorkflowNavigation,
   ReviewerWorkflowPanel,
+  reviewerArrows,
 } from "@/components/reviewer-workflow";
 import {
   PdfPreview,
@@ -833,6 +834,11 @@ export function ReviewerProjectScreen({
         isDirty: false,
       },
   );
+  const fileIndex = reviewPaths.indexOf(viewing);
+  const fileArrows = reviewerArrows("file", (offset) => {
+    const file = reviewFiles[fileIndex + offset];
+    return file && (() => openFile(file.id));
+  });
   const writeFiles = files.filter(
     (file) => !reviewPaths.includes(file.relativePath),
   );
@@ -1093,6 +1099,7 @@ export function ReviewerProjectScreen({
             if (!width || (!visible && !layoutMotion.isAnimating)) return null;
             const start = Math.max(left, headerLayout.homeEnd + 8);
             const read = index === 0;
+            const stepFiles = read && !freeform && reviewFiles.length > 1;
             return (
               <div
                 key={index}
@@ -1104,6 +1111,7 @@ export function ReviewerProjectScreen({
                 }}
                 inert={!visible}
               >
+                {stepFiles && fileArrows[0]}
                 {index === 2 ? (
                   <div className="flex min-w-0 max-w-full items-center">
                     {reviewHeader}
@@ -1136,6 +1144,7 @@ export function ReviewerProjectScreen({
                     onSelect={openFile}
                   />
                 )}
+                {stepFiles && fileArrows[1]}
               </div>
             );
           })}
