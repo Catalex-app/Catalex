@@ -528,3 +528,156 @@ fn host_registered_context_keeps_storage_separate_and_survives_restart() {
     let close = reopened.request(3, "reviewer", "__release_reviewer_context", json!({}));
     assert!(close.get("result").is_some());
 }
+
+#[test]
+fn reviewer_git_commands_use_the_registered_worktree() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("paper");
+    let unrelated = profile.path().join("unrelated");
+    let remote = profile.path().join("remote.git");
+    for path in [&source, &unrelated, &remote] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let git = |root: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&remote, &["init", "--bare", "-b", "main"]);
+    git(&unrelated, &["init", "-b", "main"]);
+
+    let paper = source.join("paper.pdf");
+    std::fs::write(&paper, b"%PDF-1.7\noriginal").unwrap();
+    let mut service = ServiceProcess::start(profile.path());
+    let mut id = 0;
+    let mut request = |window: &str, command: &str, args: Value| {
+        id += 1;
+        service.request(id, window, command, args)
+    };
+    let root = json!({"projectRoot": source});
+    let registered = request("reviewer", "__register_reviewer_context", root.clone());
+    assert!(registered.get("result").is_some(), "{registered}");
+    for command in ["git_panel_status", "git_panel_changed_files"] {
+        let reply = request("reviewer", command, root.clone());
+        assert!(reply.get("result").is_some(), "{command}: {reply}");
+    }
+    let setup = request("reviewer", "git_project_complete_setup", root.clone());
+    assert_eq!(setup["result"]["success"], true, "{setup}");
+    git(&source, &["config", "user.name", "Review Test"]);
+    git(&source, &["config", "user.email", "review@example.invalid"]);
+    git(&source, &["config", "commit.gpgsign", "false"]);
+    git(
+        &source,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    let committed = request(
+        "reviewer",
+        "git_panel_commit_selected",
+        json!({
+            "projectRoot": source, "message": "Review fixture", "selectedFiles": ["paper.pdf"],
+        }),
+    );
+    assert_eq!(committed["result"]["success"], true, "{committed}");
+    for command in ["git_panel_push", "git_panel_pull"] {
+        let reply = request("reviewer", command, root.clone());
+        assert_eq!(reply["result"]["success"], true, "{command}: {reply}");
+    }
+    let history = request(
+        "reviewer",
+        "git_panel_history",
+        json!({
+            "projectRoot": source, "limit": 10,
+        }),
+    );
+    assert_eq!(
+        history["result"][0]["subject"], "Review fixture",
+        "{history}"
+    );
+
+    git(&source, &["checkout", "-b", "revision"]);
+    std::fs::remove_file(&paper).unwrap();
+    git(&source, &["commit", "-am", "Remove reviewed paper"]);
+    let checkout = request(
+        "reviewer",
+        "git_panel_checkout_branch",
+        json!({
+            "projectRoot": source, "branch": "main",
+        }),
+    );
+    assert_eq!(checkout["result"]["success"], true, "{checkout}");
+    assert_eq!(std::fs::read(&paper).unwrap(), b"%PDF-1.7\noriginal");
+    std::fs::write(&paper, b"%PDF-1.7\nreplacement").unwrap();
+    let reset = request(
+        "reviewer",
+        "git_panel_reset_selected",
+        json!({
+            "projectRoot": source, "selectedFiles": ["paper.pdf"], "untrackedFiles": [],
+        }),
+    );
+    assert_eq!(reset["result"]["success"], true, "{reset}");
+    assert_eq!(std::fs::read(&paper).unwrap(), b"%PDF-1.7\noriginal");
+    let checkout = request(
+        "reviewer",
+        "git_panel_checkout_branch",
+        json!({
+            "projectRoot": source, "branch": "revision",
+        }),
+    );
+    assert_eq!(checkout["result"]["success"], true, "{checkout}");
+    assert!(!paper.exists());
+
+    for command in [
+        "git_panel_status",
+        "git_panel_commit_selected",
+        "git_panel_push",
+        "git_panel_pull",
+        "git_panel_history",
+        "git_head_file_content",
+    ] {
+        let denied = request("reviewer", command, json!({"projectRoot": unrelated}));
+        assert!(
+            denied["error"]
+                .as_str()
+                .unwrap()
+                .contains("registered reviewer project"),
+            "{command}: {denied}"
+        );
+    }
+    for command in [
+        "git_clone",
+        "git_overleaf_clone",
+        "git_overleaf_token_detect",
+        "git_conflict_file_content",
+        "git_panel_resolve_conflict_side",
+    ] {
+        let denied = request("reviewer", command, root.clone());
+        assert!(
+            denied["error"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable in Reviewer"),
+            "{command}: {denied}"
+        );
+    }
+
+    let nested = source.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let root = json!({"projectRoot": nested});
+    let registered = request("nested", "__register_reviewer_context", root.clone());
+    assert!(registered.get("result").is_some(), "{registered}");
+    let denied = request("nested", "git_panel_status", root);
+    assert!(
+        denied["error"]
+            .as_str()
+            .unwrap()
+            .contains("Git worktree must match"),
+        "{denied}"
+    );
+}

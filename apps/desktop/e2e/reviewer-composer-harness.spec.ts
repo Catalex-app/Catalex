@@ -4554,6 +4554,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   const home = header.getByRole("button", { name: "Close project" });
   const switcher = header.getByRole("tablist", { name: "Workspace view mode" });
   const openIn = header.locator(".external-app-selector");
+  const gitControls = header.locator("[data-workspace-header-git]");
   const historyControls = header.getByRole("group", {
     name: "Project history",
   });
@@ -4658,7 +4659,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   const animateSidebar = async (action: "Hide" | "Show") => {
     const frames = await header.evaluate(async (bar, action) => {
       const control = bar.querySelector('[aria-label="Workspace view mode"]')!;
-      const rightGroup = bar.querySelector(".workspace-history-group")!;
+      const rightGroup = bar.querySelector("[data-workspace-header-git]")!;
       const layout = document.querySelector(
         "[data-workspace-layout-animating]",
       )!;
@@ -4734,6 +4735,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
             const [
               homeBox,
               viewBox,
+              gitBox,
               historyBox,
               openBox,
               sidebarBox,
@@ -4743,6 +4745,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
             ] = await Promise.all([
               home.boundingBox(),
               switcher.boundingBox(),
+              gitControls.boundingBox(),
               historyControls.boundingBox(),
               openIn.boundingBox(),
               sidebarToggle.boundingBox(),
@@ -4772,14 +4775,15 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
               expect(
                 Math.abs(width - workspaceEnd - headerBox!.x),
               ).toBeLessThanOrEqual(1);
-              expect(Math.abs(historyBox!.x - viewEnd - 8)).toBeLessThanOrEqual(
-                1,
-              );
-            } else {
-              expect(Math.abs(viewEnd - workspaceEnd)).toBeLessThanOrEqual(1);
             }
+            expect(
+              Math.abs(viewEnd - Math.min(workspaceEnd, gitBox!.x - 8)),
+            ).toBeLessThanOrEqual(1);
             expect(viewBox!.width).toBe(switchWidth);
-            expect(viewEnd).toBeLessThan(historyBox!.x);
+            expect(viewEnd).toBeLessThan(gitBox!.x);
+            expect(
+              Math.abs(historyBox!.x - gitBox!.x - gitBox!.width - 8),
+            ).toBeLessThanOrEqual(1);
             expect(
               Math.abs(openBox!.x - historyBox!.x - historyBox!.width - 8),
             ).toBeLessThanOrEqual(1);

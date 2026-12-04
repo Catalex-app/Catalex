@@ -4593,7 +4593,7 @@ export function LatexEditor({
 
   useEffect(() => {
     setActiveGitDeletionConflict(null);
-    if (!projectRoot || !activeFile) return;
+    if (reviewerSource || !projectRoot || !activeFile) return;
     let cancelled = false;
     void invoke<ConflictOverview>("git_panel_conflicts", { projectRoot })
       .then((overview) => {
@@ -4612,10 +4612,15 @@ export function LatexEditor({
     return () => {
       cancelled = true;
     };
-  }, [projectRoot, activeFile?.relativePath, gitHeadRefreshNonce]);
+  }, [
+    reviewerSource,
+    projectRoot,
+    activeFile?.relativePath,
+    gitHeadRefreshNonce,
+  ]);
 
   useEffect(() => {
-    if (!projectRoot || !activeFile || !isTextFile) {
+    if (reviewerSource || !projectRoot || !activeFile || !isTextFile) {
       setActiveGitConflict(null);
       setGitConflictError(null);
       return;
@@ -4683,6 +4688,7 @@ export function LatexEditor({
     gitHeadRefreshNonce,
     isTextFile,
     projectRoot,
+    reviewerSource,
   ]);
 
   const gitLineChanges = useMemo(() => {

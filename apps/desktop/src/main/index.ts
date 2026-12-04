@@ -622,6 +622,42 @@ async function clipboardFiles() {
     .map((uri) => fileURLToPath(uri));
 }
 
+const reviewerGitCommands = new Set([
+  "git_credential_respond",
+  "git_head_file_content",
+  "git_ignored_paths",
+  "git_panel_abort_operation",
+  "git_panel_branches",
+  "git_panel_changed_files",
+  "git_panel_checkout_branch",
+  "git_panel_commit_selected",
+  "git_panel_conflicts",
+  "git_panel_continue_rebase",
+  "git_panel_force_push",
+  "git_panel_graph",
+  "git_panel_history",
+  "git_panel_pull",
+  "git_panel_pull_flow",
+  "git_panel_pull_status",
+  "git_panel_push",
+  "git_panel_push_recovery_preview",
+  "git_panel_rebase_onto",
+  "git_panel_reset_selected",
+  "git_panel_stash_apply",
+  "git_panel_stash_drop",
+  "git_panel_stash_files",
+  "git_panel_stash_list",
+  "git_panel_stash_pop",
+  "git_panel_status",
+  "git_project_complete_setup",
+  "git_project_connect_remote",
+  "git_project_delete_remote",
+  "git_project_remote_configuration",
+  "git_project_save_remote",
+  "git_remote_inspect",
+  "git_worktree_file_line_stats",
+]);
+
 async function hostCommand(
   win: BrowserWindow,
   command: string,
@@ -651,8 +687,7 @@ async function hostCommand(
     throw new Error("This action is unavailable in reviewer mode.");
   if (
     reviewer &&
-    ((command.startsWith("git_") &&
-      !["git_panel_status", "git_panel_conflicts"].includes(command)) ||
+    ((command.startsWith("git_") && !reviewerGitCommands.has(command)) ||
       command === "export_markdown_pdf_native")
   )
     throw new Error("Source editing is unavailable in reviewer mode.");

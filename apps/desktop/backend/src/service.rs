@@ -1110,9 +1110,35 @@ pub async fn run() -> Result<(), String> {
         if let Some(context) = reviewer_services.get(&request.window_id) {
             let command = request.command.as_str();
             let checked = (|| -> Result<(), String> {
-                if matches!(command, "git_panel_status" | "git_panel_conflicts") {
+                if command.starts_with("git_overleaf_")
+                    || matches!(
+                        command,
+                        "git_clone"
+                            | "git_conflict_file_content"
+                            | "git_panel_resolve_conflict"
+                            | "git_panel_reopen_conflict"
+                            | "git_panel_resolve_conflict_side"
+                    )
+                {
+                    return Err("This Git action is unavailable in Reviewer mode".into());
+                }
+                if command.starts_with("git_")
+                    && !matches!(command, "git_remote_inspect" | "git_credential_respond")
+                {
                     let root = request.args["projectRoot"].as_str().ok_or("Missing project root")?;
                     project_storage::project_session_storage(context, root)?;
+                    // Git discovers repositories above the supplied path. Keep
+                    // whole-worktree commands within the registered folder.
+                    match git2::Repository::discover(root) {
+                        Ok(repo) => {
+                            let worktree = repo.workdir().and_then(|path| path.canonicalize().ok());
+                            if worktree.as_ref() != reviewer_sources.get(&request.window_id) {
+                                return Err("Git worktree must match the registered reviewer project".into());
+                            }
+                        }
+                        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
                 if matches!(command, "execute_claude_code" | "resume_claude_code" | "continue_claude_code"
                     | "execute_codex_code" | "resume_codex_code" | "reconnect_codex_session"

@@ -804,6 +804,28 @@ try {
     rpc(reviewer, "save_shared_session", save("Review discussion")),
     /unavailable in Reviewer mode/i,
   );
+  const gitStatus = await rpc(reviewer, "git_panel_status", {
+    projectRoot: source,
+  });
+  assert.equal(gitStatus.repo_found, false);
+  assert.deepEqual(
+    await rpc(reviewer, "git_panel_changed_files", { projectRoot: source }),
+    [],
+  );
+  await assert.rejects(
+    rpc(reviewer, "git_panel_history", { projectRoot: profile, limit: 10 }),
+    /registered reviewer project/i,
+  );
+  for (const command of [
+    "git_clone",
+    "git_overleaf_clone",
+    "git_overleaf_token_detect",
+    "git_panel_resolve_conflict_side",
+  ])
+    await assert.rejects(
+      rpc(reviewer, command),
+      /unavailable in reviewer mode/i,
+    );
   for (const page of [main, reviewer])
     await page.evaluate(() => {
       window.__reviewerCommentEvents = [];

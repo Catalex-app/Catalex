@@ -11,6 +11,8 @@ import {
 import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
 import { SidebarOutline } from "./workspace/sidebar-outline";
 import { ExternalAppSelector } from "./workspace/external-app-selector";
+import { GitActionsControl } from "./workspace/git-actions-control";
+import { GIT_STATS_REFRESH_EVENT } from "./workspace/use-sidebar-git-status";
 import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
 import type { PdfOutlineItem } from "@/lib/mupdf/types";
@@ -798,6 +800,8 @@ export function ReviewerProjectScreen({
 
   useEffect(() => {
     if (!context || !viewing) return;
+    const refreshPdf = () => setPdfRefresh((value) => value + 1);
+    window.addEventListener(GIT_STATS_REFRESH_EVENT, refreshPdf);
     let disposed = false;
     let stop: (() => void) | undefined;
     void listen<{ projectRoot: string; paths: string[]; rescan: boolean }>(
@@ -809,7 +813,7 @@ export function ReviewerProjectScreen({
             (payload.rescan &&
               (!payload.paths.length || payload.paths.includes(""))))
         )
-          setPdfRefresh((value) => value + 1);
+          refreshPdf();
       },
     )
       .then((unlisten) => {
@@ -820,6 +824,7 @@ export function ReviewerProjectScreen({
     return () => {
       disposed = true;
       stop?.();
+      window.removeEventListener(GIT_STATS_REFRESH_EVENT, refreshPdf);
     };
   }, [context?.projectRoot, viewing]);
 
@@ -1083,6 +1088,8 @@ export function ReviewerProjectScreen({
           workspaceChat={false}
           dragRegion
           data-reviewer-layout-controls
+          data-git-actions-compact-root
+          data-git-actions-compact-threshold="860"
         >
           <div
             ref={homeControl}
@@ -1163,6 +1170,12 @@ export function ReviewerProjectScreen({
             ref={rightControls}
             className="ml-auto flex h-full shrink-0 items-center gap-2"
           >
+            <div
+              data-workspace-header-git
+              className="flex shrink-0 items-center gap-2"
+            >
+              <GitActionsControl projectPath={sourceRoot ?? null} />
+            </div>
             <WorkspaceHistoryControl />
             <ExternalAppSelector
               size="compact"
@@ -1257,6 +1270,7 @@ export function ReviewerProjectScreen({
                     data-reviewer-workspace={freeform ? "writing" : undefined}
                     data-workspace-column={freeform ? "editor" : undefined}
                   >
+                    {/* #516 step 2: mount the shared Git conflict views here. */}
                     {(freeform || modeMotion === "panels") &&
                       (writeFile ? (
                         <LatexEditor

@@ -56,11 +56,53 @@ export function ReviewerWorkspaceHarness() {
       },
     };
     const rounds = createReviewerRoundsFixture(project, fixture);
+    const git = query.get("git");
+    const conflicted = git === "conflict";
     const pdfBytes = async () => {
       const response = await fetch("/examples/paper-standard/main.pdf");
       return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
+      if (command === "git_panel_status")
+        return {
+          repo_found: !!git,
+          branch: git ? "main" : null,
+          upstream_branch: git ? "origin/main" : null,
+          ahead: 0,
+          behind: 0,
+          staged: 0,
+          unstaged: git ? 1 : 0,
+          untracked: 0,
+          conflicted: conflicted ? 1 : 0,
+          operation: conflicted ? "merge" : null,
+          can_push: false,
+        };
+      if (command === "git_panel_changed_files")
+        return git ? [{ path: "notes.md", unstaged: true, conflicted }] : [];
+      if (command === "git_worktree_file_line_stats")
+        return git ? [{ file_path: "notes.md", added: 3, deleted: 1 }] : [];
+      if (command === "git_ignored_paths") return [];
+      if (command === "git_panel_conflicts")
+        return { files: conflicted ? [{ document_path: "notes.md" }] : [] };
+      if (git && command === "git_head_file_content")
+        return { repo_found: true, head_content: "# Earlier notes\n" };
+      if (command === "git_panel_pull_status")
+        return { can_pull: false, behind: 0, behind_commits: [] };
+      if (command === "git_panel_branches")
+        return [
+          { name: "main", is_current: true },
+          { name: "revision", is_current: false },
+        ];
+      if (command === "git_panel_history")
+        return [
+          {
+            hash: "564e49adba7d09dfce297319471f790de712049a",
+            subject: "Import paper and supporting notes",
+            author: "Alex Chen",
+            refs: ["main", "origin/main"],
+            is_head: true,
+          },
+        ];
       if (command === "detect_editors" && query.has("externalEditors"))
         return [
           { id: "finder", name: "Finder" },

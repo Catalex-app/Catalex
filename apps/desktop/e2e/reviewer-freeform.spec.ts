@@ -1,5 +1,8 @@
 import { expect, type Locator, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 const sidebarScreenshots = resolve("../../output/worker-reports/491");
 
 for (const theme of ["light", "dark"] as const) {
@@ -282,3 +285,175 @@ for (const theme of ["light", "dark"] as const) {
     ).toBeVisible();
   });
 }
+
+const gitScreenshots = resolve("../../output/worker-reports/516-a");
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Reviewer uses shared Git actions and file marks in ${theme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await page.addInitScript(
+      (appearance) => localStorage.setItem("theme", appearance),
+      theme,
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?debug=reviewer-workspace&demo=all&git=ready");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const titlebar = page.locator("[data-workspace-titlebar]");
+    const control = titlebar.locator("[data-git-actions-control]");
+    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+    const screenshot = (name: string, target: Locator) =>
+      target.screenshot({
+        path: resolve(gitScreenshots, `${theme}-${name}.png`),
+        animations: "disabled",
+      });
+
+    for (const mode of ["Guided", "Freeform"]) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await sidebar.getByRole("tab", { name: mode, exact: true }).click();
+      await expect(
+        control.getByRole("button", { name: "Commit", exact: true }),
+      ).toBeEnabled();
+      if (mode === "Freeform") {
+        const notes = sidebar.locator('[data-sidebar-file-id="notes.md"]');
+        await expect(notes.getByText("+3", { exact: true })).toBeVisible();
+        await expect(notes.getByText("-1", { exact: true })).toBeVisible();
+        await notes.click();
+        await expect(
+          page.locator(
+            '[data-reviewer-workspace="writing"] .cm-gitChangeGutter',
+          ),
+        ).toBeVisible();
+        await page.mouse.move(4, 4);
+        await screenshot(
+          "freeform-files",
+          sidebar.locator('[data-sidebar-section="files"]'),
+        );
+      }
+      await expect(control).toHaveAttribute(
+        "data-git-actions-compact",
+        "false",
+      );
+      await page.mouse.move(4, 4);
+      await screenshot(`${mode.toLowerCase()}-titlebar`, titlebar);
+      await page.setViewportSize({ width: 800, height: 900 });
+      await expect(control).toHaveAttribute("data-git-actions-compact", "true");
+      await expect(control.locator(".git-actions-label")).toHaveCount(0);
+      await screenshot(`${mode.toLowerCase()}-titlebar-narrow`, titlebar);
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await control.getByRole("button", { name: "More git actions" }).click();
+    const menu = page.getByRole("menu");
+    await expect(
+      menu.getByRole("menuitem", { name: "Git history…" }),
+    ).toBeVisible();
+    await screenshot("menu", menu);
+    await menu.getByRole("menuitem", { name: "Git history…" }).click();
+    const history = page.getByRole("dialog", { name: "Git history" });
+    await expect(
+      history.getByText("Import paper and supporting notes"),
+    ).toBeVisible();
+    await expect(history.getByRole("combobox", { name: "Branch" })).toHaveText(
+      "main",
+    );
+    await screenshot("history", history);
+
+    await page.goto("/?debug=git-actions&workspace");
+    const author = page.locator("[data-workspace-titlebar]");
+    await expect(
+      author.getByRole("button", { name: "Commit", exact: true }),
+    ).toBeEnabled();
+    await page.locator("html").evaluate((root, appearance) => {
+      root.classList.toggle("dark", appearance === "dark");
+    }, theme);
+    await page.mouse.move(4, 4);
+    await screenshot("author-titlebar", author);
+  });
+}
+
+test("Reviewer shows the shared merge state with conflict marks in Files", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace&git=conflict");
+  const control = page.locator("[data-git-actions-control]");
+  await expect(
+    control.getByRole("button", { name: "Abort merge" }),
+  ).toBeEnabled();
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  const notes = page.locator('[data-sidebar-file-id="notes.md"]');
+  await expect(notes).toHaveAttribute("data-git-conflicted", "true");
+  await notes.click();
+  await expect(
+    page.locator('[data-reviewer-workspace="writing"] .cm-content'),
+  ).toContainText("Supporting notes");
+  await expect(page.locator(".cm-gitConflictMerge")).toHaveCount(0);
+});
+
+test("Git refresh alone reloads the reviewed PDF after checkout and reset", async ({
+  page,
+}, testInfo) => {
+  const source = testInfo.outputPath("review-repo");
+  const pdf = resolve(source, "paper.pdf");
+  const example = (name: string) =>
+    fileURLToPath(
+      new URL(`../public/examples/${name}/main.pdf`, import.meta.url),
+    );
+  const git = (...args: string[]) =>
+    execFileSync("git", [
+      "-C",
+      source,
+      "-c",
+      "user.name=Review Test",
+      "-c",
+      "user.email=review@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ]);
+  await mkdir(source, { recursive: true });
+  git("init", "-b", "main");
+  await copyFile(example("paper-standard"), pdf);
+  git("add", "paper.pdf");
+  git("commit", "-m", "Original paper");
+  git("checkout", "-b", "revision");
+  await copyFile(example("book-standard"), pdf);
+  git("commit", "-am", "Revised paper");
+  git("checkout", "main");
+
+  let missing = false;
+  await page.route("**/examples/paper-standard/main.pdf", (route) =>
+    missing
+      ? route.abort()
+      : route.fulfill({ path: pdf, contentType: "application/pdf" }),
+  );
+  await page.goto("/?debug=reviewer-workspace");
+  const pages = page.getByRole("group", { name: "PDF pages" });
+  const refresh = () =>
+    page.evaluate(() =>
+      window.dispatchEvent(new Event("catalex:git-stats-refresh")),
+    );
+  await expect(pages).toContainText("1/1");
+  git("checkout", "revision");
+  await refresh();
+  await expect(pages).toContainText("1/8");
+  await copyFile(example("paper-standard"), pdf);
+  await refresh();
+  await expect(pages).toContainText("1/1");
+  git("restore", "--source=HEAD", "--staged", "--worktree", "--", "paper.pdf");
+  await refresh();
+  await expect(pages).toContainText("1/8");
+
+  git("checkout", "-b", "without-paper");
+  git("rm", "paper.pdf");
+  git("commit", "-m", "Remove paper");
+  git("checkout", "revision");
+  git("checkout", "without-paper");
+  missing = true;
+  await refresh();
+  await expect(page.getByRole("alert")).toContainText(
+    "Could not open paper.pdf",
+  );
+  await expect(pages).toBeHidden();
+});
