@@ -385,11 +385,100 @@ test("Reviewer shows the shared merge state with conflict marks in Files", async
   const notes = page.locator('[data-sidebar-file-id="notes.md"]');
   await expect(notes).toHaveAttribute("data-git-conflicted", "true");
   await notes.click();
+  const writing = page.locator('[data-reviewer-workspace="writing"]');
   await expect(
-    page.locator('[data-reviewer-workspace="writing"] .cm-content'),
-  ).toContainText("Supporting notes");
-  await expect(page.locator(".cm-gitConflictMerge")).toHaveCount(0);
+    writing.locator('[data-git-conflict-panel="true"]'),
+  ).toBeVisible();
+  await expect(writing.locator(".cm-gitConflictMerge")).toBeVisible();
 });
+
+for (const mode of ["Guided", "Freeform"] as const) {
+  test(`Reviewer resolves text, add/add, and reviewed PDF conflicts in ${mode}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const rebasing = mode === "Freeform";
+    await page.goto(
+      `/?debug=reviewer-workspace&demo=all&git=conflict${rebasing ? "&rebase" : ""}`,
+    );
+    const tab = page.getByRole("tab", { name: mode, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const writing = page.locator(
+      `[data-reviewer-workspace="${mode === "Guided" ? "discussion" : "writing"}"]`,
+    );
+    const reading = page.locator('[data-reviewer-workspace="paper"]');
+    const pages = reading.getByRole("group", { name: "PDF pages" });
+    const navigation = page.getByRole("group", { name: "Git conflict files" });
+    const next = navigation.getByRole("button", {
+      name: "Next conflicted file",
+    });
+    const previous = navigation.getByRole("button", {
+      name: "Previous conflicted file",
+    });
+    const textConflict = writing.locator('[data-git-conflict-panel="true"]');
+    const wholeFile = writing.getByRole("region", {
+      name: "File conflict versions",
+    });
+    const current = wholeFile.getByRole("region", { name: "Current version" });
+    const incoming = wholeFile.getByRole("region", {
+      name: "Incoming version",
+    });
+
+    await expect(pages).toContainText("1/1");
+    await expect(navigation.getByRole("status")).toHaveAttribute(
+      "aria-label",
+      /3 unresolved Git files/,
+    );
+    await next.click();
+    await expect(textConflict).toBeVisible();
+    if (mode === "Guided") {
+      const review = writing.locator("[data-reviewer-editor-workspace]");
+      await expect(review).toBeVisible();
+      const box = await review.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThan(200);
+    }
+    await textConflict
+      .getByRole("button", { name: "Use All Incoming" })
+      .click();
+    await expect(textConflict).toBeHidden();
+
+    await expect(current).toContainText("Current appendix.md");
+    await expect(incoming).toContainText("Incoming appendix.md");
+    await current
+      .getByRole("button", { name: "Accept current", exact: true })
+      .click();
+
+    await expect(
+      page.getByLabel("Conflicted file", { exact: true }),
+    ).toContainText("paper.pdf");
+    await expect(current).toContainText("PDF file");
+    await expect(incoming).toContainText("PDF file");
+    await expect(pages).toContainText("1/1");
+    await expect(previous).toBeDisabled();
+    await expect(next).toBeDisabled();
+    await incoming
+      .getByRole("button", { name: "Accept incoming", exact: true })
+      .click();
+    await expect(wholeFile).toBeHidden();
+    await expect(pages).toContainText("1/8");
+    await expect(navigation).toBeHidden();
+
+    const finishAction = page.getByRole("button", {
+      name: rebasing ? "Continue rebase" : "Finish merge",
+      exact: true,
+    });
+    await finishAction.click();
+    if (!rebasing) {
+      const finish = page.getByRole("dialog", { name: "Finish merge" });
+      await expect(finish).toBeVisible();
+      await expect(finish.getByText("3 files included")).toBeVisible();
+      await finish.getByTestId("git-commit-submit").click();
+      await expect(finish).toBeHidden();
+    }
+    await expect(finishAction).toBeHidden();
+  });
+}
 
 test("Git refresh alone reloads the reviewed PDF after checkout and reset", async ({
   page,

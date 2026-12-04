@@ -54,10 +54,9 @@ import { WorkspaceHistoryControl } from "./workspace-history-control";
 import { preparePdfCommentLayout } from "@/lib/workspace-events";
 import { invoke } from "@/lib/desktop/core";
 import {
-  type ConflictFile,
-  type ConflictOverview,
-  isTextEditorConflict,
-} from "@/lib/git-conflicts";
+  useReviewFileNavigation,
+  useWorkspaceGitConflicts,
+} from "./use-workspace-git-conflicts";
 import { GitFileConflictView } from "./editor/git-file-conflict-view";
 import {
   type CSSProperties,
@@ -285,29 +284,13 @@ function ProjectWorkspaceLayout() {
   const workspaceChatFileGroups = useWorkspaceFileGroups(
     workspaceChatFileOptions,
   );
-  const [fileConflictState, setFileConflictState] = useState<{
-    root: string;
-    files: ConflictFile[];
-    rebasing: boolean;
-  } | null>(null);
-  const [conflictRefresh, setConflictRefresh] = useState(0);
-  // The overview already includes every file. Resolve tab layout synchronously
-  // from it instead of briefly opening a normal image layout while fetching again.
-  const fileConflict = useMemo(() => {
-    if (fileConflictState?.root !== projectRoot) return null;
-    const file = fileConflictState?.files.find(
-      (entry) =>
-        entry.document_path === activeFileRelativePath &&
-        !isTextEditorConflict(entry),
-    );
-    return file && fileConflictState
-      ? {
-          root: fileConflictState.root,
-          file,
-          rebasing: fileConflictState.rebasing,
-        }
-      : null;
-  }, [fileConflictState, projectRoot, activeFileRelativePath]);
+  const {
+    conflictPaths,
+    fileConflict,
+    conflictView,
+    showIncoming,
+    closeIncoming,
+  } = useWorkspaceGitConflicts(projectRoot, activeFileRelativePath);
   const agentReviewFile = useDocumentStore(
     (state) =>
       state.files.find((file) => file.id === state.activeFileId) ?? null,
@@ -334,79 +317,25 @@ function ProjectWorkspaceLayout() {
           agentFileChange.workspaceChangeKind ?? "modified",
         ),
     );
-  // Keep the outgoing image available until its own column has finished closing.
-  const [retainedConflict, setRetainedConflict] = useState(fileConflict);
-  useLayoutEffect(() => {
-    if (fileConflict) setRetainedConflict(fileConflict);
-  }, [fileConflict]);
-  const displayedConflict =
-    fileConflict ??
-    (retainedConflict?.root === projectRoot ? retainedConflict : null);
-  const refreshConflict = useCallback(() => {
-    window.dispatchEvent(new CustomEvent("catalex:git-stats-refresh"));
-  }, []);
-  useEffect(() => {
-    const refresh = () => setConflictRefresh((value) => value + 1);
-    window.addEventListener("catalex:git-stats-refresh", refresh);
-    return () =>
-      window.removeEventListener("catalex:git-stats-refresh", refresh);
-  }, []);
-  useEffect(() => {
-    if (!projectRoot) return;
-    let cancelled = false;
-    void invoke<ConflictOverview>("git_panel_conflicts", { projectRoot })
-      .then((overview) => {
-        if (cancelled) return;
-        setFileConflictState({
-          root: projectRoot,
-          files: overview.files,
-          rebasing: overview.rebasing,
-        });
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, activeFileRelativePath, conflictRefresh]);
   const proposedChanges = useProposedChangesStore((s) => s.changes);
   const isReviewNavigation = proposedChanges.length > 0;
-  const pendingReviewFiles = useMemo(() => {
-    const paths = isReviewNavigation
+  const reviewPaths = useMemo(() => {
+    return isReviewNavigation
       ? proposedChanges.map((change) => change.filePath)
-      : fileConflictState?.root === projectRoot && !workspaceSessionId
-        ? fileConflictState.files.map((file) => file.document_path ?? file.path)
-        : [];
-    const byPath = new Map(
-      workspaceChatFileOptions.map((file) => [file.relativePath, file]),
+      : workspaceSessionId
+        ? []
+        : conflictPaths;
+  }, [isReviewNavigation, proposedChanges, conflictPaths, workspaceSessionId]);
+  const { pendingReviewFiles, reviewFileIndex, navigateReviewFile } =
+    useReviewFileNavigation(
+      reviewPaths,
+      workspaceChatFileOptions,
+      activeFileId,
+      setActiveFile,
     );
-    return [...new Set(paths)]
-      .map((path) => byPath.get(path))
-      .filter((file): file is FileListEntry => Boolean(file));
-  }, [
-    isReviewNavigation,
-    proposedChanges,
-    fileConflictState,
-    projectRoot,
-    workspaceSessionId,
-    workspaceChatFileOptions,
-  ]);
-  const reviewFileIndex = pendingReviewFiles.findIndex(
-    (file) => file.id === activeFileId,
-  );
   const reviewNavigationColors = isReviewNavigation
     ? AGENT_REVIEW_NAVIGATION_COLORS
     : GIT_REVIEW_NAVIGATION_COLORS;
-  const navigateReviewFile = (direction: -1 | 1) => {
-    if (!pendingReviewFiles.length) return;
-    const index =
-      reviewFileIndex < 0
-        ? direction === 1
-          ? 0
-          : pendingReviewFiles.length - 1
-        : (reviewFileIndex + direction + pendingReviewFiles.length) %
-          pendingReviewFiles.length;
-    setActiveFile(pendingReviewFiles[index].id);
-  };
   const activeChatTitle = useAgentChatStore((s) => {
     const activeTab = s.tabs.find((tab) => tab.id === s.activeTabId);
     return activeTab?.title ?? "New Chat";
@@ -629,12 +558,9 @@ function ProjectWorkspaceLayout() {
   const handlePanelAnimationStart = useCallback(
     (from: number[], to: number[]) => {
       startPdfMotion(from, to);
-      // A replacement conflict can mount into an already-open Incoming column.
-      if (to[getColumnIndex("incoming")] > 0.5 && incomingPanelRef.current) {
-        incomingPanelRef.current.style.opacity = "1";
-      }
+      showIncoming(to[getColumnIndex("incoming")], incomingPanelRef.current);
     },
-    [startPdfMotion],
+    [startPdfMotion, showIncoming],
   );
   const handlePanelAnimationFrame = useCallback(
     (layout: number[], progress: number) => {
@@ -647,10 +573,13 @@ function ProjectWorkspaceLayout() {
     },
     [updatePdfMotion],
   );
-  const handlePanelAnimationComplete = useCallback((layout: number[]) => {
-    setDrawerViewMotion(null);
-    if (layout[getColumnIndex("incoming")] <= 0.5) setRetainedConflict(null);
-  }, []);
+  const handlePanelAnimationComplete = useCallback(
+    (layout: number[]) => {
+      setDrawerViewMotion(null);
+      closeIncoming(layout[getColumnIndex("incoming")]);
+    },
+    [closeIncoming],
+  );
   const {
     animate: animateWorkspaceLayout,
     stop: stopRunningAnimation,
@@ -2782,28 +2711,7 @@ function ProjectWorkspaceLayout() {
                     "relative h-full min-h-0 overflow-hidden rounded-panel",
                   )}
                 >
-                  <GitFileConflictView
-                    projectRoot={projectRoot}
-                    file={displayedConflict?.file ?? null}
-                    active={Boolean(fileConflict)}
-                    rebasing={displayedConflict?.rebasing ?? false}
-                    onRefresh={refreshConflict}
-                    onResolved={(resolvedFile) => {
-                      setFileConflictState((current) =>
-                        current?.root === projectRoot
-                          ? {
-                              ...current,
-                              files: current.files.filter(
-                                (file) =>
-                                  file.path !== resolvedFile.path ||
-                                  file.version !== resolvedFile.version,
-                              ),
-                            }
-                          : current,
-                      );
-                      refreshConflict();
-                    }}
-                  >
+                  <GitFileConflictView {...conflictView}>
                     {({
                       current: currentConflictPane,
                       incoming: incomingConflictPane,

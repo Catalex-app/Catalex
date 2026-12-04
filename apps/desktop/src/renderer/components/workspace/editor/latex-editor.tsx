@@ -988,6 +988,7 @@ export function LatexEditor({
     fileConflict?.document_path === activeFile?.relativePath
       ? fileConflict
       : null;
+  const reviewerWholeFileConflict = reviewerSource && !!activeGitFileConflict;
   // Proposed changes for active file
   const proposedChanges = useProposedChangesStore((s) => s.changes);
   const workspaceSettlementError = useProposedChangesStore(
@@ -4593,7 +4594,7 @@ export function LatexEditor({
 
   useEffect(() => {
     setActiveGitDeletionConflict(null);
-    if (reviewerSource || !projectRoot || !activeFile) return;
+    if (!projectRoot || !activeFile) return;
     let cancelled = false;
     void invoke<ConflictOverview>("git_panel_conflicts", { projectRoot })
       .then((overview) => {
@@ -4612,15 +4613,15 @@ export function LatexEditor({
     return () => {
       cancelled = true;
     };
-  }, [
-    reviewerSource,
-    projectRoot,
-    activeFile?.relativePath,
-    gitHeadRefreshNonce,
-  ]);
+  }, [projectRoot, activeFile?.relativePath, gitHeadRefreshNonce]);
 
   useEffect(() => {
-    if (reviewerSource || !projectRoot || !activeFile || !isTextFile) {
+    if (
+      reviewerWholeFileConflict ||
+      !projectRoot ||
+      !activeFile ||
+      !isTextFile
+    ) {
       setActiveGitConflict(null);
       setGitConflictError(null);
       return;
@@ -4688,7 +4689,7 @@ export function LatexEditor({
     gitHeadRefreshNonce,
     isTextFile,
     projectRoot,
-    reviewerSource,
+    reviewerWholeFileConflict,
   ]);
 
   const gitLineChanges = useMemo(() => {
@@ -5377,6 +5378,7 @@ export function LatexEditor({
               {!isPdf &&
                 !isFilePreview &&
                 !isLargeFileNotLoaded &&
+                !reviewerWholeFileConflict &&
                 (activeGitConflict || activeGitDeletionConflict) && (
                   <GitConflictPanel
                     threeWay={!!activeGitConflict?.conflictContents}

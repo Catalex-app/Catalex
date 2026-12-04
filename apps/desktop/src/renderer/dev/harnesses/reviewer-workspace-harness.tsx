@@ -8,6 +8,7 @@ import type {
   ReviewerProject,
   ReviewRoundAction,
 } from "@/lib/reviewer-project";
+import type { ConflictFile } from "@/lib/git-conflicts";
 import type { ReviewAction } from "@/lib/reviewer-workflow";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
 import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
@@ -57,12 +58,48 @@ export function ReviewerWorkspaceHarness() {
     };
     const rounds = createReviewerRoundsFixture(project, fixture);
     const git = query.get("git");
-    const conflicted = git === "conflict";
-    const pdfBytes = async () => {
-      const response = await fetch("/examples/paper-standard/main.pdf");
+    const operation = query.has("rebase") ? "rebase" : "merge";
+    let operationActive = git === "conflict";
+    const conflictPaths = ["notes.md", "appendix.md", "paper.pdf"];
+    let conflicts: ConflictFile[] = operationActive
+      ? conflictPaths.map((path) => {
+          const binary = path.endsWith(".pdf");
+          const side = (label: string) => ({
+            path,
+            binary,
+            size: 100,
+            text: binary ? null : `# ${label} ${path}\n`,
+            preview_url: null,
+            supported: true,
+          });
+          return {
+            path,
+            document_path: path,
+            version: path,
+            ancestor: path === "appendix.md" ? null : side("Starting"),
+            current: side("Current"),
+            incoming: side("Incoming"),
+          };
+        })
+      : [];
+    const resolvedText = new Map<string, string>();
+    let acceptedIncomingPaper = false;
+    const pdfBytes = async (path: string) => {
+      const example =
+        acceptedIncomingPaper && path === `${PROJECT_ROOT}/paper.pdf`
+          ? "book-standard"
+          : "paper-standard";
+      const response = await fetch(`/examples/${example}/main.pdf`);
       return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
+      const gitArgs = args as {
+        filePath?: string;
+        expectedVersion?: string;
+        choice?: string;
+        path?: string;
+        content?: string;
+      };
       if (command === "git_panel_status")
         return {
           repo_found: !!git,
@@ -70,20 +107,104 @@ export function ReviewerWorkspaceHarness() {
           upstream_branch: git ? "origin/main" : null,
           ahead: 0,
           behind: 0,
-          staged: 0,
-          unstaged: git ? 1 : 0,
+          staged: operationActive ? conflictPaths.length - conflicts.length : 0,
+          unstaged: git === "ready" ? 1 : 0,
           untracked: 0,
-          conflicted: conflicted ? 1 : 0,
-          operation: conflicted ? "merge" : null,
+          conflicted: conflicts.length,
+          operation: operationActive ? operation : null,
           can_push: false,
         };
       if (command === "git_panel_changed_files")
-        return git ? [{ path: "notes.md", unstaged: true, conflicted }] : [];
+        return operationActive
+          ? conflictPaths.map((path) => {
+              const conflicted = conflicts.some((file) => file.path === path);
+              return {
+                path,
+                staged: !conflicted,
+                unstaged: conflicted,
+                conflicted,
+              };
+            })
+          : git === "ready"
+            ? [{ path: "notes.md", unstaged: true }]
+            : [];
       if (command === "git_worktree_file_line_stats")
         return git ? [{ file_path: "notes.md", added: 3, deleted: 1 }] : [];
       if (command === "git_ignored_paths") return [];
       if (command === "git_panel_conflicts")
-        return { files: conflicted ? [{ document_path: "notes.md" }] : [] };
+        return {
+          files: conflicts,
+          rebasing: operationActive && operation === "rebase",
+        };
+      if (command === "git_conflict_file_content") {
+        const file = conflicts.find((entry) => entry.path === gitArgs.filePath);
+        return {
+          conflicted: !!file,
+          version: file?.version,
+          ancestor_content: file?.ancestor?.text,
+          current_content: file?.current?.text ?? null,
+          incoming_content: file?.incoming?.text ?? null,
+        };
+      }
+      if (
+        command === "git_panel_resolve_conflict" ||
+        command === "git_panel_resolve_conflict_side"
+      ) {
+        const file = conflicts.find((entry) => entry.path === gitArgs.filePath);
+        if (!file || file.version !== gitArgs.expectedVersion)
+          throw new Error("The conflict changed. Refresh conflicts.");
+        const side =
+          gitArgs.choice === "incoming" ? file.incoming : file.current;
+        const content = gitArgs.content ?? side?.text;
+        if (typeof content === "string") resolvedText.set(file.path, content);
+        if (file.path === "paper.pdf" && gitArgs.choice === "incoming")
+          acceptedIncomingPaper = true;
+        conflicts = conflicts.filter((entry) => entry !== file);
+        return { success: true };
+      }
+      if (
+        operationActive &&
+        command ===
+          (operation === "merge"
+            ? "git_panel_commit_selected"
+            : "git_panel_continue_rebase")
+      ) {
+        if (conflicts.length) throw new Error("Resolve all conflicts first.");
+        operationActive = false;
+        return {
+          success: true,
+          message:
+            operation === "merge" ? "Merge committed" : "Rebase continued",
+        };
+      }
+      if (
+        command === "plugin:fs|read_text_file" &&
+        gitArgs.path?.startsWith(`${PROJECT_ROOT}/`)
+      ) {
+        const content = resolvedText.get(
+          gitArgs.path.slice(PROJECT_ROOT.length + 1),
+        );
+        if (content !== undefined)
+          return Array.from(new TextEncoder().encode(content));
+      }
+      if (
+        git === "conflict" &&
+        command === "plugin:fs|read_dir" &&
+        gitArgs.path === PROJECT_ROOT
+      )
+        return [
+          "paper.pdf",
+          "supplement.pdf",
+          "proofs.pdf",
+          "notes.md",
+          "appendix.md",
+          ...many,
+        ].map((name) => ({
+          name,
+          isFile: true,
+          isDirectory: false,
+          isSymlink: false,
+        }));
       if (git && command === "git_head_file_content")
         return { repo_found: true, head_content: "# Earlier notes\n" };
       if (command === "git_panel_pull_status")
@@ -149,7 +270,8 @@ export function ReviewerWorkspaceHarness() {
             .getState()
             .files.some((file) => file.absolutePath === path);
       }
-      if (command === "plugin:fs|read_file") return pdfBytes();
+      if (command === "plugin:fs|read_file")
+        return pdfBytes((args as { path: string }).path);
       if (command === "desktop:reviewer:leave") {
         setReady(false);
         return null;

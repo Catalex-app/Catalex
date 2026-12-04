@@ -623,6 +623,7 @@ async function clipboardFiles() {
 }
 
 const reviewerGitCommands = new Set([
+  "git_conflict_file_content",
   "git_credential_respond",
   "git_head_file_content",
   "git_ignored_paths",
@@ -642,7 +643,10 @@ const reviewerGitCommands = new Set([
   "git_panel_push",
   "git_panel_push_recovery_preview",
   "git_panel_rebase_onto",
+  "git_panel_reopen_conflict",
   "git_panel_reset_selected",
+  "git_panel_resolve_conflict",
+  "git_panel_resolve_conflict_side",
   "git_panel_stash_apply",
   "git_panel_stash_drop",
   "git_panel_stash_files",

@@ -12,6 +12,12 @@ import { findCurrentPdfOutlineLine } from "@/lib/mupdf/pdf-outline";
 import { SidebarOutline } from "./workspace/sidebar-outline";
 import { ExternalAppSelector } from "./workspace/external-app-selector";
 import { GitActionsControl } from "./workspace/git-actions-control";
+import { GitFileConflictView } from "./workspace/editor/git-file-conflict-view";
+import { GitReviewFileNavigation } from "./workspace/git-review-file-navigation";
+import {
+  useReviewFileNavigation,
+  useWorkspaceGitConflicts,
+} from "./workspace/use-workspace-git-conflicts";
 import { GIT_STATS_REFRESH_EVENT } from "./workspace/use-sidebar-git-status";
 import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
@@ -341,6 +347,24 @@ export function ReviewerProjectScreen({
   const projectId = context?.project.id;
   const reviewId = context?.project.review.id;
   const sourceRoot = context?.projectRoot;
+  const {
+    conflictPaths,
+    activeConflict,
+    fileConflict,
+    conflictView,
+    showIncoming,
+    closeIncoming,
+  } = useWorkspaceGitConflicts(
+    sourceRoot ?? null,
+    writeEntry?.relativePath ?? null,
+  );
+  const { pendingReviewFiles, reviewFileIndex, navigateReviewFile } =
+    useReviewFileNavigation(
+      conflictPaths,
+      files,
+      writeEntry?.id ?? "",
+      useDocumentStore.getState().setActiveFile,
+    );
   const mainPdf = context?.project.review.mainPdf;
   const commentScope =
     projectId && sourceRoot
@@ -881,6 +905,45 @@ export function ReviewerProjectScreen({
   const showRead = contentView !== "review";
   const showReview = contentView !== "paper";
   const showEditor = showReview && freeform;
+  const conflictGroup = useRef<ImperativePanelGroupHandle>(null);
+  const incomingSurface = useRef<HTMLDivElement>(null);
+  const conflictPanels = useMemo(
+    () => [{ index: 1, ref: incomingSurface }],
+    [],
+  );
+  const hasIncoming = Boolean(fileConflict);
+  const startConflictMotion = useCallback(
+    (_from: number[], to: number[]) =>
+      showIncoming(to[1], incomingSurface.current),
+    [showIncoming],
+  );
+  const finishConflictMotion = useCallback(
+    (layout: number[]) => closeIncoming(layout[1]),
+    [closeIncoming],
+  );
+  const conflictMotion = useWorkspaceLayoutAnimation({
+    groupRef: conflictGroup,
+    panels: conflictPanels,
+    onStart: startConflictMotion,
+    onComplete: finishConflictMotion,
+  });
+  useLayoutEffect(() => {
+    const group = conflictGroup.current;
+    if (!group) return;
+    const to = hasIncoming ? [50, 50] : [100, 0];
+    if (workspaceMotionEnabled()) conflictMotion.animate(group.getLayout(), to);
+    else {
+      group.setLayout(to);
+      conflictMotion.applyOpacity(to);
+      finishConflictMotion(to);
+    }
+  }, [
+    hasIncoming,
+    freeform,
+    conflictMotion.animate,
+    conflictMotion.applyOpacity,
+    finishConflictMotion,
+  ]);
   const showGuided = showReview && !freeform;
   const visibleColumns = [showRead, showEditor, showGuided];
   const layoutTarget = useMemo(
@@ -1087,6 +1150,70 @@ export function ReviewerProjectScreen({
     </WorkspacePanel>
   );
 
+  const renderWriting = (currentConflictContent?: ReactNode) =>
+    writeFile || activeConflict ? (
+      <LatexEditor
+        expansion={freeform ? expandPanel("editor", "Editor") : undefined}
+        assistantMode="artisan"
+        suppressToolbar
+        layoutAnimating={layoutMotion.isAnimating}
+        layoutTarget={freeform ? pdfLayoutTargets?.editor : undefined}
+        reviewer={{ projectId, commentScope, guided: false }}
+        fileConflict={fileConflict?.file}
+        currentConflictContent={currentConflictContent}
+      />
+    ) : (
+      <WorkspacePanel className="grid h-full place-items-center text-muted-foreground text-sm">
+        Open a file to write your review.
+      </WorkspacePanel>
+    );
+  const conflictWriting = (activeConflict || conflictView.file) && (
+    <GitFileConflictView
+      {...conflictView}
+      active={conflictView.active && showReview}
+    >
+      {({ current, incoming }) => (
+        <WorkspacePanelGroup
+          ref={conflictGroup}
+          animating={conflictMotion.isAnimating}
+        >
+          <Panel defaultSize={100}>{renderWriting(current)}</Panel>
+          <WorkspacePanelResizeHandle
+            aria-label="Resize conflict panes"
+            collapsed={!hasIncoming}
+            disabled={!hasIncoming || conflictMotion.isAnimating}
+          />
+          <Panel defaultSize={0}>
+            <WorkspacePanel
+              ref={incomingSurface}
+              className="h-full"
+              inert={!hasIncoming}
+            >
+              {incoming}
+            </WorkspacePanel>
+          </Panel>
+        </WorkspacePanelGroup>
+      )}
+    </GitFileConflictView>
+  );
+
+  const openConflictFile = (id: string) => {
+    useDocumentStore.getState().setActiveFile(id);
+    setContentView("split");
+  };
+  const selectConflict = (direction: -1 | 1) => {
+    navigateReviewFile(direction);
+    setContentView("split");
+  };
+  const conflictFileSwitcher = activeConflict && (
+    <WorkspaceFileSwitcher
+      fileId={writeEntry?.id}
+      files={pendingReviewFiles}
+      label="Conflicted file"
+      onSelect={openConflictFile}
+    />
+  );
+
   const renderWorkspace = (cards: ReactNode, reviewHeader: ReactNode) => {
     return (
       <main
@@ -1136,8 +1263,11 @@ export function ReviewerProjectScreen({
                   )}
                 {index === 2 ? (
                   <div className="flex min-w-0 max-w-full items-center">
+                    {conflictFileSwitcher}
                     {reviewHeader}
                   </div>
+                ) : !read && conflictFileSwitcher ? (
+                  conflictFileSwitcher
                 ) : (
                   <WorkspaceFileSwitcher
                     fileId={read ? (readEntry?.id ?? viewing) : writeFile?.id}
@@ -1194,6 +1324,14 @@ export function ReviewerProjectScreen({
               data-workspace-header-git
               className="flex shrink-0 items-center gap-2"
             >
+              {pendingReviewFiles.length > 0 && (
+                <GitReviewFileNavigation
+                  currentIndex={reviewFileIndex}
+                  totalFiles={pendingReviewFiles.length}
+                  onPrevious={() => selectConflict(-1)}
+                  onNext={() => selectConflict(1)}
+                />
+              )}
               <GitActionsControl projectPath={sourceRoot ?? null} />
             </div>
             <WorkspaceHistoryControl />
@@ -1290,22 +1428,11 @@ export function ReviewerProjectScreen({
                     data-reviewer-workspace={freeform ? "writing" : undefined}
                     data-workspace-column={freeform ? "editor" : undefined}
                   >
-                    {/* #516 step 2: mount the shared Git conflict views here. */}
-                    {(freeform || modeMotion === "panels") &&
-                      (writeFile ? (
-                        <LatexEditor
-                          expansion={expandPanel("editor", "Editor")}
-                          assistantMode="artisan"
-                          suppressToolbar
-                          layoutAnimating={layoutMotion.isAnimating}
-                          layoutTarget={pdfLayoutTargets?.editor}
-                          reviewer={{ projectId, commentScope, guided: false }}
-                        />
-                      ) : (
-                        <WorkspacePanel className="grid h-full place-items-center text-muted-foreground text-sm">
-                          Open a file to write your review.
-                        </WorkspacePanel>
-                      ))}
+                    {freeform
+                      ? conflictWriting || renderWriting()
+                      : modeMotion === "panels" &&
+                        !conflictWriting &&
+                        renderWriting()}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle collapsed />
@@ -1318,14 +1445,21 @@ export function ReviewerProjectScreen({
                 >
                   <div
                     ref={reviewSurface}
-                    className="relative h-full min-h-0 overflow-hidden"
+                    className="relative flex h-full min-h-0 flex-col overflow-hidden"
                     hidden={!showGuided && !layoutMotion.isAnimating}
                     inert={!showGuided}
                     data-reviewer-workspace={
                       freeform ? undefined : "discussion"
                     }
                   >
-                    {(!freeform || modeMotion === "panels") && cards}
+                    {!freeform && conflictWriting && (
+                      <div className="mb-2 min-h-0 flex-1">
+                        {conflictWriting}
+                      </div>
+                    )}
+                    {(!freeform || modeMotion === "panels") && (
+                      <div className="min-h-0 flex-1">{cards}</div>
+                    )}
                   </div>
                 </Panel>
               </WorkspacePanelGroup>

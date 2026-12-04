@@ -633,6 +633,12 @@ fn reviewer_git_commands_use_the_registered_worktree() {
     assert_eq!(checkout["result"]["success"], true, "{checkout}");
     assert!(!paper.exists());
 
+    let conflict_commands = [
+        "git_conflict_file_content",
+        "git_panel_resolve_conflict",
+        "git_panel_reopen_conflict",
+        "git_panel_resolve_conflict_side",
+    ];
     for command in [
         "git_panel_status",
         "git_panel_commit_selected",
@@ -640,7 +646,10 @@ fn reviewer_git_commands_use_the_registered_worktree() {
         "git_panel_pull",
         "git_panel_history",
         "git_head_file_content",
-    ] {
+    ]
+    .into_iter()
+    .chain(conflict_commands)
+    {
         let denied = request("reviewer", command, json!({"projectRoot": unrelated}));
         assert!(
             denied["error"]
@@ -654,8 +663,6 @@ fn reviewer_git_commands_use_the_registered_worktree() {
         "git_clone",
         "git_overleaf_clone",
         "git_overleaf_token_detect",
-        "git_conflict_file_content",
-        "git_panel_resolve_conflict_side",
     ] {
         let denied = request("reviewer", command, root.clone());
         assert!(
@@ -669,15 +676,82 @@ fn reviewer_git_commands_use_the_registered_worktree() {
 
     let nested = source.join("nested");
     std::fs::create_dir(&nested).unwrap();
-    let root = json!({"projectRoot": nested});
-    let registered = request("nested", "__register_reviewer_context", root.clone());
+    let nested_root = json!({"projectRoot": nested});
+    let registered = request("nested", "__register_reviewer_context", nested_root.clone());
     assert!(registered.get("result").is_some(), "{registered}");
-    let denied = request("nested", "git_panel_status", root);
-    assert!(
-        denied["error"]
-            .as_str()
-            .unwrap()
-            .contains("Git worktree must match"),
-        "{denied}"
+    for command in ["git_panel_status"].into_iter().chain(conflict_commands) {
+        let denied = request("nested", command, nested_root.clone());
+        assert!(
+            denied["error"]
+                .as_str()
+                .unwrap()
+                .contains("Git worktree must match"),
+            "{command}: {denied}"
+        );
+    }
+
+    git(&source, &["checkout", "main"]);
+    let notes = source.join("notes.md");
+    std::fs::write(&notes, "Starting notes\n").unwrap();
+    git(&source, &["add", "notes.md"]);
+    git(&source, &["commit", "-m", "Add notes"]);
+    git(&source, &["checkout", "-b", "incoming"]);
+    std::fs::write(&notes, "Incoming notes\n").unwrap();
+    std::fs::write(&paper, b"%PDF-1.7\n\0incoming").unwrap();
+    git(&source, &["commit", "-am", "Incoming changes"]);
+    git(&source, &["checkout", "main"]);
+    std::fs::write(&notes, "Current notes\n").unwrap();
+    std::fs::write(&paper, b"%PDF-1.7\n\0current").unwrap();
+    git(&source, &["commit", "-am", "Current changes"]);
+    let merge = Command::new("git")
+        .current_dir(&source)
+        .args(["merge", "--no-edit", "incoming"])
+        .output()
+        .unwrap();
+    assert_eq!(merge.status.code(), Some(1), "{merge:?}");
+
+    let notes_args = json!({"projectRoot": source, "filePath": "notes.md"});
+    for reopen in [true, false] {
+        let versions = request("reviewer", "git_conflict_file_content", notes_args.clone());
+        assert_eq!(
+            versions["result"]["current_content"], "Current notes\n",
+            "{versions}"
+        );
+        assert_eq!(
+            versions["result"]["incoming_content"], "Incoming notes\n",
+            "{versions}"
+        );
+        let resolved = request(
+            "reviewer",
+            "git_panel_resolve_conflict",
+            json!({
+                "projectRoot": source, "filePath": "notes.md",
+                "expectedVersion": versions["result"]["version"].as_str().unwrap(),
+                "content": "Resolved notes\n",
+            }),
+        );
+        assert_eq!(resolved["result"]["success"], true, "{resolved}");
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "Resolved notes\n");
+        if reopen {
+            let reopened = request("reviewer", "git_panel_reopen_conflict", notes_args.clone());
+            assert_eq!(reopened["result"]["success"], true, "{reopened}");
+        }
+    }
+    let overview = request("reviewer", "git_panel_conflicts", root.clone());
+    let files = overview["result"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{overview}");
+    assert_eq!(files[0]["path"], "paper.pdf", "{overview}");
+    let resolved = request(
+        "reviewer",
+        "git_panel_resolve_conflict_side",
+        json!({
+            "projectRoot": source, "filePath": "paper.pdf", "choice": "incoming",
+            "expectedVersion": files[0]["version"].as_str().unwrap(),
+        }),
     );
+    assert!(resolved.get("result").is_some(), "{resolved}");
+    assert_eq!(std::fs::read(&paper).unwrap(), b"%PDF-1.7\n\0incoming");
+    let status = request("reviewer", "git_panel_status", root);
+    assert_eq!(status["result"]["conflicted"], 0, "{status}");
+    assert_eq!(status["result"]["operation"], "merge", "{status}");
 }

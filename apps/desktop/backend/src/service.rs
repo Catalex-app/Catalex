@@ -1110,15 +1110,7 @@ pub async fn run() -> Result<(), String> {
         if let Some(context) = reviewer_services.get(&request.window_id) {
             let command = request.command.as_str();
             let checked = (|| -> Result<(), String> {
-                if command.starts_with("git_overleaf_")
-                    || matches!(
-                        command,
-                        "git_clone"
-                            | "git_conflict_file_content"
-                            | "git_panel_resolve_conflict"
-                            | "git_panel_reopen_conflict"
-                            | "git_panel_resolve_conflict_side"
-                    )
+                if command.starts_with("git_overleaf_") || command == "git_clone"
                 {
                     return Err("This Git action is unavailable in Reviewer mode".into());
                 }

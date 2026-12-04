@@ -149,7 +149,11 @@ function ensureGitActionsHarnessTauriMocks() {
             ]
           : [
               makeConflict(
-                recoveryCase === "text" ? "neurips_2026.tex" : "figure.png",
+                recoveryCase === "text"
+                  ? "neurips_2026.tex"
+                  : recoveryCase === "pdf"
+                    ? "paper.pdf"
+                    : "figure.png",
                 recoveryCase !== "text",
               ),
             ];
