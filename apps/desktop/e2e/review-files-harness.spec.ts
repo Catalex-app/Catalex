@@ -72,20 +72,35 @@ test("a new review adds and orders its files in one popup", async ({
     "proofs.pdf",
   ]);
   expect(await mainFile(page)).toEqual(["paper.pdf"]);
+  const expectOrderNumbers = async () => {
+    const cards = dialog.getByRole("listitem");
+    for (const [index, card] of (await cards.all()).entries()) {
+      await expect(
+        card.getByText(String(index + 1), { exact: true }),
+      ).toBeVisible();
+    }
+  };
+  await expectOrderNumbers();
 
   // Dragging reorders as well, including onto the main paper's row.
   const drag = async (file: string, onto: string) => {
-    const from = (await dialog
-      .getByRole("button", { name: `Move ${file}`, exact: true })
-      .boundingBox())!;
+    const handle = dialog.getByRole("button", {
+      name: `Move ${file}`,
+      exact: true,
+    });
+    const from = (await handle.boundingBox())!;
     const to = (await dialog
       .getByRole("button", { name: `Move ${onto}`, exact: true })
       .boundingBox())!;
+    const position = (await reviewFiles(page)).indexOf(onto) + 1;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2 - 4, {
       steps: 8,
     });
+    await expect(
+      handle.locator("..").getByText(String(position), { exact: true }),
+    ).toBeVisible();
     await page.mouse.up();
     // The drag sensor ignores a click in the instant after a drop.
     await page.waitForTimeout(150);
@@ -96,6 +111,7 @@ test("a new review adds and orders its files in one popup", async ({
     "proofs.pdf",
     "supplement.pdf",
   ]);
+  await expectOrderNumbers();
   await drag("supplement.pdf", "paper.pdf");
   expect(await mainFile(page)).toEqual(["supplement.pdf"]);
   await drag("paper.pdf", "supplement.pdf");
@@ -153,12 +169,20 @@ test("closing the first popup leaves a way back to it", async ({ page }) => {
   await expect(dialog).toBeVisible();
 });
 
-test("opening supporting material in Guided routes it to the Freeform editor", async ({
+test("opening supporting material from Freeform Files opens the editor", async ({
   page,
 }) => {
   await open(page);
-  await page.getByRole("tab", { name: "Paper", exact: true }).click();
-  await page.locator('[data-sidebar-file-id="notes.md"]').click();
+  const freeform = page.getByRole("tab", { name: "Freeform", exact: true });
+  await freeform.click();
+  await expect(freeform).toBeEnabled();
+  const paper = page.getByRole("tab", { name: "Paper", exact: true });
+  await paper.click();
+  await expect(paper).toHaveAttribute("aria-selected", "true");
+  await page
+    .locator('[data-sidebar-section="files"]')
+    .getByRole("button", { name: "notes.md", exact: true })
+    .click();
   await expect(
     page.getByRole("tab", { name: "Freeform", selected: true }),
   ).toBeVisible();

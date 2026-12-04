@@ -1352,7 +1352,6 @@ export function ReviewerProjectScreen({
                             icon: Settings2Icon,
                             disabled: !context || reviewFilesBusy,
                             onSelect: () => setFilesDialogOpen(true),
-                            refresh: freeform ? undefined : fileRefresh.refresh,
                           }
                         : undefined
                     }

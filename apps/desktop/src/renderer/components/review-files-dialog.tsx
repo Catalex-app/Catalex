@@ -20,7 +20,6 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
-import { Hint } from "@/components/ui/tooltip";
 import type { useSidebarFileRefresh } from "./workspace/sidebar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,7 +36,7 @@ import { SearchablePicker } from "@/components/ui/searchable-picker";
 import { cn } from "@/lib/utils";
 
 const boxClass =
-  "overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted";
+  "h-9 overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted";
 
 /** `supplementary/proofs/full.pdf` as its name and its folder. */
 function splitPath(path: string) {
@@ -47,18 +46,12 @@ function splitPath(path: string) {
 
 function ReviewFileRow({
   path,
-  main,
-  separated,
   missing,
   disabled,
   onStep,
   onRemove,
 }: {
   path: string;
-  /** The first file under review: the main paper. */
-  main: boolean;
-  /** Draws the line that sets the main paper apart from the files below. */
-  separated: boolean;
   missing: boolean;
   disabled: boolean;
   onStep: (direction: -1 | 1) => void;
@@ -72,6 +65,7 @@ function ReviewFileRow({
     transform,
     transition,
     isDragging,
+    newIndex,
   } = useSortable({ id: path, disabled });
   const { name, folder } = splitPath(path);
   return (
@@ -80,10 +74,9 @@ function ReviewFileRow({
       data-review-file={path}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
+        boxClass,
         "relative flex min-w-0 items-center gap-1 px-1.5 py-1 text-sm",
-        separated && !isDragging && "border-sidebar-border border-b",
-        isDragging &&
-          "z-10 rounded-md bg-background shadow-sm ring-1 ring-ring ring-inset dark:bg-muted",
+        isDragging && "z-10 shadow-sm ring-1 ring-ring ring-inset",
       )}
     >
       <Button
@@ -106,6 +99,9 @@ function ReviewFileRow({
       >
         <GripVerticalIcon className="size-3.5" aria-hidden="true" />
       </Button>
+      <span className="w-5 shrink-0 text-center text-muted-foreground text-xs tabular-nums">
+        {newIndex + 1}
+      </span>
       <PdfFileIcon className="size-4 shrink-0 text-muted-foreground" />
       {/* The name comes first so a long folder is what gets cut short. */}
       <span className="flex min-w-0 flex-1 items-baseline gap-2" title={path}>
@@ -126,7 +122,7 @@ function ReviewFileRow({
       {missing ? (
         <span className="shrink-0 text-muted-foreground text-xs">Missing</span>
       ) : null}
-      {main ? (
+      {newIndex === 0 ? (
         <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">
           Main
         </Badge>
@@ -147,8 +143,6 @@ function ReviewFileRow({
 }
 
 /**
- * Adds, removes and orders the PDFs under review. The first is the main
- * paper: it carries the Main tag and a line sets it apart from the rest.
  * Shown when a review has no files yet and from the Guided file list.
  */
 export function ReviewFilesDialog({
@@ -244,24 +238,7 @@ export function ReviewFilesDialog({
         aria-describedby={undefined}
       >
         <DialogHeader className="space-y-3">
-          <DialogIconHeader
-            closeDisabled={busy}
-            afterIcon={
-              <Hint content="Refresh files">
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="Refresh files"
-                  className="mr-auto cursor-pointer text-muted-foreground motion-safe:disabled:[&_svg]:animate-spin"
-                  disabled={refreshing}
-                  onClick={refresh}
-                >
-                  <RefreshCwIcon aria-hidden="true" />
-                </Button>
-              </Hint>
-            }
-          >
+          <DialogIconHeader closeDisabled={busy}>
             <FilesIcon />
           </DialogIconHeader>
           <DialogTitle>Files to Review</DialogTitle>
@@ -290,13 +267,11 @@ export function ReviewFilesDialog({
                 strategy={verticalListSortingStrategy}
               >
                 {order.length ? (
-                  <ol aria-label="Files to review" className={boxClass}>
-                    {order.map((path, index) => (
+                  <ol aria-label="Files to review" className="space-y-2">
+                    {order.map((path) => (
                       <ReviewFileRow
                         key={path}
                         path={path}
-                        main={index === 0}
-                        separated={index === 0 && order.length > 1}
                         missing={!pdfs.includes(path)}
                         disabled={busy}
                         onStep={(direction) => step(path, direction)}
@@ -314,6 +289,7 @@ export function ReviewFilesDialog({
                 <SearchablePicker
                   label="Add file"
                   placeholder="Add file"
+                  inputClassName={boxClass}
                   query={query}
                   onQueryChange={setQuery}
                   options={options}
@@ -337,7 +313,16 @@ export function ReviewFilesDialog({
           ) : null}
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="grid grid-cols-[1fr_auto] items-center justify-items-end min-[320px]:grid-cols-[1fr_auto_auto]">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="col-span-2 justify-self-start text-muted-foreground min-[320px]:col-span-1 motion-safe:disabled:[&_svg]:animate-spin"
+            disabled={refreshing}
+            onClick={refresh}
+          >
+            <RefreshCwIcon aria-hidden="true" /> Refresh
+          </Button>
           <Button
             type="button"
             variant="outline"

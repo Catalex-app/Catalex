@@ -309,6 +309,19 @@ for (const theme of ["light", "dark"]) {
     const chrome = drawer.locator("[data-drawer-chrome]");
     const model = drawer.getByRole("button", { name: "Model settings" });
     const prompt = drawer.getByRole("button", { name: "Check my draft" });
+    const promptGroup = drawer.getByRole("group", {
+      name: "Suggested prompts",
+    });
+    const promptSurface = () =>
+      promptGroup.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return {
+          background: style.backgroundColor,
+          border: style.borderTop,
+          radius: style.borderRadius,
+          height: style.height,
+        };
+      });
     const history = drawer.getByRole("button", { name: "Session history" });
     const newChat = drawer.getByRole("button", { name: "New chat" });
     const capture = (name: string) =>
@@ -327,7 +340,13 @@ for (const theme of ["light", "dark"]) {
     await expect(prompt).toBeDisabled();
     await expect(prompt).toHaveAttribute("data-variant", "ghost");
     await expect(prompt).toHaveCSS("opacity", "0.5");
-    await expect(prompt).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(promptGroup).not.toHaveCSS(
+      "background-color",
+      "rgba(0, 0, 0, 0)",
+    );
+    await expect(promptGroup).toHaveCSS("border-top-width", "1px");
+    await expect(promptGroup).not.toHaveCSS("box-shadow", "none");
+    const nanoSurface = await promptSurface();
     await prompt.hover();
     await expect(page.getByRole("tooltip")).toHaveText(
       "Write your summary first",
@@ -351,8 +370,6 @@ for (const theme of ["light", "dark"]) {
       await expect(newChat).toHaveCount(0);
       await expect(model).toBeVisible();
       await expect(prompt).toBeEnabled();
-      await expect(prompt).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-      await expect(prompt).toHaveCSS("border-right-width", "0px");
       await expect(drawer.getByRole("button")).toHaveCount(2);
       await expect(drawer.locator("[data-prompt-divider]")).toHaveCount(0);
       await expect(prompt.locator("svg.lucide-message-circle")).toBeVisible();
@@ -430,6 +447,12 @@ for (const theme of ["light", "dark"]) {
     );
     await page.mouse.move(5, 5);
     await capture("chat-prompt-row");
+    await selectDrawerSize(drawer, "Mini");
+    const showPrompts = drawer.getByRole("button", { name: "Show prompts" });
+    if (await showPrompts.isVisible()) await showPrompts.click();
+    await expect(prompt).toBeVisible();
+    expect(await promptSurface()).toEqual(nanoSurface);
+    await expect(promptGroup).toHaveCSS("box-shadow", "none");
 
     const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
     const files = sidebar.getByRole("button", { name: "Files", exact: true });
@@ -473,7 +496,7 @@ for (const theme of ["light", "dark"]) {
     await expect(files).toHaveAttribute("aria-expanded", "false");
   });
 
-  test(`Guided refreshes review files from the dropdown and dialog in ${theme}`, async ({
+  test(`Guided refreshes review files from the dialog in ${theme}`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -489,7 +512,10 @@ for (const theme of ["light", "dark"]) {
         __TAURI_INTERNALS__: BrowserHarness;
       };
       const invoke = browser.invoke;
-      const fixture = { reads: 0, added: ["late.pdf"] };
+      const fixture = {
+        reads: 0,
+        finishRefresh: undefined as (() => void) | undefined,
+      };
       browser.invoke = async (command, args, options) => {
         if (
           command !== "plugin:fs|read_dir" ||
@@ -497,14 +523,18 @@ for (const theme of ["light", "dark"]) {
         )
           return invoke(command, args, options);
         fixture.reads++;
-        await new Promise((resolve) => setTimeout(resolve, 180));
+        await new Promise<void>((resolve) => {
+          fixture.finishRefresh = resolve;
+        });
         return [
           "paper.pdf",
           "supplement.pdf",
           "proofs.pdf",
           "notes.md",
           "appendix.md",
-          ...fixture.added,
+          "late.pdf",
+          "analysis.pdf",
+          "revisions.pdf",
         ].map((name) => ({
           name,
           isFile: true,
@@ -517,71 +547,128 @@ for (const theme of ["light", "dark"]) {
     const reads = () => filesystem.evaluate((fixture) => fixture.reads);
     await viewed.click();
     const list = page.getByRole("listbox");
-    await expect(list.getByRole("option")).toHaveText([
-      "paper.pdfMain",
-      "Configure files",
-      "Refresh",
-    ]);
-    await expect(list.locator('[data-slot="select-separator"]')).toBeVisible();
-    expect(await reads()).toBe(0);
-    await list.screenshot({
-      path: worker518Image(theme, "viewed-file-refresh"),
-      animations: "disabled",
-    });
-    await list.getByRole("option", { name: "Refresh", exact: true }).click();
-    await expect.poll(reads).toBe(1);
-    await expect(list).toBeHidden();
-    await expect(viewed).toContainText("paper.pdf");
-
-    await viewed.click();
     await list.getByRole("option", { name: "Configure files" }).click();
     const dialog = page.getByRole("dialog", { name: "Files to Review" });
     const title = dialog.getByRole("heading", { name: "Files to Review" });
-    const titleIcon = dialog.locator("svg.lucide-files");
-    const refresh = dialog.getByRole("button", { name: "Refresh files" });
-    await expect(refresh).toBeEnabled();
-    expect(await reads()).toBe(1);
-    const [iconBox, titleBox, refreshBox] = await Promise.all([
-      titleIcon.boundingBox(),
-      title.boundingBox(),
-      refresh.boundingBox(),
-    ]);
-    expect(refreshBox!.x).toBeGreaterThan(iconBox!.x + iconBox!.width);
-    expect(refreshBox!.x - (iconBox!.x + iconBox!.width)).toBeLessThanOrEqual(
-      20,
-    );
-    expect(titleBox!.y).toBeGreaterThan(refreshBox!.y + refreshBox!.height);
-    expect(
-      Math.abs(
-        iconBox!.y +
-          iconBox!.height / 2 -
-          refreshBox!.y -
-          refreshBox!.height / 2,
-      ),
-    ).toBeLessThan(2);
-    expect(refreshBox!.width).toBe(24);
-    await dialog.locator('[data-slot="dialog-header"]').screenshot({
-      path: worker518Image(theme, "review-files-dialog-header"),
-      animations: "disabled",
+    const header = dialog.locator('[data-slot="dialog-header"]');
+    const footer = dialog.locator('[data-slot="dialog-footer"]');
+    const refresh = footer.getByRole("button", {
+      name: "Refresh",
+      exact: true,
     });
+    const cancel = footer.getByRole("button", { name: "Cancel" });
+    const save = footer.getByRole("button", { name: "Save" });
     const add = dialog.getByRole("combobox", { name: "Add file" });
-    await add.click();
-    await expect(page.getByRole("option", { name: "late.pdf" })).toBeVisible();
-    await page.keyboard.press("Escape");
-    await filesystem.evaluate((fixture) => {
-      fixture.added.push("latest.pdf");
+    const files = dialog.getByRole("list", { name: "Files to review" });
+    const cards = files.getByRole("listitem");
+    const addFile = async (name: string) => {
+      await add.click();
+      await page.getByRole("option", { name, exact: true }).click();
+    };
+    const capture = async (state: string) => {
+      const { x, y, width, height } = (await dialog.boundingBox())!;
+      const top = Math.max(0, y - 16);
+      await page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/worker-reports/518-c/${theme}-${state}.png`,
+            import.meta.url,
+          ),
+        ),
+        clip: {
+          x: x - 16,
+          y: top,
+          width: width + 32,
+          height: Math.min(height + 88, page.viewportSize()!.height - top),
+        },
+        animations: state === "refreshing" ? "allow" : "disabled",
+      });
+    };
+    await expect(header.getByRole("button", { name: /refresh/i })).toHaveCount(
+      0,
+    );
+    await expect(header.locator("svg.lucide-files")).toBeVisible();
+    await expect(refresh).toBeEnabled();
+    expect(await reads()).toBe(0);
+    await addFile("supplement.pdf");
+    await title.click();
+    await expect(cards).toHaveCount(2);
+    await expect(
+      cards.first().getByText("Main", { exact: true }),
+    ).toBeVisible();
+    const surface = await cards.first().evaluate((node) => {
+      const { borderRadius, borderTopColor, backgroundColor } =
+        getComputedStyle(node);
+      return { borderRadius, borderTopColor, backgroundColor };
     });
+    await expect(add).toHaveCSS("border-radius", surface.borderRadius);
+    await expect(add).toHaveCSS("border-top-color", surface.borderTopColor);
+    await expect(add).toHaveCSS("background-color", surface.backgroundColor);
+    const [first, second, picker, refreshBox, cancelBox, saveBox] =
+      await Promise.all(
+        [cards.first(), cards.last(), add, refresh, cancel, save].map(
+          (control) => control.boundingBox(),
+        ),
+      );
+    expect(
+      [first, second, picker, cancelBox, saveBox].map((box) => box!.height),
+    ).toEqual([36, 36, 36, 36, 36]);
+    expect(refreshBox!.height).toBe(32);
+    expect(second!.y - (first!.y + first!.height)).toBe(
+      picker!.y - (second!.y + second!.height),
+    );
+    expect(refreshBox!.x + refreshBox!.width).toBeLessThan(cancelBox!.x);
+    expect(refreshBox!.y + refreshBox!.height / 2).toBeCloseTo(
+      saveBox!.y + saveBox!.height / 2,
+      0,
+    );
+    await capture("two-files");
+    await add.click();
+    await expect(
+      page.getByRole("option", { name: "proofs.pdf" }),
+    ).toBeVisible();
+    await capture("picker-open");
+    await add.press("Escape");
+    await expect(page.getByRole("listbox", { name: "Add file" })).toBeHidden();
     await refresh.focus();
     await expect(refresh).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(refresh).toBeDisabled();
     await expect(refresh.locator("svg")).toHaveCSS("animation-name", "spin");
-    await expect.poll(reads).toBe(2);
+    await expect.poll(reads).toBe(1);
+    await capture("refreshing");
+    await filesystem.evaluate((fixture) => fixture.finishRefresh?.());
     await expect(refresh).toBeEnabled();
+    await expect(refresh.locator("svg")).toHaveCSS("animation-name", "none");
     await add.click();
-    await expect(
-      page.getByRole("option", { name: "latest.pdf" }),
-    ).toBeVisible();
+    await expect(page.getByRole("option", { name: "late.pdf" })).toBeVisible();
+    await page.getByRole("option", { name: "late.pdf" }).click();
+    await addFile("analysis.pdf");
+    await addFile("proofs.pdf");
+    await expect(cards).toHaveCount(5);
+    await page.setViewportSize({ width: 1440, height: 400 });
+    const scroll = files.locator("..");
+    await expect
+      .poll(() =>
+        scroll.evaluate((node) => node.scrollHeight - node.clientHeight),
+      )
+      .toBeGreaterThan(0);
+    await scroll.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await expect
+      .poll(() => scroll.evaluate((node) => node.scrollTop))
+      .toBeGreaterThan(0);
+    await expect(add).toBeInViewport();
+    await capture("five-files-scrolling");
+    await page.setViewportSize({ width: 280, height: 400 });
+    const [narrowRefresh, narrowCancel, narrowSave] = await Promise.all(
+      [refresh, cancel, save].map((control) => control.boundingBox()),
+    );
+    expect(narrowRefresh!.y + narrowRefresh!.height).toBeLessThan(
+      narrowCancel!.y,
+    );
+    expect(narrowCancel!.y).toBe(narrowSave!.y);
   });
 }
 
@@ -2871,7 +2958,6 @@ test("Reviewer file switches list their pane's files and restore the main paper"
       "paper.pdfMain",
       "supplement.pdf2",
       "Configure files",
-      ...(mode === "Guided" ? ["Refresh"] : []),
     ]);
     await options.filter({ hasText: "supplement.pdf" }).click();
     await expect(read).toContainText("supplement.pdf");
@@ -3144,7 +3230,7 @@ for (const theme of ["light", "dark"]) {
         drawer.getByRole("button", { name: "Session history" }),
       ).toHaveCount(0);
       const [promptsBox, modelBox] = await Promise.all([
-        prompt.boundingBox(),
+        drawer.getByRole("group", { name: "Suggested prompts" }).boundingBox(),
         model.boundingBox(),
       ]);
       expect(modelBox!.x).toBeGreaterThanOrEqual(
