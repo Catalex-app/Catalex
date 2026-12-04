@@ -427,27 +427,36 @@ export function useReviewerWorkflow(
     await flush();
     selectDraft(await mutate({ type: "view", step }));
   };
-  const newConversation = async () => {
+  const showConversation = async (next: ReviewWorkflow, step?: ReviewStep) => {
+    if (step && next.viewingStep !== step) await navigate(step);
+    else selectConversationDraft(next);
+  };
+  const newConversation = async (step?: ReviewStep) => {
     if (runningRef.current)
       throw new Error("Wait for the current response before starting a chat.");
     await flush();
-    selectConversationDraft(
+    await showConversation(
       await mutate({
         type: "newConversation",
-        step: current.current!.viewingStep,
+        step: step ?? current.current!.viewingStep,
       }),
+      step,
     );
   };
-  const selectConversation = async (conversationId: string) => {
+  const selectConversation = async (
+    conversationId: string,
+    step?: ReviewStep,
+  ) => {
     if (runningRef.current)
       throw new Error("Wait for the current response before switching chats.");
     await flush();
-    selectConversationDraft(
+    await showConversation(
       await mutate({
         type: "selectConversation",
-        step: current.current!.viewingStep,
+        step: step ?? current.current!.viewingStep,
         conversationId,
       }),
+      step,
     );
   };
   const navigateSummary = async (view: "writing" | "discussion") => {
@@ -874,8 +883,10 @@ export function useReviewerWorkflow(
     },
     setError,
     reload,
-    newConversation: () => perform(newConversation),
-    selectConversation: (id: string) => perform(() => selectConversation(id)),
+    newConversation: (step?: ReviewStep) =>
+      perform(() => newConversation(step)),
+    selectConversation: (id: string, step?: ReviewStep) =>
+      perform(() => selectConversation(id, step)),
     navigateSummary: (view: "writing" | "discussion") =>
       perform(() => navigateSummary(view)),
     navigate: (...args: Parameters<typeof navigate>) =>

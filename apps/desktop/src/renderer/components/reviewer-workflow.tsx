@@ -6,6 +6,7 @@ import {
   SessionSelector,
   type SessionNavigationController,
 } from "./agent-chat/session-selector";
+import { SessionListPanel } from "./agent-chat/session-list-panel";
 import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -14,6 +15,7 @@ import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
 import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
 import type { LibraryPrompt } from "../../prompt-library";
+import { PRODUCT_NAME } from "../../branding";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
 import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
@@ -42,6 +44,8 @@ import * as Sortable from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleDashedIcon,
   CircleHelpIcon,
@@ -107,6 +111,8 @@ import { Hint } from "@/components/ui/tooltip";
 import {
   SidebarRow,
   SidebarRowIcon,
+  SidebarSectionAction,
+  SidebarTreeGuide,
 } from "@/components/workspace/sidebar-layout";
 
 const mutedStageColor = "text-muted-foreground";
@@ -183,20 +189,24 @@ const fail = (
 };
 
 function reviewerSessionNavigation(
-  controller: ReviewerWorkflowController,
+  review: ReviewerWorkflowController,
+  step?: ReviewStep,
 ): SessionNavigationController {
+  const { workflow } = review;
+  const viewing = workflow?.viewingStep;
+  const data = workflow?.steps.find(({ id }) => id === (step ?? viewing));
   return {
-    sessions: controller.conversations.map((conversation) => ({
+    sessions: (data?.conversations ?? []).map((conversation) => ({
       shared_session_id: conversation.id,
-      title: conversation.title,
+      title: conversation.title.replace(/^Free discussion chat /, "Chat "),
       last_modified: Date.parse(conversation.createdAt) / 1000 || 0,
       archived: false,
       last_provider: "",
     })),
-    selectedId: controller.activeConversation?.id ?? null,
-    busy: !!controller.running || controller.acting,
-    onSelect: (id) => fail(controller, () => controller.selectConversation(id)),
-    onNew: () => fail(controller, controller.newConversation),
+    selectedId: (data?.id === viewing && data?.selectedConversationId) || null,
+    busy: !!review.running || review.acting,
+    onSelect: (id) => fail(review, () => review.selectConversation(id, step)),
+    onNew: () => fail(review, () => review.newConversation(step)),
   };
 }
 
@@ -206,6 +216,9 @@ export function ReviewerWorkflowNavigation({
   controller: ReviewerWorkflowController;
 }) {
   const { workflow } = controller;
+  const [expanded, setExpanded] = useState(true);
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  const sessions = reviewerSessionNavigation(controller, "freeDiscussion");
   if (!workflow)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -218,27 +231,47 @@ export function ReviewerWorkflowNavigation({
     <nav key={workflow.reviewId} aria-label="Review steps" className="min-h-0">
       {REVIEW_PAGES.map((step) => {
         const selected = workflow.viewingStep === step.id;
+        const discussion = step.id === "freeDiscussion";
+        const foldable = discussion && sessions.sessions.length > 0;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
-        const label =
-          step.id === "freeDiscussion"
-            ? undefined
-            : recordStatuses[status].label;
+        const label = discussion ? undefined : recordStatuses[status].label;
         const StageIcon = stageIcons[step.id];
         return (
           <div key={step.id} className="relative">
+            {foldable && expanded && <SidebarTreeGuide depth={0} />}
             <Hint content={label ?? ""} side="left">
               <SidebarRow
                 className={cn(
                   "py-1.5",
+                  discussion && "pr-7",
                   selected &&
+                    !discussion &&
                     "bg-sidebar-accent text-sidebar-accent-foreground",
                 )}
                 aria-current={selected ? "step" : undefined}
                 aria-description={label}
-                onClick={() =>
-                  fail(controller, () => controller.navigate(step.id))
-                }
+                aria-expanded={foldable ? expanded : undefined}
+                onKeyDown={(event) => {
+                  if (!foldable || event.key !== "ArrowLeft") return;
+                  consumeKey(event);
+                  setExpanded(false);
+                }}
+                onClick={() => {
+                  if (discussion) setExpanded(true);
+                  fail(controller, () => controller.navigate(step.id));
+                }}
               >
+                {foldable && (
+                  <SidebarRowIcon
+                    className="text-muted-foreground"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setExpanded(!expanded);
+                    }}
+                  >
+                    <Chevron className="size-4" />
+                  </SidebarRowIcon>
+                )}
                 <SidebarRowIcon>
                   <StageIcon className="size-4 shrink-0" aria-hidden="true" />
                 </SidebarRowIcon>
@@ -246,6 +279,24 @@ export function ReviewerWorkflowNavigation({
                 {label && <ReviewStageMotion status={status} />}
               </SidebarRow>
             </Hint>
+            {discussion && (
+              <SidebarSectionAction
+                icon={PlusIcon}
+                aria-label="New chat"
+                className="absolute top-1.5 right-1"
+                onClick={() => {
+                  if (sessions.busy) return;
+                  setExpanded(true);
+                  sessions.onNew();
+                }}
+              />
+            )}
+            {foldable && expanded && (
+              <SessionListPanel
+                controller={sessions}
+                className="[&>[data-sidebar-header]]:hidden"
+              />
+            )}
           </div>
         );
       })}
@@ -837,7 +888,9 @@ export function ReviewerWorkflowPanel({
           mini: !open,
           inputDisabled: busy || !agent.ready,
           hideInput: promptOnly,
-          placeholder: "Message the assistant…",
+          placeholder: freeDiscussion
+            ? `Write with ${PRODUCT_NAME}…`
+            : "Message the assistant…",
           busy: !!running,
           disabled: busy || !agent.ready,
           controls: <ChatModelPicker {...agent.picker} compact={!open} />,
@@ -891,7 +944,9 @@ export function ReviewerWorkflowPanel({
       key={chatController.contentKey}
       controller={chatController}
       expansion={expansion}
-      header={<ChatTabBar controller={sessions} insetDivider />}
+      controlledStatus={
+        agent.ready ? "ready" : agent.checking ? "checking" : "error"
+      }
     />
   ) : isTextStep || locked ? (
     <WorkspacePanel

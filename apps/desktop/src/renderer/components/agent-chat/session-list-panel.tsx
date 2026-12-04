@@ -17,7 +17,7 @@ import {
   loadChatInBackground,
   updateArchivedChatTab,
 } from "@/lib/project-chat-lifecycle";
-import { SidebarSectionHeader } from "@/components/workspace/sidebar-layout";
+import { SidebarRow, SidebarSectionHeader } from "../workspace/sidebar-layout";
 import { SessionStatusIndicator, useSessionStatus } from "./session-status";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
@@ -47,6 +47,7 @@ import { cn } from "@/lib/utils";
 
 const log = createLogger("session-list-panel");
 const SESSION_SECTION_TRANSITION_MS = 180;
+const ROW_SELECTED = "bg-sidebar-accent text-sidebar-accent-foreground";
 
 interface SharedSessionInfo {
   shared_session_id: string;
@@ -159,6 +160,7 @@ export function SessionListPanel({
   const activeSharedSessionId = controller
     ? controller.selectedId
     : (tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null);
+  const Row = controller ? SidebarRow : "button";
 
   const loadSessions = useCallback(async () => {
     if (controller || !projectRoot) return;
@@ -428,7 +430,7 @@ export function SessionListPanel({
                 className="size-5"
                 aria-label="New chat"
                 onClick={handleNewChat}
-                disabled={isResolvingSession}
+                disabled={authorResolvingSession}
               >
                 <PlusIcon className="size-3" />
               </Button>
@@ -464,7 +466,7 @@ export function SessionListPanel({
                   const liveTab = tabs.find(
                     (tab) => tab.sharedSessionId === session.shared_session_id,
                   );
-                  const status = getStatus(liveTab);
+                  const status = controller ? undefined : getStatus(liveTab);
                   const isCurrentSession =
                     session.shared_session_id === activeSharedSessionId;
                   return (
@@ -472,17 +474,25 @@ export function SessionListPanel({
                       <ContextMenuTrigger asChild disabled={!!controller}>
                         <div
                           className={cn(
-                            "group relative overflow-hidden rounded-lg transition-colors",
-                            isCurrentSession
-                              ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                              : "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
+                            "relative transition-colors",
+                            !controller && "group overflow-hidden rounded-lg",
+                            !controller && isCurrentSession
+                              ? ROW_SELECTED
+                              : !controller &&
+                                  "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
                           )}
                         >
-                          <button
+                          <Row
                             type="button"
-                            className="flex w-full min-w-0 items-center gap-2 px-2 py-2 text-left transition-transform duration-200"
+                            depth={controller ? 1 : undefined}
+                            aria-current={controller && isCurrentSession}
+                            className={
+                              controller
+                                ? cn("py-1.5", isCurrentSession && ROW_SELECTED)
+                                : "flex w-full min-w-0 items-center gap-2 px-2 py-2 text-left transition-transform duration-200"
+                            }
                             onClick={() => void handleSelectSession(session)}
-                            disabled={isResolvingSession}
+                            disabled={authorResolvingSession}
                           >
                             {status ? (
                               <SessionStatusIndicator
@@ -494,7 +504,8 @@ export function SessionListPanel({
                             ) : (
                               <MessagesSquareIcon
                                 className={cn(
-                                  "size-3.5 shrink-0",
+                                  "shrink-0",
+                                  controller ? "size-4" : "size-3.5",
                                   controller
                                     ? "text-muted-foreground"
                                     : providerBubbleColor(provider),
@@ -515,7 +526,7 @@ export function SessionListPanel({
                             <span className="shrink-0 text-muted-foreground text-xs">
                               {formatRelativeTime(session.last_modified)}
                             </span>
-                          </button>
+                          </Row>
                         </div>
                       </ContextMenuTrigger>
                       {!isReviewer && (

@@ -21,6 +21,13 @@ for (const theme of ["light", "dark"]) {
       nav.getByRole("button", { name, exact: true });
     const free = row("Free discussion");
     const summary = row("Summary");
+    const newChat = row("New chat");
+    const firstChat = nav.getByRole("button", {
+      name: /^Chat 1\b/,
+    });
+    const secondChat = nav.getByRole("button", {
+      name: /^Chat 2\b/,
+    });
     const shot = async (name: string) => {
       if (!process.env.CATALEX_519C_ARTIFACTS) return;
       await page.mouse.move(4, 4);
@@ -33,6 +40,8 @@ for (const theme of ["light", "dark"]) {
     await expect(nav.getByRole("button").first()).toHaveText("Free discussion");
     await expect(free).not.toHaveAttribute("aria-description");
     await expect(summary).toHaveAttribute("aria-current", "step");
+    await expect(free).not.toHaveAttribute("aria-expanded");
+    await expect(firstChat).toHaveCount(0);
     await expect(row("Strong Points")).toHaveAttribute(
       "aria-description",
       "Locked",
@@ -44,15 +53,17 @@ for (const theme of ["light", "dark"]) {
 
     await summary.focus();
     await page.keyboard.press("Shift+Tab");
+    await expect(newChat).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
     await expect(free).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(free).toHaveAttribute("aria-current", "step");
     const pane = page.locator('[data-review-step="freeDiscussion"]');
     const composer = pane.getByRole("textbox", { name: "Review message" });
     await expect(composer).toBeEditable();
-    await expect(
-      pane.getByRole("button", { name: "New chat", exact: true }),
-    ).toBeVisible();
+    await expect(free).toHaveAttribute("aria-expanded", "true");
+    await expect(newChat).toBeVisible();
+    await expect(pane.getByRole("button", { name: "New chat" })).toHaveCount(0);
     await expect(pane.getByText("Check my draft", { exact: true })).toHaveCount(
       0,
     );
@@ -76,6 +87,33 @@ for (const theme of ["light", "dark"]) {
     );
     await expect(row("Trace")).toHaveAttribute("aria-description", "Locked");
     await shot("exchange");
+
+    await expect(firstChat).toHaveAttribute("aria-current", "true");
+    await summary.click();
+    await expect(firstChat).not.toHaveAttribute("aria-current", "true");
+    await newChat.click();
+    await expect(free).toHaveAttribute("aria-current", "step");
+    await expect(secondChat).toHaveAttribute("aria-current", "true");
+    await expect(pane.getByText(question, { exact: true })).toHaveCount(0);
+    await free.locator("[data-sidebar-row-icon]").first().click();
+    await expect(free).toHaveAttribute("aria-expanded", "false");
+    await expect(firstChat).toHaveCount(0);
+    await summary.click();
+    await expect(free).toHaveAttribute("aria-expanded", "false");
+    await free.click();
+    await expect(free).toHaveAttribute("aria-expanded", "true");
+    await expect(secondChat).toHaveAttribute("aria-current", "true");
+    await newChat.focus();
+    await page.keyboard.press("Tab");
+    await expect(firstChat).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(secondChat).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(summary).toBeFocused();
+    await page.keyboard.press("Enter");
+    await firstChat.click();
+    await expect(firstChat).toHaveAttribute("aria-current", "true");
+    await expect(pane.getByText(question, { exact: true })).toBeVisible();
 
     await summary.click();
     await page

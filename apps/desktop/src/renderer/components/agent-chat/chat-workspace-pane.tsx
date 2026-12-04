@@ -37,6 +37,7 @@ import { usePiSetupStore } from "@/stores/pi-setup-store";
 
 type ChatWorkspacePaneProps = {
   controller?: ChatDrawerController;
+  controlledStatus?: "ready" | "checking" | "error";
   expansion?: WorkspacePanelExpansion;
   displayControl?: ReactNode;
   header?: ReactNode;
@@ -67,6 +68,7 @@ export function ChatWorkspacePane({
   acceptPendingAttachments = true,
   searchAvailable = true,
   controller,
+  controlledStatus,
 }: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
@@ -89,7 +91,7 @@ export function ChatWorkspacePane({
       lastCommunicationDetails(s.tabs.find((tab) => tab.id === s.activeTabId)),
     ),
   );
-  const provider = lastExchange?.provider;
+  const provider = controller ? undefined : lastExchange?.provider;
   const selectedProvider = useAgentChatStore((s) => s.selectedProvider);
   // Read existing setup state only. Rendering this label never starts a check.
   const claudeStatus = useClaudeSetupStore((s) =>
@@ -107,8 +109,9 @@ export function ChatWorkspacePane({
   const antigravityModels = useAntigravitySetupStore((s) =>
     provider === "antigravity" ? s.models : undefined,
   );
-  const setupStatus =
+  const authorStatus =
     claudeStatus ?? codexStatus ?? piStatus ?? antigravityStatus;
+  const setupStatus = controlledStatus ?? authorStatus;
   const readiness =
     setupStatus === "checking"
       ? "Checking agent…"
