@@ -20,6 +20,8 @@ pub(super) struct Stage {
     pub(super) kind: Kind,
     #[serde(rename = "placeholder")]
     _placeholder: String,
+    #[serde(rename = "description")]
+    _description: Option<String>,
     #[serde(rename = "optional")]
     _optional: bool,
     pub(super) instructions: String,

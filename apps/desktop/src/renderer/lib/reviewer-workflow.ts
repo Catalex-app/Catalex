@@ -10,15 +10,27 @@ export const REVIEW_STEPS: readonly {
   readonly id: ReviewStep;
   readonly label: string;
   readonly prompt: string;
-}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder }) => ({
+  readonly description?: string;
+}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder, description }) => ({
   id,
   label,
   prompt: placeholder,
+  description,
 }));
 export const REVIEW_PAGES = [
   ...REVIEW_STEPS,
-  { id: "review", label: "Full Review", prompt: "" },
-  { id: "trace", label: "Trace", prompt: "" },
+  {
+    id: "review",
+    label: "Full Review",
+    prompt: "",
+    description: "Your whole review on one read-only page, ready to export.",
+  },
+  {
+    id: "trace",
+    label: "Trace",
+    prompt: "",
+    description: "A record of how the assistant was used in this review.",
+  },
 ] as const;
 export const isTextStage = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.some(

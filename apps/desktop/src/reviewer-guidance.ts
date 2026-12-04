@@ -20,6 +20,7 @@ interface ReviewStageGuidance {
   reviewHeading: string;
   kind: "single" | "assessment" | "discussion";
   placeholder: string;
+  description?: string;
   optional: boolean;
   instructions: string;
   prompts: {

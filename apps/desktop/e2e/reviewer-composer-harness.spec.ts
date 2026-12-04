@@ -2392,17 +2392,59 @@ for (const theme of ["light", "dark"]) {
     await reportScreenshot("not-started");
     await row("Weak Points").hover();
     await expect(page.getByRole("tooltip")).toHaveText("Locked");
-    await row("Weak Points").click();
-    await expect(title).toHaveText("Weak Points");
-    await expect(chip).toHaveText("Locked");
-    await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
-    await expect(editor).toHaveAttribute("contenteditable", "false");
-    await expect(editor.locator(".cm-placeholder")).toHaveText(
-      "What should be improved or clarified? One point per line or paragraph.",
-    );
-    await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
-    await page.mouse.move(5, 5);
-    await reportScreenshot("locked");
+    const workspace = page.locator("[data-reviewer-editor-workspace]");
+    const lockedPanel = workspace.locator('[data-review-card="locked"]');
+    const lockedStages = [
+      [
+        "Weak Points",
+        "weak-points",
+        "What should be improved or clarified? One point per line or paragraph.",
+      ],
+      ["Assessment", "assessment", "Your scores and overall recommendation."],
+      [
+        "Full Review",
+        "full-review",
+        "Your whole review on one read-only page, ready to export.",
+      ],
+      [
+        "Trace",
+        "trace",
+        "A record of how the assistant was used in this review.",
+      ],
+    ];
+    for (const [name, slug, description] of lockedStages) {
+      await row(name).click();
+      await expect(title).toHaveText(name);
+      await expect(chip).toHaveText("Locked");
+      await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
+      await expect(lockedPanel.locator(".lucide-lock")).toBeVisible();
+      for (const text of [
+        name,
+        description,
+        "Write your summary to unlock this section.",
+      ])
+        await expect(
+          lockedPanel.getByText(text, { exact: true }),
+        ).toBeVisible();
+      await expect(
+        workspace.locator(".cm-editor, [data-chat-drawer-panel]"),
+      ).toHaveCount(0);
+      await expect(toolbar).toHaveCount(0);
+      await expect(
+        workspace.getByRole("button", { name: /^Export/ }),
+      ).toHaveCount(0);
+      await page.mouse.move(5, 5);
+      if (slug === "weak-points") await reportScreenshot("locked");
+      await page.screenshot({
+        path: fileURLToPath(
+          new URL(
+            `../../../output/worker-reports/518-f/${theme}-${slug}.png`,
+            import.meta.url,
+          ),
+        ),
+        animations: "disabled",
+      });
+    }
     await row("Summary").click();
 
     await editor.fill(
@@ -2412,7 +2454,20 @@ for (const theme of ["light", "dark"]) {
     await expect(row("Summary")).toHaveAccessibleDescription("In progress");
     for (const name of stages.slice(1))
       await expect(row(name).locator(".lucide-lock")).toHaveCount(0);
+    await row("Weak Points").click();
+    await expect(editor).toBeEditable();
+    await row("Assessment").click();
+    await expect(
+      workspace.getByRole("group", { name: "Overall Assessment", exact: true }),
+    ).toBeVisible();
+    await row("Trace").click();
+    await expect(
+      workspace.getByRole("article", { name: "Trace disclosure" }),
+    ).toBeVisible();
     await row("Full Review").click();
+    await expect(
+      workspace.getByRole("textbox", { name: "Full Review output" }),
+    ).toBeVisible();
     await chip.focus();
     await expect(page.getByRole("tooltip")).toHaveText(
       "Still empty: Strong Points, Weak Points, Questions, Feedback, +2 more.",
@@ -2573,7 +2628,8 @@ for (const theme of ["light", "dark"]) {
       await row(name).click();
       await expect(title).toHaveText(name);
       await expect(chip).toHaveText("Locked");
-      await expect(editor).toHaveAttribute("contenteditable", "false");
+      await expect(lockedPanel.getByText(name, { exact: true })).toBeVisible();
+      await expect(workspace.locator(".cm-editor")).toHaveCount(0);
     }
     if (process.env.CATALEX_481_ARTIFACTS) {
       await page.mouse.move(0, 0);

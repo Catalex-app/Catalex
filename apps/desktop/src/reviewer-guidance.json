@@ -132,6 +132,7 @@
       "reviewHeading": "Assessment",
       "kind": "assessment",
       "placeholder": "Enter your assessment and confidence.",
+      "description": "Your scores and overall recommendation.",
       "optional": false,
       "instructions": "",
       "prompts": []

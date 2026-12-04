@@ -948,7 +948,20 @@ export function ReviewerWorkflowPanel({
         agent.ready ? "ready" : agent.checking ? "checking" : "error"
       }
     />
-  ) : isTextStep || locked ? (
+  ) : locked && step ? (
+    <WorkspacePanel
+      expansion={expansion}
+      className={card}
+      data-review-card="locked"
+    >
+      <div className="m-auto flex flex-col items-center gap-2 p-5 text-center text-muted-foreground text-sm">
+        <LockIcon className="size-4" aria-hidden="true" />
+        <p className="font-medium">{step.label}</p>
+        <p>{step.description ?? step.prompt}</p>
+        <p>Write your summary to unlock this section.</p>
+      </div>
+    </WorkspacePanel>
+  ) : isTextStep ? (
     <WorkspacePanel
       expansion={expansion}
       className={cn(card, "relative")}
@@ -964,9 +977,9 @@ export function ReviewerWorkflowPanel({
         }
         revealRange={reveal?.stage === step?.id ? reveal : undefined}
         placeholder={step?.prompt}
-        value={locked ? "" : documentText}
+        value={documentText}
         onChange={controller.setPointText}
-        disabled={busy || locked}
+        disabled={busy}
         review={
           point?.proposedText && !resolved
             ? {
