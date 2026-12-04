@@ -475,6 +475,9 @@ test("sidebar sections align their rows and keep header actions separate", async
   expect(guideBounds.x + guideBounds.width / 2).toBe(
     folderIcon!.x + folderIcon!.width / 2,
   );
+  await nestedFile.hover();
+  const highlight = (await nestedFile.boundingBox())!;
+  expect(highlight.x).toBe(guideBounds.x + guideBounds.width / 2);
   await sidebar.screenshot({ path: "test-results/sidebar-folder-guides.png" });
   await folder.click();
   await expect(nestedFile).toHaveCount(0);

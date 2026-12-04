@@ -56,6 +56,7 @@
 }
 
 :root {
+  --sidebar-inset: 8px;
   --segmented-control-outline: color-mix(in oklab, var(--border) 70%, transparent);
   --radius: 0.625rem;
   /* Electron also uses this token for the native window background. */

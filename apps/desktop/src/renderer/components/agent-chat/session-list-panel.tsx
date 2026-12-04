@@ -17,7 +17,12 @@ import {
   loadChatInBackground,
   updateArchivedChatTab,
 } from "@/lib/project-chat-lifecycle";
-import { SidebarRow, SidebarSectionHeader } from "../workspace/sidebar-layout";
+import {
+  SIDEBAR_ACTION_EDGE,
+  SIDEBAR_ROW_INSET,
+  SidebarRow,
+  SidebarSectionHeader,
+} from "../workspace/sidebar-layout";
 import { SessionStatusIndicator, useSessionStatus } from "./session-status";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
@@ -489,7 +494,7 @@ export function SessionListPanel({
                             className={
                               controller
                                 ? cn("py-1.5", isCurrentSession && ROW_SELECTED)
-                                : "flex w-full min-w-0 items-center gap-2 px-2 py-2 text-left transition-transform duration-200"
+                                : `flex w-full min-w-0 items-center gap-2 py-2 text-left transition-transform duration-200 ${SIDEBAR_ROW_INSET}`
                             }
                             onClick={() => void handleSelectSession(session)}
                             disabled={authorResolvingSession}
@@ -565,7 +570,7 @@ export function SessionListPanel({
                   <div className="pt-2">
                     <button
                       type="button"
-                      className="flex w-full items-center justify-between px-2 py-1 text-left font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
+                      className={`flex w-full items-center justify-between py-1 text-left font-medium text-muted-foreground text-xs transition-colors hover:text-foreground ${SIDEBAR_ROW_INSET}`}
                       onClick={() => setShowArchived((prev) => !prev)}
                     >
                       <span>Archived ({archivedSessions.length})</span>
@@ -598,7 +603,7 @@ export function SessionListPanel({
                             >
                               <button
                                 type="button"
-                                className="flex w-full min-w-0 items-center gap-2 py-2 pr-10 pl-2 text-left transition-transform duration-200"
+                                className="flex w-full min-w-0 items-center gap-2 py-2 pr-10 pl-[var(--sidebar-inset)] text-left transition-transform duration-200"
                                 style={{
                                   transform: isRestoreConfirmOpen
                                     ? `translateX(-${SESSION_CONFIRM_SHIFT}px)`
@@ -637,7 +642,7 @@ export function SessionListPanel({
                               <Hint content="Restore chat">
                                 <button
                                   type="button"
-                                  className="absolute top-1/2 right-2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0"
+                                  className={`absolute top-1/2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 [--sidebar-action-overhang:5px] hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0 ${SIDEBAR_ACTION_EDGE}`}
                                   data-hidden={isRestoreConfirmOpen}
                                   onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {

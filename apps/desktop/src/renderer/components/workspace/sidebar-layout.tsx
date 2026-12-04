@@ -16,7 +16,14 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// Rows supply the 8px inner gutter, aligned with section header controls.
+const SIDEBAR_TREE_INDENT = 16;
+export const SIDEBAR_ROW_INSET = "px-[var(--sidebar-inset)]";
+// A centered 12px glyph leaves 4px on each side of a 20px hit area.
+export const SIDEBAR_ACTION_EDGE =
+  "right-[calc(var(--sidebar-inset)-var(--sidebar-action-overhang,4px))]";
+export const SIDEBAR_OVERLAY_ACTION_SPACE =
+  "pr-[calc(var(--sidebar-inset)+20px)]";
+
 export function SidebarSectionBody({
   className,
   ...props
@@ -42,16 +49,22 @@ export function SidebarRow({
   // Keep the file-selection button and interactive status controls as siblings.
   const hasTrailing = trailing != null;
   const Comp = asChild || hasTrailing ? Slot.Root : "button";
+  const indent = depth * SIDEBAR_TREE_INDENT;
   return (
     <Comp
       type={asChild || hasTrailing ? undefined : type}
       aria-label={hasTrailing ? undefined : label}
       data-sidebar-row
       className={cn(
-        "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md menu-open:bg-sidebar-accent/50 px-2 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45",
+        "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md menu-open:bg-sidebar-accent/50 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45 [&>.sidebar-action:last-child]:-mr-[var(--sidebar-action-overhang,4px)]",
+        SIDEBAR_ROW_INSET,
         className,
       )}
-      style={{ paddingLeft: 8 + depth * 16, ...style }}
+      style={{
+        marginInlineStart: indent || undefined,
+        width: indent ? `calc(100% - ${indent}px)` : undefined,
+        ...style,
+      }}
       {...props}
     >
       {hasTrailing ? (
@@ -99,7 +112,7 @@ export function SidebarSectionAction({
       {...props}
       variant="ghost"
       size="icon"
-      className={cn("size-5", className)}
+      className={cn("sidebar-action size-5", className)}
     >
       <Icon className="size-3" />
     </Button>
@@ -128,7 +141,7 @@ export function SidebarSectionHeader({
   const content = (
     <>
       {onToggle && (
-        <span className="absolute left-2 flex size-4 items-center justify-center text-muted-foreground">
+        <span className="absolute left-[var(--sidebar-inset)] flex size-4 items-center justify-center text-muted-foreground">
           {collapsed ? (
             <ChevronRightIcon className="size-3.5" />
           ) : (
@@ -170,7 +183,7 @@ export function SidebarSectionHeader({
       {actions && (
         <div
           data-sidebar-header-actions
-          className="absolute inset-y-0 right-2 flex items-center gap-0.5"
+          className={`absolute inset-y-0 flex items-center gap-0.5 ${SIDEBAR_ACTION_EDGE}`}
         >
           {actions}
         </div>
@@ -235,11 +248,12 @@ export function SidebarTreeGuide({
   top?: number | string;
   bottom?: number | string;
 }) {
+  const left = `calc(var(--sidebar-inset) + ${depth * SIDEBAR_TREE_INDENT + 7.5}px)`;
   return (
     <span
       aria-hidden="true"
       className="pointer-events-none absolute z-10 w-px bg-muted-foreground/25"
-      style={{ left: depth * 16 + 15.5, top, bottom, ...style }}
+      style={{ left, top, bottom, ...style }}
       {...props}
     />
   );

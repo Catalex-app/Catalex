@@ -113,6 +113,8 @@ import {
   SidebarRowIcon,
   SidebarSectionAction,
   SidebarTreeGuide,
+  SIDEBAR_ACTION_EDGE,
+  SIDEBAR_OVERLAY_ACTION_SPACE,
 } from "@/components/workspace/sidebar-layout";
 
 const mutedStageColor = "text-muted-foreground";
@@ -232,27 +234,28 @@ export function ReviewerWorkflowNavigation({
       {REVIEW_PAGES.map((step) => {
         const selected = workflow.viewingStep === step.id;
         const discussion = step.id === "freeDiscussion";
-        const foldable = discussion && sessions.sessions.length > 0;
+        const showSessions =
+          discussion && expanded && sessions.sessions.length > 0;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
         const label = discussion ? undefined : recordStatuses[status].label;
         const StageIcon = stageIcons[step.id];
         return (
           <div key={step.id} className="relative">
-            {foldable && expanded && <SidebarTreeGuide depth={0} />}
+            {showSessions && <SidebarTreeGuide depth={0} />}
             <Hint content={label ?? ""} side="left">
               <SidebarRow
                 className={cn(
                   "py-1.5",
-                  discussion && "pr-7",
+                  discussion && SIDEBAR_OVERLAY_ACTION_SPACE,
                   selected &&
                     !discussion &&
                     "bg-sidebar-accent text-sidebar-accent-foreground",
                 )}
                 aria-current={selected ? "step" : undefined}
                 aria-description={label}
-                aria-expanded={foldable ? expanded : undefined}
+                aria-expanded={discussion ? expanded : undefined}
                 onKeyDown={(event) => {
-                  if (!foldable || event.key !== "ArrowLeft") return;
+                  if (!discussion || event.key !== "ArrowLeft") return;
                   consumeKey(event);
                   setExpanded(false);
                 }}
@@ -261,7 +264,7 @@ export function ReviewerWorkflowNavigation({
                   fail(controller, () => controller.navigate(step.id));
                 }}
               >
-                {foldable && (
+                {discussion ? (
                   <SidebarRowIcon
                     className="text-muted-foreground"
                     onClick={(event) => {
@@ -271,10 +274,11 @@ export function ReviewerWorkflowNavigation({
                   >
                     <Chevron className="size-4" />
                   </SidebarRowIcon>
+                ) : (
+                  <SidebarRowIcon>
+                    <StageIcon className="size-4 shrink-0" aria-hidden="true" />
+                  </SidebarRowIcon>
                 )}
-                <SidebarRowIcon>
-                  <StageIcon className="size-4 shrink-0" aria-hidden="true" />
-                </SidebarRowIcon>
                 <span className="min-w-0 flex-1 truncate">{step.label}</span>
                 {label && <ReviewStageMotion status={status} />}
               </SidebarRow>
@@ -283,7 +287,7 @@ export function ReviewerWorkflowNavigation({
               <SidebarSectionAction
                 icon={PlusIcon}
                 aria-label="New chat"
-                className="absolute top-1.5 right-1"
+                className={cn("absolute top-1.5", SIDEBAR_ACTION_EDGE)}
                 onClick={() => {
                   if (sessions.busy) return;
                   setExpanded(true);
@@ -291,7 +295,7 @@ export function ReviewerWorkflowNavigation({
                 }}
               />
             )}
-            {foldable && expanded && (
+            {showSessions && (
               <SessionListPanel
                 controller={sessions}
                 className="[&>[data-sidebar-header]]:hidden"

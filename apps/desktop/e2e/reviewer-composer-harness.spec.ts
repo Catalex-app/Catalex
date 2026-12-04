@@ -40,7 +40,13 @@ for (const theme of ["light", "dark"]) {
     await expect(nav.getByRole("button").first()).toHaveText("Free discussion");
     await expect(free).not.toHaveAttribute("aria-description");
     await expect(summary).toHaveAttribute("aria-current", "step");
-    await expect(free).not.toHaveAttribute("aria-expanded");
+    await expect(free).toHaveAttribute("aria-expanded", "true");
+    const disclosure = free.locator("[data-sidebar-row-icon]");
+    await expect(disclosure).toHaveCount(1);
+    await expect(disclosure.locator(".lucide-chevron-down")).toBeVisible();
+    await disclosure.click();
+    await expect(free).toHaveAttribute("aria-expanded", "false");
+    await expect(disclosure.locator(".lucide-chevron-right")).toBeVisible();
     await expect(firstChat).toHaveCount(0);
     await expect(row("Strong Points")).toHaveAttribute(
       "aria-description",
@@ -58,6 +64,11 @@ for (const theme of ["light", "dark"]) {
     await expect(free).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(free).toHaveAttribute("aria-current", "step");
+    const title = page.locator("[data-review-stage-title]");
+    await expect(title).toHaveText("Free discussion");
+    await expect(
+      title.locator("..").locator(".lucide-message-circle"),
+    ).toBeVisible();
     const pane = page.locator('[data-review-step="freeDiscussion"]');
     const composer = pane.getByRole("textbox", { name: "Review message" });
     await expect(composer).toBeEditable();
@@ -89,13 +100,41 @@ for (const theme of ["light", "dark"]) {
     await shot("exchange");
 
     await expect(firstChat).toHaveAttribute("aria-current", "true");
+    const review = page.locator('[data-sidebar-section="review"]');
+    await expect
+      .poll(() =>
+        review.evaluate((section) => {
+          const bounds = section.getBoundingClientRect();
+          const leading = section.querySelector(
+            "nav [aria-expanded] [data-sidebar-row-icon] svg",
+          )!;
+          const inset = leading.getBoundingClientRect().left - bounds.left;
+          const trailing = [
+            section.querySelector('[aria-label="New review round"] svg'),
+            section.querySelector('nav [aria-label="New chat"] svg'),
+            section.querySelector(
+              'nav [aria-current="true"] > span:last-child',
+            ),
+            ...section.querySelectorAll("nav .file-status-indicator svg"),
+          ];
+          return Math.max(
+            ...trailing.map((edge) => {
+              const box = edge?.getBoundingClientRect();
+              return box?.width
+                ? Math.abs(bounds.right - box.right - inset)
+                : Number.POSITIVE_INFINITY;
+            }),
+          );
+        }),
+      )
+      .toBeLessThanOrEqual(0.5);
     await summary.click();
     await expect(firstChat).not.toHaveAttribute("aria-current", "true");
     await newChat.click();
     await expect(free).toHaveAttribute("aria-current", "step");
     await expect(secondChat).toHaveAttribute("aria-current", "true");
     await expect(pane.getByText(question, { exact: true })).toHaveCount(0);
-    await free.locator("[data-sidebar-row-icon]").first().click();
+    await disclosure.click();
     await expect(free).toHaveAttribute("aria-expanded", "false");
     await expect(firstChat).toHaveCount(0);
     await summary.click();

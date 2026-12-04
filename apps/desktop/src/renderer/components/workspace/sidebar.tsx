@@ -33,6 +33,8 @@ import {
   SidebarRow,
   SidebarRowIcon,
   SidebarTreeGuide,
+  SIDEBAR_ACTION_EDGE,
+  SIDEBAR_OVERLAY_ACTION_SPACE,
 } from "./sidebar-layout";
 import {
   buildFileTree,
@@ -867,16 +869,12 @@ function SystemPromptsSection({
                   </button>
                   {file ? (
                     <Hint content={`Edit ${fileName}`}>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-5"
+                      <SidebarSectionAction
+                        icon={PencilIcon}
                         aria-label={`Edit ${fileName}`}
                         disabled={openingFile !== null}
                         onClick={() => setActiveFile(file.id)}
-                      >
-                        <PencilIcon className="size-3" />
-                      </Button>
+                      />
                     </Hint>
                   ) : (
                     <Button
@@ -3210,7 +3208,8 @@ function FileTreeNode({
                 <SidebarRow
                   type="button"
                   className={cn(
-                    "py-1.5 pr-7",
+                    "py-1.5",
+                    SIDEBAR_OVERLAY_ACTION_SPACE,
                     folderAddMenuOpen && "bg-sidebar-accent/50",
                   )}
                   data-sidebar-folder-add-open={folderAddMenuOpen || undefined}
@@ -3237,7 +3236,8 @@ function FileTreeNode({
                 </SidebarRow>
                 <div
                   className={cn(
-                    "absolute top-1/2 right-1 -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100",
+                    "absolute top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100",
+                    SIDEBAR_ACTION_EDGE,
                     folderAddMenuOpen && "opacity-100",
                   )}
                   onClick={(event) => event.stopPropagation()}
@@ -3250,14 +3250,10 @@ function FileTreeNode({
                   >
                     <Hint content={`Add to ${node.name}`}>
                       <DropdownMenuTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="size-5"
+                        <SidebarSectionAction
+                          icon={PlusIcon}
                           aria-label={`Add to ${node.name}`}
-                        >
-                          <PlusIcon className="size-3" />
-                        </Button>
+                        />
                       </DropdownMenuTrigger>
                     </Hint>
                     <DropdownMenuContent align="end">
