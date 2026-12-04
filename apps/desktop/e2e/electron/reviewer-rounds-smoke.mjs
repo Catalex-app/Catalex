@@ -172,7 +172,8 @@ try {
   await update({
     type: "recordAgentResult",
     pointId,
-    pointRevision: submitted.steps[0].points[0].revision,
+    pointRevision: submitted.steps.find((step) => step.id === "summary")
+      .points[0].revision,
     response: "Fixture feedback.",
     verdict: "answer",
   });

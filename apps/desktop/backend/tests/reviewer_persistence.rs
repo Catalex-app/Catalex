@@ -74,6 +74,10 @@ impl Drop for ServiceProcess {
     }
 }
 
+fn stage<'a>(workflow: &'a Value, id: &str) -> &'a Value {
+    workflow["steps"].as_array().unwrap().iter().find(|step| step["id"] == id).unwrap()
+}
+
 #[test]
 fn manual_checkpoints_use_the_registered_role_storage() {
     let profile = tempfile::tempdir().unwrap();
@@ -194,7 +198,7 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
         json!({"expectedRevision":2,"action":{
             "type":"recordAgentResult",
             "pointId":point_id,
-            "pointRevision":submitted["result"]["steps"][0]["points"][0]["revision"],
+            "pointRevision":stage(&submitted["result"], "summary")["points"][0]["revision"],
             "response":"The summary captures the paper's goal.",
             "verdict":"answer"
         }}),
@@ -208,7 +212,7 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     );
     assert_eq!(kept["result"]["summary"]["phase"], "discussion", "{kept}");
     assert_eq!(
-        kept["result"]["steps"][0]["points"][0]["finalText"], "My human summary.",
+        stage(&kept["result"], "summary")["points"][0]["finalText"], "My human summary.",
         "{kept}"
     );
     let kept = service.request(83, "reviewer", "reviewer_workflow_update", json!({
@@ -237,7 +241,7 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     let workflow_path = review_root.join("workflow.json");
     let metadata: Value = serde_json::from_slice(&std::fs::read(&workflow_path).unwrap()).unwrap();
     assert_eq!(metadata["version"], 2);
-    assert!(metadata["steps"][0]["points"][0]["originalText"].is_object());
+    assert!(stage(&metadata, "summary")["points"][0]["originalText"].is_object());
     assert!(std::fs::read_to_string(review_root.join("summary.md"))
         .unwrap()
         .contains("My human summary."));
@@ -338,10 +342,19 @@ fn reviewer_round_actions_persist_membership_and_carry_only_requested_data() {
     service.request(2, "reviewer", "set_review_files", json!({
         "projectRoot":source,"reviewId":first,"expectedRevision":0,"files":["paper.pdf"]
     }));
-    let configured = service.request(3, "reviewer", "reviewer_workflow_update", json!({
-        "expectedRevision":0,"action":{"type":"addPoint","step":"summary","text":"A draft that stays in this round"}
+    let first_chat = service.request(3, "reviewer", "reviewer_workflow_update", json!({
+        "expectedRevision":0,"action":{"type":"view","step":"freeDiscussion"}
     }));
-    assert_eq!(configured["result"]["revision"], 1);
+    let conversation = &stage(&first_chat["result"], "freeDiscussion")["selectedConversationId"];
+    let saved = service.request(9, "reviewer", "reviewer_workflow_update", json!({
+        "expectedRevision":1,"action":{"type":"setConversationDraft","step":"freeDiscussion",
+          "conversationId":conversation,"text":"A question that stays in this round"}
+    }));
+    assert_eq!(saved["result"]["revision"], 2, "{saved}");
+    let configured = service.request(10, "reviewer", "reviewer_workflow_update", json!({
+        "expectedRevision":2,"action":{"type":"addPoint","step":"summary","text":"A draft that stays in this round"}
+    }));
+    assert_eq!(configured["result"]["revision"], 3);
 
     let action = |service: &mut ServiceProcess, action: Value| {
         service.request(4, "reviewer", "reviewer_rounds", json!({"projectRoot":source,"action":action}))
@@ -367,6 +380,7 @@ fn reviewer_round_actions_persist_membership_and_carry_only_requested_data() {
     assert_eq!(workflow["result"]["dimensions"], configured["result"]["dimensions"]);
     assert_eq!(workflow["result"]["viewingStep"], "summary");
     assert_eq!(workflow["result"]["events"], json!([]));
+    assert_eq!(stage(&workflow["result"], "freeDiscussion")["conversations"], json!([]));
     assert!(workflow["result"]["outputs"].is_null());
     let empty = create(&mut service, "Empty", false);
     let opened = reopen(&mut service);
@@ -384,6 +398,18 @@ fn reviewer_round_actions_persist_membership_and_carry_only_requested_data() {
     assert_eq!(listed["result"].as_array().unwrap().len(), 1);
     assert_eq!(listed["result"][0]["name"], "Renamed");
     assert_eq!(listed["result"][0]["current"], true);
+
+    let replacement = create(&mut service, "Replacement", true);
+    reopen(&mut service);
+    assert_eq!(action(&mut service, json!({"type":"delete","ids":[first]}))["result"], Value::Null);
+    let round_path = profile.path().join("data/projects")
+        .join(registered["result"]["project"]["id"].as_str().unwrap())
+        .join("reviews").join(first.as_str().unwrap());
+    assert!(!round_path.exists());
+    assert!(action(&mut service, json!({"type":"open","id":first}))["error"].is_string());
+    let fresh = service.request(11, "reviewer", "reviewer_workflow_load", json!({}));
+    assert_eq!(fresh["result"]["reviewId"], replacement);
+    assert_eq!(stage(&fresh["result"], "freeDiscussion")["conversations"], json!([]));
 }
 
 #[test]

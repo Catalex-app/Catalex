@@ -134,6 +134,7 @@ export function useReviewerWorkflow(
   const [running, setRunning] = useState<{
     requestId: string;
     operation: Operation;
+    step?: ReviewStep;
     task?: string;
     contexts?: ReviewerContext[];
   } | null>(null);
@@ -475,7 +476,9 @@ export function useReviewerWorkflow(
       finalText,
     });
     if (snapshot.step === "summary") {
-      const point = next.steps[0].points.find((point) => point.id === pointId);
+      const point = next.steps
+        .find(({ id }) => id === "summary")
+        ?.points.find((point) => point.id === pointId);
       if (point?.finalText)
         setDraft({ ...draftRef.current, text: point.finalText, dirty: false });
     }
@@ -511,7 +514,11 @@ export function useReviewerWorkflow(
     if (closing.current || runningRef.current || !projectRoot || !mainPdf)
       return;
     const requestId = crypto.randomUUID();
-    const request = { requestId, operation };
+    const request = {
+      requestId,
+      operation,
+      step: current.current?.viewingStep,
+    };
     runningRef.current = request;
     setRunning(request);
     setStream("");
@@ -520,6 +527,11 @@ export function useReviewerWorkflow(
       try {
         await flush();
         let state = current.current!;
+        if (
+          request.step === "freeDiscussion" &&
+          state.viewingStep !== request.step
+        )
+          return;
         let stage = state.steps.find((step) => step.id === state.viewingStep)!;
         if (!stage.selectedConversationId) {
           state = await mutate({
@@ -612,14 +624,19 @@ export function useReviewerWorkflow(
               conversationId,
               text: "",
             });
-            discussionDraft.current = {
-              pointId: draftRef.current.pointId,
-              conversationId,
-              step: state.viewingStep,
-              text: "",
-              dirty: false,
-            };
-            setDiscussionText("");
+            if (
+              request.step !== "freeDiscussion" ||
+              current.current?.viewingStep === request.step
+            ) {
+              discussionDraft.current = {
+                pointId: draftRef.current.pointId,
+                conversationId,
+                step: state.viewingStep,
+                text: "",
+                dirty: false,
+              };
+              setDiscussionText("");
+            }
           }
         }
         const point = state.steps

@@ -18,6 +18,7 @@ pub(super) struct TraceDisclosure {
     scores: &'static str,
     earlier: Option<&'static str>,
     record: Vec<Vec<String>>,
+    free_discussion: String,
 }
 #[derive(serde::Serialize)]
 struct StageRow {
@@ -65,10 +66,14 @@ impl Workflow {
         let mut stage_requests = HashMap::<Step, [usize; REQUESTS.len()]>::new();
         let (mut earlier, mut first_count, mut offered, mut total, mut credited) = (false, 0, 0, 0, 0);
         let mut replies = HashMap::new();
+        let (mut discussion, mut before_summary) = (0, 0);
         for event in self.events.iter().filter(|event| event.kind == "agentExchange") {
             let d = &event.detail;
-            let label = event.step.filter(|step| *step < Step::Assessment).map_or("Review", |step| guidance::stage(step).label.as_str());
-            let mut turn = vec![format!("{label} · {}", event.at)];
+            let free = event.step == Some(Step::FreeDiscussion);
+            let before = free && d["beforeSummary"].as_bool() == Some(true);
+            let label = event.step.filter(|step| step.is_text() || free).map_or("Review", |step| guidance::stage(step).label.as_str());
+            let timing = if before { " · Before the first Summary draft" } else { "" };
+            let mut turn = vec![format!("{label} · {}{timing}", event.at)];
             for (key, speaker) in [("task", "Reviewer"), ("response", "Assistant"), ("proposedText", "Offered wording"), ("error", "Failed")] {
                 if let Some(text) = d[key].as_str().filter(|text| !text.is_empty()) { turn.push(format!("{speaker}\n{text}")); }
             }
@@ -85,13 +90,15 @@ impl Workflow {
             if !d["error"].is_null() || !d["response"].as_str().is_some_and(|reply| !reply.trim().is_empty()) { continue; }
             if let std::collections::hash_map::Entry::Vacant(entry) = replies.entry(id) { entry.insert(event.step); } else { continue; }
             requests[kind] += 1;
+            discussion += usize::from(free);
+            before_summary += usize::from(before);
             if let Some(step) = event.step { stage_requests.entry(step).or_default()[kind] += 1; }
             let selected = selection.as_str().map(|id| d["selectedModelLabel"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(id)).unwrap_or(provider);
             let model = serde_json::from_str::<[String; 2]>(selected).map_or_else(|_| selected.into(), |[provider, model]| format!("{provider}/{model}"));
             let model = match model.as_str() { "claude" => "Claude".into(), "codex" => "Codex".into(), "pi" => "Pi".into(), _ => model };
             if !models.contains(&model) { models.push(model); }
         }
-        for stage in self.steps.iter().filter(|stage| stage.id < Step::Assessment) {
+        for stage in self.steps.iter().filter(|stage| stage.id.is_text()) {
             let label = guidance::stage(stage.id).label.as_str();
             let events = || self.events.iter().filter(|event| event.step == Some(stage.id));
             let first = match events().find(|event| matches!(event.kind.as_str(), "pointAdded" | "pointProposed")) {
@@ -156,7 +163,13 @@ impl Workflow {
         let (scores, score_statement) = if self.assessment.iter().any(|score| score.value.is_some()) {
             ("Set by the reviewer. The assistant is unavailable in Assessment.", "I set the scores entered in Assessment.")
         } else { ("No scores entered yet. The assistant is unavailable in Assessment.", "I have not entered scores yet.") };
+        let noun = if discussion == 1 { "exchange" } else { "exchanges" };
+        let mut free_discussion = format!("Free discussion: {discussion} {noun}");
+        if before_summary > 0 {
+            let _ = write!(free_discussion, " · {before_summary} before the first Summary draft");
+        }
         TraceDisclosure {
+            free_discussion,
             statement: format!("I wrote the first draft of {first}. {use_statement}{wording} {word_count} in the current text come from accepted suggestions{estimate}. {score_statement}"),
             overview: [format!("{first_count} of {}", stages.len()), consultations.to_string(), format!("{accepted} of {offered}"), percentage],
             word_count, models, stages, requests: request_counts(requests), scores, earlier: earlier.then_some(EARLIER), record,
@@ -171,6 +184,7 @@ impl Workflow {
         let [first, consultations, suggestions, _] = trace.overview;
         let _ = writeln!(out, "- Sections drafted by the reviewer: {first}\n- Consultations: {consultations}\n- Suggestions accepted: {suggestions}");
         if !trace.models.is_empty() { let _ = writeln!(out, "- Models: {}", trace.models.join(", ")); }
+        let _ = writeln!(out, "- {}", trace.free_discussion);
         let _ = writeln!(out, "\n## Statement\n\n{}", trace.statement);
         if let Some(earlier) = trace.earlier { let _ = writeln!(out, "\n{earlier}"); }
         let _ = writeln!(out, "\nRequests across the review: {}", format_requests(&trace.requests));

@@ -7,6 +7,7 @@ import {
 } from "./use-reviewer-workflow";
 import {
   REVIEW_STEPS,
+  isTextStage,
   loadReviewWorkflow,
   reviewRecordGaps,
   reviewStageStatus,
@@ -47,7 +48,7 @@ beforeEach(async () => {
     reviewerProjectId: "project",
     mainPdf: "paper.pdf",
     revision: 0,
-    emptyTextSteps: REVIEW_STEPS.filter(({ id }) => id !== "assessment").map(
+    emptyTextSteps: REVIEW_STEPS.filter(({ id }) => isTextStage(id)).map(
       ({ id }) => id,
     ),
     viewingStep: "summary",
@@ -104,24 +105,28 @@ it("saves typing that continues during the first write into the same new point",
       expect(revision).toBe(saved.revision);
       if (action.type === "addPoint") {
         await gate;
-        saved.steps[0].points.push({
-          id: "point-1",
-          revision: 0,
-          done: false,
-          originalText: action.text,
-          submittedText: null,
-          proposedBy: "human",
-          status: "drafting",
-          aiResponse: "",
-          proposedText: null,
-          finalText: null,
-          discussion: [],
-          discussionDraft: "",
-        });
+        saved.steps
+          .find((step) => step.id === "summary")!
+          .points.push({
+            id: "point-1",
+            revision: 0,
+            done: false,
+            originalText: action.text,
+            submittedText: null,
+            proposedBy: "human",
+            status: "drafting",
+            aiResponse: "",
+            proposedText: null,
+            finalText: null,
+            discussion: [],
+            discussionDraft: "",
+          });
         saved.viewingPointId = "point-1";
       } else if (action.type === "editPoint") {
         expect(action.pointId).toBe("point-1");
-        saved.steps[0].points[0].originalText = action.text;
+        saved.steps.find(
+          (step) => step.id === "summary",
+        )!.points[0].originalText = action.text;
       }
       saved.revision++;
       return structuredClone(saved);
@@ -138,10 +143,12 @@ it("saves typing that continues during the first write into the same new point",
     release();
     await saving;
   });
-  expect(saved.steps[0].points).toHaveLength(1);
-  expect(saved.steps[0].points[0].originalText).toBe(
-    "First words, completed while saving.",
-  );
+  expect(
+    saved.steps.find((step) => step.id === "summary")!.points,
+  ).toHaveLength(1);
+  expect(
+    saved.steps.find((step) => step.id === "summary")!.points[0].originalText,
+  ).toBe("First words, completed while saving.");
   expect(controller.draft.dirty).toBe(false);
   expect(controller.draft.pointId).toBe("point-1");
   expect(controller.documentKey).toBe(documentKey);
@@ -163,7 +170,7 @@ it("reopens an accepted point when the reviewer edits its wording", async () => 
     discussion: [],
     discussionDraft: "",
   };
-  saved.steps[0].points.push(point);
+  saved.steps.find((step) => step.id === "summary")!.points.push(point);
   saved.viewingPointId = point.id;
   await act(async () => {
     await controller.reload();
@@ -215,16 +222,21 @@ it("derives record status from text and scores without requiring Done", () => {
   saved.dimensions = [
     { id: "overall", label: "Overall", min: 0, max: 5, step: 1 },
   ];
-  const laterStages = REVIEW_STEPS.slice(1).map(({ id }) => id);
+  const laterStages = REVIEW_STEPS.map(({ id }) => id).filter(
+    (id) => id !== "summary" && id !== "freeDiscussion",
+  );
   const records = ["review", "trace"] as const;
   const statuses = () => records.map((id) => reviewStageStatus(saved, id));
   expect(statuses()).toEqual(["locked", "locked"]);
+  expect(reviewStageStatus(saved, "freeDiscussion")).toBe("empty");
   expect(
     laterStages.every((id) => reviewStageStatus(saved, id) === "locked"),
   ).toBe(true);
   const draft = { step: "summary", dirty: true, text: "A" } as const;
   expect(reviewStageStatus(saved, "review", draft)).toBe("partial");
-  saved.steps[0].points.push({ ...summaryDraft });
+  saved.steps
+    .find((step) => step.id === "summary")!
+    .points.push({ ...summaryDraft });
   saved.emptyTextSteps = saved.emptyTextSteps.filter((id) => id !== "summary");
   expect(reviewStageStatus(saved, "summary")).toBe("inProgress");
   expect(
@@ -238,18 +250,22 @@ it("derives record status from text and scores without requiring Done", () => {
     "Feedback",
     "Overall score",
   ]);
-  saved.steps[0].points[0].done = true;
+  saved.steps.find((step) => step.id === "summary")!.points[0].done = true;
   expect(reviewStageStatus(saved, "summary")).toBe("done");
   expect(statuses()).toEqual(["partial", "partial"]);
-  saved.steps[0].points[0].done = false;
-  for (const step of saved.steps.slice(1, 5))
+  saved.steps.find((step) => step.id === "summary")!.points[0].done = false;
+  for (const step of saved.steps.filter(
+    ({ id }) => isTextStage(id) && id !== "summary",
+  ))
     step.points.push({
       ...summaryDraft,
       id: step.id,
       proposedText: "Suggestion",
     });
-  saved.steps[4].points[0].proposedText = null;
-  saved.steps[4].points[0].originalText = "  \n";
+  saved.steps.find((step) => step.id === "feedback")!.points[0].proposedText =
+    null;
+  saved.steps.find((step) => step.id === "feedback")!.points[0].originalText =
+    "  \n";
   saved.emptyTextSteps = ["feedback"];
   saved.assessment = [
     { dimensionId: "overall", value: null, rationale: "Note" },
@@ -257,22 +273,25 @@ it("derives record status from text and scores without requiring Done", () => {
   expect(reviewRecordGaps(saved)).toEqual(["Feedback", "Overall score"]);
   saved.assessment[0].value = 0;
   expect(reviewRecordGaps(saved)).toEqual(["Feedback"]);
-  saved.steps[4].points[0].originalText = "Feedback text.";
+  saved.steps.find((step) => step.id === "feedback")!.points[0].originalText =
+    "Feedback text.";
   saved.emptyTextSteps = [];
   expect(statuses()).toEqual(["complete", "complete"]);
   expect(reviewRecordGaps(saved)).toEqual([]);
   expect(reviewStageStatus(saved, "trace", { ...draft, text: "" })).toBe(
     "locked",
   );
-  saved.steps[0].points[0].status = "discarded";
+  saved.steps.find((step) => step.id === "summary")!.points[0].status =
+    "discarded";
   expect(statuses()).toEqual(["locked", "locked"]);
+  expect(reviewStageStatus(saved, "freeDiscussion")).toBe("empty");
   expect(
     laterStages.every((id) => reviewStageStatus(saved, id) === "locked"),
   ).toBe(true);
 });
 
 it("shows assessment edits immediately and saves them before marking it done", async () => {
-  saved.steps[0].points.push(summaryDraft);
+  saved.steps.find((step) => step.id === "summary")!.points.push(summaryDraft);
   saved.viewingStep = "assessment";
   saved.dimensions = [
     { id: "overall", label: "Overall", min: 1, max: 10, step: 1 },
@@ -426,27 +445,29 @@ it("cancels during paper preparation without starting a provider request afterwa
 
 it("finishes a resolution before a rapidly requested navigation changes the selected point", async () => {
   saved.viewingPointId = "point-1";
-  saved.steps[0].points.push({
-    id: "point-1",
-    revision: 0,
-    done: false,
-    originalText: "Original",
-    submittedText: "Original",
-    proposedBy: "human",
-    status: "keptOriginal",
-    aiResponse: "",
-    proposedText: null,
-    finalText: "Original",
-    discussion: [],
-    discussionDraft: "",
-  });
+  saved.steps
+    .find((step) => step.id === "summary")!
+    .points.push({
+      id: "point-1",
+      revision: 0,
+      done: false,
+      originalText: "Original",
+      submittedText: "Original",
+      proposedBy: "human",
+      status: "keptOriginal",
+      aiResponse: "",
+      proposedText: null,
+      finalText: "Original",
+      discussion: [],
+      discussionDraft: "",
+    });
   await act(async () => {
     await controller.reload();
   });
   const ordered: string[] = [];
   vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
     ordered.push(action.type);
-    const point = saved.steps[0].points[0];
+    const point = saved.steps.find((step) => step.id === "summary")!.points[0];
     if (action.type === "editPoint") {
       point.originalText = action.text;
       point.finalText = null;
@@ -470,7 +491,9 @@ it("finishes a resolution before a rapidly requested navigation changes the sele
     await Promise.all([resolving, navigating]);
   });
   expect(ordered).toEqual(["editPoint", "submitPoint", "resolvePoint", "view"]);
-  expect(saved.steps[0].points[0].finalText).toBe("Revised original");
+  expect(
+    saved.steps.find((step) => step.id === "summary")!.points[0].finalText,
+  ).toBe("Revised original");
   expect(controller.workflow?.viewingStep).toBe("strongPoints");
 });
 
@@ -565,6 +588,65 @@ it("reads the saved reviewer instructions for every turn without sending author 
   }
 });
 
+it("sends a first Free discussion question with only the attached paper passage", async () => {
+  saved.viewingStep = "freeDiscussion";
+  vi.mocked(prepareReviewFiles).mockResolvedValue([
+    {
+      file: "paper.pdf",
+      documentRevision: "a".repeat(40),
+      pages: [{ page: 1, text: "Paper text" }],
+    },
+    {
+      file: "appendix.pdf",
+      documentRevision: "b".repeat(40),
+      pages: [{ page: 1, text: "Appendix text" }],
+    },
+  ]);
+  vi.mocked(invoke).mockResolvedValue({ workflow: null });
+  await act(async () => {
+    await controller.reload();
+  });
+  act(() => {
+    controller.setDiscussionText("What did the authors evaluate?");
+    controller.addPaperContext("paper.pdf", {
+      pageNumber: 1,
+      text: "Paper text",
+      pdfX: 0,
+      pdfY: 0,
+    });
+  });
+  await act(async () => {
+    await controller.startAgent(
+      "discuss",
+      { provider: "codex" },
+      { requestKind: "typed" },
+    );
+  });
+  const request = vi
+    .mocked(invoke)
+    .mock.calls.find(([command]) => command === "reviewer_agent_start")?.[1];
+  expect(request).toMatchObject({
+    step: "freeDiscussion",
+    operation: "discuss",
+    requestKind: "typed",
+    conversationId: "chat-1",
+    text: "What did the authors evaluate?",
+    contexts: [
+      {
+        kind: "paperSelection",
+        file: "paper.pdf",
+        page: 1,
+        text: "Paper text",
+      },
+    ],
+  });
+  expect(request).not.toHaveProperty("pointId");
+  expect(saved.steps.find(({ id }) => id === "freeDiscussion")?.points).toEqual(
+    [],
+  );
+  expect(reviewStageStatus(saved, "trace")).toBe("locked");
+});
+
 it("restores each conversation draft without replacing the editor document", async () => {
   await act(async () => {
     await controller.newConversation();
@@ -592,5 +674,7 @@ it("restores each conversation draft without replacing the editor document", asy
     await controller.selectConversation(second);
   });
   expect(controller.discussionText).toBe("Second chat draft");
-  expect(saved.steps[0].points).toHaveLength(0);
+  expect(
+    saved.steps.find((step) => step.id === "summary")!.points,
+  ).toHaveLength(0);
 });

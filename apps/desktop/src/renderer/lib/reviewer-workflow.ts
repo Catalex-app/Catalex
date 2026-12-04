@@ -10,18 +10,20 @@ export const REVIEW_STEPS: readonly {
   readonly id: ReviewStep;
   readonly label: string;
   readonly prompt: string;
-  readonly hasPrompts: boolean;
-}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder, prompts }) => ({
+}[] = REVIEW_GUIDANCE_STAGES.map(({ id, label, placeholder }) => ({
   id,
   label,
   prompt: placeholder,
-  hasPrompts: prompts.length > 0,
 }));
 export const REVIEW_PAGES = [
   ...REVIEW_STEPS,
-  { id: "review", label: "Full Review", prompt: "", hasPrompts: false },
-  { id: "trace", label: "Trace", prompt: "", hasPrompts: false },
+  { id: "review", label: "Full Review", prompt: "" },
+  { id: "trace", label: "Trace", prompt: "" },
 ] as const;
+export const isTextStage = (id: ReviewStep) =>
+  REVIEW_GUIDANCE_STAGES.some(
+    (stage) => stage.id === id && stage.kind === "single",
+  );
 export type ReviewResolution = "accepted" | "keptOriginal" | "skipped";
 export type ReviewPointStatus =
   | ReviewResolution
@@ -122,6 +124,7 @@ export interface TraceDisclosure {
   scores: string;
   earlier: string | null;
   record: string[][];
+  free_discussion: string;
 }
 export interface TraceChange {
   before: string;
@@ -222,7 +225,7 @@ export function reviewRecordGaps(
   return [
     ...REVIEW_STEPS.filter(
       ({ id }) =>
-        id !== "assessment" &&
+        isTextStage(id) &&
         (draft?.dirty && draft.step === id
           ? !draft.text.trim()
           : workflow.emptyTextSteps.includes(id)),
@@ -236,6 +239,7 @@ export function reviewStageStatus(
   step: ReviewStep,
   draft?: { step: ReviewStep; dirty: boolean; text: string },
 ): "locked" | "empty" | "inProgress" | "done" | "partial" | "complete" {
+  if (step === "freeDiscussion") return "empty";
   if (
     step !== "summary" &&
     reviewStageStatus(workflow, "summary", draft) === "empty"
@@ -254,8 +258,8 @@ export function reviewStageStatus(
   if (draft?.step === step && draft.dirty)
     return draft.text.trim() ? "inProgress" : "empty";
   const point = workflow.steps
-    .find((data) => data.id === step)!
-    .points.find(
+    .find((data) => data.id === step)
+    ?.points.find(
       (point) =>
         isListedPoint(point) &&
         [point.originalText, point.proposedText, point.finalText].some((text) =>

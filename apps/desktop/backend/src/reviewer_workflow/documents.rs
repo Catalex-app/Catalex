@@ -362,7 +362,7 @@ mod tests {
             },
         )
         .unwrap();
-        let point = &mut state.steps[0].points[0];
+        let point = &mut state.step_mut(Step::Summary).unwrap().points[0];
         point.proposed_text = Some("Proposed 🌊\n".into());
         point.final_text = Some("Final wording\n\n".into());
         point.status = Status::Accepted;
@@ -373,7 +373,7 @@ mod tests {
         state.summary.view = workflow::SummaryView::Discussion;
         state.viewing_step = Step::Review;
         state.viewing_point_id = None;
-        for step in &mut state.steps[1..5] {
+        for step in state.steps.iter_mut().filter(|step| step.id.is_text() && step.id != Step::Summary) {
             let mut point = sample.clone();
             point.id = uuid::Uuid::new_v4().to_string();
             step.points.push(point);
@@ -392,7 +392,7 @@ mod tests {
         for done in [false, true] {
             let (_temp, app, mut state) = populated();
             let (path, _) = workflow::storage(&app).unwrap();
-            let weak = &mut state.steps[2].points;
+            let weak = &mut state.steps.iter_mut().find(|step| step.id == Step::WeakPoints).unwrap().points;
             let first = &mut weak[0];
             first.original_text.clear();
             first.proposed_by = workflow::Speaker::Assistant;
@@ -443,7 +443,7 @@ mod tests {
             fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
 
             let loaded = workflow::load(&app).unwrap();
-            let weak = &loaded.steps[2].points;
+            let weak = &loaded.step(Step::WeakPoints).unwrap().points;
             assert_eq!(weak.len(), 3);
             assert_eq!(json!(&weak[1..]), excluded);
             let merged = &weak[0];
@@ -476,7 +476,7 @@ mod tests {
         let stored = read_metadata(&path).unwrap().unwrap();
         assert_eq!(stored["version"], 2);
         assert!(stored.get("assessment").is_none());
-        assert!(stored["steps"][0]["points"][0]["originalText"].is_object());
+        assert!(stored["steps"].as_array().unwrap().iter().find(|step| step["id"] == "summary").unwrap()["points"][0]["originalText"].is_object());
         assert!(stored.get("outputs").is_none());
         assert!(fs::read_to_string(root.join("summary.md"))
             .unwrap()
@@ -589,10 +589,10 @@ mod tests {
         let (path, _) = workflow::storage(&app).unwrap();
         save(&path, &state).unwrap();
         let mut metadata = read_metadata(&path).unwrap().unwrap();
-        metadata["steps"][0]["points"][0]["originalText"]["start"] = json!(u64::MAX);
+        metadata["steps"].as_array_mut().unwrap().iter_mut().find(|step| step["id"] == "summary").unwrap()["points"][0]["originalText"]["start"] = json!(u64::MAX);
         fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
         assert!(workflow::load(&app).is_err());
-        metadata["steps"][0]["points"][0]["originalText"]["document"] = json!("../source.md");
+        metadata["steps"].as_array_mut().unwrap().iter_mut().find(|step| step["id"] == "summary").unwrap()["points"][0]["originalText"]["document"] = json!("../source.md");
         fs::write(&path, serde_json::to_vec(&metadata).unwrap()).unwrap();
         assert!(workflow::load(&app).unwrap_err().contains("wrong document"));
     }

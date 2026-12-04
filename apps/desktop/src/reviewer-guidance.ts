@@ -2,6 +2,7 @@ import type { PromptIconName } from "./prompt-library";
 import guidance from "./reviewer-guidance.json";
 
 export type ReviewStep =
+  | "freeDiscussion"
   | "summary"
   | "strongPoints"
   | "weakPoints"
@@ -17,6 +18,7 @@ interface ReviewStageGuidance {
   id: ReviewStep;
   label: string;
   reviewHeading: string;
+  kind: "single" | "assessment" | "discussion";
   placeholder: string;
   optional: boolean;
   instructions: string;

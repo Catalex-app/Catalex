@@ -16,6 +16,7 @@ import { ReviewerTrace } from "./reviewer-trace";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
+import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
 import {
@@ -45,6 +46,7 @@ import {
   CircleDashedIcon,
   CircleHelpIcon,
   CircleMinusIcon,
+  MessageCircleIcon,
   CirclePlusIcon,
   ContrastIcon,
   LockIcon,
@@ -73,6 +75,7 @@ import {
   assessmentHasScores,
   isListedPoint,
   isResolvedPoint,
+  isTextStage,
   reviewStageStatus,
   scaleIndex,
   scaleValueAt,
@@ -131,6 +134,7 @@ const recordStatuses = {
   complete: { ...stageStatuses.done, label: "Complete" },
 };
 const stageIcons = {
+  freeDiscussion: MessageCircleIcon,
   summary: TextIcon,
   strongPoints: CirclePlusIcon,
   weakPoints: CircleMinusIcon,
@@ -215,11 +219,14 @@ export function ReviewerWorkflowNavigation({
       {REVIEW_PAGES.map((step) => {
         const selected = workflow.viewingStep === step.id;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
-        const { label } = recordStatuses[status];
+        const label =
+          step.id === "freeDiscussion"
+            ? undefined
+            : recordStatuses[status].label;
         const StageIcon = stageIcons[step.id];
         return (
           <div key={step.id} className="relative">
-            <Hint content={label} side="left">
+            <Hint content={label ?? ""} side="left">
               <SidebarRow
                 className={cn(
                   "py-1.5",
@@ -236,7 +243,7 @@ export function ReviewerWorkflowNavigation({
                   <StageIcon className="size-4 shrink-0" aria-hidden="true" />
                 </SidebarRowIcon>
                 <span className="min-w-0 flex-1 truncate">{step.label}</span>
-                <ReviewStageMotion status={status} />
+                {label && <ReviewStageMotion status={status} />}
               </SidebarRow>
             </Hint>
           </div>
@@ -277,7 +284,7 @@ export function ReviewerWorkflowPanel({
   };
   controller: ReviewerWorkflowController;
 }) {
-  const { workflow, point, draft, error, running } = controller;
+  const { workflow, point, draft, error } = controller;
   const agent = useReviewerAgentSelection();
   const library = usePromptLibrary("reviewer");
   const [promptsExpanded, setPromptsExpanded] = useState<boolean>();
@@ -287,7 +294,14 @@ export function ReviewerWorkflowPanel({
   const status =
     step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
   const locked = status === "locked";
-  const hasChat = !locked && !!step?.hasPrompts;
+  const isTextStep = !!step && isTextStage(step.id);
+  const freeDiscussion = step?.id === "freeDiscussion";
+  const hasChat = !locked && isTextStep;
+  const running =
+    (controller.running?.step === "freeDiscussion" || freeDiscussion) &&
+    controller.running?.step !== step?.id
+      ? null
+      : controller.running;
   const conversationId = controller.activeConversation?.id;
   useEffect(() => {
     setPromptsExpanded(undefined);
@@ -311,11 +325,16 @@ export function ReviewerWorkflowPanel({
     stageExchanges.length > 0 ||
     controller.conversations.some(({ id }) => id.startsWith("legacy-"));
   // A stage's first turn needs a predefined prompt. Later chats can start with a message.
-  const promptOnly = !running && !hasHistory;
+  const promptOnly = hasChat && !running && !hasHistory;
   const hasConversation = exchanges.length > 0 || !!legacyPoint;
   const showPrompts =
-    promptOnly ||
-    areLibraryPromptsExpanded(hasConversation, promptsPinned, promptsExpanded);
+    !freeDiscussion &&
+    (promptOnly ||
+      areLibraryPromptsExpanded(
+        hasConversation,
+        promptsPinned,
+        promptsExpanded,
+      ));
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const drawerMode: "mini" | "half" =
     (chatDisplay?.mode ?? localDrawerMode) === "mini" ? "mini" : "half";
@@ -356,8 +375,7 @@ export function ReviewerWorkflowPanel({
     if (preferenceKey)
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
-  const busy = !!running || controller.acting;
-  const isTextStep = !!step?.hasPrompts;
+  const busy = !!controller.running || controller.acting;
   const isSummary = step?.id === "summary";
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
@@ -386,7 +404,7 @@ export function ReviewerWorkflowPanel({
     : status === "complete"
       ? "Every section has content."
       : undefined;
-  const stageBadge = status && recordStatuses[status];
+  const stageBadge = !freeDiscussion && status && recordStatuses[status];
   const chip = stageBadge && (
     <>
       <stageBadge.Icon {...stageIconProps(stageBadge.color)} />
@@ -584,7 +602,11 @@ export function ReviewerWorkflowPanel({
       streaming: true,
     });
   const prompts = library.filter(
-    (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
+    (prompt) =>
+      !freeDiscussion &&
+      prompt.enabled &&
+      step &&
+      prompt.stages?.includes(step.id),
   );
   const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
     if (busy) return "Wait for the current action";
@@ -749,7 +771,7 @@ export function ReviewerWorkflowPanel({
         revealHistory={
           drawerMotion?.composerTransferPhase !== "drawer_enter_prep"
         }
-        reservePromptSpace={!showPrompts}
+        reservePromptSpace={!freeDiscussion && !showPrompts}
         items={items}
         reviewerReferences
         sessionKey={
@@ -771,13 +793,15 @@ export function ReviewerWorkflowPanel({
       />
     ),
     composer: ({ open, ...presentation }): ReactNode => [
-      <div
-        key="nano"
-        inert={!promptOnly}
-        className="inert:pointer-events-none inert:absolute inert:inset-x-0 inert:bottom-0 z-20 inert:hidden bg-background inert:opacity-0 transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none"
-      >
-        {chatController.header({ ...presentation, open: false }, true)}
-      </div>,
+      !freeDiscussion && (
+        <div
+          key="nano"
+          inert={!promptOnly}
+          className="inert:pointer-events-none inert:absolute inert:inset-x-0 inert:bottom-0 z-20 inert:hidden bg-background inert:opacity-0 transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none"
+        >
+          {chatController.header({ ...presentation, open: false }, true)}
+        </div>
+      ),
       <ChatComposer
         key="chat"
         controller={{
@@ -862,6 +886,13 @@ export function ReviewerWorkflowPanel({
         )}
       </div>
     </WorkspacePanel>
+  ) : freeDiscussion ? (
+    <ChatWorkspacePane
+      key={chatController.contentKey}
+      controller={chatController}
+      expansion={expansion}
+      header={<ChatTabBar controller={sessions} insetDivider />}
+    />
   ) : isTextStep || locked ? (
     <WorkspacePanel
       expansion={expansion}

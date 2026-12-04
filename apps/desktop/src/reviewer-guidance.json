@@ -2,6 +2,16 @@
   "version": 1,
   "stages": [
     {
+      "id": "freeDiscussion",
+      "label": "Free discussion",
+      "reviewHeading": "Free discussion",
+      "kind": "discussion",
+      "placeholder": "",
+      "optional": true,
+      "instructions": "Answer the reviewer's questions using the files under review, attached passages, and this conversation. Cite the paper where relevant. Do not suggest wording for the review.",
+      "prompts": []
+    },
+    {
       "id": "summary",
       "label": "Summary",
       "reviewHeading": "Summary",

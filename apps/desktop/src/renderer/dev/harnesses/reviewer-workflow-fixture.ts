@@ -9,6 +9,7 @@ import {
   hasAssistantCheck,
   isListedPoint,
   isResolvedPoint,
+  isTextStage,
   reviewStageStatus,
   scaleValueAt,
   scaleValueCount,
@@ -25,7 +26,7 @@ const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 const stageHeading = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!.reviewHeading;
 const stageDocuments = (state: ReviewWorkflow) =>
-  state.steps.filter(({ id }) => id !== "assessment");
+  state.steps.filter(({ id }) => isTextStage(id));
 const quote = (text: string) =>
   text
     .split(/\r?\n/)
@@ -119,11 +120,12 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       selectedModel?: string | null;
       selectedModelLabel?: string | null;
       sources?: ReviewSource[];
+      beforeSummary?: boolean;
     };
     const label =
       REVIEW_STEPS.find(({ id }) => id === event.step)?.label ?? "Review";
     record.push([
-      `${label} · ${event.at}`,
+      `${label} · ${event.at}${detail.beforeSummary ? " · Before the first Summary draft" : ""}`,
       ...[
         ["Reviewer", detail.task],
         ["Assistant", detail.response],
@@ -275,7 +277,14 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     ? `I consulted an AI assistant (${[...models].join(", ")}) ${turns.size} ${turns.size === 1 ? "time" : "times"}.`
     : "I had no recorded assistant consultations in Guided review.";
   const wordCount = `${retained} of ${total} words`;
+  const free = [...turns.values()].filter(
+    ({ step }) => step === "freeDiscussion",
+  );
+  const before = free.filter(
+    ({ detail }) => (detail as { beforeSummary?: boolean }).beforeSummary,
+  ).length;
   return {
+    free_discussion: `Free discussion: ${free.length} ${free.length === 1 ? "exchange" : "exchanges"}${before ? ` · ${before} before the first Summary draft` : ""}`,
     statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${fixtureCurrentWording(wordCount, percentage)} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
     overview: [
       `${first} of ${stages.length}`,
@@ -310,6 +319,7 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
       `- Suggestions accepted: ${accepted}`,
       ...(trace.models.length ? [`- Models: ${trace.models.join(", ")}`] : []),
     ].join("\n"),
+    trace.free_discussion,
     "## Statement",
     trace.statement,
     ...(trace.earlier ? [trace.earlier] : []),
@@ -563,12 +573,15 @@ export function createReviewerWorkflowFixture({
         sample("pointEdited", { before: acceptedText, after: text });
       }
     }
-    const revision = initial.steps[2].points[0];
+    const revision = initial.steps.find(({ id }) => id === "weakPoints")!
+      .points[0];
     revision.done = false;
     revision.status = "aiResponded";
     revision.finalText = null;
     initial.summary = { phase: "completed", view: "discussion" };
-    initial.viewingPointId = initial.steps[0].points[0].id;
+    initial.viewingPointId = initial.steps.find(
+      ({ id }) => id === "summary",
+    )!.points[0].id;
     initial.assessmentDone = true;
     initial.assessment = [
       {
@@ -610,13 +623,14 @@ export function createReviewerWorkflowFixture({
     kind: string,
     detail: unknown,
     pointId: string | null = null,
+    step = state.viewingStep,
   ) => {
     state.events.push({
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
       actor: "human",
       kind,
-      step: state.viewingStep,
+      step,
       pointId,
       detail,
     });
@@ -706,12 +720,16 @@ export function createReviewerWorkflowFixture({
         state.summary.view = action.view;
         state.viewingStep = "summary";
         state.viewingPointId =
-          state.steps[0].points.find(isListedPoint)?.id ?? null;
+          state.steps
+            .find(({ id }) => id === "summary")!
+            .points.find(isListedPoint)?.id ?? null;
         break;
       case "setStageDone":
       case "submitPoint": {
         const point = find(action.pointId);
-        const summary = state.steps[0].points.includes(point);
+        const summary = state.steps
+          .find(({ id }) => id === "summary")!
+          .points.includes(point);
         if (action.type === "setStageDone") {
           const resolved = isResolvedPoint(point);
           if (!isListedPoint(point) || (!resolved && point.proposedText))
@@ -762,7 +780,9 @@ export function createReviewerWorkflowFixture({
       case "editPoint": {
         const point = find(action.pointId);
         const clear = !action.text.trim();
-        if (state.steps[0].points.includes(point)) {
+        if (
+          state.steps.find(({ id }) => id === "summary")!.points.includes(point)
+        ) {
           if (clear) state.summary = { phase: "writing", view: "writing" };
           else if (state.summary.phase === "completed")
             state.summary.phase = "discussion";
@@ -782,7 +802,9 @@ export function createReviewerWorkflowFixture({
       }
       case "discuss": {
         const point = find(action.pointId);
-        if (state.steps[0].points.includes(point)) {
+        if (
+          state.steps.find(({ id }) => id === "summary")!.points.includes(point)
+        ) {
           if (state.summary.phase === "writing")
             throw new Error("Check your summary before discussing it");
           state.summary = { phase: "discussion", view: "discussion" };
@@ -802,7 +824,9 @@ export function createReviewerWorkflowFixture({
       }
       case "resolvePoint": {
         const point = find(action.pointId);
-        if (state.steps[0].points.includes(point)) {
+        if (
+          state.steps.find(({ id }) => id === "summary")!.points.includes(point)
+        ) {
           if (state.summary.phase === "writing" || !hasAssistantCheck(point))
             throw new Error("Check your summary before choosing its wording");
           if (action.resolution === "skipped")
@@ -904,8 +928,13 @@ export function createReviewerWorkflowFixture({
     const point = args.pointId ? find(args.pointId) : undefined;
     const step = args.step ?? state.viewingStep;
     requireUnlocked(step);
-    const stage = REVIEW_STEPS.find((item) => item.id === step)!;
-    if (!stage.hasPrompts)
+    const free = step === "freeDiscussion";
+    const beforeSummary =
+      free &&
+      !state.events.some(
+        ({ step, kind }) => step === "summary" && kind === "pointAdded",
+      );
+    if (!isTextStage(step) && !free)
       throw new Error(
         "Assessment and final judgments belong to the human reviewer",
       );
@@ -913,6 +942,7 @@ export function createReviewerWorkflowFixture({
     if (stageDiscussion) {
       if (!args.text?.trim()) throw new Error("Enter some text first");
       if (
+        !free &&
         !state.events.some(
           (event) =>
             event.kind === "agentExchange" &&
@@ -1000,6 +1030,7 @@ export function createReviewerWorkflowFixture({
           requestId: args.requestId,
           conversationId: args.conversationId,
           requestKind: args.requestKind,
+          beforeSummary,
           presetId: args.presetId,
           provider: args.provider,
           selectedModel: args.model ?? null,
@@ -1012,6 +1043,7 @@ export function createReviewerWorkflowFixture({
           error: null,
         },
         args.pointId,
+        step,
       );
     if (stageDiscussion) {
       result.response =

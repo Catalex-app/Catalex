@@ -53,6 +53,7 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
               {index === 1 && trace.models.length > 0 && <dd className="text-muted-foreground text-xs">{trace.models.join(", ")}</dd>}
             </div>)}
           </dl>
+          <p className="text-muted-foreground text-xs">{trace.free_discussion}</p>
           <section aria-label="Statement" className="space-y-2">
             <div className="flex items-center gap-1">
               <DialogSectionTitle as="h2">Statement</DialogSectionTitle>

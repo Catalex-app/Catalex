@@ -30,6 +30,7 @@ pub(super) struct Stage {
 #[serde(rename_all = "camelCase")]
 pub(super) enum Kind {
     Single,
+    Discussion,
     Assessment,
 }
 
@@ -64,6 +65,7 @@ impl Guidance {
         for stage in &guidance.stages {
             let expected_kind = match stage.id {
                 Step::Assessment => Kind::Assessment,
+                Step::FreeDiscussion => Kind::Discussion,
                 _ => Kind::Single,
             };
             if stage.kind != expected_kind {
@@ -88,7 +90,8 @@ pub(super) fn stage(step: Step) -> &'static Stage {
         Guidance::load()
             .unwrap_or_else(|error| panic!("Invalid bundled reviewer guidance: {error}"))
     });
-    &GUIDANCE.stages[step as usize]
+    GUIDANCE.stages.iter().find(|stage| stage.id == step)
+        .unwrap_or_else(|| panic!("Missing bundled guidance for {step:?}"))
 }
 
 #[cfg(test)]

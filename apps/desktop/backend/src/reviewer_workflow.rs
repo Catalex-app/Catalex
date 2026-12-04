@@ -14,9 +14,10 @@ const MAX_TEXT: usize = 200_000;
 const MAX_POINTS: usize = 200;
 static WORKFLOW_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Step {
+    FreeDiscussion,
     Summary,
     StrongPoints,
     WeakPoints,
@@ -28,7 +29,8 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
+        Self::FreeDiscussion,
         Self::Summary,
         Self::StrongPoints,
         Self::WeakPoints,
@@ -40,6 +42,14 @@ impl Step {
     pub(crate) fn label(self) -> &'static str {
         // Native workflow text uses the review heading. The renderer uses the sidebar label.
         &guidance::stage(self).review_heading
+    }
+
+    pub(crate) fn is_text(self) -> bool {
+        matches!(self, Self::Summary | Self::StrongPoints | Self::WeakPoints | Self::Questions | Self::Feedback)
+    }
+
+    fn starts_unlocked(self) -> bool {
+        matches!(self, Self::Summary | Self::FreeDiscussion)
     }
 
     fn had_separate_points(self) -> bool {
@@ -381,6 +391,8 @@ struct Binding {
     reviewer_project_id: String,
     main_pdf: Option<String>,
     initial_dimensions: Option<Vec<Dimension>>,
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 fn storage(app: &ServiceContext) -> Result<(PathBuf, Binding), String> {
@@ -454,6 +466,15 @@ fn default_dimensions() -> Vec<Dimension> {
         step: 1.0,
     })
     .collect()
+}
+
+pub(crate) fn bound_review_files(app: &ServiceContext) -> Result<Vec<String>, String> {
+    let (_, binding) = storage(app)?;
+    Ok(if binding.files.is_empty() {
+        binding.main_pdf.into_iter().collect()
+    } else {
+        binding.files
+    })
 }
 
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
@@ -554,11 +575,27 @@ pub(crate) fn update(
     expected_revision: u64,
     action: Action,
 ) -> Result<Workflow, String> {
+    update_saved(app, Some(expected_revision), action)
+}
+
+pub(crate) fn record_free_discussion(app: &ServiceContext, detail: Value) -> Result<Workflow, String> {
+    update_saved(
+        app,
+        None,
+        Action::RecordExchange { step: Step::FreeDiscussion, point_id: None, detail },
+    )
+}
+
+fn update_saved(
+    app: &ServiceContext,
+    expected_revision: Option<u64>,
+    action: Action,
+) -> Result<Workflow, String> {
     let _guard = WORKFLOW_LOCK
         .lock()
         .map_err(|_| "HAD workflow lock is poisoned")?;
     let (path, mut workflow) = load_saved(app)?;
-    if workflow.revision != expected_revision {
+    if expected_revision.is_some_and(|revision| workflow.revision != revision) {
         return Err("The review changed; reload it before saving your changes".into());
     }
     workflow.apply(action)?;
@@ -650,6 +687,7 @@ impl Workflow {
     pub(crate) fn done_count(&self) -> usize {
         Step::ALL.into_iter().filter(|&step| {
             self.reachable(step).is_ok() && match step {
+                Step::FreeDiscussion => false,
                 Step::Assessment => self.assessment_done,
                 _ => self.step(step).ok().and_then(StepData::active_point).is_some_and(|p| p.done),
             }
@@ -738,14 +776,14 @@ impl Workflow {
         Ok(())
     }
 
-    fn step(&self, step: Step) -> Result<&StepData, String> {
+    pub(crate) fn step(&self, step: Step) -> Result<&StepData, String> {
         self.steps
             .iter()
             .find(|s| s.id == step)
             .ok_or_else(|| "Missing review step".into())
     }
 
-    fn step_mut(&mut self, step: Step) -> Result<&mut StepData, String> {
+    pub(crate) fn step_mut(&mut self, step: Step) -> Result<&mut StepData, String> {
         self.steps
             .iter_mut()
             .find(|s| s.id == step)
@@ -770,7 +808,7 @@ impl Workflow {
     }
 
     pub(crate) fn reachable(&self, step: Step) -> Result<(), String> {
-        if step != Step::Summary && self.steps[0].active_point().is_none() {
+        if !step.starts_unlocked() && self.step(Step::Summary)?.reviewer_text().next().is_none() {
             return Err("Start Summary first".into());
         }
         Ok(())
@@ -931,7 +969,7 @@ impl Workflow {
                         .filter(|point| point.status.listed())
                         .count()
                         > 1)
-                || (step.id >= Step::Assessment && !step.points.is_empty())
+                || (!step.id.is_text() && !step.points.is_empty())
             {
                 return Err("Invalid saved step state".into());
             }
@@ -992,7 +1030,7 @@ impl Workflow {
     }
 
     fn empty_text_steps(&self) -> impl Iterator<Item = Step> + '_ {
-        self.steps.iter().filter(|step| step.id < Step::Assessment && step.reviewer_text().next().is_none()).map(|step| step.id)
+        self.steps.iter().filter(|step| step.id.is_text() && step.reviewer_text().next().is_none()).map(|step| step.id)
     }
 
     pub(crate) fn missing(&self) -> Option<String> {
@@ -1003,7 +1041,7 @@ impl Workflow {
     pub(crate) fn view(&self) -> Result<Value, String> {
         let mut view = serde_json::to_value(self).map_err(|error| error.to_string())?;
         view["emptyTextSteps"] = json!(self.empty_text_steps().collect::<Vec<_>>());
-        if self.viewing_step >= Step::Review && self.reachable(self.viewing_step).is_ok() {
+        if matches!(self.viewing_step, Step::Review | Step::Trace) && self.reachable(self.viewing_step).is_ok() {
             view["outputs"] = json!({"review": self.render_review()?, "trace": self.trace_disclosure()});
         }
         Ok(view)
@@ -1011,7 +1049,7 @@ impl Workflow {
 
     fn add_point(&mut self, step: Step, value: String) -> Result<(), String> {
         self.reachable(step)?;
-        if step >= Step::Assessment {
+        if !step.is_text() {
             return Err("This step does not accept text".into());
         }
         let data = self.step(step)?;
@@ -1114,7 +1152,7 @@ impl Workflow {
             }
             Action::View { step } => {
                 if step != Step::Summary
-                    && step < Step::Review
+                    && !matches!(step, Step::Review | Step::Trace)
                     && self.reachable(step).is_ok()
                     && self.step(step)?.conversations.is_empty()
                 {
@@ -1468,7 +1506,7 @@ impl Workflow {
 
     pub(crate) fn render_review(&self) -> Result<String, String> {
         let mut sections = Vec::new();
-        for step in Step::ALL.into_iter().take_while(|s| *s < Step::Assessment) {
+        for step in Step::ALL.into_iter().filter(|step| step.is_text()) {
             let content = self.step(step)?.reviewer_text().collect::<Vec<_>>().join("\n\n");
             let content = if content.is_empty() { "None provided." } else { &content };
             sections.push(format!("## {}\n\n{}", step.label(), content));
@@ -1653,7 +1691,7 @@ mod tests {
         let point_id = add(&app, &mut state, Step::Summary, "Durable summary.");
         keep(&app, &mut state, &point_id);
         let before = serde_json::to_value(state.find_point(&point_id).unwrap().1).unwrap();
-        let first = state.steps[0].selected_conversation_id.clone().unwrap();
+        let first = state.step(Step::Summary).unwrap().selected_conversation_id.clone().unwrap();
         apply(
             &app,
             &mut state,
@@ -1670,7 +1708,7 @@ mod tests {
                 step: Step::Summary,
             },
         );
-        let second = state.steps[0].selected_conversation_id.clone().unwrap();
+        let second = state.step(Step::Summary).unwrap().selected_conversation_id.clone().unwrap();
         assert_ne!(first, second);
         assert!(state
             .conversation(Step::Summary, &second)
@@ -1728,7 +1766,7 @@ mod tests {
             },
         );
         assert_eq!(
-            state.steps[0].selected_conversation_id.as_deref(),
+            state.step(Step::Summary).unwrap().selected_conversation_id.as_deref(),
             Some(first.as_str())
         );
         assert_eq!(
@@ -1743,20 +1781,20 @@ mod tests {
         let mut state = load(&app).unwrap();
         let point_id = add(&app, &mut state, Step::Summary, "Existing summary.");
         keep(&app, &mut state, &point_id);
-        state.steps[0].conversations.clear();
-        state.steps[0].selected_conversation_id = None;
-        state.steps[0].points[0].discussion_draft = "Unsent legacy draft".into();
-        let before = serde_json::to_value(&state.steps[0].points).unwrap();
+        state.step_mut(Step::Summary).unwrap().conversations.clear();
+        state.step_mut(Step::Summary).unwrap().selected_conversation_id = None;
+        state.step_mut(Step::Summary).unwrap().points[0].discussion_draft = "Unsent legacy draft".into();
+        let before = serde_json::to_value(&state.step(Step::Summary).unwrap().points).unwrap();
         let (path, _) = storage(&app).unwrap();
         save(&path, &state).unwrap();
         let restored = load(&app).unwrap();
-        assert_eq!(restored.steps[0].conversations.len(), 1);
+        assert_eq!(restored.step(Step::Summary).unwrap().conversations.len(), 1);
         assert_eq!(
-            restored.steps[0].conversations[0].draft,
+            restored.step(Step::Summary).unwrap().conversations[0].draft,
             "Unsent legacy draft"
         );
         assert_eq!(
-            serde_json::to_value(&restored.steps[0].points).unwrap(),
+            serde_json::to_value(&restored.step(Step::Summary).unwrap().points).unwrap(),
             before
         );
         assert_eq!(
@@ -1770,7 +1808,7 @@ mod tests {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         assert_eq!(state.summary.phase, SummaryPhase::Writing);
-        for step in Step::ALL.into_iter().skip(1) {
+        for step in Step::ALL.into_iter().filter(|step| !step.starts_unlocked()) {
             assert_eq!(state.reachable(step).unwrap_err(), "Start Summary first");
             apply(&app, &mut state, Action::View { step });
             assert_eq!(load(&app).unwrap().viewing_step, step);
@@ -1920,7 +1958,7 @@ mod tests {
         let point = done.find_point(&id).unwrap().1;
         assert!(point.done);
         assert!(!point.checked_by_assistant());
-        assert!(!done.steps[0].conversations[0].id.starts_with("legacy-"));
+        assert!(!done.step(Step::Summary).unwrap().conversations[0].id.starts_with("legacy-"));
         apply(&app, &mut state, mark(false));
         let point = state.find_point(&id).unwrap().1;
         assert!(!point.done);
@@ -2021,7 +2059,7 @@ mod tests {
         apply(&app, &mut state, action);
         let (path, _) = storage(&app).unwrap();
         let mut json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        json["steps"][0]["points"][0]
+        json["steps"].as_array_mut().unwrap().iter_mut().find(|step| step["id"] == "summary").unwrap()["points"][0]
             .as_object_mut()
             .unwrap()
             .remove("submittedText");
@@ -2161,7 +2199,7 @@ mod tests {
         assert_eq!(restored.revision, state.revision);
         let rewritten: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert!(rewritten.get("currentStep").is_none());
-        assert!(rewritten["steps"][1].get("skipped").is_none());
+        assert!(rewritten["steps"].as_array().unwrap().iter().find(|step| step["id"] == "strongPoints").unwrap().get("skipped").is_none());
     }
 
     #[test]
@@ -2182,7 +2220,7 @@ mod tests {
             &mut state,
             Action::EditPoint { point_id: summary, text: String::new() },
         );
-        for step in Step::ALL.into_iter().skip(1).chain(records) {
+        for step in Step::ALL.into_iter().filter(|step| !step.starts_unlocked()).chain(records) {
             apply(&app, &mut state, Action::View { step });
             assert_eq!(state.viewing_step, step);
             assert_eq!(state.reachable(step).unwrap_err(), "Start Summary first");
@@ -2200,8 +2238,8 @@ mod tests {
     fn export_requires_every_text_section_and_score_without_requiring_done() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        let mut sections = Step::ALL.into_iter().take(5);
-        let summary = add(&app, &mut state, sections.next().unwrap(), "Summary draft.");
+        let sections = Step::ALL.into_iter().filter(|step| step.is_text() && *step != Step::Summary);
+        let summary = add(&app, &mut state, Step::Summary, "Summary draft.");
         assert!(state.missing().is_some());
         for step in sections {
             add(&app, &mut state, step, "Unresolved draft.");
@@ -2223,11 +2261,10 @@ mod tests {
     fn export_status_matches_rendered_text_sections() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
-        for step in Step::ALL[1..5].iter().copied() {
+        for step in Step::ALL.into_iter().filter(|step| step.is_text() && *step != Step::Summary) {
             add(&app, &mut state, step, "Current wording.");
         }
-        let index = Step::WeakPoints as usize;
-        let human = state.steps[index].points[0].clone();
+        let human = state.step(Step::WeakPoints).unwrap().points[0].clone();
         let pending = Point {
             status: Status::Discussing,
             original_text: "Current revision.".into(),
@@ -2257,7 +2294,7 @@ mod tests {
             (vec![accepted.clone()], "Accepted wording."),
             (vec![pending, accepted], "Current revision.\n\nAccepted wording."),
         ] {
-            state.steps[index].points = points;
+            state.step_mut(Step::WeakPoints).unwrap().points = points;
             let review = state.render_review().unwrap();
             let (_, remainder) = review.split_once("## Weak Points\n\n").unwrap();
             let (section, _) = remainder.split_once("\n\n## Questions").unwrap();
@@ -2619,7 +2656,7 @@ mod tests {
 
         let (path, _) = storage(&app).unwrap();
         let mut disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        disk["steps"][0]["points"][0]["status"] = json!("autoApproved");
+        disk["steps"].as_array_mut().unwrap().iter_mut().find(|step| step["id"] == "summary").unwrap()["points"][0]["status"] = json!("autoApproved");
         fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
 
         let restored = load(&app).unwrap();

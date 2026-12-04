@@ -8,6 +8,109 @@ import type {
 } from "../src/renderer/lib/reviewer-workflow";
 
 for (const theme of ["light", "dark"]) {
+  test(`Free discussion works before Summary in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    const nav = page.getByRole("navigation", { name: "Review steps" });
+    const row = (name: string) =>
+      nav.getByRole("button", { name, exact: true });
+    const free = row("Free discussion");
+    const summary = row("Summary");
+    const shot = async (name: string) => {
+      if (!process.env.CATALEX_519C_ARTIFACTS) return;
+      await page.mouse.move(4, 4);
+      await page.screenshot({
+        path: `${process.env.CATALEX_519C_ARTIFACTS}/${theme}-${name}.png`,
+        animations: "disabled",
+      });
+    };
+
+    await expect(nav.getByRole("button").first()).toHaveText("Free discussion");
+    await expect(free).not.toHaveAttribute("aria-description");
+    await expect(summary).toHaveAttribute("aria-current", "step");
+    await expect(row("Strong Points")).toHaveAttribute(
+      "aria-description",
+      "Locked",
+    );
+    await expect(
+      page.locator("canvas[data-pdf-rendered-scale]").first(),
+    ).toBeVisible();
+    await shot("review-list");
+
+    await summary.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(free).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(free).toHaveAttribute("aria-current", "step");
+    const pane = page.locator('[data-review-step="freeDiscussion"]');
+    const composer = pane.getByRole("textbox", { name: "Review message" });
+    await expect(composer).toBeEditable();
+    await expect(
+      pane.getByRole("button", { name: "New chat", exact: true }),
+    ).toBeVisible();
+    await expect(pane.getByText("Check my draft", { exact: true })).toHaveCount(
+      0,
+    );
+    await expect(
+      pane.locator(
+        "[data-chat-drawer-mode], [data-review-stage-status], .cm-editor",
+      ),
+    ).toHaveCount(0);
+    await shot("empty-panel");
+
+    const question = "How did the authors evaluate their method?";
+    await composer.fill(question);
+    await composer.press("Enter");
+    await expect(pane.getByText(question, { exact: true })).toBeVisible();
+    await expect(
+      pane.getByText(/method across several datasets/),
+    ).toBeVisible();
+    await expect(row("Full Review")).toHaveAttribute(
+      "aria-description",
+      "Locked",
+    );
+    await expect(row("Trace")).toHaveAttribute("aria-description", "Locked");
+    await shot("exchange");
+
+    await summary.click();
+    await page
+      .getByRole("textbox", { name: "Review point" })
+      .fill("The paper evaluates a document analysis method.");
+    await row("Trace").click();
+    const trace = page.getByRole("article", { name: "Trace disclosure" });
+    const timing =
+      "Free discussion: 1 exchange · 1 before the first Summary draft";
+    await expect(trace.getByText(timing, { exact: true })).toBeVisible();
+    await expect(
+      trace.getByRole("region", { name: "By section" }),
+    ).not.toContainText("Free discussion");
+    await trace
+      .getByRole("button", { name: "1 exchange", exact: true })
+      .click();
+    await expect(
+      trace.getByText(/Free discussion · .*Before the first Summary draft/),
+    ).toBeVisible();
+    await shot("trace");
+
+    await row("Full Review").click();
+    await expect(row("Full Review")).toHaveAttribute(
+      "aria-description",
+      "Partial",
+    );
+    await expect(page.locator('[data-review-card="output"]')).not.toContainText(
+      question,
+    );
+    await free.click();
+    await expect(pane.getByText(question, { exact: true })).toBeVisible();
+  });
+}
+
+for (const theme of ["light", "dark"]) {
   test(`manages review rounds in ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
@@ -1141,7 +1244,9 @@ for (const theme of ["light", "dark"]) {
         ({ step, kind }) => step === "feedback" && kind === "agentExchange",
       )!;
       feedback.step = "summary";
-      feedback.pointId = state.steps[0].points[0].id;
+      feedback.pointId = state.steps.find(
+        (step) => step.id === "summary",
+      )!.points[0].id;
       (feedback.detail as { task: string }).task =
         "Check my summary against the paper.";
       harness.replace(state);
@@ -2660,7 +2765,7 @@ test("Guided composer sizes content after drawer and width changes", async ({
   await page.evaluate(() => {
     const state: ReviewWorkflow = window.__reviewerHarness!.load();
     state.viewingStep = "strongPoints";
-    state.steps[1].points = [
+    state.steps.find((step) => step.id === "strongPoints")!.points = [
       {
         id: "strength",
         revision: 0,
@@ -2676,8 +2781,12 @@ test("Guided composer sizes content after drawer and width changes", async ({
         discussionDraft: "",
       },
     ];
-    state.steps[0].points = [
-      { ...state.steps[1].points[0], id: "summary", originalText: "A draft." },
+    state.steps.find((step) => step.id === "summary")!.points = [
+      {
+        ...state.steps.find((step) => step.id === "strongPoints")!.points[0],
+        id: "summary",
+        originalText: "A draft.",
+      },
     ];
     state.viewingPointId = "strength";
     localStorage.setItem(

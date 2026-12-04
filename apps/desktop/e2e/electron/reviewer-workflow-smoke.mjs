@@ -707,7 +707,9 @@ try {
     );
     assert.equal((await state()).summary.phase, "discussion");
     const callsBeforeNewChat = await fs.readFile(fixtureLog, "utf8");
-    const initialSummary = (await state()).steps[0];
+    const initialSummary = (await state()).steps.find(
+      (step) => step.id === "summary",
+    );
     const firstChat = initialSummary.conversations.find(
       (chat) => chat.id === initialSummary.selectedConversationId,
     );
@@ -720,10 +722,14 @@ try {
       .getByRole("button", { name: "New chat", exact: true })
       .click();
     await waitFor(
-      async () => (await state()).steps[0].conversations.length === 2,
+      async () =>
+        (await state()).steps.find((step) => step.id === "summary")
+          .conversations.length === 2,
       "second Summary conversation",
     );
-    const secondChat = (await state()).steps[0].conversations[1];
+    const secondChat = (await state()).steps.find(
+      (step) => step.id === "summary",
+    ).conversations[1];
     await reviewer.locator('[data-chat-drawer-mode="half"]').waitFor();
     const freshComposer = reviewer.getByRole("textbox", {
       name: "Review message",
@@ -758,7 +764,8 @@ try {
       .click();
     await waitFor(
       async () =>
-        (await state()).steps[0].selectedConversationId === firstChat.id,
+        (await state()).steps.find((step) => step.id === "summary")
+          .selectedConversationId === firstChat.id,
       "restore first conversation",
     );
     assert.equal(
@@ -777,7 +784,8 @@ try {
       .click();
     await waitFor(
       async () =>
-        (await state()).steps[0].selectedConversationId === secondChat.id,
+        (await state()).steps.find((step) => step.id === "summary")
+          .selectedConversationId === secondChat.id,
       "restore second conversation",
     );
     await reviewer.reload();
@@ -801,7 +809,8 @@ try {
       .click();
     await waitFor(
       async () =>
-        (await state()).steps[0].selectedConversationId === secondChat.id,
+        (await state()).steps.find((step) => step.id === "summary")
+          .selectedConversationId === secondChat.id,
       "Half tab selects stage conversation",
     );
     await halfTabs
@@ -809,7 +818,8 @@ try {
       .click();
     await waitFor(
       async () =>
-        (await state()).steps[0].selectedConversationId === firstChat.id,
+        (await state()).steps.find((step) => step.id === "summary")
+          .selectedConversationId === firstChat.id,
       "Half tab restores conversation",
     );
     await reviewer.screenshot({
@@ -936,9 +946,10 @@ try {
     );
     await waitFor(
       async () =>
-        (await state()).steps[0].conversations.find(
-          (chat) => chat.id === firstChat.id,
-        )?.draft === "Please reconsider this summary.",
+        (await state()).steps
+          .find((step) => step.id === "summary")
+          .conversations.find((chat) => chat.id === firstChat.id)?.draft ===
+        "Please reconsider this summary.",
       "discussion draft saved before mode reload",
     );
     await reviewer.reload();
@@ -1291,7 +1302,8 @@ try {
       ),
     );
     assert.equal(
-      diskWorkflow.steps[0].points[0].originalText.document,
+      diskWorkflow.steps.find((step) => step.id === "summary").points[0]
+        .originalText.document,
       "summary.md",
     );
     assert.equal(diskWorkflow.outputs, undefined);

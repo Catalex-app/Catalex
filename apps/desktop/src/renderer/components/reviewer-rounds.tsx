@@ -30,7 +30,7 @@ import { SidebarSectionAction } from "@/components/workspace/sidebar-layout";
 import { invoke } from "@/lib/desktop/core";
 import { prepareProjectExit } from "@/lib/project-chat-lifecycle";
 import type { ReviewRound, ReviewRoundAction } from "@/lib/reviewer-project";
-import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
+import { isTextStage, REVIEW_STEPS } from "@/lib/reviewer-workflow";
 
 const titles = {
   create: "New review round",
@@ -273,7 +273,7 @@ export function ReviewerRounds({
                           <div className="min-w-0 space-y-1">
                             <p className="break-words text-sm">{row.name}</p>
                             <p className="text-muted-foreground text-xs">
-                              {`${dateLabel(new Date(row.createdAt))} · ${row.done} of ${REVIEW_STEPS.length} done`}
+                              {`${dateLabel(new Date(row.createdAt))} · ${row.done} of ${REVIEW_STEPS.filter(({ id }) => isTextStage(id) || id === "assessment").length} done`}
                               {row.current && <strong> · Current</strong>}
                             </p>
                           </div>

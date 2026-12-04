@@ -2,7 +2,7 @@ import {
   REVIEWER_REFERENCE_EVENT,
   type ReviewerReferenceRequest,
 } from "@/lib/reviewer-references";
-import { REVIEW_STEPS, reviewStageStatus } from "@/lib/reviewer-workflow";
+import { isTextStage, reviewStageStatus } from "@/lib/reviewer-workflow";
 import { ReferenceLinks } from "./agent-chat/markdown-renderer";
 import {
   afterDrawerMotion,
@@ -487,14 +487,16 @@ export function ReviewerProjectScreen({
     !freeform,
     revealPaper,
   );
+  const guidedState = workflow.workflow;
+  const stage = guidedState?.viewingStep;
   const guidedHasChat =
     !freeform &&
-    REVIEW_STEPS.some(
-      (step) =>
-        step.id === workflow.workflow?.viewingStep &&
-        step.hasPrompts &&
-        reviewStageStatus(workflow.workflow, step.id) !== "locked",
-    );
+    guidedState &&
+    stage &&
+    (stage === "freeDiscussion"
+      ? reviewPaths.includes(viewing)
+      : isTextStage(stage) &&
+        reviewStageStatus(guidedState, stage) !== "locked");
   const { addPaperContext } = workflow;
   const reviewerPdf = useMemo<ReviewerPdfControls>(
     () => ({
