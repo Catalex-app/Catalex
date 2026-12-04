@@ -3,7 +3,6 @@ import { createPanelStore, isChatPanelOpen } from "@/lib/panel-window-runtime";
 import { startsChatModelSection } from "@/lib/chat-model-sections";
 import {
   HARNESSES,
-  PROVIDER_ORDER,
   harnessCommand,
   normalizeProvider,
   restoreProviderState,
@@ -164,15 +163,8 @@ export type {
 export type ProviderSessionIds = Partial<Record<ChatProvider, string>>;
 export type ProviderSyncCursors = Partial<Record<ChatProvider, number>>;
 
-function getDefaultProvider(reviewer = false): ChatProvider {
+function getDefaultProvider(): ChatProvider {
   const { defaultAgent, enabledProviders } = useSettingsStore.getState();
-  if (reviewer && defaultAgent === "antigravity") {
-    return (
-      PROVIDER_ORDER.find(
-        (provider) => provider !== "antigravity" && enabledProviders[provider],
-      ) ?? "codex"
-    );
-  }
   return enabledProviders[defaultAgent]
     ? defaultAgent
     : enabledProviders.claude
@@ -181,16 +173,16 @@ function getDefaultProvider(reviewer = false): ChatProvider {
         ? "codex"
         : enabledProviders.pi
           ? "pi"
-          : !reviewer && enabledProviders.antigravity
+          : enabledProviders.antigravity
             ? "antigravity"
             : defaultAgent;
 }
 
-function getAgentDefaults(reviewer = false) {
+function getAgentDefaults() {
   const settings = useSettingsStore.getState();
 
   return {
-    selectedProvider: getDefaultProvider(reviewer),
+    selectedProvider: getDefaultProvider(),
     selectedClaudeModel: settings.defaultClaudeModel,
     selectedPiModel: settings.defaultPiModel,
     selectedPiReasoningEffort: settings.defaultPiReasoningEffort,
@@ -295,53 +287,6 @@ function getPinnedSelectionContext(
   );
 }
 
-type ReviewedFiles = [path: string, fingerprint: string | null][];
-const pendingReviewedFiles = new Map<string, ReviewedFiles>();
-
-function reviewedFilesNotice(files: ReviewedFiles, previous?: ReviewedFiles) {
-  const paths = files.map(([path]) => path);
-  const list = paths.map((path) => `- ${path}`).join("\n");
-  const instruction =
-    "These files are the material being reviewed. Do not change them.";
-  if (!previous) return `[Files under review]\n${instruction}\n${list}`;
-
-  const old = new Map(previous);
-  const current = new Map(files);
-  const added = paths.filter((path) => !old.has(path));
-  const removed = [...old.keys()].filter((path) => !current.has(path));
-  const changed = paths.filter(
-    (path) => old.has(path) && old.get(path) !== current.get(path),
-  );
-  const orderChanged =
-    JSON.stringify(paths) !== JSON.stringify([...old.keys()]);
-  if (!orderChanged && !changed.length) return "";
-  return [
-    "[Files under review changed]",
-    added.length && `Added: ${added.join(", ")}`,
-    removed.length && `Removed: ${removed.join(", ")}`,
-    changed.length &&
-      `Content changed or availability changed: ${changed.join(", ")}`,
-    orderChanged && `Current order:\n${list}`,
-    instruction,
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-
-export function completeReviewedFiles(tabId: string, delivered: boolean) {
-  const files = pendingReviewedFiles.get(tabId);
-  pendingReviewedFiles.delete(tabId);
-  if (!delivered || !files) return;
-  useAgentChatStore.setState((state) => {
-    const tab = state.tabs.find((item) => item.id === tabId);
-    const id = tab?.providerSessionIds[tab.provider];
-    if (!tab || !id) return {};
-    return applyTabUpdate(state, tabId, {
-      reviewedFiles: { ...tab.reviewedFiles, [tab.provider]: { id, files } },
-    });
-  });
-}
-
 export interface TabState {
   /** Prompt visibility across chat modes; reset on file changes and chat entry. */
   miniPromptsExpanded?: boolean;
@@ -378,9 +323,6 @@ export interface TabState {
   sessionId: string | null;
   sharedSessionId: string | null;
   providerSessionIds: ProviderSessionIds;
-  reviewedFiles?: Partial<
-    Record<ChatProvider, { id: string; files: ReviewedFiles }>
-  >;
   providerSyncCursors: ProviderSyncCursors;
   pendingCrossProviderTranscript: string | null;
   messages: AgentStreamMessage[];
@@ -825,13 +767,11 @@ const DEFAULT_TAB_ID = nextTabId();
 
 interface AgentChatState {
   chatProjectRoot: string | null;
-  chatProjectRole: "author" | "reviewer";
   isLeavingProject: boolean;
   restoreProjectTabs: (
     projectRoot: string | null,
     tabs?: TabState[],
     activeTabId?: string,
-    role?: "author" | "reviewer",
   ) => void;
   // ── Projected fields (from active tab — read by consumers) ──
   selectedProvider: ChatProvider;
@@ -1342,15 +1282,9 @@ const initialDefaultProvider = initialAgentDefaults.selectedProvider;
 
 const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   chatProjectRoot: null,
-  chatProjectRole: "author",
   isLeavingProject: false,
-  restoreProjectTabs: (
-    projectRoot,
-    savedTabs,
-    savedActiveTabId,
-    role = "author",
-  ) => {
-    set(getAgentDefaults(role === "reviewer"));
+  restoreProjectTabs: (projectRoot, savedTabs, savedActiveTabId) => {
+    set(getAgentDefaults());
     const tabs = savedTabs?.length
       ? savedTabs.map((tab) => ({
           ...makeDefaultTab(tab.id, tab.provider),
@@ -1392,11 +1326,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const paused = tabs.filter(
       (tab) => !tab.archived && tab.pauseState === "paused",
     );
-    let active =
-      role === "reviewer"
-        ? tabs.find((tab) => !tab.archived && tab.id === savedActiveTabId)
-        : undefined;
-    active ??= paused.find((tab) => tab.id === savedActiveTabId) ?? paused[0];
+    let active: TabState | undefined =
+      paused.find((tab) => tab.id === savedActiveTabId) ?? paused[0];
     if (!active) {
       active = tabs.find(isNewChatTab);
       if (!active) {
@@ -1408,7 +1339,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     set((state) => ({
       composerFocusRequestNonce: state.composerFocusRequestNonce + 1,
       chatProjectRoot: projectRoot,
-      chatProjectRole: role,
       isLeavingProject: false,
       tabs: discardEmptyNewChats(tabs, selected.id),
       activeTabId: selected.id,
@@ -1468,11 +1398,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     ),
 
   setProvider: (provider) => {
-    if (
-      provider === "antigravity" &&
-      useDocumentStore.getState().projectRole === "reviewer"
-    )
-      return;
     if (!useSettingsStore.getState().enabledProviders[provider]) return;
     const { activeTabId, tabs } = get();
     const activeTab = tabs.find((tab) => tab.id === activeTabId);
@@ -1491,9 +1416,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     void get()._runNextQueuedPrompt(activeTabId);
   },
   applyAgentDefaults: () => {
-    const defaults = getAgentDefaults(
-      useDocumentStore.getState().projectRole === "reviewer",
-    );
+    const defaults = getAgentDefaults();
     const { activeTabId, tabs } = get();
     const activeTab = tabs.find((tab) => tab.id === activeTabId);
     if (activeTab?.isStreaming) return;
@@ -2033,14 +1956,13 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const activeTab = state.tabs.find((t) => t.id === activeTabId);
     if (
       activeTab &&
-      (!useSettingsStore.getState().enabledProviders[activeTab.provider] ||
-        (activeTab.provider === "antigravity" &&
-          useDocumentStore.getState().projectRole === "reviewer"))
+      !useSettingsStore.getState().enabledProviders[activeTab.provider]
     )
       return;
     // Guard: prevent sending from a tab that's already streaming
     if (
       state.isLeavingProject ||
+      useDocumentStore.getState().projectRole === "reviewer" ||
       !activeTab ||
       activeTab.isSettling ||
       activeTab.isStreaming ||
@@ -2164,7 +2086,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       selectedProvider === "codex"
         ? (activeTab?.providerSessionIds.codex ?? sessionId)
         : null;
-    const isReviewer = useDocumentStore.getState().projectRole === "reviewer";
     const executionMode = useSettingsStore.getState().defaultAgentExecutionMode;
 
     const sendStart = performance.now();
@@ -2592,9 +2513,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Instruction edits affect new sessions, never an existing conversation.
     const providerSessionId =
       selectedProvider === "codex" ? codexThreadId : sessionId;
-    const globalPrompt = (
-      isReviewer ? settings.reviewerAgentPrompt : settings.globalAgentPrompt
-    ).trim();
+    const globalPrompt = settings.globalAgentPrompt.trim();
     if (!providerSessionId && globalPrompt) {
       prompt = [
         "[Agent instructions]",
@@ -2654,21 +2573,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
 
     try {
       if (await stopBeforeLaunch(agentWorkspace)) return;
-      if (isReviewer) {
-        const files = await invoke<ReviewedFiles>(
-          "reviewer_freeform_fingerprints",
-        );
-        if (await stopBeforeLaunch(agentWorkspace)) return;
-        const previous = activeTab.reviewedFiles?.[selectedProvider];
-        const notice = reviewedFilesNotice(
-          files,
-          previous?.id === providerSessionId ? previous.files : undefined,
-        );
-        if (notice) {
-          prompt = `${notice}\n\n${prompt}`;
-          pendingReviewedFiles.set(activeTabId, files);
-        }
-      }
       if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
       set((current) =>
         applyTabUpdate(current, activeTabId, { turnPhase: "starting" }),
@@ -2796,7 +2700,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         `sendPrompt complete in ${(performance.now() - sendStart).toFixed(0)}ms`,
       );
     } catch (err: any) {
-      completeReviewedFiles(activeTabId, false);
       log.error(
         `sendPrompt failed after ${(performance.now() - sendStart).toFixed(0)}ms`,
         { error: String(err) },

@@ -452,47 +452,47 @@ function assertFade(frames: Frames, direction: "editor" | "guided") {
 
 function assertHandoff(frames: Frames, direction: "editor" | "guided") {
   const source = direction === "editor" ? "guided" : "editor";
-  assertFade(frames, direction);
+  if (direction === "guided") assertFade(frames, direction);
   const phases = [...new Set(frames.map(({ phase }) => phase))];
-  expect(phases).toEqual(["idle", "exit", "panels", "reveal", "composer"]);
+  if (direction === "guided") {
+    expect(phases).toEqual(["idle", "panels", "reveal", "composer"]);
+  } else {
+    expect(phases.filter((phase) => phase !== "reveal")).toEqual([
+      "idle",
+      "exit",
+      "panels",
+    ]);
+    expect(frames.at(-1)!.drawerLeft).toBeUndefined();
+  }
   expect(
     frames
       .filter(({ phase }) => phase !== "idle")
       .every(({ disabled }) => disabled),
   ).toBe(true);
+  if (direction === "editor") {
+    expect(
+      frames.some(
+        ({ phase, drawerAnimation }) =>
+          phase === "exit" && drawerAnimation === "workspace-drawer-tv-off",
+      ),
+    ).toBe(true);
+  } else {
+    expect(
+      frames.some(
+        ({ phase, drawerOpacity }) => phase === "reveal" && drawerOpacity > 0,
+      ),
+    ).toBe(true);
+    expect(
+      frames.some(
+        ({ composerPhase, composerY }) =>
+          composerPhase === "drawer_enter" && composerY > 1,
+      ),
+    ).toBe(true);
+  }
   expect(
     frames.some(
-      ({ phase, drawerAnimation, drawerOpacity }) =>
-        phase === "exit" &&
-        drawerAnimation === "workspace-drawer-tv-off" &&
-        drawerOpacity > 0 &&
-        drawerOpacity < 1,
-    ),
-  ).toBe(true);
-  expect(
-    frames.some(
-      ({ phase, drawerOpacity }) =>
-        phase === "reveal" && drawerOpacity > 0 && drawerOpacity < 1,
-    ),
-  ).toBe(true);
-  expect(
-    frames.some(
-      ({ phase, drawerVisibility, ...frame }) =>
-        phase === "panels" &&
-        frame[source] > 1 &&
-        frame[direction] > 1 &&
-        drawerVisibility === "hidden",
-    ),
-  ).toBe(true);
-  expect(
-    frames
-      .filter(({ phase }) => phase === "reveal")
-      .every((frame) => frame[source] <= 1 && frame[direction] > 1),
-  ).toBe(true);
-  expect(
-    frames.some(
-      ({ composerPhase, composerY }) =>
-        composerPhase === "drawer_enter" && composerY > 1,
+      ({ phase, ...frame }) =>
+        phase === "panels" && frame[source] > 1 && frame[direction] > 1,
     ),
   ).toBe(true);
   for (const frame of frames) {
@@ -563,21 +563,6 @@ async function captureSplit(page: Page) {
           frame.guided > 20,
       ),
     ],
-    [
-      "05-drawer-reveal",
-      frames.find(
-        (frame) =>
-          frame.phase === "reveal" &&
-          frame.drawerOpacity > 0.35 &&
-          frame.drawerOpacity < 0.8,
-      ),
-    ],
-    [
-      "06-composer-enter",
-      frames.find(
-        (frame) => frame.phase === "composer" && frame.composerY > 10,
-      ),
-    ],
   ] as const;
   for (const [name, target] of targets) {
     expect(target, name).toBeDefined();
@@ -592,11 +577,11 @@ async function captureSplit(page: Page) {
       Buffer.from(nearest.data, "base64"),
     );
   }
-  await page.screenshot({ path: resolve(directory, "07-freeform.png") });
+  await page.screenshot({ path: resolve(directory, "05-freeform.png") });
   return frames;
 }
 
-test("Split uses drawer exit, shared pane motion, and drawer reveal in both directions", async ({
+test("Split closes Guided chat on entry to Freeform and restores it on return", async ({
   page,
 }) => {
   await openReviewer(page);
@@ -625,7 +610,7 @@ test("Split uses drawer exit, shared pane motion, and drawer reveal in both dire
   );
 });
 
-test("Split keeps both incoming drawers hidden before fading in place at 4x CPU throttle", async ({
+test("Split keeps the incoming Guided drawer hidden before fading at 4x CPU throttle", async ({
   page,
 }) => {
   await openReviewer(page);
@@ -633,12 +618,9 @@ test("Split keeps both incoming drawers hidden before fading in place at 4x CPU 
   const cdp = await page.context().newCDPSession(page);
   try {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-    for (const [mode, direction] of [
-      ["freeform", "editor"],
-      ["guided", "guided"],
-    ] as const) {
-      assertFade(await sampleSwitch(page, mode), direction);
-    }
+    const freeform = await sampleSwitch(page, "freeform");
+    expect(freeform.at(-1)!.drawerLeft).toBeUndefined();
+    assertFade(await sampleSwitch(page, "guided"), "guided");
   } finally {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
     await cdp.detach();
@@ -707,12 +689,12 @@ test("Review animates the write panels and skips a missing drawer", async ({
   await page.getByRole("button", { name: /^Assessment/ }).click();
   await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
   const frames = await sampleSwitch(page, "freeform");
-  expect([...new Set(frames.map(({ phase }) => phase))]).toEqual([
-    "idle",
-    "panels",
-    "reveal",
-    "composer",
-  ]);
+  expect(
+    [...new Set(frames.map(({ phase }) => phase))].filter(
+      (phase) => phase !== "reveal",
+    ),
+  ).toEqual(["idle", "panels"]);
+  expect(frames.at(-1)!.drawerLeft).toBeUndefined();
   expect(
     frames.some(
       ({ phase, editor, guided }) =>

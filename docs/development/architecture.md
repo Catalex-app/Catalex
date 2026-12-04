@@ -34,8 +34,9 @@ importing native shell plugins. Browser harnesses implement the same boundary.
 
 One Rust service runs per Electron application. Author and reviewer projects open
 in the same window/renderer lifecycle. Reviewer projects use isolated domain
-contexts inside that service, registered by the Electron host during opening;
-see [reviewer mode](reviewer-mode.md). Requests are
+contexts inside that service, registered by the Electron host during opening.
+Reviewer assistance uses the Guided workflow. See [reviewer mode](reviewer-mode.md).
+Requests are
 `{id, windowId, command, args}`; replies contain `{id, result}` or `{id, error}`.
 Events contain `{windowId, event, payload}`, with no `windowId` for broadcasts.
 Electron derives the window identity from the IPC sender. Rust writes protocol

@@ -1,12 +1,5 @@
 import { expect, type Locator, test } from "@playwright/test";
 import { resolve } from "node:path";
-import type {
-  AgentWorkspaceChange,
-  AgentWorkspaceSession,
-} from "../src/renderer/lib/agent-workspace";
-import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
-
-const screenshots = resolve("../../output/worker-reports/490-b");
 const sidebarScreenshots = resolve("../../output/worker-reports/491");
 
 for (const theme of ["light", "dark"] as const) {
@@ -206,396 +199,86 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-test("Freeform uses Author permissions, reviews draft files in their slots, and sends review notices once", async ({
-  page,
-}) => {
-  await page.goto("/?debug=reviewer-workspace");
-  const mode = (name: string) => page.getByRole("tab", { name, exact: true });
-  await expect(mode("Guided")).toBeVisible();
-  const permission = page.getByRole("button", {
-    name: "Permission",
-    exact: true,
-  });
-  await expect(permission).toHaveCount(0);
-  await mode("Freeform").click();
-  await page.locator('[data-sidebar-file-id="notes.md"]').click();
-  await permission.click();
-  const writing = page.getByRole("group", { name: "Writing permission" });
-  await expect(
-    writing.getByRole("button", { name: "Need approval" }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await page.screenshot({
-    path: resolve(screenshots, "freeform-permissions.png"),
-    animations: "disabled",
-  });
-  await page.keyboard.press("Escape");
+for (const theme of ["light", "dark"] as const) {
+  test(`Freeform edits notes without an assistant in every pane view in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (appearance) => localStorage.setItem("theme", appearance),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    const project = page.getByTestId("reviewer-project");
+    const freeform = project.getByRole("tab", { name: "Freeform" });
+    await expect(freeform).toHaveAttribute("title", /No assistant/);
+    await freeform.click();
+    await expect(freeform).toBeEnabled();
+    const notes = project.locator('[data-sidebar-file-id="notes.md"]');
+    await notes.click();
+    const editor = project.locator(
+      '[data-reviewer-workspace="writing"] .cm-content',
+    );
+    const paper = project.getByTestId("pdf-scroll-container");
+    const view = (name: string) =>
+      project.getByRole("tab", { name, exact: true });
+    const screenshotDir = resolve("../../output/worker-reports/519-b");
+    await expect(editor).toBeEditable();
+    await editor.fill(
+      "Supporting notes\n\nA note written without the assistant.",
+    );
+    await expect(editor).toContainText("A note written without the assistant.");
+    await expect(
+      project.getByRole("button", { name: "Outline" }),
+    ).toBeVisible();
+    await expect(project.getByRole("button", { name: "Rewind" })).toBeVisible();
 
-  const source = "/tmp/reviewer-workspace-harness";
-  await page.evaluate(async (source) => {
-    const load = (name: string) => import(`/src/renderer/${name}.ts`);
-    const { useAgentChatStore } = await load("stores/agent-chat-store");
-    const { useProposedChangesStore } = await load(
-      "stores/proposed-changes-store",
-    );
-    const { useAgentReviewQueueStore } = await load(
-      "stores/agent-review-queue-store",
-    );
-    const { emit } = await load("lib/desktop/event");
-    const { useSettingsStore } = await load("stores/settings-store");
-    useSettingsStore.getState().setProviderEnabled("claude", true);
-    useAgentChatStore.getState().setProvider("claude");
-    useProposedChangesStore.getState().activateProject(source, "reviewer");
-    const bridge = (window as Window & { __TAURI_INTERNALS__: BrowserHarness })
-      .__TAURI_INTERNALS__;
-    const fallback = bridge.invoke;
-    const originals = new Map([
-      ["notes.md", "# Original notes\n"],
-      ["appendix.md", "# Original appendix\n"],
-      ["paper.pdf", "original PDF"],
-      ["proofs.pdf", "original proofs"],
-    ]);
-    const reports: { prompt: string; permission: string; mode: string }[] = [];
-    let reviewed: [string, string][] = [["paper.pdf", "one"]];
-    let draft: AgentWorkspaceSession;
-    let changes: AgentWorkspaceChange[] = [];
-    let target = "";
-    let fail = false;
-    let next = 0;
-    bridge.invoke = async (command, input, options) => {
-      const { path, ...args } = (input ?? {}) as Record<string, any>;
-      if (command === "reviewer_freeform_fingerprints") return reviewed;
-      if (command === "prepare_agent_workspace") {
-        const id = `draft-${++next}`;
-        draft = {
-          version: 2,
-          sessionId: id,
-          projectRole: "reviewer",
-          projectRoot: source,
-          tabId: args.tabId,
-          mode: args.mode,
-          status: "active",
-          candidateRoot: `/tmp/${id}/candidate`,
-          createdAt: next,
-          updatedAt: next,
-          warnings: [],
-        };
-        changes = target
-          ? [
-              {
-                id: `${id}-change`,
-                kind: "modified",
-                filePath: target,
-                oldFilePath: target,
-                newFilePath: target,
-                sourceAbsolutePath: `${source}/${target}`,
-                candidateAbsolutePath: `${draft.candidateRoot}/${target}`,
-                oldContent: target.endsWith(".pdf")
-                  ? null
-                  : originals.get(target)!,
-                newContent: target.endsWith(".pdf")
-                  ? null
-                  : "# Proposed appendix\n",
-                binary: target.endsWith(".pdf"),
-                sourceChanged: false,
-              },
-            ]
-          : [];
-        return draft;
+    for (const layout of ["Split", "Paper", "Review"]) {
+      await view(layout).click();
+      await expect(
+        project.locator("[data-workspace-layout-animating]"),
+      ).toHaveAttribute("data-workspace-layout-animating", "false");
+      await expect(editor).toBeVisible({ visible: layout !== "Paper" });
+      await expect(paper).toBeVisible({ visible: layout !== "Review" });
+      if (layout !== "Review") {
+        await expect(
+          paper.locator("canvas[data-pdf-rendered-scale]").first(),
+        ).toBeVisible();
       }
-      if (/^(execute|resume)_claude_code$/.test(command)) {
-        reports.push({
-          prompt: args.prompt,
-          permission: args.permission,
-          mode: draft.mode,
-        });
-        if (fail) throw new Error("Simulated send failure");
-        useAgentChatStore
-          .getState()
-          ._setSessionId(args.tabId, "claude-review-thread");
-        setTimeout(
-          () =>
-            void emit("claude-complete", { tab_id: args.tabId, success: true }),
-          25,
-        );
-        return null;
-      }
-      if (command === "resume_agent_workspace") return draft;
-      if (command === "reconcile_agent_workspace") {
-        draft = { ...draft, status: "review" };
-        return { session: draft, changes };
-      }
-      if (command === "preview_agent_workspace")
-        return {
-          session: draft,
-          changes,
-          conflicts: [],
-          sourceRevision: "source",
-          protectedPaths: reviewed.map(([file]) => file),
-          currentContents: {},
-          mergedContents: {},
-        };
-      if (command === "apply_agent_workspace") {
-        const accepted = args.decisions.some(
-          (decision: { accept: boolean }) => decision.accept,
-        );
-        if (accepted)
-          originals.set(target, changes[0]?.newContent ?? "proposed PDF");
-        changes = [];
-        return {
-          applied: true,
-          changedPaths: accepted ? [target] : [],
-          conflicts: [],
-        };
-      }
-      if (command === "discard_agent_workspace" || command === "history_init")
-        return null;
-      if (command === "history_list")
-        return [
-          {
-            id: "draft-guard-checkpoint",
-            message: "[manual] Save",
-            timestamp: 1,
-            labels: [],
-            changed_files: ["notes.md"],
-          },
-        ];
-      if (command === "history_snapshot_files") return ["notes.md"];
-      if (command === "history_file_at") return originals.get("notes.md");
-      if (
-        command === "plugin:fs|read_dir" &&
-        (path === source || path === draft?.candidateRoot)
-      )
-        return [...originals.keys()].map((name) => ({
-          name,
-          isFile: true,
-          isDirectory: false,
-          isSymlink: false,
-        }));
-      if (
-        command === "plugin:fs|read_text_file" &&
-        (path?.startsWith(source) || path?.startsWith(draft?.candidateRoot))
-      )
-        return originals.get(path.split("/").at(-1));
-      return fallback(command, input, options);
-    };
-    Object.assign(window, {
-      draftTest: {
-        reports,
-        status: () =>
-          useAgentChatStore.getState().tabs.map((tab: any) => ({
-            provider: tab.provider,
-            error: tab.error,
-            streaming: tab.isStreaming,
-            settling: tab.isSettling,
-          })),
-        originals: () => Object.fromEntries(originals),
-        settled: () =>
-          !useAgentReviewQueueStore
-            .getState()
-            .entries.some(
-              (entry: { session: AgentWorkspaceSession }) =>
-                entry.session.projectRoot === source,
-            ),
-        send: async (
-          file: string,
-          fingerprint: string,
-          failSend: boolean,
-          extra?: string,
-        ) => {
-          target = file;
-          fail = failSend;
-          reviewed = extra
-            ? [
-                ["paper.pdf", fingerprint],
-                [extra, "same"],
-              ]
-            : [["paper.pdf", fingerprint]];
-          await useAgentChatStore.getState().sendPrompt("Check the draft");
-        },
-        idle: () =>
-          !useProposedChangesStore.getState().workspaceReview?.isApplying &&
-          !useAgentChatStore
-            .getState()
-            .tabs.some(
-              (tab: { isStreaming: boolean; isSettling: boolean }) =>
-                tab.isStreaming || tab.isSettling,
-            ),
-      },
-    });
-  }, source);
-  await permission.press("Enter");
-  await page
-    .getByRole("group", { name: "Agent permission" })
-    .getByRole("button", { name: "Ask for approval" })
-    .press("Enter");
-  await page.keyboard.press("Escape");
-  const send = async (
-    file: string,
-    fingerprint: string,
-    failSend = false,
-    extra?: string,
-  ) => {
-    await expect
-      .poll(() => page.evaluate(() => (window as any).draftTest.settled()))
-      .toBe(true);
-    const count = await page.evaluate(
-      () => (window as any).draftTest.reports.length,
-    );
-    await page.evaluate(
-      ({ file, fingerprint, failSend, extra }) =>
-        (window as any).draftTest.send(file, fingerprint, failSend, extra),
-      { file, fingerprint, failSend, extra },
-    );
-    await expect
-      .poll(() => page.evaluate(() => (window as any).draftTest.reports.length))
-      .toBe(count + 1);
-    await expect
-      .poll(() => page.evaluate(() => (window as any).draftTest.idle()))
-      .toBe(true)
-      .catch(async (error) => {
-        console.log(
-          await page.evaluate(() => (window as any).draftTest.status()),
-        );
-        throw error;
+      await expect(
+        project.locator(
+          "[data-chat-drawer-panel], [data-panel-id='reviewer-chat'], [data-sidebar-section='sessions']",
+        ),
+      ).toHaveCount(0);
+      await expect(
+        project.getByRole("button", {
+          name: /send.*to chat|agent permissions|writing permissions/i,
+        }),
+      ).toHaveCount(0);
+      await page.mouse.move(5, 5);
+      await project.screenshot({
+        path: resolve(screenshotDir, `${theme}-${layout.toLowerCase()}.png`),
+        animations: "disabled",
       });
-  };
-  const reports = () => page.evaluate(() => (window as any).draftTest.reports);
-  const contents = () =>
-    page.evaluate(() => (window as any).draftTest.originals());
-  const openDraft = () =>
-    page.getByRole("button", { name: /Review draft/ }).press("Enter");
-  const write = page.locator('[data-reviewer-workspace="writing"]');
-  const read = page.locator('[data-panel-id="reviewer-file"]');
+    }
 
-  await send("appendix.md", "one");
-  expect((await reports())[0]).toMatchObject({
-    mode: "ask",
-    permission: "default",
-    prompt: expect.stringContaining(
-      "[Files under review]\nThese files are the material being reviewed. Do not change them.\n- paper.pdf",
-    ),
+    await view("Split").click();
+    await notes.click({ button: "right" });
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeEnabled();
+    await expect(
+      menu.getByRole("menuitem", { name: "Send to chat" }),
+    ).toHaveCount(0);
+    if (theme === "light") {
+      await menu.screenshot({
+        path: resolve(screenshotDir, "file-context-menu.png"),
+        animations: "disabled",
+      });
+    }
+    await page.keyboard.press("Escape");
+    await view("Guided").click();
+    await expect(
+      project.getByRole("button", { name: "Review rounds" }),
+    ).toBeVisible();
   });
-  await openDraft();
-  await expect(write.locator(".cm-content").first()).toContainText(
-    "Proposed appendix",
-  );
-  await page.getByRole("button", { name: "Rewind", exact: true }).click();
-  const history = page.getByRole("dialog", { name: "Project rewind" });
-  await expect(history.getByTestId("history-file-notes.md")).toBeVisible();
-  await expect(
-    history.getByRole("button", { name: "Restore project version" }),
-  ).toBeDisabled();
-  await expect(history.getByRole("alert")).toHaveText(
-    "Review the pending agent changes before restoring this project.",
-  );
-  await history.getByRole("button", { name: "Back to present" }).click();
-  await expect(history).toBeHidden();
-  await page.screenshot({
-    path: resolve(screenshots, "write-slot-proposal.png"),
-    animations: "disabled",
-  });
-  await write.getByRole("button", { name: /Accept all/i }).click();
-  await expect
-    .poll(async () => (await contents())["appendix.md"])
-    .toBe("# Proposed appendix\n");
-
-  await expect(page.getByRole("button", { name: /Review draft/ })).toHaveCount(
-    0,
-  );
-  await send("", "one");
-  expect((await reports()).at(-1).prompt).not.toContain("[Files under review");
-  await send("", "two", true);
-  expect((await reports()).at(-1).prompt).toContain(
-    "[Files under review changed]",
-  );
-  await send("", "two");
-  expect((await reports()).at(-1).prompt).toContain(
-    "[Files under review changed]",
-  );
-  await send("", "two", false, "supplement.pdf");
-  expect((await reports()).at(-1).prompt).toContain("Added: supplement.pdf");
-  await send("", "two", false, "supplement.pdf");
-  expect((await reports()).at(-1).prompt).not.toContain("[Files under review");
-
-  await send("proofs.pdf", "two", false, "supplement.pdf");
-  await openDraft();
-  await expect(
-    write.getByRole("button", { name: "Accept", exact: true }),
-  ).toBeVisible();
-  await expect(
-    read.getByRole("button", { name: "Accept", exact: true }),
-  ).toHaveCount(0);
-  await write.getByRole("button", { name: "Reject", exact: true }).click();
-  await expect(page.getByRole("button", { name: /Review draft/ })).toHaveCount(
-    0,
-  );
-  expect((await contents())["proofs.pdf"]).toBe("original proofs");
-
-  await permission.click();
-  await writing.getByRole("button", { name: "Auto-apply" }).click();
-  await page.keyboard.press("Escape");
-  await send("paper.pdf", "two", false, "supplement.pdf");
-  expect((await reports()).at(-1).mode).toBe("edit");
-  await openDraft();
-  await expect(
-    read.getByRole("button", { name: "Accept", exact: true }),
-  ).toBeVisible();
-  expect((await contents())["paper.pdf"]).toBe("original PDF");
-  await page.screenshot({
-    path: resolve(screenshots, "read-slot-pdf-decision.png"),
-    animations: "disabled",
-  });
-  await read.getByRole("button", { name: "Reject", exact: true }).click();
-  await expect(page.getByRole("button", { name: /Review draft/ })).toHaveCount(
-    0,
-  );
-  expect((await contents())["paper.pdf"]).toBe("original PDF");
-
-  await send("notes.md", "two", false, "supplement.pdf");
-  expect((await contents())["notes.md"]).toBe("# Proposed appendix\n");
-  await expect(page.getByRole("button", { name: /Review draft/ })).toHaveCount(
-    0,
-  );
-});
-
-test("whole-file shortcuts follow Reviewer pane focus and default to the right", async ({
-  page,
-}) => {
-  await page.goto("/?debug=reviewer-workspace");
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-  await page.locator('[data-sidebar-file-id="proofs.pdf"]').click();
-  await page.getByRole("combobox", { name: "Writing file" }).waitFor();
-  await page.evaluate(async () => {
-    const path = "/src/renderer/stores/proposed-changes-store.ts";
-    const { useProposedChangesStore } = await import(path);
-    const decisions: string[] = [];
-    (window as any).paneDecisions = decisions;
-    useProposedChangesStore.setState({
-      changes: ["paper.pdf", "proofs.pdf"].map((filePath) => ({
-        id: filePath,
-        filePath,
-        absolutePath: `/tmp/reviewer-workspace-harness/${filePath}`,
-        oldContent: "",
-        newContent: "",
-        binary: true,
-        toolName: "Edit",
-        timestamp: 0,
-      })),
-      undoChange: async (id: string) => {
-        decisions.push(id);
-      },
-    });
-  });
-  const decision = (id: string) =>
-    page
-      .locator(`[data-panel-id="${id}"]`)
-      .getByRole("button", { name: "Reject", exact: true });
-  await expect(decision("reviewer-editor")).toBeVisible();
-  await decision("reviewer-file").focus();
-  await page.keyboard.press("ControlOrMeta+n");
-  const decisions = () => page.evaluate(() => (window as any).paneDecisions);
-  await expect.poll(decisions).toEqual(["paper.pdf"]);
-  await page.getByRole("tab", { name: "Split", exact: true }).focus();
-  await page.keyboard.press("ControlOrMeta+n");
-  await expect.poll(decisions).toEqual(["paper.pdf", "proofs.pdf"]);
-});
+}

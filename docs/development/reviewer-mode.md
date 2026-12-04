@@ -121,28 +121,23 @@ captures its context before awaiting work. Reload/crash cancels active operation
 Home and native window close release registration after cleanup. Registration
 binds the source root, preventing redirected evidence or provider reads.
 
-Reviewer opening restores Freeform chats from the Reviewer project’s own
-session storage. Draft recovery and proposals use the canonical source path and project role.
-Application draft queues use the shared recovery store, with separate records
-for Author and Reviewer on the same folder. Reviewer closing flushes its workflow and comments without
-saving retained author chat state. Reviewer Freeform uses
-`projects/<reviewer-project-id>/sessions/` for chats and checkpoints, shared
-across the project’s reviews. Guided discussions remain scoped by review UUID. The reviewer sidebar is resizable and can be hidden from its persistent top-right toggle.
+Reviewer Freeform lets the reviewer read project files, edit notes and add
+comments. Assistant chat is available in Guided. Guided discussions are scoped
+by review UUID. Closing Reviewer saves workflow, files and comments separately
+from Author chats. The sidebar is resizable and has a persistent visibility toggle.
 
 The registered context has fresh domain service state with data rooted under
 `projects/<reviewer-project-id>/reviews/<review-id>/runtime-data` and a separate
 cache under `projects/<reviewer-project-id>/reviews/<review-id>`.
 The shared comment store uses the Reviewer project's `comments` directory. The
-host obtains checkpoint and attachment directories from the selected native context
-through `project_session_storage`. Application draft recovery stays in the normal
-shared application store. Stage drafts use the review-owned files. Comment drafts,
+host uses this context for Reviewer files and history. Stage drafts use the
+review-owned files. Comment drafts,
 history and panel preferences use the Reviewer project scope. Native broadcasts carry their
 storage context so author annotations
 cannot be delivered as reviewer annotation updates or vice versa.
 
-Freeform saves user edits and accepted agent proposals to the project folder.
-Saves and draft settlements use the shared source lock, as does native history
-restore. Reviewer checkpoints live in the Reviewer project’s private history.
+Freeform saves user edits to the project folder. These saves and native history
+restores use the shared source lock. Reviewer checkpoints live in the Reviewer project’s private history.
 Review and deliberation trace exports default to the project folder, while PDF
 export requires a destination outside it. Opening a supporting PDF changes
 only the viewed document; it does not change the main-paper binding. Missing
@@ -242,14 +237,12 @@ and markers in Ocean blue, with a matching tint on selection and hover.
 Opening any other file switches to Freeform and opens it on the right,
 where a second file switch lists those files. Text is
 editable and PDFs, images, and binary files use the Author viewers. Each
-panel title follows its pane through Paper, Split, and Review. Reviewed PDF
-proposals have a whole-file decision on the left. All other proposals appear
-on the right. Mini and Half chat remain on the right and hide in Paper view.
+panel title follows its pane through Paper, Split, and Review. Open **Review
+rounds** from the Guided sidebar.
 
-Guided and Freeform use separate write panels. Switching modes closes the
-outgoing drawer when present and moves the write panels with the shared pane
-animation. When its pane settles, the incoming drawer fades in place over
-240 ms, then the composer enters. Author uses the same drawer entrance and
+Guided and Freeform use separate write panels. Leaving Guided closes its
+drawer before the shared pane animation. Entering Guided reveals the drawer
+once its pane settles, then the composer enters. Author uses the same drawer entrance and
 waits for its anchor to settle when switching from Artisan to Duet. The sidebar
 changes at the mode commit. The reading pane and PDF zoom stay fixed in Split
 across the switch. Paper view and reduced motion commit immediately.
@@ -272,9 +265,7 @@ controlled Markdown editor, formatting toolbar/commands and word counts. Each te
 editor with a stage-specific hint. The editor uses the stage Markdown file in
 review storage, separate from the source manuscript.
 
-Switching modes mounts a fresh drawer for the Guided workflow controller or the
-Freeform project sessions. Guided puts the session selector and New chat in
-the shared drawer header. Expand and Pop out belong to the stage's main card.
+Guided puts the session selector and New chat in the shared drawer header. Expand and Pop out belong to the stage's main card.
 Standalone review pop-outs use the same card stack and editor drawer, with
 local Mini and Half preferences.
 
@@ -301,15 +292,12 @@ All / Reject All controls. The chat shows a short notice when a reply includes
 a revision. A failed turn shows **Failed** under the reply. Click the prompt again or resend the
 message to make a new request.
 
-Guided and Freeform share fixed Reviewer instructions for the role and paper
-citations. Guided adds the editable Reviewer Global Instructions, current stage
-guidance and its tool-free JSON reply rules, in that order. Freeform adds the
-shared Author draft, tool and comment instructions and reads the page with
-`read_pdf` before citing it. Freeform sends Reviewer Global Instructions as
-`[Global]` on the first message. Settings → Agent → Prompts → Reviewer shows
-the fixed pieces under **Reviewer (Guided and Freeform)**, **Freeform adds**,
-and **Guided adds**. The editable stance is stored as `reviewerAgentPrompt` in
-`catalex-settings`, separately from Author's `globalAgentPrompt`.
+Guided combines the fixed Reviewer role and citation instructions with
+editable Reviewer Global Instructions, current stage guidance and the tool-free
+JSON reply rules. Settings → Agent → Prompts → Reviewer shows the fixed
+instructions under **Guided Reviewer**. The editable stance is stored as
+`reviewerAgentPrompt` in `catalex-settings`, separately from Author's
+`globalAgentPrompt`.
 
 **Check my draft** submits the editor's wording and returns concerns and
 evidence in chat. Check replies discard any replacement wording returned by
@@ -354,9 +342,8 @@ Reviewer chat reuses the shared composer input, model picker, drawer sizing and
 display control. Narrow composers fold `/`/`@` shortcuts, Mini moves controls
 below long drafts, and the model popup stays anchored and is dismissed with
 Escape. Workspace splits keep 280 px panes, and comment bars use the compact
-filters. The native Add Comment menu item adds a reviewer note. Freeform shows the shared Agent and Writing
-permission controls. Chat Find uses saved session history in Author and Reviewer Freeform;
-Guided workflow exchanges do not show it. Standalone PDF range edits
+filters. The native Add Comment menu item adds a reviewer note. Author Chat Find
+uses saved session history. Standalone PDF range edits
 save in the Reviewer project's comment store.
 
 Each point retains the human original, proposed wording, conversation and
@@ -452,8 +439,7 @@ review-owned temporary directory that is removed after the turn. Guided turns
 use separate provider sessions from Author. The service validates structured
 responses, verifies every supplied PDF's revision before and after the turn,
 and checks each inline reference against its cited file and page. Guided
-copies exact passages from the supplied pages. Freeform reads the page with
-`read_pdf` before citing. Both put the tag directly after the final punctuation
+copies exact passages from the supplied pages and puts the tag directly after the final punctuation
 of a complete sentence. The reply displays its number, and the passage appears
 in the reference tooltip. Quote important wording in the sentence itself.
 For example, `The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>`.
@@ -482,7 +468,7 @@ For the actual renderer/preload/Electron/native flow, build the development
 Electron main/preload, bridge, and native service; start Vite at port 5173; then
 run `node apps/desktop/e2e/electron/reviewer-opening-smoke.mjs`. Override
 `CATALEX_DEV_URL` if necessary. The check uses a disposable profile and sample
-PDFs, exercises both window roles, verifies chat/annotation/event isolation and
+PDFs, exercises both window roles, verifies annotation/event isolation, regular chat denial, and
 denied internal/source-write operations, native-window/Home alignment, PDF
 notes, renderer reload, and full application restart.
 Screenshots are saved under `output/playwright/electron/reviewer-opening/`.
@@ -512,10 +498,7 @@ human-decision checks.
 Reviewer uses the shared PDF preview, editor toolbars, comment cards, workspace
 panels, drawer, composer inputs and sidebar outline. Keep shared interaction
 fixes in those components. Reviewer supplies Guided composer and source navigation handlers.
-Freeform chat uses Reviewer project sessions, so shared history, Find, session
-menus and pop-outs operate inside the project's storage context. Guided chat
-renders workflow exchanges instead of saved author sessions; saved-session Find,
-archive and pop-out actions do not apply to those controlled exchanges.
+Guided chat renders workflow exchanges with its own conversation selector.
 
 Standalone PDF selection badges and selection positioning are shared. Clicking
 an inline reference number or its badge opens the cited PDF page and temporarily
@@ -536,17 +519,9 @@ Freeform sidebar sections follow Author's collapse rule: every section has its
 arrow, the first open section fills the stack, and the last open section stays
 open.
 
-Freeform uses the same Claude, Codex and Pi permissions, MCP tools and draft
-sandbox as Author. Each provider conversation receives the ordered reviewed
-paths and an instruction to leave them alone, then a notice when the list or
-file fingerprints change. Auto-apply holds any draft that touches a reviewed
-path for manual approval. Settings →
-Agent → App instructions has an Author/Reviewer picker that also selects the
-editable Global Instructions. Reviewer shows the Freeform role text and the fixed
-Guided reply format. Reviewer Global Instructions default to the second-reader
-stance. Guided uses the current text on every request. Claude, Codex and Pi Freeform
-receive the selected role’s Global Instructions after the role session text on the
-first turn of a new provider session. Resumed provider sessions keep their history.
+Settings → Agent → App instructions has an Author/Reviewer picker that also
+selects the editable Global Instructions. Guided uses the current Reviewer
+instructions on every request.
 
 ### Catalex 0.4.0
 
@@ -557,12 +532,10 @@ Reviewer layouts. New Project and Configure Project use the shared dialog
 surface and retain their fields and actions.
 
 Guided **Send to chat** adds a selection to the Guided composer. Review notes
-can be sent as badges. Freeform uses the shared chat actions. Guided and
-Freeform share inline reference numbers, the References row and temporary PDF
-underlines.
+can be sent as badges. Guided replies use inline reference numbers, the
+References row and temporary PDF underlines.
 The action for attaching a note to a review point was removed. Older point and
 discussion evidence IDs are ignored on load.
 
-Author and Reviewer Freeform share the Agent and Writing permission controls.
 Guided offers Claude, Codex and Pi with its strict one-shot policy. Reviewer
 provider choices exclude Antigravity, including when it is the application default.

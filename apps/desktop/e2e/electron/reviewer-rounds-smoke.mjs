@@ -127,39 +127,6 @@ async function saveSharedData() {
   });
   await page.getByRole("tab", { name: "Freeform" }).click();
   await page.locator('[data-reviewer-workspace="writing"]').waitFor();
-  await page.evaluate(async () => {
-    const path =
-      performance
-        .getEntriesByType("resource")
-        .find((entry) =>
-          new URL(entry.name).pathname.endsWith("/stores/agent-chat-store.ts"),
-        )?.name ?? "/src/renderer/stores/agent-chat-store.ts";
-    const { useAgentChatStore } = await import(path);
-    const chat = useAgentChatStore.getState();
-    const tab = chat.activeTabId ?? chat.createTab();
-    chat._appendMessage(tab, {
-      type: "user",
-      uuid: "round-chat-question",
-      message: {
-        content: [{ type: "text", text: "Freeform chat across rounds." }],
-      },
-    });
-    chat._appendMessage(tab, {
-      type: "assistant",
-      uuid: "round-chat-answer",
-      message: {
-        content: [
-          { type: "text", text: "Keep this discussion for the next round." },
-        ],
-      },
-    });
-  });
-  const drawer = page.locator("[data-chat-drawer-panel]");
-  if ((await drawer.getAttribute("data-chat-drawer-mode")) === "mini")
-    await drawer.getByRole("button", { name: "Toggle drawer" }).press("Enter");
-  await expect(
-    page.getByText("Freeform chat across rounds.", { exact: true }),
-  ).toBeVisible();
   await page.getByRole("tab", { name: "Guided" }).click();
   await expect(button("Review rounds")).toBeVisible();
   return snapshot.id;
@@ -179,12 +146,7 @@ async function assertSharedData(snapshotId) {
   });
   assert.ok(history.some(({ id }) => id === snapshotId));
   await page.getByRole("tab", { name: "Freeform" }).click();
-  await expect(
-    page.getByText("Freeform chat across rounds.", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Keep this discussion for the next round.", { exact: true }),
-  ).toBeVisible();
+  await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
   await page.getByRole("tab", { name: "Guided" }).click();
   await expect(button("Review rounds")).toBeVisible();
 }

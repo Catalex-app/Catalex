@@ -324,7 +324,7 @@ try {
     );
     assert.match(
       await fixed.inputValue(),
-      /^Reviewer \(Guided and Freeform\)\n[\s\S]*\nFreeform adds\n[\s\S]*\nGuided adds\n/,
+      /^Guided Reviewer\n[\s\S]*Guided requests add instructions/,
     );
     const native = await app.browserWindow(settings);
     await native.evaluate((window) => window.setSize(960, 940));

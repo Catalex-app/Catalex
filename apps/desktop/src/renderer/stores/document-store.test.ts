@@ -1823,13 +1823,13 @@ describe("useDocumentStore", () => {
       await useDocumentStore.getState().openProject("/paper", "reviewer");
       expect(useDocumentStore.getState().projectRole).toBe("reviewer");
       expect(useDocumentStore.getState().projectRoot).toBe("/paper");
-      expect(restoreProjectChats).toHaveBeenCalledWith("/paper", "reviewer");
+      expect(restoreProjectChats).not.toHaveBeenCalled();
       expect(historyMock.init).toHaveBeenCalledWith("/paper");
       await useDocumentStore.getState().closeProject();
       expect(useDocumentStore.getState().projectRole).toBe("author");
       expect(useDocumentStore.getState().projectRoot).toBeNull();
       await useDocumentStore.getState().openProject("/paper", "author");
-      expect(restoreProjectChats).toHaveBeenCalledWith("/paper", "author");
+      expect(restoreProjectChats).toHaveBeenCalledWith("/paper");
       expect(historyMock.init).toHaveBeenCalledWith("/paper");
     });
 

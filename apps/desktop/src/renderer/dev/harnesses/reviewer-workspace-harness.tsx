@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
-import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
@@ -143,62 +142,6 @@ export function ReviewerWorkspaceHarness() {
       openFileIds: ["paper.pdf"],
       initialized: true,
     });
-    useAgentChatStore
-      .getState()
-      .restoreProjectTabs(PROJECT_ROOT, undefined, undefined, "reviewer");
-    if (query.has("freeformReferences")) {
-      const chat = useAgentChatStore.getState();
-      const tab = chat.activeTabId ?? chat.createTab();
-      chat._appendMessage(tab, {
-        type: "user",
-        uuid: "reviewer-freeform-question",
-        message: {
-          content: [{ type: "text", text: "What do the abstracts say?" }],
-        },
-      });
-      chat._appendMessage(tab, {
-        type: "assistant",
-        uuid: "reviewer-freeform-references-first",
-        message: {
-          content: [
-            {
-              type: "text",
-              text: 'The paper leaves the abstract as a placeholder. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
-            },
-            {
-              type: "tool_use",
-              id: "read-supplement",
-              name: "read_pdf",
-              input: { file: "supplement.pdf", page: 1 },
-            },
-          ],
-        },
-      });
-      chat._appendMessage(tab, {
-        type: "user",
-        message: {
-          content: [
-            {
-              type: "tool_result",
-              tool_use_id: "read-supplement",
-              content: "Your abstract here.",
-            },
-          ],
-        },
-      });
-      chat._appendMessage(tab, {
-        type: "assistant",
-        uuid: "reviewer-freeform-references-last",
-        message: {
-          content: [
-            {
-              type: "text",
-              text: 'The supplement has the same placeholder. <ref file="supplement.pdf" page="1">Your abstract here.</ref> The main paper still needs an abstract. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
-            },
-          ],
-        },
-      });
-    }
     setReady(true);
     return () => {
       harness.invoke = previousInvoke;

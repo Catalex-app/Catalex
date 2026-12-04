@@ -42,8 +42,7 @@ export function saveProjectChats(): Promise<void> {
     .catch(() => {})
     .then(() =>
       writeProjectChats(
-        useAgentChatStore.getState().chatProjectRoot === chat.chatProjectRoot &&
-          useAgentChatStore.getState().chatProjectRole === chat.chatProjectRole
+        useAgentChatStore.getState().chatProjectRoot === chat.chatProjectRoot
           ? useAgentChatStore.getState()
           : chat,
       ),
@@ -69,11 +68,7 @@ export async function waitForChatCheckpointWrites() {
 }
 async function writeProjectChats(chat: ChatState) {
   if (!chat.chatProjectRoot) return;
-  if (
-    useDocumentStore.getState().projectRole === "reviewer" &&
-    chat.chatProjectRole !== "reviewer"
-  )
-    return;
+  if (useDocumentStore.getState().projectRole === "reviewer") return;
   const snapshot: ProjectChats = {
     version: 1,
     tabs: chat.tabs,
@@ -206,17 +201,11 @@ async function writeProjectChats(chat: ChatState) {
   });
 }
 
-export async function restoreProjectChats(
-  projectRoot: string,
-  role: "author" | "reviewer" = "author",
-) {
+export async function restoreProjectChats(projectRoot: string) {
   await checkpointQueue.catch(() => {});
   for (const key of previousMessages.keys())
     if (key.startsWith(`${projectRoot}:`)) previousMessages.delete(key);
-  const raw =
-    role === "author"
-      ? await readLegacyProjectChats(storageKey(projectRoot))
-      : null;
+  const raw = await readLegacyProjectChats(storageKey(projectRoot));
   const checkpoint = await invoke<ProjectChats | null>(
     "desktop:chat:checkpoint-load",
     { projectRoot },
@@ -286,7 +275,7 @@ export async function restoreProjectChats(
   }
   useAgentChatStore
     .getState()
-    .restoreProjectTabs(projectRoot, tabs, saved?.activeTabId, role);
+    .restoreProjectTabs(projectRoot, tabs, saved?.activeTabId);
   const active = useAgentChatStore
     .getState()
     .tabs.find((tab) => tab.id === useAgentChatStore.getState().activeTabId);
@@ -395,10 +384,8 @@ async function pauseAndSave(options: {
         "./reviewer-workflow"
       );
       await flushReviewerWorkflowWrites();
-      if (chat.chatProjectRole !== "reviewer") {
-        await flushSourceFiles();
-        return;
-      }
+      await flushSourceFiles();
+      return;
     }
     await Promise.all(chat.tabs.map((tab) => chat.pauseExecution(tab.id)));
     const deadline = Date.now() + 20_000;

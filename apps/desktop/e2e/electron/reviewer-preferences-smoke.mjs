@@ -180,11 +180,10 @@ try {
     await reviewer.evaluate(() => localStorage.getItem("role-isolation-probe")),
     "author-private",
   );
-  assert.deepEqual(
-    await rpc(reviewer, "list_shared_sessions", { projectPath: source }),
-    [],
+  await assert.rejects(
+    rpc(reviewer, "save_shared_session", save("Reviewer discussion")),
+    /unavailable in Reviewer mode/i,
   );
-  await rpc(reviewer, "save_shared_session", save("Reviewer discussion"));
   await reviewer.evaluate(async (source) => {
     const useSettingsStore = window.__agentPreferencesTestStore;
     useSettingsStore.getState().setWorkspacePreferences(source, {
@@ -245,10 +244,9 @@ try {
     (await settings(reviewer)).workspacePreferencesByProject[source],
     { mode: "duet", chatLayout: "workspace" },
   );
-  assert.equal(
-    (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
-      .title,
-    "Reviewer discussion",
+  await assert.rejects(
+    rpc(reviewer, "list_shared_sessions", { projectPath: source }),
+    /unavailable in Reviewer mode/i,
   );
   await app.close();
   app = undefined;
@@ -263,14 +261,13 @@ try {
     await reviewer.evaluate(() => localStorage.getItem("role-isolation-probe")),
     "review-private",
   );
-  assert.equal(
-    (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
-      .title,
-    "Reviewer discussion",
+  await assert.rejects(
+    rpc(reviewer, "list_shared_sessions", { projectPath: source }),
+    /unavailable in Reviewer mode/i,
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: same-renderer shared application preferences, Settings live sync/reload/restart; author/reviewer native chats stay isolated.",
+    "PASS: same-renderer shared application preferences, Settings live sync/reload/restart; Reviewer cannot access regular chat sessions.",
   );
 } finally {
   if (app) await app.close();

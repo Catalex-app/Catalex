@@ -219,7 +219,6 @@ function PanelContent() {
                   standalonePdfData={reviewer.paper.source}
                   standaloneRootFileId={reviewer.paper.filePath}
                   reviewer={reviewer.paper.controls}
-                  aiEnabled={!reviewer.paper.controls.guided}
                   pageNavigation={reviewer.paper.navigation}
                 />
               ) : null}

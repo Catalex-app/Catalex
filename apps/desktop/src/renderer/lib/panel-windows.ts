@@ -54,6 +54,7 @@ export function openPanelWindow(
       ? (target.chatId ?? useAgentChatStore.getState().activeTabId)
       : undefined;
   if (kind === "chat") {
+    if (state.projectRole === "reviewer") return;
     const chat = useAgentChatStore.getState();
     if (
       chat.chatProjectRoot !== state.projectRoot ||

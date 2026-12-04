@@ -26,7 +26,6 @@ import {
 } from "@/lib/comment-source-check";
 import {
   useAgentChatStore,
-  completeReviewedFiles,
   type AgentActivity,
   type AgentStreamMessage,
   type ChatProvider,
@@ -538,13 +537,6 @@ export function useAgentEvents() {
         const wasCancelledForAsk =
           cancelledForAskRef.current.get(tabId) ?? false;
 
-        completeReviewedFiles(
-          tabId,
-          success &&
-            !wasCancelled &&
-            !wasCancelledForAsk &&
-            tab.pauseState !== "pausing",
-        );
         const interrupted = !success && !wasCancelled && !wasCancelledForAsk;
         if (interrupted && !tab.error) {
           chatStore._setError(

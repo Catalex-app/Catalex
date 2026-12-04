@@ -471,7 +471,12 @@ test("Reviewer keeps both PDFs live and scopes selections and comments to each f
     await expect(other.getByText(note, { exact: true })).toHaveCount(0);
     const highlight = pane.locator("[data-pdf-comment-highlight]").first();
     await highlight.evaluate((element) => (element as HTMLElement).click());
-    await expect.poll(async () => (await selection()).comment).toBe(path);
+    await expect.poll(async () => (await selection()).comment).toBeUndefined();
+    await expect(
+      page
+        .getByRole("dialog", { name: "PDF comment", exact: true })
+        .getByRole("button", { name: /attach/i }),
+    ).toHaveCount(0);
   }
   await selectPdfText(read, passage);
   await expect.poll(async () => (await selection()).pdf).toBe("paper.pdf");

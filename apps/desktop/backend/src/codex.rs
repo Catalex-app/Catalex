@@ -74,7 +74,6 @@ struct CodexAppServerHandle {
     runtime_scope: Mutex<Option<(String, String)>>,
     permission: Mutex<CodexPermission>,
     catalex_skills_root: PathBuf,
-    reviewer_prompt: bool,
 }
 
 impl CodexAppServerHandle {
@@ -93,7 +92,6 @@ impl CodexAppServerHandle {
             runtime_scope: Mutex::new(None),
             permission: Mutex::new(CodexPermission::default()),
             catalex_skills_root,
-            reviewer_prompt: false,
         }
     }
 }
@@ -342,8 +340,8 @@ fn build_augmented_path(program: &str) -> String {
     current_path
 }
 
-fn codex_system_prompt(reviewer: bool) -> &'static str {
-    crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Codex, reviewer)
+fn codex_system_prompt() -> &'static str {
+    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex)
 }
 
 fn is_image_path(path: &std::path::Path) -> bool {
@@ -659,10 +657,7 @@ async fn ensure_codex_app_server_with_policy(
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
     let stdin = child.stdin.take().ok_or("Failed to capture stdin")?;
 
-    let handle = Arc::new(CodexAppServerHandle {
-        reviewer_prompt: window.service.reviewer_chat_storage.is_some(),
-        ..CodexAppServerHandle::new(stdin, child, catalex_skills_root.clone())
-    });
+    let handle = Arc::new(CodexAppServerHandle::new(stdin, child, catalex_skills_root.clone()));
     *handle.permission.lock().await = permission;
 
     {
@@ -1332,7 +1327,6 @@ fn codex_thread_start_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
-    reviewer: bool,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1344,7 +1338,7 @@ fn codex_thread_start_params(
         "config": { "model_reasoning_effort": reasoning_effort },
         "serviceName": null,
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(reviewer),
+        "developerInstructions": codex_system_prompt(),
         "personality": null,
         "ephemeral": false,
         "sessionStartSource": null,
@@ -1358,7 +1352,6 @@ fn codex_thread_resume_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
-    reviewer: bool,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1372,7 +1365,7 @@ fn codex_thread_resume_params(
         "sandbox": "workspace-write",
         "config": { "model_reasoning_effort": reasoning_effort },
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(reviewer),
+        "developerInstructions": codex_system_prompt(),
         "personality": null,
         "excludeTurns": true,
         "persistExtendedHistory": false
@@ -1491,7 +1484,6 @@ async fn ensure_codex_thread(
     let settings = handle.mcp.lock().await.as_ref()
         .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?
         .settings.clone();
-    let reviewer = handle.reviewer_prompt;
     let config = json!({ "mcp_servers": codex_mcp_config(&settings) });
     let configure = |mut params: Value| {
         if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
@@ -1508,7 +1500,6 @@ async fn ensure_codex_thread(
                 project_path,
                 model,
                 reasoning_effort,
-                reviewer,
                 permission,
             )),
             Duration::from_secs(30),
@@ -1519,7 +1510,7 @@ async fn ensure_codex_thread(
             handle,
             "thread/start",
             configure(codex_thread_start_params(
-                project_path, model, reasoning_effort, reviewer, permission,
+                project_path, model, reasoning_effort, permission,
             )),
             Duration::from_secs(30),
         )
@@ -3241,8 +3232,8 @@ mod tests {
 
     #[test]
     fn cli_policy_omits_overrides_and_keeps_workspace_write() {
-        let start = codex_thread_start_params("/draft", "model", "low", false, CodexPermission::Cli);
-        let resume = codex_thread_resume_params("thread", "/draft", "model", "low", false, CodexPermission::Cli);
+        let start = codex_thread_start_params("/draft", "model", "low", CodexPermission::Cli);
+        let resume = codex_thread_resume_params("thread", "/draft", "model", "low", CodexPermission::Cli);
         let turn = codex_turn_start_params("thread", "/draft", "hello", "model", "low", false, None, CodexPermission::Cli);
         for params in [&start, &resume, &turn] {
             assert!(params.get("approvalPolicy").is_none());
@@ -3252,24 +3243,6 @@ mod tests {
         assert_eq!(resume["sandbox"], "workspace-write");
         assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
         assert!(serde_json::from_value::<CodexPermission>(json!("danger-full-access")).is_err());
-    }
-
-    #[test]
-    fn reviewer_freeform_thread_arguments_differ_only_in_session_instructions() {
-        for (author, mut reviewer) in [
-            (
-                codex_thread_start_params("/draft", "model", "low", false, CodexPermission::OnRequest),
-                codex_thread_start_params("/draft", "model", "low", true, CodexPermission::OnRequest),
-            ),
-            (
-                codex_thread_resume_params("thread", "/draft", "model", "low", false, CodexPermission::OnRequest),
-                codex_thread_resume_params("thread", "/draft", "model", "low", true, CodexPermission::OnRequest),
-            ),
-        ] {
-            assert_eq!(reviewer["developerInstructions"], crate::agent_prompt::reviewer_system_prompt(crate::agent_prompt::Provider::Codex));
-            reviewer["developerInstructions"] = author["developerInstructions"].clone();
-            assert_eq!(reviewer, author);
-        }
     }
 
     #[test]
@@ -3338,7 +3311,7 @@ mod tests {
             Some(root),
         );
         assert_eq!(both.len(), 3);
-        assert!(codex_system_prompt(false).contains("$review-document"));
+        assert!(codex_system_prompt().contains("$review-document"));
     }
 
     #[test]
@@ -3404,7 +3377,7 @@ mod tests {
         ] {
             assert!(skill.contains(required), "missing skill rule: {required}");
         }
-        assert!(codex_system_prompt(false).contains(CATALEX_VERIFY_SKILL_MARKER));
+        assert!(codex_system_prompt().contains(CATALEX_VERIFY_SKILL_MARKER));
     }
 
     #[test]
@@ -3422,7 +3395,7 @@ mod tests {
             assert_eq!(config["catalex"]["tools"][tool]["approval_mode"], "approve");
         }
         assert!(config["catalex"].get("default_tools_approval_mode").is_none());
-        let start = codex_thread_start_params("/draft", "gpt-5.5", "medium", false, CodexPermission::Never);
+        let start = codex_thread_start_params("/draft", "gpt-5.5", "medium", CodexPermission::Never);
         assert!(start.get("dynamicTools").is_none());
         assert_eq!(start["approvalPolicy"], "never");
     }

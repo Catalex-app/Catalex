@@ -640,10 +640,12 @@ async function hostCommand(
   if (
     reviewer &&
     (command.startsWith("desktop:storage:") ||
+      command.startsWith("desktop:chat:") ||
       [
         "desktop:project:trash",
         "list_claude_sessions",
         "load_session_history",
+        "load_shared_session",
       ].includes(command))
   )
     throw new Error("This action is unavailable in reviewer mode.");

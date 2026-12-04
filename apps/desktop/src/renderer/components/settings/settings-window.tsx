@@ -2946,7 +2946,7 @@ export function SettingsWindow() {
                                 <Hint
                                   content={
                                     reviewerInstructions
-                                      ? "Used in Guided requests and new Freeform chats."
+                                      ? "Used in Guided review requests."
                                       : "Added after the app instructions."
                                   }
                                 >

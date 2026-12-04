@@ -2089,8 +2089,6 @@ async function verifyInlineReferences(
     name: /^Show reference \d+$/,
   });
   await expect(foldedPills).toHaveText(["1", "2"]);
-  if (mode === "freeform")
-    await referenceScreenshot(page, mode, theme, "panel-folded");
   const firstFolded = foldedPills.first();
   await firstFolded.hover();
   await expect(first).toHaveAttribute("data-reference-marked", "true");
@@ -2116,8 +2114,6 @@ async function verifyInlineReferences(
     /^PDF p\.1 · @paper\.pdf\s*Your abstract here\.$/,
   );
   await expect(firstEntry).toHaveAttribute("data-reference-marked", "true");
-  if (mode === "freeform")
-    await referenceScreenshot(page, mode, theme, "hover-link");
   await first.click();
   await expect(highlight).toBeInViewport();
   await expect(highlight).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -2192,45 +2188,6 @@ for (const theme of ["light", "dark"]) {
     if (await hidePrompts.isVisible()) await hidePrompts.click();
     await page.mouse.move(5, 5);
     await verifyInlineReferences(page, reply, "guided", theme);
-  });
-
-  test(`Freeform reply references open temporary PDF highlights in ${theme}`, async ({
-    page,
-  }) => {
-    test.setTimeout(60_000);
-    await openReferenceHarness(
-      page,
-      theme,
-      "/?debug=reviewer-workspace&freeformReferences",
-    );
-    await addReviewedPdf(page, "supplement.pdf");
-    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-    await page.locator('[data-sidebar-file-id="notes.md"]').click();
-    const writing = page.locator('[data-reviewer-workspace="writing"]');
-    await expect(writing.locator(".cm-content")).toContainText(
-      "Supporting notes",
-    );
-    await selectDrawerSize(page.locator("[data-chat-drawer-panel]"), "Half");
-    await enlargeChat(page);
-    const messages = page.locator("[data-message-index]");
-    const first = messages.filter({
-      hasText: "The paper leaves the abstract as a placeholder.",
-    });
-    const last = messages.filter({
-      hasText: "The supplement has the same placeholder.",
-    });
-    await expect(
-      first.getByRole("button", { name: "Show reference 1" }),
-    ).toHaveCount(1);
-    await expect(first.getByRole("group", { name: "References" })).toHaveCount(
-      0,
-    );
-    await expect(last.getByRole("group", { name: "References" })).toBeVisible();
-    const reply = first.or(last);
-    await verifyInlineReferences(page, reply, "freeform", theme);
-    await expect(writing.locator(".cm-content")).toContainText(
-      "Supporting notes",
-    );
   });
 }
 
@@ -2804,15 +2761,16 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   await expect(pdf).toBeVisible();
   const leftPdf = await pdf.elementHandle();
   const retainedSidebar = await reviewSection.elementHandle();
+  await selectDrawerSize(drawer, "Half");
   const guidedDrawer = await drawer.elementHandle();
 
   await tab("Freeform").click();
   await expect(stage).toHaveCount(0);
   await expect(reviewSection).toBeHidden();
   await expect(reviewSection).toHaveAttribute("inert", "");
-  await expect(sessions).toBeHidden();
+  await expect(sessions).toHaveCount(0);
   await expect(writing).toHaveText("Open a file to write your review.");
-  await selectDrawerSize(drawer, "Half");
+  await expect(drawer).toHaveCount(0);
   expect(await guidedDrawer!.evaluate((element) => element.isConnected)).toBe(
     false,
   );
@@ -2820,19 +2778,15 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   expect(
     await retainedSidebar!.evaluate((element) => element.isConnected),
   ).toBe(true);
-  const freeformDrawer = await drawer.elementHandle();
 
   await tab("Guided").click();
   await expect(stage).toBeVisible();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
-  expect(await freeformDrawer!.evaluate((element) => element.isConnected)).toBe(
-    false,
-  );
   await expect(
     page.getByRole("combobox", { name: "Viewed file" }),
   ).toContainText("supplement.pdf");
   await tab("Freeform").click();
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await expect(drawer).toHaveCount(0);
 });
 
 test("both Reviewer modes share the persisted Paper, Split, and Review layout", async ({
@@ -2907,7 +2861,8 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
         await expect(drawer).toBeHidden();
       } else {
         await expect(write).toBeVisible();
-        await expect(drawer).toBeVisible();
+        if (mode === "Guided") await expect(drawer).toBeVisible();
+        else await expect(drawer).toHaveCount(0);
       }
       await capture(`${mode.toLowerCase()}-${name.toLowerCase()}`);
     }
@@ -3045,17 +3000,16 @@ test("a saved Full preference opens as Half and the drawer offers Mini and Half"
     );
   });
   await page.reload();
-  for (const mode of ["Guided", "Freeform"]) {
-    await page.getByRole("tab", { name: mode, exact: true }).click();
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
-    await drawer
-      .getByRole("button", { name: "Toggle drawer" })
-      .locator("..")
-      .hover();
-    await expect(
-      drawer.getByRole("group", { name: "Chat display" }).getByRole("button"),
-    ).toHaveText(["Mini", "Half"]);
-  }
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await drawer
+    .getByRole("button", { name: "Toggle drawer" })
+    .locator("..")
+    .hover();
+  await expect(
+    drawer.getByRole("group", { name: "Chat display" }).getByRole("button"),
+  ).toHaveText(["Mini", "Half"]);
+  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await expect(drawer).toHaveCount(0);
 });
 
 test("Freeform animates the writing pane and restores the resized split", async ({
@@ -3151,7 +3105,7 @@ for (const theme of ["light", "dark"]) {
       (theme) => localStorage.setItem("theme", theme),
       theme,
     );
-    await page.goto("/?debug=reviewer-workspace&freeformReferences");
+    await page.goto("/?debug=reviewer-workspace");
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
     const pane = page.locator('[data-reviewer-workspace="discussion"]');
     const card = pane.locator('[data-review-card="editor"]');
@@ -3370,7 +3324,7 @@ for (const theme of ["light", "dark"]) {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole("tab", { name: "Freeform", exact: true }).click();
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    await expect(drawer).toHaveCount(0);
     await expect(
       page.locator("[data-workspace-layout-animating]"),
     ).toHaveAttribute("data-workspace-layout-animating", "false");

@@ -800,7 +800,10 @@ try {
     messages: [],
   });
   await rpc(main, "save_shared_session", save("Author discussion"));
-  await rpc(reviewer, "save_shared_session", save("Review discussion"));
+  await assert.rejects(
+    rpc(reviewer, "save_shared_session", save("Review discussion")),
+    /unavailable in Reviewer mode/i,
+  );
   for (const page of [main, reviewer])
     await page.evaluate(() => {
       window.__reviewerCommentEvents = [];
@@ -892,30 +895,6 @@ try {
     (await rpc(main, "list_shared_sessions", { projectPath: source }))[0].title,
     "Author discussion",
   );
-  assert.equal(
-    (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
-      .title,
-    "Review discussion",
-  );
-  const freeformSessions = path.join(
-    profile,
-    "data/projects",
-    firstContext.project.id,
-    "sessions",
-  );
-  const reviewerStorage = await rpc(reviewer, "project_session_storage", {
-    projectRoot: source,
-  });
-  assert.equal(
-    await fs.realpath(reviewerStorage.sessionsDir),
-    await fs.realpath(freeformSessions),
-  );
-  assert.equal(
-    JSON.parse(
-      await fs.readFile(path.join(freeformSessions, "same-id.json"), "utf8"),
-    ).title,
-    "Review discussion",
-  );
   await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
   await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
   assert.equal(
@@ -926,22 +905,7 @@ try {
     .getByRole("complementary", { name: "Review sidebar" })
     .getByRole("button", { name: "paper.pdf", exact: true })
     .click();
-  const freeformDraft = "Keep this reviewer chat draft across restart";
-  await reviewer.getByRole("textbox", { name: "Message…" }).fill(freeformDraft);
-  await reviewer.waitForFunction(
-    async ({ source, draft }) => {
-      const reply = await window.catalex.invoke(
-        "desktop:chat:checkpoint-load",
-        {
-          projectRoot: source,
-        },
-      );
-      return reply.result?.tabs.some((tab) =>
-        JSON.stringify(tab).includes(draft),
-      );
-    },
-    { source, draft: freeformDraft },
-  );
+  await expect(reviewer.locator("[data-chat-drawer-panel]")).toHaveCount(0);
   const deniedTurn = await reviewer.evaluate(
     (source) =>
       window.catalex.invoke("execute_codex_code", {
@@ -953,7 +917,7 @@ try {
   );
   assert.ok(
     deniedTurn.error,
-    "Reviewer agent turns require an isolated workspace",
+    "Regular agent turns are unavailable in Reviewer",
   );
   const denied = await reviewer.evaluate(() =>
     window.catalex.invoke("__register_reviewer_context", { projectRoot: "/" }),
@@ -1239,17 +1203,12 @@ try {
     .getByRole("tab", { name: "Freeform", selected: true })
     .waitFor();
   await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
-  assert.match(
-    await reviewer.getByRole("textbox", { name: "Message…" }).inputValue(),
-    /Keep this reviewer chat draft across restart/,
-  );
-  await fs.access(path.join(freeformSessions, "checkpoints", "manifest.json"));
+  await expect(reviewer.locator("[data-chat-drawer-panel]")).toHaveCount(0);
   await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
   await reviewer.locator('[data-reviewer-workspace="discussion"]').waitFor();
-  assert.equal(
-    (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
-      .title,
-    "Review discussion",
+  await assert.rejects(
+    rpc(reviewer, "list_shared_sessions", { projectPath: source }),
+    /unavailable in Reviewer mode/i,
   );
   // Guided lists only the files under review; supporting files open from
   // the sidebar without joining the review.
@@ -1360,10 +1319,9 @@ try {
     (await rpc(reviewer, "desktop:reviewer:context")).project.review,
     firstContext.project.review,
   );
-  assert.equal(
-    (await rpc(reviewer, "list_shared_sessions", { projectPath: source }))[0]
-      .title,
-    "Review discussion",
+  await assert.rejects(
+    rpc(reviewer, "list_shared_sessions", { projectPath: source }),
+    /unavailable in Reviewer mode/i,
   );
   assert.equal(
     (await rpc(main, "list_shared_sessions", { projectPath: source }))[0].title,

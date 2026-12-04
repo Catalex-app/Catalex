@@ -260,6 +260,7 @@ export function recoverLatestAgentWorkspace(
   projectRoot: string,
   projectRole: ProjectRole = "author",
 ): Promise<boolean> {
+  if (projectRole === "reviewer") return Promise.resolve(false);
   const key = workspaceProjectKey({ projectRoot, projectRole })!;
   const pending = workspaceRecoveries.get(key);
   if (pending) return pending;

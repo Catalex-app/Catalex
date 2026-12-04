@@ -17,7 +17,7 @@ export function AssistantModeSwitch<
   assistantMode: Mode;
   disabled?: boolean;
   onAssistantModeChange?: (mode: Mode) => void;
-  options?: readonly { id: Mode; label: string }[];
+  options?: readonly { id: Mode; label: string; description?: string }[];
 }) {
   return (
     <ButtonGroup
@@ -32,6 +32,7 @@ export function AssistantModeSwitch<
         return (
           <button
             key={option.id}
+            title={"description" in option ? option.description : undefined}
             type="button"
             role="tab"
             aria-selected={isActive}

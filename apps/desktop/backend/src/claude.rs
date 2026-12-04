@@ -857,8 +857,8 @@ struct ClaudeAgentControlRequest {
     message_type: &'static str,
 }
 
-fn claude_system_prompt(reviewer: bool) -> &'static str {
-    crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Claude, reviewer)
+fn claude_system_prompt() -> &'static str {
+    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Claude)
 }
 
 fn serialize_sidecar_request<T: serde::Serialize>(request: &T) -> Result<Vec<u8>, String> {
@@ -1067,7 +1067,7 @@ async fn send_claude_agent_turn(
         model,
         effort,
         permission_mode: permission.unwrap_or_default().sdk_mode(),
-        system_prompt: claude_system_prompt(window.service.reviewer_chat_storage.is_some()),
+        system_prompt: claude_system_prompt(),
         tools: crate::workspace_mcp::tool_names(),
         resume_session_id,
         continue_session,
@@ -2332,7 +2332,7 @@ mod tests {
             model: Some("opus".to_string()),
             effort: Some("medium".to_string()),
             permission_mode: ClaudePermission::Cli.sdk_mode(),
-            system_prompt: claude_system_prompt(false),
+            system_prompt: claude_system_prompt(),
             tools: crate::workspace_mcp::tool_names(),
             resume_session_id: Some("session-1".to_string()),
             continue_session: false,
@@ -2356,23 +2356,11 @@ mod tests {
             assert_eq!(serde_json::to_value(&request).unwrap()["permissionMode"], expected);
         }
         assert!(serde_json::from_value::<ClaudePermission>(serde_json::json!("bypassPermissions")).is_err());
-
-        request.permission_mode = ClaudePermission::AcceptEdits.sdk_mode();
-        let author = serde_json::to_value(&request).unwrap();
-        request.system_prompt = claude_system_prompt(true);
-        let value = serde_json::to_value(&request).unwrap();
-        let prompt = value["systemPrompt"].as_str().unwrap();
-        assert_eq!(prompt, crate::agent_prompt::reviewer_system_prompt(
-            crate::agent_prompt::Provider::Claude,
-        ));
-        let mut reviewer = value;
-        reviewer["systemPrompt"] = author["systemPrompt"].clone();
-        assert_eq!(reviewer, author);
     }
 
     #[test]
     fn test_agent_system_prompt_mentions_catalex_and_latex() {
-        let prompt = claude_system_prompt(false);
+        let prompt = claude_system_prompt();
         assert!(prompt.contains("Catalex"));
         assert!(prompt.contains("LaTeX"));
     }

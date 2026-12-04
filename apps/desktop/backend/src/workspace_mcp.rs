@@ -486,42 +486,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn reviewer_freeform_exposes_the_same_catalog_as_author() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let source = root.join("project");
-        std::fs::create_dir(&source).unwrap();
-        let source = source.to_string_lossy().into_owned();
-        let author = crate::host::ServiceState::with_storage(
-            root.join("data"), root.join("cache"), root.join("resources"),
-        );
-        let scope = crate::reviewer_project::reviewer_context(author.clone(), source.clone()).unwrap();
-        let reviewer = crate::host::ServiceState::with_bound_project(
-            scope.data_dir, scope.cache_dir, root.join("resources"),
-            Some((scope.project_root, scope.project_paths)),
-        );
-        let catalog = |service| {
-            let source = source.clone();
-            async move {
-                let connection = WorkspaceMcp::start(
-                    WindowContext { service, id: "window".into() },
-                    "tab".into(),
-                    source.clone(),
-                    crate::comments::AgentOrigin {
-                        provider: "claude".into(), session_id: "session".into(),
-                        model: None, thinking_effort: None,
-                    },
-                ).await.unwrap();
-                let _turn = connection.begin_turn(source, None).unwrap();
-                rpc(&connection, "tools/list", json!({})).await["result"]["tools"].clone()
-            }
-        };
-        let author_tools = catalog(author).await;
-        assert_eq!(catalog(reviewer).await, author_tools);
-        assert!(author_tools.as_array().unwrap().iter().any(|tool| tool["name"] == "create_comment"));
-    }
-
-    #[tokio::test]
     async fn tool_catalog_cache_metadata_is_versioned_without_changing_tools() {
         let connection = fixture().await;
         let _turn = connection.begin_turn("/draft-protocol".into(), None).unwrap();

@@ -77,29 +77,6 @@ The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated t
 The tag shows as a numbered marker and its passage is hidden. Never put it after a colon or in place of a quotation; if the exact words matter, quote them in the sentence. Use the file's path, the one-based page and the exact passage, one tag per passage."#))
 }
 
-fn freeform_addition(provider: Provider) -> String {
-    format!(
-        "{DRAFT_RULES}\n{}\nComments: {}\nRead the cited page with read_pdf before citing it.",
-        tool_rules(provider),
-        comment_rules()
-    )
-}
-
-pub(crate) fn reviewer_system_prompt(provider: Provider) -> &'static str {
-    static TEXTS: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
-    TEXTS[provider as usize].get_or_init(|| {
-        format!("{}\n\n{}", reviewer_shared_instructions(), freeform_addition(provider))
-    })
-}
-
-pub(crate) fn session_prompt(provider: Provider, reviewer: bool) -> &'static str {
-    if reviewer {
-        reviewer_system_prompt(provider)
-    } else {
-        system_prompt(provider)
-    }
-}
-
 /// The session text for a provider named by the renderer, shown read-only in
 /// Settings so the user sees what every chat already gets.
 pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<String, String> {
@@ -113,9 +90,8 @@ pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<Str
     match role.unwrap_or("author") {
         "author" => Ok(system_prompt(provider).to_string()),
         "reviewer" => Ok(format!(
-            "Reviewer (Guided and Freeform)\n\n{}\n\nFreeform adds\n\n{}\n\nGuided adds\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
+            "Guided Reviewer\n\n{}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
             reviewer_shared_instructions(),
-            freeform_addition(provider),
             crate::reviewer_agent::GUIDED_ADDITION,
         )),
         other => Err(format!("Unknown project role: {other}")),
@@ -144,24 +120,6 @@ mod tests {
     }
 
     #[test]
-    fn freeform_reviewer_instructions_share_author_draft_tools_and_comments() {
-        for provider in [Provider::Claude, Provider::Codex, Provider::Pi] {
-            let text = reviewer_system_prompt(provider);
-            for shared in [DRAFT_RULES, tool_rules(provider).as_str(), comment_rules()] {
-                assert!(text.contains(shared));
-                assert!(system_prompt(provider).contains(shared));
-            }
-            assert_eq!(
-                text,
-                format!("{}\n\n{}", reviewer_shared_instructions(), freeform_addition(provider))
-            );
-            assert_eq!(text.matches("<ref file=").count(), 1);
-            assert!(text.contains(provider.own_question_tool()));
-        }
-        assert!(!crate::reviewer_agent::GUIDED_ADDITION.contains("read_pdf"));
-    }
-
-    #[test]
     fn settings_show_author_and_reviewer_instructions() {
         assert_eq!(app_instructions("claude", None).unwrap(), system_prompt(Provider::Claude));
         assert_eq!(app_instructions("codex", Some("author")).unwrap(), system_prompt(Provider::Codex));
@@ -172,9 +130,8 @@ mod tests {
         assert_eq!(
             reviewer,
             format!(
-                "Reviewer (Guided and Freeform)\n\n{}\n\nFreeform adds\n\n{}\n\nGuided adds\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
+                "Guided Reviewer\n\n{}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
                 reviewer_shared_instructions(),
-                freeform_addition(Provider::Claude),
                 crate::reviewer_agent::GUIDED_ADDITION
             )
         );

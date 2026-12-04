@@ -7,7 +7,7 @@
 - Guided **Full Review** and **Trace** have separate sidebar rows. Full Review includes the reviewer’s current wording, including drafts under discussion. Both records export once every text section has content and every Assessment scale has a score. The suggested filenames include the round name and local export date, with dates compacted to `YYYYMMDD`.
 - Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
 - Start a fresh Guided review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.
-- Guided and Freeform share shorter Reviewer instructions. Guided text stages start with **Check my draft**. Open chat to also use **Suggest wording**. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
+- Guided uses shorter Reviewer instructions. Its text stages start with **Check my draft**. Open chat to also use **Suggest wording**. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
 - Guided Reviewer shows stage status in the title bar and sidebar. Enter Summary text to unlock later stages. Clearing Summary locks them again and preserves later work.
 
 - Use Rewind and save local checkpoints from the Reviewer title bar in Guided and Freeform.
@@ -16,15 +16,15 @@
 
 - Use the same editable Files sidebar in Author and Reviewer. Reviewer can create, rename, move and trash items, with reviewed PDFs and their parent folders protected in the tree. Reviewer also uses the shared Comments section and standard-height Guided stage rows.
 
-- Edit and save your own project files in Reviewer Freeform. Use Author’s agent permissions and draft review with Claude, Codex and Pi. Changes to files under review always require a manual decision, even with Auto-apply enabled.
+- Read project files, write notes and add comments in Reviewer Freeform. Assistant chat is available in Guided.
 
 - In Reviewer, switch between the PDFs under review on the left. Open other files on the right in Freeform, with editable text and the same file viewers as Author. Paper, Split, and Review remember their setting per project.
 - In Reviewer, the workspace uses the full content width when the sidebar is hidden. Paper, Split, and Review slide to just before **Open In**. Double-click the Split divider to restore equal pane widths.
 - In Reviewer, find Home on the left and panel titles at each panel's start. Use **Open In** beside the sidebar toggle to open the project or the active Freeform writing file.
-- Switching between Guided and Freeform animates the right pane while the reading PDF keeps its zoom. The chat drawer closes before the pane changes. When the new view is ready, the drawer fades in place before the composer enters. Author uses the same entrance when switching from Artisan to Duet.
+- Switching between Guided and Freeform animates the right pane while the reading PDF keeps its zoom. Leaving Guided closes its chat drawer before the pane moves. Returning to Guided reveals the drawer and then the composer. Author uses the same entrance when switching from Artisan to Duet.
 - Suggested prompts appear with the chat drawer when switching modes in Author and Reviewer.
-- Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Guided and new Freeform chats the same second-reader stance. Guided reply rules are built into the app.
-- Open paper passages from linked violet references in Guided and Freeform Reviewer replies. Click an inline number or its References badge to open the cited page and temporarily underline the passage.
+- Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Guided requests the second-reader stance. Guided reply rules are built into the app.
+- Open paper passages from linked violet references in Guided Reviewer replies. Click an inline number or its References badge to open the cited page and temporarily underline the passage.
 - Review several files in a Reviewer project, such as the paper, its appendix and its supplementary material. A new review opens the **Files to Review** popup to add files with a searchable **Add file** box and drag them into order; the first is the main paper and carries a **Main** tag. The left file switch shows these files in order, with **Configure files** pinned at the bottom to change or reorder them later, which was not possible for the single main PDF before. Guided assistance still reads the main paper only.
 - Limit the width of the title-bar file list so long paths are cut short, and inset its dividers like those of other menus.
 - Show **Folder not found** in Projects for a project whose folder was renamed, moved or deleted outside the app, checked when Welcome appears and when the window regains focus. Selecting it opens **Configure Project** to choose where the folder is now, instead of failing to open.

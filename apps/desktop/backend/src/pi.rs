@@ -820,8 +820,8 @@ fn update_session_cwd(path: &Path, cwd: &str) -> Result<(), String> {
         .map_err(|error| format!("Could not update Pi session cwd: {error}"))
 }
 
-fn pi_session_prompt(reviewer: bool, working_directory: &Path, source_project_path: &str) -> String {
-    let session = crate::agent_prompt::session_prompt(crate::agent_prompt::Provider::Pi, reviewer);
+fn pi_session_prompt(working_directory: &Path, source_project_path: &str) -> String {
+    let session = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi);
     format!(
         "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
         working_directory.display(),
@@ -855,10 +855,7 @@ pub async fn start_pi_turn(
         return Err("Invalid Pi thinking level".into());
     }
     let mut cmd = config.command()?;
-    let reviewer = window.service.reviewer_chat_storage.as_ref();
-    let sessions = reviewer
-        .map(|(_, _, sessions)| sessions.join("pi"))
-        .unwrap_or_else(|| window.service.data_dir.join("pi-sessions"));
+    let sessions = window.service.data_dir.join("pi-sessions");
     std::fs::create_dir_all(&sessions).map_err(|error| error.to_string())?;
     let session_file = session_path(&sessions, session_id.as_deref())?;
     let key = format!("{}:{}", window.label(), tab_id);
@@ -926,7 +923,6 @@ pub async fn start_pi_turn(
     }
     cmd.arg("--skill").arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
     cmd.arg("--append-system-prompt").arg(pi_session_prompt(
-        reviewer.is_some(),
         &working_directory,
         &source_project_path,
     ));
@@ -1255,16 +1251,6 @@ mod tests {
         let loop_link = aliases.join("loop");
         symlink("loop", &loop_link).unwrap();
         assert_eq!(launcher_paths(&loop_link).len(), 1);
-    }
-
-    #[test]
-    fn reviewer_freeform_uses_the_same_draft_working_directory_instruction() {
-        let cwd = Path::new("/workspace");
-        let author = pi_session_prompt(false, cwd, "/paper");
-        let reviewer = pi_session_prompt(true, cwd, "/paper");
-        let tail = "\n\nYour current working directory is /workspace. It is the draft: make every edit there. Do not modify the original project at /paper directly.";
-        assert_eq!(author.strip_suffix(tail).unwrap(), crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi));
-        assert_eq!(reviewer.strip_suffix(tail).unwrap(), crate::agent_prompt::reviewer_system_prompt(crate::agent_prompt::Provider::Pi));
     }
 
     #[test]

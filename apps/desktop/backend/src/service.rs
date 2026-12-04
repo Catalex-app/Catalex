@@ -989,14 +989,6 @@ async fn dispatch(
         "reviewer_agent_cancel" => {
             result(reviewer_agent::cancel(window, argument(&args, "requestId")?))
         },
-        "reviewer_freeform_fingerprints" => tokio::task::block_in_place(|| {
-            let (root, _, _) = service.reviewer_chat_storage.as_ref().ok_or_else(|| json!("Missing registered reviewer project"))?;
-            let files = reviewer_project::registered_review_files(&service).map_err(|error| json!(error))?;
-            value(files.into_iter().map(|path| {
-                let fingerprint = reviewer_pdf::document_revision(root, &path).ok();
-                (path, fingerprint)
-            }).collect::<Vec<_>>())
-        }),
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::load(&service).and_then(|workflow| workflow.view()))
         }),
@@ -1116,7 +1108,6 @@ pub async fn run() -> Result<(), String> {
             continue;
         }
         if let Some(context) = reviewer_services.get(&request.window_id) {
-            let source = &reviewer_sources[&request.window_id];
             let command = request.command.as_str();
             let checked = (|| -> Result<(), String> {
                 if matches!(command, "git_panel_status" | "git_panel_conflicts") {
@@ -1124,14 +1115,15 @@ pub async fn run() -> Result<(), String> {
                     project_storage::project_session_storage(context, root)?;
                 }
                 if matches!(command, "execute_claude_code" | "resume_claude_code" | "continue_claude_code"
-                    | "execute_codex_code" | "resume_codex_code" | "execute_pi_code" | "resume_pi_code") {
-                    let root = request.args["sourceProjectPath"].as_str().ok_or("Missing source project")?;
-                    project_storage::project_session_storage(context, root)?;
-                    let candidate = request.args["projectPath"].as_str().ok_or("Missing chat workspace")?;
-                    let tab = request.args["tabId"].as_str().ok_or("Missing chat tab")?;
-                    agent_workspace::validate_comment_scope(context, &source.to_string_lossy(), candidate, tab)?;
-                } else if matches!(command, "execute_antigravity_code" | "resume_antigravity_code") {
-                    return Err("This action is unavailable in Reviewer chats".into());
+                    | "execute_codex_code" | "resume_codex_code" | "reconnect_codex_session"
+                    | "execute_pi_code" | "resume_pi_code" | "execute_antigravity_code" | "resume_antigravity_code"
+                    | "compact_claude_session" | "compact_codex_session" | "compact_pi_session"
+                    | "prepare_agent_workspace" | "resume_agent_workspace" | "preview_agent_workspace"
+                    | "apply_agent_workspace" | "reconcile_agent_workspace" | "discard_agent_workspace"
+                    | "inspect_paused_workspace" | "set_agent_workspace_backup" | "agent_workspace_source_changed"
+                    | "list_agent_workspaces" | "list_shared_sessions" | "shared_session_metadata"
+                    | "load_shared_session" | "save_shared_session" | "set_shared_session_archived") {
+                    return Err("This action is unavailable in Reviewer mode".into());
                 }
                 Ok(())
             })();

@@ -75,7 +75,7 @@ impl Drop for ServiceProcess {
 }
 
 #[test]
-fn manual_checkpoints_and_ask_workspaces_use_the_registered_role_storage() {
+fn manual_checkpoints_use_the_registered_role_storage() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("paper");
     std::fs::create_dir(&source).unwrap();
@@ -119,13 +119,6 @@ fn manual_checkpoints_and_ask_workspaces_use_the_registered_role_storage() {
             assert_eq!(author_after["result"], author_initial["result"]);
         }
     }
-    let draft = service.request(14, "reviewer", "prepare_agent_workspace", json!({
-        "projectRoot": source, "tabId": "ask", "sharedSessionId": null,
-        "mode": "ask", "dirtyBuffers": [],
-    }));
-    let candidate = Path::new(draft["result"]["candidateRoot"].as_str().unwrap_or_else(|| panic!("{draft}")));
-    assert!(candidate.starts_with(reviewer_dir.join("agent-workspaces")), "{draft}");
-    assert!(candidate.join(".git").is_file());
     let runtime = Path::new(registered["result"]["dataDir"].as_str().unwrap());
     assert!(!runtime.join("project-registry.json").exists());
 }
@@ -394,111 +387,26 @@ fn reviewer_round_actions_persist_membership_and_carry_only_requested_data() {
 }
 
 #[test]
-fn registered_reviewers_require_scoped_workspaces_for_agent_execution() {
+fn registered_reviewers_reject_regular_chat_and_draft_commands() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("source");
     std::fs::create_dir(&source).unwrap();
-    std::fs::write(source.join("paper.pdf"), b"%PDF-1.7 sample").unwrap();
-    std::fs::write(source.join("notes.md"), "# Original\n").unwrap();
     let mut service = ServiceProcess::start(profile.path());
-    let registered = service.request(
-        1,
-        "reviewer",
-        "__register_reviewer_context",
-        json!({"projectRoot":source}),
-    );
+    let registered = service.request(1, "reviewer", "__register_reviewer_context",
+        json!({"projectRoot":source}));
     assert!(registered.get("result").is_some(), "{registered}");
-    for (index, (command, expected)) in [
-        ("execute_claude_code", "Missing source project"),
-        ("continue_claude_code", "Missing source project"),
-        ("resume_claude_code", "Missing source project"),
-        ("execute_codex_code", "Missing source project"),
-        ("resume_codex_code", "Missing source project"),
-        ("execute_pi_code", "Missing source project"),
-        ("resume_pi_code", "Missing source project"),
-        ("execute_antigravity_code", "unavailable in Reviewer chats"),
-        ("resume_antigravity_code", "unavailable in Reviewer chats"),
-        ("reconnect_codex_session", "Invalid argument tabId"),
-        ("compact_claude_session", "Invalid argument projectPath"),
-        ("compact_codex_session", "Invalid argument projectPath"),
-        ("compact_pi_session", "Invalid argument projectPath"),
-        ("apply_agent_workspace", "Invalid argument projectRoot"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let response = service.request(index as u64 + 2, "reviewer", command, json!({}));
-        assert!(
-            response["error"]
-                .as_str()
-                .is_some_and(|error| error.contains(expected)),
-            "{command}: {response}"
-        );
+    for (index, command) in [
+        "execute_claude_code", "continue_claude_code", "resume_claude_code",
+        "execute_codex_code", "resume_codex_code", "reconnect_codex_session",
+        "execute_pi_code", "resume_pi_code", "execute_antigravity_code", "resume_antigravity_code",
+        "compact_claude_session", "compact_codex_session", "compact_pi_session",
+        "prepare_agent_workspace", "resume_agent_workspace", "apply_agent_workspace",
+        "list_shared_sessions", "load_shared_session", "save_shared_session",
+    ].into_iter().enumerate() {
+        let response = service.request(index as u64 + 2, "reviewer", command,
+            json!({"projectRoot":source,"sourceProjectPath":source}));
+        assert_eq!(response["error"], "This action is unavailable in Reviewer mode", "{command}: {response}");
     }
-    let review = &registered["result"]["project"]["review"];
-    let selected = service.request(19, "reviewer", "set_review_files", json!({
-        "projectRoot":source,
-        "reviewId":review["id"],
-        "expectedRevision":review["revision"],
-        "files":["paper.pdf"],
-    }));
-    assert!(selected.get("result").is_some(), "{selected}");
-    let edit = service.request(
-        20,
-        "reviewer",
-        "prepare_agent_workspace",
-        json!({"projectRoot":source, "tabId":"tab", "mode":"edit", "dirtyBuffers":[]}),
-    );
-    let draft = &edit["result"];
-    assert_eq!(draft["mode"], "edit", "{edit}");
-    assert_eq!(draft["projectRole"], "reviewer", "{edit}");
-    let session_id = &draft["sessionId"];
-    let candidate = std::path::Path::new(draft["candidateRoot"].as_str().unwrap());
-    std::fs::write(candidate.join("notes.md"), "# Accepted\n").unwrap();
-    std::fs::write(candidate.join("paper.pdf"), b"%PDF-1.7 proposal").unwrap();
-    let fingerprint = service.request(22, "reviewer", "reviewer_freeform_fingerprints", json!({}));
-    assert_eq!(fingerprint["result"][0][0], "paper.pdf", "{fingerprint}");
-    assert_eq!(fingerprint["result"][0][1].as_str().unwrap().len(), 40);
-    let author = service.request(23, "author", "list_agent_workspaces", json!({"projectRoot":source}));
-    assert_eq!(author["result"], json!([]), "{author}");
-    let preview = service.request(24, "reviewer", "preview_agent_workspace", json!({"projectRoot":source,"sessionId":session_id}));
-    assert_eq!(preview["result"]["protectedPaths"], json!(["paper.pdf"]), "{preview}");
-    let decisions: Vec<_> = preview["result"]["changes"].as_array().unwrap().iter().map(|change| {
-        json!({"changeId":change["id"], "accept":change["filePath"] == "notes.md"})
-    }).collect();
-    assert_eq!(decisions.len(), 2, "{preview}");
-    let applied = service.request(25, "reviewer", "apply_agent_workspace", json!({"projectRoot":source, "sessionId":session_id, "decisions":decisions,"expectedSourceRevision":preview["result"]["sourceRevision"]}));
-    assert_eq!(applied["result"]["applied"], true, "{applied}");
-    assert_eq!(std::fs::read_to_string(source.join("notes.md")).unwrap(), "# Accepted\n");
-    assert_eq!(std::fs::read(source.join("paper.pdf")).unwrap(), b"%PDF-1.7 sample");
-    let foreign = service.request(
-        21,
-        "reviewer",
-        "execute_codex_code",
-        json!({"sourceProjectPath":profile.path()}),
-    );
-    assert_eq!(
-        foreign["error"],
-        "Chat storage requires the registered reviewer project"
-    );
-    // The context still supports ordinary reviewer-safe reads after denials.
-    let questions = service.request(50, "reviewer", "list_agent_questions", json!({}));
-    assert_eq!(questions["result"], json!([]), "{questions}");
-    let cancelled = service.request(
-        51,
-        "reviewer",
-        "reviewer_agent_cancel",
-        json!({"requestId":"no-active-turn"}),
-    );
-    assert!(cancelled.get("result").is_some(), "{cancelled}");
-    // After releasing the role, the generic dispatcher is restored. Missing
-    // arguments fail validation; no provider is launched by this assertion.
-    service.request(52, "reviewer", "__release_reviewer_context", json!({}));
-    let author = service.request(53, "reviewer", "resume_claude_code", json!({}));
-    assert!(author["error"]
-        .as_str()
-        .unwrap()
-        .contains("Invalid argument projectPath"));
 }
 
 #[test]
@@ -544,7 +452,7 @@ fn review_identity_and_pdf_survive_process_restart_and_window_conflicts() {
 }
 
 #[test]
-fn host_registered_context_keeps_sessions_separate_and_survives_restart() {
+fn host_registered_context_keeps_storage_separate_and_survives_restart() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("paper");
     std::fs::create_dir(&source).unwrap();
@@ -566,19 +474,6 @@ fn host_registered_context_keeps_sessions_separate_and_survives_restart() {
         .as_str()
         .unwrap()
         .contains("already registered"));
-    let save = |title: &str| json!({"projectPath": source, "sharedSessionId": "same-id", "title": title, "lastProvider": "claude", "providerSessionIds": {}, "messages": []});
-    for (id, window, title) in [
-        (3, "author", "Author discussion"),
-        (4, "reviewer", "Review discussion"),
-    ] {
-        let result = service.request(id, window, "save_shared_session", save(title));
-        assert!(result.get("result").is_some(), "{result}");
-    }
-    let root = json!({"projectPath": source, "reviewerProjectRoot": "spoofed-context"});
-    let author = service.request(5, "author", "list_shared_sessions", root.clone());
-    let reviewer = service.request(6, "reviewer", "list_shared_sessions", root.clone());
-    assert_eq!(author["result"][0]["title"], "Author discussion");
-    assert_eq!(reviewer["result"][0]["title"], "Review discussion");
     let author_storage = service.request(
         7,
         "author",
@@ -604,8 +499,6 @@ fn host_registered_context_keeps_sessions_separate_and_survives_restart() {
         json!({"projectRoot": source}),
     );
     assert_eq!(registered_again["result"], registered["result"]);
-    let restored = reopened.request(2, "reviewer", "list_shared_sessions", root);
-    assert_eq!(restored["result"][0]["title"], "Review discussion");
     let close = reopened.request(3, "reviewer", "__release_reviewer_context", json!({}));
     assert!(close.get("result").is_some());
 }

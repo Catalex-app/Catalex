@@ -261,11 +261,7 @@ pub fn preview_agent_workspace(
             ));
         }
     }
-    let mut preview = preview_workspace(&session_dir, session, &decisions.unwrap_or_default())?;
-    if app.reviewer_chat_storage.is_some() {
-        preview.protected_paths = crate::reviewer_project::registered_review_files(&app)?;
-    }
-    Ok(preview)
+    preview_workspace(&session_dir, session, &decisions.unwrap_or_default())
 }
 
 fn preview_workspace(
@@ -448,7 +444,7 @@ pub fn prepare_agent_workspace(
     )?;
     prepare_workspace_in_root(
         &storage.agent_workspaces_dir,
-        if app.reviewer_chat_storage.is_some() { project_storage::ProjectRole::Reviewer } else { project_storage::ProjectRole::Author },
+        project_storage::ProjectRole::Author,
         &project_root,
         &tab_id,
         shared_session_id,
