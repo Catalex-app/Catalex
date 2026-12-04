@@ -289,7 +289,7 @@ export function ReviewFilesDialog({
                 <SearchablePicker
                   label="Add file"
                   placeholder="Add file"
-                  inputClassName={boxClass}
+                  inputClassName={cn(boxClass, "[&+button]:inset-y-1")}
                   query={query}
                   onQueryChange={setQuery}
                   options={options}

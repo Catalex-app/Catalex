@@ -50,6 +50,32 @@ test("a new review adds and orders its files in one popup", async ({
   await add(page, "supplement.pdf");
   await add(page, "paper.pdf");
   await page.screenshot({ path: `${shots}/adding.png` });
+
+  // The hovered chevron must leave the keyboard outline visible behind it.
+  await dialog.getByRole("button", { name: "Remove paper.pdf" }).focus();
+  await page.keyboard.press("Tab");
+  const chevron = dialog.getByRole("button", { name: "Show Add file" });
+  await chevron.hover();
+  const { x, width } = (await chevron.boundingBox())!;
+  const picker = dialog.getByRole("combobox", { name: "Add file" });
+  expect(
+    await picker.evaluate(
+      (input, centerX) => {
+        const { top, bottom } = input.getBoundingClientRect();
+        const style = getComputedStyle(input);
+        const inset =
+          -parseFloat(style.outlineOffset) - parseFloat(style.outlineWidth) / 2;
+        return (
+          style.outlineStyle === "solid" &&
+          [top + inset, bottom - inset].every(
+            (y) => document.elementFromPoint(centerX, y) === input,
+          )
+        );
+      },
+      x + width / 2,
+    ),
+  ).toBe(true);
+
   await add(page, "proofs.pdf");
   expect(await reviewFiles(page)).toEqual([
     "supplement.pdf",
