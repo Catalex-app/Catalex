@@ -16,9 +16,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-const SIDEBAR_TREE_INDENT = 16;
-// Keeps an indented row's highlight clear of its tree guide.
-const SIDEBAR_GUIDE_GAP = 4;
+// 16px to the parent glyph plus 6px so a nested row's highlight clears the guide.
+const SIDEBAR_TREE_INDENT = 22;
 export const SIDEBAR_ROW_INSET = "px-[var(--sidebar-inset)]";
 // A centered 12px glyph leaves 4px on each side of a 20px hit area.
 export const SIDEBAR_ACTION_EDGE =
@@ -51,23 +50,20 @@ export function SidebarRow({
   // Keep the file-selection button and interactive status controls as siblings.
   const hasTrailing = trailing != null;
   const Comp = asChild || hasTrailing ? Slot.Root : "button";
-  const indent = depth && depth * SIDEBAR_TREE_INDENT + SIDEBAR_GUIDE_GAP;
+  const indent = depth * SIDEBAR_TREE_INDENT;
   return (
     <Comp
       type={asChild || hasTrailing ? undefined : type}
       aria-label={hasTrailing ? undefined : label}
       data-sidebar-row
       className={cn(
-        "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md menu-open:bg-sidebar-accent/50 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45 [&>.sidebar-action:last-child]:-mr-[var(--sidebar-action-overhang,4px)]",
+        "flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md menu-open:bg-sidebar-accent/50 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45 [&>.sidebar-action:last-child]:-mr-[var(--sidebar-action-overhang,4px)]",
         SIDEBAR_ROW_INSET,
         className,
       )}
       style={{
         marginInlineStart: indent || undefined,
         width: indent ? `calc(100% - ${indent}px)` : undefined,
-        paddingInlineStart: indent
-          ? `calc(var(--sidebar-inset) - ${SIDEBAR_GUIDE_GAP}px)`
-          : undefined,
         ...style,
       }}
       {...props}
@@ -78,7 +74,7 @@ export function SidebarRow({
             type={type}
             aria-label={label}
             disabled={props.disabled}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
           >
             {children}
           </button>

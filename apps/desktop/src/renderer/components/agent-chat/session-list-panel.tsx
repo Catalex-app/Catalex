@@ -494,7 +494,7 @@ export function SessionListPanel({
                             className={
                               controller
                                 ? cn("py-1.5", isCurrentSession && ROW_SELECTED)
-                                : `flex w-full min-w-0 items-center gap-2 py-2 text-left transition-transform duration-200 ${SIDEBAR_ROW_INSET}`
+                                : `flex w-full min-w-0 items-center gap-1.5 py-2 text-left transition-transform duration-200 ${SIDEBAR_ROW_INSET}`
                             }
                             onClick={() => void handleSelectSession(session)}
                             disabled={authorResolvingSession}
@@ -603,7 +603,7 @@ export function SessionListPanel({
                             >
                               <button
                                 type="button"
-                                className="flex w-full min-w-0 items-center gap-2 py-2 pr-10 pl-[var(--sidebar-inset)] text-left transition-transform duration-200"
+                                className="flex w-full min-w-0 items-center gap-1.5 py-2 pr-10 pl-[var(--sidebar-inset)] text-left transition-transform duration-200"
                                 style={{
                                   transform: isRestoreConfirmOpen
                                     ? `translateX(-${SESSION_CONFIRM_SHIFT}px)`
