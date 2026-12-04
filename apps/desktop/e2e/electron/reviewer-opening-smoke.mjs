@@ -1252,7 +1252,7 @@ try {
     .getByRole("button", { name: "supplement.pdf", exact: true })
     .click();
   assert.deepEqual(
-    (await rpc(reviewer, "desktop:reviewer:context")).project.review.files,
+    (await rpc(reviewer, "desktop:reviewer:context")).project.reviewFiles.paths,
     ["paper.pdf"],
   );
   await expect(
@@ -1285,8 +1285,8 @@ try {
   reviewer = await openReviewer(welcome);
   await paperVisible(reviewer);
   assert.deepEqual(
-    (await rpc(reviewer, "desktop:reviewer:context")).project.review,
-    firstContext.project.review,
+    (await rpc(reviewer, "desktop:reviewer:context")).project,
+    firstContext.project,
   );
   assert.deepEqual(await reviewComments(), pdfNotes);
   await reviewer
@@ -1338,8 +1338,8 @@ try {
   await paperVisible(reviewer);
   main = await newAuthorWindow(reviewer);
   assert.deepEqual(
-    (await rpc(reviewer, "desktop:reviewer:context")).project.review,
-    firstContext.project.review,
+    (await rpc(reviewer, "desktop:reviewer:context")).project,
+    firstContext.project,
   );
   await assert.rejects(
     rpc(reviewer, "list_shared_sessions", { projectPath: source }),
@@ -1552,15 +1552,12 @@ try {
     freshContext.project.review.id,
     firstContext.project.review.id,
   );
-  assert.equal(freshContext.project.review.mainPdf, null);
+  assert.deepEqual(freshContext.project.reviewFiles.paths, []);
   await app.close();
   app = null;
   reviewer = await openReviewer(await launch());
   const afterResetRestart = await rpc(reviewer, "desktop:reviewer:context");
-  assert.deepEqual(
-    afterResetRestart.project.review,
-    freshContext.project.review,
-  );
+  assert.deepEqual(afterResetRestart.project, freshContext.project);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: folder ownership across roles, role navigation, PDF annotations and source protection, Freeform editing, dirty state, autosave, isolated Cmd+S checkpoint, external conflict, project close and window quit saves, session isolation, and restart recovery.",

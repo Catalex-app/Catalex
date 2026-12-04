@@ -7,6 +7,189 @@ import type {
   ReviewWorkflow,
 } from "../src/renderer/lib/reviewer-workflow";
 
+test("switching and creating rounds keep the reader and Git mounted", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all&git=ready&multipage");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const manager = page.getByRole("dialog", { name: "Manage review rounds" });
+  const stage = (name: string) =>
+    page
+      .getByRole("navigation", { name: "Review steps" })
+      .getByRole("button", { name, exact: true });
+  const zoom = page.getByRole("textbox", { name: "Zoom percentage" });
+  const currentPage = button("Click to jump to page").locator(
+    "[data-pdf-page-current]",
+  );
+  const reader = page.getByTestId("pdf-scroll-container");
+  const git = page.locator("[data-workspace-header-git]");
+  await expect(reader).toBeVisible();
+  await expect(stage("Summary")).toHaveAttribute("aria-current", "step");
+  await zoom.fill("125%");
+  await zoom.press("Enter");
+  await expect(zoom).toHaveValue("125%");
+  await button("Page Down").click();
+  await expect(currentPage).toHaveText("2");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__reviewerRoundHarness!.gitStatusLoads()),
+    )
+    .toBeGreaterThan(0);
+  const originalReader = (await reader.elementHandle())!;
+  const originalGit = (await git.elementHandle())!;
+  const originalShell = (await page
+    .getByTestId("reviewer-project")
+    .elementHandle())!;
+  const scroll = await reader.evaluate((element) => element.scrollTop);
+  const gitLoads = await page.evaluate(() =>
+    window.__reviewerRoundHarness!.gitStatusLoads(),
+  );
+  const assertProject = async () => {
+    expect(await originalShell.evaluate((element) => element.isConnected)).toBe(
+      true,
+    );
+    expect(
+      await originalReader.evaluate((element) => element.isConnected),
+    ).toBe(true);
+    expect(await originalGit.evaluate((element) => element.isConnected)).toBe(
+      true,
+    );
+    await expect(page.getByText("Welcome", { exact: true })).toHaveCount(0);
+    await expect(currentPage).toHaveText("2");
+    await expect(zoom).toHaveValue("125%");
+    expect(await reader.evaluate((element) => element.scrollTop)).toBeCloseTo(
+      scroll,
+      0,
+    );
+    expect(
+      await page.evaluate(() =>
+        window.__reviewerRoundHarness!.gitStatusLoads(),
+      ),
+    ).toBe(gitLoads);
+  };
+  const selectRound = async (name: string) => {
+    await button("Review rounds").click();
+    await manager.getByRole("checkbox", { name, exact: true }).check();
+    await button("Open").click();
+  };
+
+  await page.evaluate(() => {
+    window.__reviewerRoundHarness!.failNextSwitch();
+    window.__reviewerRoundHarness!.setSwitchDelay(600);
+  });
+  await selectRound("Earlier round");
+  await button("Continue").click();
+  await expect(
+    page.getByText("Loading review…", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(button("Running...")).toBeDisabled();
+  await expect(page.getByText(/Fixture could not switch rounds/)).toBeVisible();
+  await button("Close").click();
+  await expect(stage("Summary")).toHaveAttribute("aria-current", "step");
+  await assertProject();
+
+  await page.evaluate(() => window.__reviewerRoundHarness!.setSwitchDelay(0));
+  await selectRound("Earlier round");
+  await button("Continue").click();
+  await expect(stage("Free Discussion")).toHaveAttribute(
+    "aria-current",
+    "step",
+  );
+  await expect(
+    page.getByRole("textbox", { name: "Review message" }),
+  ).toHaveValue("An earlier question about the evaluation.");
+  await assertProject();
+  await page.screenshot({
+    path: "../../output/worker-reports/524-b/round-switched.png",
+  });
+
+  const fileSwitcher = page.getByRole("combobox", { name: "Viewed file" });
+  await fileSwitcher.click();
+  await page.getByRole("option", { name: "Configure files" }).click();
+  const files = page.getByRole("dialog", { name: "Files to Review" });
+  await files.getByRole("combobox", { name: "Add file" }).click();
+  await page.getByRole("option", { name: "supplement.pdf" }).click();
+  await files.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(files).toBeHidden();
+  await selectRound("Initial review");
+  await button("Continue").click();
+  await expect(stage("Summary")).toHaveAttribute("aria-current", "step");
+  await fileSwitcher.click();
+  await expect(
+    page.getByRole("option", { name: /supplement.pdf/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await button("New review round").click();
+  await page
+    .getByRole("dialog", { name: "New review round" })
+    .getByLabel("Name")
+    .fill("New round");
+  await button("Create").click();
+  await expect(
+    page.getByRole("textbox", { name: "Review point" }),
+  ).toBeVisible();
+  await assertProject();
+  await fileSwitcher.click();
+  await expect(
+    page.getByRole("option", { name: /supplement.pdf/ }),
+  ).toBeVisible();
+});
+
+test("an outgoing assistant reply and citation cannot change the new round", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const nav = page.getByRole("navigation", { name: "Review steps" });
+  await nav
+    .getByRole("button", { name: "Free Discussion", exact: true })
+    .click();
+  const composer = page.getByRole("textbox", { name: "Review message" });
+  await composer.fill("Late outgoing question");
+  await page.evaluate(() => window.__reviewerRoundHarness!.holdNextReply());
+  await composer.press("Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__reviewerRoundHarness!.isHoldingReply()),
+    )
+    .toBe(true);
+  const oldRound = await page.evaluate(
+    () => window.__reviewerHarness!.load().reviewId,
+  );
+  await page
+    .getByRole("button", { name: "Review rounds", exact: true })
+    .click();
+  await page.getByRole("checkbox", { name: "Earlier round" }).check();
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(composer).toHaveValue(
+    "An earlier question about the evaluation.",
+  );
+  await page.evaluate((reviewId) => {
+    window.dispatchEvent(
+      new CustomEvent("catalex:reviewer-reference", {
+        detail: {
+          reviewId,
+          file: "paper.pdf",
+          page: 1,
+          quote: "Your abstract here.",
+        },
+      }),
+    );
+  }, oldRound);
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__reviewerRoundHarness!.isHoldingReply()),
+    )
+    .toBe(false);
+  await expect(composer).toHaveValue(
+    "An earlier question about the evaluation.",
+  );
+  await expect(page.getByText(/method across several datasets/)).toHaveCount(0);
+  await expect(page.locator("[data-pdf-reference-highlight]")).toHaveCount(0);
+});
+
 for (const theme of ["light", "dark"]) {
   test(`Free Discussion works before Summary in ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -240,12 +423,9 @@ for (const theme of ["light", "dark"]) {
     await shot("header");
     await button("New review round").click();
     const create = dialog("New review round");
-    const files = create.getByRole("checkbox", {
-      name: "Reviewed files",
-    });
     const scales = create.getByRole("checkbox", { name: "Scales" });
     await expect(create.getByText("Carry over", { exact: true })).toBeVisible();
-    await expect(files).toBeChecked();
+    await expect(create.getByRole("checkbox")).toHaveCount(1);
     await expect(scales).toBeChecked();
     await shot("new-round");
     await create.getByLabel("Name").fill("Carry over");
@@ -289,12 +469,11 @@ for (const theme of ["light", "dark"]) {
 
     await button("New review round").click();
     await create.getByLabel("Name").fill("Empty round");
-    await files.uncheck();
     await scales.uncheck();
     await button("Create").click();
-    const chooser = dialog("Files to Review");
-    await expect(chooser).toBeVisible();
-    await chooser.getByRole("button", { name: "Close" }).click();
+    await expect(create).toBeHidden();
+    await expect(dialog("Files to Review")).toBeHidden();
+    await expect(renderedPage).toBeVisible();
     await button("Review rounds").click();
     await manager.getByRole("checkbox", { name: "Initial review" }).check();
     await button("Open").click();
@@ -315,7 +494,7 @@ for (const theme of ["light", "dark"]) {
     await button("Delete").click();
     await button("Continue").click();
     await button("Delete rounds").click();
-    await expect(manager.getByRole("checkbox")).toHaveCount(1);
+    await expect(manager.getByRole("checkbox")).toHaveCount(2);
     await expect(
       manager.getByText("Initial review", { exact: true }),
     ).toBeVisible();

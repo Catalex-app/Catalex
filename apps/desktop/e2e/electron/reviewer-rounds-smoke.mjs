@@ -44,9 +44,10 @@ const button = (name) => page.getByRole("button", { name, exact: true });
 const dialog = (name) => page.getByRole("dialog", { name, exact: true });
 const manager = () => dialog("Manage review rounds");
 const row = (name) => manager().getByRole("checkbox", { name, exact: true });
-const workflow = () => rpc("reviewer_workflow_load");
-const review = async () =>
-  (await rpc("desktop:reviewer:context")).project.review;
+const workflow = async () =>
+  rpc("reviewer_workflow_load", { expectedReviewId: (await review()).id });
+const project = async () => (await rpc("desktop:reviewer:context")).project;
+const review = async () => (await project()).review;
 const waitForRound = async (name) => {
   await expect(page.getByTestId("reviewer-project")).toBeVisible();
   await expect
@@ -82,7 +83,6 @@ async function create(name, carry) {
   const form = dialog("New review round");
   await form.getByLabel("Name").fill(name);
   if (!carry) {
-    await form.getByRole("checkbox", { name: "Reviewed files" }).uncheck();
     await form.getByRole("checkbox", { name: "Scales" }).uncheck();
   }
   await button("Create").click();
@@ -159,6 +159,7 @@ try {
   const first = await review();
   const update = async (action) =>
     rpc("reviewer_workflow_update", {
+      expectedReviewId: (await review()).id,
       expectedRevision: (await workflow()).revision,
       action,
     });
@@ -201,8 +202,12 @@ try {
   const original = await update({ type: "view", step: "review" });
   const snapshotId = await saveSharedData();
 
+  const reader = await page
+    .locator("[data-workspace-column=preview]")
+    .elementHandle();
   await create("Carried", true);
-  assert.deepEqual((await review()).files, ["paper.pdf"]);
+  assert.deepEqual((await project()).reviewFiles.paths, ["paper.pdf"]);
+  assert.ok(await reader.evaluate((element) => element.isConnected));
   const carried = await workflow();
   assert.deepEqual(carried.dimensions, [customScale]);
   assert.equal(carried.viewingStep, "summary");
@@ -246,9 +251,7 @@ try {
   await button("Close").click();
 
   await create("Empty", false);
-  assert.deepEqual((await review()).files, []);
-  await expect(chooser()).toBeVisible();
-  await chooser().getByRole("button", { name: "Save", exact: true }).click();
+  assert.deepEqual((await project()).reviewFiles.paths, ["paper.pdf"]);
   await expect(chooser()).toBeHidden();
   const empty = await workflow();
   assert.deepEqual(

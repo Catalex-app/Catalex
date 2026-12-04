@@ -60,6 +60,7 @@ import { GlobalAgentPreferences } from "./agent-preferences";
 
 interface ReviewerWindowContext {
   projectRoot: string;
+  projectDataDir: string;
   project: {
     id: string;
     role: "reviewer";
@@ -67,9 +68,10 @@ interface ReviewerWindowContext {
       id: string;
       version: 1;
       reviewerProjectId: string;
+    };
+    reviewFiles: {
       revision: number;
-      mainPdf: string | null;
-      files: string[];
+      paths: string[];
     };
   };
   dataDir: string;
@@ -82,6 +84,7 @@ const reviewerContexts = new Map<number, { id: string }>();
 const switchingWindows = new Set<number>();
 const openingReviewers = new Map<string, Promise<string>>();
 const closingReviewers = new Map<string, Promise<void>>();
+const switchingReviewerRounds = new Set<string>();
 
 const exec = promisify(execFile);
 const releaseUpdates = new ReleaseUpdates(
@@ -385,7 +388,9 @@ function configureWindowOpening(win: BrowserWindow, ownerId: string) {
     const url = new URL(value);
     const origin = new URL(developmentUrl ?? `${APP_PROTOCOL}://app`);
     const token = url.searchParams.get("panel-window");
+    const reviewerId = reviewerContexts.get(win.id)?.id;
     return !panelOwners.has(win.id) &&
+      !(reviewerId && switchingReviewerRounds.has(reviewerId)) &&
       url.origin === origin.origin &&
       url.protocol === origin.protocol &&
       url.host === origin.host &&
@@ -831,14 +836,51 @@ async function hostCommand(
     case "desktop:reviewer:leave":
       await leaveReviewer(win);
       return { result: null };
+    case "desktop:reviewer:switch-round": {
+      if (!reviewer || reviewerContexts.get(win.id)?.id !== senderId)
+        throw new Error("Switch rounds from the Reviewer project window.");
+      if (
+        switchingReviewerRounds.has(senderId) ||
+        closingReviewers.has(senderId)
+      )
+        throw new Error("The review round is already switching or closing.");
+      switchingReviewerRounds.add(senderId);
+      try {
+        const reply = await service.request(
+          senderId,
+          "__switch_reviewer_round",
+          {
+            expectedReviewId: args.expectedReviewId,
+            action: args.action,
+          },
+        );
+        if ("error" in reply) return reply;
+        const next = reply.result as ReviewerWindowContext;
+        reviewerWindows.set(senderId, next);
+        for (const child of windows.values()) {
+          if (
+            panelOwners.get(child.id)?.reviewerId === senderId &&
+            !child.isDestroyed()
+          )
+            child.destroy();
+        }
+        return { result: next.project };
+      } finally {
+        switchingReviewerRounds.delete(senderId);
+      }
+    }
     case "desktop:reviewer:export": {
       if (!reviewer) throw new Error("This is not a reviewer workspace.");
       if (args.kind !== "review" && args.kind !== "trace")
         throw new Error("Choose Full Review or Trace to export.");
-      const id = args.roundId ?? reviewer.project.review.id;
       const loaded = await service.request(senderId, "reviewer_rounds", {
         projectRoot: reviewer.projectRoot,
-        action: { type: "export", id, trace: args.kind === "trace" },
+        expectedReviewId: args.expectedReviewId,
+        action: {
+          type: "export",
+          id: args.roundId ?? args.expectedReviewId,
+          trace: args.kind === "trace",
+        },
       });
       if ("error" in loaded) return loaded;
       const [filename, markdown] = loaded.result as [string, string];
@@ -1636,7 +1678,8 @@ async function start() {
         if (
           (!event.windowId || event.windowId === id) &&
           (!event.storageContext ||
-            event.storageContext === (reviewerWindows.get(id)?.dataDir ?? data))
+            event.storageContext ===
+              (reviewerWindows.get(id)?.projectDataDir ?? data))
         )
           send(win, event.event, event.payload);
       }

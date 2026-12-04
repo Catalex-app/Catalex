@@ -287,15 +287,17 @@ export function reviewStageStatus(
   return point.done ? "done" : "inProgress";
 }
 
-export const loadReviewWorkflow = () =>
-  invoke<ReviewWorkflow>("reviewer_workflow_load");
+export const loadReviewWorkflow = (expectedReviewId: string) =>
+  invoke<ReviewWorkflow>("reviewer_workflow_load", { expectedReviewId });
 export const updateReviewWorkflow = (
   expectedRevision: number,
   action: ReviewAction,
+  expectedReviewId: string,
 ) =>
   invoke<ReviewWorkflow>("reviewer_workflow_update", {
     expectedRevision,
     action,
+    expectedReviewId,
   });
 
 // The normal project exit gate waits for the mounted review controller too.

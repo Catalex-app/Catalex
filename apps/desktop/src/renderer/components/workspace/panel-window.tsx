@@ -3,6 +3,7 @@ import { ErrorFallback } from "@/components/error-fallback";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useEffect, useSyncExternalStore } from "react";
 import { ReviewerWorkflowPanel } from "../reviewer-workflow";
+import { ReferenceLinks } from "../agent-chat/markdown-renderer";
 import { REVIEW_PAGES } from "@/lib/reviewer-workflow";
 import { ArrowUpRightIcon, MessagesSquareIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -207,7 +208,9 @@ function PanelContent() {
       <div className="min-h-0 flex-1 px-2 pb-2">
         {session.reviewer ? (
           session.kind === "reviewer-review" && reviewer ? (
-            <ReviewerWorkflowPanel controller={reviewer.workflow} />
+            <ReferenceLinks reviewId={session.fileId}>
+              <ReviewerWorkflowPanel controller={reviewer.workflow} />
+            </ReferenceLinks>
           ) : (
             <WorkspacePanel
               className="h-full"

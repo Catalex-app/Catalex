@@ -172,6 +172,7 @@ function useReferenceLink(responseKey: string, reference: NumberedReference) {
       const selection = { key };
       const detail: ReviewerReferenceRequest = {
         ...reference,
+        reviewId: links?.reviewId,
         onMarkChange: (shown) =>
           setLink?.("active", (current) =>
             shown ? selection : current === selection ? undefined : current,

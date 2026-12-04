@@ -11,27 +11,31 @@ export interface ReviewRound {
 
 export type ReviewRoundAction =
   | { type: "list" }
-  | { type: "create"; name: string; carryFiles: boolean; carryScales: boolean }
-  | { type: "open"; id: string }
   | { type: "rename"; id: string; name: string }
   | { type: "delete"; ids: string[] };
+
+export type ReviewRoundSwitch =
+  | { type: "create"; name: string; carryScales: boolean }
+  | { type: "open"; id: string };
 
 /** Review identity is independent of its source folder and selected files. */
 export interface ReviewRecord {
   version: 1;
   id: string;
   reviewerProjectId: string;
+}
+
+interface ReviewFiles {
   revision: number;
-  /** The first of `files`; null until the reviewer chooses them. */
-  mainPdf: string | null;
-  /** Ordered project-relative PDFs under review. */
-  files: string[];
+  /** Ordered project-relative PDFs. The first is the main paper. */
+  paths: string[];
 }
 
 export interface ReviewerProject {
   id: string;
   role: "reviewer";
   review: ReviewRecord;
+  reviewFiles: ReviewFiles;
 }
 
 export function openReviewerProject(projectRoot: string) {
@@ -41,13 +45,13 @@ export function openReviewerProject(projectRoot: string) {
 /** Replaces the files under review; the first becomes the main paper. */
 export function setReviewFiles(
   projectRoot: string,
-  review: ReviewRecord,
+  project: ReviewerProject,
   files: string[],
 ) {
-  return invoke<ReviewRecord>("set_review_files", {
+  return invoke<ReviewFiles>("set_review_files", {
     projectRoot,
-    reviewId: review.id,
-    expectedRevision: review.revision,
+    projectId: project.id,
+    expectedRevision: project.reviewFiles.revision,
     files,
   });
 }

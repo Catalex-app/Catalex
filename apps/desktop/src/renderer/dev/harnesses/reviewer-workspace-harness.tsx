@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
+import { Toaster } from "@/components/ui/sonner";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
@@ -7,6 +8,7 @@ import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 import type {
   ReviewerProject,
   ReviewRoundAction,
+  ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
 import type { ConflictFile } from "@/lib/git-conflicts";
 import type { ReviewAction } from "@/lib/reviewer-workflow";
@@ -16,6 +18,13 @@ import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
 declare global {
   interface Window {
     __reviewerHarness?: ReturnType<typeof createReviewerWorkflowFixture>;
+    __reviewerRoundHarness?: {
+      failNextSwitch: () => void;
+      setSwitchDelay: (ms: number) => void;
+      holdNextReply: () => void;
+      isHoldingReply: () => boolean;
+      gitStatusLoads: () => number;
+    };
   }
 }
 
@@ -24,16 +33,14 @@ const PROJECT_ROOT = "/tmp/reviewer-workspace-harness";
 /** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
 export function ReviewerWorkspaceHarness() {
   const [ready, setReady] = useState(false);
-  const [mount, setMount] = useState(0);
   useEffect(() => {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;
     const previousInvoke = harness.invoke;
-    const fixture = createReviewerWorkflowFixture({
-      demo: new URLSearchParams(window.location.search).get("demo") === "all",
-    });
-    window.__reviewerHarness = fixture;
     const query = new URLSearchParams(window.location.search);
+    const demo = query.get("demo") === "all";
+    const fixture = createReviewerWorkflowFixture({ demo });
+    window.__reviewerHarness = fixture;
     // `?many` reviews thirty long-named files, to check lists that overflow.
     const many = query.has("many")
       ? Array.from(
@@ -50,13 +57,31 @@ export function ReviewerWorkspaceHarness() {
         id: reviewId,
         version: 1,
         reviewerProjectId,
+      },
+      reviewFiles: {
         revision: 0,
-        ...(query.has("choose")
-          ? { mainPdf: null, files: [] }
-          : { mainPdf: "paper.pdf", files: ["paper.pdf", ...many] }),
+        paths: query.has("choose") ? [] : ["paper.pdf", ...many],
       },
     };
-    const rounds = createReviewerRoundsFixture(project, fixture);
+    const rounds = createReviewerRoundsFixture(project, fixture, demo);
+    let failSwitch = false;
+    let switchDelay = 0;
+    let holdReply = false;
+    let releaseReply: (() => void) | undefined;
+    let gitStatusLoads = 0;
+    window.__reviewerRoundHarness = {
+      failNextSwitch: () => {
+        failSwitch = true;
+      },
+      setSwitchDelay: (ms) => {
+        switchDelay = ms;
+      },
+      holdNextReply: () => {
+        holdReply = true;
+      },
+      isHoldingReply: () => !!releaseReply,
+      gitStatusLoads: () => gitStatusLoads,
+    };
     const git = query.get("git");
     const operation = query.has("rebase") ? "rebase" : "merge";
     let operationActive = git === "conflict";
@@ -86,13 +111,24 @@ export function ReviewerWorkspaceHarness() {
     let acceptedIncomingPaper = false;
     const pdfBytes = async (path: string) => {
       const example =
-        acceptedIncomingPaper && path === `${PROJECT_ROOT}/paper.pdf`
+        (acceptedIncomingPaper || query.has("multipage")) &&
+        path === `${PROJECT_ROOT}/paper.pdf`
           ? "book-standard"
           : "paper-standard";
       const response = await fetch(`/examples/${example}/main.pdf`);
       return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
+      if (command === "git_panel_status") gitStatusLoads++;
+      const expectedReviewId = (
+        args as { expectedReviewId?: string } | undefined
+      )?.expectedReviewId;
+      if (
+        (command.startsWith("reviewer_") ||
+          command === "desktop:reviewer:export") &&
+        expectedReviewId !== project.review.id
+      )
+        throw new Error("The active review round has changed");
       const gitArgs = args as {
         filePath?: string;
         expectedVersion?: string;
@@ -237,10 +273,24 @@ export function ReviewerWorkspaceHarness() {
         };
         return fixture.update(expectedRevision, action);
       }
-      if (command === "reviewer_agent_start")
-        return fixture.agent(args as Parameters<typeof fixture.agent>[0]);
-      if (command === "reviewer_agent_cancel")
-        return fixture.cancel((args as { requestId: string }).requestId);
+      if (command === "reviewer_agent_start") {
+        const reply = await fixture.agent(
+          args as Parameters<typeof fixture.agent>[0],
+        );
+        if (holdReply) {
+          holdReply = false;
+          await new Promise<void>((resolve) => {
+            releaseReply = resolve;
+          });
+          releaseReply = undefined;
+        }
+        return reply;
+      }
+      if (command === "reviewer_agent_cancel") {
+        fixture.cancel((args as { requestId: string }).requestId);
+        releaseReply?.();
+        return;
+      }
       if (command === "desktop:reviewer:export") {
         const { kind, roundId } = args as {
           kind: "review" | "trace";
@@ -249,19 +299,30 @@ export function ReviewerWorkspaceHarness() {
         return roundId ? rounds.export(roundId, kind) : fixture.export(kind);
       }
       if (command === "desktop:reviewer:context")
-        return { projectRoot: PROJECT_ROOT, project };
+        return { projectRoot: PROJECT_ROOT, project: structuredClone(project) };
+      if (command === "desktop:reviewer:switch-round") {
+        if (switchDelay)
+          await new Promise((resolve) => setTimeout(resolve, switchDelay));
+        if (failSwitch) {
+          failSwitch = false;
+          throw new Error("Fixture could not switch rounds.");
+        }
+        const { action, expectedReviewId } = args as {
+          action: ReviewRoundSwitch;
+          expectedReviewId: string;
+        };
+        return rounds.switchRound(action, expectedReviewId);
+      }
       if (command === "reviewer_rounds")
         return rounds.run((args as { action: ReviewRoundAction }).action);
       if (command === "set_review_files") {
         const { files } = args as { files: string[] };
-        project.review = {
-          ...project.review,
-          mainPdf: files[0],
-          files,
-          revision: project.review.revision + 1,
+        project.reviewFiles = {
+          paths: files,
+          revision: project.reviewFiles.revision + 1,
         };
         fixture.setMainPdf(files[0]);
-        return project.review;
+        return structuredClone(project.reviewFiles);
       }
       if (command === "plugin:fs|exists") {
         const { path } = args as { path: string };
@@ -313,15 +374,9 @@ export function ReviewerWorkspaceHarness() {
   }, []);
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+      <Toaster />
       <div className="h-screen w-screen">
-        {ready ? (
-          <ReviewerProjectScreen
-            key={mount}
-            reopenProject={async () => setMount((value) => value + 1)}
-          />
-        ) : (
-          <div className="p-6">Welcome</div>
-        )}
+        {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}
       </div>
     </ThemeProvider>
   );

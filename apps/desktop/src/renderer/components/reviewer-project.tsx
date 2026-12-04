@@ -41,7 +41,8 @@ import {
   getCommentDraft,
   setCommentDraft,
 } from "@/components/workspace/editor/comment-draft-history";
-import { createStore } from "zustand";
+import { createStore, useStore } from "zustand";
+import { createPortal } from "react-dom";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { openReviewerPanelWindow } from "@/lib/panel-windows";
 import type {
@@ -56,6 +57,7 @@ import {
   useRef,
   useState,
   memo,
+  type ComponentProps,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -75,7 +77,11 @@ import { invoke } from "@/lib/desktop/core";
 import { ReviewerRounds } from "./reviewer-rounds";
 import { listen } from "@/lib/desktop/event";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
-import { setReviewFiles, type ReviewerProject } from "@/lib/reviewer-project";
+import {
+  setReviewFiles,
+  type ReviewerProject,
+  type ReviewRoundSwitch,
+} from "@/lib/reviewer-project";
 import { ReviewFilesDialog } from "@/components/review-files-dialog";
 import { useDocumentStore } from "@/stores/document-store";
 import { createFileListSelector } from "@/lib/file-selectors";
@@ -97,7 +103,10 @@ import {
   remapCommentPath,
   type CommentPathChange,
 } from "@/components/workspace/editor/comment-paths";
-import { useReviewerWorkflow } from "@/hooks/use-reviewer-workflow";
+import {
+  useReviewerWorkflow,
+  type ReviewerWorkflowController,
+} from "@/hooks/use-reviewer-workflow";
 import {
   ReviewerWorkflowNavigation,
   ReviewerWorkflowPanel,
@@ -164,12 +173,9 @@ interface ReviewerContext {
 export function ReviewerProjectScreen({
   reviewNavigation,
   discussion,
-  reopenProject = (root) =>
-    useDocumentStore.getState().openProject(root, "reviewer"),
 }: {
   reviewNavigation?: ReactNode;
   discussion?: ReactNode;
-  reopenProject?: (root: string) => Promise<void>;
 } = {}) {
   const [workspaceMode, setWorkspaceMode] =
     useState<ReviewerWorkspaceMode>("guided");
@@ -181,11 +187,11 @@ export function ReviewerProjectScreen({
   const [drawerHeight, setDrawerHeight] = useState<number>();
   const [context, setContext] = useState<ReviewerContext | null>(null);
   const [readingFile, setReadingFile] = useState<string | null>(null);
-  const reviewPaths = context?.project.review.files ?? noReviewPaths;
+  const reviewPaths = context?.project.reviewFiles.paths ?? noReviewPaths;
   const viewing =
     readingFile && reviewPaths.includes(readingFile)
       ? readingFile
-      : (context?.project.review.mainPdf ?? "");
+      : (reviewPaths[0] ?? "");
   const [contentView, setContentView] = useState<ReviewerContentView>("split");
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [loadedPdf, setLoadedPdf] = useState<{
@@ -370,7 +376,14 @@ export function ReviewerProjectScreen({
       writeEntry?.id ?? "",
       useDocumentStore.getState().setActiveFile,
     );
-  const mainPdf = context?.project.review.mainPdf;
+  const mainPdf = reviewPaths[0];
+  const activeReviewId = useRef<string>(undefined);
+  const pendingRoundSwitch = useRef(false);
+  const [switchingRound, setSwitchingRound] = useState(false);
+  const [cardsTarget, setCardsTarget] = useState<HTMLDivElement | null>(null);
+  const [headerTarget, setHeaderTarget] = useState<HTMLDivElement | null>(null);
+  const [navigationTarget, setNavigationTarget] =
+    useState<HTMLDivElement | null>(null);
   const commentScope =
     projectId && sourceRoot
       ? reviewerProjectCommentScope(sourceRoot, projectId)
@@ -482,6 +495,8 @@ export function ReviewerProjectScreen({
       y?: number,
       reference?: ReviewerReferenceRequest,
     ) => {
+      if (pendingRoundSwitch.current || activeReviewId.current !== reviewId)
+        return;
       if (
         !files.some((item) => item.relativePath === file && item.type === "pdf")
       ) {
@@ -501,35 +516,55 @@ export function ReviewerProjectScreen({
         id: ++navigationId.current,
       });
     },
-    [files, reviewPaths],
+    [files, reviewId, reviewPaths],
   );
   useEffect(() => {
     const showReference = (event: Event) => {
       const reference = (event as CustomEvent<ReviewerReferenceRequest>).detail;
-      revealPaper(reference.file, reference.page, undefined, reference);
+      if (reference.reviewId && reference.reviewId === activeReviewId.current)
+        revealPaper(reference.file, reference.page, undefined, reference);
     };
     window.addEventListener(REVIEWER_REFERENCE_EVENT, showReference);
     return () =>
       window.removeEventListener(REVIEWER_REFERENCE_EVENT, showReference);
   }, [revealPaper]);
-  const workflow = useReviewerWorkflow(
-    sourceRoot,
-    mainPdf,
-    context?.project.review.files,
-    !freeform,
-    revealPaper,
+  const [panelState] = useState(() =>
+    createStore<ReviewerPanelSnapshot | null>(() => null),
   );
-  const guidedState = workflow.workflow;
-  const stage = guidedState?.viewingStep;
-  const guidedHasChat =
-    !freeform &&
-    guidedState &&
-    stage &&
-    (stage === "freeDiscussion"
+  const paperPanel = useRef<ReviewerPanelSnapshot["paper"]>(null);
+  const publishController = useCallback(
+    (workflow: ReviewerWorkflowController | null) => {
+      panelState.setState(
+        workflow
+          ? {
+              paper: paperPanel.current,
+              workflow,
+              flush: flushReviewerWorkflowWrites,
+              commentDrafts: { getCommentDraft, setCommentDraft },
+            }
+          : null,
+        true,
+      );
+    },
+    [panelState],
+  );
+  const guidedHasChat = useStore(panelState, (state) => {
+    const workflow = state?.workflow.workflow;
+    if (!workflow || freeform || switchingRound) return false;
+    const stage = workflow.viewingStep;
+    return stage === "freeDiscussion"
       ? reviewPaths.includes(viewing)
-      : isTextStage(stage) &&
-        reviewStageStatus(guidedState, stage) !== "locked");
-  const { addPaperContext } = workflow;
+      : isTextStage(stage) && reviewStageStatus(workflow, stage) !== "locked";
+  });
+  const addPaperContext = useCallback<
+    ReviewerWorkflowController["addPaperContext"]
+  >(
+    (file, selection) => {
+      if (!pendingRoundSwitch.current && activeReviewId.current === reviewId)
+        panelState.getState()?.workflow.addPaperContext(file, selection);
+    },
+    [panelState, reviewId],
+  );
   const reviewerPdf = useMemo<ReviewerPdfControls>(
     () => ({
       projectId,
@@ -566,35 +601,21 @@ export function ReviewerProjectScreen({
       : sourceNavigation?.file === viewing
         ? sourceNavigation
         : undefined;
-  const [panelState] = useState(() =>
-    createStore<ReviewerPanelSnapshot | null>(() => null),
-  );
   const [expandedPanel, setExpandedPanel] = useState<
     ReviewerPanelKind | "editor" | null
   >(null);
   useLayoutEffect(() => {
-    if (reviewId)
-      panelState.setState(
-        {
-          paper: pdf
-            ? {
-                source: pdf,
-                filePath: viewing,
-                controls: reviewerPdf,
-                navigation: pdfNavigation,
-              }
-            : null,
-          workflow,
-          flush: flushReviewerWorkflowWrites,
-          commentDrafts: { getCommentDraft, setCommentDraft },
-        },
-        true,
-      );
-  });
-  useLayoutEffect(
-    () => () => panelState.setState(null, true),
-    [panelState, reviewId],
-  );
+    const paper = pdf
+      ? {
+          source: pdf,
+          filePath: viewing,
+          controls: reviewerPdf,
+          navigation: pdfNavigation,
+        }
+      : null;
+    paperPanel.current = paper;
+    panelState.setState((current) => current && { ...current, paper }, true);
+  }, [panelState, pdf, viewing, reviewerPdf, pdfNavigation]);
   const expandPanel = (
     kind: NonNullable<typeof expandedPanel>,
     label: string,
@@ -610,6 +631,7 @@ export function ReviewerProjectScreen({
     onPopOut:
       context &&
       reviewId &&
+      !switchingRound &&
       (window.catalex || (import.meta.env.DEV && browserHarness()))
         ? () => {
             openReviewerPanelWindow(
@@ -754,7 +776,7 @@ export function ReviewerProjectScreen({
       );
       const path = savedEntry?.relativePath;
       setReadingFile(
-        path && next.project.review.files.includes(path) ? path : null,
+        path && next.project.reviewFiles.paths.includes(path) ? path : null,
       );
       const savedView = localStorage.getItem(
         `catalex-reviewer-content-view:${next.project.id}`,
@@ -762,9 +784,10 @@ export function ReviewerProjectScreen({
       setContentView(
         savedView === "paper" || savedView === "review" ? savedView : "split",
       );
+      activeReviewId.current = next.project.review.id;
       setContext(next);
-      // A new review starts by choosing what to review.
-      setFilesDialogOpen(next.project.review.files.length === 0);
+      // A new Reviewer project starts by choosing what to review.
+      setFilesDialogOpen(next.project.reviewFiles.paths.length === 0);
       setWorkspaceMode(
         localStorage.getItem(
           `catalex-reviewer-workspace:${next.project.id}`,
@@ -897,28 +920,54 @@ export function ReviewerProjectScreen({
   );
   const saveReviewFiles = async (paths: string[]) => {
     if (!context) return;
-    const review = await setReviewFiles(
+    const reviewFiles = await setReviewFiles(
       context.projectRoot,
-      context.project.review,
+      context.project,
       paths,
     );
-    setContext({ ...context, project: { ...context.project, review } });
+    setContext(
+      (current) =>
+        current && { ...current, project: { ...current.project, reviewFiles } },
+    );
     // Show the main paper after the first choice, or when the viewed file
     // left the review.
     if (
       !reviewPaths.length ||
-      (reviewPaths.includes(viewing) && !review.files.includes(viewing))
+      (reviewPaths.includes(viewing) && !reviewFiles.paths.includes(viewing))
     ) {
       setReadingFile(null);
       setContentView((view) => (view === "review" ? "split" : view));
     }
   };
-  const reviewFilesBusy = busy || !!workflow.running || !!workflow.acting;
-  const fileSaveBusy = useDocumentStore(
-    (state) =>
-      state.isSaving || state.hasPendingFileSave || state.isApplyingAgentDraft,
+  const workflowBusy = useStore(panelState, (state) =>
+    Boolean(state?.workflow.running || state?.workflow.acting),
   );
-  const roundsBusy = busy || !!workflow.running || fileSaveBusy;
+  const reviewFilesBusy = busy || switchingRound || workflowBusy;
+  const switchRound = async (action: ReviewRoundSwitch) => {
+    if (!context || pendingRoundSwitch.current) return;
+    pendingRoundSwitch.current = true;
+    setSwitchingRound(true);
+    const outgoing = panelState.getState()?.workflow;
+    try {
+      await outgoing?.flushForSwitch();
+      const project = await invoke<ReviewerProject>(
+        "desktop:reviewer:switch-round",
+        {
+          action,
+          expectedReviewId: context.project.review.id,
+        },
+      );
+      activeReviewId.current = project.review.id;
+      setSourceNavigation(undefined);
+      setContext({ projectRoot: context.projectRoot, project });
+    } catch (error) {
+      await outgoing?.resumeAfterFailedSwitch();
+      throw error;
+    } finally {
+      pendingRoundSwitch.current = false;
+      setSwitchingRound(false);
+    }
+  };
   const showRead = contentView !== "review";
   const showReview = contentView !== "paper";
   const showEditor = showReview && freeform;
@@ -1231,7 +1280,7 @@ export function ReviewerProjectScreen({
     />
   );
 
-  const renderWorkspace = (cards: ReactNode, reviewHeader: ReactNode) => {
+  const renderWorkspace = () => {
     return (
       <main
         className="flex h-full flex-col pr-3 pl-2"
@@ -1255,7 +1304,7 @@ export function ReviewerProjectScreen({
           >
             <ProjectHomeButton
               onClick={() => void closeProject()}
-              disabled={busy}
+              disabled={busy || switchingRound}
             />
           </div>
           {headerLayout.tracks.map(({ left, width }, index) => {
@@ -1284,7 +1333,10 @@ export function ReviewerProjectScreen({
                 {index === 2 ? (
                   <div className="flex min-w-0 max-w-full items-center">
                     {conflictFileSwitcher}
-                    {reviewHeader}
+                    <div
+                      ref={setHeaderTarget}
+                      className="flex min-w-0 max-w-full items-center"
+                    />
                   </div>
                 ) : !read && conflictFileSwitcher ? (
                   conflictFileSwitcher
@@ -1481,7 +1533,7 @@ export function ReviewerProjectScreen({
                       </div>
                     )}
                     {(!freeform || modeMotion === "panels") && (
-                      <div className="min-h-0 flex-1">{cards}</div>
+                      <div className="min-h-0 flex-1" ref={setCardsTarget} />
                     )}
                   </div>
                 </Panel>
@@ -1527,19 +1579,23 @@ export function ReviewerProjectScreen({
                     title="Review"
                     icon={<ListIcon className="size-3.5" />}
                     actions={
-                      sourceRoot && (
+                      sourceRoot &&
+                      reviewId && (
                         <ReviewerRounds
                           root={sourceRoot}
-                          busy={roundsBusy}
-                          reopen={() => reopenProject(sourceRoot)}
+                          reviewId={reviewId}
+                          switchRound={switchRound}
                         />
                       )
                     }
                   />
-                  <SidebarSectionBody className="app-scrollbar min-h-0 flex-1 overflow-y-auto">
-                    {reviewNavigation ?? (
-                      <ReviewerWorkflowNavigation controller={workflow} />
-                    )}
+                  <SidebarSectionBody
+                    ref={
+                      reviewNavigation == null ? setNavigationTarget : undefined
+                    }
+                    className="app-scrollbar min-h-0 flex-1 overflow-y-auto"
+                  >
+                    {reviewNavigation}
                   </SidebarSectionBody>
                 </SidebarSectionFrame>
                 <SidebarSectionFrame
@@ -1634,7 +1690,7 @@ export function ReviewerProjectScreen({
       </main>
     );
   };
-  const choosePaper = context && !context.project.review.mainPdf && (
+  const choosePaper = context && !mainPdf && (
     <WorkspacePanel className="flex min-h-0 flex-1 flex-col">
       <section className="m-auto flex max-w-sm flex-col items-start gap-4 p-6">
         <h1 className="font-medium">Choose the files to review</h1>
@@ -1654,8 +1710,19 @@ export function ReviewerProjectScreen({
         onSave={saveReviewFiles}
         onClose={() => setFilesDialogOpen(false)}
       />
-      <ReviewerWorkflowPanel
-        controller={workflow}
+      {renderWorkspace()}
+      <ReviewerRound
+        key={reviewId}
+        reviewId={reviewId ?? ""}
+        sourceRoot={sourceRoot}
+        files={reviewPaths}
+        guided={!freeform}
+        revealPaper={revealPaper}
+        publishController={publishController}
+        cardsTarget={cardsTarget}
+        headerTarget={headerTarget}
+        navigationTarget={navigationTarget}
+        switching={switchingRound}
         chatDisplay={{
           mode: drawerMode,
           height: drawerHeight,
@@ -1665,7 +1732,6 @@ export function ReviewerProjectScreen({
         drawerMotion={drawerPhase}
         expansion={panelExpansion("reviewer-review", "Review")}
         setup={discussion ?? (choosePaper || undefined)}
-        renderWorkspace={renderWorkspace}
       />
     </ReferenceLinks>
   );
@@ -1673,5 +1739,69 @@ export function ReviewerProjectScreen({
     <HistoryWorkspace commentScope={commentScope ?? undefined}>
       {workspace}
     </HistoryWorkspace>
+  );
+}
+
+// The review has three slots in the stable project layout. Only their content
+// and the controller remount when the round key changes.
+function ReviewerRound({
+  reviewId,
+  sourceRoot,
+  files,
+  guided,
+  revealPaper,
+  publishController,
+  cardsTarget,
+  headerTarget,
+  navigationTarget,
+  ...panel
+}: Omit<
+  ComponentProps<typeof ReviewerWorkflowPanel>,
+  "controller" | "renderWorkspace"
+> & {
+  reviewId: string;
+  sourceRoot?: string;
+  files: readonly string[];
+  guided: boolean;
+  revealPaper: (file: string, page: number, y?: number) => void;
+  publishController: (controller: ReviewerWorkflowController | null) => void;
+  cardsTarget: HTMLDivElement | null;
+  headerTarget: HTMLDivElement | null;
+  navigationTarget: HTMLDivElement | null;
+}) {
+  const controller = useReviewerWorkflow(
+    reviewId,
+    sourceRoot,
+    files[0],
+    files,
+    guided,
+    revealPaper,
+  );
+  useLayoutEffect(() => {
+    if (reviewId) publishController(controller);
+  });
+  useLayoutEffect(() => () => publishController(null), [publishController]);
+
+  return (
+    <>
+      {navigationTarget &&
+        createPortal(
+          <ReviewerWorkflowNavigation
+            controller={controller}
+            switching={panel.switching}
+          />,
+          navigationTarget,
+        )}
+      <ReviewerWorkflowPanel
+        {...panel}
+        controller={controller}
+        renderWorkspace={(cards, header) => (
+          <>
+            {cardsTarget && createPortal(cards, cardsTarget)}
+            {headerTarget && createPortal(header, headerTarget)}
+          </>
+        )}
+      />
+    </>
   );
 }

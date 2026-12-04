@@ -5,12 +5,9 @@ import { invoke } from "@/lib/desktop/core";
 import { ReviewerRounds } from "./reviewer-rounds";
 
 vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
-vi.mock("@/lib/project-chat-lifecycle", () => ({
-  prepareProjectExit: vi.fn(async () => {}),
-}));
 
 const call = vi.mocked(invoke);
-const reopen = vi.fn(async () => {});
+const switchRound = vi.fn(async () => {});
 const createdAt = "2026-12-02T02:30:00Z";
 const rows = [
   { id: "a", name: "First", createdAt, done: 5, missing: null, current: false },
@@ -34,9 +31,11 @@ const rows = [
 let root: Root;
 let host: HTMLDivElement;
 
-const render = (busy = false) =>
+const render = () =>
   act(async () => {
-    root.render(<ReviewerRounds root="/paper" busy={busy} reopen={reopen} />);
+    root.render(
+      <ReviewerRounds root="/paper" reviewId="b" switchRound={switchRound} />,
+    );
   });
 const button = (name: string) =>
   [...document.querySelectorAll("button")].find(
@@ -49,6 +48,7 @@ const choose = (id: string) =>
 const action = (value: unknown) =>
   expect(call).toHaveBeenCalledWith("reviewer_rounds", {
     projectRoot: "/paper",
+    expectedReviewId: "b",
     action: value,
   });
 
@@ -76,30 +76,28 @@ it("defaults carry-over on and uses local click time for an empty name", async (
   const suggested =
     dialog.querySelector<HTMLInputElement>("#review-round-name")!.placeholder;
   expect(suggested).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
-  for (const id of ["carryFiles", "carryScales"])
-    expect(dialog.querySelector<HTMLInputElement>(`#${id}`)!.checked).toBe(
-      true,
-    );
+  const carry = dialog.querySelectorAll<HTMLInputElement>(
+    'input[type="checkbox"]',
+  );
+  expect(carry).toHaveLength(1);
+  expect(carry[0].id).toBe("carryScales");
+  expect(carry[0].checked).toBe(true);
   await click("Create");
-  action({
+  expect(switchRound).toHaveBeenCalledExactlyOnceWith({
     type: "create",
     name: suggested,
-    carryFiles: true,
     carryScales: true,
   });
-  expect(reopen).toHaveBeenCalledOnce();
 });
 
-it("blocks round changes while busy and confirms deletion of two inactive rounds", async () => {
-  await render(true);
-  expect(button("New review round").disabled).toBe(true);
+it("confirms deletion of two inactive rounds and excludes the current round", async () => {
+  await render();
   await click("Review rounds");
   expect(document.body.textContent).toContain("5 of 6 done");
   await choose("a");
-  expect(button("Open").disabled).toBe(true);
-  expect(button("Delete").disabled).toBe(true);
+  expect(button("Open").disabled).toBe(false);
+  expect(button("Delete").disabled).toBe(false);
   expect(button("Continue").disabled).toBe(true);
-  await render();
   await choose("b");
   expect(button("Delete").disabled).toBe(true);
   await choose("a");

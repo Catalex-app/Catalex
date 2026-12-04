@@ -49,6 +49,7 @@ impl Drop for ReviewProcessTree {
 #[derive(Clone, Default)]
 pub(crate) struct ReviewerAgentState {
     turns: Arc<Mutex<HashMap<String, (String, CancellationToken)>>>,
+    paused: Arc<std::sync::atomic::AtomicBool>,
 }
 struct ActiveTurn {
     state: ReviewerAgentState,
@@ -75,6 +76,9 @@ impl ReviewerAgentState {
             .turns
             .lock()
             .map_err(|_| "Review assistance lock is poisoned")?;
+        if self.paused.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("The review round is switching".into());
+        }
         if turns.contains_key(window_id) {
             return Err("Review assistance is already running".into());
         }
@@ -93,6 +97,15 @@ impl ReviewerAgentState {
                 token.cancel();
             }
         }
+    }
+
+    pub(crate) fn pause_for_switch(&self, window_id: &str) {
+        self.paused.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.close_window(window_id);
+    }
+
+    pub(crate) fn resume_after_failed_switch(&self) {
+        self.paused.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -386,11 +399,15 @@ fn validate_paper_files(files: &[PaperFile], main_pdf: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn verify_discussion_files(app: &ServiceContext, request: &Request) -> Result<(), String> {
+fn verify_selected_files(app: &ServiceContext, request: &Request) -> Result<(), String> {
     let files = reviewer_workflow::bound_review_files(app)?;
     if !request.paper_files.iter().map(|paper| &paper.file).eq(&files) {
         return Err("Use the files selected for this review".into());
     }
+    Ok(())
+}
+
+fn verify_discussion_contexts(request: &Request) -> Result<(), String> {
     if request.contexts.iter().any(|context| {
         context.kind != ContextKind::PaperSelection
             || !request.paper_files.iter().any(|paper| {
@@ -1045,6 +1062,7 @@ pub(crate) async fn start(
     request.model = selected_model(request.model);
     let workflow = reviewer_workflow::load(&window.service)?;
     let step = validate_request(&request, &workflow)?;
+    verify_selected_files(&window.service, &request)?;
     verify_paper(&request)?;
     let free_discussion = step == Step::FreeDiscussion;
     let turn = window
@@ -1052,7 +1070,7 @@ pub(crate) async fn start(
         .reviewer_agent
         .begin(&window.id, &request.request_id)?;
     let workflow = if free_discussion {
-        verify_discussion_files(&window.service, &request)?;
+        verify_discussion_contexts(&request)?;
         request.request_kind = Some("typed".into());
         // Snapshot persisted Summary and the conversation at admission.
         reviewer_workflow::load(&window.service)?
@@ -1114,9 +1132,7 @@ pub(crate) async fn start(
             return Err("Review assistance cancelled".into());
         }
         verify_paper(&request)?;
-        if free_discussion {
-            verify_discussion_files(&window.service, &request)?;
-        }
+        verify_selected_files(&window.service, &request)?;
         let (response, sources, dropped_evidence) = parse_response(response, &request)?;
         if !free_discussion {
             save_response(&window.service, &request, &response)?;
@@ -1197,14 +1213,21 @@ mod tests {
     fn fixture_with_summary(summary: bool) -> (tempfile::TempDir, WindowContext, Request, Workflow) {
         let dir = tempfile::tempdir().unwrap();
         let review_id = uuid::Uuid::new_v4().to_string();
-        let root = dir.path().join(&review_id);
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let project = dir.path().join("reviewer");
+        let root = project.join("reviews").join(&review_id);
         std::fs::create_dir_all(root.join("runtime-data")).unwrap();
+        std::fs::write(project.join("reviewer.json"), serde_json::to_vec(&json!({
+            "version":1,"id":project_id,"currentReviewId":review_id,"reviewIds":[review_id],
+            "reviewFiles":{"revision":1,"paths":["paper.pdf"]}
+        })).unwrap()).unwrap();
         let source = dir.path().join("source");
         std::fs::create_dir_all(&source).unwrap();
         let bytes = b"%PDF-1.7 fixture main paper";
         std::fs::write(source.join("paper.pdf"), bytes).unwrap();
         std::fs::write(root.join("review.json"), serde_json::to_vec(&json!({
-            "version":1,"id":review_id,"reviewerProjectId":uuid::Uuid::new_v4(),"revision":1,"mainPdf":"paper.pdf"
+            "version":1,"id":review_id,"reviewerProjectId":project_id,
+            "name":"Review","createdAt":"2026-12-02T02:30:00Z"
         })).unwrap()).unwrap();
         let service = ServiceState::with_storage(
             root.join("runtime-data"),
@@ -1316,12 +1339,13 @@ mod tests {
         request.contexts = serde_json::from_value(json!([{
             "kind":"paperSelection","label":"PDF p.1","file":"paper.pdf","page":1,"text":EVALUATION
         }])).unwrap();
-        verify_discussion_files(app, &request).unwrap();
+        verify_selected_files(app, &request).unwrap();
+        verify_discussion_contexts(&request).unwrap();
         request.contexts[0].kind = ContextKind::ReviewSelection;
-        assert!(verify_discussion_files(app, &request).is_err());
+        assert!(verify_discussion_contexts(&request).is_err());
         request.contexts[0].kind = ContextKind::PaperSelection;
         add_supporting_paper(&mut request);
-        assert!(verify_discussion_files(app, &request).is_err());
+        assert!(verify_selected_files(app, &request).is_err());
         request.paper_files.pop();
 
         let before = before_summary_draft(&admission);
@@ -2078,6 +2102,12 @@ mod tests {
             .unwrap();
         window.service.reviewer_agent.close_window(&window.id);
         assert!(next.cancellation.is_cancelled());
+        drop(next);
+        let agent = &window.service.reviewer_agent;
+        agent.pause_for_switch(&window.id);
+        assert!(agent.begin(&window.id, "queued").is_err());
+        agent.resume_after_failed_switch();
+        assert!(agent.begin(&window.id, "after-failure").is_ok());
     }
 
     #[cfg(unix)]

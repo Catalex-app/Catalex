@@ -298,9 +298,10 @@ test("mirrors the Reviewer workspace handoff in both directions", async ({
               version: 1,
               id: reviewId,
               reviewerProjectId,
+            },
+            reviewFiles: {
               revision: 0,
-              mainPdf: "paper.pdf",
-              files: ["paper.pdf"],
+              paths: ["paper.pdf"],
             },
           },
         };

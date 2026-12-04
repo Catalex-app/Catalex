@@ -79,7 +79,7 @@ pub fn resolve_project_storage(
     app: &ServiceContext,
     project_root: &str,
 ) -> Result<ProjectStoragePaths, String> {
-    if let Some((source, paths)) = &app.bound_project_storage {
+    if let Some((source, paths, _)) = &app.bound_project_storage {
         if canonical_project_path(project_root)? != *source {
             return Err("Project storage requires the registered project".into());
         }
@@ -192,30 +192,18 @@ fn relocate_and_record_in_roots(
 }
 
 /// Files the project is known to contain: its latest snapshot as Author, or
-/// the papers its reviews use as Reviewer.
+/// the Reviewer project's selected papers.
 fn known_project_files(data_dir: &Path, role: ProjectRole) -> Vec<PathBuf> {
     if role == ProjectRole::Author {
         return crate::history::latest_snapshot_paths(&data_dir.join("history.git"));
     }
-    let Ok(reviews) = fs::read_dir(data_dir.join("reviews")) else {
+    let Some(id) = data_dir.file_name().and_then(|name| name.to_str()) else {
         return Vec::new();
     };
-    reviews
-        .flatten()
-        .filter_map(|review| fs::read(review.path().join("review.json")).ok())
-        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .flat_map(|review| {
-            // Reviews saved before several files could be chosen hold only
-            // their main PDF.
-            let files: Vec<PathBuf> = review["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(std::iter::once(&review["mainPdf"]))
-                .filter_map(|file| file.as_str().map(PathBuf::from))
-                .collect();
-            files
-        })
+    crate::reviewer_project::project_review_files(data_dir, id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
         .collect()
 }
 
@@ -1010,9 +998,12 @@ mod tests {
         let reviewer =
             resolve_role_storage_in_roots(&data, &cache, &path(&old), ProjectRole::Reviewer)
                 .unwrap();
-        let review = reviewer.data_dir.join("reviews").join("first");
-        fs::create_dir_all(&review).unwrap();
-        fs::write(review.join("review.json"), br#"{"mainPdf":"paper.pdf"}"#).unwrap();
+        let round_id = uuid::Uuid::new_v4().to_string();
+        fs::create_dir_all(&reviewer.data_dir).unwrap();
+        fs::write(reviewer.data_dir.join("reviewer.json"), serde_json::to_vec(&serde_json::json!({
+            "version":1,"id":reviewer.project_id,"currentReviewId":round_id,"reviewIds":[round_id],
+            "reviewFiles":{"revision":1,"paths":["paper.pdf"]}
+        })).unwrap()).unwrap();
 
         let relocate = |to: &Path| {
             relocate_and_record_in_roots(&data, &path(&old), &path(to), ProjectRole::Reviewer, false)
@@ -1219,10 +1210,12 @@ mod tests {
             let review = old.join("reviews").join(&review_id);
             fs::create_dir_all(review.join("comments")).unwrap();
             fs::write(old.join("project.json"), serde_json::to_vec(&serde_json::json!({
-                "version":1,"id":id,"sourceProjectId":author.project_id,"currentReviewId":review_id,"reviewIds":[review_id]
+                "version":1,"id":id,"sourceProjectId":author.project_id,"currentReviewId":review_id,"reviewIds":[review_id],
+                "reviewFiles":{"revision":7,"paths":["paper.pdf"]}
             })).unwrap()).unwrap();
             fs::write(review.join("review.json"), serde_json::to_vec(&serde_json::json!({
-                "version":1,"id":review_id,"reviewerProjectId":id,"revision":7,"mainPdf":"paper.pdf"
+                "version":1,"id":review_id,"reviewerProjectId":id,
+                "name":"Earlier review","createdAt":"2026-12-02T02:30:00Z"
             })).unwrap()).unwrap();
             fs::write(review.join("workflow.json"), b"saved decisions").unwrap();
             fs::write(review.join("comments/database"), b"saved comments").unwrap();

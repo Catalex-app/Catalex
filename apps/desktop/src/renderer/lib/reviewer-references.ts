@@ -8,6 +8,7 @@ export type ReviewerReference = Pick<ReviewSource, "file" | "page" | "quote"> &
 export type NumberedReference = ReviewerReference & { number: number };
 
 export type ReviewerReferenceRequest = ReviewerReference & {
+  reviewId?: string;
   onMarkChange?: (shown: boolean) => void;
 };
 

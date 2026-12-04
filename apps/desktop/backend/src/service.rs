@@ -1016,7 +1016,7 @@ async fn dispatch(
             result(reviewer_project::set_review_files(
                 service.clone(),
                 argument(&args, "projectRoot")?,
-                argument(&args, "reviewId")?,
+                argument(&args, "projectId")?,
                 argument(&args, "expectedRevision")?,
                 argument(&args, "files")?,
             ))
@@ -1053,6 +1053,7 @@ pub async fn run() -> Result<(), String> {
     let mut reviewer_sources: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut windows: HashMap<String, tokio::task::JoinSet<()>> = HashMap::new();
+    let mut round_requests: HashMap<String, tokio::task::JoinSet<()>> = HashMap::new();
     while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
         if line.trim().is_empty() {
             continue;
@@ -1073,9 +1074,7 @@ pub async fn run() -> Result<(), String> {
                     Err(error) => Err(error.to_string()),
                 }.map(|scope| {
                     reviewer_sources.insert(request.window_id.clone(), scope.project_root.clone());
-                    reviewer_services.insert(request.window_id.clone(), ServiceState::with_bound_project(
-                        scope.data_dir.clone(), scope.cache_dir.clone(), service.resource_dir.clone(),
-                        Some((scope.project_root.clone(), scope.project_paths.clone()))));
+                    reviewer_services.insert(request.window_id.clone(), scope.bind(&service, false));
                     scope
                 })
             };
@@ -1086,10 +1085,52 @@ pub async fn run() -> Result<(), String> {
             write_message(&message)?;
             continue;
         }
+        if request.command == "__switch_reviewer_round" {
+            let switched = async {
+                let old = reviewer_services.get(&request.window_id)
+                    .ok_or("Round switching requires a registered Reviewer project")?;
+                if old.bound_round_id() != request.args["expectedReviewId"].as_str() {
+                    return Err("The active review round has changed".into());
+                }
+                let action = serde_json::from_value(request.args["action"].clone())
+                    .map_err(|error| error.to_string())?;
+                reviewer_project::validate_round_switch(old, &action)?;
+                old.reviewer_agent.pause_for_switch(&request.window_id);
+                // The request loop pauses during the drain. Existing project tasks
+                // and the watcher are outside this round's request set.
+                if let Some(mut requests) = round_requests.remove(&request.window_id) {
+                    let drain = async { while requests.join_next().await.is_some() {} };
+                    if tokio::time::timeout(std::time::Duration::from_secs(5), drain).await.is_err() {
+                        requests.abort_all();
+                        old.reviewer_agent.resume_after_failed_switch();
+                        return Err("Timed out stopping the outgoing review round".into());
+                    }
+                }
+                match reviewer_project::switch_round(old, action) {
+                    Ok((scope, next)) => {
+                        reviewer_services.insert(request.window_id, next);
+                        Ok(scope)
+                    }
+                    Err(error) => {
+                        old.reviewer_agent.resume_after_failed_switch();
+                        Err(error)
+                    }
+                }
+            }.await;
+            let message = match switched {
+                Ok(scope) => json!({"id": request.id, "result": scope}),
+                Err(error) => json!({"id": request.id, "error": error}),
+            };
+            write_message(&message)?;
+            continue;
+        }
         if request.command == "__close_window" || request.command == "__release_reviewer_context" {
             // Abort asynchronous work first so it cannot start another agent
             // after this window's processes have been cleaned up.
             if let Some(mut requests) = windows.remove(&request.window_id) {
+                requests.shutdown().await;
+            }
+            if let Some(mut requests) = round_requests.remove(&request.window_id) {
                 requests.shutdown().await;
             }
             service.close_window(&request.window_id).await;
@@ -1106,6 +1147,15 @@ pub async fn run() -> Result<(), String> {
         if request.command.starts_with("reviewer_") && !reviewer_services.contains_key(&request.window_id) {
             write_message(&json!({"id": request.id, "error": "HAD workflow requires a registered reviewer context"}))?;
             continue;
+        }
+        let round_command = request.command.starts_with("reviewer_");
+        if round_command {
+            let expected = request.args.as_object_mut()
+                .and_then(|args| args.remove("expectedReviewId"));
+            if expected.as_ref().and_then(Value::as_str) != reviewer_services[&request.window_id].bound_round_id() {
+                write_message(&json!({"id": request.id, "error": "The active review round has changed"}))?;
+                continue;
+            }
         }
         if let Some(context) = reviewer_services.get(&request.window_id) {
             let command = request.command.as_str();
@@ -1191,7 +1241,12 @@ pub async fn run() -> Result<(), String> {
             };
             args.insert("projectRoot".into(), json!(root));
         }
-        let requests = windows.entry(request.window_id.clone()).or_default();
+        let project_requests = windows.entry(request.window_id.clone()).or_default();
+        let requests = if round_command {
+            round_requests.entry(request.window_id.clone()).or_default()
+        } else {
+            project_requests
+        };
         while let Some(completed) = requests.try_join_next() {
             if let Err(error) = completed {
                 eprintln!("Service task failed: {error}");
@@ -1237,6 +1292,9 @@ pub async fn run() -> Result<(), String> {
     // renderer callbacks; then stop child processes and clear in-memory build state.
     for requests in windows.values_mut() {
         requests.abort_all();
+    }
+    for (_, mut requests) in round_requests {
+        requests.shutdown().await;
     }
     let mut cleanup = tokio::task::JoinSet::new();
     for (window, mut requests) in windows {

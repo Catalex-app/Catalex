@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::project_storage::resolve_project_storage;
 use crate::{
-    host::ServiceContext,
+    host::{ServiceContext, ServiceState},
     project_storage::{resolve_project_storage_for_role, ProjectRole, ProjectStoragePaths},
     reviewer_workflow as workflow,
 };
@@ -28,13 +28,14 @@ pub struct ReviewRecord {
     created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     initial_dimensions: Option<Vec<workflow::Dimension>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewFiles {
     revision: u64,
-    /// The main paper: always the first of `files`.
-    main_pdf: Option<String>,
-    /// Ordered project-relative PDFs under review. Records saved before
-    /// several files could be chosen hold only `main_pdf`.
-    #[serde(default)]
-    files: Vec<String>,
+    /// Ordered project-relative PDFs. The first is the main paper.
+    pub(crate) paths: Vec<String>,
 }
 
 /// More files than any review needs; bounds the saved record.
@@ -50,17 +51,23 @@ struct ReviewerManifest {
     source_project_id: Option<String>,
     current_review_id: String,
     review_ids: Vec<String>,
+    review_files: ReviewFiles,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum RoundAction {
     List,
-    Create { name: String, carry_files: bool, carry_scales: bool },
-    Open { id: String },
     Rename { id: String, name: String },
     Delete { ids: Vec<String> },
     Export { id: String, trace: bool },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(crate) enum RoundSwitch {
+    Create { name: String, carry_scales: bool },
+    Open { id: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -69,6 +76,7 @@ pub struct ReviewerProject {
     pub(crate) id: String,
     role: ProjectRole,
     review: ReviewRecord,
+    review_files: ReviewFiles,
 }
 
 struct ReviewerStorage {
@@ -94,10 +102,23 @@ fn export_filename(kind: &str, name: Option<&str>, date: chrono::NaiveDate) -> S
 pub struct ReviewerContext {
     pub project: ReviewerProject,
     pub project_root: PathBuf,
+    pub project_data_dir: PathBuf,
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     #[serde(skip)]
     pub(crate) project_paths: ProjectStoragePaths,
+}
+
+impl ReviewerContext {
+    pub(crate) fn bind(&self, base: &ServiceContext, retain_project: bool) -> ServiceContext {
+        ServiceState::with_bound_project(
+            self.data_dir.clone(),
+            self.cache_dir.clone(),
+            base.resource_dir.clone(),
+            Some((self.project_root.clone(), self.project_paths.clone(), self.project.review.id.clone())),
+            retain_project.then_some(base),
+        )
+    }
 }
 
 /// Called during host-only window registration, never to select a context from
@@ -110,20 +131,7 @@ pub fn reviewer_context(
         .lock()
         .map_err(|_| "Reviewer storage lock is poisoned")?;
     let storage = ReviewerStorage::resolve(&app, &project_root)?;
-    let project = storage.open()?;
-    let data_dir = storage
-        .paths.data_dir
-        .join("reviews")
-        .join(&project.review.id)
-        .join("runtime-data");
-    let cache_dir = storage.paths.cache_dir.join("reviews").join(&project.review.id);
-    Ok(ReviewerContext {
-        project,
-        project_root: storage.source,
-        data_dir,
-        cache_dir,
-        project_paths: storage.paths,
-    })
+    Ok(storage.context(storage.open()?))
 }
 
 impl ReviewerStorage {
@@ -141,29 +149,54 @@ impl ReviewerStorage {
     fn open(&self) -> Result<ReviewerProject, String> {
         let manifest = self.manifest()?;
         let review = self.member(&manifest, &manifest.current_review_id)?;
-        Ok(ReviewerProject { id: manifest.id, role: ProjectRole::Reviewer, review })
+        Ok(self.project(&manifest, review))
+    }
+
+    fn project(&self, manifest: &ReviewerManifest, review: ReviewRecord) -> ReviewerProject {
+        ReviewerProject {
+            id: manifest.id.clone(),
+            role: ProjectRole::Reviewer,
+            review,
+            review_files: manifest.review_files.clone(),
+        }
+    }
+
+    fn context(&self, project: ReviewerProject) -> ReviewerContext {
+        let round = Path::new("reviews").join(&project.review.id);
+        ReviewerContext {
+            project,
+            project_root: self.source.clone(),
+            project_data_dir: self.paths.data_dir.clone(),
+            data_dir: self.paths.data_dir.join(&round).join("runtime-data"),
+            cache_dir: self.paths.cache_dir.join(round),
+            project_paths: self.paths.clone(),
+        }
     }
 
     fn manifest(&self) -> Result<ReviewerManifest, String> {
         let manifest_path = self.paths.data_dir.join("reviewer.json");
-        let manifest = match read_json::<ReviewerManifest>(&manifest_path) {
-            Ok(Some(manifest)) => manifest,
-            Ok(None) => {
-                let review = self.new_round(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
-                let manifest = ReviewerManifest {
-                    version: VERSION,
-                    id: self.paths.project_id.clone(),
-                    source_project_id: None,
-                    current_review_id: review.id.clone(),
-                    review_ids: vec![review.id.clone()],
-                };
-                // Publish the pointer last. An interrupted creation may leave
-                // an orphan, but never an acknowledged project missing its review.
-                write_json(&self.review_path(&review.id)?, &review)?;
-                write_json(&manifest_path, &manifest)?;
-                manifest
-            }
-            Err(error) => return Err(error),
+        if let Some(manifest) = self.read_manifest()? {
+            return Ok(manifest);
+        }
+        let review = self.new_round(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
+        let manifest = ReviewerManifest {
+            version: VERSION,
+            id: self.paths.project_id.clone(),
+            source_project_id: None,
+            current_review_id: review.id.clone(),
+            review_ids: vec![review.id.clone()],
+            review_files: ReviewFiles::default(),
+        };
+        // Publish the pointer last. An interrupted creation may leave
+        // an orphan, but never an acknowledged project missing its review.
+        write_json(&self.review_path(&review.id)?, &review)?;
+        write_json(&manifest_path, &manifest)?;
+        Ok(manifest)
+    }
+
+    fn read_manifest(&self) -> Result<Option<ReviewerManifest>, String> {
+        let Some(manifest) = read_json::<ReviewerManifest>(&self.paths.data_dir.join("reviewer.json"))? else {
+            return Ok(None);
         };
         if manifest.version != VERSION {
             return Err("Unsupported reviewer project version".into());
@@ -172,6 +205,15 @@ impl ReviewerStorage {
             .map_err(|_| "Invalid reviewer project ID".to_string())?;
         if manifest.id != self.paths.project_id {
             return Err("Reviewer identity does not match its registered project".into());
+        }
+        manifest.review_files.validate()?;
+        Ok(Some(manifest))
+    }
+
+    fn bound_manifest(&self, app: &ServiceContext) -> Result<ReviewerManifest, String> {
+        let manifest = self.read_manifest()?.ok_or("Saved reviewer project is missing")?;
+        if app.bound_round_id() != Some(manifest.current_review_id.as_str()) {
+            return Err("The active review changed in another window".into());
         }
         Ok(manifest)
     }
@@ -184,9 +226,6 @@ impl ReviewerStorage {
             name,
             created_at: chrono::Utc::now().to_rfc3339(),
             initial_dimensions: None,
-            revision: 0,
-            main_pdf: None,
-            files: Vec::new(),
         }
     }
 
@@ -194,7 +233,7 @@ impl ReviewerStorage {
         if !manifest.review_ids.iter().any(|member| member == id) {
             return Err("Review does not belong to this reviewer project".into());
         }
-        let mut review =
+        let review =
             read_json::<ReviewRecord>(&self.review_path(id)?)?
                 .ok_or("Saved review is missing; refusing to replace it")?;
         if review.version != VERSION {
@@ -203,38 +242,23 @@ impl ReviewerStorage {
         if review.id != id || review.reviewer_project_id != manifest.id {
             return Err("Saved review identity does not match its reviewer project".into());
         }
-        // Do not require the selected PDFs to still exist: reopening must retain
-        // review identity and let the UI report a missing/renamed source file.
-        if review.files.is_empty() {
-            review.files = review.main_pdf.iter().cloned().collect();
-        }
-        if review.files.first() != review.main_pdf.as_ref() {
-            return Err("Saved review files do not start with its main PDF".into());
-        }
-        for (index, pdf) in review.files.iter().enumerate() {
-            validate_relative_pdf(pdf)?;
-            if review.files[..index].contains(pdf) {
-                return Err("Saved review lists a file twice".into());
-            }
-        }
         Ok(review)
+    }
+
+    fn read_workflow(&self, manifest: &ReviewerManifest, review: &ReviewRecord) -> Result<Option<workflow::Workflow>, String> {
+        if manifest.review_files.paths.is_empty() {
+            return Ok(None);
+        }
+        workflow::read_round(&self.paths.data_dir.join("reviews").join(&review.id)).map(Some)
     }
 
     fn rounds(&self, action: RoundAction) -> Result<Value, String> {
         let mut manifest = self.manifest()?;
-        let rounds_dir = self.paths.data_dir.join("reviews");
-        let load = |review: &ReviewRecord| review.main_pdf.as_ref()
-            .map(|_| workflow::read_round(&rounds_dir.join(&review.id)))
-            .transpose();
-        let checked_name = |name: String| -> Result<String, String> {
-            workflow::text(name.trim(), false)?;
-            Ok(name.trim().to_owned())
-        };
         match action {
             RoundAction::List => {
                 let rows = manifest.review_ids.iter().map(|id| {
                     let round = self.member(&manifest, id)?;
-                    let saved = load(&round)?;
+                    let saved = self.read_workflow(&manifest, &round)?;
                     Ok(json!({"id":id,"name":round.name,"createdAt":round.created_at,
                         "current":*id == manifest.current_review_id,
                         "missing":saved.as_ref().map_or_else(|| Some("Missing: main paper".into()), workflow::Workflow::missing),
@@ -244,31 +268,13 @@ impl ReviewerStorage {
             }
             RoundAction::Export { id, trace } => {
                 let round = self.member(&manifest, &id)?;
-                let saved = load(&round)?.ok_or("Missing: main paper")?;
+                let saved = self.read_workflow(&manifest, &round)?.ok_or("Missing: main paper")?;
                 saved.missing().map_or(Ok(()), Err)?;
                 return Ok(json!([export_filename(if trace { "trace" } else { "full-review" }, Some(&round.name), chrono::Local::now().date_naive()), if trace { saved.render_trace() } else { saved.render_review()? }]));
             }
-            RoundAction::Create { name, carry_files, carry_scales } => {
-                let current = self.member(&manifest, &manifest.current_review_id)?;
-                let mut round = self.new_round(checked_name(name)?);
-                if carry_scales {
-                    round.initial_dimensions = load(&current)?.map(|saved| saved.dimensions).or(current.initial_dimensions);
-                }
-                if carry_files {
-                    round.main_pdf = current.main_pdf;
-                    round.files = current.files;
-                }
-                write_json(&self.review_path(&round.id)?, &round)?;
-                manifest.review_ids.push(round.id.clone());
-                manifest.current_review_id = round.id;
-            }
-            RoundAction::Open { id } => {
-                self.member(&manifest, &id)?;
-                manifest.current_review_id = id;
-            }
             RoundAction::Rename { id, name } => {
                 let mut round = self.member(&manifest, &id)?;
-                round.name = checked_name(name)?;
+                round.name = checked_name(&name)?.to_owned();
                 write_json(&self.review_path(&id)?, &round)?;
                 return Ok(Value::Null);
             }
@@ -293,22 +299,21 @@ impl ReviewerStorage {
                 return Ok(Value::Null);
             }
         }
-        write_json(&self.paths.data_dir.join("reviewer.json"), &manifest)?;
-        Ok(Value::Null)
     }
 
     fn set_files(
         &self,
-        review_id: &str,
+        project_id: &str,
         expected_revision: u64,
         files: &[String],
-    ) -> Result<ReviewRecord, String> {
-        let mut review = self.open()?.review;
-        if review.id != review_id {
-            return Err("Review does not belong to this reviewer project".into());
+    ) -> Result<ReviewFiles, String> {
+        let mut manifest = self.manifest()?;
+        if manifest.id != project_id {
+            return Err("The file list does not belong to this reviewer project".into());
         }
-        if review.revision != expected_revision {
-            return Err("Review changed in another window; reopen it before saving".into());
+        let review_files = &mut manifest.review_files;
+        if review_files.revision != expected_revision {
+            return Err("Review files changed in another window; reopen the project before saving".into());
         }
         if files.is_empty() {
             return Err("Choose at least one file to review".into());
@@ -323,7 +328,7 @@ impl ReviewerStorage {
             validate_relative_pdf(file)?;
             // A file already under review stays as saved, so the list can be
             // reordered or trimmed while one of its files is missing.
-            let relative = if review.files.contains(file) {
+            let relative = if review_files.paths.contains(file) {
                 file.clone()
             } else {
                 self.checked_pdf(file)?
@@ -333,17 +338,16 @@ impl ReviewerStorage {
             }
             selected.push(relative);
         }
-        if selected == review.files {
-            return Ok(review);
+        if selected == review_files.paths {
+            return Ok(review_files.clone());
         }
-        review.main_pdf = selected.first().cloned();
-        review.files = selected;
-        review.revision = review
+        review_files.paths = selected;
+        review_files.revision = review_files
             .revision
             .checked_add(1)
             .ok_or("Review revision overflow")?;
-        write_json(&self.review_path(&review.id)?, &review)?;
-        Ok(review)
+        write_json(&self.paths.data_dir.join("reviewer.json"), &manifest)?;
+        Ok(manifest.review_files)
     }
 
     /// The canonical project-relative path of an existing PDF in the source.
@@ -393,6 +397,37 @@ fn validate_relative_pdf(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+impl ReviewFiles {
+    fn validate(&self) -> Result<(), String> {
+        // Missing files stay in the list until the user removes them.
+        if self.paths.len() > MAX_REVIEW_FILES {
+            return Err("Saved review lists too many files".into());
+        }
+        for (index, pdf) in self.paths.iter().enumerate() {
+            validate_relative_pdf(pdf)?;
+            if self.paths[..index].contains(pdf) {
+                return Err("Saved review lists a file twice".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn project_review_files(root: &Path, project_id: &str) -> Result<Vec<String>, String> {
+    let manifest = read_json::<ReviewerManifest>(&root.join("reviewer.json"))?
+        .ok_or("Saved reviewer project is missing")?;
+    if manifest.id != project_id || manifest.version != VERSION {
+        return Err("Saved reviewer project does not match the bound review".into());
+    }
+    manifest.review_files.validate()?;
+    Ok(manifest.review_files.paths)
+}
+
+fn checked_name(name: &str) -> Result<&str, String> {
+    workflow::text(name.trim(), false)?;
+    Ok(name.trim())
+}
+
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -424,18 +459,66 @@ pub fn open_reviewer_project(
 pub fn set_review_files(
     app: ServiceContext,
     project_root: String,
-    review_id: String,
+    project_id: String,
     expected_revision: u64,
     files: Vec<String>,
-) -> Result<ReviewRecord, String> {
+) -> Result<ReviewFiles, String> {
     let _guard = REVIEWER_LOCK
         .lock()
         .map_err(|_| "Reviewer storage lock is poisoned")?;
     ReviewerStorage::resolve(&app, &project_root)?.set_files(
-        &review_id,
+        &project_id,
         expected_revision,
         &files,
     )
+}
+
+fn bound_storage(app: &ServiceContext) -> Result<ReviewerStorage, String> {
+    let (source, paths, _) = app.bound_project_storage.as_ref()
+        .ok_or("Round switching requires a registered Reviewer project")?;
+    Ok(ReviewerStorage { source: source.clone(), paths: paths.clone() })
+}
+
+pub(crate) fn validate_round_switch(app: &ServiceContext, action: &RoundSwitch) -> Result<(), String> {
+    let _guard = REVIEWER_LOCK.lock().map_err(|_| "Reviewer storage lock is poisoned")?;
+    let storage = bound_storage(app)?;
+    let manifest = storage.bound_manifest(app)?;
+    match action {
+        RoundSwitch::Open { id } if id == &manifest.current_review_id =>
+            return Err("This review round is already open".into()),
+        RoundSwitch::Open { id } => { storage.member(&manifest, id)?; }
+        RoundSwitch::Create { name, .. } => { checked_name(name)?; }
+    }
+    Ok(())
+}
+
+pub(crate) fn switch_round(app: &ServiceContext, action: RoundSwitch) -> Result<(ReviewerContext, ServiceContext), String> {
+    let _guard = REVIEWER_LOCK.lock().map_err(|_| "Reviewer storage lock is poisoned")?;
+    let storage = bound_storage(app)?;
+    let mut manifest = storage.bound_manifest(app)?;
+    let round = match action {
+        RoundSwitch::Create { name, carry_scales } => {
+            let mut round = storage.new_round(checked_name(&name)?.to_owned());
+            if carry_scales {
+                let current = storage.member(&manifest, &manifest.current_review_id)?;
+                round.initial_dimensions = storage.read_workflow(&manifest, &current)?
+                    .map(|saved| saved.dimensions).or(current.initial_dimensions);
+            }
+            write_json(&storage.review_path(&round.id)?, &round)?;
+            manifest.review_ids.push(round.id.clone());
+            round
+        }
+        RoundSwitch::Open { id } => storage.member(&manifest, &id)?,
+    };
+    if let Some(workflow) = storage.read_workflow(&manifest, &round)? {
+        workflow.view()?;
+    }
+    manifest.current_review_id.clone_from(&round.id);
+    let scope = storage.context(storage.project(&manifest, round));
+    let binding = scope.bind(app, true);
+    // Every fallible preparation step precedes replacement of the active pointer.
+    write_json(&storage.paths.data_dir.join("reviewer.json"), &manifest)?;
+    Ok((scope, binding))
 }
 
 pub(crate) fn review_rounds(
@@ -463,11 +546,11 @@ mod tests {
     fn select(
         context: ServiceContext,
         root: String,
-        review_id: String,
+        project_id: String,
         expected_revision: u64,
         file: &str,
-    ) -> Result<ReviewRecord, String> {
-        set_review_files(context, root, review_id, expected_revision, vec![file.into()])
+    ) -> Result<ReviewFiles, String> {
+        set_review_files(context, root, project_id, expected_revision, vec![file.into()])
     }
 
     fn fixture() -> (tempfile::TempDir, ServiceContext, String) {
@@ -500,18 +583,18 @@ mod tests {
             .unwrap()
             .iter()
             .any(|entry| entry["id"] == first.id && entry["role"] == "reviewer"));
-        assert_eq!(first.review.main_pdf, None);
+        assert_eq!(first.review_files.paths, Vec::<String>::new());
         let selected = select(
             context,
             root.clone(),
-            first.review.id,
+            first.id.clone(),
             0,
             "paper.pdf".into(),
         )
         .unwrap();
         let restored = open_reviewer_project(app(temp.path()), root.clone()).unwrap();
         assert_eq!(restored.id, first.id);
-        assert_eq!(restored.review, selected);
+        assert_eq!(restored.review_files, selected);
         assert_eq!(selected.revision, 1);
         assert_eq!(fs::read(author_chat).unwrap(), b"author-only");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
@@ -537,11 +620,9 @@ mod tests {
         let (_temp, context, root) = fixture();
         let storage = ReviewerStorage::resolve(&context, &root).unwrap();
         let first = storage.open().unwrap().review;
-        storage.set_files(&first.id, first.revision, &["paper.pdf".into()]).unwrap();
+        storage.set_files(&first.reviewer_project_id, 0, &["paper.pdf".into()]).unwrap();
         let registered = reviewer_context(context.clone(), root).unwrap();
-        let app = crate::host::ServiceState::with_storage(
-            registered.data_dir.clone(), registered.cache_dir, context.resource_dir.clone(),
-        );
+        let app = registered.bind(&context, false);
         let mut state = workflow::load(&app).unwrap();
         let mut update = |action| {
             state = workflow::update(&app, state.revision, action).unwrap();
@@ -563,7 +644,7 @@ mod tests {
             dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),
         }] });
         storage.rounds(RoundAction::Rename { id: first.id.clone(), name: "Round 2".into() }).unwrap();
-        storage.rounds(RoundAction::Create { name: "Another round".into(), carry_files: true, carry_scales: false }).unwrap();
+        switch_round(&app, RoundSwitch::Create { name: "Another round".into(), carry_scales: false }).unwrap();
         assert_ne!(storage.open().unwrap().review.id, first.id);
         let dir = registered.data_dir.parent().unwrap();
         for (trace, expected) in [(false, "Earlier round summary."), (true, "I wrote the first draft of every section.")] {
@@ -590,7 +671,8 @@ mod tests {
         write_json(
             &old.join("project.json"),
             &serde_json::json!({
-                "version":1,"id":id,"sourceProjectId":author.project_id,"currentReviewId":review_id,"reviewIds":[review_id]
+                "version":1,"id":id,"sourceProjectId":author.project_id,"currentReviewId":review_id,"reviewIds":[review_id],
+                "reviewFiles":{"revision":3,"paths":["paper.pdf"]}
             }),
         )
         .unwrap();
@@ -601,9 +683,6 @@ mod tests {
             name: "Earlier review".into(),
             created_at: "2026-12-02T14:30:00Z".into(),
             initial_dimensions: None,
-            revision: 3,
-            main_pdf: Some("paper.pdf".into()),
-            files: vec!["paper.pdf".into()],
         };
         write_json(&review.join("review.json"), &saved).unwrap();
         fs::write(review.join("workflow.json"), b"retained workflow").unwrap();
@@ -640,7 +719,7 @@ mod tests {
         let selected = select(
             context.clone(),
             root.clone(),
-            first.review.id.clone(),
+            first.id.clone(),
             0,
             "paper.pdf".into(),
         )
@@ -648,7 +727,7 @@ mod tests {
         assert!(select(
             context.clone(),
             root.clone(),
-            first.review.id.clone(),
+            first.id.clone(),
             0,
             "paper.pdf".into()
         )
@@ -658,7 +737,7 @@ mod tests {
             select(
                 context.clone(),
                 root.clone(),
-                first.review.id.clone(),
+                first.id.clone(),
                 1,
                 "paper.pdf".into()
             )
@@ -670,14 +749,14 @@ mod tests {
         assert!(select(
             context.clone(),
             other.to_str().unwrap().into(),
-            first.review.id.clone(),
+            first.id.clone(),
             1,
             "paper.pdf".into()
         )
         .unwrap_err()
         .contains("does not belong"));
         assert_eq!(
-            open_reviewer_project(context, root).unwrap().review,
+            open_reviewer_project(context, root).unwrap().review_files,
             selected
         );
     }
@@ -702,7 +781,7 @@ mod tests {
                 select(
                     context.clone(),
                     root.clone(),
-                    first.review.id.clone(),
+                    first.id.clone(),
                     0,
                     invalid.into()
                 )
@@ -722,7 +801,7 @@ mod tests {
         let source = Path::new(&root);
         fs::write(source.join("appendix.pdf"), b"%PDF-1.7\nfixture").unwrap();
         let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
-        let id = first.review.id.clone();
+        let id = first.id.clone();
         let files = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         let selected = set_review_files(
             context.clone(),
@@ -732,12 +811,12 @@ mod tests {
             files(&["paper.pdf", "appendix.pdf"]),
         )
         .unwrap();
-        assert_eq!(selected.main_pdf.as_deref(), Some("paper.pdf"));
+        assert_eq!(selected.paths[0], "paper.pdf");
         fs::rename(source.join("paper.pdf"), source.join("renamed.pdf")).unwrap();
         assert_eq!(
             open_reviewer_project(context.clone(), root.clone())
                 .unwrap()
-                .review,
+                .review_files,
             selected
         );
         // The missing file may move within the list; the first is the main paper.
@@ -749,8 +828,7 @@ mod tests {
             files(&["appendix.pdf", "paper.pdf"]),
         )
         .unwrap();
-        assert_eq!(reordered.files, ["appendix.pdf", "paper.pdf"]);
-        assert_eq!(reordered.main_pdf.as_deref(), Some("appendix.pdf"));
+        assert_eq!(reordered.paths, ["appendix.pdf", "paper.pdf"]);
         assert_eq!(reordered.revision, 2);
         let replaced = set_review_files(
             context.clone(),
@@ -760,7 +838,7 @@ mod tests {
             files(&["renamed.pdf", "appendix.pdf"]),
         )
         .unwrap();
-        assert_eq!(replaced.files, ["renamed.pdf", "appendix.pdf"]);
+        assert_eq!(replaced.paths, ["renamed.pdf", "appendix.pdf"]);
         // Once dropped, a missing file cannot be added again.
         assert!(set_review_files(
             context.clone(),
@@ -772,7 +850,7 @@ mod tests {
         .unwrap_err()
         .contains("Cannot open paper.pdf"));
         assert_eq!(
-            open_reviewer_project(context, root).unwrap().review,
+            open_reviewer_project(context, root).unwrap().review_files,
             replaced
         );
     }
@@ -782,7 +860,7 @@ mod tests {
         let (_temp, context, root) = fixture();
         let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
         let set = |files: Vec<String>| {
-            set_review_files(context.clone(), root.clone(), first.review.id.clone(), 0, files)
+            set_review_files(context.clone(), root.clone(), first.id.clone(), 0, files)
         };
         assert!(set(vec![]).unwrap_err().contains("at least one"));
         assert!(set(vec!["paper.pdf".into(), "paper.pdf".into()])
@@ -800,37 +878,20 @@ mod tests {
     }
 
     #[test]
-    fn review_saved_with_only_a_main_pdf_lists_it_as_its_one_file() {
+    fn reviewed_files_are_saved_only_in_the_project_manifest() {
         let (_temp, context, root) = fixture();
         let first = open_reviewer_project(context.clone(), root.clone()).unwrap();
         let storage = ReviewerStorage::resolve(&context, &root).unwrap();
         let record = storage.review_path(&first.review.id).unwrap();
-        write_json(
-            &record,
-            &serde_json::json!({
-                "version": 1, "id": first.review.id, "reviewerProjectId": first.id,
-                "name": first.review.name, "createdAt": first.review.created_at,
-                "revision": 4, "mainPdf": "paper.pdf"
-            }),
-        )
-        .unwrap();
         let saved = fs::read(&record).unwrap();
-        let opened = open_reviewer_project(context.clone(), root.clone()).unwrap();
-        assert_eq!(opened.review.files, ["paper.pdf"]);
-        // Opening only reads; the record is rewritten when the list changes.
-        assert_eq!(fs::read(&record).unwrap(), saved);
-        write_json(
-            &record,
-            &serde_json::json!({
-                "version": 1, "id": first.review.id, "reviewerProjectId": first.id,
-                "name": first.review.name, "createdAt": first.review.created_at,
-                "revision": 4, "mainPdf": "paper.pdf", "files": ["other.pdf", "paper.pdf"]
-            }),
-        )
-        .unwrap();
-        assert!(open_reviewer_project(context, root)
-            .unwrap_err()
-            .contains("main PDF"));
+        let selected = select(context.clone(), root.clone(), first.id, 0, "paper.pdf").unwrap();
+        assert_eq!(storage.open().unwrap().review_files, selected);
+        assert_eq!(fs::read(record).unwrap(), saved);
+
+        let mut manifest = storage.manifest().unwrap();
+        manifest.review_files.paths.push("paper.pdf".into());
+        write_json(&storage.paths.data_dir.join("reviewer.json"), &manifest).unwrap();
+        assert!(open_reviewer_project(context, root).unwrap_err().contains("twice"));
     }
 
     #[test]
@@ -878,7 +939,7 @@ mod tests {
         assert!(select(
             context.clone(),
             root.clone(),
-            first.review.id.clone(),
+            first.id.clone(),
             0,
             "escape.pdf".into()
         )
@@ -889,11 +950,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            select(context, root, first.review.id, 0, "internal.pdf".into())
+            select(context, root, first.id, 0, "internal.pdf".into())
                 .unwrap()
-                .main_pdf
-                .as_deref(),
-            Some("paper.pdf")
+                .paths,
+            ["paper.pdf"]
         );
     }
 

@@ -94,6 +94,7 @@ fn encode(workflow: &Workflow) -> Result<(Value, BTreeMap<String, String>), Stri
         .as_object_mut()
         .ok_or("Invalid workflow metadata")?;
     object.remove("dimensions");
+    object.remove("mainPdf");
     object.remove("assessment");
     object.remove("assessmentDone");
     metadata["documents"] = json!(documents
@@ -132,6 +133,7 @@ fn resolve(
 fn decode(
     mut metadata: Value,
     documents: &BTreeMap<String, String>,
+    binding: &Binding,
 ) -> Result<(Workflow, bool), String> {
     if metadata["version"].as_u64() != Some(FORMAT) {
         return Err("Unsupported review document format".into());
@@ -196,6 +198,7 @@ fn decode(
     metadata["dimensions"] = json!(assessment.dimensions);
     metadata["assessment"] = json!(assessment.scores);
     metadata["assessmentDone"] = json!(assessment.done);
+    metadata["mainPdf"] = json!(binding.main_pdf);
     let object = metadata
         .as_object_mut()
         .ok_or("Invalid workflow metadata")?;
@@ -257,7 +260,7 @@ pub(super) fn recover(path: &Path, binding: &Binding) -> Result<(), String> {
     if transaction.version != 1 {
         return Err("Unsupported pending review save".into());
     }
-    let (workflow, _) = decode(transaction.workflow.clone(), &transaction.documents)?;
+    let (workflow, _) = decode(transaction.workflow.clone(), &transaction.documents, binding)?;
     check_binding(&workflow, binding)?;
     let valid_revision = match transaction.base_revision {
         Some(base) => workflow.revision == base || base.checked_add(1) == Some(workflow.revision),
@@ -288,7 +291,7 @@ pub(super) fn recover(path: &Path, binding: &Binding) -> Result<(), String> {
     publish(path, &transaction)
 }
 
-pub(super) fn read(path: &Path) -> Result<(Workflow, bool), String> {
+pub(super) fn read(path: &Path, binding: &Binding) -> Result<(Workflow, bool), String> {
     let metadata = read_metadata(path)?.ok_or("Missing saved HAD workflow")?;
     if metadata["version"].as_u64() != Some(FORMAT) {
         return Err("Unsupported HAD workflow version; the original file was preserved".into());
@@ -304,7 +307,7 @@ pub(super) fn read(path: &Path) -> Result<(Workflow, bool), String> {
                 })
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    decode(metadata, &documents)
+    decode(metadata, &documents, binding)
 }
 
 pub(super) fn save(path: &Path, workflow: &Workflow) -> Result<(), String> {
@@ -476,6 +479,7 @@ mod tests {
         let stored = read_metadata(&path).unwrap().unwrap();
         assert_eq!(stored["version"], 2);
         assert!(stored.get("assessment").is_none());
+        assert!(stored.get("mainPdf").is_none());
         assert!(stored["steps"].as_array().unwrap().iter().find(|step| step["id"] == "summary").unwrap()["points"][0]["originalText"].is_object());
         assert!(stored.get("outputs").is_none());
         assert!(fs::read_to_string(root.join("summary.md"))

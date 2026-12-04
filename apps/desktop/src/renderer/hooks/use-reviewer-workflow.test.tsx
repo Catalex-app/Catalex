@@ -33,10 +33,14 @@ let controller: ReviewerWorkflowController;
 let saved: ReviewWorkflow;
 
 function Harness() {
-  controller = useReviewerWorkflow("/paper", "paper.pdf", [
+  controller = useReviewerWorkflow(
+    "review",
+    "/paper",
     "paper.pdf",
-    "appendix.pdf",
-  ]);
+    ["paper.pdf", "appendix.pdf"],
+    true,
+    undefined,
+  );
   return null;
 }
 beforeEach(async () => {
@@ -392,6 +396,7 @@ it("tracks only a matching acknowledgement and retains it after the reply", asyn
     starting = controller.startAgent("discuss", { provider: "codex" });
   });
   const requestId = controller.running!.requestId;
+  expect(controller.acting).toBe(true);
   const acknowledge = (requestId: string) =>
     onRequest({
       event,
@@ -407,7 +412,41 @@ it("tracks only a matching acknowledgement and retains it after the reply", asyn
     await starting;
   });
   expect(controller.running).toBeNull();
+  expect(controller.acting).toBe(false);
   expect(controller.acceptedRequestId).toBe(requestId);
+});
+
+it("reloads the old revision after a failed switch cancels a turn", async () => {
+  let cancelTurn!: (error: Error) => void;
+  vi.mocked(prepareReviewFiles).mockResolvedValue([]);
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "reviewer_agent_start")
+      return new Promise((_, reject) => {
+        cancelTurn = reject;
+      });
+    if (command === "reviewer_agent_cancel") {
+      saved.revision++;
+      cancelTurn(new Error("Review assistance cancelled"));
+    }
+    return null;
+  });
+  await act(async () => {
+    controller.setDiscussionText("What did the authors evaluate?");
+    void controller.startAgent("discuss", { provider: "codex" });
+  });
+  await act(async () => {
+    await controller.flushForSwitch();
+    await controller.resumeAfterFailedSwitch();
+  });
+  expect(controller.running).toBeNull();
+  expect(controller.workflow?.revision).toBe(saved.revision);
+  const revision = saved.revision;
+  await act(async () => controller.navigate("summary"));
+  expect(updateReviewWorkflow).toHaveBeenLastCalledWith(
+    revision,
+    { type: "view", step: "summary" },
+    "review",
+  );
 });
 
 it("cancels during paper preparation without starting a provider request afterward", async () => {
@@ -694,11 +733,15 @@ it("opens a sidebar conversation with one workflow write", async () => {
   await act(async () => {
     await controller.newConversation("freeDiscussion");
   });
-  expect(updateReviewWorkflow).toHaveBeenCalledExactlyOnceWith(0, {
-    type: "newConversation",
-    step: "freeDiscussion",
-    openStage: true,
-  });
+  expect(updateReviewWorkflow).toHaveBeenCalledExactlyOnceWith(
+    0,
+    {
+      type: "newConversation",
+      step: "freeDiscussion",
+      openStage: true,
+    },
+    "review",
+  );
   expect(controller.workflow?.viewingStep).toBe("freeDiscussion");
   expect(controller.documentKey).not.toBe(initialDocument);
   const firstConversation = controller.activeConversation!.id;
@@ -720,6 +763,7 @@ it("opens a sidebar conversation with one workflow write", async () => {
       conversationId: firstConversation,
       openStage: true,
     },
+    "review",
   );
   expect(controller.workflow?.viewingStep).toBe("freeDiscussion");
   expect(controller.activeConversation?.id).toBe(firstConversation);

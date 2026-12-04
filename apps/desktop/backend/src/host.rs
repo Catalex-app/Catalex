@@ -10,7 +10,7 @@ pub struct ServiceState {
     pub cache_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
-    pub(crate) bound_project_storage: Option<(PathBuf, crate::project_storage::ProjectStoragePaths)>,
+    pub(crate) bound_project_storage: Option<(PathBuf, crate::project_storage::ProjectStoragePaths, String)>,
     pub claude: crate::claude::ClaudeProcessState,
     pub reviewer_agent: crate::reviewer_agent::ReviewerAgentState,
     pub codex: crate::codex::CodexProcessState,
@@ -18,8 +18,8 @@ pub struct ServiceState {
     pub antigravity: crate::antigravity::AntigravityProcessState,
     pub latex: crate::latex::LatexCompilerState,
     pub verification: crate::verification::VerificationServiceState,
-    pub comments: crate::comments::CommentService,
-    pub project_files: crate::project_files::ProjectFiles,
+    pub comments: Arc<crate::comments::CommentService>,
+    pub project_files: Arc<crate::project_files::ProjectFiles>,
     pub questions: crate::agent_questions::AgentQuestions,
     pub zotero: crate::zotero::ZoteroOAuthState,
 }
@@ -44,28 +44,25 @@ impl ServiceState {
         cache_dir: PathBuf,
         resource_dir: PathBuf,
     ) -> ServiceContext {
-        Self::with_bound_project(data_dir, cache_dir, resource_dir, None)
+        Self::with_bound_project(data_dir, cache_dir, resource_dir, None, None)
     }
 
     pub(crate) fn with_bound_project(
         data_dir: PathBuf,
         cache_dir: PathBuf,
         resource_dir: PathBuf,
-        project: Option<(PathBuf, crate::project_storage::ProjectStoragePaths)>,
+        project: Option<(PathBuf, crate::project_storage::ProjectStoragePaths, String)>,
+        retained: Option<&ServiceContext>,
     ) -> ServiceContext {
-        let (reviewer_chat_storage, bound_project_storage) = match project {
-            Some((root, paths)) => (
-                Some((root.clone(), paths.project_id.clone(), paths.sessions_dir.clone())),
-                Some((root, paths)),
-            ),
-            None => (None, None),
-        };
+        let reviewer_chat_storage = project.as_ref().map(|(root, paths, _)| {
+            (root.clone(), paths.project_id.clone(), paths.sessions_dir.clone())
+        });
         Arc::new(Self {
             data_dir,
             cache_dir,
             resource_dir,
             reviewer_chat_storage,
-            bound_project_storage,
+            bound_project_storage: project,
             claude: Default::default(),
             reviewer_agent: Default::default(),
             codex: Default::default(),
@@ -73,16 +70,22 @@ impl ServiceState {
             antigravity: Default::default(),
             latex: Default::default(),
             verification: Default::default(),
-            comments: Default::default(),
-            project_files: Default::default(),
+            comments: retained.map(|base| base.comments.clone()).unwrap_or_default(),
+            project_files: retained.map(|base| base.project_files.clone()).unwrap_or_default(),
             questions: Default::default(),
             zotero: Default::default(),
         })
     }
 
+    pub(crate) fn bound_round_id(&self) -> Option<&str> {
+        self.bound_project_storage.as_ref().map(|(_, _, id)| id.as_str())
+    }
+
     /// Events without a window ID are broadcast by Electron to all windows.
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
-        write_message(&json!({"event": event, "payload": payload, "storageContext": self.data_dir}))
+        let storage = self.bound_project_storage.as_ref()
+            .map_or(&self.data_dir, |(_, paths, _)| &paths.data_dir);
+        write_message(&json!({"event": event, "payload": payload, "storageContext": storage}))
     }
 
     pub async fn close_window(&self, window_id: &str) {

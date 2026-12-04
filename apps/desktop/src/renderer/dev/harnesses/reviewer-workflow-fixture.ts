@@ -928,6 +928,7 @@ export function createReviewerWorkflowFixture({
       contexts?: ReviewerContext[];
     },
   ) => {
+    const reviewId = state.reviewId;
     const point = args.pointId ? find(args.pointId) : undefined;
     const step = args.step ?? state.viewingStep;
     requireUnlocked(step);
@@ -987,7 +988,7 @@ export function createReviewerWorkflowFixture({
     });
     requestCount++;
     await new Promise((resolve) => setTimeout(resolve, delay));
-    if (canceled.delete(args.requestId))
+    if (canceled.delete(args.requestId) || state.reviewId !== reviewId)
       throw new Error("Review assistant stopped");
     if (failNext) {
       failNext = false;
@@ -1128,6 +1129,7 @@ export function createReviewerWorkflowFixture({
     return { requestId: args.requestId, workflow: save(), result, sources };
   };
   return {
+    initial: () => structuredClone(initial),
     load: clone,
     replace: (workflow: ReviewWorkflow) => {
       const { outputs: _, ...source } = workflow;

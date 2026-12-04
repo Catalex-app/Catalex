@@ -70,7 +70,12 @@ const rpc = async (page, command, args = {}) => {
   if ("error" in reply) throw new Error(String(reply.error));
   return reply.result;
 };
-const state = () => rpc(reviewer, "reviewer_workflow_load");
+const state = async () => {
+  const { project } = await rpc(reviewer, "desktop:reviewer:context");
+  return rpc(reviewer, "reviewer_workflow_load", {
+    expectedReviewId: project.review.id,
+  });
+};
 const comments = () =>
   rpc(reviewer, "read_project_comments", { projectRoot: source });
 const allNotes = (files) => Object.values(files).flat();

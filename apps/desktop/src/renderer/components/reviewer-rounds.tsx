@@ -28,8 +28,11 @@ import { DialogList } from "@/components/ui/dialog-list";
 import { Input } from "@/components/ui/input";
 import { SidebarSectionAction } from "@/components/workspace/sidebar-layout";
 import { invoke } from "@/lib/desktop/core";
-import { prepareProjectExit } from "@/lib/project-chat-lifecycle";
-import type { ReviewRound, ReviewRoundAction } from "@/lib/reviewer-project";
+import type {
+  ReviewRound,
+  ReviewRoundAction,
+  ReviewRoundSwitch,
+} from "@/lib/reviewer-project";
 import { isTextStage, REVIEW_STEPS } from "@/lib/reviewer-workflow";
 
 const REVIEW_PROGRESS_STAGE_COUNT = REVIEW_STEPS.filter(
@@ -41,13 +44,8 @@ const titles = {
   list: "Manage review rounds",
   delete: "Delete review rounds",
 };
-const carryLabels = [
-  ["carryFiles", "Reviewed files"],
-  ["carryScales", "Scales"],
-] as const;
 type RoundAction = "Open" | "Rename" | "Export" | "Delete";
 const headerLabels = { list: "Review rounds", create: titles.create };
-const defaultCarry = { carryFiles: true, carryScales: true };
 const dateLabel = (date: Date) => format(date, "yyyy-MM-dd HH:mm");
 const managerLayout =
   "max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]";
@@ -74,12 +72,12 @@ function actionButton(
 
 export function ReviewerRounds({
   root,
-  busy,
-  reopen,
+  reviewId,
+  switchRound,
 }: {
   root: string;
-  busy: boolean;
-  reopen: () => Promise<void>;
+  reviewId: string;
+  switchRound: (action: ReviewRoundSwitch) => Promise<void>;
 }) {
   const [mode, setMode] = useState<keyof typeof titles | null>(null);
   const [rows, setRows] = useState<ReviewRound[]>([]);
@@ -87,10 +85,14 @@ export function ReviewerRounds({
   const [roundAction, setRoundAction] = useState<RoundAction | null>(null);
   const [name, setName] = useState("");
   const [suggestedName, setSuggestedName] = useState("");
-  const [carry, setCarry] = useState(defaultCarry);
+  const [carryScales, setCarryScales] = useState(true);
   const [pending, setPending] = useState(false);
   const send = <T,>(action: ReviewRoundAction) =>
-    invoke<T>("reviewer_rounds", { projectRoot: root, action });
+    invoke<T>("reviewer_rounds", {
+      projectRoot: root,
+      expectedReviewId: reviewId,
+      action,
+    });
   const load = async () => setRows(await send<ReviewRound[]>({ type: "list" }));
   const run = async (action: () => Promise<unknown>) => {
     setPending(true);
@@ -102,17 +104,15 @@ export function ReviewerRounds({
       setPending(false);
     }
   };
-  const switchRound = (action: ReviewRoundAction) =>
+  const switchTo = (action: ReviewRoundSwitch) =>
     run(async () => {
-      await prepareProjectExit();
-      await send(action);
-      await reopen();
+      await switchRound(action);
+      setMode(null);
     });
   const one =
     selected.length === 1
       ? rows.find(({ id }) => id === selected[0])
       : undefined;
-  const locked = busy || pending;
   const managing = mode === "list";
   const canDelete =
     selected.length > 0 &&
@@ -126,23 +126,27 @@ export function ReviewerRounds({
     } else {
       setName("");
       setSuggestedName(dateLabel(new Date()));
-      setCarry(defaultCarry);
+      setCarryScales(true);
     }
   };
   const exportReview = () =>
     run(() =>
-      invoke("desktop:reviewer:export", { kind: "review", roundId: one?.id }),
+      invoke("desktop:reviewer:export", {
+        kind: "review",
+        roundId: one?.id,
+        expectedReviewId: reviewId,
+      }),
     );
   const inactive = one && !one.current;
   const canExport = inactive && !one.missing;
   const actions = [
-    { value: "Open", icon: FolderOpenIcon, disabled: locked || !inactive },
+    { value: "Open", icon: FolderOpenIcon, disabled: pending || !inactive },
     { value: "Rename", icon: PencilIcon, disabled: pending || !one },
     { value: "Export", icon: DownloadIcon, disabled: pending || !canExport },
     {
       value: "Delete",
       icon: Trash2Icon,
-      disabled: locked || !canDelete,
+      disabled: pending || !canDelete,
       destructive: true,
     },
   ] as const;
@@ -159,15 +163,15 @@ export function ReviewerRounds({
     if (managing) {
       if (!canContinue) return;
       if (roundAction === "Open" && one)
-        return switchRound({ type: "open", id: one.id });
+        return switchTo({ type: "open", id: one.id });
       if (roundAction === "Export") return exportReview();
       if (roundAction === "Delete") return setMode("delete");
     }
     if (mode === "create")
-      return switchRound({
+      return switchTo({
         type: "create",
         name: name.trim() || suggestedName,
-        ...carry,
+        carryScales,
       });
     return run(async () => {
       if (mode === "delete") {
@@ -191,6 +195,7 @@ export function ReviewerRounds({
       <Input
         id="review-round-name"
         value={name}
+        disabled={pending}
         placeholder={mode === "create" ? suggestedName : undefined}
         onChange={(event) => setName(event.target.value)}
       />
@@ -205,7 +210,7 @@ export function ReviewerRounds({
           icon={kind === "create" ? PlusIcon : ClockIcon}
           aria-label={headerLabels[kind]}
           title={headerLabels[kind]}
-          disabled={kind === "create" && busy}
+          disabled={pending}
           onClick={() => start(kind)}
         />
       ))}
@@ -232,22 +237,18 @@ export function ReviewerRounds({
             {mode === "create" && (
               <div className="grid gap-3 text-sm">
                 <DialogSectionTitle>Carry over</DialogSectionTitle>
-                {carryLabels.map(([key, label]) => (
-                  <label
-                    key={key}
-                    htmlFor={key}
-                    className="flex items-center gap-2"
-                  >
-                    <Checkbox
-                      id={key}
-                      checked={carry[key]}
-                      onChange={() =>
-                        setCarry({ ...carry, [key]: !carry[key] })
-                      }
-                    />
-                    {label}
-                  </label>
-                ))}
+                <label
+                  htmlFor="carryScales"
+                  className="flex items-center gap-2"
+                >
+                  <Checkbox
+                    id="carryScales"
+                    checked={carryScales}
+                    disabled={pending}
+                    onChange={() => setCarryScales(!carryScales)}
+                  />
+                  Scales
+                </label>
               </div>
             )}
             {managing && (
@@ -263,6 +264,7 @@ export function ReviewerRounds({
                         >
                           <Checkbox
                             id={row.id}
+                            disabled={pending}
                             checked={selected.includes(row.id)}
                             aria-label={row.name}
                             onChange={() => {
@@ -306,7 +308,7 @@ export function ReviewerRounds({
                 confirmLabels[mode],
                 managing
                   ? !canContinue
-                  : locked || (mode === "delete" && !canDelete),
+                  : pending || (mode === "delete" && !canDelete),
                 confirm,
                 deleting ? "destructive" : "default",
                 managing ? "rounded-lg" : undefined,

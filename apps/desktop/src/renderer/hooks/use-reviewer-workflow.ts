@@ -1,5 +1,12 @@
 import type { ReviewerAgentSelection } from "./use-reviewer-agent-selection";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { MarkdownSelection } from "@/components/workspace/editor/markdown-editor";
 import type { PdfTextSelection } from "@/components/workspace/preview/pdf-viewer";
 import {
@@ -100,6 +107,7 @@ const emptyDraft: PointDraft = {
 };
 
 export function useReviewerWorkflow(
+  reviewId: string,
   projectRoot?: string,
   mainPdf?: string | null,
   files?: readonly string[],
@@ -110,7 +118,7 @@ export function useReviewerWorkflow(
   const current = useRef<ReviewWorkflow | null>(null);
   const summaryView = workflow?.summary.view ?? "writing";
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!!mainPdf);
   const [saving, setSaving] = useState(0);
   const [acting, setActing] = useState(0);
   const actions = useRef<Promise<unknown>>(Promise.resolve());
@@ -155,20 +163,19 @@ export function useReviewerWorkflow(
     draftRef.current = next;
     setDraftState(next);
   }, []);
-  const apply = useCallback((next: ReviewWorkflow) => {
-    if (!mounted.current) return;
-    if (
-      current.current?.reviewId === next.reviewId &&
-      current.current.revision > next.revision
-    )
-      return;
-    current.current = next;
-    const { dirty, value } = scoresRef.current;
-    if (!dirty) scoresRef.current.value = next.assessment;
-    setWorkflow(
-      dirty ? { ...next, assessment: value, assessmentDone: false } : next,
-    );
-  }, []);
+  const apply = useCallback(
+    (next: ReviewWorkflow) => {
+      if (!mounted.current || next.reviewId !== reviewId) return;
+      if (current.current && current.current.revision > next.revision) return;
+      current.current = next;
+      const { dirty, value } = scoresRef.current;
+      if (!dirty) scoresRef.current.value = next.assessment;
+      setWorkflow(
+        dirty ? { ...next, assessment: value, assessmentDone: false } : next,
+      );
+    },
+    [reviewId],
+  );
   const selectConversationDraft = useCallback((next: ReviewWorkflow) => {
     const data = next.steps.find((step) => step.id === next.viewingStep);
     const conversation = data?.conversations?.find(
@@ -204,27 +211,34 @@ export function useReviewerWorkflow(
   );
 
   const reload = useCallback(async () => {
+    if (!reviewId || !mounted.current)
+      throw new Error("The active review round has changed.");
     setLoading(true);
     setError(null);
     try {
-      const next = await loadReviewWorkflow();
+      const next = await loadReviewWorkflow(reviewId);
+      if (!mounted.current || next.reviewId !== reviewId)
+        throw new Error("The active review round has changed.");
       apply(next);
-      if (!draftRef.current.dirty) selectDraft(next);
+      if (!draftRef.current.dirty && !discussionDraft.current.dirty)
+        selectDraft(next);
       return next;
     } catch (error) {
-      setError(String(error));
+      if (mounted.current) setError(String(error));
       throw error;
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
-  }, [apply, selectDraft]);
+  }, [apply, reviewId, selectDraft]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
-    if (mainPdf) void reload().catch(() => {});
     return () => {
       mounted.current = false;
     };
+  }, []);
+  useEffect(() => {
+    if (mainPdf) void reload().catch(() => {});
   }, [mainPdf, reload]);
 
   const mutate = useCallback(
@@ -234,15 +248,24 @@ export function useReviewerWorkflow(
         .catch(() => {})
         .then(async () => {
           const state = current.current;
+          if (!mounted.current)
+            throw new Error("The active review round has changed.");
           if (!state) throw new Error("The review is not loaded.");
           try {
-            const next = await updateReviewWorkflow(state.revision, action);
+            const next = await updateReviewWorkflow(
+              state.revision,
+              action,
+              reviewId,
+            );
+            if (!mounted.current || next.reviewId !== reviewId)
+              throw new Error("The active review round has changed.");
             apply(next);
             setError(null);
             return next;
           } catch (error) {
             // Keep local edits intact when another turn wins the revision check.
-            await loadReviewWorkflow()
+            if (!mounted.current) throw error;
+            await loadReviewWorkflow(reviewId)
               .then(apply)
               .catch(() => {});
             setError(String(error));
@@ -253,7 +276,7 @@ export function useReviewerWorkflow(
       queue.current = work;
       return work;
     },
-    [apply],
+    [apply, reviewId],
   );
 
   const flushPoint = useCallback(async () => {
@@ -338,23 +361,29 @@ export function useReviewerWorkflow(
     const request = runningRef.current;
     if (request) {
       canceledRequests.current.add(request.requestId);
-      await invoke("reviewer_agent_cancel", { requestId: request.requestId });
+      await invoke("reviewer_agent_cancel", {
+        requestId: request.requestId,
+        expectedReviewId: reviewId,
+      });
     }
     await runningWork.current;
-  }, []);
+  }, [reviewId]);
+  const flushForSwitch = useCallback(async () => {
+    closing.current = true;
+    await cancel();
+    await actions.current.catch(() => {});
+    await flush();
+  }, [cancel, flush]);
   useEffect(
     () =>
       registerReviewerWorkflowFlush(async () => {
-        closing.current = true;
         try {
-          await cancel();
-          await actions.current.catch(() => {});
-          await flush();
+          await flushForSwitch();
         } finally {
           closing.current = false;
         }
       }),
-    [cancel, flush],
+    [flushForSwitch],
   );
   useEffect(() => {
     if (!draft.dirty) return;
@@ -525,6 +554,7 @@ export function useReviewerWorkflow(
     const work = (async () => {
       try {
         await flush();
+        if (closing.current) return;
         let state = current.current!;
         if (
           request.step === "freeDiscussion" &&
@@ -608,7 +638,7 @@ export function useReviewerWorkflow(
           projectRoot,
           files ?? [mainPdf],
         );
-        if (canceledRequests.current.has(requestId)) return;
+        if (closing.current || canceledRequests.current.has(requestId)) return;
         if (sendingMessage) {
           if (pointId) {
             // An assistant proposal is already in the deliberation history.
@@ -655,6 +685,7 @@ export function useReviewerWorkflow(
         setPinnedContexts([]);
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
           requestId,
+          expectedReviewId: reviewId,
           conversationId,
           ...selection,
           reviewerPrompt: useSettingsStore.getState().reviewerAgentPrompt,
@@ -668,10 +699,13 @@ export function useReviewerWorkflow(
             : { step: state.viewingStep }),
           ...(sendingMessage && !point ? { text: message } : {}),
         });
-        if (reply.workflow) apply(reply.workflow);
+        if (reply.workflow && !canceledRequests.current.has(requestId))
+          apply(reply.workflow);
       } catch (error) {
-        await reload().catch(() => {});
-        setError(String(error));
+        if (mounted.current && !closing.current) {
+          await reload().catch(() => {});
+          setError(String(error));
+        }
       } finally {
         canceledRequests.current.delete(requestId);
         runningRef.current = null;
@@ -684,7 +718,10 @@ export function useReviewerWorkflow(
   };
   const exportOutput = async (kind: "review" | "trace") => {
     await flush();
-    await invoke("desktop:reviewer:export", { kind });
+    await invoke("desktop:reviewer:export", {
+      kind,
+      expectedReviewId: reviewId,
+    });
   };
   const configure = async (dimensions: ReviewDimension[]) => {
     await flush();
@@ -817,6 +854,8 @@ export function useReviewerWorkflow(
   // Keep a human action's save and decision together. Otherwise a fast next
   // navigation could change the selected point while resolution awaits a save.
   const perform = <T>(operation: () => Promise<T>): Promise<T> => {
+    if (closing.current || !mounted.current)
+      return Promise.reject(new Error("The review round is switching."));
     setActing((value) => value + 1);
     const work = actions.current
       .catch(() => {})
@@ -835,6 +874,11 @@ export function useReviewerWorkflow(
     draft,
     documentKey,
     error,
+    flushForSwitch,
+    resumeAfterFailedSwitch: async () => {
+      if (mainPdf) await reload().catch(() => {});
+      closing.current = false;
+    },
     loading,
     saving: saving > 0,
     acting: acting > 0,

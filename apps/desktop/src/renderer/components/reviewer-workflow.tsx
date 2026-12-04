@@ -249,17 +249,19 @@ function reviewerSessionNavigation(
 
 export function ReviewerWorkflowNavigation({
   controller,
+  switching,
 }: {
   controller: ReviewerWorkflowController;
+  switching?: boolean;
 }) {
   const { workflow } = controller;
   const [expanded, setExpanded] = useState(true);
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
   const sessions = reviewerSessionNavigation(controller, "freeDiscussion");
-  if (!workflow)
+  if (!workflow || switching)
     return (
       <p className="px-2 text-muted-foreground text-xs">
-        {controller.loading
+        {controller.loading || switching
           ? "Loading review…"
           : "Choose the files to review to begin"}
       </p>
@@ -355,6 +357,7 @@ export function ReviewerWorkflowNavigation({
 
 export function ReviewerWorkflowPanel({
   controller,
+  switching = false,
   chatDisplay,
   chatHidden,
   drawerMotion,
@@ -362,6 +365,7 @@ export function ReviewerWorkflowPanel({
   setup,
   renderWorkspace,
 }: {
+  switching?: boolean;
   /** Places the card stack and the stage header inside the project workspace. */
   renderWorkspace?: (cards: ReactNode, header: ReactNode) => ReactNode;
   /** Unmounts the drawer while another workspace mode owns the chat. */
@@ -1002,10 +1006,11 @@ export function ReviewerWorkflowPanel({
       ? { label: "Checking agent…", tone: "pending" }
       : { label: agent.error ?? agent.picker.label, tone: "error" };
   const card = "flex min-h-0 flex-1 flex-col";
-  const stageCards = !workflow ? (
-    <WorkspacePanel className={card}>
+  const showStage = workflow && !switching;
+  const stageCards = !showStage ? (
+    <WorkspacePanel className={card} expansion={expansion}>
       <div className="m-auto p-5 text-muted-foreground text-sm">
-        {controller.loading ? (
+        {controller.loading || switching ? (
           "Loading review…"
         ) : (
           <Button
@@ -1120,7 +1125,7 @@ export function ReviewerWorkflowPanel({
         showDrawer ? (promptOnly ? "nano" : drawerMode) : undefined
       }
     >
-      {error && (
+      {error && !switching && (
         <WorkspacePanel
           role="alert"
           className="flex shrink-0 items-start gap-2 p-3 text-destructive text-xs"
@@ -1136,10 +1141,12 @@ export function ReviewerWorkflowPanel({
           </Button>
         </WorkspacePanel>
       )}
-      {setup ?? stageCards}
+      {switching ? stageCards : (setup ?? stageCards)}
     </div>
   );
-  return renderWorkspace ? renderWorkspace(cards, header) : cards;
+  return renderWorkspace
+    ? renderWorkspace(cards, switching ? null : header)
+    : cards;
 }
 
 function ReviewerAssessment({

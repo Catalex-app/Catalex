@@ -393,9 +393,10 @@ struct Binding {
     version: u32,
     id: String,
     reviewer_project_id: String,
-    main_pdf: Option<String>,
+    #[serde(skip)]
+    main_pdf: String,
     initial_dimensions: Option<Vec<Dimension>>,
-    #[serde(default)]
+    #[serde(skip)]
     files: Vec<String>,
 }
 
@@ -412,7 +413,7 @@ fn storage(app: &ServiceContext) -> Result<(PathBuf, Binding), String> {
 fn storage_at(root: &std::path::Path) -> Result<(PathBuf, Binding), String> {
     let bytes =
         fs::read(root.join("review.json")).map_err(|e| format!("Cannot read saved review: {e}"))?;
-    let binding: Binding =
+    let mut binding: Binding =
         serde_json::from_slice(&bytes).map_err(|e| format!("Invalid saved review: {e}"))?;
     if binding.version != VERSION {
         return Err("Unsupported saved review version".into());
@@ -423,34 +424,12 @@ fn storage_at(root: &std::path::Path) -> Result<(PathBuf, Binding), String> {
     if root.file_name().and_then(|v| v.to_str()) != Some(binding.id.as_str()) {
         return Err("Review identity does not match its storage".into());
     }
-    let pdf = binding
-        .main_pdf
-        .as_deref()
+    let project = root.parent().and_then(std::path::Path::parent)
+        .ok_or("Missing reviewer project storage")?;
+    binding.files = crate::reviewer_project::project_review_files(project, &binding.reviewer_project_id)?;
+    binding.main_pdf = binding.files.first().cloned()
         .ok_or("Choose the files to review before starting the review")?;
-    let path = std::path::Path::new(pdf);
-    if pdf.is_empty()
-        || pdf.contains(['\\', ':'])
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|p| !matches!(p, std::path::Component::Normal(_)))
-        || !path
-            .extension()
-            .is_some_and(|v| v.eq_ignore_ascii_case("pdf"))
-    {
-        return Err("Invalid main PDF in saved review".into());
-    }
     Ok((root.join("workflow.json"), binding))
-}
-
-pub(crate) fn bound_review(app: &ServiceContext) -> Result<(String, String), String> {
-    let (_, binding) = storage(app)?;
-    Ok((
-        binding.id,
-        binding
-            .main_pdf
-            .ok_or("Choose the files to review before starting the review")?,
-    ))
 }
 
 fn default_dimensions() -> Vec<Dimension> {
@@ -474,11 +453,7 @@ fn default_dimensions() -> Vec<Dimension> {
 
 pub(crate) fn bound_review_files(app: &ServiceContext) -> Result<Vec<String>, String> {
     let (_, binding) = storage(app)?;
-    Ok(if binding.files.is_empty() {
-        binding.main_pdf.into_iter().collect()
-    } else {
-        binding.files
-    })
+    Ok(binding.files)
 }
 
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
@@ -495,13 +470,13 @@ pub(crate) fn read_round(root: &std::path::Path) -> Result<Workflow, String> {
 fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), String> {
     documents::recover(&path, &binding)?;
     let (mut workflow, legacy_navigation) = match fs::read(&path) {
-        Ok(_) => documents::read(&path)?,
+        Ok(_) => documents::read(&path, &binding)?,
         Err(e) if e.kind() == ErrorKind::NotFound => (
             Workflow {
                 version: VERSION,
                 review_id: binding.id.clone(),
                 reviewer_project_id: binding.reviewer_project_id.clone(),
-                main_pdf: binding.main_pdf.clone().ok_or("Missing main PDF")?,
+                main_pdf: binding.main_pdf.clone(),
                 revision: 0,
                 viewing_step: Step::Summary,
                 viewing_point_id: None,
@@ -535,15 +510,10 @@ fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), St
     {
         return Err("Saved workflow belongs to a different review".into());
     }
-    // The review owns its files. When their order changes the main paper, the
-    // workflow follows; earlier citations keep the file they were made on.
-    let main_pdf = binding.main_pdf.clone().ok_or("Missing main PDF")?;
-    let rebound = workflow.main_pdf != main_pdf;
-    workflow.main_pdf = main_pdf;
     let upgraded = workflow.restore_conversations();
     let merged = workflow.merge_stage_points();
     workflow.validate(false)?;
-    if upgraded || rebound || legacy_navigation || merged {
+    if upgraded || legacy_navigation || merged {
         save(&path, &workflow)?;
     }
     Ok((path, workflow))
@@ -1578,13 +1548,19 @@ mod tests {
     pub(super) fn fixture() -> (tempfile::TempDir, ServiceContext) {
         let temp = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
-        let root = temp.path().join("reviewer").join("reviews").join(&id);
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let project = temp.path().join("reviewer");
+        let root = project.join("reviews").join(&id);
         fs::create_dir_all(&root).unwrap();
+        fs::write(project.join("reviewer.json"), serde_json::to_vec(&json!({
+            "version":1,"id":project_id,"currentReviewId":id,"reviewIds":[id],
+            "reviewFiles":{"revision":1,"paths":["paper.pdf"]}
+        })).unwrap()).unwrap();
         fs::write(
             root.join("review.json"),
             serde_json::to_vec(&json!({
-                "version":1,"id":id,"reviewerProjectId":uuid::Uuid::new_v4().to_string(),
-                "revision":1,"mainPdf":"paper.pdf"
+                "version":1,"id":id,"reviewerProjectId":project_id,
+                "name":"Review","createdAt":"2026-12-02T02:30:00Z"
             }))
             .unwrap(),
         )
@@ -3064,9 +3040,9 @@ mod tests {
             temp.path().join("resources"),
         );
         assert!(load(&plain).unwrap_err().contains("registered reviewer"));
-        let binding = app.data_dir.parent().unwrap().join("review.json");
+        let binding = app.data_dir.ancestors().nth(3).unwrap().join("reviewer.json");
         let mut value: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
-        value["mainPdf"] = Value::Null;
+        value["reviewFiles"]["paths"] = json!([]);
         fs::write(&binding, serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(load(&app)
             .unwrap_err()
@@ -3080,15 +3056,14 @@ mod tests {
     }
 
     #[test]
-    fn workflow_follows_the_review_when_its_main_paper_changes() {
+    fn workflow_follows_the_project_when_its_main_paper_changes() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
         let point = add(&app, &mut state, Step::Summary, "Saved summary");
         let root = app.data_dir.parent().unwrap();
-        let binding = root.join("review.json");
+        let binding = app.data_dir.ancestors().nth(3).unwrap().join("reviewer.json");
         let mut value: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
-        value["mainPdf"] = json!("appendix.pdf");
-        value["files"] = json!(["appendix.pdf", "paper.pdf"]);
+        value["reviewFiles"]["paths"] = json!(["appendix.pdf", "paper.pdf"]);
         fs::write(&binding, serde_json::to_vec(&value).unwrap()).unwrap();
         let reloaded = load(&app).unwrap();
         assert_eq!(reloaded.main_pdf, "appendix.pdf");
@@ -3097,7 +3072,7 @@ mod tests {
         assert_eq!(reloaded.find_point(&point).unwrap().1.id, point);
         let saved: Value =
             serde_json::from_slice(&fs::read(root.join("workflow.json")).unwrap()).unwrap();
-        assert_eq!(saved["mainPdf"], "appendix.pdf");
+        assert!(saved.get("mainPdf").is_none());
         assert_eq!(load(&app).unwrap().main_pdf, "appendix.pdf");
     }
 
