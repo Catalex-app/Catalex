@@ -363,11 +363,13 @@ export const GitActionsControl = memo(function GitActionsControl({
   compact,
   operationOnly = false,
   onManagedOperationChange,
+  announceOperationSuccess,
 }: {
   projectPath: string | null;
   compact?: "measured";
   operationOnly?: boolean;
   onManagedOperationChange?: (operation: "merge" | "rebase" | null) => void;
+  announceOperationSuccess?: () => boolean;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rebaseGraphScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1204,11 +1206,9 @@ export const GitActionsControl = memo(function GitActionsControl({
         { projectRoot: projectPath },
         "continue rebase",
       );
-      if (result.success) {
+      if (!result.success) toast.error(result.message, { duration: 10_000 });
+      else if (announceOperationSuccess?.() !== false)
         toast.success(result.message);
-      } else {
-        toast.error(result.message, { duration: 10_000 });
-      }
       await refreshRepositoryView();
     } catch (error) {
       toast.error(formatError(error));
@@ -1217,6 +1217,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       setIsRebasing(false);
     }
   }, [
+    announceOperationSuccess,
     hasConflicts,
     isBusy,
     isRebaseOperation,
@@ -1446,12 +1447,15 @@ export const GitActionsControl = memo(function GitActionsControl({
         // The local commit is complete even if the following push fails.
         setCommitMessage("");
         setIsCommitDialogOpen(false);
+        const announce =
+          !isMergeOperation || announceOperationSuccess?.() !== false;
         if (pushAfterCommit) {
           const pushResult = await runRemoteGitAction("git_panel_push", {
             projectRoot: projectPath,
           });
-          toast.success(`${commitResult.message}. ${pushResult.message}`);
-        } else {
+          if (announce)
+            toast.success(`${commitResult.message}. ${pushResult.message}`);
+        } else if (announce) {
           toast.success(commitResult.message);
         }
         await refreshRepositoryView(false);
@@ -1472,6 +1476,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       }
     },
     [
+      announceOperationSuccess,
       changedFiles,
       commitMessage,
       generatedCommitMessage,
@@ -1631,7 +1636,7 @@ export const GitActionsControl = memo(function GitActionsControl({
         { projectRoot: projectPath },
         "abort Git operation",
       );
-      toast.success(result.message);
+      if (announceOperationSuccess?.() !== false) toast.success(result.message);
       await refreshRepositoryView();
     } catch (error) {
       toast.error(formatError(error));
@@ -1639,7 +1644,13 @@ export const GitActionsControl = memo(function GitActionsControl({
     } finally {
       setIsAbortingOperation(false);
     }
-  }, [isBusy, projectPath, refreshRepositoryView, status?.operation]);
+  }, [
+    announceOperationSuccess,
+    isBusy,
+    projectPath,
+    refreshRepositoryView,
+    status?.operation,
+  ]);
 
   if (operationOnly) return null;
   return (

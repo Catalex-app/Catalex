@@ -6,6 +6,7 @@ import {
   useWorkspaceFileGroups,
   WorkspaceHeaderColumns,
   WorkspacePanelGroup,
+  WorkspaceComparisonColumn,
   WorkspaceTitlebar,
 } from "./workspace-shell";
 import {
@@ -2874,128 +2875,102 @@ function ProjectWorkspaceLayout() {
                               </div>
                             </Panel>
 
-                            <div
-                              ref={workspaceResizeSeamRef}
-                              className={
-                                showEditorPdfHandle
-                                  ? "relative w-2 shrink-0"
-                                  : "w-0 shrink-0"
-                              }
-                            >
-                              <PanelResizeHandle
-                                aria-label={
-                                  hasWholeFileComparison
-                                    ? "Resize conflict panes"
-                                    : "Resize workspace panes"
-                                }
-                                data-workspace-resize-seam="true"
-                                onDragging={(dragging) => {
+                            <WorkspaceComparisonColumn
+                              showSeam={showEditorPdfHandle}
+                              seamRef={workspaceResizeSeamRef}
+                              resize={{
+                                onDragging: (dragging) => {
                                   isWorkspaceSeamDraggingRef.current = dragging;
-                                }}
-                                onDoubleClick={
+                                },
+                                onDoubleClick: resetWorkspaceSplit,
+                                disabled: isSyncResizeAreaHovered,
+                                "aria-label": hasWholeFileComparison
+                                  ? "Resize conflict panes"
+                                  : "Resize workspace panes",
+                                children:
                                   showEditorPdfHandle &&
-                                  !isSyncResizeAreaHovered
-                                    ? resetWorkspaceSplit
-                                    : undefined
-                                }
-                                disabled={
-                                  !showEditorPdfHandle ||
-                                  isSyncResizeAreaHovered
-                                }
-                                tabIndex={showEditorPdfHandle ? 0 : -1}
-                                className={
-                                  showEditorPdfHandle
-                                    ? `relative h-full w-2 bg-transparent ${isSyncResizeAreaHovered ? "cursor-default" : ""}`
-                                    : "pointer-events-none mx-0 w-0 bg-transparent"
-                                }
-                              >
-                                {showEditorPdfHandle &&
-                                !hasWholeFileComparison &&
-                                isPreviewableFile &&
-                                !isCsvDocument ? (
-                                  <SyncNavigationControl
-                                    ref={syncNavigationControlRef}
-                                    previewLabel={
-                                      isMarkdownDocument ? "preview" : "PDF"
-                                    }
-                                    scrollSyncMuted={
-                                      !isMarkdownDocument &&
-                                      isLatexScrollSyncMuted
-                                    }
-                                    onScrollSyncEnabledChange={(enabled) => {
-                                      if (!projectRoot) return;
-                                      useSettingsStore
-                                        .getState()
-                                        .setFileScrollSync(
-                                          projectRoot,
-                                          activeFileId,
-                                          enabled,
-                                        );
-                                      if (isMarkdownDocument) {
-                                        setMarkdownPreviewScrollTarget(null);
-                                        setEditorScrollSyncTarget(null);
-                                        if (!enabled) return;
-                                        const documentState =
-                                          useDocumentStore.getState();
-                                        markdownPreviewScrollRequestIdRef.current += 1;
-                                        setMarkdownPreviewScrollTarget({
-                                          id: markdownPreviewScrollRequestIdRef.current,
-                                          position:
-                                            documentState.selectionRange
-                                              ?.start ??
-                                            documentState.cursorPosition,
-                                        });
-                                      } else {
-                                        setLatexPdfScrollTarget(null);
-                                        setEditorScrollSyncTarget(null);
-                                        if (!enabled) return;
-                                        const documentState =
-                                          useDocumentStore.getState();
-                                        latexPdfScrollRequestIdRef.current += 1;
-                                        setLatexPdfScrollTarget({
-                                          id: latexPdfScrollRequestIdRef.current,
-                                          position:
-                                            documentState.selectionRange
-                                              ?.start ??
-                                            documentState.cursorPosition,
-                                        });
+                                  !hasWholeFileComparison &&
+                                  isPreviewableFile &&
+                                  !isCsvDocument ? (
+                                    <SyncNavigationControl
+                                      ref={syncNavigationControlRef}
+                                      previewLabel={
+                                        isMarkdownDocument ? "preview" : "PDF"
                                       }
-                                    }}
-                                    scrollSyncLocked={
-                                      isMarkdownDocument
-                                        ? isScrollSyncLocked
-                                        : isLatexScrollSyncEnabled
-                                    }
-                                    onNavigateToPreview={navigateToPreview}
-                                    onNavigateToEditor={() => {
-                                      setSyncNavigationRequest({
-                                        id: Date.now() + 1,
-                                        direction: "to-editor",
-                                      });
-                                    }}
-                                  />
-                                ) : null}
-                              </PanelResizeHandle>
-                            </div>
-
-                            <Panel
-                              defaultSize={initialColumnSize("incoming")}
-                              minSize={panelMinSize("incoming")}
-                            >
-                              <WorkspacePanel
-                                ref={incomingPanelRef}
-                                expansion={panelExpansion(
+                                      scrollSyncMuted={
+                                        !isMarkdownDocument &&
+                                        isLatexScrollSyncMuted
+                                      }
+                                      onScrollSyncEnabledChange={(enabled) => {
+                                        if (!projectRoot) return;
+                                        useSettingsStore
+                                          .getState()
+                                          .setFileScrollSync(
+                                            projectRoot,
+                                            activeFileId,
+                                            enabled,
+                                          );
+                                        if (isMarkdownDocument) {
+                                          setMarkdownPreviewScrollTarget(null);
+                                          setEditorScrollSyncTarget(null);
+                                          if (!enabled) return;
+                                          const documentState =
+                                            useDocumentStore.getState();
+                                          markdownPreviewScrollRequestIdRef.current += 1;
+                                          setMarkdownPreviewScrollTarget({
+                                            id: markdownPreviewScrollRequestIdRef.current,
+                                            position:
+                                              documentState.selectionRange
+                                                ?.start ??
+                                              documentState.cursorPosition,
+                                          });
+                                        } else {
+                                          setLatexPdfScrollTarget(null);
+                                          setEditorScrollSyncTarget(null);
+                                          if (!enabled) return;
+                                          const documentState =
+                                            useDocumentStore.getState();
+                                          latexPdfScrollRequestIdRef.current += 1;
+                                          setLatexPdfScrollTarget({
+                                            id: latexPdfScrollRequestIdRef.current,
+                                            position:
+                                              documentState.selectionRange
+                                                ?.start ??
+                                              documentState.cursorPosition,
+                                          });
+                                        }
+                                      }}
+                                      scrollSyncLocked={
+                                        isMarkdownDocument
+                                          ? isScrollSyncLocked
+                                          : isLatexScrollSyncEnabled
+                                      }
+                                      onNavigateToPreview={navigateToPreview}
+                                      onNavigateToEditor={() => {
+                                        setSyncNavigationRequest({
+                                          id: Date.now() + 1,
+                                          direction: "to-editor",
+                                        });
+                                      }}
+                                    />
+                                  ) : null,
+                              }}
+                              panel={{
+                                defaultSize: initialColumnSize("incoming"),
+                                minSize: panelMinSize("incoming"),
+                              }}
+                              surface={{
+                                ref: incomingPanelRef,
+                                expansion: panelExpansion(
                                   "incoming",
                                   "Incoming",
-                                )}
-                                data-workspace-column="incoming"
-                                className="h-full"
-                              >
-                                {fileConflict
-                                  ? incomingConflictPane
-                                  : (incomingAgentPane ?? incomingConflictPane)}
-                              </WorkspacePanel>
-                            </Panel>
+                                ),
+                              }}
+                            >
+                              {fileConflict
+                                ? incomingConflictPane
+                                : (incomingAgentPane ?? incomingConflictPane)}
+                            </WorkspaceComparisonColumn>
                             <PanelResizeHandle
                               disabled
                               tabIndex={-1}

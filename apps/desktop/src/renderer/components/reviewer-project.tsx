@@ -26,6 +26,7 @@ import {
   WorkspaceContentSwitch,
   WorkspaceFileSwitcher,
   WorkspacePanelGroup,
+  WorkspaceComparisonColumn,
   WorkspaceTitlebar,
 } from "./workspace/workspace-shell";
 import {
@@ -51,7 +52,6 @@ import type {
 } from "@/lib/panel-window-runtime";
 import {
   useEffect,
-  useEffectEvent,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -167,20 +167,22 @@ export function ReviewerProjectScreen({
   reviewNavigation?: ReactNode;
   discussion?: ReactNode;
 } = {}) {
-  const [workspaceMode, setWorkspaceMode] =
+  const [preferredMode, setWorkspaceMode] =
     useState<ReviewerWorkspaceMode>("guided");
   const [modeMotion, setModeMotion] = useState<ModeMotion>("idle");
   const pendingModeCommit = useRef<(() => void) | null>(null);
   const pendingWriteFile = useRef<string | null>(null);
-  const freeform = workspaceMode === "freeform";
   const [gitOperation, setGitOperation] = useState<string | null>(null);
+  const workspaceMode = gitOperation ? "freeform" : preferredMode;
+  const freeform = workspaceMode === "freeform";
+  const beforeMerge = useRef<{ file: string; selectedConflict: boolean }>(null);
   const [drawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const [drawerHeight, setDrawerHeight] = useState<number>();
   const [context, setContext] = useState<ReviewerContext | null>(null);
   const [readingFile, setReadingFile] = useState<string | null>(null);
   const reviewPaths = context?.project.reviewFiles.paths ?? noReviewPaths;
   const viewing =
-    readingFile && reviewPaths.includes(readingFile)
+    readingFile === "" || (readingFile && reviewPaths.includes(readingFile))
       ? readingFile
       : (reviewPaths[0] ?? "");
   const [contentView, setContentView] = useState<ReviewerContentView>("split");
@@ -228,15 +230,18 @@ export function ReviewerProjectScreen({
   };
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitRatio = useRef(55);
+  const comparisonRatio = useRef(WORKSPACE_EVEN_SPLIT);
   const fileSurface = useRef<HTMLDivElement>(null);
   const editorSurface = useRef<HTMLDivElement>(null);
+  const incomingSurface = useRef<HTMLDivElement>(null);
   const reviewSurface = useRef<HTMLDivElement>(null);
   const appliedLayout = useRef<number[] | null>(null);
   const animatedPanels = useMemo(
     () => [
       { index: 0, ref: fileSurface },
       { index: 1, ref: editorSurface },
-      { index: 2, ref: reviewSurface },
+      { index: 2, ref: incomingSurface },
+      { index: 3, ref: reviewSurface },
     ],
     [],
   );
@@ -265,16 +270,6 @@ export function ReviewerProjectScreen({
     },
     [panelWidth, updatePdfMotion],
   );
-  const finishLayoutMotion = useCallback(() => {
-    setModeMotion((phase) => (phase === "panels" ? "reveal" : phase));
-  }, []);
-  const layoutMotion = useWorkspaceLayoutAnimation({
-    groupRef: panels,
-    panels: animatedPanels,
-    onStart: startPdfMotion,
-    onFrame: onAnimationFrame,
-    onComplete: finishLayoutMotion,
-  });
   const trafficLightInset = useTrafficLightInset();
   const sidebarStack = useSidebarStackHeight();
   const [resizing, setResizing] = useState(false);
@@ -345,17 +340,25 @@ export function ReviewerProjectScreen({
   const projectId = context?.project.id;
   const reviewId = context?.project.review.id;
   const sourceRoot = context?.projectRoot;
-  const {
-    conflictPaths,
-    activeConflict,
-    fileConflict,
-    conflictView,
-    showIncoming,
-    closeIncoming,
-  } = useWorkspaceGitConflicts(
-    freeform ? (sourceRoot ?? null) : null,
-    writeEntry?.relativePath ?? null,
+  const { conflictPaths, fileConflict, conflictView, closeIncoming } =
+    useWorkspaceGitConflicts(
+      gitOperation ? (sourceRoot ?? null) : null,
+      writeEntry?.relativePath ?? null,
+    );
+  const finishLayoutMotion = useCallback(
+    (layout: number[]) => {
+      closeIncoming(layout[2]);
+      setModeMotion((phase) => (phase === "panels" ? "reveal" : phase));
+    },
+    [closeIncoming],
   );
+  const layoutMotion = useWorkspaceLayoutAnimation({
+    groupRef: panels,
+    panels: animatedPanels,
+    onStart: startPdfMotion,
+    onFrame: onAnimationFrame,
+    onComplete: finishLayoutMotion,
+  });
   const { pendingReviewFiles, reviewFileIndex, navigateReviewFile } =
     useReviewFileNavigation(
       conflictPaths,
@@ -442,7 +445,9 @@ export function ReviewerProjectScreen({
     );
     if (!file) return;
     setError(null);
-    if (reviewPaths.includes(file.relativePath)) {
+    if (gitOperation) {
+      documents.setActiveFile(file.id);
+    } else if (reviewPaths.includes(file.relativePath)) {
       if (file.relativePath !== viewing) {
         if (documents.pdfSelectionContext?.pdf?.documentPath === viewing)
           documents.setPdfSelectionContext(null);
@@ -589,7 +594,7 @@ export function ReviewerProjectScreen({
         ? sourceNavigation
         : undefined;
   const [expandedPanel, setExpandedPanel] = useState<
-    ReviewerPanelKind | "editor" | null
+    ReviewerPanelKind | "editor" | "incoming" | null
   >(null);
   useLayoutEffect(() => {
     const paper = pdf
@@ -847,9 +852,9 @@ export function ReviewerProjectScreen({
     );
     localStorage.setItem(
       `catalex-reviewer-workspace:${projectId}`,
-      workspaceMode,
+      preferredMode,
     );
-  }, [projectId, viewing, contentView, workspaceMode]);
+  }, [projectId, viewing, contentView, preferredMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -924,9 +929,34 @@ export function ReviewerProjectScreen({
     ? openableReviewFiles.slice(fileIndex + 1)
     : openableReviewFiles;
   const nextFile = nextFiles.find(Boolean);
-  const writeFiles = files.filter(
-    (file) => !reviewPaths.includes(file.relativePath),
-  );
+  const writeFiles = gitOperation
+    ? files
+    : files.filter((file) => !reviewPaths.includes(file.relativePath));
+  const writingFile = gitOperation ? writeEntry : writeFile;
+  useLayoutEffect(() => {
+    const documents = useDocumentStore.getState();
+    if (gitOperation) {
+      const previous = (beforeMerge.current ??= {
+        file: documents.activeFileId,
+        selectedConflict: false,
+      });
+      if (!previous.selectedConflict && pendingReviewFiles.length) {
+        previous.selectedConflict = true;
+        if (reviewFileIndex < 0) navigateReviewFile(1);
+      }
+    } else if (beforeMerge.current) {
+      const previous = beforeMerge.current.file;
+      beforeMerge.current = null;
+      const writing =
+        files.find((file) => file.id === previous) ?? writeFiles[0];
+      if (documents.activeFileId !== (writing?.id ?? ""))
+        documents.setActiveFile(writing?.id ?? "");
+      const paper = readEntry ?? openableReviewFiles.find(Boolean);
+      setReadingFile(paper?.relativePath ?? "");
+      setError(null);
+      if (!paper) setFilesDialogOpen(true);
+    }
+  });
   const saveReviewFiles = async (paths: string[]) => {
     if (!context) return;
     const reviewFiles = await setReviewFiles(
@@ -940,11 +970,10 @@ export function ReviewerProjectScreen({
     );
     // Show the main paper after the first choice, or when the viewed file
     // left the review.
-    if (
-      !reviewPaths.length ||
-      (reviewPaths.includes(viewing) && !reviewFiles.paths.includes(viewing))
-    ) {
-      setReadingFile(null);
+    if (!reviewFiles.paths.includes(viewing)) {
+      setReadingFile(
+        paths.find((path) => pdfs.some((file) => file.id === path)) ?? null,
+      );
       setContentView((view) => (view === "review" ? "split" : view));
     }
   };
@@ -977,52 +1006,26 @@ export function ReviewerProjectScreen({
       setSwitchingRound(false);
     }
   };
-  const showRead = contentView !== "review";
-  const showReview = contentView !== "paper";
-  const showEditor = showReview && freeform;
-  const conflictGroup = useRef<ImperativePanelGroupHandle>(null);
-  const incomingSurface = useRef<HTMLDivElement>(null);
-  const conflictPanels = useMemo(
-    () => [{ index: 1, ref: incomingSurface }],
-    [],
-  );
   const hasIncoming = Boolean(fileConflict);
-  const startConflictMotion = useCallback(
-    (_from: number[], to: number[]) =>
-      showIncoming(to[1], incomingSurface.current),
-    [showIncoming],
-  );
-  const finishConflictMotion = useCallback(
-    (layout: number[]) => closeIncoming(layout[1]),
-    [closeIncoming],
-  );
-  const conflictMotion = useWorkspaceLayoutAnimation({
-    groupRef: conflictGroup,
-    panels: conflictPanels,
-    onStart: startConflictMotion,
-    onComplete: finishConflictMotion,
-  });
-  useLayoutEffect(() => {
-    const group = conflictGroup.current;
-    if (!group) return;
-    const to = hasIncoming ? [50, 50] : [100, 0];
-    if (workspaceMotionEnabled()) conflictMotion.animate(group.getLayout(), to);
-    else {
-      group.setLayout(to);
-      conflictMotion.applyOpacity(to);
-      finishConflictMotion(to);
-    }
-  }, [
-    hasIncoming,
-    conflictMotion.animate,
-    conflictMotion.applyOpacity,
-    finishConflictMotion,
-  ]);
+  useEffect(() => setExpandedPanel(null), [gitOperation, hasIncoming]);
+  const showRead = !gitOperation && contentView !== "review";
+  const showReview = Boolean(gitOperation) || contentView !== "paper";
+  const showEditor = freeform && showReview;
   const showGuided = showReview && !freeform;
-  const visibleColumns = [showRead, showEditor, showGuided];
+  const visibleColumns = [showRead, showEditor, hasIncoming, showGuided];
   const layoutTarget = useMemo(
-    () => layoutWorkspaceColumns(visibleColumns, splitRatio.current, 25),
-    [showRead, showEditor, showGuided],
+    () =>
+      layoutWorkspaceColumns(
+        visibleColumns,
+        (hasIncoming ? comparisonRatio : splitRatio).current,
+        hasIncoming
+          ? getSplitMinSize(
+              (workspaceBody.current?.clientWidth ?? 0) -
+                WORKSPACE_SPLIT_HANDLE_WIDTH,
+            )
+          : 25,
+      ),
+    [showRead, showEditor, hasIncoming, showGuided],
   );
   useLayoutEffect(() => {
     const group = panels.current;
@@ -1031,12 +1034,12 @@ export function ReviewerProjectScreen({
       if (layoutMotion.isAnimatingRef.current) layoutMotion.stop();
       group.setLayout(layoutTarget);
       layoutMotion.applyOpacity(layoutTarget);
-      finishLayoutMotion();
+      finishLayoutMotion(layoutTarget);
     } else if (modeMotion === "panels" && showRead && showReview) {
       const from = group.getLayout();
-      const [paperWidth, freeformWidth, guidedWidth] = from;
+      const [paperWidth, freeformWidth, , guidedWidth] = from;
       // Keep the Paper width fixed while the two writing panels trade space.
-      const to = [paperWidth, guidedWidth, freeformWidth];
+      const to = [paperWidth, guidedWidth, 0, freeformWidth];
       layoutMotion.animate(from, to);
     } else {
       layoutMotion.animate(group.getLayout(), layoutTarget);
@@ -1083,11 +1086,6 @@ export function ReviewerProjectScreen({
     }
   };
 
-  const moveToFreeform = useEffectEvent(() => selectWorkspaceMode("freeform"));
-  useEffect(() => {
-    if (gitOperation && !freeform && modeMotion === "idle") moveToFreeform();
-  }, [freeform, gitOperation, modeMotion]);
-
   useEffect(() => {
     if (modeMotion === "idle") {
       const file = pendingWriteFile.current;
@@ -1128,7 +1126,8 @@ export function ReviewerProjectScreen({
   const rememberSplitRatio = () => {
     if (layoutMotion.isAnimatingRef.current) return;
     const occupied = panels.current?.getLayout().filter((size) => size > 0.01);
-    if (occupied?.length === 2) splitRatio.current = occupied[0];
+    if (occupied?.length === 2)
+      (hasIncoming ? comparisonRatio : splitRatio).current = occupied[0];
   };
   const resizeHandleEvents = {
     onDragging: (dragging: boolean) => {
@@ -1141,13 +1140,17 @@ export function ReviewerProjectScreen({
     if (
       event.target !== event.currentTarget ||
       !group ||
-      !showReview ||
+      visibleColumns.filter(Boolean).length !== 2 ||
       modeMotion !== "idle" ||
       layoutMotion.isAnimatingRef.current
     )
       return;
-    splitRatio.current = WORKSPACE_EVEN_SPLIT;
-    const even = layoutWorkspaceColumns(visibleColumns, splitRatio.current, 25);
+    (hasIncoming ? comparisonRatio : splitRatio).current = WORKSPACE_EVEN_SPLIT;
+    const even = layoutWorkspaceColumns(
+      visibleColumns,
+      WORKSPACE_EVEN_SPLIT,
+      25,
+    );
     if (workspaceMotionEnabled()) layoutMotion.animate(group.getLayout(), even);
     else group.setLayout(even);
   };
@@ -1164,7 +1167,7 @@ export function ReviewerProjectScreen({
         : 25
       : 0;
   const readSelection = showRead ? readEntry?.id : undefined;
-  const writeSelection = showEditor ? writeFile?.id : undefined;
+  const writeSelection = showEditor ? writingFile?.id : undefined;
   const closeProject = async () => {
     setBusy(true);
     setError(null);
@@ -1218,7 +1221,8 @@ export function ReviewerProjectScreen({
               onReadingPositionChange={handleOutlinePosition}
             />
           ) : (
-            !error && (
+            !error &&
+            !filesDialogOpen && (
               <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
                 {viewing ? "Opening PDF…" : "Open a file to read."}
               </div>
@@ -1230,7 +1234,7 @@ export function ReviewerProjectScreen({
   );
 
   const renderWriting = (currentConflictContent?: ReactNode) =>
-    writeFile || activeConflict ? (
+    writingFile ? (
       <LatexEditor
         expansion={expandPanel("editor", "Editor")}
         assistantMode="artisan"
@@ -1246,50 +1250,12 @@ export function ReviewerProjectScreen({
         Open a file to write your review.
       </WorkspacePanel>
     );
-  const conflictWriting = (activeConflict || conflictView.file) && (
-    <GitFileConflictView
-      {...conflictView}
-      active={conflictView.active && showReview}
-    >
-      {({ current, incoming }) => (
-        <WorkspacePanelGroup
-          ref={conflictGroup}
-          animating={conflictMotion.isAnimating}
-        >
-          <Panel defaultSize={100}>{renderWriting(current)}</Panel>
-          <WorkspacePanelResizeHandle
-            aria-label="Resize conflict panes"
-            collapsed={!hasIncoming}
-            disabled={!hasIncoming || conflictMotion.isAnimating}
-          />
-          <Panel defaultSize={0}>
-            <WorkspacePanel
-              ref={incomingSurface}
-              className="h-full"
-              inert={!hasIncoming}
-            >
-              {incoming}
-            </WorkspacePanel>
-          </Panel>
-        </WorkspacePanelGroup>
-      )}
-    </GitFileConflictView>
-  );
-
-  const openConflictFile = (id: string) => {
-    useDocumentStore.getState().setActiveFile(id);
-    setContentView("split");
-  };
-  const selectConflict = (direction: -1 | 1) => {
-    navigateReviewFile(direction);
-    setContentView("split");
-  };
-  const conflictFileSwitcher = activeConflict && (
-    <WorkspaceFileSwitcher
-      fileId={writeEntry?.id}
-      files={pendingReviewFiles}
-      label="Conflicted file"
-      onSelect={openConflictFile}
+  const conflictNavigation = pendingReviewFiles.length > 0 && (
+    <GitReviewFileNavigation
+      currentIndex={reviewFileIndex}
+      totalFiles={pendingReviewFiles.length}
+      onPrevious={() => navigateReviewFile(-1)}
+      onNext={() => navigateReviewFile(1)}
     />
   );
   const renderWorkspace = () => {
@@ -1316,20 +1282,30 @@ export function ReviewerProjectScreen({
             />
           </div>
           {headerLayout.tracks.map(({ left, width }, index) => {
+            if (index === 2 || (gitOperation && index !== 1)) return null;
             const visible = visibleColumns[index];
-            if (!width || (!visible && !layoutMotion.isAnimating)) return null;
-            const start = Math.max(left, headerLayout.homeEnd + 8);
+            if (
+              !gitOperation &&
+              (!width || (!visible && !layoutMotion.isAnimating))
+            )
+              return null;
+            const start = Math.max(
+              gitOperation ? 0 : left,
+              headerLayout.homeEnd + 8,
+            );
             const read = index === 0;
             const stepFiles = read && reviewFiles.length > 1;
             return (
               <div
                 key={index}
-                ref={index === 2 ? setHeaderTarget : undefined}
-                className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center overflow-hidden"
+                ref={index === 3 ? setHeaderTarget : undefined}
+                className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center overflow-hidden has-[[data-review-file-navigation]]:gap-2"
                 style={{
                   left: start,
                   right: "calc(100% - var(--reviewer-title-end, 0px))",
-                  maxWidth: Math.max(0, left + width - start),
+                  maxWidth: gitOperation
+                    ? undefined
+                    : Math.max(0, left + width - start),
                 }}
                 inert={!visible}
               >
@@ -1339,37 +1315,35 @@ export function ReviewerProjectScreen({
                     "Previous file",
                     previousFile && (() => openFile(previousFile.id)),
                   )}
-                {index !== 2 &&
-                  (!read && conflictFileSwitcher ? (
-                    conflictFileSwitcher
-                  ) : (
-                    <WorkspaceFileSwitcher
-                      fileId={read ? (readEntry?.id ?? viewing) : writeFile?.id}
-                      files={read ? reviewFiles : writeFiles}
-                      label={read ? "Viewed file" : "Writing file"}
-                      marker={
-                        read
-                          ? (file) => {
-                              const index = reviewPaths.indexOf(
-                                file.relativePath,
-                              );
-                              return index === 0 ? "Main" : String(index + 1);
-                            }
-                          : undefined
-                      }
-                      action={
-                        read
-                          ? {
-                              label: "Configure files",
-                              icon: Settings2Icon,
-                              disabled: !context || reviewFilesBusy,
-                              onSelect: () => setFilesDialogOpen(true),
-                            }
-                          : undefined
-                      }
-                      onSelect={openFile}
-                    />
-                  ))}
+                {gitOperation && conflictNavigation}
+                {index !== 3 && (
+                  <WorkspaceFileSwitcher
+                    fileId={read ? (readEntry?.id ?? viewing) : writingFile?.id}
+                    files={read ? reviewFiles : writeFiles}
+                    label={read ? "Viewed file" : "Writing file"}
+                    marker={
+                      read
+                        ? (file) => {
+                            const index = reviewPaths.indexOf(
+                              file.relativePath,
+                            );
+                            return index === 0 ? "Main" : String(index + 1);
+                          }
+                        : undefined
+                    }
+                    action={
+                      read
+                        ? {
+                            label: "Configure files",
+                            icon: Settings2Icon,
+                            disabled: !context || reviewFilesBusy,
+                            onSelect: () => setFilesDialogOpen(true),
+                          }
+                        : undefined
+                    }
+                    onSelect={openFile}
+                  />
+                )}
                 {stepFiles &&
                   reviewerArrow(
                     "next",
@@ -1379,7 +1353,11 @@ export function ReviewerProjectScreen({
               </div>
             );
           })}
-          <div ref={viewSwitch} className="absolute z-10 w-max">
+          <div
+            ref={viewSwitch}
+            hidden={!!gitOperation}
+            className="absolute z-10 w-max"
+          >
             <WorkspaceContentSwitch
               options={reviewerContentViews}
               selected={contentView}
@@ -1398,25 +1376,24 @@ export function ReviewerProjectScreen({
               data-workspace-header-git={freeform ? "" : undefined}
               className="flex shrink-0 items-center gap-2 empty:hidden"
             >
-              {pendingReviewFiles.length > 0 && (
-                <GitReviewFileNavigation
-                  currentIndex={reviewFileIndex}
-                  totalFiles={pendingReviewFiles.length}
-                  onPrevious={() => selectConflict(-1)}
-                  onNext={() => selectConflict(1)}
-                />
-              )}
               <GitActionsControl
                 projectPath={sourceRoot ?? null}
                 compact="measured"
                 operationOnly={!freeform}
                 onManagedOperationChange={setGitOperation}
+                announceOperationSuccess={() =>
+                  useDocumentStore
+                    .getState()
+                    .files.some((file) =>
+                      reviewPaths.includes(file.relativePath),
+                    )
+                }
               />
             </div>
             <ExternalAppSelector
               size="compact"
               filePath={
-                freeform ? writeFile?.relativePath : viewing || undefined
+                freeform ? writingFile?.relativePath : viewing || undefined
               }
             />
             <Hint
@@ -1445,95 +1422,130 @@ export function ReviewerProjectScreen({
         >
           <div className="flex min-w-0 flex-1 flex-col pb-2">
             <div ref={workspaceBody} className="relative min-h-0 flex-1">
-              <WorkspacePanelGroup
-                ref={panels}
-                autoSaveId="reviewer-workspace"
-                animating={layoutMotion.isAnimating}
-                onLayout={(sizes) => {
-                  if (
-                    layoutMotion.isAnimatingRef.current ||
-                    appliedLayout.current !== layoutTarget
-                  )
-                    return;
-                  let adjusted = sizes;
-                  for (const [index, size] of sizes.entries()) {
-                    if (visibleColumns[index] || size <= 0.01) continue;
-                    const next = visibleColumns.findIndex(
-                      (visible, column) => visible && column > index,
-                    );
-                    const neighbor =
-                      next === -1 ? visibleColumns.lastIndexOf(true) : next;
-                    if (adjusted === sizes) adjusted = [...sizes];
-                    adjusted[index] = 0;
-                    adjusted[neighbor] += size;
-                  }
-                  if (adjusted !== sizes) panels.current?.setLayout(adjusted);
-                }}
-              >
-                <Panel
-                  id="reviewer-file"
-                  order={0}
-                  minSize={minimumPanelSize(0)}
-                  defaultSize={layoutTarget[0]}
-                >
-                  <div
-                    ref={fileSurface}
-                    className="relative h-full min-h-0"
-                    hidden={!showRead && !layoutMotion.isAnimating}
-                    inert={!showRead}
-                    data-workspace-column="preview"
+              <GitFileConflictView {...conflictView}>
+                {({ current, incoming }) => (
+                  <WorkspacePanelGroup
+                    ref={panels}
+                    autoSaveId="reviewer-workspace"
+                    animating={layoutMotion.isAnimating}
+                    onLayout={(sizes) => {
+                      if (
+                        layoutMotion.isAnimatingRef.current ||
+                        appliedLayout.current !== layoutTarget
+                      )
+                        return;
+                      let adjusted = sizes;
+                      for (const [index, size] of sizes.entries()) {
+                        if (visibleColumns[index] || size <= 0.01) continue;
+                        const next = visibleColumns.findIndex(
+                          (visible, column) => visible && column > index,
+                        );
+                        const neighbor =
+                          next === -1 ? visibleColumns.lastIndexOf(true) : next;
+                        if (adjusted === sizes) adjusted = [...sizes];
+                        adjusted[index] = 0;
+                        adjusted[neighbor] += size;
+                      }
+                      if (adjusted !== sizes)
+                        panels.current?.setLayout(adjusted);
+                    }}
                   >
-                    <div className="flex h-full min-h-0 flex-col">{paper}</div>
-                  </div>
-                </Panel>
-                <WorkspacePanelResizeHandle
-                  {...resizeHandleEvents}
-                  onDoubleClick={resetWritingSplit}
-                  aria-label="Resize review writing pane"
-                  collapsed={!(showRead && showReview)}
-                  disabled={layoutMotion.isAnimating}
-                />
-                <Panel
-                  id="reviewer-editor"
-                  order={1}
-                  minSize={minimumPanelSize(1)}
-                  maxSize={maximumPanelSize(1)}
-                  defaultSize={layoutTarget[1]}
-                >
-                  <div
-                    ref={editorSurface}
-                    className="relative h-full min-h-0 overflow-hidden"
-                    hidden={!showEditor && !layoutMotion.isAnimating}
-                    inert={!showEditor}
-                    data-reviewer-workspace={freeform ? "writing" : undefined}
-                    data-workspace-column={freeform ? "editor" : undefined}
-                  >
-                    {freeform && (conflictWriting || renderWriting())}
-                  </div>
-                </Panel>
-                <WorkspacePanelResizeHandle collapsed />
-                <Panel
-                  id="reviewer-discussion"
-                  order={2}
-                  minSize={minimumPanelSize(2)}
-                  maxSize={maximumPanelSize(2)}
-                  defaultSize={layoutTarget[2]}
-                >
-                  <div
-                    ref={reviewSurface}
-                    className="relative flex h-full min-h-0 flex-col overflow-hidden"
-                    hidden={!showGuided && !layoutMotion.isAnimating}
-                    inert={!showGuided}
-                    data-reviewer-workspace={
-                      freeform ? undefined : "discussion"
-                    }
-                  >
-                    {(!freeform || modeMotion === "panels") && (
-                      <div className="min-h-0 flex-1" ref={setCardsTarget} />
-                    )}
-                  </div>
-                </Panel>
-              </WorkspacePanelGroup>
+                    <Panel
+                      id="reviewer-file"
+                      order={0}
+                      minSize={minimumPanelSize(0)}
+                      maxSize={maximumPanelSize(0)}
+                      defaultSize={layoutTarget[0]}
+                    >
+                      <div
+                        ref={fileSurface}
+                        className="relative h-full min-h-0"
+                        hidden={!showRead && !layoutMotion.isAnimating}
+                        inert={!showRead}
+                        data-workspace-column="preview"
+                      >
+                        <div className="flex h-full min-h-0 flex-col">
+                          {paper}
+                        </div>
+                      </div>
+                    </Panel>
+                    <WorkspacePanelResizeHandle
+                      {...resizeHandleEvents}
+                      onDoubleClick={resetWritingSplit}
+                      aria-label="Resize review writing pane"
+                      collapsed={!(showRead && (showEditor || showGuided))}
+                      disabled={layoutMotion.isAnimating}
+                    />
+                    <Panel
+                      id="reviewer-editor"
+                      order={1}
+                      minSize={minimumPanelSize(1)}
+                      maxSize={maximumPanelSize(1)}
+                      defaultSize={layoutTarget[1]}
+                    >
+                      <div
+                        ref={editorSurface}
+                        className="relative h-full min-h-0 overflow-hidden"
+                        hidden={!showEditor && !layoutMotion.isAnimating}
+                        inert={!showEditor}
+                        data-reviewer-workspace={
+                          freeform ? "writing" : undefined
+                        }
+                        data-workspace-column={freeform ? "editor" : undefined}
+                      >
+                        {freeform && renderWriting(current)}
+                      </div>
+                    </Panel>
+                    <WorkspaceComparisonColumn
+                      showSeam={hasIncoming}
+                      resize={{
+                        ...resizeHandleEvents,
+                        "aria-label": "Resize conflict panes",
+                        onDoubleClick: resetWritingSplit,
+                      }}
+                      panel={{
+                        id: "reviewer-incoming",
+                        order: 2,
+                        minSize: minimumPanelSize(2),
+                        maxSize: maximumPanelSize(2),
+                        defaultSize: layoutTarget[2],
+                      }}
+                      surface={{
+                        ref: incomingSurface,
+                        expansion: expandPanel("incoming", "Incoming"),
+                        inert: !hasIncoming,
+                      }}
+                    >
+                      {incoming}
+                    </WorkspaceComparisonColumn>
+                    <WorkspacePanelResizeHandle collapsed />
+                    <Panel
+                      id="reviewer-discussion"
+                      order={3}
+                      minSize={minimumPanelSize(3)}
+                      maxSize={maximumPanelSize(3)}
+                      defaultSize={layoutTarget[3]}
+                    >
+                      <div
+                        ref={reviewSurface}
+                        className="relative flex h-full min-h-0 flex-col overflow-hidden"
+                        hidden={!showGuided && !layoutMotion.isAnimating}
+                        inert={!showGuided}
+                        data-reviewer-workspace={
+                          freeform ? undefined : "discussion"
+                        }
+                      >
+                        {(!freeform || modeMotion === "panels") && (
+                          <div
+                            className="min-h-0 flex-1"
+                            ref={setCardsTarget}
+                          />
+                        )}
+                      </div>
+                    </Panel>
+                  </WorkspacePanelGroup>
+                )}
+              </GitFileConflictView>
             </div>
           </div>
           <ProjectSidebarPanel
@@ -1671,6 +1683,7 @@ export function ReviewerProjectScreen({
                     onNavigate={(line) => {
                       const item = pdfOutline[line - 1];
                       if (
+                        !gitOperation &&
                         pdf &&
                         item?.page !== null &&
                         item?.page !== undefined
@@ -1716,7 +1729,7 @@ export function ReviewerProjectScreen({
     <ReferenceLinks reviewId={reviewId}>
       <ReviewFilesDialog
         fileRefresh={fileRefresh}
-        open={filesDialogOpen && !!context}
+        open={filesDialogOpen && !!context && !gitOperation}
         pdfs={pdfs.map((file) => file.relativePath)}
         selected={reviewPaths}
         onSave={saveReviewFiles}

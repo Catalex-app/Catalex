@@ -1,8 +1,10 @@
 import {
   useMemo,
+  type ComponentProps,
   type ComponentPropsWithRef,
   type ComponentType,
   type ReactNode,
+  type Ref,
 } from "react";
 import {
   CodeXmlIcon,
@@ -29,7 +31,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { WORKSPACE_FILE_SWITCHER_CLASS_NAME } from "./editor/editor-toolbar";
-import { PanelGroup } from "react-resizable-panels";
+import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
+import { WorkspacePanel } from "./workspace-panel";
 import { cn } from "@/lib/utils";
 import { useDocumentStore } from "@/stores/document-store";
 import { useProjectStore } from "@/stores/project-store";
@@ -151,6 +154,56 @@ export function WorkspacePanelGroup({
       direction="horizontal"
       data-workspace-layout-animating={String(animating)}
     />
+  );
+}
+
+export function WorkspaceComparisonColumn({
+  showSeam,
+  seamRef,
+  resize,
+  panel,
+  surface,
+  children,
+}: {
+  showSeam: boolean;
+  seamRef?: Ref<HTMLDivElement>;
+  resize: ComponentProps<typeof PanelResizeHandle>;
+  panel: ComponentProps<typeof Panel>;
+  surface: ComponentProps<typeof WorkspacePanel>;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div
+        ref={seamRef}
+        className={showSeam ? "relative w-2 shrink-0" : "w-0 shrink-0"}
+      >
+        <PanelResizeHandle
+          {...resize}
+          data-workspace-resize-seam="true"
+          onDoubleClick={
+            showSeam && !resize.disabled ? resize.onDoubleClick : undefined
+          }
+          disabled={!showSeam || resize.disabled}
+          tabIndex={showSeam ? 0 : -1}
+          className={
+            showSeam
+              ? `relative h-full w-2 bg-transparent ${resize.disabled ? "cursor-default" : ""}`
+              : "pointer-events-none mx-0 w-0 bg-transparent"
+          }
+        />
+      </div>
+
+      <Panel {...panel}>
+        <WorkspacePanel
+          {...surface}
+          data-workspace-column="incoming"
+          className="h-full"
+        >
+          {children}
+        </WorkspacePanel>
+      </Panel>
+    </>
   );
 }
 

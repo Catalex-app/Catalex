@@ -361,9 +361,12 @@ for (const theme of ["light", "dark"] as const) {
         git.getByRole("button", { name: label, exact: true }),
       ).toBeEnabled();
       await expect(stage).toHaveCount(0);
-      await expect(
-        bar.getByRole("button", { name: "Next file", exact: true }),
-      ).toBeEnabled();
+      const nextFile = bar.getByRole("button", {
+        name: "Next file",
+        exact: true,
+      });
+      if (gitState === "conflict") await expect(nextFile).toBeHidden();
+      else await expect(nextFile).toBeEnabled();
       await page.evaluate(async () => {
         await document.fonts.ready;
       });
@@ -401,9 +404,7 @@ for (const theme of ["light", "dark"] as const) {
             }),
           );
         };
-        await measure(
-          gitState === "conflict" ? "Abort merge + Resolve 3/3" : label,
-        );
+        await measure(label);
         if (gitState !== "push") {
           await page.mouse.move(4, 4);
           await resize.blur();
@@ -413,17 +414,6 @@ for (const theme of ["light", "dark"] as const) {
             }),
           ).toBeHidden();
           await screenshot(bar, `freeform-${size}-${gitState}`);
-        }
-        if (gitState === "conflict") {
-          // Isolate the existing Abort merge control from the Resolve group for measurement.
-          const hideResolve = await page.addStyleTag({
-            content:
-              '[aria-label="Git conflict files"] { display: none !important; }',
-          });
-          await expect(resolveControl).toBeHidden();
-          await page.evaluate(() => new Promise(requestAnimationFrame));
-          await measure("Abort merge");
-          await hideResolve.evaluate((style) => style.remove());
         }
       }
     }
@@ -684,6 +674,12 @@ for (const operation of ["merge", "rebase"] as const) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "catalex-reviewer-workspace:reviewer-project-fixture",
+        "freeform",
+      );
+    });
     const rebasing = operation === "rebase";
     await page.goto(
       `/?debug=reviewer-workspace&demo=all&git=conflict${rebasing ? "&rebase" : ""}`,
@@ -705,21 +701,50 @@ for (const operation of ["merge", "rebase"] as const) {
       name: "Previous conflicted file",
     });
     const textConflict = writing.locator('[data-git-conflict-panel="true"]');
-    const wholeFile = writing.getByRole("region", {
+    const wholeFile = page.getByRole("region", {
       name: "File conflict versions",
     });
     const current = wholeFile.getByRole("region", { name: "Current version" });
     const incoming = wholeFile.getByRole("region", {
       name: "Incoming version",
     });
+    const divider = wholeFile.getByRole("separator", {
+      name: "Resize conflict panes",
+    });
+    const title = page.getByRole("combobox", { name: "Writing file" });
+    const home = page.getByRole("button", { name: "Close project" });
+    const viewSwitch = page.getByRole("tablist", {
+      name: "Workspace view mode",
+    });
+    const expectFullWidthEditor = async () =>
+      expect
+        .poll(() =>
+          writing.evaluate(
+            (panel) =>
+              panel.getBoundingClientRect().width /
+              panel.closest("[data-panel-group]")!.getBoundingClientRect()
+                .width,
+          ),
+        )
+        .toBeGreaterThan(0.99);
 
-    await expect(pages).toContainText("1/1");
     await expect(navigation.getByRole("status")).toHaveAttribute(
       "aria-label",
       /3 unresolved Git files/,
     );
     await next.click();
     await expect(textConflict).toBeVisible();
+    await expect(reading).toBeHidden();
+    await expectFullWidthEditor();
+    await expect(viewSwitch).toBeHidden();
+    await expect(
+      page.getByRole("combobox", { name: "Viewed file" }),
+    ).toBeHidden();
+    const homeBox = (await home.boundingBox())!;
+    expect(
+      (await navigation.boundingBox())!.x - homeBox.x - homeBox.width,
+    ).toBeCloseTo(8, 0);
+    await expect(wholeFile).toHaveCount(0);
     await textConflict
       .getByRole("button", { name: "Use All Incoming" })
       .click();
@@ -727,23 +752,55 @@ for (const operation of ["merge", "rebase"] as const) {
 
     await expect(current).toContainText("Current appendix.md");
     await expect(incoming).toContainText("Incoming appendix.md");
+    await expect(reading).toBeHidden();
+    const group = wholeFile.locator(":scope > [data-panel-group]");
+    await expect(group).toHaveCount(1);
+    await expect(group.locator("[data-panel-group]")).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const [left, right, workspace] = await Promise.all([
+          current.boundingBox(),
+          incoming.boundingBox(),
+          group.boundingBox(),
+        ]);
+        if (!left || !right || !workspace) return 0;
+        return (left.width + right.width) / workspace.width;
+      })
+      .toBeGreaterThan(0.97);
+    const beforeResize = (await current.boundingBox())!.width;
+    await divider.press("ArrowRight");
+    await expect
+      .poll(async () => (await current.boundingBox())!.width)
+      .toBeGreaterThan(beforeResize);
     await current
       .getByRole("button", { name: "Accept current", exact: true })
       .click();
 
+    await expect(title).toContainText("paper.pdf");
     await expect(
       page.getByLabel("Conflicted file", { exact: true }),
-    ).toContainText("paper.pdf");
+    ).toHaveCount(0);
+    const resolveBounds = (await navigation.boundingBox())!;
+    expect(resolveBounds.x + resolveBounds.width).toBeLessThanOrEqual(
+      (await title.boundingBox())!.x,
+    );
     await expect(current).toContainText("PDF file");
     await expect(incoming).toContainText("PDF file");
-    await expect(pages).toContainText("1/1");
+    await expect(wholeFile.getByText("No preview available")).toHaveCount(3);
+    await expect(reading).toBeHidden();
     await expect(previous).toBeDisabled();
     await expect(next).toBeDisabled();
     await incoming
       .getByRole("button", { name: "Accept incoming", exact: true })
       .click();
     await expect(wholeFile).toBeHidden();
-    await expect(pages).toContainText("1/8");
+    await expect(title).toContainText("paper.pdf");
+    await expect(
+      writing.getByRole("group", { name: "PDF pages" }),
+    ).toContainText("1/8");
+    await expectFullWidthEditor();
+    await expect(reading).toBeHidden();
+    await expect(viewSwitch).toBeHidden();
     await expect(navigation).toBeHidden();
 
     const finishAction = page.getByRole("button", {
@@ -761,6 +818,102 @@ for (const operation of ["merge", "rebase"] as const) {
     }
     await expect(finishAction).toBeHidden();
     await expect(guided).toBeEnabled();
+    await expect(reading).toBeVisible();
+    await expect(pages).toContainText("1/8");
+    await expect(
+      viewSwitch.getByRole("tab", { name: "Split" }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+}
+
+for (const outcome of [
+  "same files",
+  "missing files",
+  "no reviewed files",
+] as const) {
+  test(`finishing a merge restores Reviewer with ${outcome}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const remove =
+      outcome === "same files" ? "" : "&removeAfterMerge=paper.pdf,notes.md";
+    await page.goto(
+      `/?debug=reviewer-workspace&demo=all&git=external${remove}`,
+    );
+    const viewed = page.getByRole("combobox", { name: "Viewed file" });
+    const writing = page.getByRole("combobox", { name: "Writing file" });
+    const view = page.getByRole("tablist", { name: "Workspace view mode" });
+    const filesDialog = page.getByRole("dialog", { name: "Files to Review" });
+    if (outcome !== "no reviewed files") {
+      await viewed.click();
+      await page.getByRole("option", { name: "Configure files" }).click();
+      await filesDialog.getByRole("combobox", { name: "Add file" }).click();
+      await page
+        .getByRole("option", { name: "supplement.pdf", exact: true })
+        .click();
+      await filesDialog
+        .getByRole("button", { name: "Save", exact: true })
+        .click();
+    }
+    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await page.locator('[data-sidebar-file-id="notes.md"]').click();
+    await expect(writing).toContainText("notes.md");
+    if (outcome === "same files") {
+      await page
+        .getByRole("button", { name: "Next file", exact: true })
+        .click();
+      await expect(viewed).toContainText("supplement.pdf");
+      await view.getByRole("tab", { name: "Review", exact: true }).click();
+    } else {
+      await expect(viewed).toContainText("paper.pdf");
+    }
+    await page.evaluate(() =>
+      window.__reviewerRoundHarness!.startGitOperation(),
+    );
+    await page.getByRole("button", { name: "Use All Incoming" }).click();
+    await page
+      .getByRole("button", { name: "Accept current", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Accept incoming", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Finish merge", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Finish merge" })
+      .getByTestId("git-commit-submit")
+      .click();
+
+    if (outcome === "no reviewed files") {
+      await expect(filesDialog).toBeVisible();
+      await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+      await expect(page.getByText(/Could not open paper.pdf/)).toHaveCount(0);
+      await filesDialog.getByRole("combobox", { name: "Add file" }).click();
+      await page
+        .getByRole("option", { name: "supplement.pdf", exact: true })
+        .click();
+      await filesDialog
+        .getByRole("button", { name: "Save", exact: true })
+        .click();
+      await expect(viewed).toContainText("supplement.pdf");
+    } else if (outcome === "missing files") {
+      await expect(viewed).toContainText("supplement.pdf");
+      await expect(writing).toContainText("proofs.pdf");
+      await writing.click();
+      await expect(page.getByRole("option").first()).toContainText(
+        "proofs.pdf",
+      );
+      await page.keyboard.press("Escape");
+      await expect(filesDialog).toBeHidden();
+    } else {
+      await expect(
+        view.getByRole("tab", { name: "Review", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(writing).toContainText("notes.md");
+      await view.getByRole("tab", { name: "Split", exact: true }).click();
+      await expect(viewed).toContainText("supplement.pdf");
+    }
   });
 }
 
@@ -785,7 +938,7 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
         ),
       ),
     )
-    .toBe("freeform");
+    .toBe("guided");
   const calls = await page.evaluateHandle(async () => {
     const path = "/src/renderer/lib/desktop/bridge.ts";
     const { browserHarness } = await import(path);
@@ -810,7 +963,6 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
   expect(
     gitCommands.filter((command) => command.startsWith("history_")),
   ).toEqual([]);
-  await guided.click();
   await expect(guided).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("[data-git-actions-control]")).toHaveCount(0);
 });

@@ -95,6 +95,7 @@ export function ReviewerWorkspaceHarness() {
     const git = query.get("git");
     const operation = query.has("rebase") ? "rebase" : "merge";
     let operationActive = git === "conflict";
+    let removedFiles: string[] = [];
     const conflictPaths = ["notes.md", "appendix.md", "paper.pdf"];
     let conflicts: ConflictFile[] =
       git === "conflict" || git === "external"
@@ -131,6 +132,8 @@ export function ReviewerWorkspaceHarness() {
     };
     harness.invoke = async (command, args, options) => {
       if (command === "git_panel_status") gitStatusLoads++;
+      if (command === "plugin:path|join")
+        return (args as { paths: string[] }).paths.join("/");
       const expectedReviewId = (
         args as { expectedReviewId?: string } | undefined
       )?.expectedReviewId;
@@ -223,6 +226,7 @@ export function ReviewerWorkspaceHarness() {
       ) {
         if (conflicts.length) throw new Error("Resolve all conflicts first.");
         operationActive = false;
+        removedFiles = query.get("removeAfterMerge")?.split(",") ?? [];
         return {
           success: true,
           message:
@@ -251,12 +255,14 @@ export function ReviewerWorkspaceHarness() {
           "notes.md",
           "appendix.md",
           ...many,
-        ].map((name) => ({
-          name,
-          isFile: true,
-          isDirectory: false,
-          isSymlink: false,
-        }));
+        ]
+          .filter((name) => !removedFiles.includes(name))
+          .map((name) => ({
+            name,
+            isFile: true,
+            isDirectory: false,
+            isSymlink: false,
+          }));
       if (git && command === "git_head_file_content")
         return { repo_found: true, head_content: "# Earlier notes\n" };
       if (command === "git_panel_pull_status")
