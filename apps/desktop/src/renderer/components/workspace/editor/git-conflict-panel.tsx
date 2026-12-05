@@ -132,21 +132,6 @@ export const GitConflictPanel: FC<GitConflictPanelProps> = ({
           </>
         }
       />
-      {!threeWay && ancestorContent !== undefined && (
-        <details
-          data-workspace-separator="conflict"
-          className="max-h-48 shrink-0 overflow-auto border-slate-500/30 border-b bg-slate-500/10"
-          open
-        >
-          <summary className="cursor-pointer px-3 py-2 font-medium text-slate-700 text-xs dark:text-slate-300">
-            Common ancestor · entire starting file
-          </summary>
-          <pre className="whitespace-pre-wrap break-words px-3 pb-3 font-mono text-xs">
-            {ancestorContent ??
-              "This file did not exist in the common ancestor."}
-          </pre>
-        </details>
-      )}
     </>
   );
 };

@@ -1331,16 +1331,15 @@ test("external text conflict labels ancestor restoration as the entire file", as
 }) => {
   await openProject(page, "text", false, false, true);
   await openFile(page, "neurips_2026.tex");
-  await expect(
-    page.getByText("Common ancestor · entire starting file", { exact: true }),
-  ).toBeVisible();
-  await expect(page.locator("details pre")).toContainText("Starting content");
   const useStarting = page.getByRole("button", {
     name: "Use starting file",
     exact: true,
   });
   await expect(useStarting).toHaveCSS("color", "rgb(255, 255, 255)");
   await expect(useStarting).toHaveCSS("background-color", "rgb(100, 116, 139)");
+  await expect(
+    page.getByText("Common ancestor · entire starting file", { exact: true }),
+  ).toHaveCount(0);
   await page.screenshot({
     path: "test-results/git-three-way-text.png",
     animations: "disabled",
