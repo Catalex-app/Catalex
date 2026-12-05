@@ -1644,6 +1644,7 @@ export function ReviewerProjectScreen({
                     className="h-full"
                     showTopBorder={!freeform}
                     reviewPaths={reviewPaths}
+                    showReviewAppearance={!gitOperation}
                     readFileId={readSelection}
                     writeFileId={writeSelection}
                     onSelectFile={openFile}

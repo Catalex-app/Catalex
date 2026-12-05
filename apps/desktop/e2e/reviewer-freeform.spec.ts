@@ -669,6 +669,80 @@ test("Reviewer shows the shared merge state with conflict marks in Files", async
   await expect(writing.locator(".cm-gitConflictMerge")).toBeVisible();
 });
 
+for (const [operation, theme] of [
+  ["merge", "light"],
+  ["rebase", "dark"],
+] as const) {
+  test(`Files uses ordinary row colors during a ${operation} and restores reviewed colors afterward`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (appearance) => localStorage.setItem("theme", appearance),
+      theme,
+    );
+    await page.goto(
+      `/?debug=reviewer-workspace&demo=all&git=external${operation === "rebase" ? "&rebase" : ""}`,
+    );
+    await page.getByRole("combobox", { name: "Viewed file" }).click();
+    await page.getByRole("option", { name: "Configure files" }).click();
+    const filesDialog = page.getByRole("dialog", { name: "Files to Review" });
+    await filesDialog.getByRole("combobox", { name: "Add file" }).click();
+    await page.getByRole("option", { name: "proofs.pdf", exact: true }).click();
+    await filesDialog
+      .getByRole("button", { name: "Save", exact: true })
+      .click();
+    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+
+    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+    const row = (path: string) =>
+      sidebar.locator(`[data-sidebar-file-id="${path}"]`);
+    const paper = row("paper.pdf");
+    const notes = row("notes.md");
+    const proofs = row("proofs.pdf");
+    const supplement = row("supplement.pdf");
+    const main = paper.getByText("Main", { exact: true });
+    const colors = (file: Locator) =>
+      file.evaluate((element) => ({
+        filename: getComputedStyle(
+          element.querySelector("[data-sidebar-row-icon] + span")!,
+        ).color,
+        icon: getComputedStyle(
+          element.querySelector("[data-sidebar-row-icon] svg")!,
+        ).color,
+      }));
+    await expect(main).toBeVisible();
+    const reviewed = await colors(paper);
+    await expect.poll(() => colors(proofs)).toEqual(reviewed);
+    expect(reviewed).not.toEqual(await colors(supplement));
+
+    await page.evaluate(() =>
+      window.__reviewerRoundHarness!.startGitOperation(),
+    );
+    const abort = page.getByRole("button", {
+      name: `Abort ${operation}`,
+      exact: true,
+    });
+    await expect(abort).toBeEnabled();
+    await expect(paper).toHaveAttribute("data-git-conflicted", "true");
+    await expect(notes).toHaveAttribute("data-git-conflicted", "true");
+    await expect(proofs).not.toHaveAttribute("data-git-conflicted", "true");
+    await expect.poll(() => colors(paper)).toEqual(await colors(notes));
+    await expect.poll(() => colors(proofs)).toEqual(await colors(supplement));
+    await expect(main).toHaveCount(0);
+
+    await proofs.click({ button: "right" });
+    await expect(page.getByRole("menuitem", { name: "Rename" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    page.once("dialog", (dialog) => dialog.accept());
+    await abort.click();
+    await expect(abort).toHaveCount(0);
+    await expect(main).toBeVisible();
+    await expect.poll(() => colors(paper)).toEqual(reviewed);
+    await expect.poll(() => colors(proofs)).toEqual(reviewed);
+  });
+}
+
 for (const operation of ["merge", "rebase"] as const) {
   test(`Freeform resolves text, add/add, and reviewed PDF conflicts during a ${operation}`, async ({
     page,

@@ -1645,6 +1645,7 @@ export function EditableSidebarFiles({
   commentCountsByPath = emptyCommentCounts,
   pendingReviewFilePaths = emptyFilePaths,
   reviewPaths,
+  showReviewAppearance = true,
   readFileId,
   writeFileId,
   onSelectFile,
@@ -1660,6 +1661,7 @@ export function EditableSidebarFiles({
   commentCountsByPath?: ReadonlyMap<string, FileCommentCounts>;
   pendingReviewFilePaths?: ReadonlySet<string>;
   reviewPaths?: readonly string[];
+  showReviewAppearance?: boolean;
   readFileId?: string;
   writeFileId?: string;
   onSelectFile?: (id: string) => void;
@@ -2601,6 +2603,7 @@ export function EditableSidebarFiles({
                           unsavedLineStatsByPath={unsavedLineStatsByPath}
                           nativeDragOver={nativeDragOver}
                           reviewPaths={reviewPaths}
+                          showReviewAppearance={showReviewAppearance}
                           writeFileId={writeFileId}
                         />
                       ))}
@@ -2866,6 +2869,7 @@ interface FileTreeNodeProps {
   unsavedLineStatsByPath: Map<string, GitFileLineStats>;
   nativeDragOver?: string | null;
   reviewPaths?: readonly string[];
+  showReviewAppearance: boolean;
   writeFileId?: string;
 }
 
@@ -2892,6 +2896,7 @@ function FileTreeNode({
   unsavedLineStatsByPath,
   nativeDragOver,
   reviewPaths,
+  showReviewAppearance,
   writeFileId,
 }: FileTreeNodeProps) {
   const isExpanded = expandedFolders.has(node.relativePath);
@@ -3054,6 +3059,7 @@ function FileTreeNode({
               unsavedLineStatsByPath={unsavedLineStatsByPath}
               nativeDragOver={nativeDragOver}
               reviewPaths={reviewPaths}
+              showReviewAppearance={showReviewAppearance}
               writeFileId={writeFileId}
             />
           ))}
@@ -3063,6 +3069,7 @@ function FileTreeNode({
 
   // File node
   const file = node.file!;
+  const showReviewed = showReviewAppearance && underReview;
   const lineStats =
     gitLineStatsByPath.get(file.relativePath) ??
     unsavedLineStatsByPath.get(file.relativePath);
@@ -3097,7 +3104,7 @@ function FileTreeNode({
           <ContextMenuTrigger asChild>
             <SidebarRow
               data-sidebar-file-id={encodeURIComponent(file.id)}
-              data-sidebar-reviewed-file={underReview ? "" : undefined}
+              data-sidebar-reviewed-file={showReviewed ? "" : undefined}
               data-middle-click-tab
               aria-label={node.name}
               aria-current={
@@ -3109,7 +3116,7 @@ function FileTreeNode({
               data-pending-ai-review={isPendingAIReview ? "true" : undefined}
               data-git-conflicted={isConflicted ? "true" : undefined}
               style={
-                underReview
+                showReviewed
                   ? ({
                       "--review-light": oceanKeywordColors.light,
                       "--review-dark": oceanKeywordColors.dark,
@@ -3118,7 +3125,7 @@ function FileTreeNode({
               }
               className={cn(
                 "py-1.5",
-                underReview
+                showReviewed
                   ? "text-[color:var(--review-row-color)] [&_*]:text-inherit"
                   : file.id === activeFileId || file.id === writeFileId
                     ? isConflicted
@@ -3130,7 +3137,7 @@ function FileTreeNode({
               )}
               trailing={
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                  {reviewIndex >= 0 && (
+                  {showReviewed && (
                     <span className="text-[11px] tabular-nums">
                       {reviewIndex === 0 ? "Main" : reviewIndex + 1}
                     </span>
