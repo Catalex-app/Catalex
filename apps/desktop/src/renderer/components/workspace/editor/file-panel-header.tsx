@@ -1,8 +1,28 @@
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { useEditorStatisticsOverflow } from "./use-editor-statistics-overflow";
 import { Hint } from "@/components/ui/tooltip";
-import { type ReactNode } from "react";
-import { WorkspacePanelHeader } from "../workspace-panel";
+import { getFileType, type ProjectFileType } from "@/lib/project-files";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  WorkspacePanelHeader,
+  useWorkspacePanelMotion,
+} from "../workspace-panel";
+import {
+  toolbarProbesClassName,
+  useToolbarOverflow,
+} from "../use-toolbar-overflow";
+import { getFileIcon } from "../sidebar-files";
+
+type OverflowControl = { id: string; probeClassName: string; menu: ReactNode };
+const actionClassName = "flex shrink-0 items-center gap-1 whitespace-nowrap";
+const hideShortcut = "[&_kbd]:hidden";
 
 const textFileLabels: Record<string, string> = {
   tex: "LaTeX",
@@ -55,22 +75,28 @@ function formatSize(bytes: number) {
 export function FilePanelHeader({
   fileName,
   fileSize,
+  fileType,
   deleted = false,
   children,
   label = "File information",
   textEditor = false,
-  wrapControls = false,
+  toolbarContent,
+  controls = [],
+  renderControls,
   textStatistics,
   findAction,
   findOpen,
 }: {
   fileName?: string;
   fileSize?: number;
+  fileType?: ProjectFileType;
   deleted?: boolean;
   children?: ReactNode;
   label?: string;
   textEditor?: boolean;
-  wrapControls?: boolean;
+  toolbarContent?: ReactNode;
+  controls?: OverflowControl[];
+  renderControls?: (hidden: number) => ReactNode;
   findAction?: () => void;
   findOpen?: boolean;
   textStatistics?: {
@@ -89,6 +115,53 @@ export function FilePanelHeader({
     otherControlsVisible,
     setActionsOpen,
   } = useEditorStatisticsOverflow(!!findAction && !findOpen);
+  const fileHeaderRef = useRef<HTMLElement>(null);
+  const [{ level }, setLayout] = useState({ level: 0, extraInOverflow: false });
+  const [fileActionsOpen, setFileActionsOpen] = useState(false);
+  const animating = useWorkspacePanelMotion()?.animating ?? false;
+  const controlCount = controls.length;
+  const lastLevel = 2 + controlCount;
+  const readWidths = useCallback(
+    (probeWidth: (index: number) => number) => {
+      const header = fileHeaderRef.current;
+      if (!header || fileActionsOpen) return;
+      const style = getComputedStyle(header);
+      // Reserve the 56px gesture area, 24px actions button, and 9px separator.
+      const available =
+        header.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight) -
+        56 -
+        33;
+      return {
+        available,
+        required: (level: number) => {
+          let trailingWidth = probeWidth(level === 0 ? 0 : 1);
+          const hidden = Math.max(0, level - 2);
+          for (let index = hidden; index < controlCount; index++) {
+            trailingWidth += (trailingWidth ? 4 : 0) + probeWidth(index + 3);
+          }
+          return trailingWidth + (level < 2 ? probeWidth(2) : 0);
+        },
+      };
+    },
+    [fileActionsOpen, controlCount],
+  );
+  const resizeTargets = useCallback(
+    (probes: HTMLDivElement | null) => [
+      fileHeaderRef.current,
+      ...Array.from(probes?.children ?? []),
+    ],
+    [],
+  );
+  const { probesRef, scheduleMeasure } = useToolbarOverflow({
+    setLayout,
+    lastLevel,
+    readWidths,
+    resizeTargets,
+    animating,
+  });
+  useLayoutEffect(scheduleMeasure, [scheduleMeasure, textEditor]);
   if (textEditor) {
     const typeLabel = textFileLabel(fileName);
     const selected = (textStatistics?.selectedCharacters ?? 0) > 0;
@@ -180,54 +253,96 @@ export function FilePanelHeader({
   }
   const baseName = fileName?.split(/[\\/]/).pop() ?? "";
   const extension = baseName.split(".").pop();
-  const fileType = fileName
+  const typeLabel = fileName
     ? baseName.lastIndexOf(".") > 0 && extension
       ? `${extension.toUpperCase()} file`
       : "File"
     : null;
+  const sizeLabel = deleted
+    ? "Deleted"
+    : fileSize === undefined
+      ? "Size unavailable"
+      : formatSize(fileSize);
+  const info = typeLabel ? `${typeLabel} · ${sizeLabel}` : sizeLabel;
+  const hidden = Math.max(0, level - 2);
   return (
-    <WorkspacePanelHeader
-      trailingContent={
-        children ? (
+    <>
+      <div
+        ref={probesRef}
+        aria-hidden="true"
+        inert
+        className={toolbarProbesClassName}
+      >
+        <div className={`w-max ${actionClassName}`}>{children}</div>
+        <div className={`w-max ${actionClassName} ${hideShortcut}`}>
+          {children}
+        </div>
+        <div className="w-max whitespace-nowrap pr-2 text-xs">
+          {toolbarContent ?? info}
+        </div>
+        {controls.map(({ id, probeClassName }) => (
+          <div key={id} className={probeClassName} />
+        ))}
+      </div>
+      <WorkspacePanelHeader
+        ref={fileHeaderRef}
+        trailingContent={
           <div
-            className={
-              wrapControls
-                ? "flex min-w-0 flex-wrap items-center justify-end gap-1"
-                : "flex items-center gap-1"
-            }
+            className={`${actionClassName} ${level > 0 ? hideShortcut : ""}`}
           >
+            {renderControls?.(hidden)}
             {children}
           </div>
-        ) : undefined
-      }
-      hasTrailingContent={!!children}
-      as="header"
-      role="toolbar"
-      aria-label={label}
-      className={
-        wrapControls
-          ? "h-auto min-h-12 flex-wrap gap-x-1 gap-y-1 py-1.5 [&>[data-panel-header-trailing]]:min-w-0 [&>[data-panel-header-trailing]]:max-w-full"
-          : "gap-1"
-      }
-    >
-      <Hint
-        content={
-          deleted
-            ? "File deleted"
-            : fileSize === undefined
-              ? (fileType ?? undefined)
-              : `${fileType ? `${fileType} · ` : ""}${fileSize.toLocaleString()} bytes`
         }
+        hasTrailingContent={!!children || hidden < controlCount}
+        actionsLabel="File"
+        actionsMenuClassName={
+          level >= 2
+            ? "[&_[data-slot=dropdown-menu-item]>svg]:size-3.5"
+            : undefined
+        }
+        onActionsOpenChange={setFileActionsOpen}
+        overflowContent={
+          level >= 2 ? (
+            <>
+              <DropdownMenuLabel className="flex items-center gap-2 text-left font-normal text-muted-foreground text-sm">
+                {getFileIcon(
+                  {
+                    type: fileType ?? getFileType(baseName) ?? "other",
+                    relativePath: fileName ?? "",
+                  },
+                  "size-3.5",
+                )}
+                {toolbarContent ?? info}
+              </DropdownMenuLabel>
+              {controls.slice(0, hidden).map(({ id, menu }) => (
+                <Fragment key={id}>{menu}</Fragment>
+              ))}
+            </>
+          ) : undefined
+        }
+        as="header"
+        role="toolbar"
+        aria-label={label}
+        className={`[&_[data-panel-control-separator]]:mx-1 ${level === lastLevel ? "[&>[data-panel-header-space]]:shrink" : ""}`}
       >
-        <span className="mr-auto min-w-0 truncate pr-2 text-muted-foreground text-xs">
-          {fileType && `${fileType} · `}
-          {deleted
-            ? "Deleted"
-            : fileSize === undefined
-              ? "Size unavailable"
-              : formatSize(fileSize)}
-        </span>
-      </Hint>
-    </WorkspacePanelHeader>
+        {level < 2 &&
+          (toolbarContent ?? (
+            <Hint
+              content={
+                deleted
+                  ? "File deleted"
+                  : fileSize === undefined
+                    ? (typeLabel ?? undefined)
+                    : `${typeLabel ? `${typeLabel} · ` : ""}${fileSize.toLocaleString()} bytes`
+              }
+            >
+              <span className="mr-auto min-w-0 truncate pr-2 text-muted-foreground text-xs">
+                {info}
+              </span>
+            </Hint>
+          ))}
+      </WorkspacePanelHeader>
+    </>
   );
 }

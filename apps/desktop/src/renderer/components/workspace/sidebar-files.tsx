@@ -90,7 +90,10 @@ export function buildFileTree<TFile extends SidebarFile>(
   return root;
 }
 
-export function getFileIcon(file: SidebarFile, className?: string) {
+export function getFileIcon(
+  file: Pick<SidebarFile, "type" | "relativePath">,
+  className?: string,
+) {
   if (file.type === "image")
     return <ImageIcon className={cn("size-4 shrink-0", className)} />;
   if (file.type === "csv" || file.type === "pdf")

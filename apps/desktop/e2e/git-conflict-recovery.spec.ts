@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 async function openProject(
   page: Page,
@@ -59,6 +59,49 @@ async function openImage(page: Page, scenario = "mixed", rebase = false) {
     )
     .toBeCloseTo(0.5, 2);
   return view;
+}
+
+async function expectImageFit(image: Locator, dimension: "width" | "height") {
+  await expect
+    .poll(() =>
+      image.evaluate((el, dimension) => {
+        const viewport = el.closest(".app-scrollbar")!;
+        const style = getComputedStyle(viewport);
+        const available =
+          dimension === "width"
+            ? viewport.clientWidth -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight)
+            : viewport.clientHeight -
+              parseFloat(style.paddingTop) -
+              parseFloat(style.paddingBottom);
+        return Math.abs(el.getBoundingClientRect()[dimension] - available);
+      }, dimension),
+    )
+    .toBeLessThan(2);
+}
+
+async function checkImageMenuFit(page: Page, trigger: Locator, image: Locator) {
+  const menu = page.getByRole("menu");
+  for (const mode of ["height", "width"] as const) {
+    await trigger.click();
+    if (mode === "height") {
+      await expect(
+        menu.getByRole("menuitem", { name: /^(Fit |Zoom |Reset zoom)/ }),
+      ).toHaveText([
+        "Fit height",
+        "Fit width",
+        "Zoom in",
+        "Zoom out",
+        /^Reset zoom.*\d+%$/,
+      ]);
+    }
+    await menu
+      .getByRole("menuitem", { name: `Fit ${mode}`, exact: true })
+      .click();
+    await expect(menu).toBeHidden();
+    await expectImageFit(image, mode);
+  }
 }
 
 test("unresolved files keep their icons with a right-side merge marker and conflict colors @core", async ({
@@ -893,6 +936,97 @@ test("Duet merge tabs reuse the Artisan drawer exit and entry animations", async
   await video?.saveAs("test-results/duet-merge-drawer-animation.webm");
 });
 
+test("conflict image controls move into the menu and return to the header", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await openProject(page, "mixed", false, false, true);
+  await openFile(page, "figure.png");
+  const view = page.getByRole("region", { name: "File conflict versions" });
+  const current = view.getByRole("region", { name: "Current version" });
+  const header = current.getByRole("toolbar", { name: "Image controls" });
+  const image = current.getByRole("img");
+  const accept = header.getByRole("button", { name: "Accept current" });
+  const more = header.getByRole("button", { name: /More .* view actions/ });
+  const size = header.getByText("4 KB", { exact: true });
+  const fitHeight = header.getByRole("button", { name: "Fit height" });
+  const fitWidth = header.getByRole("button", { name: "Fit width" });
+  const zoom = header.getByRole("textbox", { name: "Zoom percentage" });
+  await expect(
+    view.getByRole("toolbar", { name: "Image controls" }),
+  ).toHaveCount(3);
+  await expect(accept.locator("kbd")).toBeVisible();
+  await expect(size).toBeVisible();
+  await expect(fitHeight).toBeVisible();
+  await expect(fitWidth).toBeVisible();
+  await expect(zoom).toBeVisible();
+  const wideHeight = (await header.boundingBox())!.height;
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(accept.locator("kbd")).toBeHidden();
+  await expect(size).toBeHidden();
+  await expect(fitHeight).toBeVisible();
+  await expect(fitWidth).toBeVisible();
+  await expect(zoom).toBeVisible();
+  await expect(header.locator("[data-panel-header-space]")).toHaveCSS(
+    "width",
+    "56px",
+  );
+
+  await page.setViewportSize({ width: 800, height: 700 });
+  await expect(accept).toBeVisible();
+  await expect(accept.locator("kbd")).toBeHidden();
+  await expect(size).toBeHidden();
+  await expect(fitHeight).toBeHidden();
+  await expect(fitWidth).toBeHidden();
+  await expect(zoom).toBeHidden();
+  const bounds = (await header.boundingBox())!;
+  expect(bounds.height).toBeCloseTo(wideHeight, 0);
+  for (const control of [accept, more]) {
+    const box = (await control.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+  }
+  await checkImageMenuFit(page, more, image);
+  const fitWidthBox = (await image.boundingBox())!;
+  await more.click();
+  const menu = page.getByRole("menu");
+  const metadata = menu.locator('[data-slot="dropdown-menu-label"]');
+  await expect(metadata).toBeVisible();
+  await expect(metadata).toHaveText("4 KB");
+  await expect(metadata).toHaveCSS("text-align", "left");
+  await expect(
+    menu.getByRole("menuitem", { name: "4 KB", exact: true }),
+  ).toHaveCount(0);
+  const metadataIcon = metadata.locator("svg:first-child");
+  await expect(metadataIcon).toHaveAttribute("aria-hidden", "true");
+  const expandIcon = menu
+    .getByRole("menuitem", { name: "Expand Current", exact: true })
+    .locator("svg");
+  const fitIcon = menu
+    .getByRole("menuitem", { name: "Fit height", exact: true })
+    .locator("svg");
+  for (const icon of [metadataIcon, expandIcon, fitIcon]) {
+    await expect(icon).toHaveCSS("width", "14px");
+    await expect(icon).toHaveCSS("height", "14px");
+  }
+  await expect(metadataIcon).toHaveCSS(
+    "color",
+    await fitIcon.evaluate((el) => getComputedStyle(el).color),
+  );
+  await menu.getByRole("menuitem", { name: "Zoom in", exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect
+    .poll(async () => (await image.boundingBox())!.width / fitWidthBox.width)
+    .toBeCloseTo(1.25, 1);
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await expect(accept.locator("kbd")).toBeVisible();
+  await expect(size).toBeVisible();
+  await expect(fitHeight).toBeVisible();
+  await expect(fitWidth).toBeVisible();
+  await expect(zoom).toHaveValue("125%");
+});
+
 test("image headers share PDF zoom controls without cropping", async ({
   page,
 }) => {
@@ -940,23 +1074,7 @@ test("image headers share PDF zoom controls without cropping", async ({
     await pane
       .getByRole("button", { name: `Fit ${mode}`, exact: true })
       .click();
-    await expect
-      .poll(() =>
-        pane.getByRole("img").evaluate((el, dimension) => {
-          const viewport = el.closest(".app-scrollbar")!;
-          const style = getComputedStyle(viewport);
-          const available =
-            dimension === "width"
-              ? viewport.clientWidth -
-                parseFloat(style.paddingLeft) -
-                parseFloat(style.paddingRight)
-              : viewport.clientHeight -
-                parseFloat(style.paddingTop) -
-                parseFloat(style.paddingBottom);
-          return Math.abs(el.getBoundingClientRect()[dimension] - available);
-        }, mode),
-      )
-      .toBeLessThan(2);
+    await expectImageFit(pane.getByRole("img"), mode);
   };
   await checkFit(current, "height");
   await expect(
@@ -1171,6 +1289,46 @@ test("image headers share PDF zoom controls without cropping", async ({
   await child.screenshot({
     path: test.info().outputPath("image-popout-narrow.png"),
   });
+  const childImage = child.getByRole("img", {
+    name: "figure.png",
+    exact: true,
+  });
+  await child.setViewportSize({ width: 160, height: 620 });
+  await expect(
+    childHeader.getByRole("button", { name: "Fit height" }),
+  ).toBeHidden();
+  await expect(
+    childHeader.getByRole("button", { name: "Fit width" }),
+  ).toBeHidden();
+  await expect(childPercentage).toBeHidden();
+  const childMore = childHeader.getByRole("button", {
+    name: /More .* view actions/,
+  });
+  await checkImageMenuFit(child, childMore, childImage);
+  const fitWidthBox = (await childImage.boundingBox())!;
+  await childMore.click();
+  const menu = child.getByRole("menu");
+  await menu.getByRole("menuitem", { name: "Zoom out", exact: true }).click();
+  await expect(menu).toBeHidden();
+  await expect
+    .poll(
+      async () => (await childImage.boundingBox())!.width / fitWidthBox.width,
+    )
+    .toBeCloseTo(0.75, 1);
+  await childMore.click();
+  const resetZoom = menu.getByRole("menuitem", { name: /^Reset zoom/ });
+  await expect(resetZoom).toContainText("75%");
+  await resetZoom.click();
+  await expect(menu).toBeHidden();
+  await expectImageFit(childImage, "width");
+  await child.setViewportSize({ width: 380, height: 620 });
+  await expect(childPercentage).toHaveValue("100%");
+  await expect(
+    childHeader.getByRole("button", { name: "Fit height" }),
+  ).toBeVisible();
+  await expect(
+    childHeader.getByRole("button", { name: "Fit width" }),
+  ).toBeVisible();
   await child.close();
 });
 

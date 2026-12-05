@@ -403,6 +403,7 @@ const panelControlSeparatorClassName = "mx-2 h-4 w-px shrink-0 bg-border";
 /** Shared header action, using the same placement in every live panel. */
 export function WorkspacePanelExpandControl({
   actionsLabel = "Panel",
+  actionsMenuClassName,
   floatingBar = false,
   hasTrailingContent = false,
   overflowContent,
@@ -411,6 +412,7 @@ export function WorkspacePanelExpandControl({
   onActionsEscapeKeyDown,
 }: {
   actionsLabel?: string;
+  actionsMenuClassName?: string;
   floatingBar?: boolean;
   hasTrailingContent?: boolean;
   overflowContent?: ReactNode;
@@ -513,6 +515,7 @@ export function WorkspacePanelExpandControl({
             </Hint>
             <DropdownMenuContent
               align="end"
+              className={actionsMenuClassName}
               onEscapeKeyDown={onActionsEscapeKeyDown}
               onCloseAutoFocus={(event) => {
                 const action = actionAfterMenuClose.current;
@@ -586,6 +589,7 @@ export function WorkspacePanelExpandControl({
 type WorkspacePanelHeaderProps = {
   panelActions?: boolean;
   actionsLabel?: string;
+  actionsMenuClassName?: string;
   trailingContent?: ReactNode;
   overflowContent?: ReactNode;
   findAction?: () => void;
@@ -634,6 +638,7 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
     as: Tag = "div",
     panelActions = true,
     actionsLabel,
+    actionsMenuClassName,
     className,
     children,
     hasTrailingContent,
@@ -742,6 +747,7 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
         {panelActions && (
           <WorkspacePanelExpandControl
             actionsLabel={actionsLabel}
+            actionsMenuClassName={actionsMenuClassName}
             hasTrailingContent={
               showFindButton || (hasTrailingContent ?? !!trailingContent)
             }
