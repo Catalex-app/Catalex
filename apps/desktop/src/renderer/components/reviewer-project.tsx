@@ -230,7 +230,6 @@ export function ReviewerProjectScreen({
   };
   const panels = useRef<ImperativePanelGroupHandle>(null);
   const splitRatio = useRef(55);
-  const comparisonRatio = useRef(WORKSPACE_EVEN_SPLIT);
   const fileSurface = useRef<HTMLDivElement>(null);
   const editorSurface = useRef<HTMLDivElement>(null);
   const incomingSurface = useRef<HTMLDivElement>(null);
@@ -340,11 +339,17 @@ export function ReviewerProjectScreen({
   const projectId = context?.project.id;
   const reviewId = context?.project.review.id;
   const sourceRoot = context?.projectRoot;
-  const { conflictPaths, fileConflict, conflictView, closeIncoming } =
-    useWorkspaceGitConflicts(
-      gitOperation ? (sourceRoot ?? null) : null,
-      writeEntry?.relativePath ?? null,
-    );
+  const {
+    conflictPaths,
+    fileConflict,
+    conflictSplit,
+    conflictEditorStyle,
+    conflictView,
+    closeIncoming,
+  } = useWorkspaceGitConflicts(
+    gitOperation ? (sourceRoot ?? null) : null,
+    writeEntry?.relativePath ?? null,
+  );
   const finishLayoutMotion = useCallback(
     (layout: number[]) => {
       closeIncoming(layout[2]);
@@ -594,7 +599,7 @@ export function ReviewerProjectScreen({
         ? sourceNavigation
         : undefined;
   const [expandedPanel, setExpandedPanel] = useState<
-    ReviewerPanelKind | "editor" | "incoming" | null
+    ReviewerPanelKind | "editor" | "incoming" | "starting" | null
   >(null);
   useLayoutEffect(() => {
     const paper = pdf
@@ -1007,7 +1012,11 @@ export function ReviewerProjectScreen({
     }
   };
   const hasIncoming = Boolean(fileConflict);
-  useEffect(() => setExpandedPanel(null), [gitOperation, hasIncoming]);
+  const conflictVersion = fileConflict?.file.version;
+  useEffect(
+    () => setExpandedPanel(null),
+    [gitOperation, hasIncoming, conflictVersion],
+  );
   const showRead = !gitOperation && contentView !== "review";
   const showReview = Boolean(gitOperation) || contentView !== "paper";
   const showEditor = freeform && showReview;
@@ -1017,15 +1026,10 @@ export function ReviewerProjectScreen({
     () =>
       layoutWorkspaceColumns(
         visibleColumns,
-        (hasIncoming ? comparisonRatio : splitRatio).current,
-        hasIncoming
-          ? getSplitMinSize(
-              (workspaceBody.current?.clientWidth ?? 0) -
-                WORKSPACE_SPLIT_HANDLE_WIDTH,
-            )
-          : 25,
+        conflictSplit ?? splitRatio.current,
+        hasIncoming ? 0 : 25,
       ),
-    [showRead, showEditor, hasIncoming, showGuided],
+    [showRead, showEditor, hasIncoming, showGuided, conflictSplit],
   );
   useLayoutEffect(() => {
     const group = panels.current;
@@ -1124,10 +1128,9 @@ export function ReviewerProjectScreen({
           : "idle",
   } as const;
   const rememberSplitRatio = () => {
-    if (layoutMotion.isAnimatingRef.current) return;
+    if (hasIncoming || layoutMotion.isAnimatingRef.current) return;
     const occupied = panels.current?.getLayout().filter((size) => size > 0.01);
-    if (occupied?.length === 2)
-      (hasIncoming ? comparisonRatio : splitRatio).current = occupied[0];
+    if (occupied?.length === 2) splitRatio.current = occupied[0];
   };
   const resizeHandleEvents = {
     onDragging: (dragging: boolean) => {
@@ -1145,7 +1148,7 @@ export function ReviewerProjectScreen({
       layoutMotion.isAnimatingRef.current
     )
       return;
-    (hasIncoming ? comparisonRatio : splitRatio).current = WORKSPACE_EVEN_SPLIT;
+    splitRatio.current = WORKSPACE_EVEN_SPLIT;
     const even = layoutWorkspaceColumns(
       visibleColumns,
       WORKSPACE_EVEN_SPLIT,
@@ -1159,6 +1162,7 @@ export function ReviewerProjectScreen({
   const maximumPanelSize = (index: number) =>
     layoutSettled && !visibleColumns[index] ? 0 : 100;
   const minimumPanelSize = (index: number) =>
+    !hasIncoming &&
     layoutSettled &&
     visibleColumns[index] &&
     visibleColumns.filter(Boolean).length > 1
@@ -1422,7 +1426,11 @@ export function ReviewerProjectScreen({
         >
           <div className="flex min-w-0 flex-1 flex-col pb-2">
             <div ref={workspaceBody} className="relative min-h-0 flex-1">
-              <GitFileConflictView {...conflictView}>
+              <GitFileConflictView
+                {...conflictView}
+                startingExpansion={expandPanel("starting", "Starting")}
+                currentExpansion={expandPanel("editor", "Current")}
+              >
                 {({ current, incoming }) => (
                   <WorkspacePanelGroup
                     ref={panels}
@@ -1482,6 +1490,7 @@ export function ReviewerProjectScreen({
                       minSize={minimumPanelSize(1)}
                       maxSize={maximumPanelSize(1)}
                       defaultSize={layoutTarget[1]}
+                      style={conflictEditorStyle}
                     >
                       <div
                         ref={editorSurface}
@@ -1498,11 +1507,8 @@ export function ReviewerProjectScreen({
                     </Panel>
                     <WorkspaceComparisonColumn
                       showSeam={hasIncoming}
-                      resize={{
-                        ...resizeHandleEvents,
-                        "aria-label": "Resize conflict panes",
-                        onDoubleClick: resetWritingSplit,
-                      }}
+                      fixedGap={hasIncoming}
+                      resize={resizeHandleEvents}
                       panel={{
                         id: "reviewer-incoming",
                         order: 2,

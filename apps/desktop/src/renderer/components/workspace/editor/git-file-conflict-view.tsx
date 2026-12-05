@@ -1,4 +1,8 @@
 import { FileVersionPane } from "./file-version-pane";
+import {
+  WorkspacePanel,
+  type WorkspacePanelExpansion,
+} from "../workspace-panel";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   GIT_ANCESTOR_ACTION_CLASS,
@@ -22,6 +26,8 @@ export function GitFileConflictView({
   rebasing,
   onResolved,
   onRefresh,
+  startingExpansion,
+  currentExpansion,
   children,
 }: {
   projectRoot: string | null;
@@ -30,11 +36,14 @@ export function GitFileConflictView({
   rebasing: boolean;
   onResolved: (file: ConflictFile) => void;
   onRefresh: () => void;
+  startingExpansion: WorkspacePanelExpansion;
+  currentExpansion: WorkspacePanelExpansion;
   children: (panes: { current: ReactNode; incoming: ReactNode }) => ReactNode;
 }) {
   const conflictKey = file
     ? `${projectRoot}:${file.path}:${file.version}`
     : null;
+  const hasStartingVersion = file?.ancestor != null;
   const [failure, setFailure] = useState<{
     key: string;
     message: string;
@@ -181,14 +190,7 @@ export function GitFileConflictView({
       </button>
     );
     const sideExplanation =
-      choice === "ancestor" ? (
-        <p
-          data-workspace-separator="conflict"
-          className="shrink-0 border-slate-500/30 border-b bg-slate-500/10 px-3 py-2 text-slate-700 text-xs dark:text-slate-300"
-        >
-          Shared starting version. Selecting this restores the entire file.
-        </p>
-      ) : rebasing ? (
+      rebasing && choice !== "ancestor" ? (
         <p
           data-workspace-separator=""
           className="shrink-0 border-b px-3 py-2 text-muted-foreground text-xs"
@@ -252,15 +254,23 @@ export function GitFileConflictView({
       )}
 
       {children({
-        current: (
-          <div className="flex h-full min-h-0 flex-col gap-2">
-            {file?.ancestor !== undefined && (
-              <div className="min-h-0 flex-1 overflow-hidden rounded border border-slate-500/40">
-                {renderPane("ancestor")}
-              </div>
-            )}
-            <div className="min-h-0 flex-1">{renderPane("current")}</div>
+        current: hasStartingVersion ? (
+          <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
+            <WorkspacePanel
+              className="col-start-1 row-start-1"
+              expansion={startingExpansion}
+            >
+              {renderPane("ancestor")}
+            </WorkspacePanel>
+            <WorkspacePanel
+              className="col-start-2 row-start-1"
+              expansion={currentExpansion}
+            >
+              {renderPane("current")}
+            </WorkspacePanel>
           </div>
+        ) : (
+          renderPane("current")
         ),
         incoming: renderPane("incoming"),
       })}

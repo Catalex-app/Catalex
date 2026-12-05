@@ -989,6 +989,7 @@ export function LatexEditor({
       ? fileConflict
       : null;
   const reviewerWholeFileConflict = reviewerSource && !!activeGitFileConflict;
+  const separateConflictPanels = activeGitFileConflict?.ancestor != null;
   // Proposed changes for active file
   const proposedChanges = useProposedChangesStore((s) => s.changes);
   const workspaceSettlementError = useProposedChangesStore(
@@ -5175,6 +5176,9 @@ export function LatexEditor({
     <div
       data-workspace-editor-shell=""
       className="flex h-full min-h-0 flex-col bg-background"
+      style={
+        separateConflictPanels ? { backgroundColor: "transparent" } : undefined
+      }
     >
       {/* Toolbar — adapts to file type */}
       {shouldRenderInlineToolbar ? (
@@ -5183,12 +5187,17 @@ export function LatexEditor({
       {!shouldRenderInlineToolbar && toolbarNode && globalToolbarTarget
         ? createPortal(toolbarNode, globalToolbarTarget)
         : null}
+      {separateConflictPanels && currentConflictContent}
       <WorkspacePanel
-        expansion={expansion}
+        expansion={separateConflictPanels ? undefined : expansion}
         data-drawer-shell="true"
-        className={`flex flex-1 flex-col ${
-          showToolbar && !useGlobalToolbar ? "mt-2" : ""
-        }`}
+        className={
+          separateConflictPanels
+            ? "hidden"
+            : `flex flex-1 flex-col ${
+                showToolbar && !useGlobalToolbar ? "mt-2" : ""
+              }`
+        }
       >
         <EditorPanelContent
           beforeHeader={
@@ -5644,7 +5653,9 @@ export function LatexEditor({
           drawerHost
         >
           {isWholeFileReview && agentFileReviewContent}
-          {activeGitFileConflict && currentConflictContent}
+          {activeGitFileConflict &&
+            !separateConflictPanels &&
+            currentConflictContent}
           {/* PDF content */}
           {!isWholeFileReview &&
             !activeGitFileConflict &&

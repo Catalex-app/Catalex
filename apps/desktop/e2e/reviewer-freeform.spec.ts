@@ -704,12 +704,12 @@ for (const operation of ["merge", "rebase"] as const) {
     const wholeFile = page.getByRole("region", {
       name: "File conflict versions",
     });
+    const ancestor = wholeFile.getByRole("region", {
+      name: "Common ancestor version",
+    });
     const current = wholeFile.getByRole("region", { name: "Current version" });
     const incoming = wholeFile.getByRole("region", {
       name: "Incoming version",
-    });
-    const divider = wholeFile.getByRole("separator", {
-      name: "Resize conflict panes",
     });
     const title = page.getByRole("combobox", { name: "Writing file" });
     const home = page.getByRole("button", { name: "Close project" });
@@ -752,6 +752,7 @@ for (const operation of ["merge", "rebase"] as const) {
 
     await expect(current).toContainText("Current appendix.md");
     await expect(incoming).toContainText("Incoming appendix.md");
+    await expect(ancestor).toHaveCount(0);
     await expect(reading).toBeHidden();
     const group = wholeFile.locator(":scope > [data-panel-group]");
     await expect(group).toHaveCount(1);
@@ -767,11 +768,17 @@ for (const operation of ["merge", "rebase"] as const) {
         return (left.width + right.width) / workspace.width;
       })
       .toBeGreaterThan(0.97);
-    const beforeResize = (await current.boundingBox())!.width;
-    await divider.press("ArrowRight");
     await expect
-      .poll(async () => (await current.boundingBox())!.width)
-      .toBeGreaterThan(beforeResize);
+      .poll(async () =>
+        Math.abs(
+          (await current.boundingBox())!.width -
+            (await incoming.boundingBox())!.width,
+        ),
+      )
+      .toBeLessThanOrEqual(2);
+    await expect(
+      group.locator("[data-panel-resize-handle-enabled='true']"),
+    ).toHaveCount(0);
     await current
       .getByRole("button", { name: "Accept current", exact: true })
       .click();
@@ -787,6 +794,29 @@ for (const operation of ["merge", "rebase"] as const) {
     await expect(current).toContainText("PDF file");
     await expect(incoming).toContainText("PDF file");
     await expect(wholeFile.getByText("No preview available")).toHaveCount(3);
+    const cards = [ancestor, current, incoming].map((pane) =>
+      pane.locator("xpath=ancestor::*[@data-workspace-panel-screen][1]"),
+    );
+    await expect(async () => {
+      const [left, middle, right, workspace] = await Promise.all([
+        ...cards.map((card) => card.boundingBox()),
+        group.boundingBox(),
+      ]);
+      if (!left || !middle || !right || !workspace)
+        throw new Error("Expected three visible workspace cards");
+      expect(Math.abs(middle.x - left.x - left.width - 8)).toBeLessThanOrEqual(
+        1,
+      );
+      expect(
+        Math.abs(right.x - middle.x - middle.width - 8),
+      ).toBeLessThanOrEqual(1);
+      for (const card of [left, middle, right]) {
+        expect(Math.abs(card.width - middle.width)).toBeLessThanOrEqual(2);
+        expect(Math.abs(card.y - workspace.y)).toBeLessThanOrEqual(2);
+        expect(Math.abs(card.height - workspace.height)).toBeLessThanOrEqual(2);
+      }
+    }).toPass();
+    await expect(cards[0]).toHaveCSS("outline-style", "none");
     await expect(reading).toBeHidden();
     await expect(previous).toBeDisabled();
     await expect(next).toBeDisabled();

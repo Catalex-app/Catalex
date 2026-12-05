@@ -1,5 +1,65 @@
 import { expect, type Page, test } from "@playwright/test";
 
+for (const role of ["Author", "Reviewer"] as const) {
+  test(`${role} expands and restores each whole-file conflict panel independently`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    if (role === "Author") {
+      await page.goto(
+        "/?debug=git-actions&recovery=mixed&workspace=1&ancestor=1",
+      );
+      await expect(page.locator("#loading-screen")).toHaveCount(0);
+      await page.getByRole("tab", { name: "Artisan", exact: true }).click();
+      await page
+        .getByRole("button", { name: "figure.png", exact: true })
+        .first()
+        .click();
+    } else {
+      await page.goto("/?debug=reviewer-workspace&demo=all&git=conflict");
+      await page
+        .getByRole("button", { name: "paper.pdf", exact: true })
+        .click();
+    }
+    const comparison = page.getByRole("region", {
+      name: "File conflict versions",
+    });
+    await expect(comparison.getByText(/Shared starting version/)).toHaveCount(
+      0,
+    );
+    for (const [label, region] of [
+      ["Starting", "Common ancestor version"],
+      ["Current", "Current version"],
+      ["Incoming", "Incoming version"],
+    ]) {
+      const pane = comparison.getByRole("region", {
+        name: region,
+        exact: true,
+      });
+      const headerSpace = pane.locator("header [data-panel-header-space]");
+      const dialog = page.getByRole("dialog", {
+        name: `${label} expanded`,
+        exact: true,
+      });
+      await headerSpace.dblclick();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).not.toHaveAttribute("data-panel-expansion-motion");
+      await expect(
+        dialog.getByRole("region", { name: region, exact: true }),
+      ).toBeVisible();
+      await expect(
+        dialog.locator('section[aria-label$=" version"]'),
+      ).toHaveCount(1);
+      expect((await dialog.boundingBox())!.width).toBeGreaterThan(1400);
+      await headerSpace.dblclick();
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        comparison.getByRole("region", { name: / version$/ }),
+      ).toHaveCount(3);
+    }
+  });
+}
+
 async function openExpandAction(page: Page, label: string) {
   await page
     .getByRole("button", { name: `More ${label} view actions`, exact: true })

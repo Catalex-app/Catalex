@@ -12,6 +12,10 @@ import {
   isTextEditorConflict,
 } from "@/lib/git-conflicts";
 import type { FileListEntry } from "@/lib/file-selectors";
+import {
+  WORKSPACE_EVEN_SPLIT,
+  WORKSPACE_SPLIT_HANDLE_WIDTH,
+} from "./workspace-layout-state";
 
 export function useWorkspaceGitConflicts(
   projectRoot: string | null,
@@ -116,10 +120,20 @@ export function useWorkspaceGitConflicts(
         : [],
     [fileConflictState, projectRoot],
   );
+  const hasStartingVersion = fileConflict?.file.ancestor != null;
   return {
     conflictPaths,
     activeConflict,
     fileConflict,
+    conflictSplit: fileConflict
+      ? hasStartingVersion
+        ? 200 / 3
+        : WORKSPACE_EVEN_SPLIT
+      : undefined,
+    // Reserve the inner gap before the existing slots share the free space.
+    conflictEditorStyle: hasStartingVersion
+      ? { flexBasis: WORKSPACE_SPLIT_HANDLE_WIDTH }
+      : undefined,
     conflictView: {
       projectRoot,
       file: displayedConflict?.file ?? null,

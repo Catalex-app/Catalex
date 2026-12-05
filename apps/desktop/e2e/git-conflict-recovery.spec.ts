@@ -102,7 +102,7 @@ test("unresolved files keep their icons with a right-side merge marker and confl
   });
 });
 
-test("image tab opens resizable workspace panes with text conflict button styling", async ({
+test("image tab opens fixed workspace panes with text conflict button styling", async ({
   page,
 }) => {
   const view = await openImage(page);
@@ -124,6 +124,9 @@ test("image tab opens resizable workspace panes with text conflict button stylin
     name: "Incoming version",
     exact: true,
   });
+  await expect(
+    view.getByRole("region", { name: "Common ancestor version" }),
+  ).toHaveCount(0);
   expect(
     await view.evaluate((el) => el.closest("[data-drawer-host]")),
   ).toBeNull();
@@ -153,25 +156,26 @@ test("image tab opens resizable workspace panes with text conflict button stylin
   await expect(
     incoming.locator("header").getByRole("button", { name: "Accept incoming" }),
   ).toBeVisible();
-  const divider = view.getByRole("separator", {
-    name: "Resize conflict panes",
-  });
-  const dividerBox = await divider.boundingBox();
-  const dividerX = dividerBox!.x + dividerBox!.width / 2;
-  // The middle third is reserved for navigation controls.
-  const dividerY = dividerBox!.y + 20;
+  await expect(
+    view.getByRole("separator", { name: "Resize conflict panes" }),
+  ).toHaveCount(0);
+  const dividerX = (left!.x + left!.width + right!.x) / 2;
+  const dividerY = left!.y + 20;
+  expect(
+    await page.evaluate(
+      ({ x, y }) => {
+        const gap = document.elementFromPoint(x, y) as HTMLElement;
+        return { cursor: getComputedStyle(gap).cursor, tabIndex: gap.tabIndex };
+      },
+      { x: dividerX, y: dividerY },
+    ),
+  ).toEqual({ cursor: "auto", tabIndex: -1 });
   await page.mouse.move(dividerX, dividerY);
   await page.mouse.down();
   await page.mouse.move(dividerX + 90, dividerY, { steps: 8 });
   await page.mouse.up();
-  await expect
-    .poll(async () => (await current.boundingBox())!.width)
-    .toBeGreaterThan(left!.width + 50);
-  const movedDivider = await divider.boundingBox();
-  await page.mouse.move(movedDivider!.x + movedDivider!.width / 2, dividerY);
-  await page.mouse.down();
-  await page.mouse.move(dividerX, dividerY, { steps: 8 });
-  await page.mouse.up();
+  expect((await current.boundingBox())!.width).toBeCloseTo(left!.width, 0);
+  expect((await incoming.boundingBox())!.width).toBeCloseTo(right!.width, 0);
   await page.mouse.move(600, 10);
   const buttonStyle = (el: Element) => {
     const style = getComputedStyle(el);
@@ -540,7 +544,7 @@ test("text and image conflicts morph through the same workspace panel group", as
   await video?.saveAs("test-results/git-conflict-morph.webm");
 });
 
-test("resizing either right panel keeps the shared editor width across tab switches", async ({
+test("fixed conflict widths preserve the resizable text editor split across tab switches", async ({
   page,
 }) => {
   await openProject(page);
@@ -581,18 +585,17 @@ test("resizing either right panel keeps the shared editor width across tab switc
   await expect(
     page.getByRole("region", { name: "Current version", exact: true }),
   ).toBeVisible();
-  await expect.poll(ratio).toBeCloseTo(normalRatio, 2);
-  await resize(-100);
-  const conflictRatio = await ratio();
-  expect(conflictRatio).toBeLessThan(normalRatio - 0.05);
+  await expect.poll(ratio).toBeCloseTo(0.5, 2);
   await page.locator('[data-sidebar-file-id="chapter.tex"]').click();
   await expect(page.locator(".cm-editor")).toBeVisible();
-  await expect.poll(ratio).toBeCloseTo(conflictRatio, 2);
+  await expect.poll(ratio).toBeCloseTo(normalRatio, 2);
+  await resize(-100);
+  await expect.poll(ratio).toBeCloseTo(0.5, 2);
   await page.locator('[data-sidebar-file-id="figure.png"]').click();
   await expect(
     page.getByRole("region", { name: "Current version", exact: true }),
   ).toBeVisible();
-  await expect.poll(ratio).toBeCloseTo(conflictRatio, 2);
+  await expect.poll(ratio).toBeCloseTo(0.5, 2);
 });
 
 test("Incoming contracts while preview expands without resizing the main editor", async ({
@@ -1273,7 +1276,7 @@ test("normal non-editor files show type and size without image controls", async 
   });
 });
 
-test("external whole-file conflict exposes a slate selectable common ancestor", async ({
+test("external whole-file conflict shows three equal workspace cards and a selectable ancestor", async ({
   page,
 }) => {
   await openProject(page, "nontext", false, false, true);
@@ -1286,13 +1289,30 @@ test("external whole-file conflict exposes a slate selectable common ancestor", 
     name: "Common ancestor version",
     exact: true,
   });
-  await expect(ancestor).toBeVisible();
-  await expect(
-    view.getByRole("region", { name: "Current version", exact: true }),
-  ).toBeVisible();
-  await expect(
-    view.getByRole("region", { name: "Incoming version", exact: true }),
-  ).toBeVisible();
+  const current = view.getByRole("region", { name: "Current version" });
+  const incoming = view.getByRole("region", { name: "Incoming version" });
+  const cards = [ancestor, current, incoming].map((pane) =>
+    pane.locator("xpath=ancestor::*[@data-workspace-panel-screen][1]"),
+  );
+  const group = view.locator(":scope > [data-panel-group]");
+  await expect(async () => {
+    const [left, middle, right, workspace] = await Promise.all([
+      ...cards.map((card) => card.boundingBox()),
+      group.boundingBox(),
+    ]);
+    if (!left || !middle || !right || !workspace)
+      throw new Error("Expected three visible workspace cards");
+    expect(Math.abs(middle.x - left.x - left.width - 8)).toBeLessThanOrEqual(1);
+    expect(Math.abs(right.x - middle.x - middle.width - 8)).toBeLessThanOrEqual(
+      1,
+    );
+    for (const card of [left, middle, right]) {
+      expect(Math.abs(card.width - middle.width)).toBeLessThanOrEqual(2);
+      expect(Math.abs(card.y - workspace.y)).toBeLessThanOrEqual(2);
+      expect(Math.abs(card.height - workspace.height)).toBeLessThanOrEqual(2);
+    }
+  }).toPass();
+  await expect(cards[0]).toHaveCSS("outline-style", "none");
   const choice = ancestor.getByRole("button", {
     name: "Use starting version of entire file",
   });

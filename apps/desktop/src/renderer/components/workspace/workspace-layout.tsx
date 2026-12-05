@@ -288,6 +288,8 @@ function ProjectWorkspaceLayout() {
   const {
     conflictPaths,
     fileConflict,
+    conflictSplit,
+    conflictEditorStyle,
     conflictView,
     showIncoming,
     closeIncoming,
@@ -650,13 +652,22 @@ function ProjectWorkspaceLayout() {
     isPreviewableFile && activeFileId
       ? (workspaceChatRenderableFileModes[activeFileId] ?? "pdf")
       : "editor";
-  const [expandedPanel, setExpandedPanel] = useState<WorkspaceColumnId | null>(
-    null,
-  );
+  const [expandedPanel, setExpandedPanel] = useState<
+    WorkspaceColumnId | "starting" | null
+  >(null);
+  const conflictVersion = fileConflict?.file.version;
   useEffect(() => {
     setExpandedPanel(null);
-  }, [workspacePreferences, projectRoot, hasWholeFileComparison]);
-  const panelExpansion = (column: WorkspaceColumnId, label: string) => ({
+  }, [
+    workspacePreferences,
+    projectRoot,
+    hasWholeFileComparison,
+    conflictVersion,
+  ]);
+  const panelExpansion = (
+    column: NonNullable<typeof expandedPanel>,
+    label: string,
+  ) => ({
     label,
     expanded: expandedPanel === column,
     onExpandedChange: (expanded: boolean) =>
@@ -665,6 +676,7 @@ function ProjectWorkspaceLayout() {
     onPopOut:
       (window.catalex || (import.meta.env.DEV && browserHarness())) &&
       column !== "incoming" &&
+      column !== "starting" &&
       !hasWholeFileComparison
         ? () => {
             let initialScroll: PanelWindowSession["initialScroll"];
@@ -826,16 +838,24 @@ function ProjectWorkspaceLayout() {
       )
     : MAX_PROJECT_SIDEBAR_WIDTH;
   const splitMinSize =
-    !isColumnLayoutAnimating && visibleColumnCount === 2 && workspaceWidth
+    !fileConflict &&
+    !isColumnLayoutAnimating &&
+    visibleColumnCount === 2 &&
+    workspaceWidth
       ? getSplitMinSize(workspaceWidth - splitWidth)
       : 0;
   const panelMinSize = (column: WorkspaceColumnId) =>
     openColumns.includes(column) ? splitMinSize : 0;
 
   useEffect(() => {
-    if (expandedPanel && !openColumns.includes(expandedPanel))
+    if (
+      expandedPanel &&
+      (expandedPanel === "starting"
+        ? fileConflict?.file.ancestor == null
+        : !openColumns.includes(expandedPanel))
+    )
       setExpandedPanel(null);
-  }, [expandedPanel, openColumns]);
+  }, [expandedPanel, openColumns, fileConflict]);
   const showChatEditorHandle =
     openPairKey === "chat|editor" || openPairKey === "chat|pdf";
   const showEditorPdfHandle =
@@ -865,7 +885,8 @@ function ProjectWorkspaceLayout() {
     (columns: WorkspaceColumnId[]) => {
       const normalized = normalizeOpenColumns(columns, "editor");
       const [left, right] = normalized;
-      // Current is the editor: exchanging Incoming and preview must preserve its width.
+      const fixedSplit = right === "incoming" ? conflictSplit : undefined;
+      // Agent comparisons and preview share the editor split preference.
       const ratioKey =
         right === "incoming"
           ? "editor|pdf"
@@ -874,14 +895,16 @@ function ProjectWorkspaceLayout() {
             : undefined;
       return layoutWorkspaceColumns(
         WORKSPACE_COLUMN_ORDER.map((column) => normalized.includes(column)),
-        (ratioKey && pairRatioByKeyRef.current[ratioKey]) || 50,
-        getSplitMinSize(
-          (modeAreaRef.current?.clientWidth ?? 0) -
-            WORKSPACE_SPLIT_HANDLE_WIDTH,
-        ),
+        fixedSplit ?? ((ratioKey && pairRatioByKeyRef.current[ratioKey]) || 50),
+        fixedSplit
+          ? 0
+          : getSplitMinSize(
+              (modeAreaRef.current?.clientWidth ?? 0) -
+                WORKSPACE_SPLIT_HANDLE_WIDTH,
+            ),
       );
     },
-    [],
+    [conflictSplit],
   );
 
   const resolveAssistOpenColumns = useCallback((): WorkspaceColumnId[] => {
@@ -2051,7 +2074,7 @@ function ProjectWorkspaceLayout() {
         setOpenColumns(visibleColumns);
       }
 
-      if (visibleColumns.length === 2) {
+      if (!fileConflict && visibleColumns.length === 2) {
         const [left, right] = visibleColumns as [
           WorkspaceColumnId,
           WorkspaceColumnId,
@@ -2059,7 +2082,7 @@ function ProjectWorkspaceLayout() {
         const leftValue = normalizedLayout[getColumnIndex(left)];
         const rightValue = normalizedLayout[getColumnIndex(right)];
         const total = leftValue + rightValue;
-        if (total > 0.01) {
+        if (total > 0.01 && (right !== "incoming" || hasWholeFileComparison)) {
           const ratio = (leftValue / total) * 100;
           const key =
             right === "incoming"
@@ -2097,6 +2120,7 @@ function ProjectWorkspaceLayout() {
     [
       workspacePreferences,
       hasWholeFileComparison,
+      fileConflict,
       drawerTracksEditorHalf,
       openPairKey,
       showGlobalChatDrawer,
@@ -2712,7 +2736,11 @@ function ProjectWorkspaceLayout() {
                     "relative h-full min-h-0 overflow-hidden rounded-panel",
                   )}
                 >
-                  <GitFileConflictView {...conflictView}>
+                  <GitFileConflictView
+                    {...conflictView}
+                    startingExpansion={panelExpansion("starting", "Starting")}
+                    currentExpansion={panelExpansion("editor", "Current")}
+                  >
                     {({
                       current: currentConflictPane,
                       incoming: incomingConflictPane,
@@ -2789,6 +2817,7 @@ function ProjectWorkspaceLayout() {
                             <Panel
                               defaultSize={initialColumnSize("editor")}
                               minSize={panelMinSize("editor")}
+                              style={conflictEditorStyle}
                             >
                               <div
                                 ref={editorPanelRef}
@@ -2877,6 +2906,7 @@ function ProjectWorkspaceLayout() {
 
                             <WorkspaceComparisonColumn
                               showSeam={showEditorPdfHandle}
+                              fixedGap={!!fileConflict}
                               seamRef={workspaceResizeSeamRef}
                               resize={{
                                 onDragging: (dragging) => {

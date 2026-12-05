@@ -267,10 +267,6 @@
   border-image-slice: 0 0 100% 0;
 }
 
-[data-workspace-separator="conflict"] {
-  --workspace-separator-color: color-mix(in oklab, var(--color-slate-500) 30%, transparent);
-}
-
 :root[data-ui-theme="classic"] {
   --workspace-content-fill: var(--background);
   --workspace-content-panel-backing: var(--workspace-content-fill);
@@ -321,7 +317,7 @@
 }
 
 :root[data-ui-theme="classic"] :is([data-workspace-editor-shell], [data-workspace-review-surface])
-  :is([data-workspace-separator=""], [data-workspace-separator="conflict"]) {
+  [data-workspace-separator=""] {
   background-color: var(--workspace-content-fill);
   backdrop-filter: none;
 }

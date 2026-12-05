@@ -159,6 +159,7 @@ export function WorkspacePanelGroup({
 
 export function WorkspaceComparisonColumn({
   showSeam,
+  fixedGap = false,
   seamRef,
   resize,
   panel,
@@ -166,6 +167,7 @@ export function WorkspaceComparisonColumn({
   children,
 }: {
   showSeam: boolean;
+  fixedGap?: boolean;
   seamRef?: Ref<HTMLDivElement>;
   resize: ComponentProps<typeof PanelResizeHandle>;
   panel: ComponentProps<typeof Panel>;
@@ -178,20 +180,22 @@ export function WorkspaceComparisonColumn({
         ref={seamRef}
         className={showSeam ? "relative w-2 shrink-0" : "w-0 shrink-0"}
       >
-        <PanelResizeHandle
-          {...resize}
-          data-workspace-resize-seam="true"
-          onDoubleClick={
-            showSeam && !resize.disabled ? resize.onDoubleClick : undefined
-          }
-          disabled={!showSeam || resize.disabled}
-          tabIndex={showSeam ? 0 : -1}
-          className={
-            showSeam
-              ? `relative h-full w-2 bg-transparent ${resize.disabled ? "cursor-default" : ""}`
-              : "pointer-events-none mx-0 w-0 bg-transparent"
-          }
-        />
+        {!fixedGap && (
+          <PanelResizeHandle
+            {...resize}
+            data-workspace-resize-seam="true"
+            onDoubleClick={
+              showSeam && !resize.disabled ? resize.onDoubleClick : undefined
+            }
+            disabled={!showSeam || resize.disabled}
+            tabIndex={showSeam ? 0 : -1}
+            className={
+              showSeam
+                ? `relative h-full w-2 bg-transparent ${resize.disabled ? "cursor-default" : ""}`
+                : "pointer-events-none mx-0 w-0 bg-transparent"
+            }
+          />
+        )}
       </div>
 
       <Panel {...panel}>
