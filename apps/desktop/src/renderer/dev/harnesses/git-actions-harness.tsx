@@ -635,7 +635,7 @@ export function GitActionsHarness() {
 
   if (harnessParams.has("workspace"))
     return (
-      <div className="h-screen bg-background">
+      <div className="h-screen">
         <WorkspaceLayout />
       </div>
     );
