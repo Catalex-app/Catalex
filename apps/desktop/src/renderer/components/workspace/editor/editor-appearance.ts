@@ -470,6 +470,11 @@ const editorInteractionTheme = EditorView.theme({
   ".cm-content ::-moz-selection": {
     backgroundColor: "transparent !important",
   },
+  // CodeMirror uses content padding to offset the gutters by the same amount.
+  "&.cm-merge-b .cm-content:has(> .cm-deletedChunk:first-child:not(.cm-threeWayConflictChunk) > .cm-chunkButtons)":
+    {
+      paddingTop: "28px",
+    },
   ".cm-chunkButtons, .cm-deletedChunk .cm-chunkButtons": {
     position: "absolute",
     insetInlineEnd: "0",
