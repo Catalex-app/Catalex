@@ -391,7 +391,11 @@ export async function compileWorkspace(options: Options = {}) {
         .getProjectAutoCompile(useDocumentStore.getState().projectRoot)
     )
       return;
-    if (options.snapshot && !state.agentWorkspaceRoot)
+    if (
+      options.snapshot &&
+      state.projectRole === "author" &&
+      !state.agentWorkspaceRoot
+    )
       void useHistoryStore
         .getState()
         .createSnapshot(state.projectRoot, "[compile] Pre-compile")

@@ -85,13 +85,7 @@ function historyTreeStatus(
   return "modified";
 }
 
-export function HistoryWorkspace({
-  children,
-  commentScope,
-}: {
-  children: ReactNode;
-  commentScope?: string;
-}) {
+export function HistoryWorkspace({ children }: { children: ReactNode }) {
   const open = useHistoryWorkspaceStore((s) => s.isOpen);
   const setOpen = useHistoryWorkspaceStore((s) => s.setOpen);
   const restoring = useHistoryStore((s) => s.isRestoring);
@@ -140,7 +134,6 @@ export function HistoryWorkspace({
               <HistoryStage
                 key={projectRoot}
                 projectRoot={projectRoot}
-                commentScope={commentScope}
                 onClose={() => setOpen(false)}
               />
             )}
@@ -153,11 +146,9 @@ export function HistoryWorkspace({
 
 function HistoryStage({
   projectRoot,
-  commentScope,
   onClose,
 }: {
   projectRoot: string;
-  commentScope?: string;
   onClose: () => void;
 }) {
   const snapshots = useHistoryStore((s) => s.snapshots);
@@ -535,7 +526,7 @@ function HistoryStage({
     try {
       await useHistoryStore
         .getState()
-        .restoreSnapshot(projectRoot, selected.id, commentScope);
+        .restoreSnapshot(projectRoot, selected.id);
       onClose();
     } catch (cause) {
       setError(`Could not restore this version. ${String(cause)}`);

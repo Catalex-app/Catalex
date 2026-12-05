@@ -97,8 +97,6 @@ import {
   flushReviewCommentDrafts,
   reviewerProjectCommentScope,
 } from "@/components/workspace/editor/inline-comment-storage";
-import { HistoryWorkspace } from "@/components/workspace/history-workspace";
-import { WorkspaceHistoryControl } from "@/components/workspace/workspace-history-control";
 import {
   COMMENT_PATHS_CHANGED_EVENT,
   remapCommentPath,
@@ -714,8 +712,6 @@ export function ReviewerProjectScreen({
         tracks: positions,
       });
       const git = controls.querySelector<HTMLElement>(".git-actions-control");
-      const rewind = "data-reviewer-rewind-compact";
-      titlebar.removeAttribute(rewind);
       if (!git) return;
       const openIn = controls.querySelector(".external-app-selector");
       const openInWidth = openIn ? openIn.getBoundingClientRect().width + 8 : 0;
@@ -731,7 +727,6 @@ export function ReviewerProjectScreen({
         ).every((title) => title.scrollWidth <= title.clientWidth);
       };
       git.dataset.gitActionsCompact = "false";
-      titlebar.toggleAttribute(rewind, sidebarWidth < 275 || !fits());
       git.dataset.gitActionsCompact = String(sidebarWidth < 230 || !fits());
       positionSwitch(bounds);
     };
@@ -1397,7 +1392,7 @@ export function ReviewerProjectScreen({
           </div>
           <div
             ref={rightControls}
-            className="ml-auto flex h-full shrink-0 items-center gap-2 [&_.workspace-history-rewind-control]:transition-colors"
+            className="ml-auto flex h-full shrink-0 items-center gap-2"
           >
             <div
               data-workspace-header-git={freeform ? "" : undefined}
@@ -1418,7 +1413,6 @@ export function ReviewerProjectScreen({
                 onManagedOperationChange={setGitOperation}
               />
             </div>
-            {freeform && <WorkspaceHistoryControl />}
             <ExternalAppSelector
               size="compact"
               filePath={
@@ -1718,7 +1712,7 @@ export function ReviewerProjectScreen({
       </section>
     </WorkspacePanel>
   );
-  const workspace = (
+  return (
     <ReferenceLinks reviewId={reviewId}>
       <ReviewFilesDialog
         fileRefresh={fileRefresh}
@@ -1752,11 +1746,6 @@ export function ReviewerProjectScreen({
         setup={discussion ?? (choosePaper || undefined)}
       />
     </ReferenceLinks>
-  );
-  return (
-    <HistoryWorkspace commentScope={commentScope ?? undefined}>
-      {workspace}
-    </HistoryWorkspace>
   );
 }
 

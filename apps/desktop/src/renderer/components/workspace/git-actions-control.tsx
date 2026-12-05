@@ -74,11 +74,12 @@ function runWorkingTreeGitAction(
   args: Record<string, unknown> & { projectRoot: string },
   label: string,
 ) {
+  const author = useDocumentStore.getState().projectRole === "author";
   return useDocumentStore
     .getState()
     .runGitOperation(
       args.projectRoot,
-      { history: { label, before: true } },
+      author ? { history: { label, before: true } } : {},
       () => invoke<GitCommandResult>(command, args),
     );
 }
@@ -1422,11 +1423,13 @@ export const GitActionsControl = memo(function GitActionsControl({
       setIsCommitting(true);
       let committed = false;
       try {
+        const author = useDocumentStore.getState().projectRole === "author";
+        const history = author ? { history: { label: "commit" } } : {};
         const commitResult = await useDocumentStore
           .getState()
           .runGitOperation(
             projectPath,
-            { saveFiles: filesToCommit, history: { label: "commit" } },
+            { saveFiles: filesToCommit, ...history },
             () =>
               invoke<GitCommandResult>("git_panel_commit_selected", {
                 projectRoot: projectPath,
@@ -1536,12 +1539,15 @@ export const GitActionsControl = memo(function GitActionsControl({
       .map((file) => file.path);
     setIsResetting(true);
     try {
+      const author = useDocumentStore.getState().projectRole === "author";
       const result = await useDocumentStore.getState().runGitOperation(
         projectPath,
         {
-          saveFiles: [],
+          ...(author && {
+            saveFiles: [],
+            history: { label: "reset", before: true },
+          }),
           discardFiles: resetSelectedFiles,
-          history: { label: "reset", before: true },
         },
         () =>
           invoke<GitCommandResult>("git_panel_reset_selected", {

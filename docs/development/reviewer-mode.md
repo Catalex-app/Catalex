@@ -130,14 +130,13 @@ The registered context has fresh domain service state with data rooted under
 `projects/<reviewer-project-id>/reviews/<review-id>/runtime-data` and a separate
 cache under `projects/<reviewer-project-id>/reviews/<review-id>`.
 The shared comment store uses the Reviewer project's `comments` directory. The
-host uses this context for Reviewer files and history. Stage drafts use the
-review-owned files. Comment drafts,
-history and panel preferences use the Reviewer project scope. Native broadcasts carry their
+host uses this context for Reviewer files. Stage drafts use the review-owned
+files. Comment drafts and panel preferences use the Reviewer project scope. Native broadcasts carry their
 storage context so author annotations
 cannot be delivered as reviewer annotation updates or vice versa.
 
-Freeform saves user edits to the project folder. These saves and native history
-restores use the shared source lock. Reviewer checkpoints live in the Reviewer project’s private history.
+Freeform saves user edits to the project folder using the shared source lock.
+Freeform also provides Git controls for the project's own repository.
 Review and deliberation trace exports default to the project folder, while PDF
 export requires a destination outside it. Opening a supporting PDF changes
 only the viewed document; it does not change the main-paper binding. Missing
@@ -186,27 +185,11 @@ the right. Home sits by the window controls and each title starts at its pane's
 left edge, with the first title after Home. The Paper, Split, and Review switch
 sits at the workspace's right edge and remembers the choice per project. When
 the sidebar is hidden, the workspace uses the full content width and the
-switch stops one gap before the project history controls. Double-click the Split divider to
+switch stops one gap before the controls on the right. Double-click the Split divider to
 restore equal pane widths. The split stays even when switching modes.
 **Open In** sits next to the sidebar toggle. It opens the project folder in Guided or
 when Freeform has no writing file, and opens the active writing file otherwise.
 The reading pane remembers its own file and defaults to the main PDF.
-
-### What a restore does in Reviewer
-
-**Rewind** sits before **Open In** in Guided and Freeform and uses the Author
-history workspace. Restoring replaces the project files covered by the
-checkpoint and restores the Reviewer project's saved PDF annotations from it.
-The reading and writing panes reload from disk. Guided's managed workflow,
-drafts, and output files stay in app storage and keep their current contents.
-
-A PDF identified as TeX output by its recorder file is excluded from Rewind.
-If that PDF has been replaced, annotations restored from an older checkpoint
-whose fingerprints differ appear under disconnected comments, with their
-records preserved. If restoring removes a reviewed PDF, it stays listed as
-missing in the review. The reading pane falls back to the main paper when a
-selected supporting PDF disappears, and shows the existing missing-file state
-if the main paper is unavailable.
 
 ### Guided workspace
 

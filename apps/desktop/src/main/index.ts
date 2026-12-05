@@ -686,6 +686,7 @@ async function hostCommand(
     reviewer &&
     (command.startsWith("desktop:storage:") ||
       command.startsWith("desktop:chat:") ||
+      command.startsWith("history_") ||
       [
         "desktop:project:trash",
         "list_claude_sessions",

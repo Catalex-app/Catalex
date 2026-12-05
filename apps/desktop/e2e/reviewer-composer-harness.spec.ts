@@ -4806,13 +4806,6 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   const switcher = header.getByRole("tablist", { name: "Workspace view mode" });
   const openIn = header.locator(".external-app-selector");
   const gitControls = header.locator("[data-workspace-header-git]");
-  const historyControls = header.getByRole("group", {
-    name: "Project history",
-  });
-  const rewind = historyControls.getByRole("button", {
-    name: "Rewind",
-    exact: true,
-  });
   const chooseEditor = openIn.getByRole("button", {
     name: "Choose editor app",
   });
@@ -4965,12 +4958,10 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
     await view(mode).click();
     await expect(view(mode)).toBeEnabled();
     if (mode === "Freeform") {
-      await expect(rewind).toBeVisible();
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
         .click();
     } else {
-      await expect(rewind).toHaveCount(0);
       await expect(gitControls).toHaveCount(0);
     }
     const readingStart = previousFile;
@@ -5007,7 +4998,6 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
               homeBox,
               viewBox,
               gitBox,
-              historyBox,
               openBox,
               sidebarBox,
               headerBox,
@@ -5017,7 +5007,6 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
               home.boundingBox(),
               switcher.boundingBox(),
               mode === "Freeform" ? gitControls.boundingBox() : null,
-              mode === "Freeform" ? historyControls.boundingBox() : null,
               openIn.boundingBox(),
               sidebarToggle.boundingBox(),
               header.boundingBox(),
@@ -5055,10 +5044,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
             expect(viewEnd).toBeLessThan(nextControl.x);
             if (mode === "Freeform") {
               expect(
-                Math.abs(historyBox!.x - gitBox!.x - gitBox!.width - 8),
-              ).toBeLessThanOrEqual(1);
-              expect(
-                Math.abs(openBox!.x - historyBox!.x - historyBox!.width - 8),
+                Math.abs(openBox!.x - gitBox!.x - gitBox!.width - 8),
               ).toBeLessThanOrEqual(1);
             }
             expect(
@@ -5088,7 +5074,6 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
           expect(await drag(header)).toBe("drag");
           expect(await drag(view("Paper"))).toBe("no-drag");
           expect(await drag(home)).toBe("no-drag");
-          if (mode === "Freeform") expect(await drag(rewind)).toBe("no-drag");
           expect(await drag(chooseEditor)).toBe("no-drag");
           expect(await drag(finder)).toBe("no-drag");
           expect(await drag(sidebarToggle)).toBe("no-drag");

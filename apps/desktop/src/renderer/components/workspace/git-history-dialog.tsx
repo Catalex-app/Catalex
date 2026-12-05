@@ -119,7 +119,9 @@ export function GitHistoryDialog({
         .getState()
         .runGitOperation(
           projectPath,
-          { history: { label: "switch branch", before: true } },
+          useDocumentStore.getState().projectRole === "author"
+            ? { history: { label: "switch branch", before: true } }
+            : {},
           () =>
             invoke<{ success: boolean; message: string }>(
               "git_panel_checkout_branch",

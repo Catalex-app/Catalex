@@ -116,35 +116,23 @@ async function saveSharedData() {
       after: comment,
     },
   });
-  await rpc("history_init", { projectRoot: source });
   await fs.writeFile(
     path.join(source, "notes.md"),
-    "# Shared notes\n\nReviewer checkpoint.\n",
+    "# Shared notes\n\nReviewer notes.\n",
   );
-  const snapshot = await rpc("history_snapshot", {
-    projectRoot: source,
-    message: "[manual] Before switching rounds",
-  });
   await page.getByRole("tab", { name: "Freeform" }).click();
   await page.locator('[data-reviewer-workspace="writing"]').waitFor();
   await page.getByRole("tab", { name: "Guided" }).click();
   await expect(button("Review rounds")).toBeVisible();
-  return snapshot.id;
 }
 
-async function assertSharedData(snapshotId) {
+async function assertSharedData() {
   const comments = await rpc("read_project_comments", { projectRoot: source });
   assert.equal(comments["paper.pdf"][0].text, "Shared paper comment");
   assert.match(
     await fs.readFile(path.join(source, "notes.md"), "utf8"),
-    /Reviewer checkpoint/,
+    /Reviewer notes/,
   );
-  const history = await rpc("history_list", {
-    projectRoot: source,
-    limit: 10,
-    offset: 0,
-  });
-  assert.ok(history.some(({ id }) => id === snapshotId));
   await page.getByRole("tab", { name: "Freeform" }).click();
   await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
   await page.getByRole("tab", { name: "Guided" }).click();
@@ -200,7 +188,7 @@ try {
     await update({ type: "addPoint", step, text: "Draft wording." });
   }
   const original = await update({ type: "view", step: "review" });
-  const snapshotId = await saveSharedData();
+  await saveSharedData();
 
   const reader = await page
     .locator("[data-workspace-column=preview]")
@@ -214,7 +202,7 @@ try {
   assert.deepEqual(carried.events, []);
   assert.deepEqual(carried.assessment, []);
   assert.equal(carried.assessmentDone, false);
-  await assertSharedData(snapshotId);
+  await assertSharedData();
 
   await app.close();
   app = undefined;
@@ -222,7 +210,7 @@ try {
   assert.notEqual(carried.reviewId, first.id);
   assert.equal((await review()).id, carried.reviewId);
   assert.deepEqual(await workflow(), carried);
-  await assertSharedData(snapshotId);
+  await assertSharedData();
 
   await button("Review rounds").click();
   await row(first.name).check();
@@ -284,7 +272,7 @@ try {
 
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: round create/open/rename/delete/export/restart and shared comments, chat, files, and Rewind.",
+    "PASS: round create/open/rename/delete/export/restart and shared comments, chat, and files.",
   );
 } catch (error) {
   if (page && !page.isClosed())

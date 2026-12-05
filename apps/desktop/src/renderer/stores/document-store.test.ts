@@ -199,6 +199,20 @@ describe("useDocumentStore", () => {
       ]);
     });
 
+    it("saves pending Reviewer edits and moves to Trash without Rewind", async () => {
+      useDocumentStore.setState({ projectRole: "reviewer" });
+      await remove();
+      expect(writeTextFile).toHaveBeenCalledWith(
+        "/project/draft/note.tex",
+        "latest draft",
+      );
+      expect(invoke).toHaveBeenCalledWith("desktop:shell:trash", {
+        path: kind === "file" ? "/project/draft/note.tex" : "/project/draft",
+      });
+      expect(historyMock.init).not.toHaveBeenCalled();
+      expect(historyMock.createSnapshot).not.toHaveBeenCalled();
+    });
+
     it.each([
       "save",
       "checkpoint",
@@ -258,6 +272,7 @@ describe("useDocumentStore", () => {
     });
     useDocumentStore.setState({
       projectRoot: "/project",
+      projectRole: "author",
       agentWorkspaceSessionId: null,
       agentWorkspaceRoot: null,
       isAgentWorkspaceReadOnly: false,
@@ -1824,7 +1839,7 @@ describe("useDocumentStore", () => {
       expect(useDocumentStore.getState().projectRole).toBe("reviewer");
       expect(useDocumentStore.getState().projectRoot).toBe("/paper");
       expect(restoreProjectChats).not.toHaveBeenCalled();
-      expect(historyMock.init).toHaveBeenCalledWith("/paper");
+      expect(historyMock.init).not.toHaveBeenCalled();
       await useDocumentStore.getState().closeProject();
       expect(useDocumentStore.getState().projectRole).toBe("author");
       expect(useDocumentStore.getState().projectRoot).toBeNull();
@@ -1906,6 +1921,19 @@ describe("useDocumentStore", () => {
         "saved content",
       );
       expect(useDocumentStore.getState().files[0].isDirty).toBe(false);
+    });
+
+    it("saves the current Reviewer file without taking a snapshot", async () => {
+      useDocumentStore.setState({
+        projectRole: "reviewer",
+        files: [makeFile({ isDirty: true, content: "reviewer edit" })],
+      });
+      await useDocumentStore.getState().saveCurrentFile();
+      expect(writeTextFile).toHaveBeenCalledWith(
+        "/project/main.tex",
+        "reviewer edit",
+      );
+      expect(historyMock.createSnapshot).not.toHaveBeenCalled();
     });
 
     it("saves a dirty file with empty string content (regression: empty content is not falsy-skipped)", async () => {

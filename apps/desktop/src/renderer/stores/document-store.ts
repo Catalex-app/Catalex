@@ -914,7 +914,7 @@ async function saveDocumentFiles(
     );
 }
 
-async function checkpointBeforeDeletion(
+async function prepareDeletion(
   projectRoot: string,
   path: string,
   assertWorkspace: () => void,
@@ -924,6 +924,7 @@ async function checkpointBeforeDeletion(
   const saved = useDocumentStore.getState();
   if (saved.projectRoot !== projectRoot)
     throw new Error("The project changed. Try again.");
+  if (saved.projectRole === "reviewer") return saved;
   await useHistoryStore.getState().init(projectRoot);
   assertWorkspace();
   await useHistoryStore
@@ -1166,10 +1167,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         role,
       );
 
-      // Initialize history system early so snapshots work before the panel is opened
-      const historyStore = useHistoryStore.getState();
+      const historyStore =
+        role === "author" ? useHistoryStore.getState() : null;
       historyStore
-        .init(rootPath)
+        ?.init(rootPath)
         .then(() => historyStore.loadSnapshots(rootPath))
         .catch((err) => {
           log.error("Failed to initialize history", { error: String(err) });
@@ -1428,7 +1429,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         const file = state.files.find((f) => f.id === id);
         if (!file || !state.projectRoot) return;
         try {
-          state = await checkpointBeforeDeletion(
+          state = await prepareDeletion(
             state.projectRoot,
             file.relativePath,
             assertWorkspace,
@@ -1516,7 +1517,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         )
           return;
         try {
-          state = await checkpointBeforeDeletion(
+          state = await prepareDeletion(
             projectRoot,
             folderPath,
             assertWorkspace,
@@ -2010,7 +2011,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     const state = get();
     await state.saveFile(state.activeFileId);
     // Manual save → immediate snapshot
-    if (state.projectRoot) {
+    if (state.projectRoot && state.projectRole === "author") {
       try {
         await useHistoryStore
           .getState()

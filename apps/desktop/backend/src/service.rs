@@ -1220,7 +1220,7 @@ pub async fn run() -> Result<(), String> {
                         | "save_shared_session"
                         | "set_shared_session_archived"
                 );
-                if provider_turn || compaction || agent_workspace || session_storage {
+                if provider_turn || compaction || agent_workspace || session_storage || command.starts_with("history_") {
                     return Err("This action is unavailable in Reviewer mode".into());
                 }
                 Ok(())

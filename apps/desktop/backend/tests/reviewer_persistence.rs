@@ -83,7 +83,7 @@ fn stage<'a>(workflow: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
-fn manual_checkpoints_use_the_registered_role_storage() {
+fn history_commands_are_author_only() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("paper");
     std::fs::create_dir(&source).unwrap();
@@ -98,35 +98,38 @@ fn manual_checkpoints_use_the_registered_role_storage() {
     let projects = profile.path().join("data/projects");
     let author_dir = projects.join(author_id);
     let reviewer_dir = projects.join(reviewer_id);
-    for (id, role, directory) in [(3, "author", &author_dir), (4, "reviewer", &reviewer_dir)] {
-        let init = service.request(id, role, "history_init", root.clone());
-        assert!(init.get("result").is_some(), "{init}");
-        assert!(git2::Repository::open(directory.join("history.git")).is_ok());
-    }
+    let init = service.request(3, "author", "history_init", root.clone());
+    assert!(init.get("result").is_some(), "{init}");
+    assert!(git2::Repository::open(author_dir.join("history.git")).is_ok());
     let history_page = json!({"projectRoot": source, "limit": 10, "offset": 0});
-    let author_initial = service.request(5, "author", "history_list", history_page.clone());
+    let author_initial = service.request(4, "author", "history_list", history_page.clone());
     assert_eq!(author_initial["result"].as_array().unwrap().len(), 1);
-    for (id, role, expected, content) in [
-        (6, "reviewer", "initial\n", "reviewer edit\n"),
-        (10, "author", "reviewer edit\n", "author edit\n"),
-    ] {
-        let saved = service.request(id, role, "save_file_if_unchanged", json!({
-            "projectRoot": source, "filePath": "notes.md", "expected": expected, "content": content,
-        }));
-        assert_eq!(saved["result"]["written"], true, "{saved}");
-        let snapshot = service.request(id + 1, role, "history_snapshot", json!({
-            "projectRoot": source, "message": "[manual] Save",
-        }));
-        assert_eq!(snapshot["result"]["message"], "[manual] Save", "{snapshot}");
-        let file = service.request(id + 2, role, "history_file_at", json!({
-            "projectRoot": source, "snapshotId": snapshot["result"]["id"], "filePath": "notes.md",
-        }));
-        assert_eq!(file["result"], content, "{file}");
-        if role == "reviewer" {
-            let author_after = service.request(id + 3, "author", "history_list", history_page.clone());
-            assert_eq!(author_after["result"], author_initial["result"]);
-        }
+    let saved = service.request(5, "reviewer", "save_file_if_unchanged", json!({
+        "projectRoot": source, "filePath": "notes.md", "expected": "initial\n", "content": "reviewer edit\n",
+    }));
+    assert_eq!(saved["result"]["written"], true, "{saved}");
+    for (i, command) in [
+        "history_init", "history_snapshot", "history_list", "history_restore", "history_clear",
+    ].into_iter().enumerate() {
+        let denied = service.request(i as u64 + 6, "reviewer", command, root.clone());
+        assert_eq!(denied["error"], "This action is unavailable in Reviewer mode", "{command}: {denied}");
     }
+    assert!(!reviewer_dir.join("history.git").exists());
+    let author_after = service.request(11, "author", "history_list", history_page);
+    assert_eq!(author_after["result"], author_initial["result"]);
+
+    let saved = service.request(12, "author", "save_file_if_unchanged", json!({
+        "projectRoot": source, "filePath": "notes.md", "expected": "reviewer edit\n", "content": "author edit\n",
+    }));
+    assert_eq!(saved["result"]["written"], true, "{saved}");
+    let snapshot = service.request(13, "author", "history_snapshot", json!({
+        "projectRoot": source, "message": "[manual] Save",
+    }));
+    assert_eq!(snapshot["result"]["message"], "[manual] Save", "{snapshot}");
+    let file = service.request(14, "author", "history_file_at", json!({
+        "projectRoot": source, "snapshotId": snapshot["result"]["id"], "filePath": "notes.md",
+    }));
+    assert_eq!(file["result"], "author edit\n", "{file}");
     let runtime = Path::new(registered["result"]["dataDir"].as_str().unwrap());
     assert!(!runtime.join("project-registry.json").exists());
 }
