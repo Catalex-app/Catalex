@@ -12,7 +12,9 @@ import type {
   ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
 import type { ConflictFile } from "@/lib/git-conflicts";
+import type { AgentMergeSegment } from "@/lib/agent-workspace";
 import type { ReviewAction } from "@/lib/reviewer-workflow";
+import threeWayFixtures from "./agent-three-way-fixtures.json";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
 import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
 
@@ -31,6 +33,55 @@ declare global {
 }
 
 const PROJECT_ROOT = "/tmp/reviewer-workspace-harness";
+
+function createReviewerTextConflicts() {
+  const [interleaved, partialOverlap] = threeWayFixtures;
+  const notesSegments = interleaved.segments as AgentMergeSegment[];
+  const [, estimator] = notesSegments.filter(
+    (segment) => segment.kind === "conflict",
+  );
+
+  return [
+    {
+      path: "notes.md",
+      base: interleaved.base,
+      current: interleaved.current,
+      // In this variant only the current branch changes the estimator.
+      incoming: interleaved.agent.replace(estimator.agent, estimator.ancestor),
+      segments: notesSegments.map(
+        (segment): AgentMergeSegment =>
+          segment === estimator
+            ? { kind: "resolved", content: estimator.current }
+            : segment,
+      ),
+    },
+    {
+      path: "review-draft.md",
+      base: partialOverlap.base,
+      current: partialOverlap.current,
+      incoming: partialOverlap.agent,
+      segments: partialOverlap.segments as AgentMergeSegment[],
+    },
+  ].map(({ path, base, current, incoming, segments }) => {
+    const side = (text: string) => ({
+      path,
+      text,
+      binary: false,
+      size: new TextEncoder().encode(text).length,
+      preview_url: null,
+      supported: true,
+    });
+    const file: ConflictFile = {
+      path,
+      document_path: path,
+      version: `reviewer-text-${path}-v1`,
+      ancestor: side(base),
+      current: side(current),
+      incoming: side(incoming),
+    };
+    return [path, { file, current, segments }] as const;
+  });
+}
 
 /** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
 export function ReviewerWorkspaceHarness() {
@@ -94,9 +145,24 @@ export function ReviewerWorkspaceHarness() {
     };
     const git = query.get("git");
     const operation = query.has("rebase") ? "rebase" : "merge";
-    let operationActive = git === "conflict";
+    const textConflict = git === "text-conflict";
+    const textFiles = new Map(
+      textConflict ? createReviewerTextConflicts() : [],
+    );
+    let operationActive = git === "conflict" || textConflict;
     let removedFiles: string[] = [];
-    const conflictPaths = ["notes.md", "appendix.md", "paper.pdf"];
+    const conflictPaths = textConflict
+      ? [...textFiles.keys()]
+      : ["notes.md", "appendix.md", "paper.pdf"];
+    const projectFiles = [
+      "paper.pdf",
+      "supplement.pdf",
+      "proofs.pdf",
+      "notes.md",
+      "appendix.md",
+      ...(textConflict ? ["review-draft.md"] : []),
+      ...many,
+    ];
     let conflicts: ConflictFile[] =
       git === "conflict" || git === "external"
         ? conflictPaths.map((path) => {
@@ -118,7 +184,7 @@ export function ReviewerWorkspaceHarness() {
               incoming: side("Incoming"),
             };
           })
-        : [];
+        : [...textFiles.values()].map(({ file }) => file);
     const resolvedText = new Map<string, string>();
     let acceptedIncomingPaper = false;
     const pdfBytes = async (path: string) => {
@@ -188,6 +254,24 @@ export function ReviewerWorkspaceHarness() {
         };
       if (command === "git_conflict_file_content") {
         const file = conflicts.find((entry) => entry.path === gitArgs.filePath);
+        const textFile = file && textFiles.get(file.path);
+        if (textFile) {
+          // As in the Author demo, keep compatible edits in both editor panes.
+          const content = (side: "current" | "agent") =>
+            textFile.segments
+              .map((segment) =>
+                segment.kind === "resolved" ? segment.content : segment[side],
+              )
+              .join("");
+          return {
+            conflicted: true,
+            version: textFile.file.version,
+            ancestor_content: textFile.file.ancestor?.text,
+            current_content: content("current"),
+            incoming_content: content("agent"),
+            conflict_contents: textFile.segments,
+          };
+        }
         return {
           conflicted: !!file,
           version: file?.version,
@@ -244,18 +328,11 @@ export function ReviewerWorkspaceHarness() {
           return Array.from(new TextEncoder().encode(content));
       }
       if (
-        (git === "conflict" || git === "external") &&
+        (git === "conflict" || git === "external" || textConflict) &&
         command === "plugin:fs|read_dir" &&
         gitArgs.path === PROJECT_ROOT
       )
-        return [
-          "paper.pdf",
-          "supplement.pdf",
-          "proofs.pdf",
-          "notes.md",
-          "appendix.md",
-          ...many,
-        ]
+        return projectFiles
           .filter((name) => !removedFiles.includes(name))
           .map((name) => ({
             name,
@@ -364,26 +441,24 @@ export function ReviewerWorkspaceHarness() {
     useDocumentStore.setState({
       projectRoot: PROJECT_ROOT,
       projectRole: "reviewer",
-      files: [
-        "paper.pdf",
-        "supplement.pdf",
-        "proofs.pdf",
-        "notes.md",
-        "appendix.md",
-        ...many,
-      ].map((name) => ({
-        id: name,
-        name,
-        relativePath: name,
-        absolutePath: `${PROJECT_ROOT}/${name}`,
-        type: name.endsWith(".pdf") ? "pdf" : "other",
-        ...(name === "notes.md"
-          ? { content: "# Supporting notes\n\nA document with a preview." }
-          : name === "appendix.md"
-            ? { content: "# Appendix\n\nA second document with a preview." }
-            : {}),
-        isDirty: false,
-      })),
+      files: projectFiles.map((name) => {
+        const textFile = textFiles.get(name);
+        return {
+          id: name,
+          name,
+          relativePath: name,
+          absolutePath: `${PROJECT_ROOT}/${name}`,
+          type: name.endsWith(".pdf") ? "pdf" : "other",
+          ...(textFile
+            ? { content: textFile.current }
+            : name === "notes.md"
+              ? { content: "# Supporting notes\n\nA document with a preview." }
+              : name === "appendix.md"
+                ? { content: "# Appendix\n\nA second document with a preview." }
+                : {}),
+          isDirty: false,
+        };
+      }),
       folders: [],
       activeFileId: "paper.pdf",
       openFileIds: ["paper.pdf"],
