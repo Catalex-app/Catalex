@@ -4,6 +4,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { useDocumentStore } from "@/stores/document-store";
 import { browserHarness } from "@/lib/desktop/bridge";
+import { emit } from "@/lib/desktop/event";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 import type {
   ReviewerProject,
@@ -24,6 +25,7 @@ declare global {
       holdNextReply: () => void;
       isHoldingReply: () => boolean;
       gitStatusLoads: () => number;
+      startGitOperation: () => Promise<void>;
     };
   }
 }
@@ -81,32 +83,41 @@ export function ReviewerWorkspaceHarness() {
       },
       isHoldingReply: () => !!releaseReply,
       gitStatusLoads: () => gitStatusLoads,
+      startGitOperation: async () => {
+        operationActive = true;
+        await emit("project-files-changed", {
+          projectRoot: PROJECT_ROOT,
+          rescan: true,
+          paths: [],
+        });
+      },
     };
     const git = query.get("git");
     const operation = query.has("rebase") ? "rebase" : "merge";
     let operationActive = git === "conflict";
     const conflictPaths = ["notes.md", "appendix.md", "paper.pdf"];
-    let conflicts: ConflictFile[] = operationActive
-      ? conflictPaths.map((path) => {
-          const binary = path.endsWith(".pdf");
-          const side = (label: string) => ({
-            path,
-            binary,
-            size: 100,
-            text: binary ? null : `# ${label} ${path}\n`,
-            preview_url: null,
-            supported: true,
-          });
-          return {
-            path,
-            document_path: path,
-            version: path,
-            ancestor: path === "appendix.md" ? null : side("Starting"),
-            current: side("Current"),
-            incoming: side("Incoming"),
-          };
-        })
-      : [];
+    let conflicts: ConflictFile[] =
+      git === "conflict" || git === "external"
+        ? conflictPaths.map((path) => {
+            const binary = path.endsWith(".pdf");
+            const side = (label: string) => ({
+              path,
+              binary,
+              size: 100,
+              text: binary ? null : `# ${label} ${path}\n`,
+              preview_url: null,
+              supported: true,
+            });
+            return {
+              path,
+              document_path: path,
+              version: path,
+              ancestor: path === "appendix.md" ? null : side("Starting"),
+              current: side("Current"),
+              incoming: side("Incoming"),
+            };
+          })
+        : [];
     const resolvedText = new Map<string, string>();
     let acceptedIncomingPaper = false;
     const pdfBytes = async (path: string) => {
@@ -146,7 +157,7 @@ export function ReviewerWorkspaceHarness() {
           staged: operationActive ? conflictPaths.length - conflicts.length : 0,
           unstaged: git === "ready" ? 1 : 0,
           untracked: 0,
-          conflicted: conflicts.length,
+          conflicted: operationActive ? conflicts.length : 0,
           operation: operationActive ? operation : null,
           can_push: git === "push",
         };
@@ -169,7 +180,7 @@ export function ReviewerWorkspaceHarness() {
       if (command === "git_ignored_paths") return [];
       if (command === "git_panel_conflicts")
         return {
-          files: conflicts,
+          files: operationActive ? conflicts : [],
           rebasing: operationActive && operation === "rebase",
         };
       if (command === "git_conflict_file_content") {
@@ -181,6 +192,11 @@ export function ReviewerWorkspaceHarness() {
           current_content: file?.current?.text ?? null,
           incoming_content: file?.incoming?.text ?? null,
         };
+      }
+      if (command === "git_panel_abort_operation" && operationActive) {
+        operationActive = false;
+        conflicts = [];
+        return { success: true, message: "Git operation aborted" };
       }
       if (
         command === "git_panel_resolve_conflict" ||
@@ -224,7 +240,7 @@ export function ReviewerWorkspaceHarness() {
           return Array.from(new TextEncoder().encode(content));
       }
       if (
-        git === "conflict" &&
+        (git === "conflict" || git === "external") &&
         command === "plugin:fs|read_dir" &&
         gitArgs.path === PROJECT_ROOT
       )

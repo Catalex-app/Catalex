@@ -51,6 +51,7 @@ import type {
 } from "@/lib/panel-window-runtime";
 import {
   useEffect,
+  useEffectEvent,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -143,16 +144,7 @@ import { ProjectHomeButton } from "@/components/window-titlebar";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
 
-const reviewerWorkspaceModes = [
-  { id: "guided", label: "Guided" },
-  {
-    id: "freeform",
-    label: "Freeform",
-    description: "Read any file, write notes and comments. No assistant.",
-  },
-] as const;
-
-type ReviewerWorkspaceMode = (typeof reviewerWorkspaceModes)[number]["id"];
+type ReviewerWorkspaceMode = "guided" | "freeform";
 type ModeMotion = "idle" | "exit" | "panels" | "reveal" | "composer";
 
 const reviewerContentViews = [
@@ -183,6 +175,7 @@ export function ReviewerProjectScreen({
   const pendingModeCommit = useRef<(() => void) | null>(null);
   const pendingWriteFile = useRef<string | null>(null);
   const freeform = workspaceMode === "freeform";
+  const [gitOperation, setGitOperation] = useState<string | null>(null);
   const [drawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const [drawerHeight, setDrawerHeight] = useState<number>();
   const [context, setContext] = useState<ReviewerContext | null>(null);
@@ -362,7 +355,7 @@ export function ReviewerProjectScreen({
     showIncoming,
     closeIncoming,
   } = useWorkspaceGitConflicts(
-    sourceRoot ?? null,
+    freeform ? (sourceRoot ?? null) : null,
     writeEntry?.relativePath ?? null,
   );
   const { pendingReviewFiles, reviewFileIndex, navigateReviewFile } =
@@ -707,26 +700,6 @@ export function ReviewerProjectScreen({
     const measure = () => {
       for (const element of titlebar.children) observer.observe(element);
       const bounds = body.getBoundingClientRect();
-      const openIn = controls.querySelector(".external-app-selector");
-      const openInWidth = openIn ? openIn.getBoundingClientRect().width + 8 : 0;
-      const sidebarWidth = sidebar.current?.parentElement?.inert
-        ? Infinity
-        : (sidebar.current?.getBoundingClientRect().width ?? 0) - openInWidth;
-      const git = controls.querySelector<HTMLElement>(".git-actions-control");
-      if (!git) return;
-      const rewind = "data-reviewer-rewind-compact";
-      const fits = () => {
-        positionSwitch(bounds);
-        return Array.from(
-          titlebar.querySelectorAll(
-            ":scope > :not([inert]), :scope > :not([inert]) .truncate",
-          ),
-        ).every((title) => title.scrollWidth <= title.clientWidth);
-      };
-      git.dataset.gitActionsCompact = "false";
-      titlebar.removeAttribute(rewind);
-      titlebar.toggleAttribute(rewind, sidebarWidth < 275 || !fits());
-      git.dataset.gitActionsCompact = String(sidebarWidth < 230 || !fits());
       const positions = tracks.map((panel) => {
         const rect = panel?.getBoundingClientRect();
         return {
@@ -740,6 +713,27 @@ export function ReviewerProjectScreen({
         homeEnd: home.getBoundingClientRect().right - bounds.left,
         tracks: positions,
       });
+      const git = controls.querySelector<HTMLElement>(".git-actions-control");
+      const rewind = "data-reviewer-rewind-compact";
+      titlebar.removeAttribute(rewind);
+      if (!git) return;
+      const openIn = controls.querySelector(".external-app-selector");
+      const openInWidth = openIn ? openIn.getBoundingClientRect().width + 8 : 0;
+      const sidebarWidth = sidebar.current?.parentElement?.inert
+        ? Infinity
+        : (sidebar.current?.getBoundingClientRect().width ?? 0) - openInWidth;
+      const fits = () => {
+        positionSwitch(bounds);
+        return Array.from(
+          titlebar.querySelectorAll(
+            ":scope > :not([inert]), :scope > :not([inert]) .truncate",
+          ),
+        ).every((title) => title.scrollWidth <= title.clientWidth);
+      };
+      git.dataset.gitActionsCompact = "false";
+      titlebar.toggleAttribute(rewind, sidebarWidth < 275 || !fits());
+      git.dataset.gitActionsCompact = String(sidebarWidth < 230 || !fits());
+      positionSwitch(bounds);
     };
     const observer = new ResizeObserver(measure);
     const titles = new MutationObserver(measure);
@@ -882,7 +876,7 @@ export function ReviewerProjectScreen({
   }, [context?.projectRoot, viewing, attempt, pdfRefresh]);
 
   useEffect(() => {
-    if (!context || !viewing) return;
+    if (!sourceRoot) return;
     const refreshPdf = () => setPdfRefresh((value) => value + 1);
     window.addEventListener(GIT_STATS_REFRESH_EVENT, refreshPdf);
     let disposed = false;
@@ -890,11 +884,12 @@ export function ReviewerProjectScreen({
     void listen<{ projectRoot: string; paths: string[]; rescan: boolean }>(
       "project-files-changed",
       ({ payload }) => {
-        if (
-          payload.projectRoot === context.projectRoot &&
-          (payload.paths.includes(viewing) ||
-            (payload.rescan &&
-              (!payload.paths.length || payload.paths.includes(""))))
+        if (payload.projectRoot !== sourceRoot) return;
+        if (payload.rescan && !payload.paths.length)
+          window.dispatchEvent(new Event(GIT_STATS_REFRESH_EVENT));
+        else if (
+          payload.paths.includes(viewing) ||
+          (payload.rescan && payload.paths.includes(""))
         )
           refreshPdf();
       },
@@ -909,7 +904,7 @@ export function ReviewerProjectScreen({
       stop?.();
       window.removeEventListener(GIT_STATS_REFRESH_EVENT, refreshPdf);
     };
-  }, [context?.projectRoot, viewing]);
+  }, [sourceRoot, viewing]);
 
   const pdfs = files.filter((file) => file.type === "pdf");
   const openableReviewFiles = reviewPaths.map((path) =>
@@ -1024,7 +1019,6 @@ export function ReviewerProjectScreen({
     }
   }, [
     hasIncoming,
-    freeform,
     conflictMotion.animate,
     conflictMotion.applyOpacity,
     finishConflictMotion,
@@ -1093,6 +1087,11 @@ export function ReviewerProjectScreen({
       setModeMotion("panels");
     }
   };
+
+  const moveToFreeform = useEffectEvent(() => selectWorkspaceMode("freeform"));
+  useEffect(() => {
+    if (gitOperation && !freeform && modeMotion === "idle") moveToFreeform();
+  }, [freeform, gitOperation, modeMotion]);
 
   useEffect(() => {
     if (modeMotion === "idle") {
@@ -1238,11 +1237,11 @@ export function ReviewerProjectScreen({
   const renderWriting = (currentConflictContent?: ReactNode) =>
     writeFile || activeConflict ? (
       <LatexEditor
-        expansion={freeform ? expandPanel("editor", "Editor") : undefined}
+        expansion={expandPanel("editor", "Editor")}
         assistantMode="artisan"
         suppressToolbar
         layoutAnimating={layoutMotion.isAnimating}
-        layoutTarget={freeform ? pdfLayoutTargets?.editor : undefined}
+        layoutTarget={pdfLayoutTargets?.editor}
         reviewer={{ projectId, commentScope, guided: false }}
         fileConflict={fileConflict?.file}
         currentConflictContent={currentConflictContent}
@@ -1298,7 +1297,6 @@ export function ReviewerProjectScreen({
       onSelect={openConflictFile}
     />
   );
-
   const renderWorkspace = () => {
     return (
       <main
@@ -1331,6 +1329,7 @@ export function ReviewerProjectScreen({
             return (
               <div
                 key={index}
+                ref={index === 2 ? setHeaderTarget : undefined}
                 className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center overflow-hidden"
                 style={{
                   left: start,
@@ -1345,44 +1344,37 @@ export function ReviewerProjectScreen({
                     "Previous file",
                     previousFile && (() => openFile(previousFile.id)),
                   )}
-                {index === 2 ? (
-                  <div className="flex min-w-0 max-w-full items-center">
-                    {conflictFileSwitcher}
-                    <div
-                      ref={setHeaderTarget}
-                      className="flex min-w-0 max-w-full items-center"
+                {index !== 2 &&
+                  (!read && conflictFileSwitcher ? (
+                    conflictFileSwitcher
+                  ) : (
+                    <WorkspaceFileSwitcher
+                      fileId={read ? (readEntry?.id ?? viewing) : writeFile?.id}
+                      files={read ? reviewFiles : writeFiles}
+                      label={read ? "Viewed file" : "Writing file"}
+                      marker={
+                        read
+                          ? (file) => {
+                              const index = reviewPaths.indexOf(
+                                file.relativePath,
+                              );
+                              return index === 0 ? "Main" : String(index + 1);
+                            }
+                          : undefined
+                      }
+                      action={
+                        read
+                          ? {
+                              label: "Configure files",
+                              icon: Settings2Icon,
+                              disabled: !context || reviewFilesBusy,
+                              onSelect: () => setFilesDialogOpen(true),
+                            }
+                          : undefined
+                      }
+                      onSelect={openFile}
                     />
-                  </div>
-                ) : !read && conflictFileSwitcher ? (
-                  conflictFileSwitcher
-                ) : (
-                  <WorkspaceFileSwitcher
-                    fileId={read ? (readEntry?.id ?? viewing) : writeFile?.id}
-                    files={read ? reviewFiles : writeFiles}
-                    label={read ? "Viewed file" : "Writing file"}
-                    marker={
-                      read
-                        ? (file) => {
-                            const index = reviewPaths.indexOf(
-                              file.relativePath,
-                            );
-                            return index === 0 ? "Main" : String(index + 1);
-                          }
-                        : undefined
-                    }
-                    action={
-                      read
-                        ? {
-                            label: "Configure files",
-                            icon: Settings2Icon,
-                            disabled: !context || reviewFilesBusy,
-                            onSelect: () => setFilesDialogOpen(true),
-                          }
-                        : undefined
-                    }
-                    onSelect={openFile}
-                  />
-                )}
+                  ))}
                 {stepFiles &&
                   reviewerArrow(
                     "next",
@@ -1408,8 +1400,8 @@ export function ReviewerProjectScreen({
             className="ml-auto flex h-full shrink-0 items-center gap-2 [&_.workspace-history-rewind-control]:transition-colors"
           >
             <div
-              data-workspace-header-git
-              className="flex shrink-0 items-center gap-2"
+              data-workspace-header-git={freeform ? "" : undefined}
+              className="flex shrink-0 items-center gap-2 empty:hidden"
             >
               {pendingReviewFiles.length > 0 && (
                 <GitReviewFileNavigation
@@ -1422,12 +1414,16 @@ export function ReviewerProjectScreen({
               <GitActionsControl
                 projectPath={sourceRoot ?? null}
                 compact="measured"
+                operationOnly={!freeform}
+                onManagedOperationChange={setGitOperation}
               />
             </div>
-            <WorkspaceHistoryControl />
+            {freeform && <WorkspaceHistoryControl />}
             <ExternalAppSelector
               size="compact"
-              filePath={writeFile?.relativePath}
+              filePath={
+                freeform ? writeFile?.relativePath : viewing || undefined
+              }
             />
             <Hint
               content={
@@ -1518,11 +1514,7 @@ export function ReviewerProjectScreen({
                     data-reviewer-workspace={freeform ? "writing" : undefined}
                     data-workspace-column={freeform ? "editor" : undefined}
                   >
-                    {freeform
-                      ? conflictWriting || renderWriting()
-                      : modeMotion === "panels" &&
-                        !conflictWriting &&
-                        renderWriting()}
+                    {freeform && (conflictWriting || renderWriting())}
                   </div>
                 </Panel>
                 <WorkspacePanelResizeHandle collapsed />
@@ -1542,11 +1534,6 @@ export function ReviewerProjectScreen({
                       freeform ? undefined : "discussion"
                     }
                   >
-                    {!freeform && conflictWriting && (
-                      <div className="mb-2 min-h-0 flex-1">
-                        {conflictWriting}
-                      </div>
-                    )}
                     {(!freeform || modeMotion === "panels") && (
                       <div className="min-h-0 flex-1" ref={setCardsTarget} />
                     )}
@@ -1571,8 +1558,24 @@ export function ReviewerProjectScreen({
                 <AssistantModeSwitch
                   assistantMode={workspaceMode}
                   onAssistantModeChange={selectWorkspaceMode}
-                  disabled={modeMotion !== "idle"}
-                  options={reviewerWorkspaceModes}
+                  disabled={
+                    modeMotion !== "idle" || (gitOperation ? "guided" : false)
+                  }
+                  options={[
+                    {
+                      id: "guided",
+                      label: "Guided",
+                      description: gitOperation
+                        ? `Finish or abort the ${gitOperation} first`
+                        : undefined,
+                    },
+                    {
+                      id: "freeform",
+                      label: "Freeform",
+                      description:
+                        "Read any file, write notes and comments. No assistant.",
+                    },
+                  ]}
                 />
               </div>
               <div

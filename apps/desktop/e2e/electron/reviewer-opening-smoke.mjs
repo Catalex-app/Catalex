@@ -340,7 +340,11 @@ try {
   await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
   await reviewFiles.waitFor({ state: "hidden" });
   await paperVisible(reviewer);
-  await expect(reviewer.getByRole("button", { name: "Rewind" })).toBeVisible();
+  await expect(reviewer.locator("[data-git-actions-control]")).toHaveCount(0);
+  await expect(
+    reviewer.getByRole("button", { name: "Save checkpoint" }),
+  ).toHaveCount(0);
+  await expect(reviewer.getByRole("button", { name: "Rewind" })).toHaveCount(0);
   await reviewer
     .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
     .first()

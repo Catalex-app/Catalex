@@ -1,4 +1,5 @@
 import { ButtonGroup } from "@/components/ui/button-group";
+import { Hint } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 import { WORKSPACE_MODES } from "@/lib/ui-theme";
@@ -15,7 +16,7 @@ export function AssistantModeSwitch<
   options,
 }: {
   assistantMode: Mode;
-  disabled?: boolean;
+  disabled?: boolean | Mode;
   onAssistantModeChange?: (mode: Mode) => void;
   options?: readonly { id: Mode; label: string; description?: string }[];
 }) {
@@ -28,18 +29,21 @@ export function AssistantModeSwitch<
     >
       {(options ?? WORKSPACE_MODES).map((option) => {
         const isActive = assistantMode === option.id;
+        const description =
+          "description" in option ? option.description : undefined;
 
-        return (
+        const tab = (
           <button
             key={option.id}
-            title={"description" in option ? option.description : undefined}
+            title={description}
             type="button"
             role="tab"
             aria-selected={isActive}
-            disabled={disabled}
+            disabled={disabled === true || disabled === option.id}
             data-assistant-mode-option={option.id}
             className={cn(
               "assistant-mode-tab flex h-7 w-full items-center justify-center rounded-md px-3 font-medium text-xs",
+              disabled === option.id && "opacity-50",
               isActive
                 ? `assistant-mode-tab--${option.id} bg-background text-foreground shadow-sm`
                 : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
@@ -48,6 +52,13 @@ export function AssistantModeSwitch<
           >
             <span>{option.label}</span>
           </button>
+        );
+        return disabled === option.id ? (
+          <Hint key={option.id} content={description}>
+            {tab}
+          </Hint>
+        ) : (
+          tab
         );
       })}
     </ButtonGroup>

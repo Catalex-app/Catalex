@@ -7,7 +7,7 @@ import type {
   ReviewWorkflow,
 } from "../src/renderer/lib/reviewer-workflow";
 
-test("switching and creating rounds keep the reader and Git mounted", async ({
+test("switching and creating rounds keep the reader mounted without reloading Git status", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -38,7 +38,7 @@ test("switching and creating rounds keep the reader and Git mounted", async ({
     )
     .toBeGreaterThan(0);
   const originalReader = (await reader.elementHandle())!;
-  const originalGit = (await git.elementHandle())!;
+  await expect(git).toHaveCount(0);
   const originalShell = (await page
     .getByTestId("reviewer-project")
     .elementHandle())!;
@@ -53,9 +53,7 @@ test("switching and creating rounds keep the reader and Git mounted", async ({
     expect(
       await originalReader.evaluate((element) => element.isConnected),
     ).toBe(true);
-    expect(await originalGit.evaluate((element) => element.isConnected)).toBe(
-      true,
-    );
+    await expect(git).toHaveCount(0);
     await expect(page.getByText("Welcome", { exact: true })).toHaveCount(0);
     await expect(currentPage).toHaveText("2");
     await expect(zoom).toHaveValue("125%");
@@ -4869,11 +4867,27 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
         : invoke(command, args, options);
   });
   const finder = openIn.getByRole("button", { name: "Open in Finder" });
-  await finder.click();
   const projectPath = "/tmp/reviewer-workspace-harness";
+  const finderTarget = (filePath: string) => ({
+    editorId: "finder",
+    projectPath,
+    filePath,
+  });
+  await finder.click();
+  await expect.poll(() => editorOpens).toEqual([finderTarget("paper.pdf")]);
+  await header.getByRole("button", { name: "Next file" }).click();
+  await expect(read).toContainText("supplement.pdf");
+  await finder.click();
   await expect
     .poll(() => editorOpens)
-    .toEqual([{ editorId: "finder", projectPath }]);
+    .toEqual([finderTarget("paper.pdf"), finderTarget("supplement.pdf")]);
+  await previousFile.click();
+  await view("Freeform").click();
+  await expect(view("Freeform")).toHaveAttribute("aria-selected", "true");
+  await finder.click();
+  await expect
+    .poll(() => editorOpens.at(-1))
+    .toEqual({ editorId: "finder", projectPath });
 
   const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
   const paperRow = sidebar.locator('[data-sidebar-file-id="paper.pdf"]');
@@ -4950,11 +4964,15 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   for (const mode of ["Guided", "Freeform"]) {
     await view(mode).click();
     await expect(view(mode)).toBeEnabled();
-    await expect(rewind).toBeVisible();
-    if (mode === "Freeform")
+    if (mode === "Freeform") {
+      await expect(rewind).toBeVisible();
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })
         .click();
+    } else {
+      await expect(rewind).toHaveCount(0);
+      await expect(gitControls).toHaveCount(0);
+    }
     const readingStart = previousFile;
     const writingTitle = mode === "Guided" ? stage : write;
     for (const width of [1440, 1140]) {
@@ -4998,8 +5016,8 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
             ] = await Promise.all([
               home.boundingBox(),
               switcher.boundingBox(),
-              gitControls.boundingBox(),
-              historyControls.boundingBox(),
+              mode === "Freeform" ? gitControls.boundingBox() : null,
+              mode === "Freeform" ? historyControls.boundingBox() : null,
               openIn.boundingBox(),
               sidebarToggle.boundingBox(),
               header.boundingBox(),
@@ -5029,17 +5047,20 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
                 Math.abs(width - workspaceEnd - headerBox!.x),
               ).toBeLessThanOrEqual(1);
             }
+            const nextControl = gitBox ?? openBox!;
             expect(
-              Math.abs(viewEnd - Math.min(workspaceEnd, gitBox!.x - 8)),
+              Math.abs(viewEnd - Math.min(workspaceEnd, nextControl.x - 8)),
             ).toBeLessThanOrEqual(1);
             expect(viewBox!.width).toBe(switchWidth);
-            expect(viewEnd).toBeLessThan(gitBox!.x);
-            expect(
-              Math.abs(historyBox!.x - gitBox!.x - gitBox!.width - 8),
-            ).toBeLessThanOrEqual(1);
-            expect(
-              Math.abs(openBox!.x - historyBox!.x - historyBox!.width - 8),
-            ).toBeLessThanOrEqual(1);
+            expect(viewEnd).toBeLessThan(nextControl.x);
+            if (mode === "Freeform") {
+              expect(
+                Math.abs(historyBox!.x - gitBox!.x - gitBox!.width - 8),
+              ).toBeLessThanOrEqual(1);
+              expect(
+                Math.abs(openBox!.x - historyBox!.x - historyBox!.width - 8),
+              ).toBeLessThanOrEqual(1);
+            }
             expect(
               Math.abs(sidebarBox!.x - openBox!.x - openBox!.width - 8),
             ).toBeLessThanOrEqual(1);
@@ -5067,7 +5088,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
           expect(await drag(header)).toBe("drag");
           expect(await drag(view("Paper"))).toBe("no-drag");
           expect(await drag(home)).toBe("no-drag");
-          expect(await drag(rewind)).toBe("no-drag");
+          if (mode === "Freeform") expect(await drag(rewind)).toBe("no-drag");
           expect(await drag(chooseEditor)).toBe("no-drag");
           expect(await drag(finder)).toBe("no-drag");
           expect(await drag(sidebarToggle)).toBe("no-drag");

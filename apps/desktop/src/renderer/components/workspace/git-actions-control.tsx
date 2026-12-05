@@ -360,13 +360,17 @@ function formatGraphCommitTime(timestamp: number, full = false) {
 export const GitActionsControl = memo(function GitActionsControl({
   projectPath,
   compact,
+  operationOnly = false,
+  onManagedOperationChange,
 }: {
   projectPath: string | null;
   compact?: "measured";
+  operationOnly?: boolean;
+  onManagedOperationChange?: (operation: "merge" | "rebase" | null) => void;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rebaseGraphScrollRef = useRef<HTMLDivElement | null>(null);
-  const files = useDocumentStore((s) => s.files);
+  const files = useDocumentStore((s) => (operationOnly ? null : s.files));
   const isGitOperationRunning = useDocumentStore(
     (s) => s.isGitOperationRunning,
   );
@@ -454,19 +458,19 @@ export const GitActionsControl = memo(function GitActionsControl({
   const gitStatsRefreshKey = useMemo(
     () =>
       files
-        .map((file) => `${file.relativePath}:${file.isDirty ? 1 : 0}`)
+        ?.map((file) => `${file.relativePath}:${file.isDirty ? 1 : 0}`)
         .join("|"),
     [files],
   );
 
   useEffect(() => {
-    if (!projectPath || !status?.conflicted) return;
+    if (operationOnly || !projectPath || !status?.conflicted) return;
     let cancelled = false;
     void ensureConflictFiles(projectPath, () => !cancelled).catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [projectPath, status?.conflicted, gitStatsRefreshKey]);
+  }, [operationOnly, projectPath, status?.conflicted, gitStatsRefreshKey]);
 
   const refreshActionAvailability = useCallback(async () => {
     const requestId = ++actionAvailabilityRequestIdRef.current;
@@ -487,15 +491,18 @@ export const GitActionsControl = memo(function GitActionsControl({
         invoke<GitPanelStatus>("git_panel_status", {
           projectRoot: projectPath,
         }),
-        invoke<GitChangedFile[]>("git_panel_changed_files", {
-          projectRoot: projectPath,
-        }),
+        operationOnly
+          ? []
+          : invoke<GitChangedFile[]>("git_panel_changed_files", {
+              projectRoot: projectPath,
+            }),
       ]);
+      if (requestId !== actionAvailabilityRequestIdRef.current) return;
+      setStatus(nextStatus);
+      if (operationOnly) return;
       const safeChangedFiles = Array.isArray(nextChangedFiles)
         ? nextChangedFiles
         : [];
-      if (requestId !== actionAvailabilityRequestIdRef.current) return;
-      setStatus(nextStatus);
       setChangedFiles(safeChangedFiles);
       const available = new Set(safeChangedFiles.map((file) => file.path));
       setSelectedFiles((prev) => prev.filter((path) => available.has(path)));
@@ -505,7 +512,7 @@ export const GitActionsControl = memo(function GitActionsControl({
     } catch {
       // Keep this silent; this runs as passive sync tied to file-panel updates.
     }
-  }, [projectPath]);
+  }, [operationOnly, projectPath]);
 
   const refreshStatus = useCallback(
     async (options: RefreshStatusOptions = {}) => {
@@ -785,9 +792,13 @@ export const GitActionsControl = memo(function GitActionsControl({
     (status?.unstaged ?? 0) +
     (status?.untracked ?? 0) +
     (status?.conflicted ?? 0);
-  const isMergeOperation = status?.operation === "merge";
-  const isRebaseOperation = status?.operation === "rebase";
+  const operation = status?.operation;
+  const isMergeOperation = operation === "merge";
+  const isRebaseOperation = operation === "rebase";
   const isManagedOperation = isMergeOperation || isRebaseOperation;
+  useEffect(() => {
+    onManagedOperationChange?.(isManagedOperation ? operation : null);
+  }, [isManagedOperation, onManagedOperationChange, operation]);
   const canOpenCommit =
     hasRepo &&
     (totalChanges > 0 || isMergeOperation) &&
@@ -1624,6 +1635,7 @@ export const GitActionsControl = memo(function GitActionsControl({
     }
   }, [isBusy, projectPath, refreshRepositoryView, status?.operation]);
 
+  if (operationOnly) return null;
   return (
     <>
       <div
