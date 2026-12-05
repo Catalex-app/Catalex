@@ -25,6 +25,10 @@ import {
 import { isComposingKey } from "@/lib/keyboard-events";
 import { DocumentZoomControl } from "../document-zoom-control";
 import {
+  toolbarProbesClassName,
+  useToolbarOverflow,
+} from "../use-toolbar-overflow";
+import {
   documentBarFindControlWidth,
   documentCounterClassName,
   documentStepButtonClassName,
@@ -388,8 +392,10 @@ export function PdfPreview({
   >(null);
 
   const [scale, setScale] = useState<number>(1.0);
-  const [{ level: toolbarCompactLevel, findInOverflow }, setToolbarLayout] =
-    useState({ level: 0, findInOverflow: false });
+  const [
+    { level: toolbarCompactLevel, extraInOverflow: findInOverflow },
+    setToolbarLayout,
+  ] = useState({ level: 0, extraInOverflow: false });
   // Shrink Recompile first, then overflow page navigation, fits, and export.
   const hideRecompileLabel = toolbarCompactLevel >= 1;
   const hidePageNavigation = toolbarCompactLevel >= 2;
@@ -457,7 +463,6 @@ export function PdfPreview({
   const toolbarRowRef = useRef<HTMLDivElement>(null);
   const toolbarLeftControlsRef = useRef<HTMLDivElement>(null);
   const toolbarRightControlsRef = useRef<HTMLDivElement>(null);
-  const toolbarProbeRefs = useRef<(HTMLDivElement | null)[]>([]);
   const recompileButtonRef = useRef<HTMLButtonElement>(null);
   const hasInitialCompile = useRef(false);
   const autoCompileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -1164,76 +1169,72 @@ export function PdfPreview({
   const hasBackendBaseline = useRef(false);
   const lastAutoCompileGenerationRef = useRef(0);
 
-  const measureToolbarOverflow = useCallback(() => {
-    const row = toolbarRowRef.current;
-    const left = toolbarLeftControlsRef.current;
-    if (!row || !left || actionsOpen || isEditingPage) return;
+  const readToolbarWidths = useCallback(
+    (probeWidth: (index: number) => number) => {
+      const row = toolbarRowRef.current;
+      const left = toolbarLeftControlsRef.current;
+      if (!row || !left || actionsOpen || isEditingPage) return;
 
-    // Measure the full left group, even when export or the compile label is hidden.
-    const compileButton = recompileButtonRef.current;
-    const labelWidth = compileButton
-      ? RECOMPILE_BUTTON_WIDTH - RECOMPILE_ICON_BUTTON_WIDTH
-      : 0;
-    const exportWidth = hasCurrentPdfData ? 32 : 0;
-    const fullLeftWidth =
-      left.getBoundingClientRect().width +
-      (compileButton
-        ? RECOMPILE_BUTTON_WIDTH - compileButton.getBoundingClientRect().width
-        : 0) +
-      (hideExport ? exportWidth : 0);
-    const commentWidth =
-      toolbarRightControlsRef.current
-        ?.querySelector<HTMLElement>("[data-pdf-comments-summary]")
-        ?.closest<HTMLElement>("[data-problems-motion]")
-        ?.getBoundingClientRect().width ?? 0;
-    const rowStyle = getComputedStyle(row);
-    // Reserve a 56px gesture area and the menu (24px plus its 17px separator).
-    // Keep this budget stable when the menu enters/leaves during expansion.
-    const available =
-      row.clientWidth -
-      Number.parseFloat(rowStyle.paddingLeft) -
-      Number.parseFloat(rowStyle.paddingRight) -
-      commentWidth -
-      56 -
-      41;
-    setToolbarLayout((previous) => {
-      const findWidth = showFind ? documentBarFindControlWidth : 0;
-      for (let level = 0; level <= 5; level++) {
-        const rightWidth = hasCurrentPdfData
-          ? (toolbarProbeRefs.current[Math.max(0, Math.min(level - 1, 3))]
-              ?.scrollWidth ?? 0)
-          : 0;
-        const required =
+      // Measure the full left group, even when export or the compile label is hidden.
+      const compileButton = recompileButtonRef.current;
+      const labelWidth = compileButton
+        ? RECOMPILE_BUTTON_WIDTH - RECOMPILE_ICON_BUTTON_WIDTH
+        : 0;
+      const exportWidth = hasCurrentPdfData ? 32 : 0;
+      const fullLeftWidth =
+        left.getBoundingClientRect().width +
+        (compileButton
+          ? RECOMPILE_BUTTON_WIDTH - compileButton.getBoundingClientRect().width
+          : 0) +
+        (hideExport ? exportWidth : 0);
+      const commentWidth =
+        toolbarRightControlsRef.current
+          ?.querySelector<HTMLElement>("[data-pdf-comments-summary]")
+          ?.closest<HTMLElement>("[data-problems-motion]")
+          ?.getBoundingClientRect().width ?? 0;
+      const rowStyle = getComputedStyle(row);
+      // Reserve a 56px gesture area and the menu (24px plus its 17px separator).
+      // Keep this budget stable when the menu enters/leaves during expansion.
+      const available =
+        row.clientWidth -
+        Number.parseFloat(rowStyle.paddingLeft) -
+        Number.parseFloat(rowStyle.paddingRight) -
+        commentWidth -
+        56 -
+        41;
+      return {
+        available,
+        required: (level: number) =>
           fullLeftWidth +
-          rightWidth -
+          (hasCurrentPdfData
+            ? probeWidth(Math.max(0, Math.min(level - 1, 3)))
+            : 0) -
           (level >= 5 ? exportWidth : 0) -
-          (level >= 1 ? labelWidth : 0);
-        // Collapse as needed during a morph, but only reveal controls after it settles.
-        if (level < previous.level && layoutAnimating) continue;
-        const expanding = level < previous.level || previous.findInOverflow;
-        if (required + findWidth + (expanding ? 16 : 0) > available) continue;
-        return level === previous.level && !previous.findInOverflow
-          ? previous
-          : { level, findInOverflow: false };
-      }
-      return previous.level === 5 && previous.findInOverflow === showFind
-        ? previous
-        : { level: 5, findInOverflow: showFind };
-    });
-  }, [
-    hasCurrentPdfData,
-    hideExport,
-    actionsOpen,
-    isEditingPage,
-    layoutAnimating,
-    showFind,
-  ]);
+          (level >= 1 ? labelWidth : 0),
+      };
+    },
+    [hasCurrentPdfData, hideExport, actionsOpen, isEditingPage],
+  );
 
-  useLayoutEffect(() => {
-    const raf = requestAnimationFrame(() => measureToolbarOverflow());
-    return () => cancelAnimationFrame(raf);
-  }, [
-    measureToolbarOverflow,
+  const toolbarResizeTargets = useCallback(
+    () => [
+      toolbarRowRef.current,
+      toolbarLeftControlsRef.current,
+      toolbarRightControlsRef.current,
+      previewContainerRef.current,
+    ],
+    [],
+  );
+  const { probesRef, scheduleMeasure } = useToolbarOverflow({
+    setLayout: setToolbarLayout,
+    lastLevel: 5,
+    readWidths: readToolbarWidths,
+    resizeTargets: toolbarResizeTargets,
+    animating: layoutAnimating,
+    extraWidth: showFind ? documentBarFindControlWidth : 0,
+  });
+  useLayoutEffect(scheduleMeasure, [
+    scheduleMeasure,
     hasCurrentPdfData,
     currentPage,
     numPages,
@@ -1241,21 +1242,6 @@ export function PdfPreview({
     fitMode,
     isEditingPage,
   ]);
-
-  useEffect(() => {
-    const row = toolbarRowRef.current;
-    const left = toolbarLeftControlsRef.current;
-    const right = toolbarRightControlsRef.current;
-    const container = previewContainerRef.current;
-    const targets = [row, left, right, container].filter(Boolean) as Element[];
-    if (targets.length === 0 || typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(() => {
-      requestAnimationFrame(() => measureToolbarOverflow());
-    });
-    for (const target of targets) observer.observe(target);
-    return () => observer.disconnect();
-  }, [measureToolbarOverflow]);
 
   // Save/restore zoom state per root file on switch
   useEffect(() => {
@@ -3388,16 +3374,11 @@ export function PdfPreview({
     () => (
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -z-10 h-0 overflow-hidden opacity-0"
+        ref={probesRef}
+        className={toolbarProbesClassName}
       >
         {[0, 1, 2, 3].map((level) => (
-          <div
-            key={level}
-            ref={(element) => {
-              toolbarProbeRefs.current[level] = element;
-            }}
-            className="flex w-max shrink-0 items-center gap-1"
-          >
+          <div key={level} className="flex w-max shrink-0 items-center gap-1">
             {level === 0 && (
               <>
                 <div className="flex shrink-0 items-center">
@@ -3417,7 +3398,7 @@ export function PdfPreview({
         ))}
       </div>
     ),
-    [pageCounterLabel],
+    [pageCounterLabel, probesRef],
   );
 
   const overflowContent =
