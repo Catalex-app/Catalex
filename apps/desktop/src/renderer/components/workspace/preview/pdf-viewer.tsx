@@ -3,7 +3,7 @@ import { PdfMinimap } from "./pdf-minimap";
 import { useSettingsStore } from "@/stores/settings-store";
 import { pdfOpenArgument, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { findPdfPageAtY, PDF_PAGE_GAP } from "./pdf-reading-anchor";
-import { clampPdfScale } from "./pdf-zoom";
+import { clampPdfScale, MIN_PDF_SCALE } from "./pdf-zoom";
 import { canHandleEscape, consumeKey } from "@/lib/keyboard-events";
 import { usePreviewSearch, PreviewSearchPanel } from "./preview-search-panel";
 import { usePdfSearch } from "./pdf-search";
@@ -1063,7 +1063,7 @@ export function PdfViewer({
         onScaleChange(clampPdfScale(scale + 0.25));
       } else if (e.key === "-") {
         e.preventDefault();
-        onScaleChange(clampPdfScale(scale - 0.25));
+        if (scale >= MIN_PDF_SCALE) onScaleChange(clampPdfScale(scale - 0.25));
       } else if (e.key === "0") {
         e.preventDefault();
         onScaleChange(1);

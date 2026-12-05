@@ -37,6 +37,7 @@ function AssetPane({
       path={file.relativePath}
       label={`${label} file`}
       previewUrl={file.type === "image" ? getAssetUrl(file.absolutePath) : null}
+      pdfSource={{ absolutePath: file.absolutePath }}
       size={size}
       actions={actions}
       emptyDescription="Accept or reject the complete file."

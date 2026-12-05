@@ -36,7 +36,9 @@ for (const role of ["Author", "Reviewer"] as const) {
         name: region,
         exact: true,
       });
-      const headerSpace = pane.locator("header [data-panel-header-space]");
+      const headerSpace = pane.locator(
+        "[data-workspace-panel-header] [data-panel-header-space]",
+      );
       const dialog = page.getByRole("dialog", {
         name: `${label} expanded`,
         exact: true,

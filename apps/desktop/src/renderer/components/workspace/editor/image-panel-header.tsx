@@ -1,13 +1,10 @@
 import { type ReactNode } from "react";
-import {
-  MinusIcon,
-  MoveHorizontalIcon,
-  MoveVerticalIcon,
-  PlusIcon,
-  RotateCcwIcon,
-} from "lucide-react";
+import { MoveHorizontalIcon, MoveVerticalIcon } from "lucide-react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { DocumentZoomControl } from "../document-zoom-control";
+import {
+  DocumentZoomControl,
+  DocumentZoomMenuItems,
+} from "../document-zoom-control";
 import { FilePanelHeader } from "./file-panel-header";
 import {
   type ImageFitMode,
@@ -56,32 +53,15 @@ export function ImagePanelHeader({
       id: "zoom",
       probeClassName: "w-[98px]",
       menu: (
-        <>
-          <DropdownMenuItem
-            disabled={!onScaleChange || scale >= MAX_IMAGE_SCALE}
-            onSelect={zoomIn}
-          >
-            <PlusIcon className="size-3.5" />
-            Zoom in
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={!onScaleChange || scale <= MIN_IMAGE_SCALE}
-            onSelect={zoomOut}
-          >
-            <MinusIcon className="size-3.5" />
-            Zoom out
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={!onScaleChange}
-            onSelect={() => onScaleChange?.(1)}
-          >
-            <RotateCcwIcon className="size-3.5" />
-            Reset zoom
-            <span className="ml-auto text-muted-foreground text-xs tabular-nums">
-              {Math.round(scale * 100)}%
-            </span>
-          </DropdownMenuItem>
-        </>
+        <DocumentZoomMenuItems
+          scale={scale}
+          minScale={MIN_IMAGE_SCALE}
+          maxScale={MAX_IMAGE_SCALE}
+          zoomIn={zoomIn}
+          zoomOut={zoomOut}
+          resetZoom={() => onScaleChange?.(1)}
+          disabled={!onScaleChange}
+        />
       ),
     },
   ];

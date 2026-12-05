@@ -209,6 +209,12 @@ export function GitFileConflictView({
         size={side?.size}
         text={side?.text ?? null}
         deleted={!side}
+        active={active}
+        pdfSource={
+          projectRoot
+            ? { projectRoot, choice, expectedVersion: file.version }
+            : undefined
+        }
         actions={acceptButton}
       >
         {sideExplanation}

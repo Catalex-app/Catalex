@@ -66,7 +66,7 @@ function textFileLabel(fileName?: string) {
     : "Text editor";
 }
 
-function formatSize(bytes: number) {
+export function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} bytes`;
   const unit = bytes < 1024 * 1024 ? 1024 : 1024 * 1024;
   return `${Number((bytes / unit).toFixed(1))} ${unit === 1024 ? "KB" : "MB"}`;

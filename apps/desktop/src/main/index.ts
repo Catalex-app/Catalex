@@ -637,6 +637,7 @@ const reviewerGitCommands = new Set([
   "git_panel_changed_files",
   "git_panel_checkout_branch",
   "git_panel_commit_selected",
+  "git_panel_conflict_file_bytes",
   "git_panel_conflicts",
   "git_panel_continue_rebase",
   "git_panel_force_push",

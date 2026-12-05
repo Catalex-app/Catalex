@@ -1,4 +1,4 @@
-import { clampPdfScale } from "./pdf-zoom";
+import { MAX_PDF_SCALE, MIN_PDF_SCALE } from "./pdf-zoom";
 import {
   useEffect,
   useLayoutEffect,
@@ -122,7 +122,9 @@ export function usePdfPinchZoom(
           : event.deltaMode === 2
             ? container.clientHeight
             : 1);
-      pending.scale = clampPdfScale(pending.scale * Math.exp(-delta * 0.005));
+      const minScale = Math.min(MIN_PDF_SCALE, pending.baseScale);
+      const nextScale = pending.scale * Math.exp(-delta * 0.005);
+      pending.scale = Math.max(minScale, Math.min(MAX_PDF_SCALE, nextScale));
       // Keep the scheduled frame: high-frequency wheel events only update its
       // target, rather than repeatedly postponing the visible response.
       if (!frame.current) {

@@ -23,7 +23,10 @@ import {
   compileWorkspace,
 } from "@/lib/workspace-compile";
 import { isComposingKey } from "@/lib/keyboard-events";
-import { DocumentZoomControl } from "../document-zoom-control";
+import {
+  DocumentZoomControl,
+  DocumentZoomMenuItems,
+} from "../document-zoom-control";
 import {
   toolbarProbesClassName,
   useToolbarOverflow,
@@ -167,6 +170,25 @@ const RECOMPILE_BUTTON_WIDTH = 100;
 const RECOMPILE_ICON_BUTTON_WIDTH = 28;
 type CompilerChoice = `latexmk:${ConcreteCompilerEngine}` | "tectonic";
 
+const pdfControlStages = ["pages", "fit-height", "fit-width"] as const;
+const pdfOverflowStages = [...pdfControlStages, "export"] as const;
+const defaultToolbarStages = ["recompile-label", ...pdfOverflowStages] as const;
+const versionToolbarStages = [
+  "shortcut-hint",
+  "file-details",
+  ...pdfOverflowStages,
+  "find",
+  "zoom",
+] as const;
+type ToolbarStage = (typeof versionToolbarStages)[number] | "recompile-label";
+const pdfControlProbes = ["full", ...pdfControlStages] as const;
+const toolbarProbes = [
+  ...pdfControlProbes,
+  "file-details",
+  "actions-with-shortcut",
+  "actions",
+] as const;
+
 /** Per-root zoom state cache: rootFileId → { scale, fitMode } */
 const zoomCache = new Map<string, { scale: number; fitMode: FitMode }>();
 
@@ -260,6 +282,7 @@ export function PdfPreview({
   standaloneRootFileId,
   isolatedSnapshot = false,
   toolbarContent,
+  versionPanel,
   panelReadingAnchorRef,
   syncedReadingAnchorRef,
   syncNavigationRequest: requestedSyncNavigation = null,
@@ -287,6 +310,12 @@ export function PdfPreview({
   /** Historical bytes only; never navigate or write to the current workspace. */
   isolatedSnapshot?: boolean;
   toolbarContent?: ReactNode;
+  versionPanel?: {
+    actions: ReactNode;
+    details: string;
+    beforePages?: ReactNode;
+    renderStatus: (openFailed: boolean) => ReactNode;
+  };
   panelReadingAnchorRef?: React.RefObject<PdfReadingAnchorControl | null>;
   syncedReadingAnchorRef?: React.RefObject<
     (() => PdfReadingAnchor | undefined) | null
@@ -392,16 +421,23 @@ export function PdfPreview({
   >(null);
 
   const [scale, setScale] = useState<number>(1.0);
-  const [
-    { level: toolbarCompactLevel, extraInOverflow: findInOverflow },
-    setToolbarLayout,
-  ] = useState({ level: 0, extraInOverflow: false });
-  // Shrink Recompile first, then overflow page navigation, fits, and export.
-  const hideRecompileLabel = toolbarCompactLevel >= 1;
-  const hidePageNavigation = toolbarCompactLevel >= 2;
-  const hideFitHeight = toolbarCompactLevel >= 3;
-  const hideFitWidth = toolbarCompactLevel >= 4;
-  const hideExport = toolbarCompactLevel >= 5;
+  const [{ level: toolbarLevel, extraInOverflow }, setToolbarLayout] = useState(
+    { level: 0, extraInOverflow: false },
+  );
+  const isVersionPanel = !!versionPanel;
+  const toolbarStages: readonly ToolbarStage[] = isVersionPanel
+    ? versionToolbarStages
+    : defaultToolbarStages;
+  const hidden = toolbarStages.slice(0, toolbarLevel);
+  const hideShortcut = hidden.includes("shortcut-hint");
+  const hideVersionDetails = hidden.includes("file-details");
+  const hideZoom = hidden.includes("zoom");
+  const findInOverflow = hidden.includes("find") || extraInOverflow;
+  const hideRecompileLabel = hidden.includes("recompile-label");
+  const hidePageNavigation = hidden.includes("pages");
+  const hideFitHeight = hidden.includes("fit-height");
+  const hideFitWidth = hidden.includes("fit-width");
+  const hideExport = hidden.includes("export");
   const [actionsOpen, setActionsOpen] = useState(false);
   const [fitMode, setFitMode] = useState<FitMode>(DEFAULT_FIT_MODE);
   const fitViewportRef = useRef<HTMLDivElement | null>(null);
@@ -527,6 +563,7 @@ export function PdfPreview({
   const hasCurrentPdfData = isStandalonePdf
     ? standalonePdfData != null
     : hasPdfData();
+  const hasToolbarPdf = hasCurrentPdfData && (!versionPanel || !pdfError);
 
   // A new compiled PDF can reset or restore its own scroll position while its
   // pages are being rebuilt. During that window the editor is authoritative:
@@ -672,7 +709,11 @@ export function PdfPreview({
     null,
   );
   const searchOpen = activeSearch?.open ?? false;
-  const showFind = !!activeSearch && !searchOpen && !editorVisible;
+  const showFind =
+    !!activeSearch &&
+    !searchOpen &&
+    !editorVisible &&
+    (!versionPanel || hasToolbarPdf);
   const [newCommentId, setNewCommentId] = useState<string | null>(null);
   const [commentRequestRevision, setCommentRequestRevision] = useState(0);
   const [centerRequestedComment, setCenterRequestedComment] = useState(false);
@@ -1175,6 +1216,13 @@ export function PdfPreview({
       const left = toolbarLeftControlsRef.current;
       if (!row || !left || actionsOpen || isEditingPage) return;
 
+      const style = getComputedStyle(row);
+      const width =
+        row.clientWidth -
+        parseFloat(style.paddingLeft) -
+        parseFloat(style.paddingRight);
+      const widthOf = (name: (typeof toolbarProbes)[number]) =>
+        probeWidth(toolbarProbes.indexOf(name));
       // Measure the full left group, even when export or the compile label is hidden.
       const compileButton = recompileButtonRef.current;
       const labelWidth = compileButton
@@ -1192,46 +1240,71 @@ export function PdfPreview({
           ?.querySelector<HTMLElement>("[data-pdf-comments-summary]")
           ?.closest<HTMLElement>("[data-problems-motion]")
           ?.getBoundingClientRect().width ?? 0;
-      const rowStyle = getComputedStyle(row);
-      // Reserve a 56px gesture area and the menu (24px plus its 17px separator).
+      // Reserve a 56px gesture area and the menu, with the smaller separator in version panels.
       // Keep this budget stable when the menu enters/leaves during expansion.
-      const available =
-        row.clientWidth -
-        Number.parseFloat(rowStyle.paddingLeft) -
-        Number.parseFloat(rowStyle.paddingRight) -
-        commentWidth -
-        56 -
-        41;
       return {
-        available,
-        required: (level: number) =>
-          fullLeftWidth +
-          (hasCurrentPdfData
-            ? probeWidth(Math.max(0, Math.min(level - 1, 3)))
-            : 0) -
-          (level >= 5 ? exportWidth : 0) -
-          (level >= 1 ? labelWidth : 0),
+        available: width - 56 - (versionPanel ? 33 : 41 + commentWidth),
+        required: (level: number) => {
+          const hidden = toolbarStages.slice(0, level);
+          const showControls = hasToolbarPdf && !hidden.includes("zoom");
+          const controlsWidth = showControls
+            ? probeWidth(
+                pdfControlStages.filter((stage) => hidden.includes(stage))
+                  .length,
+              )
+            : 0;
+          if (versionPanel) {
+            const actionProbe = hidden.includes("shortcut-hint")
+              ? "actions"
+              : "actions-with-shortcut";
+            let required = widthOf(actionProbe);
+            if (!hidden.includes("file-details"))
+              required += widthOf("file-details");
+            if (!hasToolbarPdf) return required;
+            if (showControls) required += controlsWidth + 4;
+            if (!hidden.includes("export")) required += 28;
+            if (showFind && !hidden.includes("find"))
+              required += documentBarFindControlWidth;
+            return required;
+          }
+          return (
+            fullLeftWidth +
+            controlsWidth -
+            (hidden.includes("export") ? exportWidth : 0) -
+            (hidden.includes("recompile-label") ? labelWidth : 0)
+          );
+        },
       };
     },
-    [hasCurrentPdfData, hideExport, actionsOpen, isEditingPage],
+    [
+      versionPanel,
+      hasToolbarPdf,
+      showFind,
+      hasCurrentPdfData,
+      hideExport,
+      actionsOpen,
+      isEditingPage,
+      toolbarStages,
+    ],
   );
 
   const toolbarResizeTargets = useCallback(
-    () => [
+    (probes: HTMLDivElement | null) => [
       toolbarRowRef.current,
       toolbarLeftControlsRef.current,
       toolbarRightControlsRef.current,
       previewContainerRef.current,
+      ...Array.from(versionPanel ? (probes?.children ?? []) : []),
     ],
-    [],
+    [versionPanel],
   );
   const { probesRef, scheduleMeasure } = useToolbarOverflow({
     setLayout: setToolbarLayout,
-    lastLevel: 5,
+    lastLevel: toolbarStages.length,
     readWidths: readToolbarWidths,
     resizeTargets: toolbarResizeTargets,
     animating: layoutAnimating,
-    extraWidth: showFind ? documentBarFindControlWidth : 0,
+    extraWidth: showFind && !versionPanel ? documentBarFindControlWidth : 0,
   });
   useLayoutEffect(scheduleMeasure, [
     scheduleMeasure,
@@ -1790,13 +1863,16 @@ export function PdfPreview({
   const fittedScale = useCallback(
     (width: number, height: number) => {
       if (!fitMode || !firstPageSize) return scale;
-      return clampPdfScale(
+      const fitScale =
         fitMode === "fit-width"
           ? Math.round(width - 32) / firstPageSize.width
-          : Math.round(height - 32) / firstPageSize.height,
-      );
+          : Math.round(height - 32) / firstPageSize.height;
+      // Three version panels can be narrower than a PDF at the manual zoom minimum.
+      if (isVersionPanel && fitMode === "fit-width" && fitScale < MIN_PDF_SCALE)
+        return Math.max(fitScale, 0.05);
+      return clampPdfScale(fitScale);
     },
-    [fitMode, firstPageSize, scale],
+    [fitMode, firstPageSize, isVersionPanel, scale],
   );
   const openingPdf =
     columnLayoutAnimating &&
@@ -1875,12 +1951,12 @@ export function PdfPreview({
     {
       id: "export-pdf",
       label: "Export PDF",
-      visible: hasCurrentPdfData,
-      enabled: hasCurrentPdfData,
+      visible: hasToolbarPdf,
+      enabled: hasToolbarPdf,
       run: handleExport,
       menu: { group: "File", section: 2, order: 1 },
     },
-    commentTarget ? "active" : "fallback",
+    commentTarget ? "active" : versionPanel ? "inactive" : "fallback",
   );
 
   const handleCurrentPageChange = useCallback(
@@ -2639,6 +2715,8 @@ export function PdfPreview({
   ]);
 
   const renderContent = () => {
+    if (versionPanel && !hasToolbarPdf)
+      return versionPanel.renderStatus(!!pdfError);
     if (effectiveCompileError) {
       const errors = [
         ...new Set(
@@ -2771,25 +2849,29 @@ export function PdfPreview({
             <ErrorBoundary
               key={rootId}
               fallback={
-                <div className="flex h-full flex-col items-center justify-center gap-3 bg-muted/30 p-8">
-                  <AlertCircleIcon className="size-10 text-destructive" />
-                  <p className="text-muted-foreground text-sm">
-                    {isStandalonePdf
-                      ? "PDF viewer crashed."
-                      : "PDF viewer crashed. Try recompiling."}
-                  </p>
-                  {!isStandalonePdf ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="gap-1.5"
-                      onClick={() => handleCompile(true)}
-                    >
-                      <RefreshCwIcon className="size-3.5" />
-                      Recompile
-                    </Button>
-                  ) : null}
-                </div>
+                versionPanel ? (
+                  versionPanel.renderStatus(true)
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center gap-3 bg-muted/30 p-8">
+                    <AlertCircleIcon className="size-10 text-destructive" />
+                    <p className="text-muted-foreground text-sm">
+                      {isStandalonePdf
+                        ? "PDF viewer crashed."
+                        : "PDF viewer crashed. Try recompiling."}
+                    </p>
+                    {!isStandalonePdf ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="gap-1.5"
+                        onClick={() => handleCompile(true)}
+                      >
+                        <RefreshCwIcon className="size-3.5" />
+                        Recompile
+                      </Button>
+                    ) : null}
+                  </div>
+                )
               }
             >
               <div
@@ -3249,7 +3331,7 @@ export function PdfPreview({
   );
   const pageControls = useMemo(
     () =>
-      hasCurrentPdfData && (
+      hasToolbarPdf && (
         <>
           {!hidePageNavigation && (
             <>
@@ -3332,29 +3414,32 @@ export function PdfPreview({
               />
             </>
           )}
-          <DocumentZoomControl
-            label="PDF zoom"
-            minScale={MIN_PDF_SCALE}
-            maxScale={MAX_PDF_SCALE}
-            fitMode={fitMode}
-            onFitModeChange={selectFitMode}
-            hideFitWidth={hideFitWidth}
-            hideFitHeight={hideFitHeight}
-            scale={scale}
-            onChange={(value) => {
-              setFitMode(null);
-              setScale(value);
-            }}
-            zoomIn={zoomIn}
-            zoomOut={zoomOut}
-          />
+          {!hideZoom && (
+            <DocumentZoomControl
+              label="PDF zoom"
+              minScale={MIN_PDF_SCALE}
+              maxScale={MAX_PDF_SCALE}
+              fitMode={fitMode}
+              onFitModeChange={selectFitMode}
+              hideFitWidth={hideFitWidth}
+              hideFitHeight={hideFitHeight}
+              scale={scale}
+              onChange={(value) => {
+                setFitMode(null);
+                setScale(value);
+              }}
+              zoomIn={zoomIn}
+              zoomOut={zoomOut}
+            />
+          )}
         </>
       ),
     [
-      hasCurrentPdfData,
+      hasToolbarPdf,
       hidePageNavigation,
       hideFitHeight,
       hideFitWidth,
+      hideZoom,
       currentPage,
       numPages,
       pageCounterLabel,
@@ -3374,12 +3459,13 @@ export function PdfPreview({
     () => (
       <div
         aria-hidden="true"
+        inert={versionPanel ? true : undefined}
         ref={probesRef}
         className={toolbarProbesClassName}
       >
-        {[0, 1, 2, 3].map((level) => (
-          <div key={level} className="flex w-max shrink-0 items-center gap-1">
-            {level === 0 && (
+        {pdfControlProbes.map((probe) => (
+          <div key={probe} className="flex w-max shrink-0 items-center gap-1">
+            {probe === "full" && (
               <>
                 <div className="flex shrink-0 items-center">
                   <div className={documentStepButtonClassName} />
@@ -3391,18 +3477,33 @@ export function PdfPreview({
                 <div className="mx-1 h-4 w-px shrink-0" />
               </>
             )}
-            {level < 3 && <div className="size-7 shrink-0" />}
-            {level < 2 && <div className="size-7 shrink-0" />}
+            {probe !== "fit-width" && <div className="size-7 shrink-0" />}
+            {(probe === "full" || probe === "pages") && (
+              <div className="size-7 shrink-0" />
+            )}
             <div className="h-7 w-[98px] shrink-0" />
           </div>
         ))}
+        {versionPanel && (
+          <>
+            <div className="w-max whitespace-nowrap pr-2 text-xs">
+              {versionPanel.details}
+            </div>
+            <div className="flex w-max items-center gap-1 whitespace-nowrap">
+              {versionPanel.actions}
+            </div>
+            <div className="flex w-max items-center gap-1 whitespace-nowrap [&_kbd]:hidden">
+              {versionPanel.actions}
+            </div>
+          </>
+        )}
       </div>
     ),
-    [pageCounterLabel, probesRef],
+    [pageCounterLabel, probesRef, versionPanel],
   );
 
   const overflowContent =
-    hasCurrentPdfData && hidePageNavigation ? (
+    hasToolbarPdf && hidePageNavigation ? (
       <>
         <DropdownMenuItem
           aria-label={`Page ${currentPage} / ${numPages}`}
@@ -3523,10 +3624,44 @@ export function PdfPreview({
     >
       <WorkspacePanelHeader
         actionsLabel="PDF"
-        findAction={editorVisible ? undefined : activeSearch?.show}
+        findAction={
+          editorVisible || (versionPanel && !hasToolbarPdf)
+            ? undefined
+            : activeSearch?.show
+        }
         findOpen={searchOpen}
         findInOverflow={findInOverflow}
-        overflowContent={overflowContent}
+        overflowContent={
+          versionPanel ? (
+            <>
+              {hideVersionDetails && (
+                <DropdownMenuLabel className="flex items-center gap-2 font-normal text-muted-foreground text-sm">
+                  <FileTextIcon className="size-3.5" />
+                  {versionPanel.details}
+                </DropdownMenuLabel>
+              )}
+              {overflowContent}
+              {hasToolbarPdf && hideZoom && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DocumentZoomMenuItems
+                    scale={scale}
+                    minScale={MIN_PDF_SCALE}
+                    maxScale={MAX_PDF_SCALE}
+                    zoomIn={zoomIn}
+                    zoomOut={zoomOut}
+                    resetZoom={() => {
+                      setFitMode(null);
+                      setScale(1);
+                    }}
+                  />
+                </>
+              )}
+            </>
+          ) : (
+            overflowContent
+          )
+        }
         onActionsEscapeKeyDown={(event) => {
           if (!isEditingPage) return;
           // Radix handles Escape at document capture, before the input handler.
@@ -3548,6 +3683,17 @@ export function PdfPreview({
             className="flex shrink-0 items-center"
           >
             <div className="flex items-center gap-1">{pageControls}</div>
+            {versionPanel && (
+              <div
+                className={cn(
+                  "flex shrink-0 items-center gap-1 whitespace-nowrap",
+                  hasToolbarPdf && !hideZoom && "ml-1",
+                  hideShortcut && "[&_kbd]:hidden",
+                )}
+              >
+                {versionPanel.actions}
+              </div>
+            )}
             <ProblemsMotion kind="button" open={showPdfCommentSummary}>
               <div
                 data-pdf-comments-summary
@@ -3568,15 +3714,27 @@ export function PdfPreview({
             </ProblemsMotion>
           </div>
         }
-        hasTrailingContent={hasCurrentPdfData || showPdfCommentSummary}
+        hasTrailingContent={
+          !!versionPanel || hasCurrentPdfData || showPdfCommentSummary
+        }
         ref={toolbarRowRef}
         data-pdf-toolbar
         className={
-          toolbarContent
-            ? "h-auto min-h-12 flex-wrap gap-x-2 gap-y-1 py-1.5"
-            : undefined
+          versionPanel
+            ? cn(
+                "[&_[data-panel-control-separator]]:mx-1",
+                hideZoom && "[&>[data-panel-header-space]]:shrink",
+              )
+            : toolbarContent
+              ? "h-auto min-h-12 flex-wrap gap-x-2 gap-y-1 py-1.5"
+              : undefined
         }
       >
+        {versionPanel && !hideVersionDetails && (
+          <span className="min-w-0 truncate pr-2 text-muted-foreground text-xs">
+            {versionPanel.details}
+          </span>
+        )}
         <div
           ref={toolbarLeftControlsRef}
           className={
@@ -3604,6 +3762,7 @@ export function PdfPreview({
           <div data-window-drag-region className="flex-1 self-stretch" />
         )}
       </WorkspacePanelHeader>
+      {versionPanel?.beforePages}
       <ProblemsMotion
         kind="bar"
         open={showPdfCommentControls && commentsPanelOpen}

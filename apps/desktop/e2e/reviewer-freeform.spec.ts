@@ -793,7 +793,10 @@ for (const operation of ["merge", "rebase"] as const) {
     );
     await expect(current).toContainText("PDF file");
     await expect(incoming).toContainText("PDF file");
-    await expect(wholeFile.getByText("No preview available")).toHaveCount(3);
+    for (const pane of [ancestor, current, incoming])
+      await expect(
+        pane.locator('[data-page-number="1"] [data-pdf-page-canvas]'),
+      ).toBeVisible();
     const cards = [ancestor, current, incoming].map((pane) =>
       pane.locator("xpath=ancestor::*[@data-workspace-panel-screen][1]"),
     );

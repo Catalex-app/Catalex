@@ -33,6 +33,12 @@ declare global {
 }
 
 const PROJECT_ROOT = "/tmp/reviewer-workspace-harness";
+const PDF_EXAMPLES = {
+  ancestor: { name: "letter-formal", size: 135428 },
+  current: { name: "paper-standard", size: 73340 },
+  incoming: { name: "book-standard", size: 77079 },
+};
+type ConflictChoice = keyof typeof PDF_EXAMPLES;
 
 function createReviewerTextConflicts() {
   const [interleaved, partialOverlap] = threeWayFixtures;
@@ -167,10 +173,10 @@ export function ReviewerWorkspaceHarness() {
       git === "conflict" || git === "external"
         ? conflictPaths.map((path) => {
             const binary = path.endsWith(".pdf");
-            const side = (label: string) => ({
+            const side = (label: string, choice: ConflictChoice) => ({
               path,
               binary,
-              size: 100,
+              size: binary ? PDF_EXAMPLES[choice].size : 100,
               text: binary ? null : `# ${label} ${path}\n`,
               preview_url: null,
               supported: true,
@@ -179,21 +185,20 @@ export function ReviewerWorkspaceHarness() {
               path,
               document_path: path,
               version: path,
-              ancestor: path === "appendix.md" ? null : side("Starting"),
-              current: side("Current"),
-              incoming: side("Incoming"),
+              ancestor:
+                path === "appendix.md" ? null : side("Starting", "ancestor"),
+              current: side("Current", "current"),
+              incoming: side("Incoming", "incoming"),
             };
           })
         : [...textFiles.values()].map(({ file }) => file);
     const resolvedText = new Map<string, string>();
-    let acceptedIncomingPaper = false;
-    const pdfBytes = async (path: string) => {
-      const example =
-        (acceptedIncomingPaper || query.has("multipage")) &&
-        path === `${PROJECT_ROOT}/paper.pdf`
-          ? "book-standard"
-          : "paper-standard";
+    let paperExample = query.has("multipage")
+      ? "book-standard"
+      : "paper-standard";
+    const pdfBytes = async (example: string) => {
       const response = await fetch(`/examples/${example}/main.pdf`);
+      if (!response.ok) throw new Error("Could not read the example PDF");
       return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
@@ -212,7 +217,7 @@ export function ReviewerWorkspaceHarness() {
       const gitArgs = args as {
         filePath?: string;
         expectedVersion?: string;
-        choice?: string;
+        choice?: ConflictChoice;
         path?: string;
         content?: string;
       };
@@ -252,6 +257,21 @@ export function ReviewerWorkspaceHarness() {
           files: operationActive ? conflicts : [],
           rebasing: operationActive && operation === "rebase",
         };
+      if (command === "git_panel_conflict_file_bytes") {
+        const file = conflicts.find((entry) => entry.path === gitArgs.filePath);
+        const { choice, expectedVersion } = gitArgs;
+        if (
+          !operationActive ||
+          !choice ||
+          !file?.[choice] ||
+          file.version !== expectedVersion
+        )
+          throw new Error("The conflict changed. Refresh conflicts.");
+        const bytes = await pdfBytes(PDF_EXAMPLES[choice].name);
+        return btoa(
+          Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""),
+        );
+      }
       if (command === "git_conflict_file_content") {
         const file = conflicts.find((entry) => entry.path === gitArgs.filePath);
         const textFile = file && textFiles.get(file.path);
@@ -296,8 +316,8 @@ export function ReviewerWorkspaceHarness() {
           gitArgs.choice === "incoming" ? file.incoming : file.current;
         const content = gitArgs.content ?? side?.text;
         if (typeof content === "string") resolvedText.set(file.path, content);
-        if (file.path === "paper.pdf" && gitArgs.choice === "incoming")
-          acceptedIncomingPaper = true;
+        if (file.path === "paper.pdf" && gitArgs.choice)
+          paperExample = PDF_EXAMPLES[gitArgs.choice].name;
         conflicts = conflicts.filter((entry) => entry !== file);
         return { success: true };
       }
@@ -431,7 +451,11 @@ export function ReviewerWorkspaceHarness() {
             .files.some((file) => file.absolutePath === path);
       }
       if (command === "plugin:fs|read_file")
-        return pdfBytes((args as { path: string }).path);
+        return pdfBytes(
+          gitArgs.path === `${PROJECT_ROOT}/paper.pdf`
+            ? paperExample
+            : "paper-standard",
+        );
       if (command === "desktop:reviewer:leave") {
         setReady(false);
         return null;

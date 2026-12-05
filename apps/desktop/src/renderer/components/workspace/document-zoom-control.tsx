@@ -5,8 +5,10 @@ import {
   PlusIcon,
   MoveHorizontalIcon,
   MoveVerticalIcon,
+  RotateCcwIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Hint } from "@/components/ui/tooltip";
 
 export function DocumentZoomControl({
@@ -138,6 +140,50 @@ export function DocumentZoomControl({
           </button>
         </Hint>
       </div>
+    </>
+  );
+}
+
+export function DocumentZoomMenuItems({
+  scale,
+  minScale,
+  maxScale,
+  zoomIn,
+  zoomOut,
+  resetZoom,
+  disabled = false,
+}: {
+  scale: number;
+  minScale: number;
+  maxScale: number;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  resetZoom: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <>
+      <DropdownMenuItem
+        disabled={disabled || scale >= maxScale}
+        onSelect={zoomIn}
+      >
+        <PlusIcon className="size-3.5" />
+        Zoom in
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={disabled || scale <= minScale}
+        onSelect={zoomOut}
+      >
+        <MinusIcon className="size-3.5" />
+        Zoom out
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={disabled} onSelect={resetZoom}>
+        <RotateCcwIcon className="size-3.5" />
+        Reset zoom
+        <span className="ml-auto text-muted-foreground text-xs tabular-nums">
+          {Math.round(scale * 100)}%
+        </span>
+      </DropdownMenuItem>
     </>
   );
 }

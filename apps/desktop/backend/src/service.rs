@@ -894,6 +894,14 @@ async fn dispatch(
                 "projectRoot",
             )?))
         }),
+        "git_panel_conflict_file_bytes" => tokio::task::block_in_place(|| {
+            result(git_conflicts::git_panel_conflict_file_bytes(
+                argument(&args, "projectRoot")?,
+                argument(&args, "filePath")?,
+                argument(&args, "choice")?,
+                argument(&args, "expectedVersion")?,
+            ))
+        }),
         "git_panel_resolve_conflict_side" => tokio::task::block_in_place(|| {
             result(git_conflicts::git_panel_resolve_conflict_side(
                 argument(&args, "projectRoot")?,
