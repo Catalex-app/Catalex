@@ -121,11 +121,6 @@
 :root[data-ui-theme="modern"] [data-workspace-panel-screen] {
   --workspace-editor-surface-fill: transparent;
   --workspace-panel-background-clip: padding-box;
-
-  /* The minimap still paints its own layer over the document. */
-  & [data-editor-minimap] {
-    background-color: var(--workspace-content-fill);
-  }
 }
 
 :root[data-ui-theme="modern"] [data-project-sidebar] {
