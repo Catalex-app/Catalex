@@ -1269,7 +1269,6 @@ export function ReviewerProjectScreen({
         expansion={expandPanel("editor", "Editor")}
         assistantMode="artisan"
         suppressToolbar
-        presentationOnly={leavingWriting}
         outlineTrackingEnabled={!leavingWriting}
         layoutAnimating={layoutMotion.isAnimating}
         layoutTarget={pdfLayoutTargets?.editor}

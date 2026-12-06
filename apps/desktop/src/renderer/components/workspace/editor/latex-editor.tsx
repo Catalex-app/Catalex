@@ -697,7 +697,6 @@ export function clearEditorStateCache(): void {
 
 interface LatexEditorProps {
   searchAvailable?: boolean;
-  presentationOnly?: boolean;
   layoutAnimating?: boolean;
   layoutTarget?: PdfLayoutTarget;
   pdfAnchorRef?: React.RefObject<PdfReadingAnchorControl | null>;
@@ -783,7 +782,6 @@ function editorSelectionToolbarAnchor(
 
 export function LatexEditor({
   searchAvailable = true,
-  presentationOnly = false,
   layoutAnimating = false,
   layoutTarget,
   pdfAnchorRef,
@@ -3855,7 +3853,7 @@ export function LatexEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (presentationOnly || !view || jumpToPosition === null) return;
+    if (!view || jumpToPosition === null) return;
     if (pendingChangeRef.current?.source === "proposal") {
       proposalNeedsCenterRef.current = false;
       mergeAutoCenterTokenRef.current += 1;
@@ -3873,7 +3871,6 @@ export function LatexEditor({
     view.focus();
     clearJumpRequest();
   }, [
-    presentationOnly,
     jumpToPosition,
     jumpToPositionHighlight,
     clearJumpRequest,
@@ -3916,7 +3913,7 @@ export function LatexEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (presentationOnly || !view || jumpToSelectionRange === null) return;
+    if (!view || jumpToSelectionRange === null) return;
     const from = Math.max(
       0,
       Math.min(jumpToSelectionRange.start, view.state.doc.length),
@@ -3937,7 +3934,7 @@ export function LatexEditor({
     });
     view.focus();
     clearJumpRequest();
-  }, [presentationOnly, jumpToSelectionRange, clearJumpRequest]);
+  }, [jumpToSelectionRange, clearJumpRequest]);
 
   // Selection toolbar: compute context label and container-relative position
   const selectionRange = useDocumentStore((s) => s.selectionRange);
@@ -3972,7 +3969,6 @@ export function LatexEditor({
       : null;
 
   useEffect(() => {
-    if (presentationOnly) return;
     const clearForPdfSelection = (event: Event) => {
       const owner = (event as CustomEvent).detail;
       if (owner !== "pdf" && owner !== "markdown" && owner !== "none") return;
@@ -3986,7 +3982,7 @@ export function LatexEditor({
     window.addEventListener(SELECTION_OWNER_EVENT, clearForPdfSelection);
     return () =>
       window.removeEventListener(SELECTION_OWNER_EVENT, clearForPdfSelection);
-  }, [presentationOnly, setSelectionRange]);
+  }, [setSelectionRange]);
 
   const toolbarPosition = useMemo(() => {
     if (!selectionCoords || !parentRef.current) return null;
@@ -4167,7 +4163,6 @@ export function LatexEditor({
   );
 
   useEffect(() => {
-    if (presentationOnly) return;
     const run = (filePath: string, forward: boolean) => {
       if (!projectRoot || agentWorkspaceRoot || isMergeActiveRef.current)
         return false;
@@ -4303,7 +4298,6 @@ export function LatexEditor({
       window.removeEventListener("catalex-file-undo", requested);
     };
   }, [
-    presentationOnly,
     projectRoot,
     agentWorkspaceRoot,
     activeFile?.relativePath,
@@ -4461,7 +4455,6 @@ export function LatexEditor({
     searchSource?: HTMLElement;
   } | null>(null);
   useEffect(() => {
-    if (presentationOnly) return;
     const navigate = (event: Event) => {
       const detail = (
         event as CustomEvent<{
@@ -4489,11 +4482,10 @@ export function LatexEditor({
     window.addEventListener(PDF_COMMENT_NAVIGATE_EVENT, navigate);
     return () =>
       window.removeEventListener(PDF_COMMENT_NAVIGATE_EVENT, navigate);
-  }, [presentationOnly, commentProjectRoot]);
+  }, [commentProjectRoot]);
 
   useEffect(() => {
     if (
-      presentationOnly ||
       !pdfCommentRequest ||
       activeFile?.relativePath !== pdfCommentRequest.filePath
     )
@@ -4514,7 +4506,6 @@ export function LatexEditor({
     setPdfCommentRequest(null);
     // Follow the card's measured geometry as the author filter mounts it.
   }, [
-    presentationOnly,
     pdfCommentRequest,
     activeFile?.relativePath,
     inlineCommentsByFile,
@@ -5052,7 +5043,6 @@ export function LatexEditor({
     id: "save-file",
     label: "Save",
     run: saveFile,
-    visible: !presentationOnly,
     enabled: editorActionsAvailable && isTextEditorEditable,
     menu: { group: "File", section: 2, order: 0 },
   });
@@ -5060,7 +5050,7 @@ export function LatexEditor({
   const [findAction] = useAppActions(
     editorSearchActions(
       openSearch,
-      !presentationOnly && searchAvailable,
+      searchAvailable,
       editorFindAvailable,
       editorFindAvailable && isTextEditorEditable,
     ),
@@ -5073,9 +5063,7 @@ export function LatexEditor({
         editorToolbarActions.find((action) => action.id === "comment")?.label ??
         "Comment",
       run: () => openCommentForSelection(),
-      visible:
-        !presentationOnly &&
-        editorToolbarActions.some((action) => action.id === "comment"),
+      visible: editorToolbarActions.some((action) => action.id === "comment"),
       enabled:
         editorActionsAvailable &&
         isTextEditorEditable &&
@@ -5674,7 +5662,6 @@ export function LatexEditor({
             isPdf &&
             activeFile && (
               <InlinePdfContent
-                presentationOnly={presentationOnly}
                 layoutAnimating={layoutAnimating}
                 layoutTarget={layoutTarget}
                 file={activeFile}
@@ -5887,7 +5874,6 @@ export function LatexEditor({
 
 function InlinePdfContent({
   file,
-  presentationOnly,
   aiEnabled,
   layoutAnimating,
   layoutTarget,
@@ -5895,7 +5881,6 @@ function InlinePdfContent({
   reviewer,
 }: {
   file: ProjectFile;
-  presentationOnly: boolean;
   reviewer?: ReviewerPdfControls;
   aiEnabled: boolean;
   layoutAnimating: boolean;
@@ -5927,7 +5912,6 @@ function InlinePdfContent({
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <PdfPreview
-          presentationOnly={presentationOnly}
           layoutAnimating={layoutAnimating}
           layoutTarget={layoutTarget}
           aiEnabled={aiEnabled}
