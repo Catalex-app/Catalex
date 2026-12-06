@@ -64,7 +64,7 @@ import {
 } from "react";
 import {
   GlassesIcon,
-  ListIcon,
+  ListChecksIcon,
   PanelRightIcon,
   Settings2Icon,
   SplitSquareHorizontalIcon,
@@ -151,7 +151,7 @@ type ModeMotion = "idle" | "exit" | "panels" | "reveal" | "composer";
 const reviewerContentViews = [
   { value: "paper", label: "Paper", icon: GlassesIcon },
   { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
-  { value: "review", label: "Review", icon: ListIcon },
+  { value: "review", label: "Review", icon: ListChecksIcon },
 ] as const;
 type ReviewerContentView = (typeof reviewerContentViews)[number]["value"];
 const noReviewPaths: string[] = [];
@@ -1660,7 +1660,7 @@ export function ReviewerProjectScreen({
                     section="review"
                     wideActions
                     title="Review"
-                    icon={<ListIcon className="size-3.5" />}
+                    icon={<ListChecksIcon className="size-3.5" />}
                     actions={
                       sourceRoot &&
                       reviewId && (
