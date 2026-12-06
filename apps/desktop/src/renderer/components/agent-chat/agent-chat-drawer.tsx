@@ -150,7 +150,6 @@ interface AgentChatDrawerProps {
   onHeightChange?: (height: number) => void;
   availableHeight?: number;
   displayControl?: ReactNode;
-  inert?: boolean;
   isExiting?: boolean;
   transitionMorphActive?: boolean;
   morphToPanel?: boolean;
@@ -240,7 +239,6 @@ function ChatDrawerSurface({
   onHeightChange,
   availableHeight,
   displayControl,
-  inert = false,
   isExiting = false,
   transitionMorphActive = false,
   morphToPanel = false,
@@ -641,7 +639,7 @@ function ChatDrawerSurface({
   return (
     <div
       ref={containerRef}
-      inert={inert || introPreparing}
+      inert={introPreparing}
       className={cn(
         "pointer-events-none absolute inset-0 z-10 flex items-end justify-center transition-[padding] duration-300 ease-out",
         transitionMorphActive ? "items-stretch justify-stretch p-0" : "p-4",

@@ -1151,7 +1151,6 @@ export function ReviewerWorkflowPanel({
       {showDrawer && (
         <AgentChatDrawer
           {...drawerMotion}
-          inert={nano.phase === "exiting"}
           isExiting={drawerMotion?.isExiting || nano.phase === "exiting"}
           introRevealActive={
             drawerMotion?.introRevealActive || nano.phase === "revealing"

@@ -887,9 +887,13 @@ test("Guided nano waits for a pause in a new draft", async ({ page }) => {
   await expect(nano).toBeVisible();
   await expect(nano).toHaveCSS("animation-name", "drawer-rise-reveal");
   await expect(prompt).toBeEnabled();
+  const height = await nano.evaluate((element) => element.offsetHeight);
 
   await editor.fill("");
   await expect(nano).toHaveCSS("animation-name", "workspace-drawer-tv-off");
+  // The card keeps its content while it squeezes, or the exit is invisible.
+  expect(await nano.evaluate((element) => element.offsetHeight)).toBe(height);
+  await expect(prompt).toBeVisible();
   await page.clock.runFor(220);
   await expect(nano).toHaveCount(0);
 
