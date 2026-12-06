@@ -51,6 +51,7 @@ import { ProposedChangesPanel } from "@/components/agent-chat/proposed-changes-p
 
 const noMinimapMarkers: never[] = [];
 const ignoreMinimapMarkers = () => {};
+const noExtraExtensions: Extension = [];
 
 export interface MarkdownSelection {
   text: string;
@@ -73,6 +74,7 @@ interface MarkdownEditorProps {
   placeholder?: string;
   overlayInset?: number;
   hideMinimap?: boolean;
+  extraExtensions?: Extension;
   review?: {
     id: string;
     filename: string;
@@ -97,6 +99,7 @@ export function MarkdownEditor({
   placeholder,
   overlayInset = 0,
   hideMinimap,
+  extraExtensions = noExtraExtensions,
   onSelectionChange,
   revealRange,
   review,
@@ -118,6 +121,7 @@ export function MarkdownEditor({
   const fontSize = useRef(new Compartment());
   const scrollMargins = useRef(new Compartment());
   const searchHighlights = useRef(new Compartment());
+  const extra = useRef(new Compartment());
   const [view, setView] = useState<EditorView | null>(null);
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const reviewRef = useRef(review);
@@ -159,6 +163,7 @@ export function MarkdownEditor({
 
     const extensions: Extension[] = [
       editorLineExtensions,
+      extra.current.of(noExtraExtensions),
       history(),
       keymap.of([
         {
@@ -250,6 +255,12 @@ export function MarkdownEditor({
       selectionChangeRef.current?.(null);
     };
   }, [ariaLabel, placeholder]);
+
+  useEffect(() => {
+    if (view && extra.current.get(view.state) !== extraExtensions) {
+      view.dispatch({ effects: extra.current.reconfigure(extraExtensions) });
+    }
+  }, [view, extraExtensions]);
 
   useEffect(() => {
     view?.dispatch({

@@ -1683,6 +1683,104 @@ for (const theme of ["light", "dark"]) {
 }
 
 for (const theme of ["light", "dark"]) {
+  for (const appearance of ["classic", "modern"]) {
+    test(`Guided Full Review section markers open their stages in ${appearance} ${theme}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(
+        ({ appearance, theme }) => {
+          localStorage.setItem("theme", theme);
+          localStorage.setItem(
+            "catalex-settings",
+            JSON.stringify({
+              state: { modeThemes: { duet: appearance, artisan: appearance } },
+              version: 0,
+            }),
+          );
+        },
+        { appearance, theme },
+      );
+      await page.goto("/?debug=reviewer-workspace&demo=all");
+      const html = page.locator("html");
+      await expect(html).toHaveClass(new RegExp(theme));
+      await expect(html).toHaveAttribute("data-ui-theme", appearance);
+
+      const nav = page.getByRole("navigation", { name: "Review steps" });
+      const row = (name: string) =>
+        nav.getByRole("button", { name, exact: true }).first();
+      const output = page.locator('[data-review-card="output"]');
+      const gutter = output.locator(".cm-gutter-lint");
+      const marker = (label: string) =>
+        gutter.getByRole("button", { name: `Edit ${label}`, exact: true });
+      const card = output.locator(".cm-tooltip-lint");
+      const wording = "This page is read-only. Edit this section in its stage.";
+      const sections = [
+        ["Summary", "Summary"],
+        ["Strong Points", "Strong Points"],
+        ["Weak Points", "Weak Points"],
+        ["Questions", "Questions for Authors"],
+        ["Feedback", "Additional Feedback"],
+        ["Assessment", "Assessment"],
+      ];
+
+      await row("Full Review").click();
+      await expect(gutter.getByRole("button")).toHaveCount(sections.length);
+      for (const [label, heading] of sections) {
+        const button = marker(label);
+        await expect(button).toHaveCount(1);
+        const line = output.locator(".cm-line").filter({
+          hasText: new RegExp(`^## ${heading}$`),
+        });
+        const [numberBox, markerBox, headingBox] = await Promise.all([
+          output.locator(".cm-lineNumbers").boundingBox(),
+          button.boundingBox(),
+          line.boundingBox(),
+        ]);
+        expect(markerBox!.x).toBeGreaterThanOrEqual(
+          numberBox!.x + numberBox!.width,
+        );
+        expect(markerBox!.x + markerBox!.width).toBeLessThanOrEqual(
+          headingBox!.x,
+        );
+        const markerCenter = markerBox!.y + markerBox!.height / 2;
+        expect(markerCenter).toBeGreaterThanOrEqual(headingBox!.y);
+        expect(markerCenter).toBeLessThan(headingBox!.y + headingBox!.height);
+      }
+
+      await marker("Questions").hover();
+      await expect(card.getByText("Questions", { exact: true })).toBeVisible();
+      await expect(card.getByText(wording, { exact: true })).toBeVisible();
+      await card.getByRole("button", { name: "Edit Questions" }).click();
+      await expect(row("Questions")).toHaveAttribute("aria-current", "step");
+
+      await row("Full Review").click();
+      await marker("Feedback").click();
+      await expect(row("Feedback")).toHaveAttribute("aria-current", "step");
+
+      await row("Full Review").click();
+      const summary = marker("Summary");
+      await expect(summary).toHaveJSProperty("tabIndex", 0);
+      await summary.focus();
+      await expect(summary).toBeFocused();
+      await expect(card.getByText(wording, { exact: true })).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expect(marker("Strong Points")).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(summary).toBeFocused();
+      await summary.press("Enter");
+      await expect(row("Summary")).toHaveAttribute("aria-current", "step");
+
+      await row("Trace").click();
+      await expect(
+        page.getByRole("article", { name: "Trace disclosure" }),
+      ).toBeVisible();
+      await expect(gutter).toHaveCount(0);
+    });
+  }
+}
+
+for (const theme of ["light", "dark"]) {
   test(`Guided Trace disclosure evidence and Split in ${theme}`, async ({
     page,
     context,

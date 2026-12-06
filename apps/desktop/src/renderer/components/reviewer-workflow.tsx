@@ -36,6 +36,25 @@ import {
   type ChatDrawerController,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
+import {
+  diagnosticTooltipPosition,
+  type DiagnosticTooltipView,
+} from "@/components/workspace/editor/diagnostic-tooltip-position";
+import {
+  HIDE_DELAY,
+  setTooltip,
+  tooltipState,
+} from "@/components/workspace/editor/diagnostic-gutter";
+import {
+  GutterMarker,
+  ViewPlugin,
+  getTooltip,
+  gutter,
+  type EditorView,
+  type Tooltip,
+} from "@codemirror/view";
+import { createRoot, type Root } from "react-dom/client";
+import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
 import { ProblemsMotion } from "@/components/workspace/editor/problems-motion";
 import { ReviewBarLayout, reviewActions } from "./workspace/review-bar-layout";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -1441,6 +1460,9 @@ function ReviewerOutputs({
 }) {
   const kind = controller.workflow?.viewingStep;
   const output = controller.workflow?.outputs;
+  const current = useRef(controller);
+  current.current = controller;
+  const reviewGutter = useMemo(() => reviewSectionGutter(current), []);
   if (!output || (kind !== "review" && kind !== "trace")) return null;
   const label = kind === "trace" ? "Trace" : "Full Review";
   const complete = reviewStageStatus(controller.workflow!, kind) === "complete";
@@ -1472,7 +1494,145 @@ function ReviewerOutputs({
         leadingContent={exportButton}
         ariaLabel={`${label} output`}
         value={output.review}
+        extraExtensions={reviewGutter}
       />
     </div>
   );
+}
+
+type ReviewSectionStage = (typeof REVIEW_GUIDANCE_STAGES)[number];
+const reviewSectionHeadings = new Map<string, ReviewSectionStage>(
+  REVIEW_GUIDANCE_STAGES.filter(({ kind }) => kind !== "discussion").map(
+    (stage) => [`## ${stage.reviewHeading}`, stage],
+  ),
+);
+
+function reviewSectionGutter(current: { current: ReviewerWorkflowController }) {
+  class SectionMarker extends GutterMarker {
+    private roots = new WeakMap<HTMLElement, Root>();
+
+    constructor(
+      private position: number,
+      private stage: ReviewSectionStage,
+    ) {
+      super();
+    }
+
+    eq(other: SectionMarker) {
+      return this.position === other.position && this.stage === other.stage;
+    }
+
+    toDOM(view: EditorView) {
+      const { id, label } = this.stage;
+      const Icon = stageIcons[id];
+      const action = `Edit ${label}`;
+      const navigate = () => {
+        const controller = current.current;
+        if (!controller.acting) fail(controller, () => controller.navigate(id));
+      };
+      const marker = view.dom.ownerDocument.createElement("button");
+      marker.type = "button";
+      marker.className =
+        "flex size-3.5 cursor-pointer items-center justify-center rounded-xs focus-visible:outline-2 focus-visible:outline-ring";
+      marker.setAttribute("aria-label", action);
+      marker.onclick = navigate;
+      const root = createRoot(marker);
+      this.roots.set(marker, root);
+      root.render(<Icon {...stageIconProps("text-current")} />);
+
+      let timer: ReturnType<typeof setTimeout>;
+      const close = () => {
+        if (view.state.field(tooltipState, false) === tooltip)
+          view.dispatch({ effects: setTooltip.of(null) });
+      };
+      const leave = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const active = ":hover, :focus-within";
+          if (
+            !marker.matches(active) &&
+            !getTooltip(view, tooltip)?.dom.matches(active)
+          )
+            close();
+        }, HIDE_DELAY);
+      };
+      const tooltip: Tooltip = {
+        pos: this.position,
+        above: false,
+        strictSide: true,
+        clip: false,
+        create: (): DiagnosticTooltipView => {
+          const dom = view.dom.ownerDocument.createElement("div");
+          dom.className = "cm-tooltip-lint";
+          dom.onmouseleave = leave;
+          dom.addEventListener("focusout", leave);
+          const root = createRoot(dom);
+          root.render(
+            <div className="cm-diagnostic">
+              <strong>{label}</strong>
+              <p>This page is read-only. Edit this section in its stage.</p>
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                className="mt-2"
+                onClick={navigate}
+              >
+                <Icon {...stageIconProps("text-current")} />
+                {action}
+              </Button>
+            </div>,
+          );
+          return {
+            dom,
+            positionReady: false,
+            resize: false,
+            getCoords: () => marker.getBoundingClientRect(),
+            setAnchorVisible(visible) {
+              if (!visible) queueMicrotask(close);
+              return false;
+            },
+            destroy() {
+              clearTimeout(timer);
+              queueMicrotask(() => root.unmount());
+            },
+          };
+        },
+      };
+      marker.onmouseenter = marker.onfocus = () => {
+        clearTimeout(timer);
+        if (view.state.field(tooltipState) !== tooltip)
+          view.dispatch({ effects: setTooltip.of(tooltip) });
+      };
+      marker.onmouseleave = marker.onblur = leave;
+      return marker;
+    }
+
+    destroy(dom: HTMLElement) {
+      const root = this.roots.get(dom);
+      if (root) queueMicrotask(() => root.unmount());
+    }
+  }
+
+  return [
+    tooltipState,
+    gutter({
+      // CodeMirror's lint gutter keeps its dimensions in a private theme.
+      class: "cm-gutter-lint w-[1.4em] [&>.cm-gutterElement]:p-[.2em]",
+      lineMarker: (view, { from }) => {
+        const stage = reviewSectionHeadings.get(
+          view.state.doc.lineAt(from).text,
+        );
+        return stage ? new SectionMarker(from, stage) : null;
+      },
+      lineMarkerChange: (update) => update.docChanged,
+    }),
+    ViewPlugin.define((view) => {
+      const numbers = view.scrollDOM.querySelector(".cm-lineNumbers");
+      numbers?.parentElement?.removeAttribute("aria-hidden");
+      numbers?.setAttribute("aria-hidden", "true");
+      return {};
+    }),
+    diagnosticTooltipPosition,
+  ];
 }

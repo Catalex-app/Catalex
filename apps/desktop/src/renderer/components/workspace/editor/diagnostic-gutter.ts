@@ -36,6 +36,8 @@ const tooltipState = StateField.define<Tooltip | null>({
   provide: (field) => showTooltip.from(field),
 });
 
+export { HIDE_DELAY, setTooltip, tooltipState };
+
 // Diagnostic details are available only through the gutter indicator. Close native
 // text-hover results in the same transaction so they never render or flash.
 const disableTextHoverTooltips = EditorState.transactionExtender.of(
