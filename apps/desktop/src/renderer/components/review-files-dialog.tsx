@@ -398,8 +398,10 @@ export function ReviewFilesForm({
             ref={dropTarget}
             className="grid justify-items-center gap-2 rounded-xl border border-muted-foreground/60 border-dashed p-4 text-center text-muted-foreground text-sm"
           >
-            <PdfFileIcon aria-hidden="true" className="size-4" />
-            <p>No PDF in this project yet</p>
+            <p className="flex items-center gap-1.5">
+              <PdfFileIcon aria-hidden="true" className="size-4" />
+              <span>No PDF in this project yet</span>
+            </p>
             <Button
               type="button"
               size="sm"
