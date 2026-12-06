@@ -143,6 +143,7 @@ export function useReviewerWorkflow(
     requestId: string;
     operation: Operation;
     step?: ReviewStep;
+    omitSelections: boolean;
     task?: string;
     contexts?: ReviewerContext[];
   } | null>(null);
@@ -537,7 +538,13 @@ export function useReviewerWorkflow(
       promptText,
       requestKind,
       presetId,
-    }: { promptText?: string; requestKind?: string; presetId?: string } = {},
+      omitSelections = false,
+    }: {
+      promptText?: string;
+      requestKind?: string;
+      presetId?: string;
+      omitSelections?: boolean;
+    } = {},
   ) => {
     if (closing.current || runningRef.current || !projectRoot || !mainPdf)
       return;
@@ -546,6 +553,7 @@ export function useReviewerWorkflow(
       requestId,
       operation,
       step: current.current?.viewingStep,
+      omitSelections,
     };
     runningRef.current = request;
     setRunning(request);
@@ -621,7 +629,8 @@ export function useReviewerWorkflow(
               ? "Write your summary first."
               : "Write your text first.",
           );
-        const contexts = selectionContexts.map((context) => context.request);
+        const attachedSelections = omitSelections ? [] : selectionContexts;
+        const contexts = attachedSelections.map((context) => context.request);
         if (pointId) contexts.unshift(stageTextContext(state.viewingStep));
         if (contexts.length > 20)
           throw new Error("Too many reviewer contexts (maximum 20)");
@@ -674,15 +683,19 @@ export function useReviewerWorkflow(
         if (canceledRequests.current.has(requestId)) return;
         // The persisted attachment stores the page. Keep coordinates for
         // selections made in this window so a badge can also return to the line.
-        if (selectionContexts.some((context) => context.paperY !== undefined)) {
+        if (
+          attachedSelections.some((context) => context.paperY !== undefined)
+        ) {
           paperPositions.current.set(requestId, [
             ...(point ? [undefined] : []),
-            ...selectionContexts.map((context) => context.paperY),
+            ...attachedSelections.map((context) => context.paperY),
           ]);
         }
         setStageTextRemoved(false);
-        setReviewSelection(null);
-        setPinnedContexts([]);
+        if (!omitSelections) {
+          setReviewSelection(null);
+          setPinnedContexts([]);
+        }
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
           requestId,
           expectedReviewId: reviewId,
@@ -740,6 +753,8 @@ export function useReviewerWorkflow(
   );
   useEffect(() => {
     setStageTextRemoved(false);
+    // The first prompt may create a conversation without using its selections.
+    if (guided && running?.omitSelections && running.step === stage?.id) return;
     setReviewSelection(null);
     setPinnedContexts([]);
   }, [guided, workflow?.reviewId, stage?.id, activeConversation?.id]);

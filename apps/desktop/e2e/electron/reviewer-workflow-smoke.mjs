@@ -299,7 +299,7 @@ try {
       await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
       false,
     );
-    await displayChat("Expanded");
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
     await reviewer.screenshot({ path: path.join(output, "layout-guided.png") });
     await quit();
     console.log(
@@ -437,13 +437,8 @@ try {
       true,
     );
 
-    await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
-    assert.equal(await button("Check my draft").isDisabled(), true);
-    assert.equal(
-      await button("Check my draft").getAttribute("data-variant"),
-      "ghost",
-    );
-    assert.equal(await button("Suggest wording").count(), 0);
+    const summaryDrawer = reviewer.locator("[data-chat-drawer-panel]");
+    assert.equal(await summaryDrawer.count(), 0);
     await reviewer.evaluate(
       (reviewId) =>
         localStorage.setItem(
@@ -454,10 +449,7 @@ try {
     );
     await reviewer.reload();
     await stepVisible("summary");
-    await reviewer.locator('[data-chat-drawer-mode="nano"]').waitFor();
-    await reviewer.screenshot({
-      path: path.join(output, "summary-prompt-bar.png"),
-    });
+    assert.equal(await summaryDrawer.count(), 0);
     for (const label of ["PDF", "Review"]) {
       await button(`More ${label} view actions`).click();
       await reviewer
@@ -532,6 +524,14 @@ try {
         const floatingDrawer = panel
           .locator('[data-review-card="editor"]')
           .locator("[data-chat-drawer-panel]");
+        const floatingEditor = panel.getByRole("textbox", {
+          name: "Review point",
+          exact: true,
+        });
+        await floatingEditor.waitFor();
+        assert.equal(await floatingDrawer.count(), 0);
+        await floatingEditor.fill("Draft entered from the reviewer pop-out.");
+        await floatingDrawer.waitFor();
         assert.equal(
           await floatingDrawer.getAttribute("data-chat-drawer-mode"),
           "nano",
@@ -559,11 +559,6 @@ try {
             .isVisible(),
           true,
         );
-        const point = panel.getByRole("textbox", {
-          name: "Review point",
-          exact: true,
-        });
-        await point.fill("Draft entered from the reviewer pop-out.");
         await reviewer
           .getByRole("textbox", { name: "Review point", exact: true })
           .getByText("Draft entered from the reviewer pop-out.")
@@ -591,11 +586,19 @@ try {
       .locator("canvas[data-pdf-page-canvas][data-pdf-rendered-scale]")
       .first()
       .waitFor({ state: "visible", timeout: 30000 });
+    await summaryDrawer.waitFor();
     assert.equal(
-      await reviewer.locator("[data-chat-drawer-panel]").count(),
-      1,
-      "The prompt drawer remains visible while the reviewer writes",
+      await summaryDrawer.getAttribute("data-chat-drawer-mode"),
+      "nano",
     );
+    assert.equal(
+      await button("Check my draft").getAttribute("data-variant"),
+      "ghost",
+    );
+    assert.equal(await button("Suggest wording").count(), 0);
+    await reviewer.screenshot({
+      path: path.join(output, "summary-prompt-bar.png"),
+    });
     assert.equal(
       await fs.readFile(fixtureLog, "utf8"),
       "",
@@ -1011,7 +1014,7 @@ try {
 
     await openStage("strongPoints", "Strong Points");
     assert.equal((await state()).summary.phase, "completed");
-    assert.equal(await mode(), "nano");
+    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
     assert.equal(
       (await state()).steps.find((stage) => stage.id === "strongPoints")
         .conversations.length,

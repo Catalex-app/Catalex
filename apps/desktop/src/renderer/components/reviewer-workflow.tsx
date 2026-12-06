@@ -25,6 +25,11 @@ import {
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
 import {
+  afterDrawerMotion,
+  workspaceMotionEnabled,
+} from "./agent-chat/drawer-motion";
+import { AUTO_COMPILE_IDLE_MS } from "@/lib/workspace-compile";
+import {
   ChatMessages,
   toChatStreamMessage,
   type ControlledChatMessage,
@@ -472,7 +477,7 @@ export function ReviewerWorkflowPanel({
   const assessmentOnly = workflow?.viewingStep === "assessment";
   const drawerOpen = !promptOnly && drawerMode === "half";
   const [drawerInset, setDrawerInset] = useState(0);
-  const showDrawer = hasChat && !chatHidden && !setup;
+  const drawerAvailable = hasChat && !chatHidden && !setup;
   const [localDrawerHeight, setDrawerHeight] = useState<number>();
   const drawerHeight = chatDisplay ? chatDisplay.height : localDrawerHeight;
   const preferenceKey =
@@ -514,12 +519,51 @@ export function ReviewerWorkflowPanel({
       : proposal
         ? (point.proposedText ?? draft.text)
         : draft.text;
+  const hasText = Boolean(documentText.trim());
+  const documentKey = controller.documentKey;
+  const restingPhase = hasText ? "visible" : "hidden";
+  const [nano, setNano] = useState<{
+    key: string;
+    phase: "hidden" | "revealing" | "visible" | "exiting";
+  }>({ key: documentKey, phase: restingPhase });
+  const editorCard = useRef<HTMLDivElement>(null);
+  if (nano.key !== documentKey || !promptOnly || !drawerAvailable) {
+    if (nano.key !== documentKey || nano.phase !== restingPhase)
+      setNano({ key: documentKey, phase: restingPhase });
+  } else if (
+    !hasText &&
+    (nano.phase === "visible" || nano.phase === "revealing")
+  ) {
+    setNano({
+      ...nano,
+      phase: workspaceMotionEnabled() ? "exiting" : "hidden",
+    });
+  } else if (hasText && nano.phase === "exiting") {
+    setNano({ ...nano, phase: "hidden" });
+  }
+  useEffect(() => {
+    if (!drawerAvailable || !promptOnly) return;
+    if (nano.phase === "exiting" || nano.phase === "revealing")
+      return afterDrawerMotion(
+        editorCard.current?.querySelector("[data-chat-drawer-panel]"),
+        () => setNano({ ...nano, phase: restingPhase }),
+      );
+    if (nano.phase !== "hidden" || !hasText) return;
+    const timer = setTimeout(
+      () => setNano({ ...nano, phase: "revealing" }),
+      AUTO_COMPILE_IDLE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [drawerAvailable, promptOnly, nano, hasText, documentText, restingPhase]);
+  const showDrawer =
+    drawerAvailable && (!promptOnly || nano.phase !== "hidden");
   const ask = (operation: "critique" | "discuss", prompt?: LibraryPrompt) => {
     fail(controller, () =>
       controller.startAgent(operation, agent.selection, {
         promptText: prompt?.action === "rewrite" ? prompt.prompt : undefined,
         requestKind: prompt?.action ?? "typed",
         presetId: prompt?.id,
+        omitSelections: promptOnly,
       }),
     );
   };
@@ -972,7 +1016,7 @@ export function ReviewerWorkflowPanel({
                 />
               </ChatPromptShelf>
             ) : undefined,
-          contexts: contextBadges,
+          contexts: promptOnly ? undefined : contextBadges,
           isLiveContext,
           onRemoveContext: controller.removeContext,
           onActivateContext: activateComposerContext,
@@ -1065,6 +1109,7 @@ export function ReviewerWorkflowPanel({
     </WorkspacePanel>
   ) : isTextStep ? (
     <WorkspacePanel
+      ref={editorCard}
       expansion={expansion}
       className={cn(card, "relative")}
       data-review-card="editor"
@@ -1106,6 +1151,11 @@ export function ReviewerWorkflowPanel({
       {showDrawer && (
         <AgentChatDrawer
           {...drawerMotion}
+          inert={nano.phase === "exiting"}
+          isExiting={drawerMotion?.isExiting || nano.phase === "exiting"}
+          introRevealActive={
+            drawerMotion?.introRevealActive || nano.phase === "revealing"
+          }
           displayControl={
             <ChatDisplayControl
               mode={drawerMode}

@@ -445,6 +445,7 @@ export function ControlledChatComposer({
   useLayoutEffect(() => {
     if (focusKey) textarea.current?.focus();
   }, [focusKey]);
+  if (hideInput) return null;
   const submit = (
     <TooltipIconButton
       data-composer-submit
@@ -501,10 +502,6 @@ export function ControlledChatComposer({
       )}
     />
   ) : null;
-  if (hideInput)
-    return (
-      contextRow && <ChatComposerContainer>{contextRow}</ChatComposerContainer>
-    );
   return (
     <ChatComposerContainer>
       {promptBar}

@@ -23,7 +23,7 @@
 - In Reviewer, switch between the PDFs under review on the left. Open other files on the right in Artisan, with editable text and the same file viewers as Author. Paper, Split, and Review remember their setting per project.
 - In Reviewer, the workspace uses the full content width when the sidebar is hidden. Paper, Split, and Review slide to just before **Open In**. Double-click the Split divider to restore equal pane widths.
 - In Reviewer, find Home on the left and panel titles at each panel's start. Use **Open In** beside the sidebar toggle to open the project or the active Artisan writing file.
-- Switching between Duet and Artisan animates the right pane while the reading PDF keeps its zoom. Leaving Duet closes its chat drawer before the pane moves. Returning to Duet reveals the drawer and then the composer. Author uses the same entrance when switching from Artisan to Duet.
+- Switching between Duet and Artisan animates the right pane while the reading PDF keeps its zoom. Leaving Duet closes its chat drawer before the pane moves. Returning to Duet makes the drawer rise and fade in before the composer enters. Author uses the same entrance when switching from Artisan to Duet.
 - Suggested prompts appear with the chat drawer when switching modes in Author and Reviewer.
 - Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Duet requests the second-reader stance. Duet reply rules are built into the app.
 - Open paper passages from linked violet references in Reviewer replies in Duet. Click an inline number or its References badge to open the cited page and temporarily underline the passage.

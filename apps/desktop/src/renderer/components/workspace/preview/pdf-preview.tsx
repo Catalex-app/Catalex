@@ -19,6 +19,7 @@ import {
   captureCompileContext,
   captureAutomaticCompileContext,
   COMPILATION_STOP_EVENT,
+  AUTO_COMPILE_IDLE_MS,
   stopCompilation,
   compileWorkspace,
 } from "@/lib/workspace-compile";
@@ -2594,7 +2595,7 @@ export function PdfPreview({
         const shouldForce = forceNextAutoCompileRef.current;
         forceNextAutoCompileRef.current = false;
         if (isCurrentContext()) void handleCompile(shouldForce, true);
-      }, 800);
+      }, AUTO_COMPILE_IDLE_MS);
     },
     [handleCompile],
   );

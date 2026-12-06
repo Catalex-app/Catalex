@@ -81,6 +81,7 @@ const operations = new Map<
 >();
 const stopping = new Set<{ workspace: number }>();
 export const COMPILATION_STOP_EVENT = "catalex-compilation-stop";
+export const AUTO_COMPILE_IDLE_MS = 800;
 
 /** Scheduled work from before Stop must not restart the compiler. */
 export function captureAutomaticCompileContext() {

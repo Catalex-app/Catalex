@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
+import { MOVE_EASING } from "./motion";
 
-const MOVE_EASING = "cubic-bezier(.3,.7,.3,1)";
 const FADE_EASING = "cubic-bezier(.4,0,.6,1)";
 const RETURN_DURATION = 490;
 let activeTransition: ViewTransition | null = null;

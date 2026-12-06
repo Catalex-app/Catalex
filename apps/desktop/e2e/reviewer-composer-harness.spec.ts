@@ -858,6 +858,108 @@ function worker518Image(theme: string, name: string) {
   );
 }
 
+test("Guided nano waits for a pause in a new draft", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const stages = page.getByRole("navigation", { name: "Review steps" });
+  const stage = (name: string) =>
+    stages.getByRole("button", { name, exact: true });
+  const title = page.locator("[data-review-stage-title]");
+  const editor = page.getByRole("textbox", { name: "Review point" });
+  const nano = page.locator('[data-chat-drawer-mode="nano"]');
+  const prompt = nano.getByRole("button", { name: "Check my draft" });
+  const draft = "The appendix clarifies the evaluation.";
+
+  await stage("Other (Optional)").click();
+  await expect(title).toHaveText("Other (Optional)");
+  await expect(editor).toBeEditable();
+  await expect(nano).toHaveCount(0);
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 100));
+
+  await editor.fill("The appendix");
+  await expect(nano).toHaveCount(0);
+  await page.clock.runFor(400);
+  await editor.fill(draft);
+  await page.clock.runFor(400);
+  await expect(nano).toHaveCount(0);
+  await page.clock.runFor(400);
+  await expect(nano).toBeVisible();
+  await expect(nano).toHaveCSS("animation-name", "drawer-rise-reveal");
+  await expect(prompt).toBeEnabled();
+
+  await editor.fill("");
+  await expect(nano).toHaveCSS("animation-name", "workspace-drawer-tv-off");
+  await page.clock.runFor(220);
+  await expect(nano).toHaveCount(0);
+
+  await editor.fill(draft);
+  await stage("Summary").click();
+  await expect(title).toHaveText("Summary");
+  await stage("Other (Optional)").click();
+  await expect(title).toHaveText("Other (Optional)");
+  await expect(editor).toHaveText(draft);
+  await expect(nano).toBeVisible();
+  await expect(nano).toHaveCSS("animation-name", "none");
+  await expect(prompt).toBeEnabled();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await editor.fill("");
+  await expect(nano).toHaveCount(0);
+  await editor.fill(draft);
+  await expect(nano).toHaveCount(0);
+  await page.clock.runFor(800);
+  await expect(nano).toBeVisible();
+  await expect(nano).toHaveCSS("animation-name", "none");
+});
+
+test("Guided nano sends only the full draft and preserves selections for chat", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace");
+  const editor = page.getByRole("textbox", { name: "Review point" });
+  const nano = page.locator('[data-chat-drawer-mode="nano"]');
+  const prompt = nano.getByRole("button", { name: "Check my draft" });
+  await editor.fill("The paper assesses document analysis across datasets.");
+  await expect(prompt).toBeEnabled();
+  const nanoHeight = () => nano.evaluate((element) => element.offsetHeight);
+  const height = await nanoHeight();
+  const expectBareNano = async () => {
+    await expect(nano.locator("[data-context-row-shell]")).toHaveCount(0);
+    expect(await nanoHeight()).toBe(height);
+  };
+
+  await page.getByTestId("pdf-scroll-container").focus();
+  await selectReviewerPdfExcerpt(page);
+  await expectBareNano();
+  const toolbar = page.locator("[data-selection-toolbar]");
+  await toolbar.getByRole("button", { name: "Send to chat" }).click();
+  await expect(toolbar).toBeHidden();
+  await expectBareNano();
+  await selectReviewRange(editor, 0, "The paper".length);
+  await expectBareNano();
+
+  await prompt.click();
+  await expect(
+    page.getByRole("textbox", { name: "Review message" }),
+  ).toBeEnabled();
+  const exchange = await page.evaluate(() =>
+    window
+      .__reviewerHarness!.inspect()
+      .workflow.events.findLast((event) => event.kind === "agentExchange"),
+  );
+  expect(exchange?.detail).toMatchObject({
+    contexts: [{ kind: "reviewText", label: "@Summary", file: "summary" }],
+  });
+  const composer = page.locator("[data-chat-composer-surface]");
+  await expect(
+    composer.getByRole("button", { name: /^Show selection @Summary:/ }),
+  ).toBeVisible();
+  await expect(
+    composer.getByRole("button", { name: /Show selection PDF.*paper\.pdf/ }),
+  ).toBeVisible();
+});
+
 for (const theme of ["light", "dark"]) {
   test(`Guided nano hands off to Half and keeps Files in Freeform in ${theme}`, async ({
     page,
@@ -902,9 +1004,14 @@ for (const theme of ["light", "dark"]) {
     await expect(
       page.getByTestId("pdf-scroll-container").locator("canvas").first(),
     ).toBeVisible();
-    await expect(prompt).toBeDisabled();
+    await expect(drawer).toHaveCount(0);
+    await capture("nano-empty");
+    await page
+      .getByRole("textbox", { name: "Review point" })
+      .fill(
+        "The paper evaluates a document analysis method across several datasets.",
+      );
     await expect(prompt).toHaveAttribute("data-variant", "ghost");
-    await expect(prompt).toHaveCSS("opacity", "0.5");
     await expect(promptGroup).not.toHaveCSS(
       "background-color",
       "rgba(0, 0, 0, 0)",
@@ -912,19 +1019,6 @@ for (const theme of ["light", "dark"]) {
     await expect(promptGroup).toHaveCSS("border-top-width", "1px");
     await expect(promptGroup).toHaveCSS("box-shadow", "none");
     const nanoSurface = await promptSurface();
-    await prompt.hover();
-    await expect(page.getByRole("tooltip")).toHaveText(
-      "Write your summary first",
-    );
-    await capture("nano-empty");
-    await page.mouse.move(5, 5);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("tooltip")).toBeHidden();
-    await page
-      .getByRole("textbox", { name: "Review point" })
-      .fill(
-        "The paper evaluates a document analysis method across several datasets.",
-      );
     for (const [size, width, height] of [
       ["wide", 1440, 900],
       ["narrow", 800, 660],
@@ -1378,6 +1472,28 @@ async function selectReviewRange(editor: Locator, from: number, to: number) {
     },
     { from, to },
   );
+}
+
+async function selectReviewerPdfExcerpt(page: Page) {
+  const excerpt = page
+    .locator(".mupdf-text-layer text")
+    .filter({ hasText: "Your abstract here." })
+    .first();
+  await expect(excerpt).toBeVisible();
+  await excerpt.evaluate((element) => {
+    const node = element.firstChild!;
+    const offset = node.textContent!.indexOf("Your");
+    window
+      .getSelection()!
+      .setBaseAndExtent(
+        node,
+        offset,
+        node,
+        offset + "Your abstract here.".length,
+      );
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  return excerpt;
 }
 
 const stageStatus = (page: Page) => page.locator("[data-review-stage-status]");
@@ -2552,6 +2668,15 @@ for (const theme of ["light", "dark"]) {
     await expect(
       drawer.getByRole("button", { name: "Show file @Weak Points" }),
     ).toHaveCount(0);
+    const check = drawer.getByRole("button", {
+      name: "Check my draft",
+      exact: true,
+    });
+    await expect(check).toBeEnabled();
+    await captureGuidedContext(page, theme, "nano");
+    await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(200));
+    await check.click();
+    await expect(input).toBeEnabled();
     await selectReviewRange(editor, 0, firstTwoLines.length);
     const selectionName = "Show selection @Weak Points:1:1-2:19";
     const live = drawer.getByRole("button", { name: selectionName });
@@ -2559,11 +2684,8 @@ for (const theme of ["light", "dark"]) {
     await live.getByRole("button", { name: "Pin selection" }).click();
     await selectReviewRange(editor, firstTwoLines.length, firstTwoLines.length);
     await expect(live).toHaveAttribute("data-selection-pinned", "true");
-    await captureGuidedContext(page, theme, "nano");
-    await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(200));
-    await drawer
-      .getByRole("button", { name: "Check my draft", exact: true })
-      .click();
+    await input.fill("Can you clarify these points?");
+    await input.press("Enter");
     const sent = messages.getByRole("button", { name: selectionName });
     await expect(sent).toBeVisible();
     await expect(
@@ -2612,24 +2734,7 @@ for (const theme of ["light", "dark"]) {
     await addReviewedPdf(page, "supplement.pdf");
     await viewReviewedPdf(page, "supplement.pdf");
     await expect(viewedFile).toContainText("supplement.pdf");
-    const excerpt = page
-      .locator(".mupdf-text-layer text")
-      .filter({ hasText: "Your abstract here." })
-      .first();
-    await expect(excerpt).toBeVisible();
-    await excerpt.evaluate((element) => {
-      const node = element.firstChild!;
-      const offset = node.textContent!.indexOf("Your");
-      window
-        .getSelection()!
-        .setBaseAndExtent(
-          node,
-          offset,
-          node,
-          offset + "Your abstract here.".length,
-        );
-      element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    });
+    const excerpt = await selectReviewerPdfExcerpt(page);
     const toolbar = page.locator("[data-selection-toolbar]");
     await expect(
       toolbar.getByRole("button", { name: "Comment", exact: true }),
@@ -3075,7 +3180,7 @@ for (const theme of ["light", "dark"]) {
     const weakPointsRow = row("Weak Points");
     const editorLines = editor.locator(".cm-line");
     await expect(editor).toHaveCount(1);
-    await expect(button("Check my draft")).toBeDisabled();
+    await expect(button("Check my draft")).toHaveCount(0);
     await expect(button("Split")).toHaveCount(0);
     await expect(editor.locator(".cm-placeholder")).toHaveText(
       "What should be improved or clarified? One point per line or paragraph.",
@@ -3251,17 +3356,14 @@ for (const theme of ["light", "dark"]) {
       page.evaluate(() => window.__reviewerHarness!.inspect());
 
     const check = button("Check my draft");
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+    await expect(editor).toBeEditable();
+    await expect(drawer).toHaveCount(0);
     await expect(input).toHaveCount(0);
     await expect(rewrite).toHaveCount(0);
     const summary =
       "The paper presents and evaluates a document analysis method.";
-    await expect(check).toBeDisabled();
-    await check.hover();
-    await expect(page.getByRole("tooltip")).toHaveText(
-      "Write your summary first",
-    );
     await editor.fill(summary);
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
     await check.click();
     const checkReply =
       "The point is clear. Consider making the reasoning more specific.";
@@ -3273,17 +3375,17 @@ for (const theme of ["light", "dark"]) {
     await button("Show prompt cards").click();
     await expect(rewrite).toBeEnabled();
     await row("Strong Points").click();
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+    await expect(page.locator("[data-review-stage-title]")).toHaveText(
+      "Strong Points",
+    );
+    await expect(drawer).toHaveCount(0);
     await expect(input).toHaveCount(0);
     await expect(rewrite).toHaveCount(0);
-    await expect(check).toBeDisabled();
-    await check.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("Write your text first");
-    await snapshot("strong-points-nano");
-
     const strength = "The evaluation uses several datasets.";
     await editor.fill(strength);
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
     await expect(check).toBeEnabled();
+    await snapshot("strong-points-nano");
     await check.click();
     await expect(input).toBeEnabled();
     await expect(input).toHaveAttribute(
@@ -3986,11 +4088,14 @@ for (const theme of ["light", "dark"]) {
       return gap;
     };
 
-    const wideGap = await checkNano();
+    await expect(editor).toBeEditable();
+    await expect(drawer).toHaveCount(0);
     await editor.fill(
       "The paper presents and evaluates a document analysis method.",
     );
     await expect(prompt).toBeEnabled();
+    await expect(drawer).toHaveCSS("animation-name", "none");
+    const wideGap = await checkNano();
     await expect(modelLabel).toBeVisible();
     await capture("guided-nano");
 

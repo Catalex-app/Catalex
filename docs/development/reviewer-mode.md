@@ -227,12 +227,13 @@ editable and PDFs, images, and binary files use the Author viewers. Each
 panel title follows its pane through Paper, Split, and Review. Open **Review
 rounds** from the Guided sidebar.
 
-Guided and Freeform use separate write panels. Leaving Guided closes its
-drawer before the shared pane animation. Entering Guided reveals the drawer
-once its pane settles, then the composer enters. Author uses the same drawer entrance and
-waits for its anchor to settle when switching from Artisan to Duet. The sidebar
-changes at the mode commit. The reading pane and PDF zoom stay fixed in Split
-across the switch. Paper view and reduced motion commit immediately.
+Duet and Artisan use separate write panels. Leaving Duet closes its drawer
+before the shared pane animation. When Duet’s pane settles, the drawer rises
+40 px and fades in over 280 ms, then the composer enters. Author uses the same
+drawer entrance and waits for its anchor to settle when switching from Artisan
+to Duet. The sidebar changes at the mode commit. The reading pane and PDF zoom
+stay fixed in Split across the switch. Paper view and reduced motion commit
+immediately.
 
 Guided and Freeform share the Author PDF selection toolbar, highlight layer,
 comment cards, summary, filters and navigation. Choose one of the six colors and

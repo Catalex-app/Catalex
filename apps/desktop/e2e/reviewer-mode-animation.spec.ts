@@ -19,7 +19,14 @@ async function openReviewer(page: Page, demo = false) {
     "aria-selected",
     "true",
   );
-  await expect(page.locator("[data-chat-drawer-panel]")).toBeVisible();
+  if (!demo) {
+    await page
+      .getByRole("textbox", { name: "Review point" })
+      .fill("The paper evaluates a document analysis method.");
+  }
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveCSS("opacity", "1");
 }
 
 async function selectSupportingFile(page: Page) {
@@ -303,18 +310,18 @@ async function sampleSwitch(
       const outgoingDrawer = workspace.querySelector(drawerSelector);
       let revealStarted = false;
       let revealOpacity: unknown[] = [];
-      const drawerFade = (drawer: Element | null) =>
+      const drawerReveal = (drawer: Element | null) =>
         drawer
           ?.getAnimations()
           .find(
             (animation) =>
               animation instanceof CSSAnimation &&
-              animation.animationName === "drawer-opacity-reveal",
+              animation.animationName === "drawer-rise-reveal",
           );
       // A throttled frame callback can miss the middle of the fade.
       const revealObserver = new MutationObserver(() => {
         if (workspace.dataset.reviewerModeTransition !== "reveal") return;
-        const effect = drawerFade(
+        const effect = drawerReveal(
           workspace.querySelector(drawerSelector),
         )?.effect;
         if (effect instanceof KeyframeEffect) {
@@ -340,7 +347,7 @@ async function sampleSwitch(
       const events: string[] = [];
       const recordReveal = (event: AnimationEvent) => {
         if (
-          event.animationName === "drawer-opacity-reveal" &&
+          event.animationName === "drawer-rise-reveal" &&
           event.target instanceof Element &&
           event.target.matches("[data-chat-drawer-panel]")
         ) {
@@ -373,9 +380,9 @@ async function sampleSwitch(
         const paper = rect("file");
         const phase = workspace.dataset.reviewerModeTransition!;
         const selected = option(mode).getAttribute("aria-selected") === "true";
-        const fade = drawerFade(drawer);
+        const rise = drawerReveal(drawer);
         revealStarted ||= Boolean(
-          fade && !fade.pending && fade.startTime !== null,
+          rise && !rise.pending && rise.startTime !== null,
         );
         // The source drawer still paints during its TV-off exit.
         const preparing = Boolean(
@@ -403,7 +410,7 @@ async function sampleSwitch(
           revealOpacity,
           drawerVisibility: style?.visibility,
           drawerOpacity: Number(style?.opacity),
-          drawerStationary: new DOMMatrixReadOnly(style?.transform).isIdentity,
+          drawerY: new DOMMatrixReadOnly(style?.transform).m42,
           drawerLeft: drawerBounds?.left,
           drawerTop: drawerBounds?.top,
           events: [...events],
@@ -461,7 +468,7 @@ function assertOutgoingEditor(frames: Frames) {
   expect(frames.at(-1)!.editorContent).toBe(false);
 }
 
-function assertFade(frames: Frames, direction: "editor" | "guided") {
+function assertRise(frames: Frames, direction: "editor" | "guided") {
   expect(
     frames.some(({ preparing }) => preparing),
     "sampled drawer preparation frames",
@@ -471,31 +478,31 @@ function assertFade(frames: Frames, direction: "editor" | "guided") {
       frames.flatMap(({ preRevealPaint }) =>
         preRevealPaint ? [preRevealPaint] : [],
       ),
-      `incoming ${direction} drawer paint before the fade`,
+      `incoming ${direction} drawer paint before the rise`,
     )
     .toEqual([]);
   const revealFrames = frames.filter(({ phase }) => phase === "reveal");
   const settled = frames.at(-1)!;
   expect(settled.revealOpacity).toEqual(["0", "1"]);
   expect(settled.events).toEqual(["animationend", "composer-start"]);
+  expect(settled.drawerY).toBe(0);
   expect(settled.drawerOpacity).toBe(1);
-  for (const frame of frames.filter(({ selected }) => selected)) {
-    expect(frame.drawerStationary).toBe(true);
-  }
   for (const frame of revealFrames) {
-    expect(frame.drawerAnimation).toBe("drawer-opacity-reveal");
+    expect(frame.drawerAnimation).toBe("drawer-rise-reveal");
     expect(frame.composerPhase).toBe("drawer_enter_prep");
-    // The drawer wrapper can still have its animated width before the fade paints.
+    // The drawer wrapper can still have its animated width before the reveal paints.
     if (frame.drawerOpacity === 0) continue;
     expect(Math.abs(frame.drawerLeft! - settled.drawerLeft!)).toBeLessThan(1);
-    expect(Math.abs(frame.drawerTop! - settled.drawerTop!)).toBeLessThan(1);
+    expect(
+      Math.abs(frame.drawerTop! - frame.drawerY - settled.drawerTop!),
+    ).toBeLessThan(1);
   }
 }
 
 function assertHandoff(frames: Frames, direction: "editor" | "guided") {
   const source = direction === "editor" ? "guided" : "editor";
   if (direction === "guided") {
-    assertFade(frames, direction);
+    assertRise(frames, direction);
     assertOutgoingEditor(frames);
   }
   const phases = [...new Set(frames.map(({ phase }) => phase))];
@@ -524,7 +531,11 @@ function assertHandoff(frames: Frames, direction: "editor" | "guided") {
   } else {
     expect(
       frames.some(
-        ({ phase, drawerOpacity }) => phase === "reveal" && drawerOpacity > 0,
+        ({ phase, drawerOpacity, drawerY }) =>
+          phase === "reveal" &&
+          drawerOpacity > 0 &&
+          drawerOpacity < 1 &&
+          drawerY > 0,
       ),
     ).toBe(true);
     expect(
@@ -656,7 +667,7 @@ test("Split closes Guided chat on entry to Freeform and restores it on return", 
   );
 });
 
-test("Split keeps the incoming Guided drawer hidden before fading at 4x CPU throttle", async ({
+test("Split keeps the incoming Duet drawer hidden before rising at 4x CPU throttle", async ({
   page,
 }) => {
   await openReviewer(page);
@@ -666,7 +677,7 @@ test("Split keeps the incoming Guided drawer hidden before fading at 4x CPU thro
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     const freeform = await sampleSwitch(page, "freeform");
     expect(freeform.at(-1)!.drawerLeft).toBeUndefined();
-    assertFade(await sampleSwitch(page, "guided"), "guided");
+    assertRise(await sampleSwitch(page, "guided"), "guided");
   } finally {
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
     await cdp.detach();
@@ -773,8 +784,8 @@ test("Paper and reduced motion commit without animating", async ({ page }) => {
   expect(frames.every(({ phase }) => phase === "idle")).toBe(true);
   expect(
     frames.every(
-      ({ drawerStationary, composerY, events }) =>
-        drawerStationary && composerY === 0 && events.length === 0,
+      ({ drawerY, composerY, events }) =>
+        drawerY === 0 && composerY === 0 && events.length === 0,
     ),
   ).toBe(true);
   expect(frames.at(-1)!.guided).toBeGreaterThan(1);
