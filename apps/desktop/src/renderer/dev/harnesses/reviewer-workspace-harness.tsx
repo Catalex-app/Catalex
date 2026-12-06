@@ -97,6 +97,8 @@ export function ReviewerWorkspaceHarness() {
     const harness = browserHarness()!;
     const previousInvoke = harness.invoke;
     const query = new URLSearchParams(window.location.search);
+    const choosing = query.has("choose");
+    const pdfCount = choosing ? query.get("pdfs") : null;
     const demo = query.get("demo") === "all";
     const fixture = createReviewerWorkflowFixture({ demo });
     window.__reviewerHarness = fixture;
@@ -119,7 +121,7 @@ export function ReviewerWorkspaceHarness() {
       },
       reviewFiles: {
         revision: 0,
-        paths: query.has("choose") ? [] : ["paper.pdf", ...many],
+        paths: choosing ? [] : ["paper.pdf", ...many],
       },
     };
     const rounds = createReviewerRoundsFixture(project, fixture, demo);
@@ -161,13 +163,13 @@ export function ReviewerWorkspaceHarness() {
       ? [...textFiles.keys()]
       : ["notes.md", "appendix.md", "paper.pdf"];
     const projectFiles = [
-      "paper.pdf",
-      "supplement.pdf",
-      "proofs.pdf",
+      ...(pdfCount === "none" ? [] : ["paper.pdf"]),
+      ...(pdfCount === "one" || pdfCount === "none"
+        ? []
+        : ["supplement.pdf", "proofs.pdf", ...many]),
       "notes.md",
       "appendix.md",
       ...(textConflict ? ["review-draft.md"] : []),
-      ...many,
     ];
     let conflicts: ConflictFile[] =
       git === "conflict" || git === "external"
@@ -348,7 +350,10 @@ export function ReviewerWorkspaceHarness() {
           return Array.from(new TextEncoder().encode(content));
       }
       if (
-        (git === "conflict" || git === "external" || textConflict) &&
+        (choosing ||
+          git === "conflict" ||
+          git === "external" ||
+          textConflict) &&
         command === "plugin:fs|read_dir" &&
         gitArgs.path === PROJECT_ROOT
       )
@@ -360,6 +365,13 @@ export function ReviewerWorkspaceHarness() {
             isDirectory: false,
             isSymlink: false,
           }));
+      if (pdfCount === "none" && command === "plugin:dialog|open")
+        return ["/tmp/imported.pdf"];
+      if (pdfCount === "none" && command === "plugin:fs|copy_file") {
+        const { toPath } = args as { toPath: string };
+        projectFiles.push(toPath.slice(PROJECT_ROOT.length + 1));
+        return;
+      }
       if (git && command === "git_head_file_content")
         return { repo_found: true, head_content: "# Earlier notes\n" };
       if (command === "git_panel_pull_status")
@@ -445,6 +457,7 @@ export function ReviewerWorkspaceHarness() {
       }
       if (command === "plugin:fs|exists") {
         const { path } = args as { path: string };
+        if (path === PROJECT_ROOT) return true;
         if (path.startsWith(`${PROJECT_ROOT}/`))
           return useDocumentStore
             .getState()
@@ -484,8 +497,8 @@ export function ReviewerWorkspaceHarness() {
         };
       }),
       folders: [],
-      activeFileId: "paper.pdf",
-      openFileIds: ["paper.pdf"],
+      activeFileId: projectFiles[0],
+      openFileIds: [projectFiles[0]],
       initialized: true,
     });
     setReady(true);

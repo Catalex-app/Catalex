@@ -1,4 +1,11 @@
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+  type ReactNode,
+} from "react";
 import {
   DndContext,
   PointerSensor,
@@ -17,6 +24,7 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   FilesIcon,
   GripVerticalIcon,
+  PlusIcon,
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
@@ -33,7 +41,11 @@ import {
 } from "@/components/ui/dialog";
 import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
 import { SearchablePicker } from "@/components/ui/searchable-picker";
+import { open as openFilePicker } from "@/lib/desktop/dialog";
+import { isNativeDropPointInsideElement } from "@/lib/desktop/native-drop";
+import { getCurrentWebview } from "@/lib/desktop/webview";
 import { cn } from "@/lib/utils";
+import { useDocumentStore } from "@/stores/document-store";
 
 const boxClass =
   "h-9 overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted";
@@ -142,35 +154,75 @@ function ReviewFileRow({
   );
 }
 
-/**
- * Shown when a review has no files yet and from the Guided file list.
- */
-export function ReviewFilesDialog({
-  fileRefresh: { refreshing, refresh },
-  open,
-  pdfs,
-  selected,
-  onSave,
-  onClose,
-}: {
+type ReviewFilesFormProps = {
   fileRefresh: ReturnType<typeof useSidebarFileRefresh>;
-  open: boolean;
   /** Project-relative paths of the PDFs in the project. */
   pdfs: readonly string[];
   /** The saved files under review; one may no longer exist. */
   selected: readonly string[];
   /** Rejects with the reason when the files cannot be saved. */
   onSave: (files: string[]) => Promise<void>;
+};
+
+export function ReviewFilesDialog({
+  open,
+  onClose,
+  ...props
+}: ReviewFilesFormProps & {
+  open: boolean;
   onClose: () => void;
 }) {
-  const [order, setOrder] = useState<string[]>([]);
+  return (
+    <ReviewFilesForm {...props} open={open} onClose={onClose}>
+      {(form, busy) => (
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!next && !busy) onClose();
+          }}
+        >
+          <DialogContent
+            className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]"
+            data-testid="review-files-dialog"
+            aria-describedby={undefined}
+          >
+            {form}
+          </DialogContent>
+        </Dialog>
+      )}
+    </ReviewFilesForm>
+  );
+}
+
+export function ReviewFilesForm({
+  fileRefresh: { refreshing, refresh },
+  open = true,
+  pdfs,
+  selected,
+  onSave,
+  onClose,
+  children,
+}: ReviewFilesFormProps & {
+  open?: boolean;
+  onClose?: () => void;
+  children?: (form: ReactNode, busy: boolean) => ReactNode;
+}) {
+  const [draftOrder, setOrder] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importing, startImport] = useTransition();
+  const [prefill, setPrefill] = useState(true);
+  const dropTarget = useRef<HTMLDivElement>(null);
+  const inline = !onClose;
+  const order = inline
+    ? draftOrder.filter((path) => pdfs.includes(path))
+    : draftOrder;
+  const empty = !pdfs.length && !order.length;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
   );
 
-  // Start from the saved files each time the popup opens. A project with a
+  // Start from the saved files when the form opens. A project with a
   // single PDF has only one possible first choice.
   // File lists refresh while open; the unsaved order must survive that.
   useEffect(() => {
@@ -182,6 +234,49 @@ export function ReviewFilesDialog({
     setBusy(false);
     setError(null);
   }, [open]);
+
+  const singlePdf = inline && pdfs.length === 1 ? pdfs[0] : undefined;
+  useEffect(() => {
+    if (prefill && singlePdf)
+      setOrder((current) =>
+        current.includes(singlePdf) ? current : [singlePdf],
+      );
+  }, [prefill, singlePdf]);
+
+  const importPdfs = useCallback(
+    (pick: () => string[] | Promise<string[] | null>) =>
+      startImport(async () => {
+        setError(null);
+        try {
+          const { projectRoot } = useDocumentStore.getState();
+          const paths = (await pick())?.filter((path) => /\.pdf$/i.test(path));
+          const documents = useDocumentStore.getState();
+          if (!paths?.length || documents.projectRoot !== projectRoot) return;
+          const imported = await documents.importFiles(paths);
+          setOrder((current) => [...new Set([...current, ...imported])]);
+        } catch (failure) {
+          setError(
+            failure instanceof Error ? failure.message : String(failure),
+          );
+        }
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (!inline || !empty || importing) return;
+    const unlisten = getCurrentWebview()
+      .onDragDropEvent(({ payload }) => {
+        if (
+          payload.type === "drop" &&
+          isNativeDropPointInsideElement(payload.position, dropTarget.current)
+        )
+          importPdfs(() => payload.paths);
+      })
+      .catch(() => undefined);
+    return () => {
+      void unlisten.then((stop) => stop?.());
+    };
+  }, [inline, empty, importing, importPdfs]);
 
   const [query, setQuery] = useState("");
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -208,8 +303,8 @@ export function ReviewFilesDialog({
     });
 
   const save = async () => {
-    if (busy || !order.length) return;
-    if (unchanged) {
+    if (busy || importing || !order.length) return;
+    if (onClose && unchanged) {
       onClose();
       return;
     }
@@ -217,7 +312,7 @@ export function ReviewFilesDialog({
     setError(null);
     try {
       await onSave(order);
-      onClose();
+      onClose?.();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -225,104 +320,135 @@ export function ReviewFilesDialog({
     }
   };
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && !busy) onClose();
-      }}
-    >
-      <DialogContent
-        className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]"
-        data-testid="review-files-dialog"
-        aria-describedby={undefined}
-      >
-        <DialogHeader className="space-y-3">
-          <DialogIconHeader closeDisabled={busy}>
-            <FilesIcon />
-          </DialogIconHeader>
+  const form = (
+    <>
+      <DialogHeader className={cn("space-y-3", inline && "text-left")}>
+        <DialogIconHeader closeDisabled={busy} showCloseButton={!inline}>
+          <FilesIcon />
+        </DialogIconHeader>
+        {inline ? (
+          <h1 className="font-semibold text-lg leading-none">
+            Files to Review
+          </h1>
+        ) : (
           <DialogTitle>Files to Review</DialogTitle>
-        </DialogHeader>
+        )}
+      </DialogHeader>
 
-        {/* Without min-w-0 a long file name widens the popup. */}
-        <div className="app-scrollbar -m-1 min-h-0 min-w-0 space-y-2 overflow-y-auto p-1">
-          {pdfs.length || order.length ? (
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
-              modifiers={[restrictToVerticalAxis]}
-              onDragEnd={({ active, over }) => {
-                if (over && active.id !== over.id)
-                  setOrder((current) =>
-                    arrayMove(
-                      current,
-                      current.indexOf(String(active.id)),
-                      current.indexOf(String(over.id)),
-                    ),
-                  );
-              }}
-            >
-              <SortableContext
-                items={order}
-                strategy={verticalListSortingStrategy}
-              >
-                {order.length ? (
-                  <ol aria-label="Files to review" className="space-y-2">
-                    {order.map((path) => (
-                      <ReviewFileRow
-                        key={path}
-                        path={path}
-                        missing={!pdfs.includes(path)}
-                        disabled={busy}
-                        onStep={(direction) => step(path, direction)}
-                        onRemove={() =>
-                          setOrder((current) =>
-                            current.filter((item) => item !== path),
-                          )
-                        }
-                      />
-                    ))}
-                  </ol>
-                ) : null}
-              </SortableContext>
-              {addable.length ? (
-                <SearchablePicker
-                  label="Add file"
-                  placeholder="Add file"
-                  inputClassName={cn(boxClass, "[&+button]:inset-y-1")}
-                  query={query}
-                  onQueryChange={setQuery}
-                  options={options}
-                  disabled={busy}
-                  onSelect={(path) => {
-                    setOrder((current) => [...current, path]);
-                    setQuery("");
-                  }}
-                />
-              ) : null}
-            </DndContext>
-          ) : (
-            <p className="text-muted-foreground text-sm">
-              No PDF files in this project.
-            </p>
-          )}
-          {error ? (
-            <p className="text-destructive text-xs" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </div>
-
-        <DialogFooter className="grid grid-cols-[1fr_auto] items-center justify-items-end min-[320px]:grid-cols-[1fr_auto_auto]">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="col-span-2 justify-self-start text-muted-foreground min-[320px]:col-span-1 motion-safe:disabled:[&_svg]:animate-spin"
-            disabled={refreshing}
-            onClick={refresh}
+      {/* Without min-w-0 a long file name widens the popup. */}
+      <div className="app-scrollbar -m-1 min-h-0 min-w-0 space-y-2 overflow-y-auto p-1">
+        {!empty ? (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            modifiers={[restrictToVerticalAxis]}
+            onDragEnd={({ active, over }) => {
+              if (over && active.id !== over.id)
+                setOrder((current) =>
+                  arrayMove(
+                    current,
+                    current.indexOf(String(active.id)),
+                    current.indexOf(String(over.id)),
+                  ),
+                );
+            }}
           >
-            <RefreshCwIcon aria-hidden="true" /> Refresh
-          </Button>
+            <SortableContext
+              items={order}
+              strategy={verticalListSortingStrategy}
+            >
+              {order.length ? (
+                <ol aria-label="Files to review" className="space-y-2">
+                  {order.map((path) => (
+                    <ReviewFileRow
+                      key={path}
+                      path={path}
+                      missing={!pdfs.includes(path)}
+                      disabled={busy}
+                      onStep={(direction) => step(path, direction)}
+                      onRemove={() => {
+                        if (inline) setPrefill(false);
+                        setOrder((current) =>
+                          current.filter((item) => item !== path),
+                        );
+                      }}
+                    />
+                  ))}
+                </ol>
+              ) : null}
+            </SortableContext>
+            {addable.length ? (
+              <SearchablePicker
+                label="Add file"
+                placeholder="Add file"
+                inputClassName={cn(boxClass, "[&+button]:inset-y-1")}
+                query={query}
+                onQueryChange={setQuery}
+                options={options}
+                disabled={busy}
+                onSelect={(path) => {
+                  setOrder((current) => [...current, path]);
+                  setQuery("");
+                }}
+              />
+            ) : null}
+          </DndContext>
+        ) : inline ? (
+          <div
+            ref={dropTarget}
+            className="grid justify-items-center gap-2 rounded-xl border border-border/70 border-dashed p-4 text-center text-muted-foreground text-sm"
+          >
+            <PdfFileIcon aria-hidden="true" className="size-4" />
+            <p>No PDF in this project yet</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={importing}
+              onClick={() =>
+                importPdfs(() =>
+                  openFilePicker({
+                    multiple: true,
+                    filters: [{ name: "PDF", extensions: ["pdf"] }],
+                  }),
+                )
+              }
+            >
+              <PlusIcon aria-hidden="true" /> Add PDF
+            </Button>
+            <p>or drag and drop</p>
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">
+            No PDF files in this project.
+          </p>
+        )}
+        {error ? (
+          <p className="text-destructive text-xs" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
+
+      <DialogFooter
+        className={cn(
+          "grid grid-cols-[1fr_auto] items-center justify-items-end",
+          !inline && "min-[320px]:grid-cols-[1fr_auto_auto]",
+        )}
+      >
+        <Button
+          size="sm"
+          variant="ghost"
+          className={cn(
+            "justify-self-start text-muted-foreground motion-safe:disabled:[&_svg]:animate-spin",
+            !inline && "col-span-2 min-[320px]:col-span-1",
+          )}
+          disabled={refreshing}
+          onClick={refresh}
+        >
+          <RefreshCwIcon aria-hidden="true" /> Refresh
+        </Button>
+        {onClose && (
           <Button
             type="button"
             variant="outline"
@@ -332,16 +458,17 @@ export function ReviewFilesDialog({
           >
             Cancel
           </Button>
-          <Button
-            type="button"
-            className="rounded-lg"
-            disabled={busy || !order.length}
-            onClick={() => void save()}
-          >
-            {busy ? "Saving..." : "Save"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        )}
+        <Button
+          type="button"
+          className="rounded-lg"
+          disabled={busy || importing || !order.length}
+          onClick={() => void save()}
+        >
+          {busy ? "Saving..." : inline ? "Start Review" : "Save"}
+        </Button>
+      </DialogFooter>
+    </>
   );
+  return children ? children(form, busy) : form;
 }

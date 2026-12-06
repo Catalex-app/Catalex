@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const shots = "../../output/playwright/review-files";
 
@@ -13,8 +13,8 @@ function dialogOf(page: Page) {
 }
 
 /** The files under review in order: the main paper, then the others. */
-function reviewFiles(page: Page) {
-  return dialogOf(page)
+function reviewFiles(form: Page | Locator) {
+  return form
     .locator("[data-review-file]")
     .evaluateAll((rows) =>
       rows.map((row) => row.getAttribute("data-review-file")),
@@ -22,8 +22,8 @@ function reviewFiles(page: Page) {
 }
 
 /** The file carrying the Main tag. */
-function mainFile(page: Page) {
-  return dialogOf(page)
+function mainFile(form: Page | Locator) {
+  return form
     .locator("[data-review-file]")
     .filter({ hasText: "Main" })
     .evaluateAll((rows) =>
@@ -32,18 +32,35 @@ function mainFile(page: Page) {
 }
 
 async function add(page: Page, file: string) {
-  await dialogOf(page).getByRole("combobox", { name: "Add file" }).click();
+  await page.getByRole("combobox", { name: "Add file" }).click();
   await page.getByRole("option", { name: file }).click();
 }
 
-test("a new review adds and orders its files in one popup", async ({
+test("a new review adds and orders its files on the workspace page", async ({
   page,
 }) => {
   await open(page, "&choose");
   const dialog = dialogOf(page);
-  await expect(dialog).toBeVisible();
-  const save = dialog.getByRole("button", { name: "Save" });
-  await expect(save).toBeDisabled();
+  const heading = page.getByRole("heading", { name: "Files to Review" });
+  const start = page.getByRole("button", { name: "Start Review" });
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+  const toggle = page.getByRole("button", {
+    name: /^(Show|Hide) right sidebar$/,
+  });
+  const switcher = page.getByRole("combobox", { name: "Viewed file" });
+  await expect(heading).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(sidebar).toBeHidden();
+  await expect(toggle).toHaveCount(0);
+  await expect(switcher).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Close project" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /^(Cancel|Close)$/ }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  await expect(start).toBeDisabled();
   await page.screenshot({ path: `${shots}/first-open.png` });
 
   // Files join at the end in the order they are added; nothing else moves.
@@ -52,12 +69,12 @@ test("a new review adds and orders its files in one popup", async ({
   await page.screenshot({ path: `${shots}/adding.png` });
 
   // The hovered chevron must leave the keyboard outline visible behind it.
-  await dialog.getByRole("button", { name: "Remove paper.pdf" }).focus();
+  await page.getByRole("button", { name: "Remove paper.pdf" }).focus();
   await page.keyboard.press("Tab");
-  const chevron = dialog.getByRole("button", { name: "Show Add file" });
+  const chevron = page.getByRole("button", { name: "Show Add file" });
   await chevron.hover();
   const { x, width } = (await chevron.boundingBox())!;
-  const picker = dialog.getByRole("combobox", { name: "Add file" });
+  const picker = page.getByRole("combobox", { name: "Add file" });
   expect(
     await picker.evaluate(
       (input, centerX) => {
@@ -83,12 +100,10 @@ test("a new review adds and orders its files in one popup", async ({
     "proofs.pdf",
   ]);
   // Every PDF is under review, so there is nothing left to add.
-  await expect(dialog.getByRole("combobox", { name: "Add file" })).toHaveCount(
-    0,
-  );
+  await expect(picker).toHaveCount(0);
 
   // The keyboard moves a file one place; the first is the main paper.
-  await dialog
+  await page
     .getByRole("button", { name: "Move paper.pdf", exact: true })
     .focus();
   await page.keyboard.press("ArrowUp");
@@ -99,7 +114,9 @@ test("a new review adds and orders its files in one popup", async ({
   ]);
   expect(await mainFile(page)).toEqual(["paper.pdf"]);
   const expectOrderNumbers = async () => {
-    const cards = dialog.getByRole("listitem");
+    const cards = page
+      .getByRole("list", { name: "Files to review" })
+      .getByRole("listitem");
     for (const [index, card] of (await cards.all()).entries()) {
       await expect(
         card.getByText(String(index + 1), { exact: true }),
@@ -110,12 +127,12 @@ test("a new review adds and orders its files in one popup", async ({
 
   // Dragging reorders as well, including onto the main paper's row.
   const drag = async (file: string, onto: string) => {
-    const handle = dialog.getByRole("button", {
+    const handle = page.getByRole("button", {
       name: `Move ${file}`,
       exact: true,
     });
     const from = (await handle.boundingBox())!;
-    const to = (await dialog
+    const to = (await page
       .getByRole("button", { name: `Move ${onto}`, exact: true })
       .boundingBox())!;
     const position = (await reviewFiles(page)).indexOf(onto) + 1;
@@ -148,17 +165,19 @@ test("a new review adds and orders its files in one popup", async ({
   ]);
 
   // Removing takes a file out of the review and offers it again.
-  await dialog.getByRole("button", { name: "Remove supplement.pdf" }).click();
+  await page.getByRole("button", { name: "Remove supplement.pdf" }).click();
   expect(await reviewFiles(page)).toEqual(["paper.pdf", "proofs.pdf"]);
-  await expect(
-    dialog.getByRole("combobox", { name: "Add file" }),
-  ).toBeVisible();
+  await expect(picker).toBeVisible();
   await page.screenshot({ path: `${shots}/chosen.png` });
-  await save.click();
-  await expect(dialog).toBeHidden();
+  await start.click();
+  await expect(heading).toBeHidden();
+  await expect(sidebar).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible();
 
   // Guided lists only the files under review, above the configure row.
-  const switcher = page.getByRole("combobox", { name: "Viewed file" });
   await expect(switcher).toContainText("paper.pdf");
   await switcher.click();
   const options = page.getByRole("option");
@@ -173,10 +192,27 @@ test("a new review adds and orders its files in one popup", async ({
   await expect(switcher).toContainText("proofs.pdf");
 
   // The configure row reopens the popup with the saved order.
-  await switcher.click();
-  await page.getByRole("option", { name: "Configure files" }).click();
-  await expect(dialog).toBeVisible();
-  expect(await reviewFiles(page)).toEqual(["paper.pdf", "proofs.pdf"]);
+  const configureFiles = async () => {
+    await switcher.click();
+    await page.getByRole("option", { name: "Configure files" }).click();
+    await expect(dialog).toBeVisible();
+    await expect
+      .poll(() => reviewFiles(dialog))
+      .toEqual(["paper.pdf", "proofs.pdf"]);
+  };
+  await configureFiles();
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  const close = dialog.getByRole("button", { name: "Close", exact: true });
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await expect(save).toBeVisible();
+  await expect(close).toBeVisible();
+  await dialog.getByRole("button", { name: "Remove paper.pdf" }).click();
+  await cancel.click();
+  await expect(dialog).toBeHidden();
+  await configureFiles();
+  await close.click();
+  await expect(dialog).toBeHidden();
+  await configureFiles();
 
   // Removing the viewed file returns to the main paper.
   await dialog.getByRole("button", { name: "Remove proofs.pdf" }).click();
@@ -185,15 +221,67 @@ test("a new review adds and orders its files in one popup", async ({
   await expect(switcher).toContainText("paper.pdf");
 });
 
-test("closing the first popup leaves a way back to it", async ({ page }) => {
-  await open(page, "&choose");
-  const dialog = page.getByRole("dialog", { name: "Files to Review" });
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toBeHidden();
-  await page.screenshot({ path: `${shots}/no-files.png` });
-  await page.getByRole("button", { name: "Choose files" }).click();
-  await expect(dialog).toBeVisible();
+test("a project with one PDF selects it before starting the review", async ({
+  page,
+}) => {
+  await open(page, "&choose&pdfs=one");
+  await expect(
+    page.getByRole("heading", { name: "Files to Review" }),
+  ).toBeVisible();
+  await expect(dialogOf(page)).toHaveCount(0);
+  await expect(
+    page.getByRole("list", { name: "Files to review" }).getByRole("listitem"),
+  ).toHaveCount(1);
+  expect(await mainFile(page)).toEqual(["paper.pdf"]);
+  await expect(page.getByRole("combobox", { name: "Add file" })).toHaveCount(0);
+  const start = page.getByRole("button", { name: "Start Review" });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(
+    page.getByRole("combobox", { name: "Viewed file" }),
+  ).toContainText("paper.pdf");
 });
+
+for (const method of ["Add PDF", "drop"] as const) {
+  test(`a project with no PDFs imports and selects a PDF through ${method}`, async ({
+    page,
+  }) => {
+    await open(page, "&choose&pdfs=none");
+    const empty = page.getByText("No PDF in this project yet", { exact: true });
+    const addPdf = page.getByRole("button", { name: "Add PDF" });
+    const start = page.getByRole("button", { name: "Start Review" });
+    await expect(empty).toBeVisible();
+    await expect(addPdf).toBeEnabled();
+    await expect(
+      page.getByText("or drag and drop", { exact: true }),
+    ).toBeVisible();
+    await expect(start).toBeDisabled();
+
+    if (method === "Add PDF") {
+      await addPdf.click();
+    } else {
+      await empty.evaluate(async (element) => {
+        const { emit } = await import("/src/renderer/lib/desktop/event.ts");
+        const rect = element.getBoundingClientRect();
+        await emit("tauri://drag-drop", {
+          paths: ["/tmp/imported.pdf"],
+          position: {
+            x: (rect.x + rect.width / 2) * window.devicePixelRatio,
+            y: (rect.y + rect.height / 2) * window.devicePixelRatio,
+          },
+        });
+      });
+    }
+
+    const file = page.locator('[data-review-file="imported.pdf"]');
+    await expect(file.getByText("Main", { exact: true })).toBeVisible();
+    await expect(empty).toBeHidden();
+    await start.click();
+    await expect(
+      page.getByRole("combobox", { name: "Viewed file" }),
+    ).toContainText("imported.pdf");
+  });
+}
 
 test("opening supporting material from Freeform Files opens the editor", async ({
   page,
@@ -228,9 +316,8 @@ test("opening supporting material from Freeform Files opens the editor", async (
 test("a long file name is cut short instead of widening the popup", async ({
   page,
 }) => {
-  await open(page, "&choose");
+  await open(page);
   const dialog = dialogOf(page);
-  await dialog.getByRole("button", { name: "Cancel" }).click();
   const name =
     "supplementary/extra_ablations_router_sparsity_sweep_and_seed_variance_camera_ready_v3.pdf";
   await page.evaluate(async (name) => {
@@ -245,7 +332,8 @@ test("a long file name is cut short instead of widening the popup", async ({
       ],
     });
   }, name);
-  await page.getByRole("button", { name: "Choose files" }).click();
+  await page.getByRole("combobox", { name: "Viewed file" }).click();
+  await page.getByRole("option", { name: "Configure files" }).click();
   // Typing narrows the files that can be added, by name or folder.
   const picker = dialog.getByRole("combobox", { name: "Add file" });
   await picker.fill("ablations supp");

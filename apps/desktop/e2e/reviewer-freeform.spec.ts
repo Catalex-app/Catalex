@@ -974,6 +974,14 @@ for (const outcome of [
     } else {
       await expect(viewed).toContainText("paper.pdf");
     }
+    const setupHeading = page.getByRole("heading", { name: "Files to Review" });
+    const showSidebar = page.getByRole("button", {
+      name: "Show right sidebar",
+    });
+    if (outcome === "no reviewed files") {
+      await page.getByRole("button", { name: "Hide right sidebar" }).click();
+      await expect(showSidebar).toHaveAttribute("aria-expanded", "false");
+    }
     await page.evaluate(() =>
       window.__reviewerRoundHarness!.startGitOperation(),
     );
@@ -993,17 +1001,19 @@ for (const outcome of [
       .click();
 
     if (outcome === "no reviewed files") {
-      await expect(filesDialog).toBeVisible();
+      await expect(setupHeading).toBeVisible();
+      await expect(filesDialog).toHaveCount(0);
+      await expect(showSidebar).toHaveCount(0);
       await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
       await expect(page.getByText(/Could not open paper.pdf/)).toHaveCount(0);
-      await filesDialog.getByRole("combobox", { name: "Add file" }).click();
+      await page.getByRole("combobox", { name: "Add file" }).click();
       await page
         .getByRole("option", { name: "supplement.pdf", exact: true })
         .click();
-      await filesDialog
-        .getByRole("button", { name: "Save", exact: true })
-        .click();
+      await page.getByRole("button", { name: "Start Review" }).click();
+      await expect(setupHeading).toBeHidden();
       await expect(viewed).toContainText("supplement.pdf");
+      await expect(showSidebar).toHaveAttribute("aria-expanded", "false");
     } else if (outcome === "missing files") {
       await expect(viewed).toContainText("supplement.pdf");
       await expect(writing).toContainText("proofs.pdf");

@@ -83,7 +83,10 @@ import {
   type ReviewerProject,
   type ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
-import { ReviewFilesDialog } from "@/components/review-files-dialog";
+import {
+  ReviewFilesDialog,
+  ReviewFilesForm,
+} from "@/components/review-files-dialog";
 import { useDocumentStore } from "@/stores/document-store";
 import { createFileListSelector } from "@/lib/file-selectors";
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
@@ -187,6 +190,7 @@ export function ReviewerProjectScreen({
       : (reviewPaths[0] ?? "");
   const [contentView, setContentView] = useState<ReviewerContentView>("split");
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
+  const [needsReviewFiles, setNeedsReviewFiles] = useState(false);
   const [loadedPdf, setLoadedPdf] = useState<{
     file: string;
     source: PdfSource;
@@ -275,6 +279,16 @@ export function ReviewerProjectScreen({
   const filesSize = useBottomSectionResize(220, undefined, setResizing);
   const outlineSize = useBottomSectionResize(180, undefined, setResizing);
   const files = useDocumentStore(useMemo(createFileListSelector, []));
+  const noOpenableReviewFiles = !reviewPaths.some((path) =>
+    files.some((file) => file.relativePath === path && file.type === "pdf"),
+  );
+  const choosingFiles = Boolean(
+    context && !gitOperation && (needsReviewFiles || noOpenableReviewFiles),
+  );
+  useEffect(() => {
+    if (choosingFiles) setNeedsReviewFiles(true);
+    if (choosingFiles || gitOperation) setFilesDialogOpen(false);
+  }, [choosingFiles, gitOperation]);
   const readEntry = useDocumentStore((state) =>
     state.files.find((file) => file.relativePath === viewing),
   );
@@ -371,7 +385,6 @@ export function ReviewerProjectScreen({
       writeEntry?.id ?? "",
       useDocumentStore.getState().setActiveFile,
     );
-  const mainPdf = reviewPaths[0];
   const activeReviewId = useRef<string>(undefined);
   const pendingRoundSwitch = useRef(false);
   const [switchingRound, setSwitchingRound] = useState(false);
@@ -689,6 +702,7 @@ export function ReviewerProjectScreen({
     },
   );
   useLayoutEffect(() => {
+    if (choosingFiles) return;
     const body = workspaceBody.current;
     const home = homeControl.current;
     const control = viewSwitch.current;
@@ -772,7 +786,7 @@ export function ReviewerProjectScreen({
       observer.disconnect();
       titles.disconnect();
     };
-  }, [animatedPanels, sidebarTransitioning, trafficLightInset]);
+  }, [animatedPanels, choosingFiles, sidebarTransitioning, trafficLightInset]);
   useWorkspaceTheme("duet");
   useEffect(() => {
     let cancelled = false;
@@ -804,8 +818,6 @@ export function ReviewerProjectScreen({
       );
       activeReviewId.current = next.project.review.id;
       setContext(next);
-      // A new Reviewer project starts by choosing what to review.
-      setFilesDialogOpen(next.project.reviewFiles.paths.length === 0);
       setWorkspaceMode(
         localStorage.getItem(
           `catalex-reviewer-workspace:${next.project.id}`,
@@ -864,7 +876,7 @@ export function ReviewerProjectScreen({
   useEffect(() => {
     let cancelled = false;
     setLoadedPdf(null);
-    if (context && viewing.toLowerCase().endsWith(".pdf")) {
+    if (context && !choosingFiles && viewing.toLowerCase().endsWith(".pdf")) {
       setError(null);
       void openPdfSource(`${context.projectRoot}/${viewing}`)
         .then((source) => {
@@ -878,7 +890,7 @@ export function ReviewerProjectScreen({
     return () => {
       cancelled = true;
     };
-  }, [context?.projectRoot, viewing, attempt, pdfRefresh]);
+  }, [context?.projectRoot, choosingFiles, viewing, attempt, pdfRefresh]);
 
   useEffect(() => {
     if (!sourceRoot) return;
@@ -959,7 +971,6 @@ export function ReviewerProjectScreen({
       const paper = readEntry ?? openableReviewFiles.find(Boolean);
       setReadingFile(paper?.relativePath ?? "");
       setError(null);
-      if (!paper) setFilesDialogOpen(true);
     }
   });
   const saveReviewFiles = async (paths: string[]) => {
@@ -975,12 +986,16 @@ export function ReviewerProjectScreen({
     );
     // Show the main paper after the first choice, or when the viewed file
     // left the review.
-    if (!reviewFiles.paths.includes(viewing)) {
+    if (choosingFiles || !reviewFiles.paths.includes(viewing)) {
       setReadingFile(
-        paths.find((path) => pdfs.some((file) => file.id === path)) ?? null,
+        choosingFiles
+          ? (reviewFiles.paths[0] ?? null)
+          : (paths.find((path) => pdfs.some((file) => file.id === path)) ??
+              null),
       );
       setContentView((view) => (view === "review" ? "split" : view));
     }
+    setNeedsReviewFiles(false);
   };
   const workflowBusy = useStore(panelState, (state) =>
     Boolean(state?.workflow.running || state?.workflow.acting),
@@ -1015,7 +1030,7 @@ export function ReviewerProjectScreen({
   const conflictVersion = fileConflict?.file.version;
   useEffect(
     () => setExpandedPanel(null),
-    [gitOperation, hasIncoming, conflictVersion],
+    [gitOperation, hasIncoming, conflictVersion, choosingFiles],
   );
   const showRead = !gitOperation && contentView !== "review";
   const showReview = Boolean(gitOperation) || contentView !== "paper";
@@ -1032,6 +1047,7 @@ export function ReviewerProjectScreen({
     [showRead, showEditor, hasIncoming, showGuided, conflictSplit],
   );
   useLayoutEffect(() => {
+    if (choosingFiles) return;
     const group = panels.current;
     if (!group) return;
     if (!appliedLayout.current || !workspaceMotionEnabled()) {
@@ -1050,6 +1066,7 @@ export function ReviewerProjectScreen({
     }
     appliedLayout.current = layoutTarget;
   }, [
+    choosingFiles,
     layoutTarget,
     layoutMotion.animate,
     layoutMotion.applyOpacity,
@@ -1263,6 +1280,7 @@ export function ReviewerProjectScreen({
     />
   );
   const renderWorkspace = () => {
+    const tracks = choosingFiles ? [] : headerLayout.tracks;
     return (
       <main
         className="flex h-full flex-col pr-3 pl-2"
@@ -1285,7 +1303,7 @@ export function ReviewerProjectScreen({
               disabled={busy || switchingRound}
             />
           </div>
-          {headerLayout.tracks.map(({ left, width }, index) => {
+          {tracks.map(({ left, width }, index) => {
             if (index === 2 || (gitOperation && index !== 1)) return null;
             const visible = visibleColumns[index];
             if (
@@ -1359,7 +1377,7 @@ export function ReviewerProjectScreen({
           })}
           <div
             ref={viewSwitch}
-            hidden={!!gitOperation}
+            hidden={!!gitOperation || choosingFiles}
             className="absolute z-10 w-max"
           >
             <WorkspaceContentSwitch
@@ -1394,34 +1412,58 @@ export function ReviewerProjectScreen({
                 }
               />
             </div>
-            <ExternalAppSelector
-              size="compact"
-              filePath={
-                freeform ? writingFile?.relativePath : viewing || undefined
-              }
-            />
-            <Hint
-              content={
-                sidebarCollapsed ? "Show right sidebar" : "Hide right sidebar"
-              }
-            >
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6"
-                aria-label={
-                  sidebarCollapsed ? "Show right sidebar" : "Hide right sidebar"
-                }
-                aria-expanded={!sidebarCollapsed}
-                aria-controls="project-sidebar"
-                onClick={toggleSidebar}
-              >
-                <PanelRightIcon className="size-3.5" />
-              </Button>
-            </Hint>
+            {!choosingFiles && (
+              <>
+                <ExternalAppSelector
+                  size="compact"
+                  filePath={
+                    freeform ? writingFile?.relativePath : viewing || undefined
+                  }
+                />
+                <Hint
+                  content={
+                    sidebarCollapsed
+                      ? "Show right sidebar"
+                      : "Hide right sidebar"
+                  }
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-6"
+                    aria-label={
+                      sidebarCollapsed
+                        ? "Show right sidebar"
+                        : "Hide right sidebar"
+                    }
+                    aria-expanded={!sidebarCollapsed}
+                    aria-controls="project-sidebar"
+                    onClick={toggleSidebar}
+                  >
+                    <PanelRightIcon className="size-3.5" />
+                  </Button>
+                </Hint>
+              </>
+            )}
           </div>
         </WorkspaceTitlebar>
+        {choosingFiles && (
+          <WorkspacePanel
+            data-ui-surface="popover"
+            className="relative mb-2 grid flex-1 place-items-center border-[color:var(--popup-surface-border,var(--border))] px-4 [--classic-panel-shadow:none] [--workspace-panel-backing:var(--muted)] dark:[--workspace-panel-backing:var(--background)]"
+          >
+            <div className="grid max-h-full w-full max-w-[388px] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 py-4">
+              <ReviewFilesForm
+                fileRefresh={fileRefresh}
+                pdfs={pdfs.map((file) => file.relativePath)}
+                selected={noReviewPaths}
+                onSave={saveReviewFiles}
+              />
+            </div>
+          </WorkspacePanel>
+        )}
         <div
+          hidden={choosingFiles}
           className={`flex min-h-0 flex-1 ${sidebarCollapsed ? "-mr-1" : ""}`}
         >
           <div className="flex min-w-0 flex-1 flex-col pb-2">
@@ -1722,21 +1764,11 @@ export function ReviewerProjectScreen({
       </main>
     );
   };
-  const choosePaper = context && !mainPdf && (
-    <WorkspacePanel className="flex min-h-0 flex-1 flex-col">
-      <section className="m-auto flex max-w-sm flex-col items-start gap-4 p-6">
-        <h1 className="font-medium">Choose the files to review</h1>
-        <Button disabled={busy} onClick={() => setFilesDialogOpen(true)}>
-          Choose files
-        </Button>
-      </section>
-    </WorkspacePanel>
-  );
   return (
     <ReferenceLinks reviewId={reviewId}>
       <ReviewFilesDialog
         fileRefresh={fileRefresh}
-        open={filesDialogOpen && !!context && !gitOperation}
+        open={filesDialogOpen && !!context && !gitOperation && !choosingFiles}
         pdfs={pdfs.map((file) => file.relativePath)}
         selected={reviewPaths}
         onSave={saveReviewFiles}
@@ -1763,7 +1795,7 @@ export function ReviewerProjectScreen({
         chatHidden={freeform}
         drawerMotion={drawerPhase}
         expansion={panelExpansion("reviewer-review", "Review")}
-        setup={discussion ?? (choosePaper || undefined)}
+        setup={discussion}
       />
     </ReferenceLinks>
   );
