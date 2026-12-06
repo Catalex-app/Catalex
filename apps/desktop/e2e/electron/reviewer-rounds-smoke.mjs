@@ -120,9 +120,9 @@ async function saveSharedData() {
     path.join(source, "notes.md"),
     "# Shared notes\n\nReviewer notes.\n",
   );
-  await page.getByRole("tab", { name: "Freeform" }).click();
+  await page.getByRole("tab", { name: "Artisan" }).click();
   await page.locator('[data-reviewer-workspace="writing"]').waitFor();
-  await page.getByRole("tab", { name: "Guided" }).click();
+  await page.getByRole("tab", { name: "Duet" }).click();
   await expect(button("Review rounds")).toBeVisible();
 }
 
@@ -133,9 +133,9 @@ async function assertSharedData() {
     await fs.readFile(path.join(source, "notes.md"), "utf8"),
     /Reviewer notes/,
   );
-  await page.getByRole("tab", { name: "Freeform" }).click();
+  await page.getByRole("tab", { name: "Artisan" }).click();
   await expect(page.locator("[data-chat-drawer-panel]")).toHaveCount(0);
-  await page.getByRole("tab", { name: "Guided" }).click();
+  await page.getByRole("tab", { name: "Duet" }).click();
   await expect(button("Review rounds")).toBeVisible();
 }
 

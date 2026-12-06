@@ -209,7 +209,7 @@ for (const theme of ["modern", "classic"]) {
           .click();
       }
 
-      await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+      await page.getByRole("tab", { name: "Artisan", exact: true }).click();
       await page.locator('[data-sidebar-file-id="notes.md"]').click();
       const writing = page.locator('[data-reviewer-workspace="writing"]');
       await expect(writing.locator(".cm-content")).toContainText(
@@ -298,7 +298,7 @@ for (const theme of ["modern", "classic"]) {
         "rgb(234, 179, 8)",
       );
 
-      await page.getByRole("tab", { name: "Guided", exact: true }).click();
+      await page.getByRole("tab", { name: "Duet", exact: true }).click();
       await page
         .getByRole("textbox", { name: "Review point", exact: true })
         .fill("The paper presents and evaluates a document analysis method.");
@@ -416,7 +416,7 @@ test("Reviewer keeps both PDFs live and scopes selections and comments to each f
     return inspect.paperId();
   });
   expect(original).toBeDefined();
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await page.getByRole("tab", { name: "Artisan", exact: true }).click();
   const switcher = page.getByRole("combobox", { name: "Writing file" });
   const open = async (name: string) => {
     await switcher.click();

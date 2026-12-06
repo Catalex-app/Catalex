@@ -329,7 +329,7 @@ try {
     );
     assert.match(
       await fixed.inputValue(),
-      /^Guided Reviewer\n[\s\S]*Guided requests add instructions/,
+      /^Reviewer assistant\n[\s\S]*Duet requests add instructions/,
     );
     const native = await app.browserWindow(settings);
     await native.evaluate((window) => window.setSize(960, 940));

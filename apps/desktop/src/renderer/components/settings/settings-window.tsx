@@ -2946,7 +2946,7 @@ export function SettingsWindow() {
                                 <Hint
                                   content={
                                     reviewerInstructions
-                                      ? "Used in Guided review requests."
+                                      ? "Used in Duet review requests."
                                       : "Added after the app instructions."
                                   }
                                 >

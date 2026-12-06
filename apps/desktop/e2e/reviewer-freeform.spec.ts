@@ -9,8 +9,8 @@ test("Freeform keeps expanded Files folders through a Guided round trip", async 
   page,
 }) => {
   await page.goto("/?debug=reviewer-workspace&demo=all&many");
-  const freeform = page.getByRole("tab", { name: "Freeform" });
-  const guided = page.getByRole("tab", { name: "Guided" });
+  const freeform = page.getByRole("tab", { name: "Artisan" });
+  const guided = page.getByRole("tab", { name: "Duet" });
   const folder = page.locator('[data-sidebar-folder-id="supplementary"]');
   await freeform.click();
   await folder.click();
@@ -80,7 +80,7 @@ for (const theme of ["light", "dark"] as const) {
       animations: "disabled",
     });
 
-    await sidebar.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await sidebar.getByRole("tab", { name: "Artisan", exact: true }).click();
     await expect(paper).toHaveAttribute("aria-current", "true");
     await expect(paper.getByText("Main", { exact: true })).toBeVisible();
     await expect(paper.locator('[data-slot="badge"]')).toHaveCount(0);
@@ -172,7 +172,7 @@ for (const theme of ["light", "dark"] as const) {
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(dialog).toBeHidden();
 
-    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await page.getByRole("tab", { name: "Artisan", exact: true }).click();
     const paper = page.locator('[data-sidebar-file-id="paper.pdf"]');
     const supplement = page.locator('[data-sidebar-file-id="supplement.pdf"]');
     const notes = page.locator('[data-sidebar-file-id="notes.md"]');
@@ -231,7 +231,7 @@ for (const theme of ["light", "dark"] as const) {
     );
     await page.goto("/?debug=reviewer-workspace&demo=all");
     const project = page.getByTestId("reviewer-project");
-    const freeform = project.getByRole("tab", { name: "Freeform" });
+    const freeform = project.getByRole("tab", { name: "Artisan" });
     await expect(freeform).toHaveAttribute("title", /No assistant/);
     await freeform.click();
     await expect(freeform).toBeEnabled();
@@ -299,7 +299,7 @@ for (const theme of ["light", "dark"] as const) {
       });
     }
     await page.keyboard.press("Escape");
-    await view("Guided").click();
+    await view("Duet").click();
     await expect(
       project.getByRole("button", { name: "Review rounds" }),
     ).toBeVisible();
@@ -355,7 +355,7 @@ for (const theme of ["light", "dark"] as const) {
         await expect(stage).toHaveText("Free Discussion");
         await page.mouse.move(4, 4);
         await screenshot(sidebar, "free-discussion-sidebar");
-        await sidebar.getByRole("tab", { name: "Freeform" }).click();
+        await sidebar.getByRole("tab", { name: "Artisan" }).click();
       }
       await expect(
         git.getByRole("button", { name: label, exact: true }),
@@ -419,7 +419,7 @@ for (const theme of ["light", "dark"] as const) {
     }
 
     await page.goto("/?debug=reviewer-workspace&git=ready&externalEditors");
-    await sidebar.getByRole("tab", { name: "Freeform" }).click();
+    await sidebar.getByRole("tab", { name: "Artisan" }).click();
     await expect(
       bar.getByRole("button", { name: "Open in Finder" }),
     ).toBeVisible();
@@ -495,7 +495,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(`/?debug=reviewer-workspace&demo=all&many&git=${state}`);
       if (!conflict)
-        await sidebar.getByRole("tab", { name: "Freeform" }).click();
+        await sidebar.getByRole("tab", { name: "Artisan" }).click();
       await expect(
         git.getByRole("button", {
           name: conflict ? "Abort merge" : "Commit",
@@ -535,8 +535,8 @@ for (const theme of ["light", "dark"] as const) {
         animations: "disabled",
       });
 
-    const guided = sidebar.getByRole("tab", { name: "Guided" });
-    const freeform = sidebar.getByRole("tab", { name: "Freeform" });
+    const guided = sidebar.getByRole("tab", { name: "Duet" });
+    const freeform = sidebar.getByRole("tab", { name: "Artisan" });
     const checkpoint = titlebar.getByRole("button", {
       name: "Save checkpoint",
     });
@@ -655,7 +655,7 @@ test("Reviewer shows the shared merge state with conflict marks in Files", async
   await expect(
     control.getByRole("button", { name: "Abort merge" }),
   ).toBeEnabled();
-  await expect(page.getByRole("tab", { name: "Freeform" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "Artisan" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -692,7 +692,7 @@ for (const [operation, theme] of [
     await filesDialog
       .getByRole("button", { name: "Save", exact: true })
       .click();
-    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await page.getByRole("tab", { name: "Artisan", exact: true }).click();
 
     const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
     const row = (path: string) =>
@@ -758,7 +758,7 @@ for (const operation of ["merge", "rebase"] as const) {
     await page.goto(
       `/?debug=reviewer-workspace&demo=all&git=conflict${rebasing ? "&rebase" : ""}`,
     );
-    const guided = page.getByRole("tab", { name: "Guided" });
+    const guided = page.getByRole("tab", { name: "Duet" });
     await expect(guided).toBeDisabled();
     await expect(guided).toHaveAttribute(
       "title",
@@ -962,7 +962,7 @@ for (const outcome of [
         .getByRole("button", { name: "Save", exact: true })
         .click();
     }
-    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await page.getByRole("tab", { name: "Artisan", exact: true }).click();
     await page.locator('[data-sidebar-file-id="notes.md"]').click();
     await expect(writing).toContainText("notes.md");
     if (outcome === "same files") {
@@ -1038,8 +1038,8 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
   page,
 }) => {
   await page.goto("/?debug=reviewer-workspace&demo=all&git=external");
-  const guided = page.getByRole("tab", { name: "Guided" });
-  const freeform = page.getByRole("tab", { name: "Freeform" });
+  const guided = page.getByRole("tab", { name: "Duet" });
+  const freeform = page.getByRole("tab", { name: "Artisan" });
   await expect(guided).toHaveAttribute("aria-selected", "true");
   await expect(
     page.getByText("Summary", { exact: true }).first(),

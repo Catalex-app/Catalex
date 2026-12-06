@@ -924,7 +924,7 @@ try {
     (await rpc(main, "list_shared_sessions", { projectPath: source }))[0].title,
     "Author discussion",
   );
-  await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await reviewer.getByRole("tab", { name: "Artisan", exact: true }).click();
   await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
   assert.equal(
     await reviewer.locator('[data-reviewer-workspace="discussion"]').count(),
@@ -1140,11 +1140,11 @@ try {
   await reviewer.getByRole("combobox", { name: "Viewed file" }).waitFor();
   assert.deepEqual(await nativeWindows(), beforeReload);
   await reviewer
-    .getByRole("tab", { name: "Freeform", selected: true })
+    .getByRole("tab", { name: "Artisan", selected: true })
     .waitFor();
   await reviewer.locator('[data-sidebar-content-stack="files"]').waitFor();
   await expect(reviewer.locator("[data-chat-drawer-panel]")).toHaveCount(0);
-  await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
+  await reviewer.getByRole("tab", { name: "Duet", exact: true }).click();
   await reviewer.locator('[data-reviewer-workspace="discussion"]').waitFor();
   await assert.rejects(
     rpc(reviewer, "list_shared_sessions", { projectPath: source }),
@@ -1174,7 +1174,7 @@ try {
     ["paper.pdf"],
   );
   await expect(
-    reviewer.getByRole("tab", { name: "Freeform", selected: true }),
+    reviewer.getByRole("tab", { name: "Artisan", selected: true }),
   ).toBeVisible();
   await expect(
     reviewer.getByRole("combobox", { name: "Writing file" }),
@@ -1183,7 +1183,7 @@ try {
   expectedNotes = "Reviewer project close flush";
   await notesEditor().fill(expectedNotes);
   await expect.poll(notesDirty).toBe(true);
-  await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
+  await reviewer.getByRole("tab", { name: "Duet", exact: true }).click();
   const beforeHome = await nativeWindows();
   assert.notEqual(await fs.readFile(notesPath, "utf8"), expectedNotes);
   await reviewer
@@ -1241,12 +1241,12 @@ try {
     .click();
   await welcome.getByTestId("welcome-new-project-trigger").waitFor();
   reviewer = await openReviewer(welcome);
-  await reviewer.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await reviewer.getByRole("tab", { name: "Artisan", exact: true }).click();
   await selectNotes();
   expectedNotes = "Reviewer window quit flush";
   await notesEditor().fill(expectedNotes);
   await expect.poll(notesDirty).toBe(true);
-  await reviewer.getByRole("tab", { name: "Guided", exact: true }).click();
+  await reviewer.getByRole("tab", { name: "Duet", exact: true }).click();
   assert.notEqual(await fs.readFile(notesPath, "utf8"), expectedNotes);
   await app.close();
   assert.equal(await fs.readFile(notesPath, "utf8"), expectedNotes);

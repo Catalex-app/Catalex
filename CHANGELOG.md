@@ -2,30 +2,30 @@
 
 ## [Unreleased]
 
-- Guided **Trace** shows how many suggestions were accepted and how many of their words remain. Section rows compare wording shares and open to show decisions and wording. The copied statement and Markdown export include the word counts.
+- Duet **Trace** shows how many suggestions were accepted and how many of their words remain. Section rows compare wording shares and open to show decisions and wording. The copied statement and Markdown export include the word counts.
 
-- Guided **Full Review** and **Trace** have separate sidebar rows. Full Review includes the reviewer’s current wording, including drafts under discussion. Both records export once every text section has content and every Assessment scale has a score. The suggested filenames include the round name and local export date, with dates compacted to `YYYYMMDD`.
-- Edit all Guided Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
-- Start a fresh Guided review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.
-- Guided uses shorter Reviewer instructions. Its text stages start with **Check my draft**. Open chat to also use **Suggest wording**. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
-- Guided Reviewer shows stage status in the title bar and sidebar. Enter Summary text to unlock later stages. Clearing Summary locks them again and preserves later work.
+- Duet **Full Review** and **Trace** have separate sidebar rows. Full Review includes the reviewer’s current wording, including drafts under discussion. Both records export once every text section has content and every Assessment scale has a score. The suggested filenames include the round name and local export date, with dates compacted to `YYYYMMDD`.
+- Edit all Duet Assessment scales from the panel header. Use **Add scale** at the bottom of the list, then **Save** or **Cancel** in the bar below the header. Rename or reorder scales, change ranges or steps, and confirm deletions in the draft. Range and step changes clear that scale's score and keep its justification. Cards have more space between them, and score fills run from red through amber to green. Click a justification to edit it in place, and mark Assessment **Done** from the title bar once every scale has a score.
+- Start a fresh Duet review round, optionally keeping the reviewed files and scales. Reopen, rename, delete, or export earlier rounds from **Review rounds**.
+- Duet uses shorter Reviewer instructions. Its text stages start with **Check my draft**. Open chat to also use **Suggest wording**. After a failed response, send the prompt or message again. New chats in a stage with history keep the drawer in Mini or Half with the composer ready.
+- Reviewer’s Duet mode shows stage status in the title bar and sidebar. Enter Summary text to unlock later stages. Clearing Summary locks them again and preserves later work.
 
-- Use Rewind and save local checkpoints from the Reviewer title bar in Guided and Freeform.
+- Use Rewind and save local checkpoints from the Reviewer title bar in Duet and Artisan.
 
 - Open a folder in one window at a time. When it is open in the other role, Projects shows **Currently open as Author** or **Currently open as Reviewer** and offers **Go to window**.
 
-- Use the same editable Files sidebar in Author and Reviewer. Reviewer can create, rename, move and trash items, with reviewed PDFs and their parent folders protected in the tree. Reviewer also uses the shared Comments section and standard-height Guided stage rows.
+- Use the same editable Files sidebar in Author and Reviewer. Reviewer can create, rename, move and trash items, with reviewed PDFs and their parent folders protected in the tree. Reviewer also uses the shared Comments section and standard-height Duet stage rows.
 
-- Read project files, write notes and add comments in Reviewer Freeform. Assistant chat is available in Guided.
+- Read project files, write notes and add comments in Reviewer’s Artisan mode. Assistant chat is available in Duet.
 
-- In Reviewer, switch between the PDFs under review on the left. Open other files on the right in Freeform, with editable text and the same file viewers as Author. Paper, Split, and Review remember their setting per project.
+- In Reviewer, switch between the PDFs under review on the left. Open other files on the right in Artisan, with editable text and the same file viewers as Author. Paper, Split, and Review remember their setting per project.
 - In Reviewer, the workspace uses the full content width when the sidebar is hidden. Paper, Split, and Review slide to just before **Open In**. Double-click the Split divider to restore equal pane widths.
-- In Reviewer, find Home on the left and panel titles at each panel's start. Use **Open In** beside the sidebar toggle to open the project or the active Freeform writing file.
-- Switching between Guided and Freeform animates the right pane while the reading PDF keeps its zoom. Leaving Guided closes its chat drawer before the pane moves. Returning to Guided reveals the drawer and then the composer. Author uses the same entrance when switching from Artisan to Duet.
+- In Reviewer, find Home on the left and panel titles at each panel's start. Use **Open In** beside the sidebar toggle to open the project or the active Artisan writing file.
+- Switching between Duet and Artisan animates the right pane while the reading PDF keeps its zoom. Leaving Duet closes its chat drawer before the pane moves. Returning to Duet reveals the drawer and then the composer. Author uses the same entrance when switching from Artisan to Duet.
 - Suggested prompts appear with the chat drawer when switching modes in Author and Reviewer.
-- Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Guided requests the second-reader stance. Guided reply rules are built into the app.
-- Open paper passages from linked violet references in Guided Reviewer replies. Click an inline number or its References badge to open the cited page and temporarily underline the passage.
-- Review several files in a Reviewer project, such as the paper, its appendix and its supplementary material. A new review opens the **Files to Review** popup to add files with a searchable **Add file** box and drag them into order; the first is the main paper and carries a **Main** tag. The left file switch shows these files in order, with **Configure files** pinned at the bottom to change or reorder them later, which was not possible for the single main PDF before. Guided assistance still reads the main paper only.
+- Choose Author or Reviewer Global Instructions in Agent Settings. Reviewer instructions give Duet requests the second-reader stance. Duet reply rules are built into the app.
+- Open paper passages from linked violet references in Reviewer replies in Duet. Click an inline number or its References badge to open the cited page and temporarily underline the passage.
+- Review several files in a Reviewer project, such as the paper, its appendix and its supplementary material. A new review opens the **Files to Review** popup to add files with a searchable **Add file** box and drag them into order; the first is the main paper and carries a **Main** tag. The left file switch shows these files in order, with **Configure files** pinned at the bottom to change or reorder them later, which was not possible for the single main PDF before. Duet assistance still reads the main paper only.
 - Limit the width of the title-bar file list so long paths are cut short, and inset its dividers like those of other menus.
 - Show **Folder not found** in Projects for a project whose folder was renamed, moved or deleted outside the app, checked when Welcome appears and when the window regains focus. Selecting it opens **Configure Project** to choose where the folder is now, instead of failing to open.
 - Ask before pointing a project at a folder that has none of its files, and record each folder change as an entry in Rewind.
@@ -36,7 +36,7 @@
 - Replace the New Project menu with one popup: name the project, pick Folder, Overleaf, Git or Blank, and choose Author or Reviewer before it opens. A folder dropped on Welcome opens the popup with that folder selected instead of asking for the role afterwards, and the name you give an opened folder is the one shown in Projects. **File → New Project…** and **File → Open Project…** open the same popup.
 - Clone a repository from any Git host with the new **Git** source. It uses the access Git already has, and asks for a username and token only when an HTTPS host rejects it.
 - Remove the template library, its previews and the AI project brief. New projects start from a folder, Overleaf, a Git repository or a blank document.
-- Lay out Guided reviewer stages as stacked cards. The shared chat drawer floats inside the editor card, and you can scroll the last lines of writing above it. New conversations start in Nano with prompts and model selection, and expand to Half when you use a prompt. Guided includes the current stage's text automatically and shows badges for selected passages and other attachments.
+- Lay out Reviewer’s Duet stages as stacked cards. The shared chat drawer floats inside the editor card, and you can scroll the last lines of writing above it. New conversations start in Nano with prompts and model selection, and expand to Half when you use a prompt. Duet includes the current stage's text automatically and shows badges for selected passages and other attachments.
 - Refine reviewer stages with separate conversations per stage, shared author chat layouts and workspace transitions, autosaving point and feedback editors, and sidebar point creation and deletion. Split review and deliberation-trace views.
 - Add reviewer projects with a shared PDF workspace, guided Human-AI Deliberation, PDF comments and citations, human assessment, and review and deliberation-trace exports. Reviewer data remains separate from author projects, and Home returns to Welcome in the same window.
 - Give author and reviewer projects separate identities for the same folder, preserve older projects as Author, and show the saved role in Projects.

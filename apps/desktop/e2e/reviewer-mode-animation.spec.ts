@@ -15,7 +15,7 @@ async function openReviewer(page: Page, demo = false) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto(`/?debug=reviewer-workspace${demo ? "&demo=all" : ""}`);
-  await expect(modeButton(page, "Guided")).toHaveAttribute(
+  await expect(modeButton(page, "Duet")).toHaveAttribute(
     "aria-selected",
     "true",
   );

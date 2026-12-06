@@ -233,7 +233,7 @@ Reply with one JSON object and nothing else:
 
 fn system_prompt(request: &Request, step: Step) -> String {
     let addition = if step == Step::FreeDiscussion {
-        r#"You have no tools. Copy cited passages and file paths exactly. Reply only with JSON: {"response":"…","verdict":"answer","proposedText":null}"#
+        r#"You have no tools. Use only the supplied pages and copy passages and file paths exactly. Reply only with JSON: {"response":"…","verdict":"answer","proposedText":null}"#
     } else {
         GUIDED_ADDITION
     };

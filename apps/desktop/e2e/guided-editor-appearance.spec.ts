@@ -403,7 +403,7 @@ for (const theme of ["modern", "classic"]) {
         proposalFind.getByRole("button", { name: "Toggle Replace" }),
       ).toHaveCount(0);
 
-      await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+      await page.getByRole("tab", { name: "Artisan", exact: true }).click();
       await page.locator('[data-sidebar-file-id="notes.md"]').click();
       for (const mode of ["Review", "Split"]) {
         await page

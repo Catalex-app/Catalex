@@ -275,7 +275,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       : ` I accepted none of the ${offered} recorded wording suggestions.`;
   const use = turns.size
     ? `I consulted an AI assistant (${[...models].join(", ")}) ${turns.size} ${turns.size === 1 ? "time" : "times"}.`
-    : "I had no recorded assistant consultations in Guided review.";
+    : "I had no recorded assistant consultations in this review.";
   const wordCount = `${retained} of ${total} words`;
   const free = [...turns.values()].filter(
     ({ step }) => step === "freeDiscussion",

@@ -316,7 +316,7 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await expect(reviewer).toBeFocused();
   await expect(reviewer).toHaveAttribute("aria-selected", "true");
   await expect(text).toHaveValue(
-    /^Guided Reviewer\n[\s\S]*Demo Reviewer app instructions for claude\.[\s\S]*Demo stage guidance and reply format\./,
+    /^Reviewer assistant\n[\s\S]*Demo Reviewer app instructions for claude\.[\s\S]*Demo stage guidance and reply format\./,
   );
   await page.screenshot({
     path: test.info().outputPath("app-instructions-reviewer.png"),
@@ -374,7 +374,7 @@ test("Global Instructions and the Prompt Library follow the shared role tabs", a
   const reviewerDefault = await instructions.inputValue();
   await page.getByRole("button", { name: "About global instructions" }).hover();
   await expect(page.getByRole("tooltip")).toHaveText(
-    "Used in Guided review requests.",
+    "Used in Duet review requests.",
   );
   await edit.click();
   await instructions.fill("Check the paper's results first.");

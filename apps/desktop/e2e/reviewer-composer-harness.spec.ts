@@ -7,6 +7,8 @@ import type {
   ReviewWorkflow,
 } from "../src/renderer/lib/reviewer-workflow";
 
+const reviewerModeLabels = { Guided: "Duet", Freeform: "Artisan" };
+
 test("switching and creating rounds keep the reader mounted without reloading Git status", async ({
   page,
 }) => {
@@ -669,7 +671,7 @@ test("Guided and Freeform file arrows skip an unavailable PDF in both directions
     exact: true,
   });
   await expect(viewed).toContainText("paper.pdf");
-  await sidebar.getByRole("tab", { name: "Freeform" }).click();
+  await sidebar.getByRole("tab", { name: "Artisan" }).click();
   await expect(next).toHaveCount(0);
   await expect(previous).toHaveCount(0);
   await addReviewedPdf(page, "supplement.pdf");
@@ -678,8 +680,8 @@ test("Guided and Freeform file arrows skip an unavailable PDF in both directions
   await expect(viewed).toContainText("supplement.pdf");
   await previous.click();
   await expect(viewed).toContainText("paper.pdf");
-  for (const mode of ["Freeform", "Guided"]) {
-    const tab = sidebar.getByRole("tab", { name: mode });
+  for (const mode of ["Freeform", "Guided"] as const) {
+    const tab = sidebar.getByRole("tab", { name: reviewerModeLabels[mode] });
     await tab.click();
     await expect(tab).toBeEnabled();
     await expect(
@@ -812,12 +814,12 @@ for (const theme of ["light", "dark"]) {
     ).toHaveAttribute("aria-current", "true");
 
     const mode = (name: string) => page.getByRole("tab", { name, exact: true });
-    await mode("Freeform").click();
+    await mode("Artisan").click();
     await expect(previousFile).toBeEnabled();
     await expect(nextFile).toBeEnabled();
     for (const arrow of [previousSection, nextSection])
       await expect(arrow).toHaveCount(0);
-    await mode("Guided").click();
+    await mode("Duet").click();
     await page.goto("/?debug=reviewer-workspace&many");
     await expect(nextFile).toBeEnabled();
     await viewed.click();
@@ -1048,13 +1050,13 @@ for (const theme of ["light", "dark"]) {
     await sidebar.screenshot({ path: worker518Image(theme, "guided-sidebar") });
     const mode = (name: string) =>
       sidebar.getByRole("tab", { name, exact: true });
-    await mode("Freeform").click();
+    await mode("Artisan").click();
     await expect(files).toHaveAttribute("aria-expanded", "true");
     await files.click();
     await expect(files).toHaveAttribute("aria-expanded", "false");
-    await mode("Guided").click();
+    await mode("Duet").click();
     await checkGuided();
-    await mode("Freeform").click();
+    await mode("Artisan").click();
     await expect(files).toHaveAttribute("aria-expanded", "false");
   });
 
@@ -3489,7 +3491,7 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
   await selectDrawerSize(drawer, "Half");
   const guidedDrawer = await drawer.elementHandle();
 
-  await tab("Freeform").click();
+  await tab("Artisan").click();
   await expect(stage).toHaveCount(0);
   await expect(reviewSection).toBeHidden();
   await expect(reviewSection).toHaveAttribute("inert", "");
@@ -3504,13 +3506,13 @@ test("Reviewer mode switches retain the reading file, sidebar and drawer size", 
     await retainedSidebar!.evaluate((element) => element.isConnected),
   ).toBe(true);
 
-  await tab("Guided").click();
+  await tab("Duet").click();
   await expect(stage).toBeVisible();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
   await expect(
     page.getByRole("combobox", { name: "Viewed file" }),
   ).toContainText("supplement.pdf");
-  await tab("Freeform").click();
+  await tab("Artisan").click();
   await expect(drawer).toHaveCount(0);
 });
 
@@ -3558,7 +3560,10 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
   await expect(views.getByRole("tab")).toHaveCount(3);
   await expect(view("Split")).toHaveAttribute("aria-selected", "true");
   for (const mode of ["Guided", "Freeform"] as const) {
-    const modeTab = page.getByRole("tab", { name: mode, exact: true });
+    const modeTab = page.getByRole("tab", {
+      name: reviewerModeLabels[mode],
+      exact: true,
+    });
     await modeTab.click();
     await expect(modeTab).toBeEnabled();
     if (mode === "Freeform") {
@@ -3597,11 +3602,11 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
     await view("Split").click();
   }
 
-  const guided = page.getByRole("tab", { name: "Guided", exact: true });
+  const guided = page.getByRole("tab", { name: "Duet", exact: true });
   await guided.click();
   await expect(guided).toBeEnabled();
   await expect(files).toBeHidden();
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await page.getByRole("tab", { name: "Artisan", exact: true }).click();
   await files.getByRole("button", { name: "notes.md", exact: true }).click();
   await expect(write.locator(".cm-content")).toHaveAttribute(
     "contenteditable",
@@ -3631,8 +3636,8 @@ test("Reviewer file switches list their pane's files and restore the main paper"
   const view = (name: string) => page.getByRole("tab", { name, exact: true });
   await expect(read).toContainText("paper.pdf");
   await addReviewedPdf(page, "supplement.pdf");
-  for (const mode of ["Guided", "Freeform"]) {
-    await view(mode).click();
+  for (const mode of ["Guided", "Freeform"] as const) {
+    await view(reviewerModeLabels[mode]).click();
     await read.click();
     await expect(options).toHaveText([
       "paper.pdfMain",
@@ -3694,7 +3699,7 @@ test("Freeform reads PDF bookmarks beside a different active file", async ({
     route.fulfill({ body: pdf, contentType: "application/pdf" }),
   );
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await page.getByRole("tab", { name: "Artisan", exact: true }).click();
   await page.locator('[data-sidebar-file-id="notes.md"]').click();
   const writing = page.locator(
     '[data-reviewer-workspace="writing"] .cm-content',
@@ -3733,7 +3738,7 @@ test("a saved Full preference opens as Half and the drawer offers Mini and Half"
   await expect(
     drawer.getByRole("group", { name: "Chat display" }).getByRole("button"),
   ).toHaveText(["Mini", "Half"]);
-  await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+  await page.getByRole("tab", { name: "Artisan", exact: true }).click();
   await expect(drawer).toHaveCount(0);
 });
 
@@ -3742,7 +3747,7 @@ test("Freeform animates the writing pane and restores the resized split", async 
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  const freeform = page.getByRole("tab", { name: "Freeform", exact: true });
+  const freeform = page.getByRole("tab", { name: "Artisan", exact: true });
   await freeform.click();
   await expect(freeform).toBeEnabled();
   const layout = page.locator("[data-workspace-layout-animating]");
@@ -4048,7 +4053,7 @@ for (const theme of ["light", "dark"]) {
     expect(await card.boundingBox()).toEqual(narrowMini);
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole("tab", { name: "Freeform", exact: true }).click();
+    await page.getByRole("tab", { name: "Artisan", exact: true }).click();
     await expect(drawer).toHaveCount(0);
     await expect(
       page.locator("[data-workspace-layout-animating]"),
@@ -4973,8 +4978,8 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
     .poll(() => editorOpens)
     .toEqual([finderTarget("paper.pdf"), finderTarget("supplement.pdf")]);
   await previousFile.click();
-  await view("Freeform").click();
-  await expect(view("Freeform")).toHaveAttribute("aria-selected", "true");
+  await view("Artisan").click();
+  await expect(view("Artisan")).toHaveAttribute("aria-selected", "true");
   await finder.click();
   await expect
     .poll(() => editorOpens.at(-1))
@@ -5010,7 +5015,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
       );
     }
   };
-  await view("Freeform").click();
+  await view("Artisan").click();
   await verifyFileColors("rgb(3, 105, 161)");
   const switchWidth = (await switcher.boundingBox())!.width;
 
@@ -5052,9 +5057,10 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
     }
   };
 
-  for (const mode of ["Guided", "Freeform"]) {
-    await view(mode).click();
-    await expect(view(mode)).toBeEnabled();
+  for (const mode of ["Guided", "Freeform"] as const) {
+    const modeTab = view(reviewerModeLabels[mode]);
+    await modeTab.click();
+    await expect(modeTab).toBeEnabled();
     if (mode === "Freeform") {
       await sidebar
         .getByRole("button", { name: "notes.md", exact: true })

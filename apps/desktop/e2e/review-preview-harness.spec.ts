@@ -165,7 +165,7 @@ for (const mode of ["Guided", "Freeform"] as const) {
       { latex, csv },
     );
     if (mode === "Freeform")
-      await page.getByRole("tab", { name: mode, exact: true }).click();
+      await page.getByRole("tab", { name: "Artisan", exact: true }).click();
 
     const files = page.locator('[data-sidebar-section="files"]');
     const source = page.locator('[data-workspace-column="editor"]');

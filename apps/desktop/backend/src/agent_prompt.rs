@@ -90,7 +90,7 @@ pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<Str
     match role.unwrap_or("author") {
         "author" => Ok(system_prompt(provider).to_string()),
         "reviewer" => Ok(format!(
-            "Guided Reviewer\n\n{}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
+            "Reviewer assistant\n\n{}\n\nDuet requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
             reviewer_shared_instructions(),
             crate::reviewer_agent::GUIDED_ADDITION,
         )),
@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(
             reviewer,
             format!(
-                "Guided Reviewer\n\n{}\n\nGuided requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
+                "Reviewer assistant\n\n{}\n\nDuet requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
                 reviewer_shared_instructions(),
                 crate::reviewer_agent::GUIDED_ADDITION
             )

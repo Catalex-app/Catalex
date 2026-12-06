@@ -287,7 +287,7 @@ test("opening supporting material from Freeform Files opens the editor", async (
   page,
 }) => {
   await open(page);
-  const freeform = page.getByRole("tab", { name: "Freeform", exact: true });
+  const freeform = page.getByRole("tab", { name: "Artisan", exact: true });
   await freeform.click();
   await expect(freeform).toBeEnabled();
   const paper = page.getByRole("tab", { name: "Paper", exact: true });
@@ -298,7 +298,7 @@ test("opening supporting material from Freeform Files opens the editor", async (
     .getByRole("button", { name: "notes.md", exact: true })
     .click();
   await expect(
-    page.getByRole("tab", { name: "Freeform", selected: true }),
+    page.getByRole("tab", { name: "Artisan", selected: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("tab", { name: "Split", selected: true }),

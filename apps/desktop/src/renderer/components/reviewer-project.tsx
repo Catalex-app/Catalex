@@ -1628,14 +1628,14 @@ export function ReviewerProjectScreen({
                   options={[
                     {
                       id: "guided",
-                      label: "Guided",
+                      label: "Duet",
                       description: gitOperation
                         ? `Finish or abort the ${gitOperation} first`
                         : undefined,
                     },
                     {
                       id: "freeform",
-                      label: "Freeform",
+                      label: "Artisan",
                       description:
                         "Read any file, write notes and comments. No assistant.",
                     },

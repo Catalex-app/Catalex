@@ -153,7 +153,7 @@ impl Workflow {
         let consultations = replies.len();
         let accepted: usize = stages.iter().map(|stage| stage.accepted.len()).sum();
         let percentage = percent(share(credited, total));
-        let use_statement = if consultations == 0 { "I had no recorded assistant consultations in Guided review.".into() }
+        let use_statement = if consultations == 0 { "I had no recorded assistant consultations in this review.".into() }
             else { format!("I consulted an AI assistant ({}) {} {}.", models.join(", "), consultations, if consultations == 1 { "time" } else { "times" }) };
         let wording = if offered == 0 { String::new() }
             else if accepted == 0 { format!(" I accepted none of the {offered} recorded wording suggestions.") }
