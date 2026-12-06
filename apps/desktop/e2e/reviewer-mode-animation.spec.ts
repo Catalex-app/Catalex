@@ -30,6 +30,27 @@ async function selectSupportingFile(page: Page) {
   });
 }
 
+test("Reviewer mode applies the shared workspace theme and accent", async ({
+  page,
+}) => {
+  await openReviewer(page);
+  const root = page.locator("html");
+  for (const [label, mode, theme, accent] of [
+    ["Duet", "duet", "modern", "#4f9c45"],
+    ["Artisan", "artisan", "classic", "#fb923c"],
+    ["Duet", "duet", "modern", "#4f9c45"],
+  ]) {
+    await modeButton(page, label).click();
+    await expect(root).toHaveAttribute("data-workspace-mode", mode);
+    await expect(root).toHaveAttribute("data-ui-theme", theme);
+    await expect(root).toHaveCSS("--workspace-accent", accent);
+    await expect(page.getByTestId("reviewer-project")).toHaveAttribute(
+      "data-reviewer-mode-transition",
+      "idle",
+    );
+  }
+});
+
 test("Split keeps the reading PDF at the same scale in both mode switches", async ({
   page,
 }, testInfo) => {

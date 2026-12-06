@@ -178,6 +178,7 @@ export function ReviewerProjectScreen({
   const [gitOperation, setGitOperation] = useState<string | null>(null);
   const workspaceMode = gitOperation ? "freeform" : preferredMode;
   const freeform = workspaceMode === "freeform";
+  const appearanceMode = freeform ? "artisan" : "duet";
   const leavingWriting = !freeform && modeMotion === "panels";
   const beforeMerge = useRef<{ file: string; selectedConflict: boolean }>(null);
   const [drawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
@@ -788,7 +789,7 @@ export function ReviewerProjectScreen({
       titles.disconnect();
     };
   }, [animatedPanels, choosingFiles, sidebarTransitioning, trafficLightInset]);
-  useWorkspaceTheme("duet");
+  useWorkspaceTheme(appearanceMode);
   useEffect(() => {
     let cancelled = false;
     setError(null);
@@ -1767,7 +1768,7 @@ export function ReviewerProjectScreen({
                   hidePreviewToggle
                 />
               )}
-              <SidebarUtilityControls />
+              <SidebarUtilityControls mode={appearanceMode} />
             </aside>
           </ProjectSidebarPanel>
         </div>

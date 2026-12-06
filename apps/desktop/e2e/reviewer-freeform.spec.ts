@@ -173,6 +173,10 @@ for (const theme of ["light", "dark"] as const) {
     await expect(dialog).toBeHidden();
 
     await page.getByRole("tab", { name: "Artisan", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-ui-theme",
+      "classic",
+    );
     const paper = page.locator('[data-sidebar-file-id="paper.pdf"]');
     const supplement = page.locator('[data-sidebar-file-id="supplement.pdf"]');
     const notes = page.locator('[data-sidebar-file-id="notes.md"]');
@@ -197,7 +201,7 @@ for (const theme of ["light", "dark"] as const) {
     const paint = (row: Locator, property: string) =>
       row.evaluate(
         (element, property) =>
-          getComputedStyle(element, "::before").getPropertyValue(property),
+          getComputedStyle(element).getPropertyValue(property),
         property,
       );
     expect(await paint(notes, "background-color")).not.toBe(selected);
@@ -206,8 +210,9 @@ for (const theme of ["light", "dark"] as const) {
     );
     await paper.hover();
     await expect.poll(() => paint(paper, "background-color")).toBe(selected);
-    await expect.poll(() => paint(paper, "border-top-color")).toBe(edge);
-    expect(await paint(paper, "border-top-width")).toBe("1px");
+    await expect
+      .poll(() => paint(paper, "box-shadow"))
+      .toBe(`${edge} 0px 0px 0px 1px inset`);
     await supplement.hover();
     await expect
       .poll(() => paint(supplement, "background-color"))

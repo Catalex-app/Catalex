@@ -359,6 +359,8 @@
   color: white;
 }
 
+:root.dark[data-ui-theme="classic"] [data-reviewer-layout-controls] [data-review-file-navigation] { --review-navigation-color: var(--review-navigation-light); }
+
 [data-ui-theme="classic"] [data-review-file-navigation] > button:hover {
   background-color: rgb(255 255 255 / 16%);
 }
