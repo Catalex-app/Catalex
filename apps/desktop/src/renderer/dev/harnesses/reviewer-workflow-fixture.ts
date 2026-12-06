@@ -101,6 +101,10 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     ["Typed question", 0],
   ];
   const kinds = ["feedback", "rewrite", "typed"];
+  const discussion = stageGuidance("freeDiscussion").prompts;
+  const discussionRequests: TraceDisclosure["requests"] = discussion.map(
+    ({ title }) => [title!, 0],
+  );
   const record: string[][] = [];
   const turns = new Map<string, ReviewWorkflow["events"][number]>();
   const models = new Set<string>();
@@ -129,8 +133,12 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     };
     const label =
       REVIEW_STEPS.find(({ id }) => id === event.step)?.label ?? "Review";
+    const preset =
+      event.step === "freeDiscussion" && detail.requestKind === "ask"
+        ? discussion.findIndex(({ id }) => id === detail.presetId)
+        : -1;
     record.push([
-      `${label} · ${event.at}${detail.beforeSummary ? " · Before the first Summary draft" : ""}`,
+      `${label}${preset >= 0 ? ` · ${discussionRequests[preset][0]}` : ""} · ${event.at}${detail.beforeSummary ? " · Before the first Summary draft" : ""}`,
       ...[
         ["Reviewer", detail.task],
         ["Assistant", detail.response],
@@ -143,7 +151,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     ]);
     const kind = kinds.indexOf(detail.requestKind);
     if (
-      kind < 0 ||
+      (kind < 0 && preset < 0) ||
       !detail.provider ||
       detail.selectedModel === undefined ||
       (!detail.presetId && detail.requestKind !== "typed")
@@ -156,7 +164,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       !turns.has(detail.requestId)
     ) {
       turns.set(detail.requestId, event);
-      requests[kind][1]++;
+      (preset >= 0 ? discussionRequests[preset] : requests[kind])[1]++;
       models.add(
         (detail.selectedModel
           ? detail.selectedModelLabel || detail.selectedModel
@@ -310,7 +318,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     word_count: wordCount,
     models: [...models],
     stages,
-    requests,
+    requests: [...requests, ...discussionRequests],
     earlier,
     record,
     scores: `${scored ? "Set by the reviewer." : "No scores entered yet."} The assistant is unavailable in Assessment.`,

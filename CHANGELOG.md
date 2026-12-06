@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Reviewer’s **Free Discussion** has three predefined prompts for a passage selected in the paper: **Explain passage**, **Background** and **Find in paper**. The assistant there declines to summarize the paper, judge it, write review text or suggest questions for the authors.
+
 - Reviewer’s Duet mode has an optional **Other Comments** stage for anything else your review form asks for.
 
 - Duet **Trace** shows how many suggestions were accepted and how many of their words remain. Section rows compare wording shares and open to show decisions and wording. The copied statement and Markdown export include the word counts.

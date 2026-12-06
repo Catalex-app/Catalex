@@ -1,4 +1,4 @@
-import type { PromptIconName } from "./prompt-library";
+import type { LibraryPrompt, PromptIconName } from "./prompt-library";
 import guidance from "./reviewer-guidance.json";
 
 export type ReviewStep =
@@ -13,7 +13,7 @@ export type ReviewStep =
   | "review"
   | "trace";
 
-export type ReviewerPromptAction = "feedback" | "rewrite";
+export type ReviewerPromptAction = "feedback" | "rewrite" | "ask";
 
 interface ReviewStageGuidance {
   id: ReviewStep;
@@ -26,9 +26,12 @@ interface ReviewStageGuidance {
   instructions: string;
   prompts: {
     id: string;
+    title?: string;
+    description?: string;
     prompt: string;
     action: ReviewerPromptAction;
     icon: PromptIconName;
+    availability?: LibraryPrompt["availability"];
   }[];
 }
 

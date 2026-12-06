@@ -233,7 +233,7 @@ Reply with one JSON object and nothing else:
 
 fn system_prompt(request: &Request, step: Step) -> String {
     let addition = if step == Step::FreeDiscussion {
-        r#"You have no tools. Use only the supplied pages and copy passages and file paths exactly. Reply only with JSON: {"response":"…","verdict":"answer","proposedText":null}"#
+        r#"You have no tools. Base statements about the paper on the supplied pages and copy passages and file paths exactly. Reply only with JSON: {"response":"…","verdict":"answer","proposedText":null}"#
     } else {
         GUIDED_ADDITION
     };
@@ -312,8 +312,12 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
             .as_deref()
             .ok_or("Choose a review chat")?;
         if step == Step::FreeDiscussion {
-            if request.preset_id.is_some() {
-                return Err("Free Discussion accepts typed questions only".into());
+            if let Some(id) = &request.preset_id {
+                if step.preset_needs_selection(id).ok_or("Unknown Free Discussion preset")?
+                    && request.contexts.is_empty()
+                {
+                    return Err("Attach a passage from a file selected for this review".into());
+                }
             }
         } else if conversation_exchanges(workflow, step, id).next().is_none() && !id.starts_with("legacy-") {
             return Err("Use a preset prompt before sending a message".into());
@@ -1071,7 +1075,7 @@ pub(crate) async fn start(
         .begin(&window.id, &request.request_id)?;
     let workflow = if free_discussion {
         verify_discussion_contexts(&request)?;
-        request.request_kind = Some("typed".into());
+        request.request_kind = Some(if request.preset_id.is_some() { "ask" } else { "typed" }.into());
         // Snapshot persisted Summary and the conversation at admission.
         reviewer_workflow::load(&window.service)?
     } else {
@@ -1421,6 +1425,39 @@ mod tests {
         assert!(cleared.reachable(step).is_ok());
         assert!(cleared.reachable(Step::Trace).is_err());
         assert!(!before_summary_draft(&cleared));
+    }
+
+    #[test]
+    fn reviewer_free_discussion_admits_only_its_presets_and_names_them_in_trace() {
+        let (_dir, window, mut request, initial) = fixture_with_summary(false);
+        let app = &window.service;
+        let step = Step::FreeDiscussion;
+        let workflow = reviewer_workflow::update(app, initial.revision, Action::View { step }).unwrap();
+        request.operation = Operation::Discuss;
+        request.step = Some(step);
+        request.conversation_id = workflow.step(step).unwrap().selected_conversation_id.clone();
+        request.text = Some("Explain what the attached passage says in plain terms.".into());
+        request.request_kind = Some("ask".into());
+        request.preset_id = Some("explain-passage".into());
+        assert!(validate_request(&request, &workflow).unwrap_err().contains("Attach a passage"));
+        request.contexts = serde_json::from_value(json!([{
+            "kind":"paperSelection","label":"PDF p.1","file":"paper.pdf","page":1,"text":EVALUATION
+        }])).unwrap();
+        for id in ["reviewer.feedback", "unknown", "explain-passage"] {
+            request.preset_id = Some(id.into());
+            assert_eq!(validate_request(&request, &workflow).is_ok(), id == "explain-passage");
+        }
+        verify_discussion_contexts(&request).unwrap();
+        let saved = reviewer_workflow::record_free_discussion(app, json!({
+            "conversationId": request.conversation_id, "requestId": request.request_id,
+            "requestKind": request.request_kind, "presetId": request.preset_id,
+            "provider": "codex", "selectedModel": null, "task": request.text,
+            "response": "It uses three datasets.", "beforeSummary": before_summary_draft(&workflow),
+        })).unwrap();
+        let trace = saved.render_trace();
+        assert!(trace.contains("Explain passage (1)"));
+        assert!(trace.contains("### Free Discussion · Explain passage ·"));
+        assert!(trace.contains("Free Discussion: 1 exchange · 1 before the first Summary draft"));
     }
 
     #[test]

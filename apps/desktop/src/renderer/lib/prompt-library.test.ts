@@ -408,8 +408,12 @@ describe("release prompt library", () => {
   });
 
   it("keeps the Guided prompt order, stage membership, and saved preferences", () => {
-    const [feedback, rewrite] = DEFAULT_REVIEWER_PROMPTS;
+    const [explain, background, find, feedback, rewrite] =
+      DEFAULT_REVIEWER_PROMPTS;
     expect(DEFAULT_REVIEWER_PROMPTS.map(({ id }) => id)).toEqual([
+      "explain-passage",
+      "background",
+      "find-in-paper",
       "reviewer.feedback",
       "reviewer.rewrite",
     ]);
@@ -421,6 +425,16 @@ describe("release prompt library", () => {
     expect(rewrite.description).toBe(
       "Proposes wording that keeps your position and voice.",
     );
+    expect(promptsFor("freeDiscussion")).toEqual([
+      "Explain passage",
+      "Background",
+      "Find in paper",
+    ]);
+    for (const prompt of [explain, background, find])
+      expect(prompt).toMatchObject({
+        action: "ask",
+        availability: "selection",
+      });
     const checkAndRewrite = ["Check my draft", "Suggest wording"];
     for (const stage of [
       "summary",
@@ -439,6 +453,12 @@ describe("release prompt library", () => {
         { id: "reviewer.summary.check", enabled: false },
         { id: rewrite.id, enabled: false },
       ]),
-    ).toEqual([{ ...rewrite, enabled: false }, feedback]);
+    ).toEqual([
+      { ...rewrite, enabled: false },
+      explain,
+      background,
+      find,
+      feedback,
+    ]);
   });
 });

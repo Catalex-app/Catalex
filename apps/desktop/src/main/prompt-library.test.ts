@@ -96,6 +96,9 @@ test("keeps broken and newer files intact and rejects arbitrary paths and action
   const snapshot = await store.request("reviewer");
   expect(snapshot.prompts.map(({ id }) => id)).toEqual([
     "reviewer.feedback",
+    "explain-passage",
+    "background",
+    "find-in-paper",
     "reviewer.rewrite",
   ]);
   expect(snapshot.prompts[0]).toMatchObject({

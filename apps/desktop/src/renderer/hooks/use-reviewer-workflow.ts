@@ -578,7 +578,10 @@ export function useReviewerWorkflow(
           stage = state.steps.find((step) => step.id === state.viewingStep)!;
         }
         const conversationId = stage.selectedConversationId!;
-        if (operation === "critique" || promptText !== undefined) {
+        const requiresText =
+          operation === "critique" ||
+          (state.viewingStep !== "freeDiscussion" && promptText !== undefined);
+        if (requiresText) {
           const point = stage.points.find(
             (point) => point.id === draftRef.current.pointId,
           );
@@ -609,8 +612,6 @@ export function useReviewerWorkflow(
         const selected = state.steps
           .find((step) => step.id === state.viewingStep)
           ?.points.find((point) => point.id === draftRef.current.pointId);
-        const requiresText =
-          operation === "critique" || promptText !== undefined;
         const attachText =
           requiresText || (operation === "discuss" && Boolean(stageText));
         const pointId =

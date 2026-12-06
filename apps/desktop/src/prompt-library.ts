@@ -301,12 +301,14 @@ for (const stage of REVIEW_GUIDANCE_STAGES) {
       reviewerPrompts.set(prompt.id, {
         ...prompt,
         title:
-          prompt.action === "feedback" ? "Check my draft" : "Suggest wording",
+          prompt.title ??
+          (prompt.action === "feedback" ? "Check my draft" : "Suggest wording"),
         description:
-          prompt.action === "feedback"
+          prompt.description ??
+          (prompt.action === "feedback"
             ? "Checks your text against the paper."
-            : "Proposes wording that keeps your position and voice.",
-        availability: "always",
+            : "Proposes wording that keeps your position and voice."),
+        availability: prompt.availability ?? "always",
         enabled: true,
         stages: [stage.id],
       });

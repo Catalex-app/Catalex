@@ -461,13 +461,8 @@ export function ReviewerWorkflowPanel({
   const promptOnly = hasChat && !running && !hasHistory;
   const hasConversation = exchanges.length > 0 || !!legacyPoint;
   const showPrompts =
-    !freeDiscussion &&
-    (promptOnly ||
-      areLibraryPromptsExpanded(
-        hasConversation,
-        promptsPinned,
-        promptsExpanded,
-      ));
+    promptOnly ||
+    areLibraryPromptsExpanded(hasConversation, promptsPinned, promptsExpanded);
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const drawerMode: "mini" | "half" =
     (chatDisplay?.mode ?? localDrawerMode) === "mini" ? "mini" : "half";
@@ -560,7 +555,10 @@ export function ReviewerWorkflowPanel({
   const ask = (operation: "critique" | "discuss", prompt?: LibraryPrompt) => {
     fail(controller, () =>
       controller.startAgent(operation, agent.selection, {
-        promptText: prompt?.action === "rewrite" ? prompt.prompt : undefined,
+        promptText:
+          prompt?.action === "rewrite" || prompt?.action === "ask"
+            ? prompt.prompt
+            : undefined,
         requestKind: prompt?.action ?? "typed",
         presetId: prompt?.id,
         omitSelections: promptOnly,
@@ -774,16 +772,19 @@ export function ReviewerWorkflowPanel({
       streaming: true,
     });
   const prompts = library.filter(
-    (prompt) =>
-      !freeDiscussion &&
-      prompt.enabled &&
-      step &&
-      prompt.stages?.includes(step.id),
+    (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
   );
   const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
     if (busy) return "Wait for the current action";
     if (!agent.ready && (!promptOnly || documentText.trim()))
       return "Choose an available assistant";
+    if (freeDiscussion)
+      return prompt.availability === "selection" &&
+        !controller.composerContexts.some(
+          ({ request }) => request.kind === "paperSelection",
+        )
+        ? "Select text first"
+        : undefined;
     if (
       !documentText.trim() ||
       (point && !isListedPoint(point) && !draft.dirty) ||
@@ -796,14 +797,17 @@ export function ReviewerWorkflowPanel({
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
-    const nano = document.querySelector<HTMLElement>(
-      "[data-chat-drawer-mode=nano]",
-    );
-    if (nano) nano.style.height = `${nano.offsetHeight}px`;
-    nano?.getBoundingClientRect();
-    saveDrawer("half");
+    if (!freeDiscussion) {
+      const nano = document.querySelector<HTMLElement>(
+        "[data-chat-drawer-mode=nano]",
+      );
+      if (nano) nano.style.height = `${nano.offsetHeight}px`;
+      nano?.getBoundingClientRect();
+      saveDrawer("half");
+    }
     if (prompt.action === "feedback") ask("critique", prompt);
-    else if (prompt.action === "rewrite") ask("discuss", prompt);
+    else if (prompt.action === "rewrite" || prompt.action === "ask")
+      ask("discuss", prompt);
   };
   const StageIcon = stageIcons[step?.id ?? "review"];
   const sectionIndex = step ? REVIEW_PAGES.indexOf(step) : -1;
@@ -964,7 +968,9 @@ export function ReviewerWorkflowPanel({
         revealHistory={
           drawerMotion?.composerTransferPhase !== "drawer_enter_prep"
         }
-        reservePromptSpace={!freeDiscussion && !showPrompts}
+        reservePromptSpace={
+          (!freeDiscussion || prompts.length > 0) && !showPrompts
+        }
         items={items}
         reviewerReferences
         sessionKey={

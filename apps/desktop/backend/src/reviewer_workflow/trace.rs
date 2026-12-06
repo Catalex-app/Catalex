@@ -60,7 +60,9 @@ fn percent(value: Option<usize>) -> String { value.map_or_else(|| "—".into(), 
 impl Workflow {
     pub(super) fn trace_disclosure(&self) -> TraceDisclosure {
         let mut stages = Vec::new();
-        let mut requests = [0; REQUESTS.len()];
+        let presets = &guidance::stage(Step::FreeDiscussion).prompts;
+        let mut requests = request_counts([0; REQUESTS.len()]);
+        requests.extend(presets.iter().map(|prompt| (prompt.title.as_deref().unwrap_or(&prompt.id), 0)));
         let mut models = Vec::new();
         let mut record = Vec::new();
         let mut stage_requests = HashMap::<Step, [usize; REQUESTS.len()]>::new();
@@ -71,9 +73,17 @@ impl Workflow {
             let d = &event.detail;
             let free = event.step == Some(Step::FreeDiscussion);
             let before = free && d["beforeSummary"].as_bool() == Some(true);
+            let kind = if free && d["requestKind"] == "ask" {
+                presets.iter().position(|prompt| d["presetId"].as_str() == Some(prompt.id.as_str()))
+                    .map(|index| REQUESTS.len() + index)
+            } else {
+                REQUESTS.iter().position(|(key, _)| d["requestKind"].as_str() == Some(*key))
+            };
+            let preset_title = kind.filter(|&kind| kind >= REQUESTS.len())
+                .map_or_else(String::new, |kind| format!(" · {}", requests[kind].0));
             let label = event.step.filter(|step| step.is_text() || free).map_or("Review", |step| guidance::stage(step).label.as_str());
             let timing = if before { " · Before the first Summary draft" } else { "" };
-            let mut turn = vec![format!("{label} · {}{timing}", event.at)];
+            let mut turn = vec![format!("{label}{preset_title} · {}{timing}", event.at)];
             for (key, speaker) in [("task", "Reviewer"), ("response", "Assistant"), ("proposedText", "Offered wording"), ("error", "Failed")] {
                 if let Some(text) = d[key].as_str().filter(|text| !text.is_empty()) { turn.push(format!("{speaker}\n{text}")); }
             }
@@ -83,16 +93,15 @@ impl Workflow {
                 }
             }
             record.push(turn);
-            let kind = REQUESTS.iter().position(|(key, _)| d["requestKind"].as_str() == Some(*key));
             let (Some(kind), Some(provider), Some(id), Some(selection)) = (kind, d["provider"].as_str(), d["requestId"].as_str(), d.get("selectedModel"))
                 else { earlier = true; continue };
-            if REQUESTS[kind].0 != "typed" && !d["presetId"].is_string() { earlier = true; continue; }
+            if d["requestKind"] != "typed" && !d["presetId"].is_string() { earlier = true; continue; }
             if !d["error"].is_null() || !d["response"].as_str().is_some_and(|reply| !reply.trim().is_empty()) { continue; }
             if let std::collections::hash_map::Entry::Vacant(entry) = replies.entry(id) { entry.insert(event.step); } else { continue; }
-            requests[kind] += 1;
+            requests[kind].1 += 1;
             discussion += usize::from(free);
             before_summary += usize::from(before);
-            if let Some(step) = event.step { stage_requests.entry(step).or_default()[kind] += 1; }
+            if let Some(step) = event.step.filter(|_| kind < REQUESTS.len()) { stage_requests.entry(step).or_default()[kind] += 1; }
             let selected = selection.as_str().map(|id| d["selectedModelLabel"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(id)).unwrap_or(provider);
             let model = serde_json::from_str::<[String; 2]>(selected).map_or_else(|_| selected.into(), |[provider, model]| format!("{provider}/{model}"));
             let model = match model.as_str() { "claude" => "Claude".into(), "codex" => "Codex".into(), "pi" => "Pi".into(), _ => model };
@@ -179,7 +188,7 @@ impl Workflow {
             free_discussion,
             statement: format!("I wrote the first draft of {first}. {use_statement}{wording} {word_count} in the current text come from accepted suggestions{estimate}. {score_statement}"),
             overview: [format!("{first_count} of {}", stages.len()), consultations.to_string(), format!("{accepted} of {offered}"), percentage],
-            word_count, models, stages, requests: request_counts(requests), scores, earlier: earlier.then_some(EARLIER), record,
+            word_count, models, stages, requests, scores, earlier: earlier.then_some(EARLIER), record,
         }
     }
 

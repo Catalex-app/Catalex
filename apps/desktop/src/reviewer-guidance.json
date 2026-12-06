@@ -8,8 +8,36 @@
       "kind": "discussion",
       "placeholder": "",
       "optional": true,
-      "instructions": "Answer the reviewer's questions using the files under review, attached passages, and this conversation. Cite the paper where relevant. Do not suggest wording for the review.",
-      "prompts": []
+      "instructions": "Answer the reviewer's questions using the files under review, attached passages, and this conversation. Cite the paper where relevant. Do not suggest wording for the review. If asked to summarize the paper, judge its strengths, weaknesses, quality or significance, write review text, or suggest questions for the authors, decline in one sentence and say that conference rules reserve these for the reviewer; offer to explain or locate a specific passage instead.",
+      "prompts": [
+        {
+          "id": "explain-passage",
+          "title": "Explain passage",
+          "description": "Explains the selected passage without judging it.",
+          "prompt": "Explain what the attached passage says in plain terms. Define the terms and notation it uses. Do not evaluate it.",
+          "action": "ask",
+          "availability": "selection",
+          "icon": "lightbulb"
+        },
+        {
+          "id": "background",
+          "title": "Background",
+          "description": "Explains concepts needed to follow the selected passage.",
+          "prompt": "Explain the background concepts I need to follow the attached passage. Say clearly which parts come from general knowledge and not from the paper.",
+          "action": "ask",
+          "availability": "selection",
+          "icon": "book-open"
+        },
+        {
+          "id": "find-in-paper",
+          "title": "Find in paper",
+          "description": "Shows where else the paper covers the selected passage.",
+          "prompt": "Show where else the paper addresses what the attached passage is about. Quote the lines and give page numbers. Do not say whether they agree.",
+          "action": "ask",
+          "availability": "selection",
+          "icon": "search"
+        }
+      ]
     },
     {
       "id": "summary",

@@ -24,7 +24,7 @@ pub(super) struct Stage {
     _description: Option<String>,
     pub(super) optional: bool,
     pub(super) instructions: String,
-    prompts: Vec<Prompt>,
+    pub(super) prompts: Vec<Prompt>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -37,8 +37,12 @@ pub(super) enum Kind {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Prompt {
-    id: String,
+pub(super) struct Prompt {
+    pub(super) id: String,
+    pub(super) title: Option<String>,
+    #[serde(rename = "description")]
+    _description: Option<String>,
+    availability: Option<PromptAvailability>,
     #[serde(rename = "prompt")]
     _prompt: String,
     #[serde(rename = "action")]
@@ -52,6 +56,22 @@ struct Prompt {
 enum PromptAction {
     Feedback,
     Rewrite,
+    Ask,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum PromptAvailability {
+    Always,
+    Selection,
+    Issues,
+}
+
+impl Step {
+    pub(crate) fn preset_needs_selection(self, id: &str) -> Option<bool> {
+        stage(self).prompts.iter().find(|prompt| prompt.id == id)
+            .map(|prompt| matches!(prompt.availability, Some(PromptAvailability::Selection)))
+    }
 }
 
 impl Guidance {
