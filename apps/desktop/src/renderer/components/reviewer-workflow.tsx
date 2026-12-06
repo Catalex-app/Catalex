@@ -55,6 +55,7 @@ import {
 } from "@codemirror/view";
 import { createRoot, type Root } from "react-dom/client";
 import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
+import { oceanKeywordColors } from "@/components/workspace/editor/editor-appearance";
 import { ProblemsMotion } from "@/components/workspace/editor/problems-motion";
 import { ReviewBarLayout, reviewActions } from "./workspace/review-bar-layout";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -1507,6 +1508,12 @@ const reviewSectionHeadings = new Map<string, ReviewSectionStage>(
   ),
 );
 
+// Reviewed files and their stages share the Files list's review color.
+function reviewAccent(element: HTMLElement) {
+  element.style.setProperty("--review-light", oceanKeywordColors.light);
+  element.style.setProperty("--review-dark", oceanKeywordColors.dark);
+}
+
 function reviewSectionGutter(current: { current: ReviewerWorkflowController }) {
   class SectionMarker extends GutterMarker {
     private roots = new WeakMap<HTMLElement, Root>();
@@ -1533,7 +1540,8 @@ function reviewSectionGutter(current: { current: ReviewerWorkflowController }) {
       const marker = view.dom.ownerDocument.createElement("button");
       marker.type = "button";
       marker.className =
-        "flex size-3.5 cursor-pointer items-center justify-center rounded-xs focus-visible:outline-2 focus-visible:outline-ring";
+        "flex size-3.5 cursor-pointer items-center justify-center rounded-xs text-(--review-light) focus-visible:outline-2 focus-visible:outline-ring dark:text-(--review-dark)";
+      reviewAccent(marker);
       marker.setAttribute("aria-label", action);
       marker.onclick = navigate;
       const root = createRoot(marker);
@@ -1564,18 +1572,18 @@ function reviewSectionGutter(current: { current: ReviewerWorkflowController }) {
         create: (): DiagnosticTooltipView => {
           const dom = view.dom.ownerDocument.createElement("div");
           dom.className = "cm-tooltip-lint";
+          reviewAccent(dom);
           dom.onmouseleave = leave;
           dom.addEventListener("focusout", leave);
           const root = createRoot(dom);
           root.render(
-            <div className="cm-diagnostic">
+            <div className="cm-diagnostic border-l-(--review-light)! dark:border-l-(--review-dark)!">
               <strong>{label}</strong>
               <p>This page is read-only. Edit this section in its stage.</p>
               <Button
                 type="button"
                 size="xs"
-                variant="secondary"
-                className="mt-2"
+                className="mt-2 bg-(--review-light) text-white hover:bg-(--review-light)/90"
                 onClick={navigate}
               >
                 <Icon {...stageIconProps("text-current")} />
