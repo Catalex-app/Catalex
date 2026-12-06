@@ -275,6 +275,7 @@ export type PdfPageNavigation = {
 
 export function PdfPreview({
   aiEnabled: requestedAiEnabled = false,
+  presentationOnly = false,
   editorVisible = false,
   layoutAnimating: columnLayoutAnimating = false,
   layoutTarget,
@@ -298,6 +299,7 @@ export function PdfPreview({
   onReadingPositionChange,
 }: {
   aiEnabled?: boolean;
+  presentationOnly?: boolean;
   pageNavigation?: PdfPageNavigation;
   onReadingPositionChange?: (position: PdfScrollPosition) => void;
   reviewer?: ReviewerPdfControls;
@@ -1804,7 +1806,7 @@ export function PdfPreview({
     {
       id: "add-comment",
       label: commentTool?.label ?? "Comment",
-      visible: !!commentTool,
+      visible: !presentationOnly && !!commentTool,
       enabled: !!pdfSelection && !commentTool?.disabled,
       run: () => handlePdfToolbarAction(),
       menu: { group: "Edit", section: 0, order: 0, submenu: "Comments" },
@@ -1951,7 +1953,7 @@ export function PdfPreview({
     {
       id: "export-pdf",
       label: "Export PDF",
-      visible: hasToolbarPdf,
+      visible: !presentationOnly && hasToolbarPdf,
       enabled: hasToolbarPdf,
       run: handleExport,
       menu: { group: "File", section: 2, order: 1 },

@@ -312,6 +312,9 @@ async function sampleSwitch(
         workspace
           .querySelector(`[data-panel-id="reviewer-${name}"]`)!
           .getBoundingClientRect();
+      const editor = workspace.querySelector(
+        '[data-panel-id="reviewer-editor"]',
+      )!;
       const listeners = new AbortController();
       const events: string[] = [];
       const recordReveal = (event: AnimationEvent) => {
@@ -389,7 +392,9 @@ async function sampleSwitch(
             : 0,
           left: paper.left,
           paper: paper.width,
-          editor: rect("editor").width,
+          editor: editor.getBoundingClientRect().width,
+          editorContent: editor.querySelector(".cm-content") !== null,
+          editorFocused: editor.contains(document.activeElement),
           guided: rect("discussion").width,
         };
       };
@@ -418,6 +423,22 @@ async function sampleSwitch(
 }
 
 type Frames = Awaited<ReturnType<typeof sampleSwitch>>;
+
+function assertOutgoingEditor(frames: Frames) {
+  expect(
+    frames.some(({ phase, editor }) => phase === "panels" && editor > 1),
+  ).toBe(true);
+  expect(
+    frames
+      .filter(({ editor, editorContent }) => editor > 1 && !editorContent)
+      .map(({ editor }) => editor),
+    "editor widths sampled without writing content",
+  ).toEqual([]);
+  expect(
+    frames.some(({ selected, editorFocused }) => selected && editorFocused),
+  ).toBe(false);
+  expect(frames.at(-1)!.editorContent).toBe(false);
+}
 
 function assertFade(frames: Frames, direction: "editor" | "guided") {
   expect(
@@ -452,7 +473,10 @@ function assertFade(frames: Frames, direction: "editor" | "guided") {
 
 function assertHandoff(frames: Frames, direction: "editor" | "guided") {
   const source = direction === "editor" ? "guided" : "editor";
-  if (direction === "guided") assertFade(frames, direction);
+  if (direction === "guided") {
+    assertFade(frames, direction);
+    assertOutgoingEditor(frames);
+  }
   const phases = [...new Set(frames.map(({ phase }) => phase))];
   if (direction === "guided") {
     expect(phases).toEqual(["idle", "panels", "reveal", "composer"]);
@@ -602,6 +626,7 @@ test("Split closes Guided chat on entry to Freeform and restores it on return", 
   assertHandoff(await captureSplit(page), "editor");
   await assertTitle(page, "freeform");
   await expect(title(page, "freeform")).toContainText("notes.md");
+  await pane(page, "editor").locator(".cm-content").focus();
   assertHandoff(await sampleSwitch(page, "guided"), "guided");
   await assertTitle(page, "guided");
   expect((await pane(page, "file").boundingBox())!.width).toBeCloseTo(
@@ -680,6 +705,7 @@ test("Review animates the write panels and skips a missing drawer", async ({
   page,
 }) => {
   await openReviewer(page, true);
+  await selectSupportingFile(page);
   await modeButton(page, "Review").click();
   await expect(
     page.locator("[data-workspace-layout-animating]"),
@@ -702,6 +728,7 @@ test("Review animates the write panels and skips a missing drawer", async ({
     ),
   ).toBe(true);
   await assertTitle(page, "freeform");
+  assertOutgoingEditor(await sampleSwitch(page, "guided"));
 });
 
 test("Paper and reduced motion commit without animating", async ({ page }) => {

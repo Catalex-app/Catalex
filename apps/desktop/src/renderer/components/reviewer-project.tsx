@@ -178,6 +178,7 @@ export function ReviewerProjectScreen({
   const [gitOperation, setGitOperation] = useState<string | null>(null);
   const workspaceMode = gitOperation ? "freeform" : preferredMode;
   const freeform = workspaceMode === "freeform";
+  const leavingWriting = !freeform && modeMotion === "panels";
   const beforeMerge = useRef<{ file: string; selectedConflict: boolean }>(null);
   const [drawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const [drawerHeight, setDrawerHeight] = useState<number>();
@@ -296,7 +297,7 @@ export function ReviewerProjectScreen({
     state.files.find((file) => file.id === state.activeFileId),
   );
   const writeFile =
-    freeform && writeEntry && !reviewPaths.includes(writeEntry.relativePath)
+    writeEntry && !reviewPaths.includes(writeEntry.relativePath)
       ? writeEntry
       : null;
   const pdf = loadedPdf?.file === viewing ? loadedPdf.source : null;
@@ -949,7 +950,7 @@ export function ReviewerProjectScreen({
   const writeFiles = gitOperation
     ? files
     : files.filter((file) => !reviewPaths.includes(file.relativePath));
-  const writingFile = gitOperation ? writeEntry : writeFile;
+  const writingFile = gitOperation ? writeEntry : freeform ? writeFile : null;
   useLayoutEffect(() => {
     const documents = useDocumentStore.getState();
     if (gitOperation) {
@@ -1084,17 +1085,25 @@ export function ReviewerProjectScreen({
       return;
     }
     if (pendingModeCommit.current || modeMotion !== "idle") return;
+    const animate = showReview && workspaceMotionEnabled();
     const commit = () => {
       if (expandedPanel === "reviewer-review") setExpandedPanel(null);
       if (mode === "guided") {
-        const document = useDocumentStore.getState();
-        document.setPdfSelectionContext(null);
-        document.setCommentSelectionContext(null);
+        const focused = document.activeElement;
+        if (
+          animate &&
+          focused instanceof HTMLElement &&
+          editorSurface.current?.contains(focused)
+        )
+          focused.blur();
+        const documents = useDocumentStore.getState();
+        documents.setPdfSelectionContext(null);
+        documents.setCommentSelectionContext(null);
       }
       setWorkspaceMode(mode);
       onCommit?.();
     };
-    if (!showReview || !workspaceMotionEnabled()) {
+    if (!animate) {
       commit();
     } else if (
       workspaceBody.current?.querySelector("[data-chat-drawer-panel]")
@@ -1255,11 +1264,13 @@ export function ReviewerProjectScreen({
   );
 
   const renderWriting = (currentConflictContent?: ReactNode) =>
-    writingFile ? (
+    (leavingWriting ? writeFile : writingFile) ? (
       <LatexEditor
         expansion={expandPanel("editor", "Editor")}
         assistantMode="artisan"
         suppressToolbar
+        presentationOnly={leavingWriting}
+        outlineTrackingEnabled={!leavingWriting}
         layoutAnimating={layoutMotion.isAnimating}
         layoutTarget={pdfLayoutTargets?.editor}
         reviewer={{ projectId, commentScope, guided: false }}
@@ -1544,7 +1555,7 @@ export function ReviewerProjectScreen({
                         }
                         data-workspace-column={freeform ? "editor" : undefined}
                       >
-                        {freeform && renderWriting(current)}
+                        {(freeform || leavingWriting) && renderWriting(current)}
                       </div>
                     </Panel>
                     <WorkspaceComparisonColumn
