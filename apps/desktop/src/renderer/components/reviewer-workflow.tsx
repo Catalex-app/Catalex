@@ -898,7 +898,6 @@ export function ReviewerWorkflowPanel({
           >
             <PromptSuggestions
               compact
-              nano={promptOnly}
               compactExpanded={promptOnly || showPrompts}
               collapsible={!promptOnly}
               controller={{

@@ -45,7 +45,6 @@ export interface PromptSuggestionsController {
 interface PromptSuggestionsProps {
   collapsible?: boolean;
   compact?: boolean;
-  nano?: boolean;
   menuOnly?: boolean;
   compactExpanded?: boolean;
   onCompactExpandedChange?: (expanded: boolean) => void;
@@ -133,7 +132,6 @@ function AuthorPromptSuggestions({
 function PromptSuggestionsSurface({
   collapsible = true,
   compact = false,
-  nano = false,
   menuOnly = false,
   compactExpanded = true,
   foldedPlacement,
@@ -302,7 +300,6 @@ function PromptSuggestionsSurface({
             ? cn(
                 "absolute top-0 right-0 flex h-[30px] min-w-0 items-stretch overflow-hidden rounded-md p-0 outline-none transition-[width] duration-200 ease-out motion-reduce:transition-none",
                 "border border-border/70 bg-muted/30",
-                nano && "shadow-sm",
                 compactExpanded ? "w-full" : "w-[23px]",
               )
             : cn(

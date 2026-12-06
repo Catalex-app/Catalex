@@ -910,7 +910,7 @@ for (const theme of ["light", "dark"]) {
       "rgba(0, 0, 0, 0)",
     );
     await expect(promptGroup).toHaveCSS("border-top-width", "1px");
-    await expect(promptGroup).not.toHaveCSS("box-shadow", "none");
+    await expect(promptGroup).toHaveCSS("box-shadow", "none");
     const nanoSurface = await promptSurface();
     await prompt.hover();
     await expect(page.getByRole("tooltip")).toHaveText(
