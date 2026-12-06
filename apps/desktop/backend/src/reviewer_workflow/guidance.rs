@@ -22,8 +22,7 @@ pub(super) struct Stage {
     _placeholder: String,
     #[serde(rename = "description")]
     _description: Option<String>,
-    #[serde(rename = "optional")]
-    _optional: bool,
+    pub(super) optional: bool,
     pub(super) instructions: String,
     prompts: Vec<Prompt>,
 }

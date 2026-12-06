@@ -777,6 +777,7 @@ for (const theme of ["light", "dark"]) {
       "Weak Points",
       "Questions",
       "Feedback",
+      "Other (Optional)",
       "Assessment",
       "Full Review",
       "Trace",
@@ -1036,7 +1037,7 @@ for (const theme of ["light", "dark"]) {
         sidebar.getByRole("button", { name: "Outline" }),
       ).toBeVisible();
       await expect(
-        sidebar.getByRole("button", { name: "Comments" }),
+        sidebar.getByRole("button", { name: "Comments", exact: true }),
       ).toBeVisible();
       await expect
         .poll(async () => {
@@ -1509,6 +1510,40 @@ test("Guided stages stay enabled during pending updates", async ({ page }) => {
     await expect(chip).toHaveText(status);
   }
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("Full Review omits empty Other Comments and includes the draft when written", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const nav = page.getByRole("navigation", { name: "Review steps" });
+  const row = (name: string) => nav.getByRole("button", { name, exact: true });
+  const fullReview = row("Full Review");
+  const otherComments = row("Other (Optional)");
+  const review = page.getByRole("textbox", { name: "Full Review output" });
+  const heading = review.locator(".cm-line").filter({
+    hasText: /^## Other Comments$/,
+  });
+  const marker = page.getByRole("button", {
+    name: "Edit Other (Optional)",
+    exact: true,
+  });
+  const exportReview = page.getByRole("button", { name: "Export Full Review" });
+
+  await fullReview.click();
+  await expect(review).toBeVisible();
+  await expect(heading).toHaveCount(0);
+  await expect(marker).toHaveCount(0);
+  await expect(exportReview).toBeEnabled();
+
+  await otherComments.click();
+  const comment = "Please include the hardware requirements for replication.";
+  await page.getByRole("textbox", { name: "Review point" }).fill(comment);
+  await fullReview.click();
+  await expect(heading).toBeVisible();
+  await expect(marker).toBeVisible();
+  await expect(review).toContainText(comment);
 });
 
 for (const theme of ["light", "dark"]) {
@@ -2892,6 +2927,7 @@ for (const theme of ["light", "dark"]) {
       "Weak Points",
       "Questions",
       "Feedback",
+      "Other (Optional)",
       "Assessment",
       "Full Review",
       "Trace",
@@ -3019,7 +3055,7 @@ for (const theme of ["light", "dark"]) {
       );
     }
     await reportScreenshot("done");
-    for (const name of stages.slice(0, 5)) {
+    for (const name of stages.slice(0, 6)) {
       await expect(
         nav.getByRole("button", { name: `Expand ${name}` }),
       ).toHaveCount(0);

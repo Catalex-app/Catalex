@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Reviewer’s Duet mode has an optional **Other Comments** stage for anything else your review form asks for.
+
 - Duet **Trace** shows how many suggestions were accepted and how many of their words remain. Section rows compare wording shares and open to show decisions and wording. The copied statement and Markdown export include the word counts.
 
 - Duet **Full Review** and **Trace** have separate sidebar rows. Full Review includes the reviewer’s current wording, including drafts under discussion. Both records export once every text section has content and every Assessment scale has a score. The suggested filenames include the round name and local export date, with dates compacted to `YYYYMMDD`.

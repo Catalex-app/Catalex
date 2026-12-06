@@ -40,7 +40,7 @@
       "reviewHeading": "Strong Points",
       "kind": "single",
       "placeholder": "What does this paper do well? One point per line or paragraph.",
-      "optional": true,
+      "optional": false,
       "instructions": "Strong Points stage. Test whether each strength is really supported: does the paper show it, under what conditions, and does the paper contain a caveat or limitation the reviewer should acknowledge?",
       "prompts": [
         {
@@ -63,7 +63,7 @@
       "reviewHeading": "Weak Points",
       "kind": "single",
       "placeholder": "What should be improved or clarified? One point per line or paragraph.",
-      "optional": true,
+      "optional": false,
       "instructions": "Weak Points stage. Test whether each weakness is factually right and whether it matters: does the paper already address it somewhere, is the criticism aimed at something the paper does not claim, and what is its consequence for the conclusions?",
       "prompts": [
         {
@@ -86,7 +86,7 @@
       "reviewHeading": "Questions for Authors",
       "kind": "single",
       "placeholder": "What would you ask the authors? One question per line or paragraph.",
-      "optional": true,
+      "optional": false,
       "instructions": "Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, use noChanges to keep the question and say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
       "prompts": [
         {
@@ -109,8 +109,31 @@
       "reviewHeading": "Additional Feedback",
       "kind": "single",
       "placeholder": "Add any further feedback for the authors.",
-      "optional": true,
+      "optional": false,
       "instructions": "Feedback stage. Check that the feedback is clear, specific enough for the authors to act on, consistent with the points already made, and constructive in tone.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Discuss your draft with the assistant.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "otherComments",
+      "label": "Other (Optional)",
+      "reviewHeading": "Other Comments",
+      "kind": "single",
+      "placeholder": "Add anything else your review form asks for.",
+      "optional": true,
+      "instructions": "Other Comments stage. Free writing for anything the review form asks for that the other stages do not cover. Check that it is clear and consistent with the points already made.",
       "prompts": [
         {
           "id": "reviewer.feedback",

@@ -99,15 +99,22 @@ impl Workflow {
             if !models.contains(&model) { models.push(model); }
         }
         for stage in self.steps.iter().filter(|stage| stage.id.is_text()) {
-            let label = guidance::stage(stage.id).label.as_str();
+            let guidance = guidance::stage(stage.id);
             let events = || self.events.iter().filter(|event| event.step == Some(stage.id));
+            let current = stage.reviewer_text().collect::<Vec<_>>().join("\n");
+            if guidance.optional
+                && current.is_empty()
+                && !events().any(|event| matches!(event.kind.as_str(), "agentExchange" | "agentResult"))
+            {
+                continue;
+            }
+            let label = guidance.label.as_str();
             let first = match events().find(|event| matches!(event.kind.as_str(), "pointAdded" | "pointProposed")) {
                 Some(event) if event.kind == "pointAdded" && event.actor == Speaker::Human => { first_count += 1; "Reviewer" }
-                None if stage.reviewer_text().next().is_none() => "Not started",
+                None if current.is_empty() => "Not started",
                 _ => "Unknown",
             };
             let mut offers = HashMap::new();
-            let current = stage.reviewer_text().collect::<Vec<_>>().join("\n");
             let current_words = words(&current);
             let mut credit = Words::new();
             let mut stage_offered = 0;

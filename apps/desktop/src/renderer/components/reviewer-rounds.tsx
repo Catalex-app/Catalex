@@ -33,10 +33,11 @@ import type {
   ReviewRoundAction,
   ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
-import { isTextStage, REVIEW_STEPS } from "@/lib/reviewer-workflow";
+import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
 
-const REVIEW_PROGRESS_STAGE_COUNT = REVIEW_STEPS.filter(
-  ({ id }) => isTextStage(id) || id === "assessment",
+// Optional stages (Free Discussion, Other Comments) do not count toward progress.
+const REVIEW_PROGRESS_STAGE_COUNT = REVIEW_GUIDANCE_STAGES.filter(
+  ({ optional }) => !optional,
 ).length;
 
 const titles = {

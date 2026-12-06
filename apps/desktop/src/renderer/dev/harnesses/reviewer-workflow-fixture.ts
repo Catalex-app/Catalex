@@ -23,8 +23,8 @@ import {
 
 const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 
-const stageHeading = (id: ReviewStep) =>
-  REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!.reviewHeading;
+const stageGuidance = (id: ReviewStep) =>
+  REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!;
 const stageDocuments = (state: ReviewWorkflow) =>
   state.steps.filter(({ id }) => isTextStage(id));
 const quote = (text: string) =>
@@ -46,7 +46,9 @@ const reviewerStageText = ({ points }: ReviewWorkflow["steps"][number]) =>
 
 const emptyTextSteps = (state: ReviewWorkflow) =>
   stageDocuments(state)
-    .filter((stage) => !reviewerStageText(stage))
+    .filter(
+      (stage) => !stageGuidance(stage.id).optional && !reviewerStageText(stage),
+    )
     .map(({ id }) => id);
 
 export const fixtureMissing = (state: ReviewWorkflow) =>
@@ -79,10 +81,13 @@ function renderFixtureOutputs(state: ReviewWorkflow) {
   const assessment = `## Assessment\n\n${scores}`;
   const stages = stageDocuments(state);
   const review = [
-    ...stages.map(
-      (stage) =>
-        `## ${stageHeading(stage.id)}\n\n${reviewerStageText(stage) || "None provided."}`,
-    ),
+    ...stages.flatMap((stage) => {
+      const { optional, reviewHeading } = stageGuidance(stage.id);
+      const text = reviewerStageText(stage);
+      return optional && !text
+        ? []
+        : [`## ${reviewHeading}\n\n${text || "None provided."}`];
+    }),
     assessment,
   ].join("\n\n");
   return { review, trace: fixtureTrace(state) };
@@ -161,10 +166,18 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       );
     }
   }
-  const stages = stageDocuments(state).map((stage) => {
-    const label = REVIEW_STEPS.find(({ id }) => id === stage.id)!.label;
+  const stages = stageDocuments(state).flatMap((stage) => {
+    const { label, optional } = stageGuidance(stage.id);
     const events = state.events.filter(({ step }) => step === stage.id);
     const currentText = reviewerStageText(stage);
+    if (
+      optional &&
+      !currentText &&
+      !events.some(
+        ({ kind }) => kind === "agentExchange" || kind === "agentResult",
+      )
+    )
+      return [];
     const stageWords = words(currentText);
     const stageTurns = [...turns.values()].filter(
       ({ step }) => step === stage.id,
@@ -249,17 +262,19 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       : stageWords.length
         ? "Unknown"
         : "Not started";
-    return {
-      label,
-      first,
-      consultations: stageTurns.length,
-      wording: `${accepted.length} of ${count}`,
-      requests: stageRequests,
-      accepted,
-      declined,
-      word_count: `${stageRetained} of ${stageWords.length} words`,
-      pending: offers.size,
-    };
+    return [
+      {
+        label,
+        first,
+        consultations: stageTurns.length,
+        wording: `${accepted.length} of ${count}`,
+        requests: stageRequests,
+        accepted,
+        declined,
+        word_count: `${stageRetained} of ${stageWords.length} words`,
+        pending: offers.size,
+      },
+    ];
   });
   const accepted = stages.reduce(
     (count, stage) => count + stage.accepted.length,

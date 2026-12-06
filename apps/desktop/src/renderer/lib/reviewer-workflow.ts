@@ -240,9 +240,10 @@ export function reviewRecordGaps(
   draft?: Parameters<typeof reviewStageStatus>[2],
 ) {
   return [
-    ...REVIEW_STEPS.filter(
-      ({ id }) =>
-        isTextStage(id) &&
+    ...REVIEW_GUIDANCE_STAGES.filter(
+      ({ id, kind, optional }) =>
+        kind === "single" &&
+        !optional &&
         (draft?.dirty && draft.step === id
           ? !draft.text.trim()
           : workflow.emptyTextSteps.includes(id)),

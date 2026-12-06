@@ -8,6 +8,7 @@ export type ReviewStep =
   | "weakPoints"
   | "questions"
   | "feedback"
+  | "otherComments"
   | "assessment"
   | "review"
   | "trace";

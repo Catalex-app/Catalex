@@ -428,6 +428,7 @@ describe("release prompt library", () => {
       "weakPoints",
       "questions",
       "feedback",
+      "otherComments",
     ] as const)
       expect(promptsFor(stage)).toEqual(checkAndRewrite);
     for (const stage of ["assessment", "review"] as const)

@@ -23,19 +23,21 @@ pub(crate) enum Step {
     WeakPoints,
     Questions,
     Feedback,
+    OtherComments,
     Assessment,
     Review,
     Trace,
 }
 
 impl Step {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::FreeDiscussion,
         Self::Summary,
         Self::StrongPoints,
         Self::WeakPoints,
         Self::Questions,
         Self::Feedback,
+        Self::OtherComments,
         Self::Assessment,
     ];
 
@@ -45,7 +47,15 @@ impl Step {
     }
 
     pub(crate) fn is_text(self) -> bool {
-        matches!(self, Self::Summary | Self::StrongPoints | Self::WeakPoints | Self::Questions | Self::Feedback)
+        matches!(
+            self,
+            Self::Summary
+                | Self::StrongPoints
+                | Self::WeakPoints
+                | Self::Questions
+                | Self::Feedback
+                | Self::OtherComments
+        )
     }
 
     fn starts_unlocked(self) -> bool {
@@ -667,8 +677,8 @@ fn dimensions_valid(dimensions: &[Dimension]) -> Result<(), String> {
 impl Workflow {
     pub(crate) fn done_count(&self) -> usize {
         Step::ALL.into_iter().filter(|&step| {
-            self.reachable(step).is_ok() && match step {
-                Step::FreeDiscussion => false,
+            // Optional stages do not count toward progress.
+            self.reachable(step).is_ok() && !guidance::stage(step).optional && match step {
                 Step::Assessment => self.assessment_done,
                 _ => self.step(step).ok().and_then(StepData::active_point).is_some_and(|p| p.done),
             }
@@ -1011,7 +1021,14 @@ impl Workflow {
     }
 
     fn empty_text_steps(&self) -> impl Iterator<Item = Step> + '_ {
-        self.steps.iter().filter(|step| step.id.is_text() && step.reviewer_text().next().is_none()).map(|step| step.id)
+        self.steps
+            .iter()
+            .filter(|step| {
+                step.id.is_text()
+                    && !guidance::stage(step.id).optional
+                    && step.reviewer_text().next().is_none()
+            })
+            .map(|step| step.id)
     }
 
     pub(crate) fn missing(&self) -> Option<String> {
@@ -1501,6 +1518,9 @@ impl Workflow {
         let mut sections = Vec::new();
         for step in Step::ALL.into_iter().filter(|step| step.is_text()) {
             let content = self.step(step)?.reviewer_text().collect::<Vec<_>>().join("\n\n");
+            if content.is_empty() && guidance::stage(step).optional {
+                continue;
+            }
             let content = if content.is_empty() { "None provided." } else { &content };
             sections.push(format!("## {}\n\n{}", step.label(), content));
         }
@@ -2312,10 +2332,12 @@ mod tests {
     }
 
     #[test]
-    fn export_requires_every_text_section_and_score_without_requiring_done() {
+    fn export_requires_every_required_text_section_and_score_without_requiring_done() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        let sections = Step::ALL.into_iter().filter(|step| step.is_text() && *step != Step::Summary);
+        let sections = Step::ALL.into_iter().filter(|step| {
+            step.is_text() && *step != Step::Summary && !guidance::stage(*step).optional
+        });
         let summary = add(&app, &mut state, Step::Summary, "Summary draft.");
         assert!(state.missing().is_some());
         for step in sections {
@@ -2330,6 +2352,15 @@ mod tests {
         apply(&app, &mut state, Action::SetAssessment { scores });
         assert_eq!(state.done_count(), 0);
         assert!(state.missing().is_none());
+        assert_eq!(state.view().unwrap()["emptyTextSteps"], json!([]));
+        let review = state.render_review().unwrap();
+        assert!(!review.contains("## Other Comments"));
+        assert!(review.contains("## Additional Feedback\n\nUnresolved draft.\n\n## Assessment"));
+        add(&app, &mut state, Step::OtherComments, "A comment for the form.");
+        assert!(state.render_review().unwrap().contains(concat!(
+            "## Additional Feedback\n\nUnresolved draft.\n\n",
+            "## Other Comments\n\nA comment for the form.\n\n## Assessment"
+        )));
         apply(&app, &mut state, Action::EditPoint { point_id: summary, text: "  ".into() });
         assert!(state.missing().is_some());
     }
@@ -2513,6 +2544,38 @@ mod tests {
         assert!(!trace.contains("KeptOriginal"));
         assert!(trace.contains("I had no recorded assistant consultations"));
         assert_eq!(load(&app).unwrap().render_review().unwrap(), review);
+    }
+
+    #[test]
+    fn trace_omits_optional_text_sections_without_current_text_or_assistant_use() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        add(&app, &mut state, Step::Summary, "Summary draft.");
+        let heading = "## Other (Optional)";
+        let trace = state.render_trace();
+        assert!(!trace.contains(heading));
+        assert!(trace.contains("I wrote the first draft of 1 of 5 sections."));
+        let point_id = add(&app, &mut state, Step::OtherComments, "A comment.");
+        assert!(state.render_trace().contains(heading));
+        apply(
+            &app,
+            &mut state,
+            Action::EditPoint { point_id, text: String::new() },
+        );
+        assert!(!state.render_trace().contains(heading));
+        apply(
+            &app,
+            &mut state,
+            Action::RecordExchange {
+                step: Step::OtherComments,
+                point_id: None,
+                detail: json!({"task":"Could you check this?", "error":"Cancelled"}),
+            },
+        );
+        let trace = state.render_trace();
+        assert!(trace.contains(heading));
+        assert!(trace.contains("I wrote the first draft of 2 of 6 sections."));
+        assert!(trace.contains("Cancelled"));
     }
 
     #[test]

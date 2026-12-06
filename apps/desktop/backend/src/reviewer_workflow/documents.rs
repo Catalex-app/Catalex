@@ -9,12 +9,13 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 const FORMAT: u64 = 2;
 const PENDING: &str = ".workflow-write.json";
-const FILES: [&str; 6] = [
+const FILES: [&str; 7] = [
     "summary.md",
     "strong-points.md",
     "weak-points.md",
     "questions.md",
     "feedback.md",
+    "other-comments.md",
     "assessment.json",
 ];
 
@@ -38,6 +39,7 @@ fn stage_file(step: Step) -> Option<&'static str> {
         Step::WeakPoints => Some("weak-points.md"),
         Step::Questions => Some("questions.md"),
         Step::Feedback => Some("feedback.md"),
+        Step::OtherComments => Some("other-comments.md"),
         _ => None,
     }
 }

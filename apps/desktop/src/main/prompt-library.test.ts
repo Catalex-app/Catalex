@@ -100,7 +100,14 @@ test("keeps broken and newer files intact and rejects arbitrary paths and action
   ]);
   expect(snapshot.prompts[0]).toMatchObject({
     action: "feedback",
-    stages: ["summary", "strongPoints", "weakPoints", "questions", "feedback"],
+    stages: [
+      "summary",
+      "strongPoints",
+      "weakPoints",
+      "questions",
+      "feedback",
+      "otherComments",
+    ],
     enabled: false,
   });
   // @ts-expect-error untrusted IPC input
