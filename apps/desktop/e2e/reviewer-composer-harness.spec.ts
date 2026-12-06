@@ -1409,6 +1409,138 @@ test("Guided nano waits for a pause in a new draft", async ({ page }) => {
   await expect(nano).toHaveCSS("animation-name", "none");
 });
 
+test("Guided writing expansion fades the mounted nano and Half drawer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace");
+  await expect(page.locator("html")).toHaveClass(/light/);
+  await expect(
+    page.getByTestId("pdf-scroll-container").locator("canvas").first(),
+  ).toBeVisible();
+
+  const editor = page.getByRole("textbox", { name: "Review point" });
+  const overlay = page.locator("[data-chat-drawer-overlay]");
+  const drawer = overlay.locator("[data-chat-drawer-panel]");
+  const prompt = drawer.getByRole("button", { name: "Check my draft" });
+  const artifacts = process.env.CATALEX_538A_ARTIFACTS;
+  const shot = async (name: string) => {
+    if (!artifacts) return;
+    await page.mouse.move(4, 4);
+    await page.screenshot({
+      path: `${artifacts}/${name}.png`,
+      animations: "disabled",
+    });
+  };
+  const toggleWritingPanel = async (expanding: boolean) => {
+    if (expanding)
+      await page
+        .getByRole("button", { name: "More Review view actions", exact: true })
+        .click();
+    const action = expanding
+      ? page.getByRole("menuitem", { name: "Expand Review", exact: true })
+      : page.getByRole("button", { name: "Restore Review", exact: true });
+    const frames = await action.evaluate(
+      (button, expanding) =>
+        new Promise<{ opacity: number; fullSize: boolean }[]>((resolve) => {
+          const overlay = document.querySelector("[data-chat-drawer-overlay]")!;
+          const panel = overlay.closest("[data-workspace-panel-screen]")!;
+          const frames: { opacity: number; fullSize: boolean }[] = [];
+          const start = performance.now();
+          (button as HTMLElement).click();
+          const sample = () => {
+            const opacity = Number(getComputedStyle(overlay).opacity);
+            const floating = panel.hasAttribute(
+              "data-expanded-workspace-panel",
+            );
+            const moving = panel.hasAttribute("data-panel-expansion-motion");
+            const fullSize = floating && !moving;
+            frames.push({ opacity, fullSize });
+            if (expanding && fullSize && opacity > 0) {
+              // Preserve the visible frame for a failure screenshot.
+              for (const animation of overlay.getAnimations()) {
+                const time = animation.currentTime;
+                animation.pause();
+                animation.currentTime = time;
+              }
+              resolve(frames);
+            } else if (
+              (expanding ? fullSize : !floating && !moving && opacity === 1) ||
+              performance.now() - start >= 3000
+            ) {
+              resolve(frames);
+            } else {
+              requestAnimationFrame(sample);
+            }
+          };
+          requestAnimationFrame(sample);
+        }),
+      expanding,
+    );
+    if (expanding) {
+      const firstFullSize = frames.find(({ fullSize }) => fullSize);
+      if (artifacts && firstFullSize && firstFullSize.opacity > 0)
+        await page.screenshot({
+          path: `${artifacts}/stuck-first-expanded-frame.png`,
+        });
+      expect(firstFullSize?.opacity).toBe(0);
+    }
+    expect(frames.some(({ opacity }) => opacity > 0 && opacity < 1)).toBe(true);
+    await expect(overlay).toHaveCSS("opacity", expanding ? "0" : "1");
+    await expect(overlay).toHaveJSProperty("inert", expanding);
+    await expect(page.locator("[data-panel-expansion-motion]")).toHaveCount(0);
+  };
+
+  const point = "The paper evaluates its method across several datasets.";
+  await editor.fill(point);
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+  await expect(drawer).toHaveCSS("animation-name", "none");
+  const originalPrompt = await prompt.elementHandle();
+  await toggleWritingPanel(true);
+  expect(await originalPrompt.evaluate((element) => element.isConnected)).toBe(
+    true,
+  );
+  await toggleWritingPanel(false);
+  await expect(editor).toHaveText(point);
+  await expect(prompt).toBeEnabled();
+  await editor.fill("");
+  await expect(drawer).toHaveCount(0);
+
+  await editor.fill(point);
+  await prompt.click();
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await expect(
+    drawer.getByText("The point is clear.", { exact: false }),
+  ).toBeVisible();
+  const composer = drawer.locator("textarea[data-chat-composer-input]");
+  const draft = "Could you say more about the evaluation?";
+  await composer.fill(draft);
+  const originalComposer = await composer.elementHandle();
+  await expect
+    .poll(() => drawer.evaluate((element) => element.getAnimations().length))
+    .toBe(0);
+  const height = await drawer.evaluate((element) => element.offsetHeight);
+  await shot("01-before");
+  await toggleWritingPanel(true);
+  expect(
+    await originalComposer.evaluate((element) => element.isConnected),
+  ).toBe(true);
+  await expect(composer).toHaveValue(draft);
+  await shot("02-expanded");
+  await toggleWritingPanel(false);
+  expect(
+    await originalComposer.evaluate((element) => element.isConnected),
+  ).toBe(true);
+  await expect(composer).toHaveValue(draft);
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await expect
+    .poll(() => drawer.evaluate((element) => element.offsetHeight))
+    .toBe(height);
+  await shot("03-restored");
+});
+
 test("Guided nano sends only the full draft and preserves selections for chat", async ({
   page,
 }) => {

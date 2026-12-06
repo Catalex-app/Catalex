@@ -553,6 +553,7 @@ export function ReviewerWorkflowPanel({
   }, [drawerAvailable, promptOnly, nano, hasText, documentText, restingPhase]);
   const showDrawer =
     drawerAvailable && (!promptOnly || nano.phase !== "hidden");
+  const drawerHidden = expansion?.expanded ?? false;
   const ask = (operation: "critique" | "discuss", prompt?: LibraryPrompt) => {
     fail(controller, () =>
       controller.startAgent(operation, agent.selection, {
@@ -1008,7 +1009,9 @@ export function ReviewerWorkflowPanel({
         <div
           key="nano"
           inert={!promptOnly}
-          className="inert:pointer-events-none inert:absolute inert:inset-x-0 inert:bottom-0 z-20 inert:hidden bg-background inert:opacity-0 transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none"
+          // Match only this element's own inert state: an inert ancestor (a hidden or
+          // leaving drawer) must not collapse the card mid-animation.
+          className="z-20 bg-background transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none [&[inert]]:pointer-events-none [&[inert]]:absolute [&[inert]]:inset-x-0 [&[inert]]:bottom-0 [&[inert]]:hidden [&[inert]]:opacity-0"
         >
           {chatController.header({ ...presentation, open: false }, true)}
         </div>
@@ -1138,7 +1141,7 @@ export function ReviewerWorkflowPanel({
         key={controller.documentKey}
         hideMinimap
         ariaLabel="Review point"
-        overlayInset={showDrawer ? drawerInset : 0}
+        overlayInset={showDrawer && !drawerHidden ? drawerInset : 0}
         onSelectionChange={
           hasChat && !chatHidden ? controller.setReviewSelection : undefined
         }
@@ -1170,26 +1173,37 @@ export function ReviewerWorkflowPanel({
         onBlur={() => fail(controller, controller.flush)}
       />
       {showDrawer && (
-        <AgentChatDrawer
-          {...drawerMotion}
-          isExiting={drawerMotion?.isExiting || nano.phase === "exiting"}
-          introRevealActive={
-            drawerMotion?.introRevealActive || nano.phase === "revealing"
-          }
-          displayControl={
-            <ChatDisplayControl
-              mode={drawerMode}
-              modes={["mini", "half"]}
-              onChange={(mode) => saveDrawer(mode === "mini" ? "mini" : "half")}
-            />
-          }
-          open={drawerOpen}
-          onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
-          preferredHeight={drawerHeight}
-          onHeightChange={(height) => saveDrawer(drawerModeRef.current, height)}
-          onOccupiedHeightChange={setDrawerInset}
-          controller={chatController}
-        />
+        <div
+          data-chat-drawer-overlay="true"
+          data-panel-drawer-hidden={drawerHidden ? "" : undefined}
+          inert={drawerHidden}
+          className="pointer-events-none absolute inset-0 z-10"
+        >
+          <AgentChatDrawer
+            {...drawerMotion}
+            isExiting={drawerMotion?.isExiting || nano.phase === "exiting"}
+            introRevealActive={
+              drawerMotion?.introRevealActive || nano.phase === "revealing"
+            }
+            displayControl={
+              <ChatDisplayControl
+                mode={drawerMode}
+                modes={["mini", "half"]}
+                onChange={(mode) =>
+                  saveDrawer(mode === "mini" ? "mini" : "half")
+                }
+              />
+            }
+            open={drawerOpen}
+            onOpenChange={(open) => saveDrawer(open ? "half" : "mini")}
+            preferredHeight={drawerHeight}
+            onHeightChange={(height) =>
+              saveDrawer(drawerModeRef.current, height)
+            }
+            onOccupiedHeightChange={setDrawerInset}
+            controller={chatController}
+          />
+        </div>
       )}
     </WorkspacePanel>
   ) : assessmentOnly ? (
