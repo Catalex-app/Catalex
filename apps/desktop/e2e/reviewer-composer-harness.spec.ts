@@ -56,10 +56,10 @@ for (const theme of ["light", "dark"]) {
     if (theme === "light") await shot("01-light-no-selection");
 
     await selectReviewerPdfExcerpt(page);
-    const toolbar = page.locator("[data-selection-toolbar]");
-    await toolbar.getByRole("button", { name: "Send to chat" }).click();
     const badgeName = /Show selection PDF p\.1 · @paper\.pdf/;
     const badge = pane.getByRole("button", { name: badgeName });
+    await expect(badge).toHaveAttribute("data-selection-pinned", "false");
+    await badge.getByRole("button", { name: "Pin selection" }).click();
     await expect(badge).toHaveAttribute("data-selection-pinned", "true");
     for (const prompt of prompts) await expect(prompt).toBeEnabled();
     await shot(theme === "light" ? "02-light-selection" : "03-dark-selection");
@@ -136,6 +136,370 @@ for (const theme of ["light", "dark"]) {
     await shot("05-settings-prompt-library");
   });
 }
+
+async function captureLivePaperSelection(page: Page, name: string) {
+  const directory = process.env.CATALEX_523B_ARTIFACTS;
+  if (!directory) return;
+  await page.mouse.move(4, 4);
+  await page.screenshot({
+    path: `${directory}/${name}.png`,
+    animations: "disabled",
+  });
+}
+
+test("Free Discussion keeps live paper selections through chat focus and sends them", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace");
+  await page
+    .getByRole("button", { name: "Free Discussion", exact: true })
+    .click();
+  const separator = page.getByRole("separator", {
+    name: "Resize review writing pane",
+  });
+  const { x, y, width, height } = (await separator.boundingBox())!;
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x - 120, y + height / 2, { steps: 8 });
+  await page.mouse.up();
+
+  const pane = page.locator('[data-review-step="freeDiscussion"]');
+  const input = pane.getByRole("textbox", { name: "Review message" });
+  const composer = pane.locator("[data-chat-composer-surface]");
+  const shell = composer.locator("[data-context-row-shell]");
+  const paperBadge = (passage: string) =>
+    composer.getByRole("button", {
+      name: `Show selection PDF p.1 · @paper.pdf · “${passage}”`,
+      exact: true,
+    });
+  const abstract = "Your abstract here.";
+  const first = paperBadge(abstract);
+  const prompts = ["Explain passage", "Background", "Find in paper"].map(
+    (name) => pane.getByRole("button", { name, exact: true }),
+  );
+  await selectReviewerPdfExcerpt(page);
+  await expect(first).toHaveAttribute("data-selection-pinned", "false");
+  await expect(shell.locator('[data-context-enter="true"]')).toHaveCount(1);
+  await expect(
+    first.getByRole("button", { name: "Pin selection" }),
+  ).toBeVisible();
+  for (const prompt of prompts) await expect(prompt).toBeEnabled();
+  await captureLivePaperSelection(page, "01-free-discussion-live");
+
+  await input.click();
+  await input.pressSequentially("What");
+  await expect(input).toHaveValue("What");
+  await expect(first).toHaveAttribute("data-selection-pinned", "false");
+  await captureLivePaperSelection(page, "02-live-after-typing");
+
+  await shell.evaluate((element) => {
+    const observer = new MutationObserver(() => {
+      if (!element.querySelector('[data-context-presence="exiting"]')) return;
+      element.dataset.sawBadgeExit = String(
+        element.getBoundingClientRect().height > 0,
+      );
+      observer.disconnect();
+    });
+    observer.observe(element, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+  });
+  await page
+    .locator(".mupdf-page")
+    .first()
+    .click({ position: { x: 45, y: 45 } });
+  await expect(shell).toHaveAttribute("data-saw-badge-exit", "true");
+  await expect(shell).toHaveCSS("height", "0px");
+  await expect(first).toHaveCount(0);
+  for (const prompt of prompts) await expect(prompt).toBeDisabled();
+
+  await selectReviewerPdfExcerpt(page);
+  await first.getByRole("button", { name: "Pin selection" }).click();
+  await expect(first).toHaveCount(1);
+  await expect(first).toHaveAttribute("data-selection-pinned", "true");
+  const nextPassage = "abstract here.";
+  const second = paperBadge(nextPassage);
+  await selectReviewerPdfExcerpt(page, nextPassage);
+  await expect(first).toHaveAttribute("data-selection-pinned", "true");
+  await expect(second).toHaveAttribute("data-selection-pinned", "false");
+  await captureLivePaperSelection(page, "04-pinned-and-live");
+
+  await prompts[0].click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window
+          .__reviewerHarness!.load()
+          .events.findLast(({ kind }) => kind === "agentExchange"),
+      ),
+    )
+    .toMatchObject({
+      step: "freeDiscussion",
+      detail: {
+        presetId: "explain-passage",
+        contexts: expect.arrayContaining(
+          [abstract, nextPassage].map((text) =>
+            expect.objectContaining({
+              kind: "paperSelection",
+              file: "paper.pdf",
+              page: 1,
+              text,
+            }),
+          ),
+        ),
+      },
+    });
+  await expect(first).toHaveCount(0);
+  await expect(second).toHaveCount(0);
+});
+
+test("Guided Mini shows a live paper selection", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page
+    .getByRole("navigation", { name: "Review steps" })
+    .getByRole("button", { name: /^Strong Points/ })
+    .click();
+  const drawer = page.locator('[data-chat-drawer-panel="true"]');
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+  await expect(
+    drawer.getByRole("textbox", { name: "Review message" }),
+  ).toBeEditable();
+  await selectReviewerPdfExcerpt(page);
+  await expect(
+    drawer.getByRole("button", {
+      name: "Show selection PDF p.1 · @paper.pdf · “Your abstract here.”",
+      exact: true,
+    }),
+  ).toHaveAttribute("data-selection-pinned", "false");
+  await captureLivePaperSelection(page, "03-stage-mini-live");
+});
+
+async function captureBadgePreview(page: Page, name: string) {
+  const directory = process.env.CATALEX_523D_ARTIFACTS;
+  if (!directory) return;
+  await page.screenshot({
+    path: `${directory}/${name}.png`,
+    animations: "disabled",
+  });
+}
+
+test("Free Discussion previews paper badges and removes only the matching selection", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace");
+  await page
+    .getByRole("button", { name: "Free Discussion", exact: true })
+    .click();
+
+  const pdf = page.getByTestId("pdf-scroll-container");
+  const pane = page.locator('[data-review-step="freeDiscussion"]');
+  const input = pane.getByRole("textbox", { name: "Review message" });
+  const badge = (text: string) =>
+    pane.getByRole("button", {
+      name: `Show selection PDF p.1 · @paper.pdf · “${text}”`,
+      exact: true,
+    });
+  const selected = () => page.evaluate(() => window.getSelection()?.toString());
+  const scroll = () =>
+    pdf.evaluate((node) => [node.scrollLeft, node.scrollTop]);
+  const preview = pdf.locator("[data-pdf-reference-highlight]");
+  const abstract = "Your abstract here.";
+  const pinned = badge(abstract);
+  await expect(input).toHaveAttribute("placeholder", /^Write with /);
+  await selectReviewerPdfExcerpt(page);
+  await expect(input).toHaveAttribute(
+    "placeholder",
+    "Ask about this selection…",
+  );
+  await pinned.getByRole("button", { name: "Pin selection" }).click();
+  await expect(pinned).toHaveAttribute("data-selection-pinned", "true");
+  await pdf.click({ position: { x: 45, y: 45 } });
+  await expect.poll(selected).toBe("");
+  await expect(preview).toHaveCount(0);
+  await expect(input).toHaveAttribute(
+    "placeholder",
+    "Ask about this selection…",
+  );
+  await captureBadgePreview(page, "placeholder-with-badge");
+
+  const before = await scroll();
+  await pinned.focus();
+  await expect(preview).toBeInViewport();
+  await input.focus();
+  await expect(preview).toHaveCount(0);
+  await pinned.hover();
+  await expect(preview).toBeInViewport();
+  expect(await scroll()).toEqual(before);
+  await captureBadgePreview(page, "paper-badge-preview");
+  await page.mouse.move(5, 5);
+  await expect(preview).toHaveCount(0);
+
+  const next = "abstract here.";
+  const live = badge(next);
+  await selectReviewerPdfExcerpt(page, next);
+  await expect(live).toHaveAttribute("data-selection-pinned", "false");
+  await expect.poll(selected).toBe(next);
+  await pinned
+    .getByRole("button", { name: "Remove context" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(pinned).toHaveCount(0);
+  await expect.poll(selected).toBe(next);
+  await live
+    .getByRole("button", { name: "Remove context" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(live).toHaveCount(0);
+  await expect.poll(selected).toBe("");
+  await expect(input).toHaveAttribute("placeholder", /^Write with /);
+});
+
+test("Guided previews review badges and clears the source selection on removal", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page
+    .getByRole("navigation", { name: "Review steps" })
+    .getByRole("button", { name: /^Strong Points/ })
+    .click();
+
+  const editor = page.getByRole("textbox", {
+    name: "Review point",
+    exact: true,
+  });
+  const drawer = page.locator("[data-chat-drawer-panel]");
+  const input = drawer.getByRole("textbox", { name: "Review message" });
+  const excerpt = "The writing is clear";
+  const from = 2;
+  const to = from + excerpt.length;
+  const badge = drawer.getByRole("button", {
+    name: `Show selection @Strong Points:1:${from + 1}-1:${to + 1}`,
+    exact: true,
+  });
+  const preview = editor.locator(".cm-selectionChipPreview");
+  await expect(input).toHaveAttribute("placeholder", "Message the assistant…");
+  await selectReviewRange(editor, from, to);
+  await expect(input).toHaveAttribute(
+    "placeholder",
+    "Ask about this selection…",
+  );
+  await badge.getByRole("button", { name: "Pin selection" }).click();
+  await expect(badge).toHaveAttribute("data-selection-pinned", "true");
+  await selectReviewRange(editor, to, to);
+  await expect
+    .poll(() => editor.evaluate(() => window.getSelection()?.toString()))
+    .toBe("");
+  await expect(input).toHaveAttribute(
+    "placeholder",
+    "Ask about this selection…",
+  );
+  await badge.hover();
+  await expect(preview).toHaveText(excerpt);
+  await captureBadgePreview(page, "review-badge-preview");
+  await page.mouse.move(5, 5);
+  await expect(preview).toHaveCount(0);
+
+  // Reselecting the pinned range makes it the source selection again.
+  await selectReviewRange(editor, from, to);
+  const selected = () =>
+    editor.evaluate(() => window.getSelection()?.toString());
+  await expect.poll(selected).toBe(excerpt);
+  await badge
+    .getByRole("button", { name: "Remove context" })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(badge).toHaveCount(0);
+  await expect.poll(selected).toBe("");
+  await expect(input).toHaveAttribute("placeholder", "Message the assistant…");
+});
+
+test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const viewport = { width: 1440, height: 900 };
+  await page.setViewportSize(viewport);
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace");
+  await page
+    .getByRole("button", { name: "Free Discussion", exact: true })
+    .click();
+  const badge = page
+    .locator('[data-review-step="freeDiscussion"] [data-chat-composer-surface]')
+    .getByRole("button", { name: /Show selection PDF p\.1 · @paper\.pdf/ });
+  const sendSelection = (target: Page) =>
+    target
+      .locator("[data-selection-toolbar]")
+      .getByRole("button", { name: "Send to chat", exact: true });
+  const comment = page
+    .locator("[data-selection-toolbar]")
+    .getByRole("button", { name: "Comment", exact: true });
+  await selectReviewerPdfExcerpt(page);
+  await expect(badge).toHaveAttribute("data-selection-pinned", "false");
+  await expect(comment).toBeVisible();
+  await expect(sendSelection(page)).toHaveCount(0);
+  await captureLivePaperSelection(page, "05-duet-toolbar");
+  await badge.getByRole("button", { name: "Remove context" }).click();
+  await expect(badge).toHaveCount(0);
+
+  const opened = page.waitForEvent("popup");
+  await page
+    .locator('[data-reviewer-workspace="paper"]')
+    .getByRole("button", { name: "More PDF view actions", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "Pop out PDF", exact: true })
+    .click();
+  const paper = await opened;
+  await paper.setViewportSize(viewport);
+  await expect(
+    paper.locator('[data-panel-window="reviewer-paper"]'),
+  ).toBeVisible();
+  await selectReviewerPdfExcerpt(paper);
+  await expect(sendSelection(paper)).toBeVisible();
+  await expect(badge).toHaveCount(0);
+  await captureLivePaperSelection(paper, "06-paper-popout-toolbar");
+  await sendSelection(paper).click();
+  await expect(badge).toHaveAttribute("data-selection-pinned", "true");
+  await paper.close();
+
+  const views = page.getByRole("tablist", { name: "Workspace view mode" });
+  const view = (name: string) => views.getByRole("tab", { name, exact: true });
+  const input = page.getByRole("textbox", { name: "Review message" });
+  await view("Paper").click();
+  await expect(input).toHaveCount(0);
+  await selectReviewerPdfExcerpt(page);
+  await expect(sendSelection(page)).toBeVisible();
+  await view("Split").click();
+
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page
+    .getByRole("navigation", { name: "Review steps" })
+    .getByRole("button", { name: "Assessment", exact: true })
+    .click();
+  const expectAnnotationsOnly = async () => {
+    await expect(input).toHaveCount(0);
+    await selectReviewerPdfExcerpt(page);
+    await expect(comment).toBeVisible();
+    await expect(sendSelection(page)).toHaveCount(0);
+  };
+  await expectAnnotationsOnly();
+  const artisan = page.getByRole("tab", { name: "Artisan", exact: true });
+  await artisan.click();
+  await expect(artisan).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("reviewer-project")).toHaveAttribute(
+    "data-reviewer-mode-transition",
+    "idle",
+  );
+  await expectAnnotationsOnly();
+});
 
 test("switching and creating rounds keep the reader mounted without reloading Git status", async ({
   page,
@@ -1065,9 +1429,12 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
   await selectReviewerPdfExcerpt(page);
   await expectBareNano();
   const toolbar = page.locator("[data-selection-toolbar]");
-  await toolbar.getByRole("button", { name: "Send to chat" }).click();
-  await expect(toolbar).toBeHidden();
-  await expectBareNano();
+  await expect(
+    toolbar.getByRole("button", { name: "Comment", exact: true }),
+  ).toBeVisible();
+  await expect(
+    toolbar.getByRole("button", { name: "Send to chat" }),
+  ).toHaveCount(0);
   await selectReviewRange(editor, 0, "The paper".length);
   await expectBareNano();
 
@@ -1089,7 +1456,7 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
   ).toBeVisible();
   await expect(
     composer.getByRole("button", { name: /Show selection PDF.*paper\.pdf/ }),
-  ).toBeVisible();
+  ).toHaveAttribute("data-selection-pinned", "false");
 });
 
 for (const theme of ["light", "dark"]) {
@@ -1606,25 +1973,23 @@ async function selectReviewRange(editor: Locator, from: number, to: number) {
   );
 }
 
-async function selectReviewerPdfExcerpt(page: Page) {
+async function selectReviewerPdfExcerpt(
+  page: Page,
+  passage = "Your abstract here.",
+) {
   const excerpt = page
     .locator(".mupdf-text-layer text")
-    .filter({ hasText: "Your abstract here." })
+    .filter({ hasText: passage })
     .first();
   await expect(excerpt).toBeVisible();
-  await excerpt.evaluate((element) => {
+  await excerpt.evaluate((element, passage) => {
     const node = element.firstChild!;
-    const offset = node.textContent!.indexOf("Your");
+    const offset = node.textContent!.indexOf(passage);
     window
       .getSelection()!
-      .setBaseAndExtent(
-        node,
-        offset,
-        node,
-        offset + "Your abstract here.".length,
-      );
+      .setBaseAndExtent(node, offset, node, offset + passage.length);
     element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  });
+  }, passage);
   return excerpt;
 }
 
@@ -2871,13 +3236,12 @@ for (const theme of ["light", "dark"]) {
     await expect(
       toolbar.getByRole("button", { name: "Comment", exact: true }),
     ).toBeVisible();
-    await toolbar.getByRole("button", { name: "Send to chat" }).click();
-    await expect(toolbar).toBeHidden();
     const materialName =
       "Show selection PDF p.1 · @supplement.pdf · “Your abstract here.”";
-    await expect(
-      composer.getByRole("button", { name: materialName }),
-    ).toHaveAttribute("data-selection-pinned", "true");
+    const material = composer.getByRole("button", { name: materialName });
+    await expect(material).toHaveAttribute("data-selection-pinned", "false");
+    await material.getByRole("button", { name: "Pin selection" }).click();
+    await expect(material).toHaveAttribute("data-selection-pinned", "true");
     await captureGuidedContext(page, theme, "pdf-selection");
     await input.fill("Does this passage address the concern?");
     await input.press("Enter");

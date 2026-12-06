@@ -205,6 +205,7 @@ export interface ReviewerPdfControls {
   projectId: string | undefined;
   commentScope: string | null;
   guided: boolean;
+  onPaperSelectionChange?: (selection: PdfTextSelection | null) => void;
   onSendSelection?: (selection: PdfTextSelection) => void;
   onSendComment?: (comment: PdfCommentTarget["comment"]) => void;
 }
@@ -296,10 +297,12 @@ export function PdfPreview({
   onRevealSource,
   reviewer,
   pageNavigation,
+  selectionPreview,
   onReadingPositionChange,
 }: {
   aiEnabled?: boolean;
   pageNavigation?: PdfPageNavigation;
+  selectionPreview?: PdfCommentAnchor["regions"];
   onReadingPositionChange?: (position: PdfScrollPosition) => void;
   reviewer?: ReviewerPdfControls;
   onRevealSource?: () => void;
@@ -1431,12 +1434,16 @@ export function PdfPreview({
     column: number;
   } | null>(null);
 
+  const onPaperSelectionChange = reviewer?.onPaperSelectionChange;
   const handleTextSelect = useCallback(
-    (selection: PdfTextSelection | null) => {
+    (selection: PdfTextSelection | null, fromPaper?: boolean) => {
       if (isolatedSnapshot) return;
       setPdfSelection(selection);
       setResolvedSource(null);
-      if (guided) return;
+      if (guided) {
+        if (selection || fromPaper) onPaperSelectionChange?.(selection);
+        return;
+      }
       if (selection) {
         const pdf = {
           documentPath: pdfDocumentPath,
@@ -1482,6 +1489,7 @@ export function PdfPreview({
     [
       isolatedSnapshot,
       guided,
+      onPaperSelectionChange,
       pdfDocumentPath,
       pdfDocumentKind,
       agentWorkspaceRoot,
@@ -1818,10 +1826,11 @@ export function PdfPreview({
       if (reason !== "outside") {
         pdfSelection?.clear();
         clearPdfSelection();
+        onPaperSelectionChange?.(null);
       }
       setPdfSelection(null);
     },
-    [pdfSelection, clearPdfSelection],
+    [pdfSelection, clearPdfSelection, onPaperSelectionChange],
   );
 
   const getPdfToolbarAnchor = useCallback(() => {
@@ -2912,7 +2921,9 @@ export function PdfPreview({
                   }
                   context={isActive ? pdfComments : null}
                   temporaryReference={
-                    isActive ? activeReferenceHighlight : null
+                    isActive
+                      ? (selectionPreview ?? activeReferenceHighlight?.regions)
+                      : null
                   }
                   editorVisible={editorVisible}
                   layoutAnimating={layoutAnimating}
@@ -2935,6 +2946,7 @@ export function PdfPreview({
                     rootFileId={rootId}
                     isolatedSelection={isolatedSnapshot}
                     scopedSelection={scopedSelection}
+                    restoreSelectionOnClick={!onPaperSelectionChange}
                     documentReloadRevision={isolatedSnapshot ? pdfRevision : 0}
                     isActive={isActive}
                     searchAvailable={!editorVisible}

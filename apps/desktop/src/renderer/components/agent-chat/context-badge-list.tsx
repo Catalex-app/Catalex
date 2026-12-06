@@ -70,19 +70,23 @@ export function ContextBadgeList({
   // the fade and rapid replacements never flash an empty context row.
   if (previousContexts !== contexts) {
     const available = [...entries];
-    const next = contexts.map((context, index) => {
-      let match = available.findIndex(
+    const exactMatches = contexts.map((context) => {
+      const match = available.findIndex(
         (entry) => keyOf(entry.context) === keyOf(context),
       );
-      if (match < 0 && isLive(context))
-        match = available.findIndex(
+      return match < 0 ? undefined : available.splice(match, 1)[0];
+    });
+    const next = contexts.map((context, index) => {
+      let prior = exactMatches[index];
+      if (!prior && isLive(context)) {
+        let match = available.findIndex(
           (entry) => entry.exitingAt === undefined && isLive(entry.context),
         );
-      // A new drag briefly clears the old selection. Reclaim its fading
-      // badge instead of inserting a second badge beside the exit placeholder.
-      if (match < 0 && isLive(context))
-        match = available.findIndex((entry) => isLive(entry.context));
-      const prior = match < 0 ? undefined : available.splice(match, 1)[0];
+        // Reclaim the fading badge when a new drag briefly clears its selection.
+        if (match < 0)
+          match = available.findIndex((entry) => isLive(entry.context));
+        if (match >= 0) prior = available.splice(match, 1)[0];
+      }
       return {
         id: prior?.id ?? nextId.current++,
         animateEntrance: prior

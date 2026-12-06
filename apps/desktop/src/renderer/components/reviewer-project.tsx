@@ -571,42 +571,68 @@ export function ReviewerProjectScreen({
   const addPaperContext = useCallback<
     ReviewerWorkflowController["addPaperContext"]
   >(
-    (file, selection) => {
+    (file, selection, pinned) => {
       if (!pendingRoundSwitch.current && activeReviewId.current === reviewId)
-        panelState.getState()?.workflow.addPaperContext(file, selection);
+        panelState
+          .getState()
+          ?.workflow.addPaperContext(file, selection, pinned);
     },
     [panelState, reviewId],
   );
-  const reviewerPdf = useMemo<ReviewerPdfControls>(
-    () => ({
-      projectId,
-      commentScope,
-      guided: !freeform,
-      onSendSelection: guidedHasChat
-        ? (selection) => addPaperContext(viewing, selection)
-        : undefined,
-      onSendComment: guidedHasChat
-        ? (comment) => {
-            const region = comment.pdf?.regions[0];
-            if (region)
-              addPaperContext(viewing, {
-                pageNumber: region.page,
-                pdfX: region.x,
-                pdfY: region.y,
-                text: comment.text || comment.pdf!.text,
-              });
+  const livePaperSelection =
+    guidedHasChat && contentView !== "paper" && !discussion;
+  const paperPreview = useStore(panelState, (state) => {
+    const context = state?.workflow.previewContext;
+    return context?.request.file === viewing && context.paper?.source === pdf
+      ? context.paper?.regions
+      : undefined;
+  });
+  useLayoutEffect(() => {
+    addPaperContext(viewing, null, false);
+  }, [addPaperContext, viewing, livePaperSelection]);
+  const { embedded: reviewerPdf, detached: detachedReviewerPdf } =
+    useMemo(() => {
+      const detached: ReviewerPdfControls = {
+        projectId,
+        commentScope,
+        guided: !freeform,
+        onSendSelection: guidedHasChat
+          ? (selection) => addPaperContext(viewing, selection)
+          : undefined,
+        onSendComment: guidedHasChat
+          ? (comment) => {
+              const region = comment.pdf?.regions[0];
+              if (region)
+                addPaperContext(viewing, {
+                  pageNumber: region.page,
+                  pdfX: region.x,
+                  pdfY: region.y,
+                  text: comment.text || comment.pdf!.text,
+                  regions: comment.pdf?.regions,
+                  source: pdf ?? undefined,
+                });
+            }
+          : undefined,
+      };
+      const embedded: ReviewerPdfControls = livePaperSelection
+        ? {
+            ...detached,
+            onPaperSelectionChange: (selection) =>
+              addPaperContext(viewing, selection, false),
+            onSendSelection: undefined,
           }
-        : undefined,
-    }),
-    [
+        : detached;
+      return { detached, embedded };
+    }, [
       projectId,
       commentScope,
       freeform,
       guidedHasChat,
+      livePaperSelection,
       addPaperContext,
       viewing,
-    ],
-  );
+      pdf,
+    ]);
   const pdfNavigation =
     outlineNavigation?.source === pdf
       ? outlineNavigation
@@ -621,13 +647,13 @@ export function ReviewerProjectScreen({
       ? {
           source: pdf,
           filePath: viewing,
-          controls: reviewerPdf,
+          controls: detachedReviewerPdf,
           navigation: pdfNavigation,
         }
       : null;
     paperPanel.current = paper;
     panelState.setState((current) => current && { ...current, paper }, true);
-  }, [panelState, pdf, viewing, reviewerPdf, pdfNavigation]);
+  }, [panelState, pdf, viewing, detachedReviewerPdf, pdfNavigation]);
   const expandPanel = (
     kind: NonNullable<typeof expandedPanel>,
     label: string,
@@ -1248,6 +1274,7 @@ export function ReviewerProjectScreen({
               standalonePdfData={pdf}
               standaloneRootFileId={viewing}
               reviewer={reviewerPdf}
+              selectionPreview={paperPreview}
               pageNavigation={pdfNavigation}
               onReadingPositionChange={handleOutlinePosition}
             />

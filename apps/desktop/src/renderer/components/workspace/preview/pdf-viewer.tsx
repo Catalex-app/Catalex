@@ -99,6 +99,7 @@ interface PdfViewerProps {
   /** Keep native selection local to a historical preview. */
   isolatedSelection?: boolean;
   scopedSelection?: boolean;
+  restoreSelectionOnClick?: boolean;
   /** Reopen owned snapshot bytes after a live compile resets the MuPDF worker. */
   documentReloadRevision?: number;
   onError?: (error: string) => void;
@@ -106,7 +107,10 @@ interface PdfViewerProps {
   onScaleChange?: (scale: number) => void;
   onTextClick?: (text: string) => void;
   onSynctexClick?: (page: number, x: number, y: number) => void;
-  onTextSelect?: (selection: PdfTextSelection | null) => void;
+  onTextSelect?: (
+    selection: PdfTextSelection | null,
+    fromPaper?: boolean,
+  ) => void;
   onFirstPageSize?: (width: number, height: number) => void;
   onContainerResize?: (
     width: number,
@@ -141,6 +145,7 @@ export function PdfViewer({
   isCompiling = false,
   isolatedSelection = false,
   scopedSelection = false,
+  restoreSelectionOnClick = true,
   documentReloadRevision = 0,
   onError,
   onLoadSuccess,
@@ -787,6 +792,7 @@ export function PdfViewer({
       const saved = retainedSelection.current;
       const target = event.target instanceof Element ? event.target : null;
       if (
+        restoreSelectionOnClick &&
         event.button === 0 &&
         !container.contains(document.activeElement) &&
         target &&
@@ -866,13 +872,14 @@ export function PdfViewer({
         consumeKey(event);
         cancelPendingSelection();
         clearSelection();
-        textSelectRef.current?.(null);
+        textSelectRef.current?.(null, true);
       }
     };
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (event?: MouseEvent) => {
       const cb = textSelectRef.current;
       if (!cb) return;
+      const fromPaper = event !== undefined;
 
       cancelPendingSelection();
 
@@ -883,7 +890,7 @@ export function PdfViewer({
         const text = sel?.toString().trim();
         if (!text || text.length < 2) {
           retainedSelection.current = null;
-          cb(null);
+          cb(null, fromPaper);
           return;
         }
 
@@ -897,7 +904,7 @@ export function PdfViewer({
         document.dispatchEvent(new Event("selectionchange"));
         const anchorEl = range.startContainer.parentElement;
         if (!anchorEl?.closest(".mupdf-text-layer")) {
-          cb(null);
+          cb(null, fromPaper);
           return;
         }
 
@@ -921,7 +928,7 @@ export function PdfViewer({
         const getBounds = measurePdfSelection(range, container);
         const rect = getBounds();
         if (!rect) {
-          cb(null);
+          cb(null, fromPaper);
           return;
         }
 
@@ -1001,6 +1008,7 @@ export function PdfViewer({
   }, [
     isolatedSelection,
     scopedSelection,
+    restoreSelectionOnClick,
     retainSelectionPages,
     dataSource.kind === "standalone" ? dataSource.data : null,
   ]);

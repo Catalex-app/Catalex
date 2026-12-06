@@ -8,7 +8,7 @@ import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import { PromptSuggestions } from "./prompt-suggestions";
 import { PRODUCT_NAME } from "../../../branding";
-import { isPromptSelection } from "@/lib/prompt-library";
+import { isPromptSelection, selectionPlaceholder } from "@/lib/prompt-library";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import {
   findAntigravityModel,
@@ -3403,11 +3403,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                   onScroll={(event) => updateMiniTextFade(event.currentTarget)}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
-                  placeholder={
-                    pinnedContexts.some(isPromptSelection)
-                      ? "Ask about this selection…"
-                      : "Message…"
-                  }
+                  placeholder={selectionPlaceholder(pinnedContexts, "Message…")}
                   className={cn(
                     "app-scrollbar col-start-1 row-start-1 max-h-full min-w-0 resize-none self-start justify-self-stretch overflow-x-hidden bg-transparent py-[5px] outline-none [--scrollbar-rail-inset:4px] placeholder:truncate placeholder:text-muted-foreground",
                     MINI_INPUT_TEXT,
@@ -3434,11 +3430,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                   onChange={handleInput}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
-                  placeholder={
-                    pinnedContexts.some(isPromptSelection)
-                      ? "Ask about this selection…"
-                      : `Write with ${PRODUCT_NAME}…`
-                  }
+                  placeholder={selectionPlaceholder(
+                    pinnedContexts,
+                    `Write with ${PRODUCT_NAME}…`,
+                  )}
                   className={cn(
                     "app-scrollbar app-scrollbar-rail max-h-40 min-h-0 resize-none overflow-x-hidden bg-transparent pt-[13px] pr-2 pb-[3px] pl-3 text-sm outline-none placeholder:text-muted-foreground",
                     input ? "overflow-y-auto" : "overflow-y-hidden",

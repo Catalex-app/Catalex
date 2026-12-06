@@ -17,6 +17,7 @@ import { ArrowUpIcon, MinusIcon, PlusIcon, SquareIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { cn } from "@/lib/utils";
 import { isComposingKey, consumeKey } from "@/lib/keyboard-events";
+import { selectionPlaceholder } from "@/lib/prompt-library";
 
 const MINI_INPUT_TEXT = "app-scrollbar-rail pr-2 pl-1.5 text-sm leading-[18px]";
 
@@ -394,6 +395,7 @@ export interface ControlledChatComposerProps {
   onRemoveContext?: (context: ChatContextBadge) => void;
   onActivateContext?: (context: ChatContextBadge) => void;
   onPinContext?: (context: ChatContextBadge) => void;
+  onPreviewContext?: (context?: ChatContextBadge) => void;
   value: string;
   onChange: (text: string) => void;
   onSubmit: () => void;
@@ -411,14 +413,16 @@ export interface ControlledChatComposerProps {
   promptBar?: ReactNode;
   focusKey?: string;
   mini?: boolean;
+  expanded?: boolean;
 }
 /** Controlled presentation only: no author chat/session or editing capabilities. */
 export function ControlledChatComposer({
-  contexts,
+  contexts = [],
   isLiveContext,
   onRemoveContext,
   onActivateContext,
   onPinContext,
+  onPreviewContext,
   value,
   onChange,
   onSubmit,
@@ -436,6 +440,7 @@ export function ControlledChatComposer({
   promptBar,
   focusKey,
   mini = false,
+  expanded = false,
 }: ControlledChatComposerProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   useChatTextareaAutosize(textarea, value, mini ? 48 : 160, {
@@ -469,7 +474,7 @@ export function ControlledChatComposer({
     textareaRef: textarea,
     "aria-label": label,
     value,
-    placeholder,
+    placeholder: selectionPlaceholder(contexts, placeholder),
     disabled: busy || inputDisabled,
     onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) =>
       onChange(e.target.value),
@@ -486,22 +491,32 @@ export function ControlledChatComposer({
       }
     },
   };
-  const contextRow = contexts?.length ? (
+  const contextRow = (
     <ContextBadgeList
       contexts={contexts}
-      maxRows={mini ? 2 : 3}
-      className={mini ? "shrink" : undefined}
+      maxRows={expanded ? 3 : 2}
+      className={expanded ? undefined : "shrink"}
       isLive={isLiveContext ?? (() => false)}
       renderContext={(context) => (
         <ContextBadge
           context={context}
           onActivate={onActivateContext && (() => onActivateContext(context))}
           onRemove={onRemoveContext && (() => onRemoveContext(context))}
+          onRemoveMouseDown={(event) => {
+            event.stopPropagation();
+            if (
+              event.currentTarget.ownerDocument.activeElement ===
+              textarea.current
+            )
+              event.preventDefault();
+          }}
           onPin={onPinContext && (() => onPinContext(context))}
+          onPreview={onPreviewContext && (() => onPreviewContext(context))}
+          onPreviewEnd={onPreviewContext && (() => onPreviewContext())}
         />
       )}
     />
-  ) : null;
+  );
   return (
     <ChatComposerContainer>
       {promptBar}

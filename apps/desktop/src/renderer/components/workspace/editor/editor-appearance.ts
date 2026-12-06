@@ -4,10 +4,11 @@ import {
   defaultHighlightStyle,
   syntaxHighlighting,
 } from "@codemirror/language";
-import type { Extension } from "@codemirror/state";
+import { RangeSetBuilder, type Extension } from "@codemirror/state";
 import { oneDark, oneDarkTheme } from "@codemirror/theme-one-dark";
 import {
   Direction,
+  Decoration,
   EditorView,
   RectangleMarker,
   ViewPlugin,
@@ -25,6 +26,23 @@ import { isMarkdownPath } from "@/lib/markdown";
 import type { EditorColorScheme } from "@/stores/settings-store";
 import { bibtex } from "./lang-bibtex";
 import { modelBackedCopyExtension } from "./editor-clipboard";
+
+const selectionChipPreviewHighlight = Decoration.mark({
+  class: "cm-selectionChipPreview",
+});
+
+export function createSelectionChipPreviewHighlight(
+  range: { start: number; end: number } | null,
+  docLength: number,
+): Extension {
+  if (!range) return [];
+  const from = Math.max(0, Math.min(range.start, docLength));
+  const to = Math.max(from, Math.min(range.end, docLength));
+  if (from === to) return [];
+  const builder = new RangeSetBuilder<Decoration>();
+  builder.add(from, to, selectionChipPreviewHighlight);
+  return EditorView.decorations.of(builder.finish());
+}
 
 // Style modules remain mounted, so identical themes must reuse their definitions.
 const editorSurfaceTheme = EditorView.theme({

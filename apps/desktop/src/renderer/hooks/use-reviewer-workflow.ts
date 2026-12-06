@@ -39,7 +39,7 @@ export type ReviewerContext =
       kind: "reviewSelection";
       label: string;
       file?: ReviewStep;
-    } & MarkdownSelection)
+    } & Omit<MarkdownSelection, "clear">)
   | {
       kind: "paperSelection";
       label: string;
@@ -48,10 +48,15 @@ export type ReviewerContext =
       text: string;
     };
 
+type PaperSelectionSource = Partial<
+  Pick<PdfTextSelection, "source" | "regions" | "clear">
+>;
+
 interface ComposerContext {
   badge: ChatContextBadge;
   request: ReviewerContext;
   paperY?: number;
+  paper?: PaperSelectionSource;
 }
 
 function stageTextContext(step: ReviewStep): ReviewerContext {
@@ -136,7 +141,11 @@ export function useReviewerWorkflow(
   }>({ pointId: null, text: "", dirty: false });
   const [reviewSelection, setReviewSelection] =
     useState<MarkdownSelection | null>(null);
+  const [paperSelection, setPaperSelection] = useState<ComposerContext | null>(
+    null,
+  );
   const [pinnedContexts, setPinnedContexts] = useState<ComposerContext[]>([]);
+  const [previewKey, setPreviewKey] = useState<string>();
   const [stageTextRemoved, setStageTextRemoved] = useState(false);
   const paperPositions = useRef(new Map<string, Array<number | undefined>>());
   const [running, setRunning] = useState<{
@@ -695,6 +704,7 @@ export function useReviewerWorkflow(
         setStageTextRemoved(false);
         if (!omitSelections) {
           setReviewSelection(null);
+          setPaperSelection(null);
           setPinnedContexts([]);
         }
         const reply = await invoke<AgentReply>("reviewer_agent_start", {
@@ -757,6 +767,7 @@ export function useReviewerWorkflow(
     // The first prompt may create a conversation without using its selections.
     if (guided && running?.omitSelections && running.step === stage?.id) return;
     setReviewSelection(null);
+    setPaperSelection(null);
     setPinnedContexts([]);
   }, [guided, workflow?.reviewId, stage?.id, activeConversation?.id]);
 
@@ -766,7 +777,14 @@ export function useReviewerWorkflow(
         (isResolvedPoint(point) ? point.finalText : point.proposedText)) ??
       draft.text);
   const selectionContexts = useMemo<ComposerContext[]>(() => {
-    if (!reviewSelection?.text.trim() || !stage) return pinnedContexts;
+    const contexts =
+      paperSelection &&
+      !pinnedContexts.some(
+        ({ badge }) => badge.selectionKey === paperSelection.badge.selectionKey,
+      )
+        ? [...pinnedContexts, paperSelection]
+        : pinnedContexts;
+    if (!reviewSelection?.text.trim() || !stage) return contexts;
     const { text: excerpt, from, to } = reviewSelection;
     const documentText = text.replace(/\r\n?/g, "\n");
     const label = `${stageTextContext(stage.id).label}:${selectionLineAndColumn(documentText, from)}-${selectionLineAndColumn(documentText, to)}`;
@@ -784,9 +802,9 @@ export function useReviewerWorkflow(
         (context) => context.badge.selectionKey === badge.selectionKey,
       )
     )
-      return pinnedContexts;
-    return [...pinnedContexts, { request, badge }];
-  }, [reviewSelection, pinnedContexts, text, stage?.id]);
+      return contexts;
+    return [...contexts, { request, badge }];
+  }, [reviewSelection, paperSelection, pinnedContexts, text, stage?.id]);
 
   const stageText = useMemo<ComposerContext | null>(() => {
     if (
@@ -809,13 +827,19 @@ export function useReviewerWorkflow(
   const addPaperContext = useCallback(
     (
       file: string,
-      selection: Pick<
-        PdfTextSelection,
-        "pageNumber" | "text" | "pdfX" | "pdfY"
-      >,
+      selection:
+        | (Pick<PdfTextSelection, "pageNumber" | "text" | "pdfX" | "pdfY"> &
+            PaperSelectionSource)
+        | null,
+      pinned = true,
     ) => {
-      if (!selection.text.trim()) return;
+      if (!selection?.text.trim()) {
+        if (!pinned) setPaperSelection(null);
+        return;
+      }
       const { pageNumber: page, text, pdfX, pdfY } = selection;
+      const { source, regions, clear } = selection;
+      const paper = { source, regions, clear };
       const request: ReviewerContext = {
         kind: "paperSelection",
         label: pdfSelectionLabel(page, file, text),
@@ -825,20 +849,29 @@ export function useReviewerWorkflow(
       };
       const badge = reviewContextBadge(request);
       badge.selectionKey = pdfSelectionKey(badge.pdf!, pdfX, pdfY, text);
-      badge.selectionPinned = true;
+      badge.selectionPinned = pinned;
+      const context = { request, badge, paperY: pdfY, paper };
+      if (!pinned) {
+        setPaperSelection(context);
+        return;
+      }
       setPinnedContexts((current) =>
         current.some(
           (context) => context.badge.selectionKey === badge.selectionKey,
         )
           ? current
-          : [...current, { request, badge, paperY: pdfY }],
+          : [...current, context],
       );
     },
     [],
   );
   const pinContext = (badge: ChatContextBadge) => {
     const context = composerContexts.find((item) => item.badge === badge);
-    if (context?.request.kind !== "reviewSelection" || badge.selectionPinned)
+    if (
+      !context ||
+      context.request.kind === "reviewText" ||
+      badge.selectionPinned
+    )
       return;
     setPinnedContexts((current) => [
       ...current,
@@ -846,11 +879,19 @@ export function useReviewerWorkflow(
     ]);
   };
   const removeContext = (badge: ChatContextBadge) => {
+    setPreviewKey(undefined);
     if (badge === stageText?.badge) {
       setStageTextRemoved(true);
       return;
     }
     // Removing a pinned selection should also dismiss its identical live selection.
+    if (
+      paperSelection &&
+      paperSelection.badge.selectionKey === badge.selectionKey
+    ) {
+      paperSelection.paper?.clear?.();
+      setPaperSelection(null);
+    }
     if (
       reviewSelection &&
       composerContexts.some(
@@ -861,8 +902,10 @@ export function useReviewerWorkflow(
           request.to === reviewSelection.to &&
           request.text === reviewSelection.text,
       )
-    )
+    ) {
+      reviewSelection.clear?.();
       setReviewSelection(null);
+    }
     setPinnedContexts((current) =>
       current.filter((item) => item.badge !== badge),
     );
@@ -903,6 +946,11 @@ export function useReviewerWorkflow(
     stream,
     discussionText,
     composerContexts,
+    previewContext: composerContexts.find(
+      ({ badge }) => badge.selectionKey === previewKey,
+    ),
+    previewSelection: (badge?: ChatContextBadge) =>
+      setPreviewKey(badge?.selectionKey),
     addPaperContext,
     setReviewSelection,
     pinContext,

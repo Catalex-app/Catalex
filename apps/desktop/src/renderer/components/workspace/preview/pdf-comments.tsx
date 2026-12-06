@@ -274,9 +274,9 @@ export type PdfCommentsContextValue = {
 };
 type CommentContext = PdfCommentsContextValue;
 export const PdfCommentsContext = createContext<CommentContext | null>(null);
-const PdfReferenceHighlightContext = createContext<PdfCommentAnchor | null>(
-  null,
-);
+const PdfReferenceHighlightContext = createContext<
+  PdfCommentAnchor["regions"] | null
+>(null);
 
 type RangePreview = { target: PdfCommentTarget; range: CommentRange } | null;
 type PointMapper = (
@@ -336,7 +336,7 @@ export function PdfCommentInteraction({
   searchActive?: boolean;
   actionsFor: (target: PdfCommentTarget) => InlineCommentActions;
   pdfSource?: PdfSource | null;
-  temporaryReference?: PdfCommentAnchor | null;
+  temporaryReference?: PdfCommentAnchor["regions"] | null;
   onResizePdf?: ResizePdfComment;
   fullWidth?: boolean;
   onToggleFullWidth?: () => void;
@@ -983,8 +983,7 @@ export function PdfCommentLayer({
   links?: { x: number; y: number; w: number; h: number }[];
 }) {
   const context = useContext(PdfCommentsContext);
-  const temporaryAnchor = useContext(PdfReferenceHighlightContext);
-  const temporaryRegions = temporaryAnchor?.regions.filter(
+  const temporaryRegions = useContext(PdfReferenceHighlightContext)?.filter(
     (region) => region.page === pageNumber,
   );
   const interaction = useContext(FocusContext);

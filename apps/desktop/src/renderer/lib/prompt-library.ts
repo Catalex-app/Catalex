@@ -58,6 +58,15 @@ export function isPromptSelection(context: ChatContextBadge) {
   );
 }
 
+export function selectionPlaceholder(
+  contexts: ChatContextBadge[],
+  fallback: string,
+) {
+  return contexts.some(isPromptSelection)
+    ? "Ask about this selection…"
+    : fallback;
+}
+
 /** Resolve a captured selection against this exact text; stale snapshots never
  * borrow diagnostics from another file, draft, or edited selection. */
 function selectionLines(selection: ChatContextBadge, content: string) {

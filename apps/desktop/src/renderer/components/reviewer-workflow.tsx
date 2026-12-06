@@ -41,6 +41,7 @@ import {
   type ChatDrawerController,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
+import { createSelectionChipPreviewHighlight } from "@/components/workspace/editor/editor-appearance";
 import {
   diagnosticTooltipPosition,
   type DiagnosticTooltipView,
@@ -662,9 +663,20 @@ export function ReviewerWorkflowPanel({
     );
     if (context) activate(context.request);
   };
+  const preview = controller.previewContext?.request;
+  const reviewPreview = useMemo(
+    () =>
+      createSelectionChipPreviewHighlight(
+        preview?.kind === "reviewSelection" && preview.file === step?.id
+          ? { start: preview.from, end: preview.to }
+          : null,
+        documentText.length,
+      ),
+    [preview, step?.id, documentText.length],
+  );
   const isLiveContext = (badge: ChatContextBadge) =>
     !badge.selectionPinned &&
-    badge.selectionKey?.startsWith("review:") === true;
+    (!!badge.pdf || badge.selectionKey?.startsWith("review:") === true);
   const items: ControlledChatMessage[] = [];
   let exchangeError: string | null = null;
   for (const event of exchanges) {
@@ -1027,6 +1039,7 @@ export function ReviewerWorkflowPanel({
           onRemoveContext: controller.removeContext,
           onActivateContext: activateComposerContext,
           onPinContext: controller.pinContext,
+          onPreviewContext: controller.previewSelection,
           value: controller.discussionText,
           onChange: controller.setDiscussionText,
           onSubmit: () => ask("discuss"),
@@ -1034,6 +1047,7 @@ export function ReviewerWorkflowPanel({
           onBlur: () => fail(controller, controller.flush),
           label: "Review message",
           mini: !open,
+          expanded: freeDiscussion,
           inputDisabled: busy || !agent.ready,
           hideInput: promptOnly,
           placeholder: freeDiscussion
@@ -1129,6 +1143,7 @@ export function ReviewerWorkflowPanel({
           hasChat && !chatHidden ? controller.setReviewSelection : undefined
         }
         revealRange={reveal?.stage === step?.id ? reveal : undefined}
+        extraExtensions={reviewPreview}
         placeholder={step?.prompt}
         value={documentText}
         onChange={controller.setPointText}

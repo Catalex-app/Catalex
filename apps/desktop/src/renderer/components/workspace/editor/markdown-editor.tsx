@@ -57,6 +57,7 @@ export interface MarkdownSelection {
   text: string;
   from: number;
   to: number;
+  clear?: () => void;
 }
 
 interface MarkdownEditorProps {
@@ -209,14 +210,16 @@ export function MarkdownEditor({
           onChangeRef.current?.(update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
-          const { from, to } = update.state.selection.main;
+          const { from, to, head } = update.state.selection.main;
           const text = update.state.sliceDoc(from, to);
+          const clear = () =>
+            update.view.dispatch({ selection: { anchor: head } });
           setEditorState(update.state);
           setSelection(text);
           selectionChangeRef.current?.(
             from === to || update.state.field(searchSelectionField)
               ? null
-              : { text, from, to },
+              : { text, from, to, clear },
           );
         }
       }),

@@ -119,12 +119,10 @@ import {
   EditorState,
   EditorSelection,
   Prec,
-  RangeSetBuilder,
   Transaction,
   type Extension,
 } from "@codemirror/state";
 import {
-  Decoration,
   EditorView,
   GutterMarker,
   ViewPlugin,
@@ -261,6 +259,7 @@ import {
   createEditorColorSchemeExtensions,
   createEditorFontSizeTheme,
   createEditorLanguageExtension,
+  createSelectionChipPreviewHighlight,
   editorLineExtensions,
   editorTextSurfaceExtensions,
   editorDiffExtensions,
@@ -439,23 +438,6 @@ function centerInlineCommentCard(view: EditorView, commentId: string): boolean {
     Math.min(maxScrollTop, scroll.scrollTop + delta),
   );
   return true;
-}
-
-const selectionChipPreviewHighlight = Decoration.mark({
-  class: "cm-selectionChipPreview",
-});
-
-function createSelectionChipPreviewHighlight(
-  range: { start: number; end: number } | null,
-  docLength: number,
-): Extension {
-  if (!range) return [];
-  const from = Math.max(0, Math.min(range.start, docLength));
-  const to = Math.max(from, Math.min(range.end, docLength));
-  if (from === to) return [];
-  const builder = new RangeSetBuilder<Decoration>();
-  builder.add(from, to, selectionChipPreviewHighlight);
-  return EditorView.decorations.of(builder.finish());
 }
 
 function isInScrollbarGutter(event: MouseEvent, view: EditorView): boolean {
