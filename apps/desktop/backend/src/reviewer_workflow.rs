@@ -7,6 +7,7 @@ use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 
 mod documents;
 mod guidance;
+pub(crate) mod project_mirror;
 mod trace;
 
 const VERSION: u32 = 1;
@@ -530,7 +531,10 @@ fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), St
 }
 
 fn save(path: &std::path::Path, workflow: &Workflow) -> Result<(), String> {
-    documents::save(path, workflow)
+    documents::save(path, workflow)?;
+    // The project folder mirrors what was saved, never an unsaved state.
+    let round = path.parent().ok_or("Missing review directory")?;
+    project_mirror::write_stages(&round.join("project"), workflow)
 }
 
 pub(crate) fn load(app: &ServiceContext) -> Result<Workflow, String> {
@@ -1638,6 +1642,92 @@ mod tests {
             },
         );
         state.viewing_point_id.clone().unwrap()
+    }
+
+    #[test]
+    fn stage_mirror_follows_saved_wording_and_preserves_round_documents() {
+        let (_temp, app) = fixture();
+        let (path, _) = storage(&app).unwrap();
+        let root = path.parent().unwrap();
+        let mirror = root.join("project");
+        let baseline = tempfile::tempdir().unwrap();
+        let filenames = [
+            "summary.md",
+            "strong-points.md",
+            "weak-points.md",
+            "questions.md",
+            "feedback.md",
+            "other-comments.md",
+        ];
+        let check = |state: &Workflow, summary: &str| {
+            for filename in filenames {
+                let expected = if filename == "summary.md" {
+                    summary
+                } else {
+                    ""
+                };
+                assert_eq!(
+                    fs::read_to_string(mirror.join(filename)).unwrap(),
+                    expected,
+                    "{filename}"
+                );
+            }
+            // The previous save path called documents::save directly. Write the
+            // same snapshot so event timestamps and IDs are identical in both.
+            documents::save(&baseline.path().join("workflow.json"), state).unwrap();
+            for filename in filenames.into_iter().chain(["assessment.json", "workflow.json"]) {
+                assert_eq!(
+                    fs::read(root.join(filename)).unwrap(),
+                    fs::read(baseline.path().join(filename)).unwrap(),
+                    "{filename}"
+                );
+            }
+        };
+
+        let mut state = load(&app).unwrap();
+        check(&state, "");
+        let point_id = add(&app, &mut state, Step::Summary, "First draft.");
+        check(&state, "First draft.");
+        let edited = "Edited draft.\n\nSecond paragraph.";
+        apply(
+            &app,
+            &mut state,
+            Action::EditPoint {
+                point_id: point_id.clone(),
+                text: edited.into(),
+            },
+        );
+        let point = state.find_point(&point_id).unwrap().1;
+        assert_eq!(point.status, Status::Drafting);
+        assert!(point.submitted_text.is_none());
+        check(&state, edited);
+
+        apply(
+            &app,
+            &mut state,
+            Action::SubmitPoint {
+                point_id: point_id.clone(),
+            },
+        );
+        let response = result_action(
+            &state,
+            &point_id,
+            "Clarify the contribution.",
+            Some("Proposed wording."),
+            Verdict::ChangesSuggested,
+        );
+        apply(&app, &mut state, response);
+        check(&state, edited);
+        apply(
+            &app,
+            &mut state,
+            Action::ResolvePoint {
+                point_id,
+                resolution: Resolution::Accepted,
+                final_text: Some("Accepted wording.".into()),
+            },
+        );
+        check(&state, "Accepted wording.");
     }
 
     fn keep(app: &ServiceContext, state: &mut Workflow, id: &str) {

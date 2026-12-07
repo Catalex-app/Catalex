@@ -32,7 +32,7 @@ fn digest(text: &str) -> String {
     format!("{:x}", Sha1::digest(text.as_bytes()))
 }
 
-fn stage_file(step: Step) -> Option<&'static str> {
+pub(super) fn stage_file(step: Step) -> Option<&'static str> {
     match step {
         Step::Summary => Some("summary.md"),
         Step::StrongPoints => Some("strong-points.md"),

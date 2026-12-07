@@ -1084,6 +1084,11 @@ pub(crate) async fn start(
     let before_summary = free_discussion && before_summary_draft(&workflow);
     let prompt = build_prompt(&request, &workflow, step)?;
     let task = task_message(&request, &workflow, step)?;
+    reviewer_workflow::project_mirror::sync_papers(
+        &window.service,
+        Path::new(&request.project_root),
+        &request.paper_files,
+    )?;
     let system = system_prompt(&request, step);
     let contexts = request.recorded_contexts();
     let _ = window.emit(
@@ -1317,6 +1322,97 @@ mod tests {
                 text: "The appendix lists the independent datasets.".into(),
             }],
         });
+    }
+
+    #[tokio::test]
+    async fn request_syncs_selected_papers_before_running_the_provider() {
+        use std::fs;
+
+        let (dir, window, mut request, _) = fixture();
+        let mirror = window.service.data_dir.parent().unwrap().join("project");
+        // Simulate a round saved before the project folder existed.
+        fs::remove_dir_all(&mirror).unwrap();
+        let runtime = window.service.data_dir.join("review-assistance");
+        fs::write(&runtime, b"Block provider startup").unwrap();
+        let blocked = fs::create_dir_all(&runtime).unwrap_err().to_string();
+
+        let manifest_path = dir.path().join("reviewer/reviewer.json");
+        let set_selected = |revision, paths: &[&str]| {
+            let mut manifest: Value =
+                serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+            manifest["reviewFiles"] = json!({ "revision": revision, "paths": paths });
+            fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        };
+        add_supporting_paper(&mut request);
+        set_selected(2, &["paper.pdf", "appendix/study.pdf"]);
+        request.paper_files[0].pages.insert(
+            0,
+            PaperPage {
+                page: 3,
+                text: "The third page.\nA second line.".into(),
+            },
+        );
+        let source = Path::new(&request.project_root);
+        let main = mirror.join("paper.pdf");
+        let main_text = mirror.join("paper.pdf.txt");
+        let nested = mirror.join("appendix/study.pdf");
+        let nested_text = mirror.join("appendix/study.pdf.txt");
+        let summary = mirror.join("summary.md");
+        let summary_text = b"The paper proposes a method.";
+        let original = fs::read(source.join("paper.pdf")).unwrap();
+        let initial_text =
+            format!("[Page 1]\n{EVALUATION}\n\n[Page 3]\nThe third page.\nA second line.\n\n");
+
+        assert_eq!(
+            start(window.clone(), request.clone()).await.err(),
+            Some(blocked.clone())
+        );
+        assert_eq!(fs::read(&main).unwrap(), original);
+        assert_eq!(fs::read_to_string(&main_text).unwrap(), initial_text);
+        assert_eq!(
+            fs::read(&nested).unwrap(),
+            fs::read(source.join("appendix/study.pdf")).unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(&nested_text).unwrap(),
+            "[Page 1]\nThe appendix lists the independent datasets.\n\n"
+        );
+        assert_eq!(fs::read(&summary).unwrap(), summary_text);
+
+        let changed = b"%PDF-1.7 changed paper";
+        fs::write(source.join("paper.pdf"), changed).unwrap();
+        let stale_error = start(window.clone(), request.clone()).await.err().unwrap();
+        assert!(stale_error.contains("paper.pdf changed"), "{stale_error}");
+        assert_eq!(fs::read(&main).unwrap(), original);
+        assert_eq!(fs::read_to_string(&main_text).unwrap(), initial_text);
+
+        request.paper_files[0].document_revision = format!("{:x}", Sha1::digest(changed));
+        request.paper_files[0].pages = vec![PaperPage {
+            page: 1,
+            text: "Text from the changed PDF.".into(),
+        }];
+        assert_eq!(
+            start(window.clone(), request.clone()).await.err(),
+            Some(blocked.clone())
+        );
+        assert_eq!(fs::read(&main).unwrap(), changed);
+        assert_eq!(
+            fs::read_to_string(&main_text).unwrap(),
+            "[Page 1]\nText from the changed PDF.\n\n"
+        );
+        assert!(nested.is_file());
+
+        let other = mirror.join("notes.txt");
+        fs::write(&other, b"Keep other files").unwrap();
+        set_selected(3, &["paper.pdf"]);
+        request.paper_files.pop();
+        assert_eq!(start(window, request).await.err(), Some(blocked));
+        assert!(!nested.exists());
+        assert!(!nested_text.exists());
+        assert!(!mirror.join("appendix").exists());
+        assert_eq!(fs::read(&main).unwrap(), changed);
+        assert_eq!(fs::read(&summary).unwrap(), summary_text);
+        assert_eq!(fs::read(other).unwrap(), b"Keep other files");
     }
 
     #[test]
