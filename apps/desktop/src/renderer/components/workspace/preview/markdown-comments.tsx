@@ -62,6 +62,7 @@ export function MarkdownComments({
   frameDocument,
   source,
   filePath,
+  commentScope,
   editorVisible,
   layoutAnimating,
   toolbarHost,
@@ -72,6 +73,7 @@ export function MarkdownComments({
   frameDocument: Document;
   source: string;
   filePath: string;
+  commentScope?: string | null;
   editorVisible: boolean;
   layoutAnimating: boolean;
   toolbarHost: HTMLDivElement | null;
@@ -80,6 +82,7 @@ export function MarkdownComments({
   onToolbarVisibilityChange?: (visible: boolean) => void;
 }) {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const commentRoot = commentScope === undefined ? projectRoot : commentScope;
   const selectedCommentIdsJson = useAgentChatStore((state) =>
     JSON.stringify(
       state.tabs
@@ -101,7 +104,7 @@ export function MarkdownComments({
     (s) => s.displayComments && s.showPdfComments,
   );
   const [files, setFiles, , commentsLoaded] = useProjectComments(
-    agentWorkspaceRoot ? null : projectRoot,
+    agentWorkspaceRoot ? null : commentRoot,
   );
   const [selection, setSelection] = useState<{
     range: Range;
@@ -168,18 +171,18 @@ export function MarkdownComments({
       window.dispatchEvent(
         new CustomEvent(PDF_COMMENT_NAVIGATE_EVENT, {
           detail: {
-            projectRoot,
+            projectRoot: commentRoot,
             filePath: target.filePath,
             commentId: target.comment.id,
           },
         }),
       );
     },
-    [projectRoot],
+    [commentRoot],
   );
   const context = useMemo(
     () =>
-      visible && projectRoot && !agentWorkspaceRoot
+      visible && commentRoot && !agentWorkspaceRoot
         ? {
             targets,
             lookup: emptyLookup,
@@ -192,7 +195,7 @@ export function MarkdownComments({
             },
           }
         : null,
-    [visible, projectRoot, agentWorkspaceRoot, targets, navigate],
+    [visible, commentRoot, agentWorkspaceRoot, targets, navigate],
   );
 
   useEffect(() => {
@@ -296,7 +299,7 @@ export function MarkdownComments({
         const request = new CustomEvent("catalex-file-undo", {
           cancelable: true,
           detail: {
-            root: projectRoot,
+            root: commentRoot,
             filePath,
             redo: event.shiftKey || event.key.toLowerCase() === "y",
           },
@@ -329,7 +332,7 @@ export function MarkdownComments({
       window.removeEventListener(SELECTION_OWNER_EVENT, clearForOtherSelection);
       clearContext();
     };
-  }, [frameDocument, source, filePath, projectRoot, draftSessionId]);
+  }, [frameDocument, source, filePath, commentRoot, draftSessionId]);
 
   useEffect(() => {
     const update = () => {
@@ -469,11 +472,12 @@ export function MarkdownComments({
           }),
         }));
       return {
-        historyScope: projectRoot ? { root: projectRoot, filePath } : undefined,
+        historyScope: commentRoot ? { root: commentRoot, filePath } : undefined,
         selectedCommentIds,
-        onAttach: isReferencePanelWindow()
-          ? undefined
-          : (comment) => attachCommentToChat(projectRoot, filePath, comment),
+        onAttach:
+          commentScope !== undefined || isReferencePanelWindow()
+            ? undefined
+            : (comment) => attachCommentToChat(projectRoot, filePath, comment),
         onResize: (id, range) =>
           setFiles(
             (current) => ({
@@ -494,9 +498,9 @@ export function MarkdownComments({
         onSave: (_id, text) => update((c) => saveCommentText(c, text)),
         onEdit: () => {
           update(beginCommentEdit);
-          if (projectRoot && isCommentHighlight(target.comment))
+          if (commentRoot && isCommentHighlight(target.comment))
             setCommentDraft(
-              { root: projectRoot, filePath },
+              { root: commentRoot, filePath },
               target.comment.id,
               {
                 comment: beginCommentEdit(target.comment),
@@ -517,7 +521,14 @@ export function MarkdownComments({
         onDelete: () => update(() => null),
       };
     },
-    [filePath, setFiles, projectRoot, selectedCommentIds],
+    [
+      filePath,
+      setFiles,
+      projectRoot,
+      commentScope,
+      commentRoot,
+      selectedCommentIds,
+    ],
   );
   const getAnchor = useCallback(() => {
     const frame =
@@ -558,8 +569,8 @@ export function MarkdownComments({
         draftComment,
       ],
     }));
-    if (projectRoot && draftComment.isEditing)
-      setCommentDraft({ root: projectRoot, filePath }, id, {
+    if (commentRoot && draftComment.isEditing)
+      setCommentDraft({ root: commentRoot, filePath }, id, {
         comment: draftComment,
         text: "",
       });
@@ -620,7 +631,7 @@ export function MarkdownComments({
               onFilter={(value) => saveFilter(panelsProjectKey, value)}
               onClose={() => setEditorInfoBar(panelsProjectKey, null)}
               onNavigate={(comment) => {
-                if (!comment.isEditing)
+                if (commentScope === undefined && !comment.isEditing)
                   attachCommentToChat(projectRoot, filePath, comment);
                 setRequestedCommentId(comment.id);
                 setRequestRevision((value) => value + 1);

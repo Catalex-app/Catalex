@@ -645,7 +645,9 @@ fn apply_patch_to_snapshot(
             comment.number = Some(snapshot.counter);
         }
     }
-    let disk_source = if !reviewer && before.is_none() && source.is_none() {
+    let disk_source = if before.is_none() && source.is_none()
+        && (!reviewer || after.as_ref().is_some_and(|comment| comment.pdf.is_none()))
+    {
         read_document(root, &relative_path(&patch.file_path)?).ok()
     } else {
         None
@@ -758,14 +760,24 @@ pub async fn update_project_comment(
     save_project_comment(window, project_root, patch, None).await
 }
 
-fn validate_reviewer_patch(window: &WindowContext, patch: &CommentPatch, source: bool) -> Result<(), String> {
-    if window.service.reviewer_chat_storage.is_some() {
-        crate::reviewer_pdf::relative_pdf(&patch.file_path)?;
+fn validate_reviewer_patches(window: &WindowContext, root: &Path, patches: &[CommentPatch], source: bool) -> Result<(), String> {
+    let Some(patch) = patches.first().filter(|_| window.service.reviewer_chat_storage.is_some()) else {
+        return Ok(());
+    };
+    let path = relative_path(&patch.file_path)?;
+    if crate::reviewer_pdf::relative_pdf(&patch.file_path).is_ok() {
         if source || patch.after.as_ref().is_some_and(|comment|
             comment.pdf.is_none() || comment.proposal.is_some() || comment.anchor_revision.is_some())
         {
             return Err("Reviewer comments require a standalone PDF anchor".into());
         }
+    } else {
+        if patches.iter().flat_map(|patch| patch.before.iter().chain(&patch.after))
+            .any(|comment| comment.pdf.is_some() || comment.proposal.is_some())
+        {
+            return Err("Reviewer text comments require text anchors without proposals".into());
+        }
+        read_document(root, &path)?;
     }
     Ok(())
 }
@@ -778,7 +790,7 @@ async fn save_project_comment(window: WindowContext, project_root: String, patch
         let _guard = guard;
         let storage = comment_directory(&window.service, &project_root)?;
         let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-        validate_reviewer_patch(&window, &patch, source.is_some())?;
+        validate_reviewer_patches(&window, &root, std::slice::from_ref(&patch), source.is_some())?;
         let first = window.service.reviewer_chat_storage.is_none() && first_comment(&root, &storage, &patch)?;
         let change = apply_patch_in_context(&root, &storage, &patch, false, source.as_deref(), window.service.reviewer_chat_storage.is_some())?;
         checkpoint_first_comment(&window, &project_root, &change.file_path, first, false);
@@ -970,9 +982,7 @@ pub async fn update_project_comment_anchors(
     let _guard = window.service.comments.lock_project(&project_root).await?;
     let storage = comment_directory(&window.service, &project_root)?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-    if window.service.reviewer_chat_storage.is_some() {
-        return Err("Reviewer comments do not support source anchors".into());
-    }
+    validate_reviewer_patches(&window, &root, &patches, true)?;
     let result =
         tokio::task::spawn_blocking(move || { let _guard = _guard; apply_anchor_batch(&root, &storage, &patches, &source) })
             .await
@@ -1031,7 +1041,7 @@ pub async fn replay_project_comment(
     let _guard = window.service.comments.lock_project(&project_root).await?;
     let storage = comment_directory(&window.service, &project_root)?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-    validate_reviewer_patch(&window, &patch, false)?;
+    validate_reviewer_patches(&window, &root, std::slice::from_ref(&patch), false)?;
     let change = replay_patch(&root, &storage, patch)?;
     if let Err(error) = window.service.emit(
         "catalex-comments-changed",

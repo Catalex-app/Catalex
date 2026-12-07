@@ -429,6 +429,7 @@ function sourceRangeFromNode(
 
 export function MarkdownPreview({
   editorVisible = false,
+  commentScope,
   markdownView,
   layoutAnimating = false,
   syncNavigationRequest = null,
@@ -440,6 +441,7 @@ export function MarkdownPreview({
   onScrollSyncToEditor,
 }: {
   editorVisible?: boolean;
+  commentScope?: string | null;
   markdownView?: MarkdownView;
   layoutAnimating?: boolean;
   syncNavigationRequest?: {
@@ -1819,6 +1821,7 @@ export function MarkdownPreview({
         {frameDocument && (
           <MarkdownComments
             key={activeFile.id}
+            commentScope={commentScope}
             editorVisible={editorVisible}
             layoutAnimating={layoutAnimating}
             frameDocument={frameDocument}

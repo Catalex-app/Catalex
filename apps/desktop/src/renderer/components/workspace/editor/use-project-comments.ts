@@ -246,7 +246,12 @@ export function useProjectComments(
     const refresh = (event: Event) => {
       const requestedRoot = (event as CustomEvent<{ projectRoot: string }>)
         .detail.projectRoot;
-      if (requestedRoot === projectRoot) refreshComments(event);
+      if (
+        projectRoot &&
+        (requestedRoot === projectRoot ||
+          requestedRoot === commentProjectRoot(projectRoot))
+      )
+        refreshComments(event);
     };
     window.addEventListener(PROJECT_COMMENTS_REFRESH_EVENT, refresh);
     return () =>

@@ -831,15 +831,18 @@ export function LatexEditor({
   const activeFileId = useDocumentStore((s) => s.activeFileId);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const agentWorkspaceRoot = useDocumentStore((s) => s.agentWorkspaceRoot);
+  const reviewerSource = useDocumentStore((s) => s.projectRole === "reviewer");
+  const commentScope = reviewerSource
+    ? (reviewer?.commentScope ?? null)
+    : projectRoot;
   const promptDraftSessionId = useDocumentStore(
     (s) => s.agentWorkspaceSessionId,
   );
   // These annotations belong to the source, not a potentially different draft.
-  const commentProjectRoot = agentWorkspaceRoot ? null : projectRoot;
+  const commentProjectRoot = agentWorkspaceRoot ? null : commentScope;
   const isReviewApplying = useProposedChangesStore(
     (s) => !!s.workspaceReview?.isApplying,
   );
-  const reviewerSource = useDocumentStore((s) => s.projectRole === "reviewer");
   const isEditorReadOnly = useDocumentStore(
     (s) =>
       s.isApplyingAgentDraft ||
@@ -1050,7 +1053,8 @@ export function LatexEditor({
     replayComment,
     inlineCommentsLoaded,
     canReplayComment,
-  ] = useProjectComments(reviewerSource ? null : projectRoot, (patch) => {
+  ] = useProjectComments(commentScope, (patch) => {
+    if (reviewerSource && (patch.before?.pdf || patch.after?.pdf)) return;
     const view = viewRef.current;
     if (
       view &&
@@ -4159,6 +4163,7 @@ export function LatexEditor({
     const run = (filePath: string, forward: boolean) => {
       if (!projectRoot || agentWorkspaceRoot || isMergeActiveRef.current)
         return false;
+      if (reviewerSource && /\.pdf$/i.test(filePath)) return false;
       breakCommentTypingGroup();
       const view = viewRef.current;
       if (view && activeFile?.relativePath === filePath) {
@@ -4258,7 +4263,7 @@ export function LatexEditor({
         )
       )
         return;
-      if (scope && scope.root !== projectRoot) return;
+      if (scope && scope.root !== commentScope) return;
       const selectedId = getActiveComment();
       const selectedPath = Object.entries(inlineCommentsByFile).find(
         ([, comments]) => comments.some((c) => c.id === selectedId),
@@ -4279,7 +4284,7 @@ export function LatexEditor({
         CommentHistoryScope & { redo: boolean }
       >;
       if (
-        request.detail.root === projectRoot &&
+        request.detail.root === commentScope &&
         run(request.detail.filePath, request.detail.redo)
       )
         request.preventDefault();
@@ -4292,6 +4297,8 @@ export function LatexEditor({
     };
   }, [
     projectRoot,
+    commentScope,
+    reviewerSource,
     agentWorkspaceRoot,
     activeFile?.relativePath,
     inlineCommentsByFile,
@@ -4760,8 +4767,8 @@ export function LatexEditor({
         actions: {
           hidden: !displayComments || isReviewDisplay,
           historyScope:
-            projectRoot && activeFile
-              ? { root: projectRoot, filePath: activeFile.relativePath }
+            commentScope && activeFile
+              ? { root: commentScope, filePath: activeFile.relativePath }
               : undefined,
           selectedCommentIds,
           onAttach:
@@ -4846,6 +4853,7 @@ export function LatexEditor({
     handleSaveInlineComment,
     selectAnnotation,
     projectRoot,
+    commentScope,
     activeFile?.relativePath,
     selectionAiEnabled,
     isReviewDisplay,
@@ -5197,6 +5205,7 @@ export function LatexEditor({
           preview={
             markdownView === undefined ? undefined : showMarkdownPreview ? (
               <MarkdownPreview
+                commentScope={reviewerSource ? commentScope : undefined}
                 markdownView={availableMarkdownView}
                 layoutAnimating={layoutAnimating}
               />

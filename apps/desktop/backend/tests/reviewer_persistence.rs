@@ -135,6 +135,92 @@ fn history_commands_are_author_only() {
 }
 
 #[test]
+fn reviewer_text_comments_follow_saved_edits_without_project_history() {
+    let profile = tempfile::tempdir().unwrap();
+    let source = profile.path().join("review-source");
+    std::fs::create_dir(&source).unwrap();
+    let original = "Intro\nTarget words\n";
+    let edited = "Preface\nIntro\nTarget edited words\n";
+    std::fs::write(source.join("notes.md"), original).unwrap();
+    std::fs::write(source.join("paper.pdf"), "%PDF-1.7\n").unwrap();
+    std::fs::write(profile.path().join("outside.md"), original).unwrap();
+    let mut service = ServiceProcess::start(profile.path());
+    let root = json!({"projectRoot":source});
+    let registration = service.request(1, "reviewer", "__register_reviewer_context", root.clone());
+    let project_id = registration["result"]["project"]["id"].as_str().unwrap();
+    let patch = |id: &str, path: &str| json!({"filePath":path,"id":id,"before":null,"after":{
+        "id":id,"text":"My note","from":6,"to":18,"line":2
+    }});
+    let command = |patch: Value| json!({"projectRoot":source,"patch":patch});
+    let added = service.request(2, "reviewer", "update_project_comment", command(patch("note", "notes.md")));
+    let note = &added["result"]["after"];
+    assert!(note["anchorRevision"].is_string(), "{added}");
+    let change = |before: &Value, after: &Value| json!({
+        "filePath":"notes.md","id":"note","before":before,"after":after
+    });
+    let undo = service.request(3, "reviewer", "replay_project_comment", command(change(note, &Value::Null)));
+    assert!(undo["result"]["after"].is_null() && undo.get("result").is_some(), "{undo}");
+    let redo = service.request(4, "reviewer", "replay_project_comment", command(change(&Value::Null, note)));
+    assert_eq!(redo["result"]["after"], *note, "{redo}");
+
+    let second = service.request(5, "reviewer", "update_project_comment_anchored", json!({
+        "projectRoot":source,"patch":patch("other", "notes.md"),"source":original
+    }));
+    let other = &second["result"]["after"];
+    assert_eq!(other["anchorRevision"], note["anchorRevision"], "{second}");
+    let anchored = [note, other].map(|before| {
+        let mut after = before.clone();
+        after["from"] = json!(14);
+        after["to"] = json!(33);
+        after["line"] = json!(3);
+        json!({"filePath":"notes.md","id":before["id"],"before":before,"after":after})
+    });
+    let rebased = service.request(6, "reviewer", "update_project_comment_anchors", json!({
+        "projectRoot":source,"patches":anchored,"source":edited
+    }));
+    assert_eq!(rebased["result"]["orphanedIds"], json!([]), "{rebased}");
+    let saved = service.request(7, "reviewer", "save_file_if_unchanged", json!({
+        "projectRoot":source,"filePath":"notes.md","expected":original,"content":edited
+    }));
+    assert_eq!(saved["result"]["written"], true, "{saved}");
+    assert!(saved["result"].get("commentWarning").is_none(), "{saved}");
+    assert!(!profile.path().join("data/projects").join(project_id).join("history.git").exists());
+
+    let mut proposed = patch("proposed", "notes.md");
+    proposed["after"]["proposal"] = json!({"id":"proposal","batchId":"batch","kind":"resolve",
+        "revision":"revision","origin":{"provider":"codex","sessionId":"agent"}});
+    for (id, input, message) in [
+        (8, proposed, "without proposals"),
+        (9, patch("outside", "../outside.md"), "invalid_path"),
+        (10, patch("pdf", "paper.pdf"), "standalone PDF anchor"),
+    ] {
+        let denied = service.request(id, "reviewer", "update_project_comment", command(input));
+        assert!(denied["error"].as_str().unwrap().contains(message), "{denied}");
+    }
+
+    drop(service);
+    let mut service = ServiceProcess::start(profile.path());
+    let registered = service.request(11, "reviewer", "__register_reviewer_context", root.clone());
+    assert_eq!(registered["result"]["project"]["id"], project_id, "{registered}");
+    let reloaded = service.request(12, "reviewer", "read_project_comments_anchored", root);
+    let notes = reloaded["result"]["files"]["notes.md"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{reloaded}");
+    let note = notes.iter().find(|comment| comment["id"] == "note").unwrap();
+    let from = note["from"].as_u64().unwrap() as usize;
+    let to = note["to"].as_u64().unwrap() as usize;
+    assert_eq!(&edited[from..to], "Target edited words");
+    assert_eq!(note["anchorRevision"], reloaded["result"]["documents"]["notes.md"]);
+
+    let deleted = service.request(13, "reviewer", "update_project_comment", command(change(note, &Value::Null)));
+    assert_eq!(deleted["result"]["before"], *note, "{deleted}");
+    let undo = service.request(14, "reviewer", "replay_project_comment", command(change(&Value::Null, note)));
+    assert_eq!(undo["result"]["after"], *note, "{undo}");
+    let redo = service.request(15, "reviewer", "replay_project_comment", command(change(note, &Value::Null)));
+    assert_eq!(redo["result"]["before"], *note, "{redo}");
+    assert!(redo["result"]["after"].is_null());
+}
+
+#[test]
 fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     use sha1::{Digest, Sha1};
     let profile = tempfile::tempdir().unwrap();

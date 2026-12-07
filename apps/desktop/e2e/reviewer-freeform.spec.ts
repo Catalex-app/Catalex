@@ -5,6 +5,224 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const sidebarScreenshots = resolve("../../output/worker-reports/491");
 
+test("Artisan comments follow text and share the Reviewer comment store", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  // The browser harness has no disk. Supply the saved text before reopening
+  // the Artisan editor after reload.
+  const loadTextFiles = (savedNotes?: string) =>
+    page.evaluate(async (savedNotes) => {
+      const storePath = "/src/renderer/stores/document-store.ts";
+      const {
+        useDocumentStore,
+      }: typeof import("../src/renderer/stores/document-store") = await import(
+        storePath
+      );
+      const { projectRoot, files } = useDocumentStore.getState();
+      useDocumentStore.setState({
+        files: [
+          ...files.map((file) =>
+            file.id === "notes.md" && savedNotes !== undefined
+              ? { ...file, content: savedNotes, diskContent: savedNotes }
+              : file,
+          ),
+          {
+            id: "main.tex",
+            name: "main.tex",
+            relativePath: "main.tex",
+            absolutePath: `${projectRoot}/main.tex`,
+            type: "tex",
+            content: "\\section{Method}\nDescribe the estimator here.",
+            isDirty: false,
+          },
+        ],
+      });
+    }, savedNotes);
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const project = page.getByTestId("reviewer-project");
+  const artisan = project.getByRole("tab", { name: "Artisan", exact: true });
+  const duet = project.getByRole("tab", { name: "Duet", exact: true });
+  const open = (file: string) =>
+    project.locator(`[data-sidebar-file-id="${file}"]`).click();
+  const writing = project.locator('[data-reviewer-workspace="writing"]');
+  const content = writing.locator(".cm-content");
+  const line = (text: string) =>
+    content.locator(".cm-line").filter({ hasText: text }).first();
+  const card = writing.locator(".cm-inlineCommentCard");
+  const mark = writing.locator(".cm-inlineCommentMark");
+  const commentAction = page.getByRole("button", {
+    name: "Comment",
+    exact: true,
+  });
+  const markdownNote = "Clarify how the supporting notes are used.";
+  const latexNote = "Explain the estimator assumptions.";
+  const paperNote = "Add a short description of the main result.";
+  const readComment = () =>
+    page.evaluate(() => {
+      const key = "catalex-harness-comments:/tmp/reviewer-workspace-harness";
+      return JSON.parse(localStorage.getItem(key) ?? "{}")["notes.md"]?.[0];
+    });
+  const saveComment = async (surface: Locator, note: string) => {
+    await surface.getByRole("textbox", { name: "Comment text" }).fill(note);
+    await surface.getByRole("button", { name: "Save comment" }).click();
+    await expect(surface.getByText(note, { exact: true })).toBeVisible();
+  };
+  const addTextComment = async (source: string, note: string) => {
+    await line(source).click();
+    await content.press("Home");
+    await content.press("Shift+End");
+    await commentAction.click();
+    await saveComment(card, note);
+    await expect(card.getByRole("button", { name: /to chat/i })).toHaveCount(0);
+  };
+  const screenshot = async (name: string) => {
+    if (!process.env.CATALEX_REVIEWER_ARTISAN_COMMENT_SCREENSHOTS) return;
+    await page.mouse.move(5, 5);
+    await page.screenshot({
+      path: fileURLToPath(
+        new URL(
+          `../../../output/worker-reports/540-a/${name}.png`,
+          import.meta.url,
+        ),
+      ),
+      animations: "disabled",
+    });
+  };
+
+  const stageEditor = project.getByRole("textbox", { name: "Review point" });
+  await stageEditor.fill("A selection in the Duet stage.");
+  await stageEditor.press("Home");
+  await stageEditor.press("Shift+End");
+  await expect(commentAction).toHaveCount(0);
+  await loadTextFiles();
+  await artisan.click();
+  await open("notes.md");
+  await addTextComment("A document with a preview.", markdownNote);
+  await expect.poll(async () => (await readComment())?.number).toBe(1);
+  const original = await readComment();
+  await card.press("ControlOrMeta+z");
+  await expect.poll(readComment).toBeUndefined();
+  await content.press("ControlOrMeta+Shift+z");
+  await expect.poll(readComment).toMatchObject({
+    id: original.id,
+    number: original.number,
+  });
+
+  await line("Supporting notes").click();
+  await content.press("Home");
+  await page.keyboard.insertText("Context for the review\n");
+  await expect(mark).toHaveText("A document with a preview.");
+  await content.press("ControlOrMeta+End");
+  await content.press("Home");
+  await content.press("ArrowRight");
+  await content.press("ArrowRight");
+  await page.keyboard.insertText("short ");
+  const anchoredText = "A short document with a preview.";
+  const savedText = `Context for the review\n# Supporting notes\n\n${anchoredText}`;
+  await expect(mark).toHaveText(anchoredText);
+  await expect.poll(readComment).toMatchObject({
+    from: savedText.indexOf(anchoredText),
+    to: savedText.length,
+    line: 4,
+  });
+
+  await content.press("ControlOrMeta+s");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const storePath = "/src/renderer/stores/document-store.ts";
+        const {
+          useDocumentStore,
+        }: typeof import("../src/renderer/stores/document-store") =
+          await import(storePath);
+        const file = useDocumentStore
+          .getState()
+          .files.find((f) => f.id === "notes.md");
+        if (!file?.isDirty) return file?.diskContent;
+      }),
+    )
+    .toBe(savedText);
+
+  await open("main.tex");
+  await addTextComment("Describe the estimator here.", latexNote);
+  await expect(writing.getByTestId("latex-editor-toolbar")).toHaveCount(0);
+  await expect(
+    writing.getByRole("tablist", { name: "Markdown view" }),
+  ).toHaveCount(0);
+  await expect(
+    writing.getByRole("button", { name: /show problems/i }),
+  ).toHaveCount(0);
+  await screenshot("latex-inline-comment");
+  await open("notes.md");
+  await expect(mark).toHaveText(anchoredText);
+  await expect(card).toContainText(markdownNote);
+  await duet.click();
+  await page.reload();
+  await expect(duet).toHaveAttribute("aria-selected", "true");
+  await loadTextFiles(savedText);
+  await artisan.click();
+  await open("notes.md");
+  await expect(mark).toHaveText(anchoredText);
+  await expect(card).toContainText(markdownNote);
+  await screenshot("markdown-inline-comment");
+  await card
+    .getByRole("button", { name: "Delete comment", exact: true })
+    .click();
+  await card.getByRole("button", { name: "Confirm delete comment" }).click();
+  await expect.poll(readComment).toBeUndefined();
+  await content.press("ControlOrMeta+z");
+  await expect(mark).toHaveText(anchoredText);
+  await content.press("ControlOrMeta+Shift+z");
+  await expect.poll(readComment).toBeUndefined();
+  await content.press("ControlOrMeta+z");
+  await expect(mark).toHaveText(anchoredText);
+
+  const paper = project.locator('[data-reviewer-workspace="paper"]');
+  const passage = paper
+    .locator(".mupdf-text-layer text")
+    .filter({ hasText: "Your abstract here." })
+    .first();
+  await passage.scrollIntoViewIfNeeded();
+  await paper.getByTestId("pdf-scroll-container").focus();
+  await passage.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  await commentAction.click();
+  await saveComment(
+    page.getByRole("dialog", { name: "PDF comment" }),
+    paperNote,
+  );
+  const sidebar = project.getByRole("complementary", {
+    name: "Review sidebar",
+  });
+  await sidebar.getByRole("button", { name: "Comments", exact: true }).click();
+  await sidebar.getByRole("button", { name: "Manage", exact: true }).click();
+  const manager = page.getByRole("dialog", { name: "Manage comments" });
+  for (const [file, note] of [
+    ["notes.md", markdownNote],
+    ["main.tex", latexNote],
+    ["paper.pdf", paperNote],
+  ]) {
+    await manager
+      .getByRole("button", { name: `Expand comments in ${file}` })
+      .click();
+    await expect(manager.getByText(note, { exact: true })).toBeVisible();
+  }
+  await manager
+    .getByRole("button", { name: "Collapse comments in main.tex" })
+    .click();
+  await expect(manager.getByText(paperNote, { exact: true })).toBeInViewport();
+  await screenshot("manage-reviewer-comments");
+});
+
 test("Freeform keeps expanded Files folders through a Guided round trip", async ({
   page,
 }) => {

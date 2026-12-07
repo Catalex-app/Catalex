@@ -407,7 +407,8 @@ async function readProjectCommentSnapshot(
   const buffers = new Map<string, string | undefined>();
   const localBuffer = (path: string) => {
     const state = useDocumentStore.getState();
-    return state.projectRoot === projectRoot && !state.agentWorkspaceRoot
+    return state.projectRoot === commentProjectRoot(projectRoot) &&
+      !state.agentWorkspaceRoot
       ? state.files.find((file) => file.relativePath === path && file.isDirty)
           ?.content
       : undefined;
@@ -925,7 +926,10 @@ export function saveProjectInlineComments(
   const state = useDocumentStore.getState();
   const sources = { ...sourceOverrides };
   const changedPaths = new Set(patches.map((patch) => patch.filePath));
-  if (state.projectRoot === projectRoot && !state.agentWorkspaceRoot)
+  if (
+    state.projectRoot === commentProjectRoot(projectRoot) &&
+    !state.agentWorkspaceRoot
+  )
     for (const file of state.files)
       if (
         file.type !== "pdf" &&

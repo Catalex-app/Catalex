@@ -133,7 +133,8 @@ for (const theme of ["modern", "classic"]) {
       });
 
       await choose("Yellow");
-      await expect(action("Send to chat")).toBeVisible();
+      // The selection is already a live badge in the chat beside the paper.
+      await expect(action("Send to chat")).toHaveCount(0);
       for (const color of [
         "Yellow",
         "Orange",
