@@ -182,6 +182,14 @@ export function applyCommentPatch(
       positionReset: patch.after.positionReset,
       removedAnchor: patch.after.removedAnchor,
     });
+  } else if (
+    current.from === patch.after.from &&
+    current.to === patch.after.to &&
+    current.line === patch.after.line &&
+    equal(current.pdf, patch.after.pdf)
+  ) {
+    // The editor already applied the move and still needs its saved revision.
+    merged.anchorRevision = patch.after.anchorRevision;
   }
   for (const key of ["text", "color", "resolved"] as const) {
     if (

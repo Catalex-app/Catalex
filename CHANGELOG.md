@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed a comment returning after being deleted right after typing next to it.
+
 - In Reviewer’s Artisan mode, text files accept the same inline comments as in Author, kept with the review’s paper comments.
 
 - In Reviewer’s Artisan mode, Markdown files have the writing tools and a Source / Preview switch in the editor header, which shrinks to a compact menu on a narrow panel.
