@@ -2,6 +2,7 @@
 //! same text; only the names that differ between them are filled in. How the
 //! app works in detail belongs in the guide skill, not here.
 use crate::branding::PRODUCT_NAME;
+use crate::project_storage::ProjectRole;
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
@@ -51,7 +52,14 @@ fn comment_rules() -> &'static str {
     "To leave a comment, use create_comment with a project-relative path and an exact passage; for a standalone PDF, call read_pdf first and pass its page and fingerprint. Comment changes apply directly in every approval mode. Use list_comments before editing, resolving, or deleting, and reread on a revision conflict. Before changing existing comments, briefly say what you intend; one notice can cover a related group and needs no reply. Prefer resolving to deleting; delete only when asked. When a comment should be resolved because of text you propose in this draft, call resolve_comment with when \"accepted\": the app resolves it once the user accepts every proposed edit in that file, and keeps it open otherwise. Do not wait for the text decision and do not resolve such a comment now. Never edit the comment storage files comments.json or comments-agents.json."
 }
 
-pub(crate) fn system_prompt(provider: Provider) -> &'static str {
+pub(crate) fn system_prompt(provider: Provider, role: ProjectRole) -> &'static str {
+    match role {
+        ProjectRole::Author => author_prompt(provider),
+        ProjectRole::Reviewer => reviewer_prompt(provider),
+    }
+}
+
+pub(crate) fn author_prompt(provider: Provider) -> &'static str {
     static TEXTS: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
     TEXTS[provider as usize].get_or_init(|| {
         [
@@ -66,6 +74,20 @@ pub(crate) fn system_prompt(provider: Provider) -> &'static str {
             "Other skills: if the project has skills installed, follow them for domain tasks.".into(),
         ]
         .join("\n")
+    })
+}
+
+fn reviewer_prompt(provider: Provider) -> &'static str {
+    static TEXTS: [OnceLock<String>; 4] = [const { OnceLock::new() }; 4];
+    TEXTS[provider as usize].get_or_init(|| {
+        let (intro, citations) = reviewer_shared_instructions().split_once('\n').unwrap();
+        format!("{intro}\n\
+Files: the current folder holds the papers under review and the reviewer's draft. Each PDF has a plain-text copy of its pages beside it (paper.pdf.txt, with [Page N] markers). The draft is one Markdown file per stage: summary.md, strong-points.md, weak-points.md, questions.md, feedback.md, other-comments.md.\n\
+Drafts: your edits go to a draft of this folder. The user reviews the draft in the app and accepts or rejects each change. Never assume a change was accepted.\n\
+Editing: the review is the reviewer's own work. Change a stage file only when the reviewer asks you for wording; otherwise answer in the chat. Change only the stage files, never the papers.\n\
+Citations: {citations}\n\
+Web: you may search for published work by topic, title or author. Never put passages, results or ideas from the paper under review into a search, a web page or any outside service.\n\
+Questions: ask the user through ask_user{}.", provider.own_question_tool())
     })
 }
 
@@ -88,7 +110,7 @@ pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<Str
         other => return Err(format!("Unknown agent provider: {other}")),
     };
     match role.unwrap_or("author") {
-        "author" => Ok(system_prompt(provider).to_string()),
+        "author" => Ok(author_prompt(provider).to_string()),
         "reviewer" => Ok(format!(
             "Reviewer assistant\n\n{}\n\nDuet requests add instructions for the current stage when available, followed by the response format below.\n\n{}",
             reviewer_shared_instructions(),
@@ -101,6 +123,47 @@ pub(crate) fn app_instructions(provider: &str, role: Option<&str>) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::author_prompt as system_prompt;
+
+    #[test]
+    fn author_session_text_matches_the_original_for_each_provider() {
+        use sha1::{Digest, Sha1};
+
+        // Digests of the existing text with the two branding substitutions normalized.
+        for (provider, digest) in [
+            (Provider::Claude, "3e763995cc2c08e7a7d692d6d50fdbe41fb202bd"),
+            (Provider::Codex, "3b7e54bc8b21f2fd9e8555dd25af35a70ee03aff"),
+            (Provider::Pi, "4e21cec8f3635e4e3d3cb4e5b9dd3581f9a5f0dc"),
+            (Provider::Antigravity, "40ef32c626469c6954d7bf0d130868be6e8a5ec4"),
+        ] {
+            let prompt = super::system_prompt(provider, ProjectRole::Author)
+                .replace(PRODUCT_NAME, "{product}")
+                .replace(&format!("the {}:", crate::branding::NAMESPACE), "the {namespace}:");
+            assert_eq!(format!("{:x}", Sha1::digest(prompt)), digest);
+        }
+    }
+
+    #[test]
+    fn reviewer_session_text_contains_only_the_round_instructions() {
+        let (intro, citation) = reviewer_shared_instructions().split_once('\n').unwrap();
+        for (provider, question) in [
+            (Provider::Claude, "Questions: ask the user through ask_user instead of AskUserQuestion."),
+            (Provider::Codex, "Questions: ask the user through ask_user instead of request_user_input."),
+            (Provider::Pi, "Questions: ask the user through ask_user."),
+            (Provider::Antigravity, "Questions: ask the user through ask_user instead of ask_question."),
+        ] {
+            let expected = [
+                intro,
+                "Files: the current folder holds the papers under review and the reviewer's draft. Each PDF has a plain-text copy of its pages beside it (paper.pdf.txt, with [Page N] markers). The draft is one Markdown file per stage: summary.md, strong-points.md, weak-points.md, questions.md, feedback.md, other-comments.md.",
+                "Drafts: your edits go to a draft of this folder. The user reviews the draft in the app and accepts or rejects each change. Never assume a change was accepted.",
+                "Editing: the review is the reviewer's own work. Change a stage file only when the reviewer asks you for wording; otherwise answer in the chat. Change only the stage files, never the papers.",
+                &format!("Citations: {citation}"),
+                "Web: you may search for published work by topic, title or author. Never put passages, results or ideas from the paper under review into a search, a web page or any outside service.",
+                question,
+            ].join("\n");
+            assert_eq!(super::system_prompt(provider, ProjectRole::Reviewer), expected);
+        }
+    }
 
     #[test]
     fn every_provider_gets_the_same_rules_in_its_own_terms() {

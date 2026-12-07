@@ -246,7 +246,7 @@ pub fn preview_agent_workspace(
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&session_dir, &project_root, &storage)?;
     // Never while the agent is writing its draft. The review still opens if
@@ -432,7 +432,7 @@ pub fn prepare_agent_workspace(
     let _comments = app.comments.lock_project_blocking(&project_root)?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     crate::history::history_init_at(&project_root, &storage)?;
     let _history = crate::history::lock_history_operations();
     crate::history::history_snapshot_unlocked_at(
@@ -442,7 +442,7 @@ pub fn prepare_agent_workspace(
     )?;
     prepare_workspace_in_root(
         &storage.agent_workspaces_dir,
-        project_storage::ProjectRole::Author,
+        app.agent_project_role(),
         &project_root,
         &tab_id,
         shared_session_id,
@@ -463,7 +463,7 @@ pub fn resume_agent_workspace(
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     load_project_session(&dir, &project_root, &storage)?;
     resume_workspace(&dir, &project_root, &tab_id, shared_session_id.as_deref())
@@ -515,7 +515,7 @@ pub fn set_agent_workspace_backup(
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&dir, &project_root, &storage)?;
     if !matches!(session.status.as_str(), "active" | "resume-backup") {
@@ -535,7 +535,7 @@ pub fn inspect_paused_workspace(
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let session = load_project_session(&dir, &project_root, &storage)?;
     // The baseline includes editor buffers supplied when this run started.
@@ -589,7 +589,7 @@ pub fn agent_workspace_source_changed(
 ) -> Result<bool, String> {
     let _comments = app.comments.lock_project_blocking(&project_root)?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let session = load_project_session(&dir, &project_root, &storage)?;
     let before = git_storage::snapshot(&dir, &session.source_commit)?;
@@ -610,7 +610,7 @@ pub fn reconcile_agent_workspace(
 ) -> Result<AgentWorkspaceReconciliation, String> {
     let _comments = app.comments.lock_project_blocking(&project_root)?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&session_dir, &project_root, &storage)?;
     git_storage::checkpoint(&session_dir)?;
@@ -708,7 +708,7 @@ pub fn apply_agent_workspace(
     if let Some(expected) = &expected_project_revision {
         check_review_project(&project_root, expected)?;
     }
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let comment_storage = storage.data_dir.join("comments");
     // Finish an interrupted settlement before checking its history marker.
@@ -729,12 +729,13 @@ pub fn apply_agent_workspace(
     } else {
         None
     };
-    let mut result = apply_workspace_with_comments(
+    let mut result = apply_workspace_with_role(
         Some(&comment_storage),
         &session_dir,
         &project_root,
         decisions,
         expected_source_revision,
+        app.agent_project_role(),
     )?;
     if !result.comment_patches.is_empty() {
         // Receipts precede the source handoff and use the ordinary notification
@@ -854,12 +855,22 @@ fn decided_files_match_draft(
     Ok(true)
 }
 
+#[cfg(test)]
 fn apply_workspace_with_comments(
+    comment_storage: Option<&Path>, session_dir: &Path, project_root: &str,
+    decisions: Vec<AgentWorkspaceDecision>, expected_source_revision: Option<String>,
+) -> Result<AgentWorkspaceApplyResult, String> {
+    apply_workspace_with_role(comment_storage, session_dir, project_root, decisions,
+        expected_source_revision, project_storage::ProjectRole::Author)
+}
+
+fn apply_workspace_with_role(
     comment_storage: Option<&Path>,
     session_dir: &Path,
     project_root: &str,
     decisions: Vec<AgentWorkspaceDecision>,
     expected_source_revision: Option<String>,
+    role: project_storage::ProjectRole,
 ) -> Result<AgentWorkspaceApplyResult, String> {
     let mut session = load_session(&session_dir)?;
     ensure_session_project(&session, &project_root)?;
@@ -874,6 +885,18 @@ fn apply_workspace_with_comments(
     if !decided_files_match_draft(session_dir, &records, &decisions_by_id)? {
         git_storage::forget_scan(session_dir);
         records = reconcile_records(&session_dir)?;
+    }
+
+    if role == project_storage::ProjectRole::Reviewer {
+        for record in records.iter().filter(|record| {
+            decisions_by_id.get(&record.id).is_some_and(|decision| decision.accept)
+        }) {
+            for path in record.old_path.iter().chain(&record.new_path) {
+                if !crate::reviewer_workflow::is_stage_file(path) {
+                    return Err(format!("Only review stage files can be accepted: {path}"));
+                }
+            }
+        }
     }
 
     let mut pending = open_pending_resolutions(session_dir, &records, &decisions_by_id);
@@ -1154,7 +1177,7 @@ pub fn discard_agent_workspace(
 ) -> Result<(), String> {
     let _comments = app.comments.lock_project_blocking(&project_root)?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     if !session_dir.exists() {
         project_storage::cleanup_missing_draft_storage(&app, &storage);
@@ -1182,7 +1205,7 @@ pub(crate) fn validate_comment_scope(
     draft_root: &str,
     tab_id: &str,
 ) -> Result<(), String> {
-    let storage = project_storage::resolve_project_storage(app, project_root)?;
+    let storage = project_storage::resolve_agent_storage(app, project_root)?;
     validate_comment_scope_in_root(
         &storage.agent_workspaces_dir,
         project_root,
@@ -1244,7 +1267,7 @@ pub fn list_agent_workspaces(
 ) -> Result<Vec<AgentWorkspaceSession>, String> {
     let _comments = app.comments.lock_project_blocking(&project_root)?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     if !storage.agent_workspaces_dir.exists() {
         project_storage::cleanup_missing_draft_storage(&app, &storage);
         return Ok(Vec::new());

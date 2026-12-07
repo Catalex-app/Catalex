@@ -1,6 +1,7 @@
 //! App-owned MCP transport, bound to a window/chat runtime. Each turn supplies
 //! an immutable draft snapshot; already-admitted calls never follow a new draft.
 use crate::branding::PRODUCT_NAME;
+use crate::project_storage::ProjectRole;
 use std::sync::{Arc, Mutex};
 use std::{future::Future, pin::Pin};
 
@@ -39,6 +40,7 @@ pub struct ConnectionSettings {
 
 pub struct WorkspaceMcp {
     pub settings: ConnectionSettings,
+    pub(crate) role: ProjectRole,
     active: Arc<Mutex<Option<Arc<TurnScope>>>>,
     shutdown: CancellationToken,
 }
@@ -83,7 +85,7 @@ pub(crate) struct ToolDef {
     pub(crate) run: fn(ToolCall) -> ToolFuture,
 }
 
-pub(crate) fn tools() -> impl Iterator<Item = &'static ToolDef> {
+fn tools() -> impl Iterator<Item = &'static ToolDef> {
     [
         crate::verification::TOOLS,
         crate::comments::pdf::TOOLS,
@@ -94,8 +96,17 @@ pub(crate) fn tools() -> impl Iterator<Item = &'static ToolDef> {
     .flatten()
 }
 
+pub(crate) fn tools_for_role(role: ProjectRole) -> impl Iterator<Item = &'static ToolDef> {
+    tools().filter(move |tool| role == ProjectRole::Author || matches!(tool.name, "ask_user" | "read_pdf"))
+}
+
+pub(crate) fn tool_names_for_role(role: ProjectRole) -> Vec<&'static str> {
+    tools_for_role(role).map(|tool| tool.name).collect()
+}
+
+#[cfg(test)]
 pub(crate) fn tool_names() -> Vec<&'static str> {
-    tools().map(|tool| tool.name).collect()
+    tool_names_for_role(ProjectRole::Author)
 }
 
 pub(crate) fn no_input() -> Value {
@@ -143,6 +154,7 @@ impl WorkspaceMcp {
         source_root: String,
         origin: crate::comments::AgentOrigin,
     ) -> Result<Arc<Self>, String> {
+        let role = window.service.agent_project_role();
         let execute: Executor = Arc::new(move |scope, tool, arguments| {
             let Some(def) = tools().find(|def| def.name == tool) else {
                 return Box::pin(async move {
@@ -162,10 +174,15 @@ impl WorkspaceMcp {
                 arguments,
             })
         });
-        Self::serve(execute).await
+        Self::serve_for_role(execute, role).await
     }
 
+    #[cfg(test)]
     async fn serve(execute: Executor) -> Result<Arc<Self>, String> {
+        Self::serve_for_role(execute, ProjectRole::Author).await
+    }
+
+    async fn serve_for_role(execute: Executor, role: ProjectRole) -> Result<Arc<Self>, String> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .map_err(|error| format!("Could not start {PRODUCT_NAME} MCP: {error}"))?;
@@ -175,6 +192,7 @@ impl WorkspaceMcp {
         let bearer = format!("Bearer {}", uuid::Uuid::new_v4());
         let handler = WorkspaceHandler {
             execute,
+            role,
             pending: Arc::new(tokio::sync::Semaphore::new(8)),
         };
         let config = StreamableHttpServerConfig::default()
@@ -210,6 +228,7 @@ impl WorkspaceMcp {
                 url: format!("http://{address}/mcp"),
                 headers: std::collections::HashMap::from([("Authorization".into(), bearer)]),
             },
+            role,
             active,
             shutdown,
         }))
@@ -284,13 +303,19 @@ async fn authenticate(
 #[derive(Clone)]
 struct WorkspaceHandler {
     execute: Executor,
+    role: ProjectRole,
     pending: Arc<tokio::sync::Semaphore>,
 }
 
-fn tool_catalog() -> Vec<Tool> {
-    tools()
+fn tool_catalog_for_role(role: ProjectRole) -> Vec<Tool> {
+    tools_for_role(role)
         .map(|tool| Tool::new(tool.name, tool.description, (tool.input)().as_object().unwrap().clone()))
         .collect()
+}
+
+#[cfg(test)]
+fn tool_catalog() -> Vec<Tool> {
+    tool_catalog_for_role(ProjectRole::Author)
 }
 
 fn mcp_result(result: VerificationToolResult) -> CallToolResult {
@@ -323,7 +348,7 @@ impl ServerHandler for WorkspaceHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut result = ListToolsResult::default();
-        result.tools = tool_catalog();
+        result.tools = tool_catalog_for_role(self.role);
         // New-protocol clients validate these required cache fields. Leave the
         // legacy response unchanged, including for Codex's 2025-06-18 client.
         if context
@@ -361,7 +386,11 @@ impl ServerHandler for WorkspaceHandler {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let execute = self.execute.clone();
         let token = scope.cancelled.clone();
-        if tools().any(|tool| tool.name == request.name && tool.waits_on_app) {
+        let Some(tool) = tools_for_role(self.role).find(|tool| tool.name == request.name) else {
+            let error = format!("unknown_tool: {PRODUCT_NAME} Workspace does not provide `{}`", request.name);
+            return Ok(mcp_result(tool_result(Err(error))).into());
+        };
+        if tool.waits_on_app {
             // Renderer requests and questions can drop their wait on client cancellation.
             let result = tokio::select! {
                 biased;
@@ -408,7 +437,28 @@ pub(crate) mod tests {
         for tool in tools() {
             assert!(tool.description.len() < 600, "{}: {}", tool.name, tool.description.len());
         }
-        eprintln!("catalog bytes: {}; session text bytes: {:?}", catalog.len(), [crate::agent_prompt::Provider::Claude, crate::agent_prompt::Provider::Codex, crate::agent_prompt::Provider::Pi].map(|p| crate::agent_prompt::system_prompt(p).len()));
+        eprintln!("catalog bytes: {}; session text bytes: {:?}", catalog.len(), [crate::agent_prompt::Provider::Claude, crate::agent_prompt::Provider::Codex, crate::agent_prompt::Provider::Pi].map(|p| crate::agent_prompt::author_prompt(p).len()));
+    }
+
+    #[tokio::test]
+    async fn reviewer_workspace_lists_and_dispatches_only_its_tools() {
+        let names = ["read_pdf", "ask_user"];
+        assert_eq!(tool_names_for_role(ProjectRole::Reviewer), names);
+        let connection = WorkspaceMcp::serve_for_role(Arc::new(|_, tool, _| {
+            Box::pin(async move { tool_result(Ok(json!(tool))) })
+        }), ProjectRole::Reviewer).await.unwrap();
+        let _turn = connection.begin_turn("/draft".into(), None).unwrap();
+        let listed = rpc(&connection, "tools/list", json!({})).await;
+        let offered: Vec<_> = listed["result"]["tools"].as_array().unwrap().iter()
+            .map(|tool| tool["name"].as_str().unwrap()).collect();
+        assert_eq!(offered, names);
+        for name in names {
+            let reply = rpc(&connection, "tools/call", json!({"name":name})).await;
+            assert_eq!(reply["result"]["isError"], false);
+        }
+        let denied = rpc(&connection, "tools/call", json!({"name":"compile"})).await;
+        assert_eq!(denied["result"]["isError"], true);
+        assert!(denied["result"]["content"][0]["text"].as_str().unwrap().contains("unknown_tool"));
     }
 
     #[tokio::test]

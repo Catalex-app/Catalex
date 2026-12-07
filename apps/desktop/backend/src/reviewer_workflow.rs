@@ -467,6 +467,10 @@ pub(crate) fn bound_review_files(app: &ServiceContext) -> Result<Vec<String>, St
     Ok(binding.files)
 }
 
+pub(crate) fn is_stage_file(path: &str) -> bool {
+    Step::ALL.into_iter().filter_map(documents::stage_file).any(|name| name == path)
+}
+
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     let (path, binding) = storage(app)?;
     read_saved(path, binding)

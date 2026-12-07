@@ -997,6 +997,11 @@ async fn dispatch(
         "reviewer_agent_cancel" => {
             result(reviewer_agent::cancel(window, argument(&args, "requestId")?))
         },
+        "reviewer_agent_sync_papers" => tokio::task::block_in_place(|| {
+            let source: std::path::PathBuf = argument(&args, "projectRoot")?;
+            let papers: Vec<reviewer_agent::PaperFile> = argument(&args, "paperFiles")?;
+            result(reviewer_agent::sync_project_papers(&service, &source, &papers))
+        }),
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
             result(reviewer_workflow::load(&service).and_then(|workflow| workflow.view()))
         }),
@@ -1116,6 +1121,7 @@ pub async fn run() -> Result<(), String> {
                 }
                 match reviewer_project::switch_round(old, action) {
                     Ok((scope, next)) => {
+                        old.close_agent_processes(&request.window_id).await;
                         reviewer_services.insert(request.window_id, next);
                         Ok(scope)
                     }
@@ -1156,7 +1162,7 @@ pub async fn run() -> Result<(), String> {
             write_message(&json!({"id": request.id, "error": "HAD workflow requires a registered reviewer context"}))?;
             continue;
         }
-        let round_command = request.command.starts_with("reviewer_");
+        let mut round_command = request.command.starts_with("reviewer_");
         if round_command {
             let expected = request.args.as_object_mut()
                 .and_then(|args| args.remove("expectedReviewId"));
@@ -1228,9 +1234,24 @@ pub async fn run() -> Result<(), String> {
                         | "save_shared_session"
                         | "set_shared_session_archived"
                 );
-                if provider_turn || compaction || agent_workspace || session_storage || command.starts_with("history_") {
+                if compaction || session_storage || command.starts_with("history_") {
                     return Err("This action is unavailable in Reviewer mode".into());
                 }
+                if agent_workspace || (provider_turn && command != "reconnect_codex_session") {
+                    let root = project_storage::reviewer_agent_project_root(context)?;
+                    let args = request.args.as_object_mut().ok_or("Reviewer command arguments must be an object")?;
+                    if agent_workspace {
+                        args.insert("projectRoot".into(), json!(root));
+                    } else {
+                        let draft = args.get("projectPath").and_then(Value::as_str).ok_or("Missing draft path")?;
+                        let tab = args.get("tabId").and_then(Value::as_str).ok_or("Missing tab ID")?;
+                        let draft = std::fs::canonicalize(draft).map_err(|e| e.to_string())?;
+                        agent_workspace::validate_comment_scope(context, &root.to_string_lossy(), &draft.to_string_lossy(), tab)?;
+                        args.insert("projectPath".into(), json!(draft));
+                        args.insert("sourceProjectPath".into(), json!(root));
+                    }
+                }
+                round_command |= provider_turn || agent_workspace;
                 Ok(())
             })();
             if let Err(error) = checked {

@@ -403,9 +403,9 @@ fn validate_paper_files(files: &[PaperFile], main_pdf: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn verify_selected_files(app: &ServiceContext, request: &Request) -> Result<(), String> {
+fn verify_selected_files(app: &ServiceContext, papers: &[PaperFile]) -> Result<(), String> {
     let files = reviewer_workflow::bound_review_files(app)?;
-    if !request.paper_files.iter().map(|paper| &paper.file).eq(&files) {
+    if !papers.iter().map(|paper| &paper.file).eq(&files) {
         return Err("Use the files selected for this review".into());
     }
     Ok(())
@@ -433,12 +433,9 @@ fn before_summary_draft(workflow: &Workflow) -> bool {
     })
 }
 
-fn verify_paper(request: &Request) -> Result<(), String> {
-    for paper in &request.paper_files {
-        let current = crate::reviewer_pdf::document_revision(
-            Path::new(&request.project_root),
-            &paper.file,
-        )?;
+fn verify_paper(source: &Path, papers: &[PaperFile]) -> Result<(), String> {
+    for paper in papers {
+        let current = crate::reviewer_pdf::document_revision(source, &paper.file)?;
         if current != paper.document_revision {
             return Err(format!(
                 "{} changed; reopen it and refresh its evidence before continuing",
@@ -447,6 +444,14 @@ fn verify_paper(request: &Request) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn sync_project_papers(app: &ServiceContext, source: &Path, papers: &[PaperFile]) -> Result<(), String> {
+    let workflow = reviewer_workflow::load(app)?;
+    validate_paper_files(papers, &workflow.main_pdf)?;
+    verify_selected_files(app, papers)?;
+    verify_paper(source, papers)?;
+    reviewer_workflow::project_mirror::sync_papers(app, source, papers)
 }
 
 fn save_response(
@@ -1066,8 +1071,8 @@ pub(crate) async fn start(
     request.model = selected_model(request.model);
     let workflow = reviewer_workflow::load(&window.service)?;
     let step = validate_request(&request, &workflow)?;
-    verify_selected_files(&window.service, &request)?;
-    verify_paper(&request)?;
+    verify_selected_files(&window.service, &request.paper_files)?;
+    verify_paper(Path::new(&request.project_root), &request.paper_files)?;
     let free_discussion = step == Step::FreeDiscussion;
     let turn = window
         .service
@@ -1140,8 +1145,8 @@ pub(crate) async fn start(
         if turn.cancellation.is_cancelled() {
             return Err("Review assistance cancelled".into());
         }
-        verify_paper(&request)?;
-        verify_selected_files(&window.service, &request)?;
+        verify_paper(Path::new(&request.project_root), &request.paper_files)?;
+        verify_selected_files(&window.service, &request.paper_files)?;
         let (response, sources, dropped_evidence) = parse_response(response, &request)?;
         if !free_discussion {
             save_response(&window.service, &request, &response)?;
@@ -1439,13 +1444,13 @@ mod tests {
         request.contexts = serde_json::from_value(json!([{
             "kind":"paperSelection","label":"PDF p.1","file":"paper.pdf","page":1,"text":EVALUATION
         }])).unwrap();
-        verify_selected_files(app, &request).unwrap();
+        verify_selected_files(app, &request.paper_files).unwrap();
         verify_discussion_contexts(&request).unwrap();
         request.contexts[0].kind = ContextKind::ReviewSelection;
         assert!(verify_discussion_contexts(&request).is_err());
         request.contexts[0].kind = ContextKind::PaperSelection;
         add_supporting_paper(&mut request);
-        assert!(verify_selected_files(app, &request).is_err());
+        assert!(verify_selected_files(app, &request.paper_files).is_err());
         request.paper_files.pop();
 
         let before = before_summary_draft(&admission);
@@ -1877,16 +1882,16 @@ mod tests {
     #[test]
     fn verifies_current_pdf_fingerprint_and_containment() {
         let (dir, _window, mut request, _workflow) = fixture();
-        verify_paper(&request).unwrap();
+        verify_paper(Path::new(&request.project_root), &request.paper_files).unwrap();
         std::fs::write(
             Path::new(&request.project_root).join("paper.pdf"),
             b"%PDF-1.7 modified",
         )
         .unwrap();
-        assert!(verify_paper(&request).unwrap_err().contains("changed"));
+        assert!(verify_paper(Path::new(&request.project_root), &request.paper_files).unwrap_err().contains("changed"));
         std::fs::write(dir.path().join("outside.pdf"), b"%PDF-1.7 outside").unwrap();
         request.paper_files[0].file = "../outside.pdf".into();
-        assert!(verify_paper(&request).is_err());
+        assert!(verify_paper(Path::new(&request.project_root), &request.paper_files).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(
@@ -1895,7 +1900,7 @@ mod tests {
             )
             .unwrap();
             request.paper_files[0].file = "link.pdf".into();
-            assert!(verify_paper(&request).unwrap_err().contains("inside"));
+            assert!(verify_paper(Path::new(&request.project_root), &request.paper_files).unwrap_err().contains("inside"));
         }
     }
 
@@ -1933,7 +1938,7 @@ mod tests {
             validate_request(&request, &workflow).unwrap(),
             Step::Summary
         );
-        verify_paper(&request).unwrap();
+        verify_paper(Path::new(&request.project_root), &request.paper_files).unwrap();
         let prompt: Value =
             serde_json::from_str(&build_prompt(&request, &workflow, Step::Summary).unwrap())
                 .unwrap();
@@ -1980,13 +1985,13 @@ mod tests {
     fn detects_a_changed_supporting_file() {
         let (_dir, _window, mut request, _workflow) = fixture();
         add_supporting_paper(&mut request);
-        verify_paper(&request).unwrap();
+        verify_paper(Path::new(&request.project_root), &request.paper_files).unwrap();
         std::fs::write(
             Path::new(&request.project_root).join(&request.paper_files[1].file),
             b"%PDF-1.7 modified appendix",
         )
         .unwrap();
-        assert!(verify_paper(&request)
+        assert!(verify_paper(Path::new(&request.project_root), &request.paper_files)
             .unwrap_err()
             .contains("appendix/study.pdf changed"));
     }

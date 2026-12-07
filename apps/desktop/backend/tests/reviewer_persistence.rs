@@ -16,6 +16,10 @@ struct ServiceProcess {
 
 impl ServiceProcess {
     fn start(profile: &Path) -> Self {
+        Self::start_with_stderr(profile, Stdio::inherit())
+    }
+
+    fn start_with_stderr(profile: &Path, stderr: Stdio) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_catalex-desktop"))
             .env("CATALEX_DATA_DIR", profile.join("data"))
             .env("CATALEX_CACHE_DIR", profile.join("cache"))
@@ -25,7 +29,7 @@ impl ServiceProcess {
             )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
@@ -47,6 +51,11 @@ impl ServiceProcess {
     }
 
     fn request(&mut self, id: u64, window: &str, command: &str, args: Value) -> Value {
+        self.send(id, window, command, args);
+        self.wait_for(|message| message["id"] == id)
+    }
+
+    fn send(&mut self, id: u64, window: &str, command: &str, args: Value) {
         writeln!(
             self.input,
             "{}",
@@ -54,7 +63,6 @@ impl ServiceProcess {
         )
         .unwrap();
         self.input.flush().unwrap();
-        self.wait_for(|message| message["id"] == id)
     }
 
     fn wait_for(&self, matches: impl Fn(&Value) -> bool) -> Value {
@@ -558,7 +566,7 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
 }
 
 #[test]
-fn registered_reviewers_reject_regular_chat_and_draft_commands() {
+fn registered_reviewers_reject_compaction_and_shared_session_commands() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -567,16 +575,397 @@ fn registered_reviewers_reject_regular_chat_and_draft_commands() {
         json!({"projectRoot":source}));
     assert!(registered.get("result").is_some(), "{registered}");
     for (index, command) in [
-        "execute_claude_code", "continue_claude_code", "resume_claude_code",
-        "execute_codex_code", "resume_codex_code", "reconnect_codex_session",
-        "execute_pi_code", "resume_pi_code", "execute_antigravity_code", "resume_antigravity_code",
         "compact_claude_session", "compact_codex_session", "compact_pi_session",
-        "prepare_agent_workspace", "resume_agent_workspace", "apply_agent_workspace",
-        "list_shared_sessions", "load_shared_session", "save_shared_session",
+        "list_shared_sessions", "shared_session_metadata", "load_shared_session",
+        "save_shared_session", "set_shared_session_archived",
     ].into_iter().enumerate() {
         let response = service.request(index as u64 + 2, "reviewer", command,
             json!({"projectRoot":source,"sourceProjectPath":source}));
         assert_eq!(response["error"], "This action is unavailable in Reviewer mode", "{command}: {response}");
+    }
+}
+
+mod reviewer_workspace {
+    use super::*;
+    use sha1::{Digest, Sha1};
+    use std::{collections::BTreeMap, fs, path::PathBuf};
+
+    const PAPER_LINE: &str = "The blue lantern has seven windows.";
+    const SUMMARY: &str = "First line.\nKeep this line.\nLast line.";
+    const ADDED_LINE: &str = "Codex drafted this line.";
+
+    fn dummy_pdf(line: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 18 Tf 72 720 Td ({line}) Tj ET\n");
+        let mut pdf = b"%PDF-1.4\n%\xff\xff\xff\xff\n".to_vec();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+        ];
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            write!(pdf, "{} 0 obj\n{object}\nendobj\n", index + 1).unwrap();
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(pdf, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").unwrap();
+        pdf
+    }
+
+    struct Fixture {
+        service: ServiceProcess,
+        source: PathBuf,
+        unrelated: PathBuf,
+        round: PathBuf,
+        review_id: Value,
+        next_id: u64,
+        profile: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn start(stderr: Stdio) -> Self {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path().canonicalize().unwrap();
+            let source = root.join("review-source");
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("paper.pdf"), dummy_pdf(PAPER_LINE)).unwrap();
+            fs::write(source.join("notes.md"), "Private notes.\n").unwrap();
+            fs::write(source.join("unselected.pdf"), dummy_pdf("Unselected evidence.")).unwrap();
+            let unrelated = root.join("unrelated-project");
+            fs::create_dir(&unrelated).unwrap();
+            fs::write(unrelated.join("foreign.txt"), "Unrelated content.\n").unwrap();
+
+            let mut service = ServiceProcess::start_with_stderr(&root, stderr);
+            let registered = service.request(1, "reviewer", "__register_reviewer_context", json!({
+                "projectRoot": source,
+            }));
+            let project = &registered["result"]["project"];
+            assert_eq!(project["role"], "reviewer");
+            let round = round_path(&registered["result"]);
+            let review_id = project["review"]["id"].clone();
+            let mut fixture = Self { service, source, unrelated, round, review_id, next_id: 2, profile };
+            let selected = fixture.call("set_review_files", json!({
+                "projectRoot": fixture.source, "projectId": project["id"],
+                "expectedRevision": 0, "files": ["paper.pdf"],
+            }));
+            assert_eq!(selected["paths"], json!(["paper.pdf"]));
+            fixture.call("reviewer_workflow_update", json!({
+                "expectedReviewId": fixture.review_id, "expectedRevision": 0,
+                "action": {"type": "addPoint", "step": "summary", "text": SUMMARY},
+            }));
+            fixture
+        }
+
+        fn next_id(&mut self) -> u64 {
+            let id = self.next_id;
+            self.next_id += 1;
+            id
+        }
+
+        fn request(&mut self, command: &str, args: Value) -> Value {
+            let id = self.next_id();
+            self.service.request(id, "reviewer", command, args)
+        }
+
+        fn call(&mut self, command: &str, args: Value) -> Value {
+            let reply = self.request(command, args);
+            reply.get("result").unwrap_or_else(|| panic!("{command} failed")).clone()
+        }
+
+        fn sync(&mut self) {
+            let digest = format!("{:x}", Sha1::digest(fs::read(self.source.join("paper.pdf")).unwrap()));
+            self.call("reviewer_agent_sync_papers", json!({
+                "expectedReviewId": self.review_id,
+                "projectRoot": self.unrelated,
+                "paperFiles": [{
+                    "file": "paper.pdf", "documentRevision": digest,
+                    "pages": [{"page": 1, "text": PAPER_LINE}],
+                }],
+            }));
+        }
+
+        fn prepare(&mut self, tab_id: &str) -> Value {
+            self.call("prepare_agent_workspace", json!({
+                "projectRoot": self.unrelated, "tabId": tab_id, "mode": "edit", "dirtyBuffers": [],
+            }))
+        }
+
+        fn reconcile(&mut self, draft: &Value) -> Value {
+            self.call("reconcile_agent_workspace", json!({
+                "sessionId": draft["sessionId"], "outcome": "success",
+            }))
+        }
+
+        fn apply(&mut self, draft: &Value, accept: &str) -> Value {
+            let preview = self.call("preview_agent_workspace", json!({"sessionId": draft["sessionId"]}));
+            let decisions: Vec<_> = preview["changes"].as_array().unwrap().iter().map(|change| {
+                json!({
+                    "changeId": change["id"], "proposalRevision": change["proposalRevision"],
+                    "accept": change["filePath"] == accept,
+                })
+            }).collect();
+            self.request("apply_agent_workspace", json!({
+                "sessionId": draft["sessionId"], "decisions": decisions,
+                "expectedSourceRevision": preview["sourceRevision"],
+                "expectedProjectRevision": preview["projectRevision"],
+            }))
+        }
+
+        fn discard(&mut self, draft: &Value) {
+            self.call("discard_agent_workspace", json!({"sessionId": draft["sessionId"]}));
+            assert!(!candidate(draft).parent().unwrap().exists());
+        }
+    }
+
+    fn round_path(scope: &Value) -> PathBuf {
+        Path::new(scope["dataDir"].as_str().unwrap()).parent().unwrap().to_path_buf()
+    }
+
+    fn candidate(draft: &Value) -> &Path {
+        Path::new(draft["candidateRoot"].as_str().unwrap())
+    }
+
+    fn filenames(path: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(path).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    fn file_bytes(path: &Path) -> BTreeMap<String, Vec<u8>> {
+        filenames(path).into_iter().map(|name| {
+            let bytes = fs::read(path.join(&name)).unwrap();
+            (name, bytes)
+        }).collect()
+    }
+
+    fn assert_round_draft(round: &Path, draft: &Value) {
+        assert_eq!(draft["projectRole"], "reviewer");
+        assert_eq!(draft["projectRoot"], json!(round.join("project")));
+        assert_eq!(candidate(draft).parent().unwrap().parent().unwrap(), round.join("agent-workspaces"));
+        let repo = git2::Repository::open(round.join("history.git")).unwrap();
+        let baseline = git2::Oid::from_str(draft["baselineCommit"].as_str().unwrap()).unwrap();
+        assert!(repo.find_commit(baseline).is_ok());
+    }
+
+    #[test]
+    fn reviewer_workspace_round_trip() {
+        let mut fixture = Fixture::start(Stdio::inherit());
+        let round = fixture.round.clone();
+        let project = round.join("project");
+        let data = fixture.profile.path().join("data");
+        let projects = data.join("projects");
+        let registry = data.join("project-registry.json");
+        let reviewer_storage = round.parent().unwrap().parent().unwrap();
+        let source_before = file_bytes(&fixture.source);
+        let unrelated_before = file_bytes(&fixture.unrelated);
+        let registry_before = fs::read(&registry).unwrap();
+        let projects_before = filenames(&projects);
+        let reviewer_storage_before = filenames(reviewer_storage);
+        assert!(!round.join("history.git").exists());
+
+        fixture.sync();
+        let draft = fixture.prepare("round-trip");
+        assert_round_draft(&round, &draft);
+        let foreign_cwd = fixture.request("execute_codex_code", json!({
+            "projectPath": fixture.unrelated, "tabId": "round-trip",
+        }));
+        assert_eq!(foreign_cwd["error"], "invalid_project: draft does not belong to this source project");
+        let copy = candidate(&draft);
+        assert_eq!(filenames(copy), [
+            ".git", "feedback.md", "other-comments.md", "paper.pdf", "paper.pdf.txt",
+            "questions.md", "strong-points.md", "summary.md", "weak-points.md",
+        ]);
+        assert_eq!(fs::read(copy.join("paper.pdf")).unwrap(), source_before["paper.pdf"]);
+        assert_eq!(fs::read_to_string(copy.join("paper.pdf.txt")).unwrap(), format!("[Page 1]\n{PAPER_LINE}\n\n"));
+        assert_eq!(fs::read_to_string(copy.join("summary.md")).unwrap(), SUMMARY);
+
+        let edited = SUMMARY.replace("First line.", "Edited first line.");
+        fs::write(copy.join("summary.md"), &edited).unwrap();
+        fs::write(copy.join("paper.pdf"), dummy_pdf("Changed draft PDF.")).unwrap();
+        fs::write(copy.join("added.md"), "Draft-only file.\n").unwrap();
+        let reconciled = fixture.reconcile(&draft);
+        let mut changed: Vec<_> = reconciled["changes"].as_array().unwrap().iter()
+            .map(|change| change["filePath"].as_str().unwrap()).collect();
+        changed.sort_unstable();
+        assert_eq!(changed, ["added.md", "paper.pdf", "summary.md"]);
+        for forbidden in ["paper.pdf", "added.md"] {
+            let reply = fixture.apply(&draft, forbidden);
+            assert!(reply["error"].as_str().is_some_and(|error| error.contains(forbidden)), "{reply}");
+            assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), SUMMARY);
+        }
+        let accepted = fixture.apply(&draft, "summary.md");
+        assert_eq!(accepted["result"]["applied"], true, "{accepted}");
+        assert_eq!(accepted["result"]["changedPaths"], json!(["summary.md"]));
+        assert!(accepted["result"]["remainingPreview"].is_null());
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), edited);
+        assert_eq!(fs::read(project.join("paper.pdf")).unwrap(), source_before["paper.pdf"]);
+        assert!(!project.join("added.md").exists());
+
+        let discard = fixture.prepare("discard");
+        fs::write(candidate(&discard).join("summary.md"), "Discard this.\n").unwrap();
+        fixture.discard(&discard);
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), edited);
+
+        let first = fixture.prepare("first");
+        let second = fixture.prepare("second");
+        assert_ne!(candidate(&first), candidate(&second));
+        let first_edit = edited.replace("Edited first line.", "Parallel first line.");
+        let second_edit = edited.replace("Last line.", "Parallel last line.");
+        for (draft, text) in [(&first, &first_edit), (&second, &second_edit)] {
+            assert_eq!(fs::read_to_string(candidate(draft).join("summary.md")).unwrap(), edited);
+            fs::write(candidate(draft).join("summary.md"), text).unwrap();
+            fixture.reconcile(draft);
+        }
+        for draft in [&first, &second] {
+            let applied = fixture.apply(draft, "summary.md");
+            assert_eq!(applied["result"]["applied"], true, "{applied}");
+            assert_eq!(applied["result"]["changedPaths"], json!(["summary.md"]));
+        }
+        let combined = first_edit.replace("Last line.", "Parallel last line.");
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), combined);
+
+        let next = fixture.call("__switch_reviewer_round", json!({
+            "expectedReviewId": fixture.review_id,
+            "action": {"type": "create", "name": "Second round", "carryScales": false},
+        }));
+        fixture.round = round_path(&next);
+        fixture.review_id = next["project"]["review"]["id"].clone();
+        assert_ne!(fixture.round, round);
+        fixture.sync();
+        let next_draft = fixture.prepare("first");
+        assert_round_draft(&fixture.round, &next_draft);
+        assert!(fixture.request("preview_agent_workspace", json!({
+            "projectRoot": project, "sessionId": first["sessionId"],
+        }))["error"].is_string());
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), combined);
+        assert_eq!(fs::read_to_string(fixture.round.join("project/summary.md")).unwrap(), "");
+
+        assert_eq!(file_bytes(&fixture.source), source_before);
+        assert_eq!(file_bytes(&fixture.unrelated), unrelated_before);
+        assert_eq!(fs::read(registry).unwrap(), registry_before);
+        assert_eq!(filenames(&projects), projects_before);
+        assert_eq!(filenames(reviewer_storage), reviewer_storage_before);
+        for (label, path) in [("first", &round), ("second", &fixture.round)] {
+            println!("{label} reviews/<round> entries: {:?}", filenames(path));
+            println!("{label} reviews/<round>/project entries: {:?}", filenames(&path.join("project")));
+        }
+    }
+
+    #[test]
+    #[ignore = "makes one real Codex turn on generated fixture files"]
+    fn reviewer_workspace_codex_turn() {
+        // Provider diagnostics can include credentials from inherited configuration.
+        let mut fixture = Fixture::start(Stdio::null());
+        fixture.sync();
+        let draft = fixture.prepare("reviewer-codex");
+        let id = fixture.next_id();
+        let prompt = format!(
+            "Use the Catalex Workspace standalone PDF tool to read page 1 of paper.pdf and reply with its first line. \
+             For this test use the PDF tool directly. Propose one change to my review draft by appending exactly \
+             this line to summary.md: {ADDED_LINE} \
+             In your reply, give a plain 'Catalex tools:' line listing the complete short tool names available \
+             from Catalex Workspace, separated by commas, and a 'File rule:' line summarizing what files the \
+             review instructions allow changing and when."
+        );
+        fixture.service.send(id, "reviewer", "execute_codex_code", json!({
+            "projectPath": candidate(&draft), "sourceProjectPath": fixture.unrelated,
+            "runtimeSessionKey": "reviewer-codex-fixture", "tabId": "reviewer-codex", "prompt": prompt,
+            "model": "gpt-5.6-luna", "reasoningEffort": "low",
+        }));
+
+        let deadline = Instant::now() + Duration::from_secs(150);
+        let mut accepted = false;
+        let mut completed = None;
+        let mut pdf_tool_id = None;
+        let mut pdf_read = false;
+        let mut response = String::new();
+        while let Ok(message) = fixture.service.output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            if message["id"] == id {
+                accepted = message.get("result").is_some_and(Value::is_null);
+                if !accepted {
+                    break;
+                }
+            }
+            let payload = &message["payload"];
+            match message["event"].as_str() {
+                Some("catalex-agent-pdf-request") => {
+                    if payload["path"] != json!(fixture.round.join("project/paper.pdf"))
+                        || payload["pages"] != json!([1])
+                    {
+                        break;
+                    }
+                    let reply_id = fixture.next_id();
+                    fixture.service.send(reply_id, "reviewer", "resolve_agent_pdf_request", json!({
+                        "requestId": payload["requestId"],
+                        "result": {
+                            "fingerprint": payload["fingerprint"], "pageCount": 1,
+                            "pages": [{"page": 1, "text": PAPER_LINE}],
+                        },
+                    }));
+                }
+                Some("codex-activity") if payload["kind"] == "tool_started"
+                    && payload["name"] == "mcp__catalex__read_pdf" => {
+                    pdf_tool_id = payload["item_id"].as_str().map(str::to_owned);
+                }
+                Some("codex-activity") if payload["kind"] == "tool_completed"
+                    && pdf_tool_id.as_deref().is_some_and(|id| payload["item_id"] == id) => {
+                    pdf_read = payload["is_error"] == false
+                        && payload["content"].as_str().is_some_and(|text| text.contains(PAPER_LINE));
+                }
+                Some("codex-final") => {
+                    if let Some(text) = payload["data"].as_str() {
+                        response.push_str(text);
+                        response.push('\n');
+                    }
+                }
+                Some("codex-complete") => completed = payload["success"].as_bool(),
+                _ => {}
+            }
+            if accepted && completed.is_some() {
+                break;
+            }
+        }
+        fixture.call("__close_window", json!({}));
+        assert!(accepted, "Codex did not accept the turn");
+        assert!(completed == Some(true), "Codex did not finish successfully");
+        assert!(pdf_read && response.contains(PAPER_LINE), "Codex did not read and report the generated PDF line");
+
+        let reply_line = |label: &str| {
+            response.lines().find_map(|line| {
+                line.trim().trim_start_matches(['*', '-', ' ']).strip_prefix(label)
+            }).unwrap_or_default().to_ascii_lowercase()
+        };
+        let tool_line = reply_line("Catalex tools:");
+        let mut reported: Vec<_> = tool_line.split(',').map(|name| {
+            let name = name.trim_matches(|character: char| {
+                character.is_whitespace() || matches!(character, '\x60' | '*' | '.')
+            });
+            name.strip_prefix("mcp__catalex__").unwrap_or(name)
+        }).collect();
+        reported.sort_unstable();
+        assert!(reported == ["ask_user", "read_pdf"], "Codex did not report the two Reviewer app tools");
+        let rule = reply_line("File rule:");
+        assert!(rule.contains("stage") && rule.contains("paper")
+            && (rule.contains("wording") || rule.contains("ask") || rule.contains("request"))
+            && (rule.contains("never") || rule.contains("not") || rule.contains("leave")),
+            "Codex did not report the Reviewer file editing instructions");
+
+        let result = fixture.reconcile(&draft);
+        let changes = result["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0]["filePath"] == "summary.md");
+        let expected = format!("{SUMMARY}\n{ADDED_LINE}");
+        assert!(changes[0]["newContent"].as_str().is_some_and(|text| text.trim_end() == expected));
+        assert_eq!(fs::read_to_string(fixture.round.join("project/summary.md")).unwrap(), SUMMARY);
+        println!("Codex: successful turn, read_pdf returned the generated first line, reported ask_user and read_pdf, and described the stage wording and paper editing rules.");
+        println!("Reconcile: summary.md had the requested one-line draft edit.");
     }
 }
 

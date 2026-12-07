@@ -1,7 +1,7 @@
 //! Process-wide domain services and the small event boundary to Electron.
 use serde::Serialize;
 use serde_json::json;
-use std::{io::Write, path::PathBuf, sync::Arc};
+use std::{io::Write, path::{Path, PathBuf}, sync::Arc};
 
 pub type ServiceContext = Arc<ServiceState>;
 
@@ -81,6 +81,19 @@ impl ServiceState {
         self.bound_project_storage.as_ref().map(|(_, _, id)| id.as_str())
     }
 
+    pub(crate) fn reviewer_round_dir(&self) -> Option<&Path> {
+        self.bound_project_storage.as_ref()?;
+        self.data_dir.parent()
+    }
+
+    pub(crate) fn agent_project_role(&self) -> crate::project_storage::ProjectRole {
+        use crate::project_storage::ProjectRole;
+        match self.bound_project_storage {
+            Some(_) => ProjectRole::Reviewer,
+            None => ProjectRole::Author,
+        }
+    }
+
     /// Events without a window ID are broadcast by Electron to all windows.
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
         let storage = self.bound_project_storage.as_ref()
@@ -93,6 +106,10 @@ impl ServiceState {
         crate::git_credentials::close_window(window_id);
         self.project_files.close_window(window_id);
         self.questions.close_window(window_id);
+        self.close_agent_processes(window_id).await;
+    }
+
+    pub(crate) async fn close_agent_processes(&self, window_id: &str) {
         tokio::join!(
             crate::claude::kill_process_for_window(&self.claude, window_id),
             crate::codex::kill_process_for_window(&self.codex, window_id),

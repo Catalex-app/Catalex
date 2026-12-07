@@ -857,8 +857,9 @@ struct ClaudeAgentControlRequest {
     message_type: &'static str,
 }
 
+#[cfg(test)]
 fn claude_system_prompt() -> &'static str {
-    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Claude)
+    crate::agent_prompt::author_prompt(crate::agent_prompt::Provider::Claude)
 }
 
 fn serialize_sidecar_request<T: serde::Serialize>(request: &T) -> Result<Vec<u8>, String> {
@@ -1067,8 +1068,8 @@ async fn send_claude_agent_turn(
         model,
         effort,
         permission_mode: permission.unwrap_or_default().sdk_mode(),
-        system_prompt: claude_system_prompt(),
-        tools: crate::workspace_mcp::tool_names(),
+        system_prompt: crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Claude, mcp.role),
+        tools: crate::workspace_mcp::tool_names_for_role(mcp.role),
         resume_session_id,
         continue_session,
     };

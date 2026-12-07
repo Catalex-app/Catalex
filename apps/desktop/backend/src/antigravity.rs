@@ -2,6 +2,7 @@ use crate::{
     agent_prompt::{system_prompt, Provider},
     agent_questions,
     host::WindowContext,
+    project_storage::ProjectRole,
     verification::VerificationContext,
     workspace_mcp::{self, WorkspaceMcp},
 };
@@ -98,7 +99,7 @@ fn stage_customizations(window: &WindowContext) -> Result<tempfile::TempDir, Str
                 rules.join("catalex.md"),
                 format!(
                     "---\ntrigger: always_on\n---\n{}\n",
-                    system_prompt(Provider::Antigravity)
+                    system_prompt(Provider::Antigravity, window.service.agent_project_role())
                 ),
             )
         })
@@ -364,14 +365,14 @@ fn reply(row: &Value, selection: Option<&Value>) -> Value {
     json!({"jsonrpc":"2.0","id":row["id"],"result":{"outcome":outcome}})
 }
 
-fn workspace_mcp_allow_once<'a>(params: &'a Value, server: Option<&str>) -> Option<&'a Value> {
+fn workspace_mcp_allow_once<'a>(params: &'a Value, server: Option<&str>, role: ProjectRole) -> Option<&'a Value> {
     let tool = &params["toolCall"];
     if tool["kind"] != "other" || tool["toolCallId"].as_str()?.is_empty() {
         return None;
     }
     let prefix = format!("mcp_{}_", server?);
     let name = tool["name"].as_str()?.strip_prefix(&prefix)?;
-    if !workspace_mcp::tools().any(|tool| tool.name == name) {
+    if !workspace_mcp::tools_for_role(role).any(|tool| tool.name == name) {
         return None;
     }
     let options = params["options"].as_array()?;
@@ -398,7 +399,7 @@ async fn permission(
 ) -> Value {
     let params = &row["params"];
     let eligible_server = auto_approval_server.filter(|_| !turn.cancel.is_cancelled());
-    if let Some(id) = workspace_mcp_allow_once(params, eligible_server) {
+    if let Some(id) = workspace_mcp_allow_once(params, eligible_server, window.service.agent_project_role()) {
         return reply(row, Some(id));
     }
     let tool = &params["toolCall"];
@@ -598,9 +599,6 @@ async fn run_turn(
 }
 
 pub async fn start_turn(window: WindowContext, args: TurnRequest) -> Result<(), String> {
-    if window.service.reviewer_chat_storage.is_some() {
-        return Err("Antigravity does not support read-only Reviewer chats.".into());
-    }
     let executable = binary(&args.binary_path)?;
     let key = (window.label().to_owned(), args.tab_id.clone());
     let mut turns = window.service.antigravity.turns.lock().await;
@@ -729,6 +727,7 @@ pub async fn close_window(state: &AntigravityProcessState, window: &str) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::agent_prompt::author_prompt as system_prompt;
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]

@@ -1,4 +1,5 @@
 use crate::branding::PRODUCT_NAME;
+use crate::project_storage::ProjectRole;
 use crate::verification::VerificationContext;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -340,8 +341,9 @@ fn build_augmented_path(program: &str) -> String {
     current_path
 }
 
+#[cfg(test)]
 fn codex_system_prompt() -> &'static str {
-    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex)
+    crate::agent_prompt::author_prompt(crate::agent_prompt::Provider::Codex)
 }
 
 fn is_image_path(path: &std::path::Path) -> bool {
@@ -1306,7 +1308,7 @@ fn retired_dynamic_tool_response() -> Value {
     })
 }
 
-pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
+fn codex_mcp_config_for_role(settings: &crate::workspace_mcp::ConnectionSettings, role: ProjectRole) -> Value {
     json!({
         "catalex": {
             "url": settings.url,
@@ -1315,7 +1317,7 @@ pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettin
             "required": true,
             // Only the app's existing draft-scoped operations are pre-authorized.
             // Do not change the global approval policy or trust future tools implicitly.
-            "tools": crate::workspace_mcp::tool_names()
+            "tools": crate::workspace_mcp::tool_names_for_role(role)
                 .into_iter()
                 .map(|name| (name.to_string(), json!({ "approval_mode": "approve" })))
                 .collect::<serde_json::Map<_, _>>()
@@ -1323,10 +1325,16 @@ pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettin
     })
 }
 
+#[cfg(test)]
+pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
+    codex_mcp_config_for_role(settings, ProjectRole::Author)
+}
+
 fn codex_thread_start_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
+    developer_instructions: &str,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1338,7 +1346,7 @@ fn codex_thread_start_params(
         "config": { "model_reasoning_effort": reasoning_effort },
         "serviceName": null,
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(),
+        "developerInstructions": developer_instructions,
         "personality": null,
         "ephemeral": false,
         "sessionStartSource": null,
@@ -1352,6 +1360,7 @@ fn codex_thread_resume_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
+    developer_instructions: &str,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1365,7 +1374,7 @@ fn codex_thread_resume_params(
         "sandbox": "workspace-write",
         "config": { "model_reasoning_effort": reasoning_effort },
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(),
+        "developerInstructions": developer_instructions,
         "personality": null,
         "excludeTurns": true,
         "persistExtendedHistory": false
@@ -1481,10 +1490,10 @@ async fn ensure_codex_thread(
         return Err("A different Codex conversation is already loaded; start a new runtime".into());
     }
 
-    let settings = handle.mcp.lock().await.as_ref()
-        .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?
-        .settings.clone();
-    let config = json!({ "mcp_servers": codex_mcp_config(&settings) });
+    let mcp = handle.mcp.lock().await.clone()
+        .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?;
+    let instructions = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex, mcp.role);
+    let config = json!({ "mcp_servers": codex_mcp_config_for_role(&mcp.settings, mcp.role) });
     let configure = |mut params: Value| {
         if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
             existing.extend(overrides.clone());
@@ -1500,6 +1509,7 @@ async fn ensure_codex_thread(
                 project_path,
                 model,
                 reasoning_effort,
+                instructions,
                 permission,
             )),
             Duration::from_secs(30),
@@ -1510,7 +1520,7 @@ async fn ensure_codex_thread(
             handle,
             "thread/start",
             configure(codex_thread_start_params(
-                project_path, model, reasoning_effort, permission,
+                project_path, model, reasoning_effort, instructions, permission,
             )),
             Duration::from_secs(30),
         )
@@ -2638,6 +2648,18 @@ pub async fn kill_process_for_window(state: &CodexProcessState, window_label: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn codex_thread_start_params(
+        project_path: &str, model: &str, reasoning_effort: &str, permission: CodexPermission,
+    ) -> Value {
+        super::codex_thread_start_params(project_path, model, reasoning_effort, codex_system_prompt(), permission)
+    }
+
+    fn codex_thread_resume_params(
+        thread_id: &str, project_path: &str, model: &str, reasoning_effort: &str, permission: CodexPermission,
+    ) -> Value {
+        super::codex_thread_resume_params(thread_id, project_path, model, reasoning_effort, codex_system_prompt(), permission)
+    }
 
     #[test]
     fn reviewer_policy_preserves_connection_configuration_and_disables_inherited_execution() {

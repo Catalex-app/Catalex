@@ -820,8 +820,12 @@ fn update_session_cwd(path: &Path, cwd: &str) -> Result<(), String> {
         .map_err(|error| format!("Could not update Pi session cwd: {error}"))
 }
 
-fn pi_session_prompt(working_directory: &Path, source_project_path: &str) -> String {
-    let session = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi);
+fn pi_session_prompt(
+    working_directory: &Path,
+    source_project_path: &str,
+    role: crate::project_storage::ProjectRole,
+) -> String {
+    let session = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi, role);
     format!(
         "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
         working_directory.display(),
@@ -925,6 +929,7 @@ pub async fn start_pi_turn(
     cmd.arg("--append-system-prompt").arg(pi_session_prompt(
         &working_directory,
         &source_project_path,
+        mcp.role,
     ));
     let mut rpc = Rpc::spawn(cmd)?;
     rpc.events = Some((window.clone(), tab_id.clone()));

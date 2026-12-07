@@ -39,6 +39,22 @@ pub struct ProjectStoragePaths {
     pub latex_build_dir: PathBuf,
 }
 
+impl ProjectStoragePaths {
+    fn new(project_id: String, data_dir: PathBuf, cache_dir: PathBuf) -> Self {
+        Self {
+            project_id,
+            history_dir: data_dir.join("history.git"),
+            history_exclude_file: data_dir.join("history-exclude"),
+            history_settings_file: data_dir.join("history-settings.json"),
+            sessions_dir: data_dir.join("sessions"),
+            agent_workspaces_dir: data_dir.join("agent-workspaces"),
+            latex_build_dir: cache_dir.join("latex-build"),
+            data_dir,
+            cache_dir,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct ProjectRegistry {
     version: u32,
@@ -86,6 +102,30 @@ pub fn resolve_project_storage(
         return Ok(paths.clone());
     }
     resolve_project_storage_in_roots(&app.data_dir, &app.cache_dir, project_root)
+}
+
+pub(crate) fn reviewer_agent_project_root(app: &ServiceContext) -> Result<PathBuf, String> {
+    let round = app.reviewer_round_dir().ok_or("Missing registered review round")?;
+    let root = round.canonicalize().map_err(|e| e.to_string())?.join("project");
+    if !root.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
+        return Err("Sync the papers before preparing a review draft".into());
+    }
+    Ok(root)
+}
+
+pub(crate) fn resolve_agent_storage(
+    app: &ServiceContext,
+    project_root: &str,
+) -> Result<ProjectStoragePaths, String> {
+    let Some((_, registered, _)) = &app.bound_project_storage else {
+        return resolve_project_storage(app, project_root);
+    };
+    let root = reviewer_agent_project_root(app)?;
+    if canonical_project_path(project_root)? != root {
+        return Err("Draft storage requires the registered review project".into());
+    }
+    let round = root.parent().ok_or("Missing review directory")?;
+    Ok(ProjectStoragePaths::new(registered.project_id.clone(), round.into(), app.data_dir.clone()))
 }
 
 pub(crate) fn project_session_storage(
@@ -306,6 +346,9 @@ fn relocate_project_in_roots(
 /// Best effort only: cache cleanup must not fail project opening or acceptance.
 /// Retained session directories (including recovery journals) are never touched.
 pub(crate) fn cleanup_missing_draft_storage(app: &ServiceContext, owner: &ProjectStoragePaths) {
+    if app.bound_project_storage.is_some() {
+        return;
+    }
     let Ok(_build_guard) = COMPILATION_STORAGE_GATE.try_write() else {
         return;
     };
@@ -544,17 +587,7 @@ fn resolve_role_storage_in_roots(
 
     let data_dir = app_data_dir.join(PROJECTS_DIR_NAME).join(&project_id);
     let cache_dir = app_cache_dir.join(PROJECTS_DIR_NAME).join(&project_id);
-    let paths = ProjectStoragePaths {
-        project_id,
-        history_dir: data_dir.join("history.git"),
-        history_exclude_file: data_dir.join("history-exclude"),
-        history_settings_file: data_dir.join("history-settings.json"),
-        sessions_dir: data_dir.join("sessions"),
-        agent_workspaces_dir: data_dir.join("agent-workspaces"),
-        latex_build_dir: cache_dir.join("latex-build"),
-        data_dir,
-        cache_dir,
-    };
+    let paths = ProjectStoragePaths::new(project_id, data_dir, cache_dir);
 
     fs::create_dir_all(&paths.data_dir)
         .map_err(|error| format!("Failed to create project app-data directory: {error}"))?;
