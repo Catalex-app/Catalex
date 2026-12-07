@@ -4,7 +4,7 @@
 
 - In Reviewer’s Artisan mode, text files accept the same inline comments as in Author, kept with the review’s paper comments.
 
-- In Reviewer’s Artisan mode, Markdown files have the writing tools and a Source / Preview switch in the editor header; on a narrow panel the switch moves into the “…” menu.
+- In Reviewer’s Artisan mode, Markdown files have the writing tools and a Source / Preview switch in the editor header, which shrinks to a compact menu on a narrow panel.
 
 - In Reviewer’s Duet mode, text selected in the paper appears as a badge in the chat by itself. Badges animate as in Author, preview their passage on hover, and **Send to chat** remains only where a selection does not reach the chat on its own, such as a popped-out paper.
 

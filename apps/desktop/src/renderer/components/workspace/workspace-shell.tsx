@@ -3,7 +3,6 @@ import {
   type ComponentProps,
   type ComponentPropsWithRef,
   type ComponentType,
-  type CSSProperties,
   type ReactNode,
   type Ref,
 } from "react";
@@ -451,9 +450,6 @@ export function WorkspaceContentSwitch<View extends string>({
       data-comment-layout-control
       data-assistant-mode={workspaceView?.assistantMode}
       data-chat-layout={workspaceView?.chatLayout}
-      style={
-        { "--workspace-view-option-count": options.length } as CSSProperties
-      }
       className={cn(
         "flex h-8 shrink-0 items-center",
         workspaceView ? "workspace-view-mode-switch" : "p-0",

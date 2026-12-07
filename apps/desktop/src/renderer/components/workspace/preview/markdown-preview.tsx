@@ -9,7 +9,7 @@ import {
 export { sourcePositionAtPreviewCenter } from "../reading-position";
 import { useAppAction } from "@/hooks/use-app-actions";
 import {
-  useMarkdownViewSwitch,
+  MarkdownViewSwitch,
   type MarkdownView,
 } from "../editor/markdown-view-switch";
 import {
@@ -667,17 +667,6 @@ export function MarkdownPreview({
     available: !editorVisible,
     infoBarProjectKey: JSON.stringify(projectRoot),
   });
-  const {
-    headerRef,
-    otherControlsRef,
-    findInOverflow,
-    setActionsOpen,
-    viewSwitch,
-    viewMenu,
-  } = useMarkdownViewSwitch(
-    !!markdownView && !editorVisible && !search.open,
-    markdownView,
-  );
   const beforeSearchScroll = useCallback((scrollTop: number) => {
     // Search can take over before the scroll poll observes the last synced jump.
     lastPreviewScrollTopRef.current = scrollTop;
@@ -1509,26 +1498,14 @@ export function MarkdownPreview({
       style={previewPanelStyle}
     >
       <WorkspacePanelHeader
-        ref={markdownView ? headerRef : undefined}
         findAction={editorVisible ? undefined : search.show}
         findOpen={search.open}
-        findInOverflow={markdownView ? findInOverflow : undefined}
-        onActionsOpenChange={markdownView ? setActionsOpen : undefined}
-        overflowContent={viewMenu || undefined}
-        trailingContent={
-          markdownView ? (
-            <div ref={otherControlsRef}>
-              <div ref={setCommentToolbar} />
-            </div>
-          ) : (
-            <div ref={setCommentToolbar} />
-          )
-        }
+        trailingContent={<div ref={setCommentToolbar} />}
         hasTrailingContent={commentToolbarVisible}
-        className={markdownView ? "gap-2" : undefined}
+        className={markdownView ? "@container gap-2" : undefined}
         data-testid="markdown-preview-toolbar"
       >
-        {viewSwitch}
+        {markdownView && <MarkdownViewSwitch view={markdownView} />}
         <div className="flex min-w-0 items-center gap-1">
           <DropdownMenu
             modal={false}

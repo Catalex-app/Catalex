@@ -488,8 +488,8 @@
 
 [data-ui-theme="classic"] .workspace-view-mode-switch {
   display: grid;
-  grid-template-columns: repeat(var(--workspace-view-option-count), minmax(0, 1fr));
-  width: calc(92px / 3 * var(--workspace-view-option-count));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 92px;
   height: 24px;
   gap: 0;
   padding: 0;

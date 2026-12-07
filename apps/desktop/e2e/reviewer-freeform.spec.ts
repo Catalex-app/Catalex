@@ -278,9 +278,12 @@ test("Artisan switches Markdown views and remembers each file", async ({
   const writing = page.locator('[data-reviewer-workspace="writing"]');
   const editor = writing.locator(".cm-content");
   const toolbar = writing.getByTestId("markdown-editor-toolbar");
-  const view = writing.getByRole("tablist", { name: "Markdown view" });
-  const source = view.getByRole("tab", { name: "Source" });
-  const preview = view.getByRole("tab", { name: "Preview" });
+  // The inert editor keeps its own copy under the preview; the last is on top.
+  const view = writing
+    .locator('[role="group"][aria-label="Markdown view"]:visible')
+    .last();
+  const source = view.getByRole("button", { name: "Source" });
+  const preview = view.getByRole("button", { name: "Preview" });
   const rendered = writing.getByTestId("markdown-preview");
 
   await openFile("main.tex");
@@ -288,7 +291,7 @@ test("Artisan switches Markdown views and remembers each file", async ({
   await expect(view).toHaveCount(0);
 
   await openFile("appendix.md");
-  await expect(source).toHaveAttribute("aria-selected", "true");
+  await expect(source).toHaveAttribute("aria-pressed", "true");
   const firstLine = editor.locator(".cm-line").first();
   await firstLine.click();
   await editor.press("End");
@@ -299,7 +302,7 @@ test("Artisan switches Markdown views and remembers each file", async ({
   await preview.click();
   await expect(rendered).toBeVisible();
   await expect(toolbar).toBeHidden();
-  await expect(preview).toHaveAttribute("aria-selected", "true");
+  await expect(preview).toHaveAttribute("aria-pressed", "true");
   expect(await view.boundingBox()).toEqual(originalBox);
   await expect(
     rendered
@@ -316,10 +319,10 @@ test("Artisan switches Markdown views and remembers each file", async ({
 
   await preview.click();
   await openFile("notes.md");
-  await expect(source).toHaveAttribute("aria-selected", "true");
+  await expect(source).toHaveAttribute("aria-pressed", "true");
   await expect(editor).toContainText("# Supporting notes");
   await openFile("appendix.md");
-  await expect(preview).toHaveAttribute("aria-selected", "true");
+  await expect(preview).toHaveAttribute("aria-pressed", "true");
   await expect(rendered).toBeVisible();
 
   const divider = page.getByRole("separator", {
@@ -331,15 +334,17 @@ test("Artisan switches Markdown views and remembers each file", async ({
   await page.mouse.down();
   await page.mouse.move(1380, y, { steps: 12 });
   await page.mouse.up();
+  // A narrow header shows the button group's own compact menu.
   await expect(view).toBeHidden();
-  const actions = (header: Locator) =>
-    header.getByRole("button", { name: "More Editor view actions" });
-  await actions(rendered.getByTestId("markdown-preview-toolbar")).click();
-  await page.getByRole("menuitem", { name: "Show source" }).click();
+  const compact = writing
+    .locator('button[aria-label^="Markdown view:"]:visible')
+    .last();
+  await compact.click();
+  await page.getByRole("menuitemradio", { name: "Source" }).click();
   await expect(toolbar).toBeVisible();
   await expect(view).toBeHidden();
-  await actions(toolbar).click();
-  await page.getByRole("menuitem", { name: "Show preview" }).click();
+  await compact.click();
+  await page.getByRole("menuitemradio", { name: "Preview" }).click();
   await expect(rendered).toBeVisible();
   await expect(view).toBeHidden();
 });

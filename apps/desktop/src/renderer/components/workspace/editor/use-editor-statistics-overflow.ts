@@ -3,17 +3,13 @@ import { documentBarFindControlWidth } from "../document-navigation-styles";
 import { useWorkspacePanelMotion } from "../workspace-panel";
 
 /** Keep counts inline until even the compact formatting menu needs their space. */
-export function useEditorStatisticsOverflow(
-  showFind = false,
-  commandWidth = 0,
-) {
+export function useEditorStatisticsOverflow(showFind = false) {
   const headerRef = useRef<HTMLDivElement>(null);
   const statisticsRef = useRef<HTMLDivElement>(null);
   const otherControlsRef = useRef<HTMLDivElement>(null);
   const leadingRef = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   const [findInOverflow, setFindInOverflow] = useState(false);
-  const [leadingInOverflow, setLeadingInOverflow] = useState(false);
   const [otherControlsVisible, setOtherControlsVisible] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const animating = useWorkspacePanelMotion()?.animating ?? false;
@@ -23,7 +19,7 @@ export function useEditorStatisticsOverflow(
     const statistics = statisticsRef.current;
     const other = otherControlsRef.current;
     const leading = leadingRef.current;
-    if (!header || !other) return;
+    if (!header || !statistics || !other) return;
     const typeLabel = header.querySelector<HTMLElement>(
       "[data-editor-type-label] > span",
     );
@@ -41,22 +37,16 @@ export function useEditorStatisticsOverflow(
           ?.offsetWidth ?? 56;
       // Measure the counts even when hidden. Reserve the menu and separator so
       // removing the counts never immediately makes them fit again.
-      const requiredWithLeading =
-        Math.max(minimumFormattingWidth, commandWidth) +
+      const requiredWithFind =
+        minimumFormattingWidth +
         gestureWidth +
         other.offsetWidth +
         (leading?.offsetWidth ?? 0) +
+        (showFind ? documentBarFindControlWidth : 0) +
         41 +
         Number.parseFloat(style.paddingLeft) +
         Number.parseFloat(style.paddingRight) +
         2 * (Number.parseFloat(style.columnGap) || 0);
-      const requiredWithFind =
-        requiredWithLeading + (showFind ? documentBarFindControlWidth : 0);
-      setLeadingInOverflow((previous) => {
-        if (!leading) return false;
-        if (previous && (actionsOpen || animating)) return true;
-        return header.clientWidth < requiredWithLeading + (previous ? 16 : 0);
-      });
       setFindInOverflow((previous) => {
         if (!showFind) return false;
         if (previous && (actionsOpen || animating)) return true;
@@ -64,7 +54,6 @@ export function useEditorStatisticsOverflow(
       });
       setOtherControlsVisible(other.offsetWidth > 0);
       setOverflow((previous) => {
-        if (!statistics) return false;
         if (previous && (actionsOpen || animating)) return true;
         return (
           header.clientWidth <
@@ -84,14 +73,13 @@ export function useEditorStatisticsOverflow(
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [actionsOpen, animating, showFind, commandWidth]);
+  }, [actionsOpen, animating, showFind]);
 
   return {
     headerRef,
     statisticsRef,
     otherControlsRef,
     leadingRef,
-    leadingInOverflow,
     overflow,
     findInOverflow,
     otherControlsVisible,
