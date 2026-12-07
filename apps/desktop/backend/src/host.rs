@@ -55,7 +55,7 @@ impl ServiceState {
         retained: Option<&ServiceContext>,
     ) -> ServiceContext {
         let reviewer_chat_storage = project.as_ref().map(|(root, paths, _)| {
-            (root.clone(), paths.project_id.clone(), paths.sessions_dir.clone())
+            (root.clone(), paths.project_id.clone(), data_dir.with_file_name("sessions"))
         });
         Arc::new(Self {
             data_dir,

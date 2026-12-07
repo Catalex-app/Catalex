@@ -60,6 +60,7 @@ import { GlobalAgentPreferences } from "./agent-preferences";
 
 interface ReviewerWindowContext {
   projectRoot: string;
+  agentProjectRoot: string;
   projectDataDir: string;
   project: {
     id: string;
@@ -668,6 +669,35 @@ const reviewerGitCommands = new Set([
   "git_worktree_file_line_stats",
 ]);
 
+function chatProjectRoot(root: unknown, reviewer?: ReviewerWindowContext) {
+  if (!reviewer) return files.check(root);
+  if (root !== reviewer.agentProjectRoot)
+    throw new Error("The active review round has changed.");
+  return reviewer.agentProjectRoot;
+}
+
+function reviewerDraftWriteRoot(
+  reviewer: ReviewerWindowContext,
+  destination: unknown,
+) {
+  if (typeof destination !== "string" || !path.isAbsolute(destination))
+    return undefined;
+  const drafts = path.join(
+    path.dirname(reviewer.agentProjectRoot),
+    "agent-workspaces",
+  );
+  const [session, candidate, file] = path
+    .relative(drafts, destination)
+    .split(path.sep);
+  if (
+    /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(session) &&
+    candidate === "candidate" &&
+    file
+  )
+    return path.join(drafts, session, candidate);
+  return undefined;
+}
+
 async function hostCommand(
   win: BrowserWindow,
   command: string,
@@ -686,14 +716,8 @@ async function hostCommand(
   if (
     reviewer &&
     (command.startsWith("desktop:storage:") ||
-      command.startsWith("desktop:chat:") ||
       command.startsWith("history_") ||
-      [
-        "desktop:project:trash",
-        "list_claude_sessions",
-        "load_session_history",
-        "load_shared_session",
-      ].includes(command))
+      command === "desktop:project:trash")
   )
     throw new Error("This action is unavailable in reviewer mode.");
   if (
@@ -717,12 +741,18 @@ async function hostCommand(
       !["writeTextFile", "mkdir", "copyFile"].includes(action)
     )
       throw new Error("This file operation is unavailable in Reviewer mode.");
+    const draftRoot =
+      reviewer && action === "writeTextFile"
+        ? reviewerDraftWriteRoot(reviewer, args.path)
+        : undefined;
+    const access = draftRoot ? new FileAccess() : files;
+    if (draftRoot) await access.grant(draftRoot);
     return {
       result: await filesystemCommand(
-        files,
+        access,
         action,
         args,
-        read ? undefined : reviewer?.projectRoot,
+        read ? undefined : (draftRoot ?? reviewer?.projectRoot),
       ),
     };
   }
@@ -759,7 +789,11 @@ async function hostCommand(
     case "desktop:project:context":
       return {
         result: reviewer
-          ? { role: "reviewer", projectRoot: reviewer.projectRoot }
+          ? {
+              role: "reviewer",
+              projectRoot: reviewer.projectRoot,
+              agentProjectRoot: reviewer.agentProjectRoot,
+            }
           : { role: "author" },
       };
     case "desktop:reviewer:context": {
@@ -769,7 +803,11 @@ async function hostCommand(
       });
       if ("error" in reply) return reply;
       return {
-        result: { projectRoot: reviewer.projectRoot, project: reply.result },
+        result: {
+          projectRoot: reviewer.projectRoot,
+          agentProjectRoot: reviewer.agentProjectRoot,
+          project: reply.result,
+        },
       };
     }
     case "desktop:reviewer:open": {
@@ -996,8 +1034,9 @@ async function hostCommand(
     case "desktop:chat:search":
     case "desktop:chat:checkpoint-load":
     case "desktop:chat:checkpoint-save": {
-      const projectRoot = await files.check(
+      const projectRoot = await chatProjectRoot(
         args.projectRoot ?? args.projectPath,
+        reviewer,
       );
       const reply = await service.request(senderId, "project_session_storage", {
         projectRoot,
@@ -1108,7 +1147,7 @@ async function hostCommand(
       }
     }
     case "desktop:chat:attachment": {
-      const projectRoot = await files.check(args.projectRoot);
+      const projectRoot = await chatProjectRoot(args.projectRoot, reviewer);
       const sourcePath = args.sourcePath
         ? await files.check(args.sourcePath)
         : undefined;

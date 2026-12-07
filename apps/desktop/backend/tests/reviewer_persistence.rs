@@ -566,7 +566,7 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
 }
 
 #[test]
-fn registered_reviewers_reject_compaction_and_shared_session_commands() {
+fn registered_reviewers_reject_compaction_commands() {
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -576,8 +576,6 @@ fn registered_reviewers_reject_compaction_and_shared_session_commands() {
     assert!(registered.get("result").is_some(), "{registered}");
     for (index, command) in [
         "compact_claude_session", "compact_codex_session", "compact_pi_session",
-        "list_shared_sessions", "shared_session_metadata", "load_shared_session",
-        "save_shared_session", "set_shared_session_archived",
     ].into_iter().enumerate() {
         let response = service.request(index as u64 + 2, "reviewer", command,
             json!({"projectRoot":source,"sourceProjectPath":source}));
@@ -752,6 +750,88 @@ mod reviewer_workspace {
         let repo = git2::Repository::open(round.join("history.git")).unwrap();
         let baseline = git2::Oid::from_str(draft["baselineCommit"].as_str().unwrap()).unwrap();
         assert!(repo.find_commit(baseline).is_ok());
+    }
+
+    #[test]
+    fn reviewer_rounds_keep_saved_chats_in_round_storage() {
+        let profile = tempfile::tempdir().unwrap();
+        let source = profile.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let mut service = ServiceProcess::start(profile.path());
+        let mut id = 0;
+        let mut request = |command: &str, args: Value| {
+            id += 1;
+            service.request(id, "reviewer", command, args)
+        };
+        let first = request("__register_reviewer_context", json!({"projectRoot": source}));
+        let first = first.get("result").unwrap();
+        let data = profile.path().join("data");
+        let registry_before = fs::read(data.join("project-registry.json")).unwrap();
+        let projects_before = filenames(&data.join("projects"));
+        let reviewer_dir = Path::new(first["projectDataDir"].as_str().unwrap());
+        let project_before = filenames(reviewer_dir);
+        let project_root = &first["agentProjectRoot"];
+        assert_eq!(project_root, &json!(round_path(first).canonicalize().unwrap().join("project")));
+        assert!(!Path::new(project_root.as_str().unwrap()).exists());
+        assert_eq!(request("list_agent_workspaces", json!({"projectRoot":project_root}))["result"], json!([]));
+
+        let save_args = |root: &Value, title: &str| {
+            json!({
+                "projectPath": root,
+                "sharedSessionId": "saved-chat",
+                "title": title,
+                "lastProvider": "codex",
+                "providerSessionIds": {},
+                "messages": [{"type":"user","message":{"content":[{"type":"text","text":title}]}}],
+            })
+        };
+        let write_chat = |request: &mut dyn FnMut(&str, Value) -> Value, scope: &Value, title: &str| {
+            let root = &scope["agentProjectRoot"];
+            let round = Path::new(root.as_str().unwrap()).parent().unwrap();
+            let storage = request("project_session_storage", json!({"projectRoot":root}));
+            assert_eq!(storage["result"]["sessionsDir"], json!(round.join("sessions")), "{storage}");
+            // Electron owns the checkpoint format. Verify the service supplies
+            // the directory for its checkpoint writer alongside the shared record.
+            let checkpoints = round.join("sessions/checkpoints");
+            fs::create_dir_all(&checkpoints).unwrap();
+            fs::write(checkpoints.join("fixture.json"), title).unwrap();
+            let saved = request("save_shared_session", save_args(root, title));
+            assert_eq!(saved["result"]["shared_session_id"], "saved-chat", "{saved}");
+            let listed = request("list_shared_sessions", json!({"projectPath":root}));
+            assert_eq!(listed["result"][0]["title"], title, "{listed}");
+            println!("{title} round entries: {:?}", filenames(round));
+            println!("{title} sessions entries: {:?}", filenames(&round.join("sessions")));
+            println!("{title} checkpoint entries: {:?}", filenames(&checkpoints));
+            checkpoints
+        };
+        let first_checkpoints = write_chat(&mut request, first, "First");
+        let second = request("__switch_reviewer_round", json!({
+            "expectedReviewId": first["project"]["review"]["id"],
+            "action": {"type":"create","name":"Second","carryScales":false},
+        }));
+        let second = second.get("result").unwrap();
+        let second_root = &second["agentProjectRoot"];
+        assert_ne!(second_root, project_root);
+        assert_eq!(request("list_shared_sessions", json!({"projectPath":second_root}))["result"], json!([]));
+        assert!(request("save_shared_session", save_args(project_root, "Stale"))["error"].is_string());
+        assert!(request("project_session_storage", json!({"projectRoot":source}))["error"].is_string());
+        let mut escape = save_args(second_root, "Escaped");
+        escape["sharedSessionId"] = json!("../escaped");
+        assert_eq!(request("save_shared_session", escape)["error"], "Invalid shared session ID");
+        write_chat(&mut request, second, "Second");
+        assert_eq!(request("load_shared_session", json!({"projectPath":second_root,"sharedSessionId":"saved-chat"}))["result"]["title"], "Second");
+
+        let back = request("__switch_reviewer_round", json!({
+            "expectedReviewId": second["project"]["review"]["id"],
+            "action": {"type":"open","id":first["project"]["review"]["id"]},
+        }));
+        assert_eq!(back["result"]["agentProjectRoot"], *project_root, "{back}");
+        assert_eq!(request("load_shared_session", json!({"projectPath":project_root,"sharedSessionId":"saved-chat"}))["result"]["title"], "First");
+        assert_eq!(fs::read_to_string(first_checkpoints.join("fixture.json")).unwrap(), "First");
+        assert_eq!(fs::read(data.join("project-registry.json")).unwrap(), registry_before);
+        assert_eq!(filenames(&data.join("projects")), projects_before);
+        assert_eq!(filenames(reviewer_dir), project_before);
+        assert!(filenames(&source).is_empty());
     }
 
     #[test]
@@ -1043,8 +1123,9 @@ fn host_registered_context_keeps_storage_separate_and_survives_restart() {
         8,
         "reviewer",
         "project_session_storage",
-        json!({"projectRoot": source}),
+        json!({"projectRoot": registered["result"]["agentProjectRoot"]}),
     );
+    assert!(reviewer_storage["result"]["sessionsDir"].is_string(), "{reviewer_storage}");
     assert_ne!(
         author_storage["result"]["sessionsDir"],
         reviewer_storage["result"]["sessionsDir"]

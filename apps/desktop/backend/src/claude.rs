@@ -2064,7 +2064,11 @@ pub async fn load_session_history(
         session_id, project_path
     );
     let sessions_dir = get_sessions_dir(&project_path)?;
-    let session_path = sessions_dir.join(format!("{}.jsonl", session_id));
+    let filename = format!("{session_id}.jsonl");
+    if std::path::Path::new(&filename).file_name() != Some(std::ffi::OsStr::new(&filename)) {
+        return Err("Invalid Claude session ID".into());
+    }
+    let session_path = sessions_dir.join(filename);
     eprintln!(
         "[session] session_path={:?} exists={}",
         session_path,

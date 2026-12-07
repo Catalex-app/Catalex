@@ -97,18 +97,22 @@ pub fn resolve_project_storage(
 ) -> Result<ProjectStoragePaths, String> {
     if let Some((source, paths, _)) = &app.bound_project_storage {
         if canonical_project_path(project_root)? != *source {
-            return Err("Project storage requires the registered project".into());
+            return Err("Project storage requires the registered reviewer project".into());
         }
         return Ok(paths.clone());
     }
     resolve_project_storage_in_roots(&app.data_dir, &app.cache_dir, project_root)
 }
 
+pub(crate) fn reviewer_agent_project_path(round: &Path) -> PathBuf {
+    round.join("project")
+}
+
 pub(crate) fn reviewer_agent_project_root(app: &ServiceContext) -> Result<PathBuf, String> {
     let round = app.reviewer_round_dir().ok_or("Missing registered review round")?;
-    let root = round.canonicalize().map_err(|e| e.to_string())?.join("project");
-    if !root.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
-        return Err("Sync the papers before preparing a review draft".into());
+    let root = reviewer_agent_project_path(round);
+    if !plain_directory_or_missing(&root)? {
+        return Err("Invalid registered review project".into());
     }
     Ok(root)
 }
@@ -121,6 +125,9 @@ pub(crate) fn resolve_agent_storage(
         return resolve_project_storage(app, project_root);
     };
     let root = reviewer_agent_project_root(app)?;
+    if !root.is_dir() {
+        return Err("Sync the papers before preparing a review draft".into());
+    }
     if canonical_project_path(project_root)? != root {
         return Err("Draft storage requires the registered review project".into());
     }
@@ -132,9 +139,11 @@ pub(crate) fn project_session_storage(
     app: &ServiceContext,
     project_root: &str,
 ) -> Result<(String, PathBuf), String> {
-    if let Some((source, project_id, sessions)) = &app.reviewer_chat_storage {
-        if fs::canonicalize(project_root).map_err(|e| e.to_string())? != *source {
-            return Err("Chat storage requires the registered reviewer project".into());
+    if let Some((_, project_id, sessions)) = &app.reviewer_chat_storage {
+        if Path::new(project_root) != reviewer_agent_project_root(app)?
+            || !plain_directory_or_missing(sessions)?
+        {
+            return Err("Chat storage requires the registered review round".into());
         }
         return Ok((project_id.clone(), sessions.clone()));
     }
@@ -146,7 +155,7 @@ pub(crate) fn project_comment_storage(
     project_root: &str,
 ) -> Result<PathBuf, String> {
     if app.reviewer_chat_storage.is_some() {
-        let (project_id, _) = project_session_storage(app, project_root)?;
+        let project_id = resolve_project_storage(app, project_root)?.project_id;
         let review = app.data_dir.parent().ok_or("Missing review storage")?;
         let reviews = review.parent().ok_or("Missing review collection")?;
         let reviewer_project = reviews.parent().ok_or("Missing reviewer project storage")?;

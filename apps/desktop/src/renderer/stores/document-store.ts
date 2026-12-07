@@ -150,6 +150,7 @@ export interface DocumentState {
   ) => Promise<void>;
   projectRoot: string | null;
   projectRole: ProjectRole;
+  agentProjectRoot?: string | null;
   agentWorkspaceSessionId: string | null;
   agentWorkspaceRoot: string | null;
   isAgentWorkspaceReadOnly: boolean;
@@ -1066,6 +1067,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     openingProject = true;
     let pendingLease: string | null = null;
     let reviewerOpened = false;
+    let roundProjectRoot: string | null = null;
     let finishOpening = () => {};
     const rowPath = rootPath;
     try {
@@ -1089,6 +1091,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         const active = await invoke<{
           role: ProjectRole;
           projectRoot?: string;
+          agentProjectRoot?: string;
         }>("desktop:project:context");
         // An already-open project is focused in its owning window.
         if (active.role !== "reviewer") return;
@@ -1097,6 +1100,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         // Mount the canonical path selected by the host. Aliases such as macOS
         // /var -> /private/var must not trigger a second open from the screen.
         rootPath = active.projectRoot;
+        roundProjectRoot = active.agentProjectRoot ?? null;
         reviewerOpened = true;
         pendingLease = await invoke<string>("desktop:project:acquire", {
           path: rootPath,
@@ -1125,6 +1129,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const initialFile = restoredFile ?? pickDefaultOpenFile(projectFiles);
 
       if (role === "author") await restoreProjectChats(rootPath);
+      else if (roundProjectRoot) await restoreProjectChats(roundProjectRoot);
       clearPdfBytesCache();
       await updateProjectScreen(
         "open",
@@ -1132,6 +1137,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           set({
             projectRoot: rootPath,
             projectRole: role,
+            agentProjectRoot: roundProjectRoot,
             agentWorkspaceSessionId: null,
             agentWorkspaceRoot: null,
             isAgentWorkspaceReadOnly: false,
@@ -1175,11 +1181,13 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         .catch((err) => {
           log.error("Failed to initialize history", { error: String(err) });
         });
-      recoverLatestAgentWorkspace(rootPath, role).catch((error) => {
-        log.error("Failed to recover isolated agent workspace", {
-          error: String(error),
+      const recoveryRoot = role === "author" ? rootPath : roundProjectRoot;
+      if (recoveryRoot)
+        recoverLatestAgentWorkspace(recoveryRoot, role).catch((error) => {
+          log.error("Failed to recover isolated agent workspace", {
+            error: String(error),
+          });
         });
-      });
       activeProjectLease = pendingLease;
       pendingLease = null;
     } finally {
@@ -1226,6 +1234,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         set({
           projectRoot: null,
           projectRole: "author",
+          agentProjectRoot: undefined,
           agentWorkspaceSessionId: null,
           agentWorkspaceRoot: null,
           isAgentWorkspaceReadOnly: false,

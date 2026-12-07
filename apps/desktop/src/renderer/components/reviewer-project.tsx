@@ -75,6 +75,7 @@ import {
   useWorkspacePdfLayoutTargets,
 } from "@/components/workspace/use-workspace-layout-animation";
 import { invoke } from "@/lib/desktop/core";
+import { switchReviewerAgentRound } from "@/lib/reviewer-agent-runtime";
 import { ReviewerRounds } from "./reviewer-rounds";
 import { listen } from "@/lib/desktop/event";
 import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
@@ -1061,12 +1062,11 @@ export function ReviewerProjectScreen({
     const outgoing = panelState.getState()?.workflow;
     try {
       await outgoing?.flushForSwitch();
-      const project = await invoke<ReviewerProject>(
-        "desktop:reviewer:switch-round",
-        {
+      const project = await switchReviewerAgentRound(() =>
+        invoke<ReviewerProject>("desktop:reviewer:switch-round", {
           action,
           expectedReviewId: context.project.review.id,
-        },
+        }),
       );
       activeReviewId.current = project.review.id;
       setSourceNavigation(undefined);

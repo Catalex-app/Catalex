@@ -1,3 +1,4 @@
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
 import {
   ChatPromptShelf,
   ControlledChatComposer,
@@ -1106,7 +1107,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   const requestJumpToSelectionRange = useDocumentStore(
     (s) => s.requestJumpToSelectionRange,
   );
-  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const projectRoot = useDocumentStore(agentProjectRoot);
   const hasSavedCommentContexts = useAgentChatStore(
     (s) =>
       s.chatProjectRoot === projectRoot &&
@@ -1749,7 +1750,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         window.dispatchEvent(
           new CustomEvent(PDF_COMMENT_NAVIGATE_EVENT, {
             detail: {
-              projectRoot: useDocumentStore.getState().projectRoot,
+              projectRoot: agentProjectRoot(useDocumentStore.getState()),
               filePath: context.filePath,
               commentId: context.comment.id,
             },

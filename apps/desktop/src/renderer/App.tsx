@@ -6,6 +6,7 @@ import { ProjectChangedDialog } from "@/components/agent-chat/agent-question-pro
 import { Onboarding } from "@/components/onboarding";
 import { useOnboardingStore } from "@/stores/onboarding-store";
 import { useAgentEvents } from "@/hooks/use-agent-events";
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
 import { toast } from "sonner";
 import {
   CommentSaveExitError,
@@ -42,6 +43,11 @@ const LazyDebugPage = lazy(() =>
     default: m.DebugPage,
   })),
 );
+
+function ReviewerAgentEvents() {
+  useAgentEvents();
+  return null;
+}
 
 function WorkspaceWithAgent() {
   useAgentEvents();
@@ -81,12 +87,13 @@ export function App({ onReady }: { onReady?: () => void }) {
   useProjectFileWatch();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const projectRole = useDocumentStore((s) => s.projectRole);
+  const runtimeRoot = useDocumentStore(agentProjectRoot);
   const reviewing = !!projectRoot && projectRole === "reviewer";
   useLayoutEffect(() => {
     useProposedChangesStore
       .getState()
-      .activateProject(projectRoot, projectRole);
-  }, [projectRoot, projectRole]);
+      .activateProject(runtimeRoot, projectRole);
+  }, [runtimeRoot, projectRole]);
   const [showDebug, setShowDebug] = useState(false);
   const [closeFailure, setCloseFailure] = useState<{
     waiting?: boolean;
@@ -211,7 +218,7 @@ export function App({ onReady }: { onReady?: () => void }) {
       >
         <TooltipProvider>
           <SolarModeEffect />
-          <ProjectChangedDialog />
+          {!reviewing && <ProjectChangedDialog />}
           <CommentCloseDialog
             projectRoot={projectRoot}
             open={closeFailure !== null}
@@ -231,7 +238,10 @@ export function App({ onReady }: { onReady?: () => void }) {
             // uses the same transition to and from Welcome.
             <div className="h-full bg-background" data-project-screen>
               {reviewing ? (
-                <ReviewerProjectScreen />
+                <>
+                  {runtimeRoot && <ReviewerAgentEvents />}
+                  <ReviewerProjectScreen />
+                </>
               ) : projectRoot ? (
                 <WorkspaceWithAgent />
               ) : (

@@ -1,3 +1,4 @@
+import { agentRuntimeProject } from "@/lib/agent-runtime-project";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { normalizeDocumentText, encodeDocumentText } from "@/lib/document-text";
 import { invoke } from "@/lib/desktop/core";
@@ -278,6 +279,7 @@ export const useAgentReviewQueueStore = create<{
         );
         const doc = useDocumentStore.getState();
         const review = useProposedChangesStore.getState().workspaceReview;
+        const { documentEditor } = agentRuntimeProject(doc);
         if (
           !entry ||
           entry.phase !== "review" ||
@@ -286,7 +288,7 @@ export const useAgentReviewQueueStore = create<{
             sameWorkspaceProject(item.session, entry.session),
           ) !== entry ||
           !sameWorkspaceProject(doc, entry.session) ||
-          doc.agentWorkspaceSessionId !== sessionId ||
+          (documentEditor && doc.agentWorkspaceSessionId !== sessionId) ||
           useAgentChatStore.getState().activeTabId !== entry.session.tabId ||
           review?.session.sessionId !== sessionId ||
           review.isApplying
@@ -322,7 +324,7 @@ export const useAgentReviewQueueStore = create<{
           const current = useDocumentStore.getState();
           if (
             !sameWorkspaceProject(current, doc) ||
-            current.agentWorkspaceSessionId !== sessionId ||
+            (documentEditor && current.agentWorkspaceSessionId !== sessionId) ||
             useAgentChatStore.getState().isLeavingProject
           )
             throw new Error(
@@ -335,7 +337,7 @@ export const useAgentReviewQueueStore = create<{
         try {
           // Review buffers intentionally never autosave to source. Flush their exact
           // displayed contents to the candidate before resuming the agent.
-          for (const file of doc.files) {
+          for (const file of documentEditor ? doc.files : []) {
             if (file.content == null || file.isBinary) continue;
             const change = review.originalChanges.find(
               (change) => change.filePath === file.relativePath,
@@ -357,7 +359,7 @@ export const useAgentReviewQueueStore = create<{
           const current = useDocumentStore.getState();
           if (
             !sameWorkspaceProject(current, doc) ||
-            current.agentWorkspaceSessionId !== sessionId
+            (documentEditor && current.agentWorkspaceSessionId !== sessionId)
           )
             throw new Error(
               "The open workspace changed while saving the draft.",
@@ -494,9 +496,12 @@ export const useAgentReviewQueueStore = create<{
           );
           // Refinement continues in the sandbox, but the workspace returns to
           // the source just as it does while an agent runs its first turn.
-          await useDocumentStore
-            .getState()
-            .restoreSourceWorkspace(appliedPaths, { preserveSelection: true });
+          if (documentEditor)
+            await useDocumentStore
+              .getState()
+              .restoreSourceWorkspace(appliedPaths, {
+                preserveSelection: true,
+              });
           useProposedChangesStore
             .getState()
             .clearWorkspaceReview(
@@ -631,7 +636,10 @@ export const useAgentReviewQueueStore = create<{
             return;
           }
           // Flush source buffers before comparing; never save another agent's draft as source.
-          if (!doc.agentWorkspaceRoot)
+          if (
+            agentRuntimeProject(doc).documentEditor &&
+            !doc.agentWorkspaceRoot
+          )
             await doc.saveAllFiles({ requireClean: true });
           const preview = await previewAgentWorkspace(
             projectRoot,
@@ -723,10 +731,12 @@ export const useAgentReviewQueueStore = create<{
         if (!sameWorkspaceProject(useDocumentStore.getState(), session)) return;
         const changes = reviewChanges(preview, entry.editedContents);
         const doc = useDocumentStore.getState();
+        const { documentEditor } = agentRuntimeProject(doc);
         const keptOpen =
+          documentEditor &&
           options?.decidedPaths !== undefined &&
           doc.agentWorkspaceSessionId === sessionId;
-        if (doc.agentWorkspaceSessionId !== sessionId) {
+        if (documentEditor && doc.agentWorkspaceSessionId !== sessionId) {
           if (!doc.agentWorkspaceRoot)
             await doc.saveAllFiles({ requireClean: true });
           if (!sameWorkspaceProject(useDocumentStore.getState(), session))
@@ -749,7 +759,7 @@ export const useAgentReviewQueueStore = create<{
         }
         // Returning from refinement must reload disk, including unchanged files
         // edited by the agent outside the original proposal set.
-        if (entry.refinementRound) {
+        if (documentEditor && entry.refinementRound) {
           await useDocumentStore.getState().refreshFiles();
           await useDocumentStore
             .getState()

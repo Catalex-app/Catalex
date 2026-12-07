@@ -3,7 +3,7 @@
 use crate::project_storage::resolve_project_storage;
 use crate::{
     host::{ServiceContext, ServiceState},
-    project_storage::{resolve_project_storage_for_role, ProjectRole, ProjectStoragePaths},
+    project_storage::{resolve_project_storage_for_role, reviewer_agent_project_path, ProjectRole, ProjectStoragePaths},
     reviewer_workflow as workflow,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -102,6 +102,7 @@ fn export_filename(kind: &str, name: Option<&str>, date: chrono::NaiveDate) -> S
 pub struct ReviewerContext {
     pub project: ReviewerProject,
     pub project_root: PathBuf,
+    pub agent_project_root: PathBuf,
     pub project_data_dir: PathBuf,
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
@@ -131,7 +132,7 @@ pub fn reviewer_context(
         .lock()
         .map_err(|_| "Reviewer storage lock is poisoned")?;
     let storage = ReviewerStorage::resolve(&app, &project_root)?;
-    Ok(storage.context(storage.open()?))
+    storage.context(storage.open()?)
 }
 
 impl ReviewerStorage {
@@ -161,16 +162,18 @@ impl ReviewerStorage {
         }
     }
 
-    fn context(&self, project: ReviewerProject) -> ReviewerContext {
+    fn context(&self, project: ReviewerProject) -> Result<ReviewerContext, String> {
         let round = Path::new("reviews").join(&project.review.id);
-        ReviewerContext {
+        let round_dir = self.paths.data_dir.join(&round).canonicalize().map_err(|error| error.to_string())?;
+        Ok(ReviewerContext {
             project,
             project_root: self.source.clone(),
+            agent_project_root: reviewer_agent_project_path(&round_dir),
             project_data_dir: self.paths.data_dir.clone(),
-            data_dir: self.paths.data_dir.join(&round).join("runtime-data"),
+            data_dir: round_dir.join("runtime-data"),
             cache_dir: self.paths.cache_dir.join(round),
             project_paths: self.paths.clone(),
-        }
+        })
     }
 
     fn manifest(&self) -> Result<ReviewerManifest, String> {
@@ -514,7 +517,7 @@ pub(crate) fn switch_round(app: &ServiceContext, action: RoundSwitch) -> Result<
         workflow.view()?;
     }
     manifest.current_review_id.clone_from(&round.id);
-    let scope = storage.context(storage.project(&manifest, round));
+    let scope = storage.context(storage.project(&manifest, round))?;
     let binding = scope.bind(app, true);
     // Every fallible preparation step precedes replacement of the active pointer.
     write_json(&storage.paths.data_dir.join("reviewer.json"), &manifest)?;
@@ -697,6 +700,8 @@ mod tests {
                 .join(&id)
                 .join("reviews")
                 .join(&review_id)
+                .canonicalize()
+                .unwrap()
                 .join("runtime-data")
         );
         assert_eq!(

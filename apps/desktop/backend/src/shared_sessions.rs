@@ -78,6 +78,11 @@ fn session_file_path(
     project_path: &str,
     shared_session_id: &str,
 ) -> Result<PathBuf, String> {
+    if shared_session_id.is_empty()
+        || !shared_session_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("Invalid shared session ID".into());
+    }
     shared_sessions_dir(app, project_path)
         .map(|directory| directory.join(format!("{shared_session_id}.json")))
 }

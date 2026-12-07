@@ -366,17 +366,21 @@ try {
     "resume_pi_code",
   ];
   for (const command of scopedCommands)
+    await assert.rejects(rpc(reviewer, command), /Missing draft path/, command);
+  const unavailableCommands = [
+    "compact_claude_session",
+    "compact_codex_session",
+    "compact_pi_session",
+  ];
+  for (const command of unavailableCommands)
     await assert.rejects(
       rpc(reviewer, command),
-      /Missing source project/,
+      /unavailable in Reviewer mode/,
       command,
     );
   const validatedCommands = [
-    ["compact_claude_session", "projectPath"],
-    ["compact_codex_session", "projectPath"],
     ["reconnect_codex_session", "tabId"],
-    ["compact_pi_session", "projectPath"],
-    ["apply_agent_workspace", "projectRoot"],
+    ["apply_agent_workspace", "sessionId"],
   ];
   for (const [command, argument] of validatedCommands)
     await assert.rejects(
@@ -384,6 +388,16 @@ try {
       new RegExp(`Invalid argument ${argument}`),
       command,
     );
+  const { agentProjectRoot } = await rpc(reviewer, "desktop:reviewer:context");
+  await rpc(reviewer, "desktop:chat:checkpoint-load", {
+    projectRoot: agentProjectRoot,
+  });
+  assert.deepEqual(
+    await rpc(reviewer, "list_shared_sessions", {
+      projectPath: agentProjectRoot,
+    }),
+    [],
+  );
   if (process.argv.includes("--guard-only")) {
     assert.equal(await fs.readFile(fixtureLog, "utf8"), "");
     assert.deepEqual(errors, []);
@@ -392,7 +406,11 @@ try {
       JSON.stringify({
         status: "passed",
         mode: "guard-only",
-        commands: scopedCommands.length + validatedCommands.length,
+        commands:
+          scopedCommands.length +
+          unavailableCommands.length +
+          validatedCommands.length +
+          2,
         profile,
       }),
     );

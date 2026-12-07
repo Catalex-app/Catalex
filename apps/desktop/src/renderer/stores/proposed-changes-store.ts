@@ -1,3 +1,4 @@
+import { agentRuntimeProject } from "@/lib/agent-runtime-project";
 import type { ProjectRole } from "../../project-role";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { PRODUCT_NAME } from "../../branding";
@@ -338,6 +339,10 @@ async function applyWorkspaceReview(
 ) {
   const workspaceSessionId = review.session.sessionId;
   const projectRoot = review.session.projectRoot;
+  const { documentEditor } = agentRuntimeProject(review.session);
+  const syncComments = documentEditor
+    ? synchronizeProjectCommentAnchors
+    : undefined;
   const projectKey = workspaceProjectKey(review.session);
   if (!projectKey) return;
   const settlementDecisions: AgentWorkspaceDecision[] =
@@ -423,7 +428,7 @@ async function applyWorkspaceReview(
         ? { ...current.workspaceReview, isApplying: true }
         : null,
     }));
-  if (hasAcceptedChange) {
+  if (hasAcceptedChange && documentEditor) {
     await useHistoryStore
       .getState()
       .init(projectRoot)
@@ -523,7 +528,7 @@ async function applyWorkspaceReview(
       const doc = useDocumentStore.getState();
       if (workspaceProjectKey(doc) !== projectKey)
         throw new Error("Open the draft's project before applying changes.");
-      if (!doc.agentWorkspaceRoot)
+      if (documentEditor && !doc.agentWorkspaceRoot)
         await doc.saveAllFiles({ requireClean: true });
       if (
         useDocumentStore
@@ -540,7 +545,7 @@ async function applyWorkspaceReview(
         workspaceProjectKey(useDocumentStore.getState()) !== projectKey
       )
         throw new Error("Open the draft's project before applying changes.");
-      await synchronizeProjectCommentAnchors(projectRoot).catch((error) => {
+      await syncComments?.(projectRoot).catch((error) => {
         log.warn(
           "Comment references could not be prepared; source application will continue",
           { error: String(error) },
@@ -710,6 +715,7 @@ async function applyWorkspaceReview(
         },
       );
   if (
+    documentEditor &&
     !keptDraftOpen &&
     workspaceProjectKey(useDocumentStore.getState()) === projectKey &&
     (!useDocumentStore.getState().agentWorkspaceSessionId ||
@@ -735,7 +741,7 @@ async function applyWorkspaceReview(
       });
   }
   if (sourceUpdated) {
-    await synchronizeProjectCommentAnchors(projectRoot).catch((error) => {
+    await syncComments?.(projectRoot).catch((error) => {
       postApplyErrors.push(
         `document saved, but comment positions need recovery: ${String(error)}`,
       );
@@ -1155,10 +1161,13 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           .getState()
           .files.find((f) => f.relativePath === change.filePath);
         if (change.workspaceSessionId) {
+          const { documentEditor } = agentRuntimeProject(
+            useDocumentStore.getState(),
+          );
           await settleWorkspaceDecision(
             id,
             true,
-            change.binary ? undefined : file?.content,
+            change.binary || !documentEditor ? undefined : file?.content,
             get,
             set,
           );
@@ -1223,6 +1232,9 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
       keepAll: async () => {
         const { changes } = get();
         if (changes.some((change) => change.workspaceSessionId)) {
+          const { documentEditor } = agentRuntimeProject(
+            useDocumentStore.getState(),
+          );
           for (const change of changes) {
             if (change.conflictContents && !change.resolvedConflict) continue;
             const file = useDocumentStore
@@ -1231,7 +1243,7 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
             await settleWorkspaceDecision(
               change.id,
               true,
-              change.binary ? undefined : file?.content,
+              change.binary || !documentEditor ? undefined : file?.content,
               get,
               set,
               false,

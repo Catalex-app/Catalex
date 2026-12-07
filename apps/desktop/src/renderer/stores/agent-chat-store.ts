@@ -1,3 +1,7 @@
+import {
+  agentProjectRoot,
+  agentRuntimeProject,
+} from "@/lib/agent-runtime-project";
 import { createStore, type StateCreator } from "zustand";
 import { createPanelStore, isChatPanelOpen } from "@/lib/panel-window-runtime";
 import { startsChatModelSection } from "@/lib/chat-model-sections";
@@ -943,7 +947,7 @@ async function syncTabToSharedSession(
   set: any,
   requireSaved = false,
 ): Promise<void> {
-  const projectPath = useDocumentStore.getState().projectRoot;
+  const projectPath = agentProjectRoot(useDocumentStore.getState());
   if (!projectPath) return;
 
   try {
@@ -1034,7 +1038,7 @@ async function syncTabToSharedSession(
       return;
     }
     if (
-      useDocumentStore.getState().projectRoot !== projectPath ||
+      agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
       get().tabs.find((current) => current.id === tabId)?.runtimeSessionKey !==
         tab.runtimeSessionKey
     )
@@ -1506,6 +1510,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   enqueuePrompt: (tabId, prompt, context) => {
     const state = get();
     const tab = state.tabs.find((item) => item.id === tabId);
+    const projectRoot = agentProjectRoot(useDocumentStore.getState());
     const items = chatContextItems(
       context ??
         (/^\/compact(?:\s|$)/.test(prompt.trim())
@@ -1517,9 +1522,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !tab ||
       tab.provider === "antigravity" ||
       state.isLeavingProject ||
-      !useDocumentStore.getState().projectRoot ||
-      (state.chatProjectRoot &&
-        state.chatProjectRoot !== useDocumentStore.getState().projectRoot) ||
+      !projectRoot ||
+      (state.chatProjectRoot && state.chatProjectRoot !== projectRoot) ||
       (!prompt.trim() && !items.length)
     )
       return false;
@@ -1618,7 +1622,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       tab.archived ||
       state.isLeavingProject ||
       !state.chatProjectRoot ||
-      state.chatProjectRoot !== useDocumentStore.getState().projectRoot ||
+      state.chatProjectRoot !== agentProjectRoot(useDocumentStore.getState()) ||
       !useSettingsStore.getState().enabledProviders[tab.provider]
     )
       return;
@@ -1735,7 +1739,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         );
         return;
       }
-      const projectRoot = useDocumentStore.getState().projectRoot;
+      const projectRoot = agentProjectRoot(useDocumentStore.getState());
       if (
         !projectRoot ||
         (get().chatProjectRoot && get().chatProjectRoot !== projectRoot)
@@ -1962,7 +1966,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Guard: prevent sending from a tab that's already streaming
     if (
       state.isLeavingProject ||
-      useDocumentStore.getState().projectRole === "reviewer" ||
       !activeTab ||
       activeTab.isSettling ||
       activeTab.isStreaming ||
@@ -2096,16 +2099,18 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     });
 
     const docState = useDocumentStore.getState();
-    const projectPath = docState.projectRoot;
+    const runtime = agentRuntimeProject(docState);
+    if (!runtime.ready) return;
+    const projectPath = runtime.projectRoot;
     if (!projectPath) {
       set((s) => applyTabUpdate(s, activeTabId, { error: "No project open" }));
       return;
     }
 
     // Compute context label for display in chat history
-    const activeFile = docState.files.find(
-      (f) => f.id === docState.activeFileId,
-    );
+    const activeFile = runtime.documentEditor
+      ? docState.files.find((f) => f.id === docState.activeFileId)
+      : undefined;
     let contextLabel: string | null = null;
 
     if (contextOverride) {
@@ -2287,7 +2292,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     try {
       // New drafts must start from saved source, not an unsaved-buffer overlay.
       // An active draft continuation keeps its existing isolated workspace.
-      let savedSource = docState;
+      const sourceView = (doc: typeof docState) =>
+        runtime.documentEditor
+          ? doc
+          : { ...doc, files: [], sourceViewSnapshot: null };
+      let savedSource = sourceView(docState);
       const startIsCurrent = () => {
         const tab = get().tabs.find((tab) => tab.id === activeTabId);
         return (
@@ -2299,24 +2308,25 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       if (!resumableAgentWorkspace) {
         await showDocumentWorkspaceForTab(activeTab);
         const source = useDocumentStore.getState();
-        if (source.projectRoot !== projectPath)
+        if (agentProjectRoot(source) !== projectPath)
           throw new Error("The project changed before saving. Try again.");
-        if (!source.agentWorkspaceRoot)
+        if (runtime.documentEditor && !source.agentWorkspaceRoot)
           await source.saveAllFiles({ requireClean: true });
         if (
           get().tabs.find((tab) => tab.id === activeTabId)?.cancelledByUser &&
           (await stopBeforeLaunch())
         )
           return;
-        const saved = useDocumentStore.getState();
+        const saved = sourceView(useDocumentStore.getState());
         if (
-          saved.projectRoot !== projectPath ||
+          agentProjectRoot(saved) !== projectPath ||
           (saved.sourceViewSnapshot?.files ?? saved.files).some(
             (file) => file.isDirty || file.externalChange,
           )
         )
           throw new Error("The source changed while saving. Try again.");
         if (!startIsCurrent()) throw new Error("Agent startup was cancelled.");
+        if (runtime.syncPapers) await runtime.syncPapers(projectPath);
         savedSource = {
           ...saved,
           files: saved.sourceViewSnapshot?.files ?? saved.files,
@@ -2337,7 +2347,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         (await stopBeforeLaunch(agentWorkspace))
       )
         return;
-      const currentDocument = useDocumentStore.getState();
+      const currentDocument = sourceView(useDocumentStore.getState());
       const sourceFiles = new Map(
         (
           currentDocument.sourceViewSnapshot?.files ?? currentDocument.files
@@ -2360,7 +2370,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           "Agent startup was cancelled or the source changed while preparing the draft. Try again.",
         );
       }
-      if (useDocumentStore.getState().projectRoot !== projectPath) {
+      if (agentProjectRoot(useDocumentStore.getState()) !== projectPath) {
         await retireAgentDraft(agentWorkspace);
         set((current) =>
           applyTabUpdate(current, activeTabId, {
@@ -2379,7 +2389,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           agentWorkspace: preparedWorkspace,
         }),
       );
-      if (useDocumentStore.getState().projectRoot !== projectPath) {
+      if (agentProjectRoot(useDocumentStore.getState()) !== projectPath) {
         await retireAgentDraft(preparedWorkspace);
         set((current) =>
           applyTabUpdate(current, activeTabId, {
@@ -2908,7 +2918,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       return;
     }
     if (
-      useDocumentStore.getState().projectRoot &&
+      agentProjectRoot(useDocumentStore.getState()) &&
       tabs.find((tab) => tab.id === activeTabId)?.agentWorkspace
     ) {
       set((state) =>
@@ -2961,7 +2971,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     }
     const activeProvider = currentState.selectedProvider;
     const { activeTabId } = currentState;
-    const projectPath = useDocumentStore.getState().projectRoot;
+    const projectPath = agentProjectRoot(useDocumentStore.getState());
     if (!projectPath) {
       set((s) =>
         applyTabUpdate(s, activeTabId, {
@@ -3427,7 +3437,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       (tab.pauseState !== "paused" && getUnansweredQuestion(tab))
     )
       return;
-    const projectPath = useDocumentStore.getState().projectRoot;
+    const projectPath = agentProjectRoot(useDocumentStore.getState());
     if (!projectPath) return;
     // A stopped refinement is interruptible history, not an active review.
     if (tab.pauseState === "paused") get()._finishRoundTiming(tabId);
@@ -3437,7 +3447,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !current ||
       usePausedReviewStore.getState().busy ||
       current.runtimeSessionKey !== tab.runtimeSessionKey ||
-      useDocumentStore.getState().projectRoot !== projectPath ||
+      agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
       !isChatArchiveEligible(current, {
         reviewPhases: reviewPhases(current),
       }) ||
@@ -3476,7 +3486,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           );
           for (const session of cleanupOrder) {
             if (
-              useDocumentStore.getState().projectRoot !== projectPath ||
+              agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
               get().tabs.find((item) => item.id === tabId)
                 ?.runtimeSessionKey !== current.runtimeSessionKey
             )
@@ -3485,7 +3495,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
               );
             await retireAgentDraft(session);
             if (
-              useDocumentStore.getState().projectRoot !== projectPath ||
+              agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
               get().tabs.find((item) => item.id === tabId)
                 ?.runtimeSessionKey !== current.runtimeSessionKey
             )
@@ -3535,7 +3545,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           sharedSessionId: current.sharedSessionId,
           archived: true,
         });
-        if (useDocumentStore.getState().projectRoot !== projectPath) return;
+        if (agentProjectRoot(useDocumentStore.getState()) !== projectPath)
+          return;
         get().updateSessionArchive(current.sharedSessionId, true);
       } finally {
         set((state) => applyTabUpdate(state, tabId, { isSettling: false }));
@@ -3661,7 +3672,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !tab?.isStreaming ||
       tab.cancelledByUser ||
       tab.runtimeSessionKey !== question.sessionId ||
-      useDocumentStore.getState().projectRoot !== question.projectRoot
+      agentProjectRoot(useDocumentStore.getState()) !== question.projectRoot
     )
       return;
     const {
@@ -3696,7 +3707,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       get().activeTabId !== tabId ||
       question?.requestId !== requestId ||
       !answer.trim() ||
-      question.projectRoot !== useDocumentStore.getState().projectRoot
+      question.projectRoot !== agentProjectRoot(useDocumentStore.getState())
     )
       throw new Error("This saved question is no longer active.");
     await get().sendPrompt(
@@ -3721,7 +3732,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !tab?.isStreaming ||
       tab.cancelledByUser ||
       tab.runtimeSessionKey !== sessionId ||
-      useDocumentStore.getState().projectRoot !== projectRoot ||
+      agentProjectRoot(useDocumentStore.getState()) !== projectRoot ||
       tab.messages.some((message) => message.uuid === uuid)
     )
       throw new Error(
@@ -3775,7 +3786,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       throw error;
     } finally {
       if (
-        useDocumentStore.getState().projectRoot === projectRoot &&
+        agentProjectRoot(useDocumentStore.getState()) === projectRoot &&
         get().tabs.find((tab) => tab.id === tabId)?.runtimeSessionKey ===
           sessionId
       )

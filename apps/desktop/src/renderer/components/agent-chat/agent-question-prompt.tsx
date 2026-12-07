@@ -1,3 +1,4 @@
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
 import { workspaceProjectKey } from "@/lib/agent-workspace";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import {
@@ -75,7 +76,7 @@ export function ProjectChangedDialog() {
 }
 
 export function useActiveAgentQuestion() {
-  const root = useDocumentStore((s) => s.projectRoot);
+  const root = useDocumentStore(agentProjectRoot);
   const tab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
   );

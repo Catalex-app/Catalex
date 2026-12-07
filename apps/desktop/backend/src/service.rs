@@ -398,10 +398,11 @@ async fn dispatch(
             ))
         }),
         "list_agent_workspaces" => tokio::task::block_in_place(|| {
-            result(agent_workspace::list_agent_workspaces(
-                service.clone(),
-                argument(&args, "projectRoot")?,
-            ))
+            let project_root: String = argument(&args, "projectRoot")?;
+            if service.bound_round_id().is_some() && !std::path::Path::new(&project_root).is_dir() {
+                return Ok(json!([]));
+            }
+            result(agent_workspace::list_agent_workspaces(service.clone(), project_root))
         }),
         "zotero_start_oauth" => result(zotero::zotero_start_oauth(&service.zotero).await),
         "zotero_complete_oauth" => result(zotero::zotero_complete_oauth(&service.zotero).await),
@@ -1182,7 +1183,7 @@ pub async fn run() -> Result<(), String> {
                     && !matches!(command, "git_remote_inspect" | "git_credential_respond")
                 {
                     let root = request.args["projectRoot"].as_str().ok_or("Missing project root")?;
-                    project_storage::project_session_storage(context, root)?;
+                    project_storage::resolve_project_storage(context, root)?;
                     // Git discovers repositories above the supplied path. Keep
                     // whole-worktree commands within the registered folder.
                     match git2::Repository::discover(root) {
@@ -1225,17 +1226,26 @@ pub async fn run() -> Result<(), String> {
                         | "set_agent_workspace_backup"
                         | "agent_workspace_source_changed"
                         | "list_agent_workspaces"
+                        | "review_project_state"
                 );
                 let session_storage = matches!(
                     command,
-                    "list_shared_sessions"
+                    "project_session_storage"
+                        | "list_shared_sessions"
                         | "shared_session_metadata"
                         | "load_shared_session"
                         | "save_shared_session"
                         | "set_shared_session_archived"
                 );
-                if compaction || session_storage || command.starts_with("history_") {
+                if compaction || command.starts_with("history_") {
                     return Err("This action is unavailable in Reviewer mode".into());
+                }
+                let claude_history = matches!(command, "list_claude_sessions" | "load_session_history");
+                if claude_history {
+                    let root = project_storage::reviewer_agent_project_root(context)?;
+                    if request.args["projectPath"].as_str() != root.to_str() {
+                        return Err("Session history requires the registered review round".into());
+                    }
                 }
                 if agent_workspace || (provider_turn && command != "reconnect_codex_session") {
                     let root = project_storage::reviewer_agent_project_root(context)?;
@@ -1251,7 +1261,7 @@ pub async fn run() -> Result<(), String> {
                         args.insert("sourceProjectPath".into(), json!(root));
                     }
                 }
-                round_command |= provider_turn || agent_workspace;
+                round_command |= provider_turn || agent_workspace || session_storage || claude_history;
                 Ok(())
             })();
             if let Err(error) = checked {

@@ -2,18 +2,17 @@ import { withCommentPathMutation } from "@/components/workspace/editor/inline-co
 import type { CommentPathChange } from "@/components/workspace/editor/comment-paths";
 import { invoke } from "@/lib/desktop/core";
 import { projectKey, type ProjectRole } from "../../project-role";
+import {
+  agentProjectRoot,
+  type AgentProjectIdentity,
+} from "./agent-runtime-project";
 
-export function workspaceProjectKey({
-  projectRoot,
-  projectRole,
-}: {
-  projectRoot: string | null;
-  projectRole?: ProjectRole;
-}) {
+export function workspaceProjectKey(state: AgentProjectIdentity) {
+  const projectRoot = agentProjectRoot(state);
   if (!projectRoot) return null;
   return projectKey(
     projectRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/",
-    projectRole,
+    state.projectRole,
   );
 }
 
@@ -259,7 +258,6 @@ export function recoverLatestAgentWorkspace(
   projectRoot: string,
   projectRole: ProjectRole = "author",
 ): Promise<boolean> {
-  if (projectRole === "reviewer") return Promise.resolve(false);
   const key = workspaceProjectKey({ projectRoot, projectRole })!;
   const pending = workspaceRecoveries.get(key);
   if (pending) return pending;

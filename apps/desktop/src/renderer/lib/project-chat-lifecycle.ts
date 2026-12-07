@@ -1,4 +1,5 @@
 import { workspaceProjectKey } from "./agent-workspace";
+import { agentProjectRoot, agentRuntimeProject } from "./agent-runtime-project";
 import { freezeRound } from "@/lib/agent-round-timing";
 import { flushPanelWindows, isChatPanelOpen } from "./panel-window-runtime";
 import {
@@ -68,7 +69,6 @@ export async function waitForChatCheckpointWrites() {
 }
 async function writeProjectChats(chat: ChatState) {
   if (!chat.chatProjectRoot) return;
-  if (useDocumentStore.getState().projectRole === "reviewer") return;
   const snapshot: ProjectChats = {
     version: 1,
     tabs: chat.tabs,
@@ -317,7 +317,7 @@ export function subscribeProjectChats(onError: (error: unknown) => void) {
       return;
     }
     try {
-      if (useDocumentStore.getState().projectRole === "author")
+      if (agentRuntimeProject(useDocumentStore.getState()).documentEditor)
         useAgentReviewQueueStore.getState().captureEdits();
       await saveProjectChats();
     } catch (error) {
@@ -384,8 +384,11 @@ async function pauseAndSave(options: {
         "./reviewer-workflow"
       );
       await flushReviewerWorkflowWrites();
-      await flushSourceFiles();
-      return;
+      const roundRoot = useDocumentStore.getState().agentProjectRoot;
+      if (!roundRoot || chat.chatProjectRoot !== roundRoot) {
+        await flushSourceFiles();
+        return;
+      }
     }
     await Promise.all(chat.tabs.map((tab) => chat.pauseExecution(tab.id)));
     const deadline = Date.now() + 20_000;
@@ -476,7 +479,7 @@ export async function updateArchivedChatTab(
           }),
         )
       : undefined;
-  if (useDocumentStore.getState().projectRoot !== projectRoot) return;
+  if (agentProjectRoot(useDocumentStore.getState()) !== projectRoot) return;
   useAgentChatStore
     .getState()
     .updateSessionArchive(sharedSessionId, archived, restored);
@@ -488,7 +491,7 @@ export async function loadChatInBackground(
   sharedSessionId: string,
 ) {
   const isCurrentProject = () =>
-    useDocumentStore.getState().projectRoot === projectRoot &&
+    agentProjectRoot(useDocumentStore.getState()) === projectRoot &&
     useAgentChatStore.getState().chatProjectRoot === projectRoot &&
     !useAgentChatStore.getState().isLeavingProject;
   if (!isCurrentProject()) return;

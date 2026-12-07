@@ -1,3 +1,4 @@
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { useAgentChatStore } from "./agent-chat-store";
 import { useDocumentStore } from "./document-store";
@@ -26,7 +27,7 @@ function isActive(question: AgentQuestion): boolean {
     tab?.isStreaming === true &&
     !tab.cancelledByUser &&
     tab.runtimeSessionKey === question.sessionId &&
-    useDocumentStore.getState().projectRoot === question.projectRoot
+    agentProjectRoot(useDocumentStore.getState()) === question.projectRoot
   );
 }
 
