@@ -9,6 +9,7 @@ export function EditorPanelContent({
   afterReview,
   bodyRef,
   drawerHost,
+  preview,
   children,
 }: {
   beforeHeader?: ReactNode;
@@ -18,9 +19,10 @@ export function EditorPanelContent({
   afterReview?: ReactNode;
   bodyRef?: Ref<HTMLDivElement>;
   drawerHost?: boolean;
+  preview?: ReactNode;
   children: ReactNode;
 }) {
-  return (
+  const content = (
     <>
       {beforeHeader}
       {header}
@@ -34,6 +36,19 @@ export function EditorPanelContent({
       >
         {children}
       </div>
+    </>
+  );
+  return preview === undefined ? (
+    content
+  ) : (
+    <>
+      <div
+        className={preview ? "invisible contents" : "contents"}
+        inert={!!preview}
+      >
+        {content}
+      </div>
+      {preview && <div className="absolute inset-0">{preview}</div>}
     </>
   );
 }

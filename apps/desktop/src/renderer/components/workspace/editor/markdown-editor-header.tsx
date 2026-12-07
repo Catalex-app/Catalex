@@ -1,5 +1,8 @@
 import { useAppActions } from "@/hooks/use-app-actions";
-import { useEditorStatisticsOverflow } from "./use-editor-statistics-overflow";
+import {
+  useMarkdownViewSwitch,
+  type MarkdownView,
+} from "./markdown-view-switch";
 import { WorkspacePanelHeader } from "../workspace-panel";
 import { Hint } from "@/components/ui/tooltip";
 import { memo, type ReactNode } from "react";
@@ -52,6 +55,7 @@ interface MarkdownEditorHeaderProps {
   wordCount: number;
   characterCount: number;
   leadingContent?: ReactNode;
+  markdownView?: MarkdownView;
   trailingContent?: ReactNode;
   findAction?: () => void;
   findOpen?: boolean;
@@ -111,6 +115,7 @@ export function MarkdownEditorHeader({
   wordCount,
   characterCount,
   leadingContent,
+  markdownView,
   trailingContent,
   findAction,
   findOpen,
@@ -127,7 +132,9 @@ export function MarkdownEditorHeader({
     findInOverflow,
     otherControlsVisible,
     setActionsOpen,
-  } = useEditorStatisticsOverflow(!!findAction && !findOpen);
+    viewSwitch,
+    viewMenu,
+  } = useMarkdownViewSwitch(!!findAction && !findOpen, markdownView);
   const words = `${selectedCharacters > 0 ? `${selectedWords.toLocaleString()}/` : ""}${wordCount.toLocaleString()}`;
   const characters = `${selectedCharacters > 0 ? `${selectedCharacters.toLocaleString()}/` : ""}${characterCount.toLocaleString()}`;
   return (
@@ -151,8 +158,11 @@ export function MarkdownEditorHeader({
               <span className="text-muted-foreground">Characters</span>
               <span className="tabular-nums">{characters}</span>
             </DropdownMenuLabel>
+            {viewMenu}
           </div>
-        ) : undefined
+        ) : (
+          viewMenu || undefined
+        )
       }
       trailingContent={
         <>
@@ -193,6 +203,7 @@ export function MarkdownEditorHeader({
       data-testid="markdown-editor-toolbar"
       className="@container/editor-header flex h-12 shrink-0 items-center gap-2 border-border border-b bg-background px-2"
     >
+      {viewSwitch}
       {leadingContent ?? (
         <FormattingControls
           statisticsOverflow={overflow}

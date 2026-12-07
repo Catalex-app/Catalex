@@ -139,7 +139,7 @@ export function WorkspacePanel({
         remembered && panel.contains(remembered) && canKeepFocus(remembered)
           ? remembered
           : (panel.querySelector<HTMLElement>(
-              '.cm-content[contenteditable="true"], [data-chat-composer-shell] [contenteditable="true"], [data-chat-composer-shell] textarea',
+              '.cm-content[contenteditable="true"]:not([inert] *), [data-chat-composer-shell] [contenteditable="true"], [data-chat-composer-shell] textarea',
             ) ??
             panel.querySelector<HTMLElement>("[data-panel-content-focus]") ??
             panel.querySelector<HTMLElement>("[data-preview-pane][tabindex]") ??

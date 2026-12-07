@@ -9,6 +9,10 @@ import {
 export { sourcePositionAtPreviewCenter } from "../reading-position";
 import { useAppAction } from "@/hooks/use-app-actions";
 import {
+  useMarkdownViewSwitch,
+  type MarkdownView,
+} from "../editor/markdown-view-switch";
+import {
   WorkspacePanelHeader,
   useWorkspacePanelExpansion,
 } from "../workspace-panel";
@@ -425,6 +429,7 @@ function sourceRangeFromNode(
 
 export function MarkdownPreview({
   editorVisible = false,
+  markdownView,
   layoutAnimating = false,
   syncNavigationRequest = null,
   onSyncNavigationHandled,
@@ -435,6 +440,7 @@ export function MarkdownPreview({
   onScrollSyncToEditor,
 }: {
   editorVisible?: boolean;
+  markdownView?: MarkdownView;
   layoutAnimating?: boolean;
   syncNavigationRequest?: {
     id: number;
@@ -659,6 +665,17 @@ export function MarkdownPreview({
     available: !editorVisible,
     infoBarProjectKey: JSON.stringify(projectRoot),
   });
+  const {
+    headerRef,
+    otherControlsRef,
+    findInOverflow,
+    setActionsOpen,
+    viewSwitch,
+    viewMenu,
+  } = useMarkdownViewSwitch(
+    !!markdownView && !editorVisible && !search.open,
+    markdownView,
+  );
   const beforeSearchScroll = useCallback((scrollTop: number) => {
     // Search can take over before the scroll poll observes the last synced jump.
     lastPreviewScrollTopRef.current = scrollTop;
@@ -1490,13 +1507,26 @@ export function MarkdownPreview({
       style={previewPanelStyle}
     >
       <WorkspacePanelHeader
+        ref={markdownView ? headerRef : undefined}
         findAction={editorVisible ? undefined : search.show}
         findOpen={search.open}
-        trailingContent={<div ref={setCommentToolbar} />}
+        findInOverflow={markdownView ? findInOverflow : undefined}
+        onActionsOpenChange={markdownView ? setActionsOpen : undefined}
+        overflowContent={viewMenu || undefined}
+        trailingContent={
+          markdownView ? (
+            <div ref={otherControlsRef}>
+              <div ref={setCommentToolbar} />
+            </div>
+          ) : (
+            <div ref={setCommentToolbar} />
+          )
+        }
         hasTrailingContent={commentToolbarVisible}
-        className="flex h-12 shrink-0 items-center border-border border-b bg-background px-2"
+        className={markdownView ? "gap-2" : undefined}
         data-testid="markdown-preview-toolbar"
       >
+        {viewSwitch}
         <div className="flex min-w-0 items-center gap-1">
           <DropdownMenu
             modal={false}

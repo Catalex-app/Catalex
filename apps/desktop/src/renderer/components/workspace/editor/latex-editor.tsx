@@ -32,6 +32,8 @@ import {
 } from "./git-line-changes";
 import { EditorMinimap, editorMinimapUpdateListener } from "./editor-minimap";
 import { EditorPanelContent, EditorTextHost } from "./editor-panel-content";
+import type { MarkdownView } from "./markdown-view-switch";
+import { MarkdownPreview } from "../preview/markdown-preview";
 import {
   cancelReviewViewport,
   captureReviewViewport,
@@ -678,6 +680,7 @@ export function clearEditorStateCache(): void {
 }
 
 interface LatexEditorProps {
+  markdownView?: MarkdownView | null;
   searchAvailable?: boolean;
   layoutAnimating?: boolean;
   layoutTarget?: PdfLayoutTarget;
@@ -763,6 +766,7 @@ function editorSelectionToolbarAnchor(
 }
 
 export function LatexEditor({
+  markdownView,
   searchAvailable = true,
   layoutAnimating = false,
   layoutTarget,
@@ -999,6 +1003,14 @@ export function LatexEditor({
         activeGitDeletionConflict.document_path === activeFile?.relativePath),
   );
   const suppressSyntaxDiagnostics = isReviewDisplay || reviewerSource;
+  const availableMarkdownView =
+    isMarkdownDocument &&
+    !reviewingSnapshot &&
+    !isReviewDisplay &&
+    !isLargeFileNotLoaded
+      ? (markdownView ?? undefined)
+      : undefined;
+  const showMarkdownPreview = !!availableMarkdownView?.preview;
   const compileDiagnostics = useFileCompileDiagnostics(activeFileId);
   const [unlocatedCompileDiagnostics, setUnlocatedCompileDiagnostics] =
     useState<CompileDiagnostic[]>([]);
@@ -5027,11 +5039,12 @@ export function LatexEditor({
     enabled: editorActionsAvailable && isTextEditorEditable,
     menu: { group: "File", section: 2, order: 0 },
   });
-  const editorFindAvailable = searchAvailable && editorActionsAvailable;
+  const editorSearchAvailable = searchAvailable && !showMarkdownPreview;
+  const editorFindAvailable = editorSearchAvailable && editorActionsAvailable;
   const [findAction] = useAppActions(
     editorSearchActions(
       openSearch,
-      searchAvailable,
+      editorSearchAvailable,
       editorFindAvailable,
       editorFindAvailable && isTextEditorEditable,
     ),
@@ -5175,12 +5188,20 @@ export function LatexEditor({
         className={
           separateConflictPanels
             ? "hidden"
-            : `flex flex-1 flex-col ${
+            : `flex flex-1 flex-col ${markdownView !== undefined ? "relative" : ""} ${
                 showToolbar && !useGlobalToolbar ? "mt-2" : ""
               }`
         }
       >
         <EditorPanelContent
+          preview={
+            markdownView === undefined ? undefined : showMarkdownPreview ? (
+              <MarkdownPreview
+                markdownView={availableMarkdownView}
+                layoutAnimating={layoutAnimating}
+              />
+            ) : null
+          }
           beforeHeader={
             activeFile?.externalChange &&
             !activeFileChange &&
@@ -5250,6 +5271,7 @@ export function LatexEditor({
             <>
               {isMarkdownDocument && !reviewingSnapshot ? (
                 <MarkdownEditorHeader
+                  markdownView={availableMarkdownView}
                   selectedWords={editorTextStatistics.selectedWords}
                   selectedCharacters={editorTextStatistics.selectedCharacters}
                   wordCount={editorTextStatistics.wordCount}

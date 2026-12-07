@@ -23,6 +23,109 @@ test("Freeform keeps expanded Files folders through a Guided round trip", async 
   await expect(folder).toHaveAttribute("aria-expanded", "true");
 });
 
+test("Artisan switches Markdown views and remembers each file", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const project = page.getByTestId("reviewer-project");
+  await project.waitFor();
+  await page.evaluate(async () => {
+    const storePath = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(storePath);
+    const { projectRoot, files } = useDocumentStore.getState();
+    useDocumentStore.setState({
+      files: [
+        ...files,
+        {
+          id: "main.tex",
+          name: "main.tex",
+          relativePath: "main.tex",
+          absolutePath: `${projectRoot}/main.tex`,
+          type: "tex",
+          content: "\\documentclass{article}",
+          isDirty: false,
+        },
+      ],
+    });
+  });
+  await page.getByRole("tab", { name: "Artisan" }).click();
+  await expect(project).toHaveAttribute(
+    "data-reviewer-mode-transition",
+    "idle",
+  );
+
+  const openFile = (file: string) =>
+    page.locator(`[data-sidebar-file-id="${file}"]`).click();
+  const writing = page.locator('[data-reviewer-workspace="writing"]');
+  const editor = writing.locator(".cm-content");
+  const toolbar = writing.getByTestId("markdown-editor-toolbar");
+  const view = writing.getByRole("tablist", { name: "Markdown view" });
+  const source = view.getByRole("tab", { name: "Source" });
+  const preview = view.getByRole("tab", { name: "Preview" });
+  const rendered = writing.getByTestId("markdown-preview");
+
+  await openFile("main.tex");
+  await expect(editor).toContainText("\\documentclass{article}");
+  await expect(view).toHaveCount(0);
+
+  await openFile("appendix.md");
+  await expect(source).toHaveAttribute("aria-selected", "true");
+  const firstLine = editor.locator(".cm-line").first();
+  await firstLine.click();
+  await editor.press("End");
+  await page.keyboard.insertText(" draft");
+  await expect(firstLine).toHaveText("# Appendix draft");
+  const originalBox = await view.boundingBox();
+  expect(originalBox).not.toBeNull();
+  await preview.click();
+  await expect(rendered).toBeVisible();
+  await expect(toolbar).toBeHidden();
+  await expect(preview).toHaveAttribute("aria-selected", "true");
+  expect(await view.boundingBox()).toEqual(originalBox);
+  await expect(
+    rendered
+      .frameLocator("iframe")
+      .getByRole("heading", { name: "Appendix draft" }),
+  ).toBeVisible();
+
+  await source.click();
+  await expect(toolbar).toBeVisible();
+  await expect(firstLine).toHaveText("# Appendix draft");
+  await editor.focus();
+  await page.keyboard.insertText("!");
+  await expect(firstLine).toHaveText("# Appendix draft!");
+
+  await preview.click();
+  await openFile("notes.md");
+  await expect(source).toHaveAttribute("aria-selected", "true");
+  await expect(editor).toContainText("# Supporting notes");
+  await openFile("appendix.md");
+  await expect(preview).toHaveAttribute("aria-selected", "true");
+  await expect(rendered).toBeVisible();
+
+  const divider = page.getByRole("separator", {
+    name: "Resize review writing pane",
+  });
+  const bounds = (await divider.boundingBox())!;
+  const y = bounds.y + 160;
+  await page.mouse.move(bounds.x + bounds.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(1380, y, { steps: 12 });
+  await page.mouse.up();
+  await expect(view).toBeHidden();
+  const actions = (header: Locator) =>
+    header.getByRole("button", { name: "More Editor view actions" });
+  await actions(rendered.getByTestId("markdown-preview-toolbar")).click();
+  await page.getByRole("menuitem", { name: "Show source" }).click();
+  await expect(toolbar).toBeVisible();
+  await expect(view).toBeHidden();
+  await actions(toolbar).click();
+  await page.getByRole("menuitem", { name: "Show preview" }).click();
+  await expect(rendered).toBeVisible();
+  await expect(view).toBeHidden();
+});
+
 for (const theme of ["light", "dark"] as const) {
   test(`Reviewer sidebar shares rows and protects reviewed paths in ${theme}`, async ({
     page,

@@ -176,6 +176,7 @@ export function ReviewerProjectScreen({
   const pendingModeCommit = useRef<(() => void) | null>(null);
   const pendingWriteFile = useRef<string | null>(null);
   const [gitOperation, setGitOperation] = useState<string | null>(null);
+  const [previewPaths, setPreviewPaths] = useState(() => new Set<string>());
   const workspaceMode = gitOperation ? "freeform" : preferredMode;
   const freeform = workspaceMode === "freeform";
   const appearanceMode = freeform ? "artisan" : "duet";
@@ -590,49 +591,73 @@ export function ReviewerProjectScreen({
   useLayoutEffect(() => {
     addPaperContext(viewing, null, false);
   }, [addPaperContext, viewing, livePaperSelection]);
-  const { embedded: reviewerPdf, detached: detachedReviewerPdf } =
-    useMemo(() => {
-      const detached: ReviewerPdfControls = {
-        projectId,
-        commentScope,
-        guided: !freeform,
-        onSendSelection: guidedHasChat
-          ? (selection) => addPaperContext(viewing, selection)
-          : undefined,
-        onSendComment: guidedHasChat
-          ? (comment) => {
-              const region = comment.pdf?.regions[0];
-              if (region)
-                addPaperContext(viewing, {
-                  pageNumber: region.page,
-                  pdfX: region.x,
-                  pdfY: region.y,
-                  text: comment.text || comment.pdf!.text,
-                  regions: comment.pdf?.regions,
-                  source: pdf ?? undefined,
-                });
-            }
-          : undefined,
-      };
-      const embedded: ReviewerPdfControls = livePaperSelection
-        ? {
-            ...detached,
-            onPaperSelectionChange: (selection) =>
-              addPaperContext(viewing, selection, false),
-            onSendSelection: undefined,
-          }
-        : detached;
-      return { detached, embedded };
-    }, [
+  const writingPath = writeEntry?.relativePath;
+  const {
+    embedded: reviewerPdf,
+    detached: detachedReviewerPdf,
+    editor: reviewerEditor,
+    markdownView,
+  } = useMemo(() => {
+    const detached: ReviewerPdfControls = {
       projectId,
       commentScope,
-      freeform,
-      guidedHasChat,
-      livePaperSelection,
-      addPaperContext,
-      viewing,
-      pdf,
-    ]);
+      guided: !freeform,
+      onSendSelection: guidedHasChat
+        ? (selection) => addPaperContext(viewing, selection)
+        : undefined,
+      onSendComment: guidedHasChat
+        ? (comment) => {
+            const region = comment.pdf?.regions[0];
+            if (region)
+              addPaperContext(viewing, {
+                pageNumber: region.page,
+                pdfX: region.x,
+                pdfY: region.y,
+                text: comment.text || comment.pdf!.text,
+                regions: comment.pdf?.regions,
+                source: pdf ?? undefined,
+              });
+          }
+        : undefined,
+    };
+    const embedded: ReviewerPdfControls = livePaperSelection
+      ? {
+          ...detached,
+          onPaperSelectionChange: (selection) =>
+            addPaperContext(viewing, selection, false),
+          onSendSelection: undefined,
+        }
+      : detached;
+    return {
+      detached,
+      embedded,
+      editor: { projectId, commentScope, guided: false },
+      markdownView:
+        !gitOperation && writingPath
+          ? {
+              preview: previewPaths.has(writingPath),
+              toggle: () =>
+                setPreviewPaths((previous) => {
+                  const next = new Set(previous);
+                  if (!next.delete(writingPath)) next.add(writingPath);
+                  return next;
+                }),
+            }
+          : null,
+    };
+  }, [
+    projectId,
+    commentScope,
+    freeform,
+    guidedHasChat,
+    livePaperSelection,
+    addPaperContext,
+    viewing,
+    pdf,
+    gitOperation,
+    writingPath,
+    previewPaths,
+  ]);
   const pdfNavigation =
     outlineNavigation?.source === pdf
       ? outlineNavigation
@@ -1300,7 +1325,8 @@ export function ReviewerProjectScreen({
         outlineTrackingEnabled={!leavingWriting}
         layoutAnimating={layoutMotion.isAnimating}
         layoutTarget={pdfLayoutTargets?.editor}
-        reviewer={{ projectId, commentScope, guided: false }}
+        reviewer={reviewerEditor}
+        markdownView={markdownView}
         fileConflict={fileConflict?.file}
         currentConflictContent={currentConflictContent}
       />
