@@ -184,8 +184,9 @@ for (const mode of ["Guided", "Freeform"] as const) {
       await expect(page.getByTestId("csv-table")).toHaveCount(0);
       await expect(source.getByTestId("pdf-scroll-container")).toHaveCount(0);
       await expect(source.getByTestId("latex-editor-toolbar")).toHaveCount(0);
+      // Markdown keeps Author's writing tools; LaTeX and other files stay plain.
       await expect(source.getByTestId("markdown-editor-toolbar")).toHaveCount(
-        0,
+        file === "notes.md" ? 1 : 0,
       );
       await expect(
         page.locator("[data-reviewer-layout-controls]").getByRole("tab"),

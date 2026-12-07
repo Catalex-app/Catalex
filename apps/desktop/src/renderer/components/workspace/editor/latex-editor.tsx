@@ -2791,22 +2791,21 @@ export function LatexEditor({
         {
           key: "Mod-b",
           run: (view) =>
-            !reviewerSource &&
-            (isMarkdownDocument
+            isMarkdownDocument
               ? wrapMarkdownSelection(view, "**")
-              : wrapSelection(view, "textbf")),
+              : !reviewerSource && wrapSelection(view, "textbf"),
         },
         {
           key: "Mod-i",
           run: (view) =>
-            !reviewerSource &&
-            (isMarkdownDocument
+            isMarkdownDocument
               ? wrapMarkdownSelection(view, "_")
-              : wrapSelection(view, "textit")),
+              : !reviewerSource && wrapSelection(view, "textit"),
         },
         {
           key: "Mod-/",
-          run: (view) => !reviewerSource && toggleComment(view),
+          run: (view) =>
+            (isMarkdownDocument || !reviewerSource) && toggleComment(view),
         },
       ]),
     );
@@ -2837,7 +2836,7 @@ export function LatexEditor({
       doc: currentContent,
       extensions: [
         compileKeymap,
-        isMarkdownDocument && !reviewerSource ? markdownFileDrop : [],
+        isMarkdownDocument ? markdownFileDrop : [],
         editorLineExtensions,
         historyCompartmentRef.current.of(history()),
         commentHistory((patch) => replayCommentRef.current(patch)),
@@ -5249,7 +5248,7 @@ export function LatexEditor({
           }
           header={
             <>
-              {isMarkdownDocument && !reviewingSnapshot && !reviewerSource ? (
+              {isMarkdownDocument && !reviewingSnapshot ? (
                 <MarkdownEditorHeader
                   selectedWords={editorTextStatistics.selectedWords}
                   selectedCharacters={editorTextStatistics.selectedCharacters}
@@ -5284,7 +5283,7 @@ export function LatexEditor({
                 !isWholeFileReview &&
                 (!(isMarkdownDocument || isLatexDocument) ||
                   reviewingSnapshot ||
-                  reviewerSource) && (
+                  (reviewerSource && !isMarkdownDocument)) && (
                   <FilePanelHeader
                     textEditor
                     findAction={
