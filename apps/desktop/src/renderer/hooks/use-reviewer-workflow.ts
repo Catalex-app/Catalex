@@ -22,12 +22,10 @@ import {
   loadReviewWorkflow,
   updateReviewWorkflow,
   registerReviewerWorkflowFlush,
-  isResolvedPoint,
   isTextStage,
   reviewStageStatus,
   type ReviewAction,
   type ReviewDimension,
-  type ReviewPoint,
   type ReviewScore,
   type ReviewStep,
   type ReviewWorkflow,
@@ -43,16 +41,14 @@ interface PaperContext {
   paper: PaperSelectionSource;
 }
 
-interface PointDraft {
+interface StageDraft {
   step: ReviewStep;
-  pointId: string | null;
   text: string;
   dirty: boolean;
   generation: number;
 }
-const emptyDraft: PointDraft = {
+const emptyDraft: StageDraft = {
   step: "summary",
-  pointId: null,
   text: "",
   dirty: false,
   generation: 0,
@@ -71,7 +67,7 @@ export function useReviewerWorkflow(
   const [acting, setActing] = useState(0);
   const actions = useRef<Promise<unknown>>(Promise.resolve());
   const closing = useRef(false);
-  const [draft, setDraftState] = useState<PointDraft>(emptyDraft);
+  const [draft, setDraftState] = useState<StageDraft>(emptyDraft);
   const [documentKey, setDocumentKey] = useState(() => crypto.randomUUID());
   const draftRef = useRef(draft);
   const [paperSelection, setPaperSelection] = useState<PaperContext | null>(
@@ -84,10 +80,10 @@ export function useReviewerWorkflow(
     dirty: false,
   });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const pointSave = useRef<Promise<void> | null>(null);
+  const stageSave = useRef<Promise<void> | null>(null);
   const mounted = useRef(true);
 
-  const setDraft = useCallback((next: PointDraft) => {
+  const setDraft = useCallback((next: StageDraft) => {
     draftRef.current = next;
     setDraftState(next);
   }, []);
@@ -120,14 +116,11 @@ export function useReviewerWorkflow(
   }, [apply, reviewId, workflow?.viewingStep]);
   const selectDraft = useCallback(
     (next: ReviewWorkflow) => {
-      const point = next.steps
-        .find((step) => step.id === next.viewingStep)
-        ?.points.find((point) => point.id === next.viewingPointId);
+      const stage = next.steps.find(({ id }) => id === next.viewingStep);
       setDocumentKey(crypto.randomUUID());
       setDraft({
         step: next.viewingStep,
-        pointId: point?.id ?? null,
-        text: point?.originalText ?? "",
+        text: stage?.text ?? "",
         dirty: false,
         generation: draftRef.current.generation + 1,
       });
@@ -203,45 +196,23 @@ export function useReviewerWorkflow(
     [apply, reviewId],
   );
 
-  const flushPoint = useCallback(async () => {
-    if (pointSave.current) await pointSave.current;
+  const flushStage = useCallback(async () => {
+    if (stageSave.current) return stageSave.current;
     const save = async () => {
       while (draftRef.current.dirty) {
-        const snapshot = draftRef.current;
-        if (!snapshot.text.trim() && !snapshot.pointId) {
-          setDraft({ ...snapshot, dirty: false });
-          return;
-        }
-        const next = await mutate(
-          snapshot.pointId
-            ? {
-                type: "editPoint",
-                pointId: snapshot.pointId,
-                text: snapshot.text,
-              }
-            : { type: "addPoint", step: snapshot.step, text: snapshot.text },
-        );
+        const { step, text, generation } = draftRef.current;
+        await mutate({ type: "setStageText", step, text });
         const latest = draftRef.current;
-        if (
-          latest.step === snapshot.step &&
-          latest.pointId === snapshot.pointId
-        ) {
-          setDraft({
-            ...latest,
-            pointId: snapshot.text.trim()
-              ? (snapshot.pointId ?? next.viewingPointId)
-              : null,
-            dirty: latest.generation !== snapshot.generation,
-          });
-        }
+        if (latest.generation === generation)
+          setDraft({ ...latest, dirty: false });
       }
     };
     const work = save();
-    pointSave.current = work;
+    stageSave.current = work;
     try {
       await work;
     } finally {
-      if (pointSave.current === work) pointSave.current = null;
+      if (stageSave.current === work) stageSave.current = null;
     }
   }, [mutate, setDraft]);
 
@@ -254,10 +225,10 @@ export function useReviewerWorkflow(
   }, [mutate]);
 
   const flush = useCallback(async () => {
-    await flushPoint();
+    await flushStage();
     await flushAssessment();
     await queue.current.catch(() => {});
-  }, [flushAssessment, flushPoint]);
+  }, [flushAssessment, flushStage]);
   const flushForSwitch = useCallback(async () => {
     closing.current = true;
     await actions.current.catch(() => {});
@@ -277,11 +248,11 @@ export function useReviewerWorkflow(
   useEffect(() => {
     if (!draft.dirty) return;
     const timer = setTimeout(
-      () => void flushPoint().catch((error) => setError(String(error))),
+      () => void flushStage().catch((error) => setError(String(error))),
       600,
     );
     return () => clearTimeout(timer);
-  }, [draft, flushPoint]);
+  }, [draft, flushStage]);
   useEffect(() => {
     if (!scoresRef.current.dirty) return;
     const timer = setTimeout(
@@ -305,35 +276,6 @@ export function useReviewerWorkflow(
     )
       selectReviewerStageChat(step, chatId);
   };
-  const resolve = async (
-    resolution: "accepted" | "keptOriginal" | "skipped",
-    finalText?: string,
-  ) => {
-    const snapshot = draftRef.current;
-    await flushPoint();
-    const pointId = draftRef.current.pointId;
-    if (!pointId) throw new Error("Save your text first.");
-    const saved = current.current?.steps
-      .flatMap((s) => s.points)
-      .find((p) => p.id === pointId);
-    if (resolution === "keptOriginal" && saved?.proposedBy === "human")
-      await mutate({ type: "submitPoint", pointId });
-    const next = await mutate({
-      type: "resolvePoint",
-      pointId,
-      resolution,
-      finalText,
-    });
-    if (snapshot.step === "summary") {
-      const point = next.steps
-        .find(({ id }) => id === "summary")
-        ?.points.find((point) => point.id === pointId);
-      if (point?.finalText)
-        setDraft({ ...draftRef.current, text: point.finalText, dirty: false });
-    }
-    if (resolution === "skipped") selectDraft(next);
-  };
-
   const setStageDone = async (step: ReviewStep | undefined, done: boolean) => {
     if (current.current?.viewingStep !== step) return;
     if (step === "assessment") {
@@ -341,14 +283,10 @@ export function useReviewerWorkflow(
       await mutate({ type: "setAssessmentDone", done });
       return;
     }
-    await flushPoint();
-    const pointId = draftRef.current.pointId;
-    if (!pointId) return;
-    const point = current.current?.steps
-      .find((data) => data.id === step)
-      ?.points.find(({ id }) => id === pointId);
-    if (point?.proposedText && !isResolvedPoint(point)) return;
-    await mutate({ type: "setStageDone", pointId, done });
+    await flushStage();
+    const stage = current.current?.steps.find(({ id }) => id === step);
+    if (!stage?.text.trim()) return;
+    await mutate({ type: "setStageDone", step: stage.id, done });
   };
 
   const exportOutput = async (kind: "review" | "trace") => {
@@ -362,10 +300,6 @@ export function useReviewerWorkflow(
     await flush();
     await mutate({ type: "configureAssessment", dimensions });
   };
-  const point: ReviewPoint | undefined = workflow?.steps
-    .flatMap((step) => step.points)
-    .find((point) => point.id === draft.pointId);
-
   useEffect(() => {
     setPaperSelection(null);
     setPreviewKey(undefined);
@@ -417,7 +351,7 @@ export function useReviewerWorkflow(
     [],
   );
   // Keep a human action's save and decision together. Otherwise a fast next
-  // navigation could change the selected point while resolution awaits a save.
+  // navigation could change the stage while a status change awaits a save.
   const perform = <T>(operation: () => Promise<T>): Promise<T> => {
     if (closing.current || !mounted.current)
       return Promise.reject(new Error("The review round is switching."));
@@ -432,7 +366,6 @@ export function useReviewerWorkflow(
 
   return {
     workflow,
-    point,
     draft,
     documentKey,
     error,
@@ -470,8 +403,6 @@ export function useReviewerWorkflow(
     reload,
     navigate: (...args: Parameters<typeof navigate>) =>
       perform(() => navigate(...args)),
-    resolve: (...args: Parameters<typeof resolve>) =>
-      perform(() => resolve(...args)),
     setStageDone: (done: boolean) =>
       perform(() => setStageDone(workflow?.viewingStep, done)),
     flush,
@@ -479,7 +410,7 @@ export function useReviewerWorkflow(
       perform(() => exportOutput(...args)),
     configure: (...args: Parameters<typeof configure>) =>
       perform(() => configure(...args)),
-    setPointText: (text: string) =>
+    setStageText: (text: string) =>
       setDraft({
         ...draftRef.current,
         text,

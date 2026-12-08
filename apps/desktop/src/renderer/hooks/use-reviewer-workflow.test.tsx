@@ -12,6 +12,8 @@ import {
   reviewRecordGaps,
   reviewStageStatus,
   updateReviewWorkflow,
+  type ReviewAction,
+  type ReviewStep,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
 import { invoke } from "@/lib/desktop/core";
@@ -30,6 +32,19 @@ let root: Root;
 let controller: ReviewerWorkflowController;
 let saved: ReviewWorkflow;
 
+const savedStage = (step: ReviewStep) =>
+  saved.steps.find(({ id }) => id === step)!;
+
+function applyStageAction(action: ReviewAction) {
+  if (action.type === "view") saved.viewingStep = action.step;
+  if (action.type === "setStageText")
+    Object.assign(savedStage(action.step), { text: action.text, done: false });
+  if (action.type === "setStageDone")
+    savedStage(action.step).done = action.done;
+  saved.revision++;
+  return structuredClone(saved);
+}
+
 function Harness() {
   controller = useReviewerWorkflow("review", "paper.pdf");
   return null;
@@ -47,9 +62,11 @@ beforeEach(async () => {
       ({ id }) => id,
     ),
     viewingStep: "summary",
-    viewingPointId: null,
-    summary: { phase: "writing", view: "writing" },
-    steps: REVIEW_STEPS.map(({ id }) => ({ id, points: [] })),
+    steps: REVIEW_STEPS.filter(({ id }) => isTextStage(id)).map(({ id }) => ({
+      id,
+      text: "",
+      done: false,
+    })),
     dimensions: [],
     assessment: [],
     assessmentDone: false,
@@ -58,14 +75,9 @@ beforeEach(async () => {
   vi.mocked(loadReviewWorkflow).mockImplementation(async () =>
     structuredClone(saved),
   );
-  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
-    if (action.type === "view") {
-      saved.viewingStep = action.step;
-      saved.viewingPointId = null;
-    }
-    saved.revision++;
-    return structuredClone(saved);
-  });
+  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) =>
+    applyStageAction(action),
+  );
   vi.mocked(invoke).mockResolvedValue(null);
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Harness />));
@@ -75,7 +87,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("saves typing that continues during the first write into the same new point", async () => {
+it("saves typing that continues during the first write into the same stage", async () => {
   const documentKey = controller.documentKey;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -84,120 +96,47 @@ it("saves typing that continues during the first write into the same new point",
   vi.mocked(updateReviewWorkflow).mockImplementation(
     async (revision, action) => {
       expect(revision).toBe(saved.revision);
-      if (action.type === "addPoint") {
-        await gate;
-        saved.steps
-          .find((step) => step.id === "summary")!
-          .points.push({
-            id: "point-1",
-            revision: 0,
-            done: false,
-            originalText: action.text,
-            submittedText: null,
-            proposedBy: "human",
-            status: "drafting",
-            aiResponse: "",
-            proposedText: null,
-            finalText: null,
-            discussion: [],
-            discussionDraft: "",
-          });
-        saved.viewingPointId = "point-1";
-      } else if (action.type === "editPoint") {
-        expect(action.pointId).toBe("point-1");
-        saved.steps.find(
-          (step) => step.id === "summary",
-        )!.points[0].originalText = action.text;
-      }
-      saved.revision++;
-      return structuredClone(saved);
+      expect(action).toMatchObject({ type: "setStageText", step: "summary" });
+      await gate;
+      return applyStageAction(action);
     },
   );
-  act(() => controller.setPointText("First words"));
+  act(() => controller.setStageText("First words"));
   let saving!: Promise<void>;
   await act(async () => {
     saving = controller.flush();
     await Promise.resolve();
   });
-  act(() => controller.setPointText("First words, completed while saving."));
+  act(() => controller.setStageText("First words, completed while saving."));
   await act(async () => {
     release();
     await saving;
   });
-  expect(
-    saved.steps.find((step) => step.id === "summary")!.points,
-  ).toHaveLength(1);
-  expect(
-    saved.steps.find((step) => step.id === "summary")!.points[0].originalText,
-  ).toBe("First words, completed while saving.");
+  expect(savedStage("summary").text).toBe(
+    "First words, completed while saving.",
+  );
   expect(controller.draft.dirty).toBe(false);
-  expect(controller.draft.pointId).toBe("point-1");
   expect(controller.documentKey).toBe(documentKey);
   expect(updateReviewWorkflow).toHaveBeenCalledTimes(2);
 });
 
-it("reopens an accepted point when the reviewer edits its wording", async () => {
-  const point = {
-    id: "point-1",
-    revision: 1,
+it("returns a completed stage to in progress when its text changes", async () => {
+  Object.assign(savedStage("summary"), {
+    text: "Original wording",
     done: true,
-    originalText: "Human original",
-    submittedText: "Human original",
-    proposedBy: "human" as const,
-    status: "accepted" as const,
-    aiResponse: "Suggestion",
-    proposedText: "Pending proposal",
-    finalText: "Accepted wording",
-    discussion: [],
-    discussionDraft: "",
-  };
-  saved.steps.find((step) => step.id === "summary")!.points.push(point);
-  saved.viewingPointId = point.id;
+  });
   await act(async () => {
     await controller.reload();
   });
   expect(reviewStageStatus(saved, "summary")).toBe("done");
   expect(reviewStageStatus(saved, "strongPoints")).toBe("empty");
-  vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
-    if (action.type === "editPoint")
-      Object.assign(point, {
-        done: false,
-        originalText: action.text,
-        finalText: null,
-        proposedText: null,
-        status: "drafting",
-      });
-    saved.revision++;
-    return structuredClone(saved);
-  });
   await act(async () => {
-    controller.setPointText("Accepted wording with my addition");
+    controller.setStageText("Revised wording");
     await controller.flush();
   });
-  expect(controller.draft.text).toBe("Accepted wording with my addition");
-  expect(controller.point?.status).toBe("drafting");
+  expect(savedStage("summary").text).toBe("Revised wording");
   expect(reviewStageStatus(saved, "summary")).toBe("inProgress");
-  expect(controller.point).toMatchObject({
-    originalText: "Accepted wording with my addition",
-    proposedText: null,
-    finalText: null,
-  });
 });
-
-const summaryDraft = {
-  id: "summary-1",
-  revision: 0,
-  done: false,
-  originalText: "A draft.",
-  submittedText: null,
-  proposedBy: "human" as const,
-  status: "drafting" as const,
-  aiResponse: "",
-  proposedText: null,
-  finalText: null,
-  discussion: [],
-  discussionDraft: "",
-};
 
 it("derives record status from text and scores without requiring Done", () => {
   saved.dimensions = [
@@ -215,9 +154,7 @@ it("derives record status from text and scores without requiring Done", () => {
   ).toBe(true);
   const draft = { step: "summary", dirty: true, text: "A" } as const;
   expect(reviewStageStatus(saved, "review", draft)).toBe("partial");
-  saved.steps
-    .find((step) => step.id === "summary")!
-    .points.push({ ...summaryDraft });
+  savedStage("summary").text = "A draft.";
   saved.emptyTextSteps = saved.emptyTextSteps.filter((id) => id !== "summary");
   expect(reviewStageStatus(saved, "summary")).toBe("inProgress");
   expect(
@@ -231,22 +168,12 @@ it("derives record status from text and scores without requiring Done", () => {
     "Feedback",
     "Overall score",
   ]);
-  saved.steps.find((step) => step.id === "summary")!.points[0].done = true;
+  savedStage("summary").done = true;
   expect(reviewStageStatus(saved, "summary")).toBe("done");
   expect(statuses()).toEqual(["partial", "partial"]);
-  saved.steps.find((step) => step.id === "summary")!.points[0].done = false;
-  for (const step of saved.steps.filter(
-    ({ id }) => isTextStage(id) && id !== "summary",
-  ))
-    step.points.push({
-      ...summaryDraft,
-      id: step.id,
-      proposedText: "Suggestion",
-    });
-  saved.steps.find((step) => step.id === "feedback")!.points[0].proposedText =
-    null;
-  saved.steps.find((step) => step.id === "feedback")!.points[0].originalText =
-    "  \n";
+  savedStage("summary").done = false;
+  for (const stage of saved.steps) stage.text = "A draft.";
+  savedStage("feedback").text = "  \n";
   saved.emptyTextSteps = ["feedback"];
   saved.assessment = [
     { dimensionId: "overall", value: null, rationale: "Note" },
@@ -254,16 +181,14 @@ it("derives record status from text and scores without requiring Done", () => {
   expect(reviewRecordGaps(saved)).toEqual(["Feedback", "Overall score"]);
   saved.assessment[0].value = 0;
   expect(reviewRecordGaps(saved)).toEqual(["Feedback"]);
-  saved.steps.find((step) => step.id === "feedback")!.points[0].originalText =
-    "Feedback text.";
+  savedStage("feedback").text = "Feedback text.";
   saved.emptyTextSteps = [];
   expect(statuses()).toEqual(["complete", "complete"]);
   expect(reviewRecordGaps(saved)).toEqual([]);
   expect(reviewStageStatus(saved, "trace", { ...draft, text: "" })).toBe(
     "locked",
   );
-  saved.steps.find((step) => step.id === "summary")!.points[0].status =
-    "discarded";
+  savedStage("summary").text = "";
   expect(statuses()).toEqual(["locked", "locked"]);
   expect(reviewStageStatus(saved, "freeDiscussion")).toBe("empty");
   expect(
@@ -272,7 +197,7 @@ it("derives record status from text and scores without requiring Done", () => {
 });
 
 it("shows assessment edits immediately and saves them before marking it done", async () => {
-  saved.steps.find((step) => step.id === "summary")!.points.push(summaryDraft);
+  savedStage("summary").text = "A draft.";
   saved.viewingStep = "assessment";
   saved.dimensions = [
     { id: "overall", label: "Overall", min: 1, max: 10, step: 1 },
@@ -330,7 +255,7 @@ it("shows assessment edits immediately and saves them before marking it done", a
 });
 
 it("preserves unsaved text when a stale write refreshes the authoritative workflow", async () => {
-  act(() => controller.setPointText("My pending summary"));
+  act(() => controller.setStageText("My pending summary"));
   vi.mocked(updateReviewWorkflow).mockRejectedValue(
     new Error("The review changed; reload it before saving your changes"),
   );
@@ -358,57 +283,23 @@ it("reloads workflow progress after a failed round switch", async () => {
   );
 });
 
-it("finishes a resolution before a rapidly requested navigation changes the selected point", async () => {
-  saved.viewingPointId = "point-1";
-  saved.steps
-    .find((step) => step.id === "summary")!
-    .points.push({
-      id: "point-1",
-      revision: 0,
-      done: false,
-      originalText: "Original",
-      submittedText: "Original",
-      proposedBy: "human",
-      status: "keptOriginal",
-      aiResponse: "",
-      proposedText: null,
-      finalText: "Original",
-      discussion: [],
-      discussionDraft: "",
-    });
-  await act(async () => {
-    await controller.reload();
-  });
+it("saves the draft and Done before navigating to another stage", async () => {
   const ordered: string[] = [];
   vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
     ordered.push(action.type);
-    const point = saved.steps.find((step) => step.id === "summary")!.points[0];
-    if (action.type === "editPoint") {
-      point.originalText = action.text;
-      point.finalText = null;
-      point.status = "drafting";
-    }
-    if (action.type === "resolvePoint") {
-      point.status = action.resolution;
-      point.finalText = point.originalText;
-    }
-    if (action.type === "view") {
-      saved.viewingStep = action.step;
-      saved.viewingPointId = null;
-    }
-    saved.revision++;
-    return structuredClone(saved);
+    return applyStageAction(action);
   });
-  act(() => controller.setPointText("Revised original"));
+  act(() => controller.setStageText("Revised summary"));
   await act(async () => {
-    const resolving = controller.resolve("keptOriginal");
+    const completing = controller.setStageDone(true);
     const navigating = controller.navigate("strongPoints");
-    await Promise.all([resolving, navigating]);
+    await Promise.all([completing, navigating]);
   });
-  expect(ordered).toEqual(["editPoint", "submitPoint", "resolvePoint", "view"]);
-  expect(
-    saved.steps.find((step) => step.id === "summary")!.points[0].finalText,
-  ).toBe("Revised original");
+  expect(ordered).toEqual(["setStageText", "setStageDone", "view"]);
+  expect(savedStage("summary")).toMatchObject({
+    text: "Revised summary",
+    done: true,
+  });
   expect(controller.workflow?.viewingStep).toBe("strongPoints");
 });
 
@@ -455,7 +346,7 @@ it("puts pinned paper passages in a text-stage chat draft", async () => {
 
 it("keeps stage chat drafts separate without replacing the editor for the same stage", async () => {
   const { getState } = useAgentChatStore;
-  saved.steps.find(({ id }) => id === "summary")!.points.push(summaryDraft);
+  savedStage("summary").text = "A draft.";
   getState().restoreProjectTabs("/round/project");
   try {
     await act(async () => controller.navigate("summary"));

@@ -1,18 +1,17 @@
-//! Durable, human-led review decisions. Provider responses propose text; only
-//! explicit human resolutions select the material used in the final review.
-use crate::host::ServiceContext;
+//! Review navigation, completion and assessment metadata, with stage text in the round project.
+use crate::{
+    host::ServiceContext, project_files::replace_file, project_storage::reviewer_agent_project_path,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
 
-mod documents;
 mod guidance;
 pub(crate) mod project_mirror;
 mod trace;
 
 const VERSION: u32 = 1;
 const MAX_TEXT: usize = 200_000;
-const MAX_POINTS: usize = 200;
 static WORKFLOW_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,27 +46,24 @@ impl Step {
         &guidance::stage(self).review_heading
     }
 
+    fn file(self) -> Option<&'static str> {
+        match self {
+            Self::Summary => Some("summary.md"),
+            Self::StrongPoints => Some("strong-points.md"),
+            Self::WeakPoints => Some("weak-points.md"),
+            Self::Questions => Some("questions.md"),
+            Self::Feedback => Some("feedback.md"),
+            Self::OtherComments => Some("other-comments.md"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_text(self) -> bool {
-        matches!(
-            self,
-            Self::Summary
-                | Self::StrongPoints
-                | Self::WeakPoints
-                | Self::Questions
-                | Self::Feedback
-                | Self::OtherComments
-        )
+        self.file().is_some()
     }
 
     fn starts_unlocked(self) -> bool {
         matches!(self, Self::Summary | Self::FreeDiscussion)
-    }
-
-    fn had_separate_points(self) -> bool {
-        matches!(
-            self,
-            Self::StrongPoints | Self::WeakPoints | Self::Questions
-        )
     }
 }
 
@@ -75,137 +71,20 @@ impl Step {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Speaker {
     Human,
-    Assistant,
-    System,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Status {
-    Drafting,
-    AiResponded,
-    Discussing,
-    Accepted,
-    KeptOriginal,
-    AutoApproved,
-    AiProposed,
-    Skipped,
-    Discarded,
-}
-
-impl Status {
-    pub(crate) fn resolved(self) -> bool {
-        matches!(
-            self,
-            Self::Accepted
-                | Self::KeptOriginal
-                | Self::AutoApproved
-                | Self::Skipped
-                | Self::Discarded
-        )
-    }
-    fn listed(self) -> bool {
-        !matches!(self, Self::Skipped | Self::Discarded)
-    }
-
-    fn included(self) -> bool {
-        matches!(
-            self,
-            Self::Accepted | Self::KeptOriginal | Self::AutoApproved
-        )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Message {
-    pub id: String,
-    pub at: String,
-    pub role: Speaker,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Point {
-    pub id: String,
-    pub revision: u64,
-    pub done: bool,
-    pub original_text: String,
-    #[serde(default)]
-    pub submitted_text: Option<String>,
-    pub proposed_by: Speaker,
-    pub status: Status,
-    pub ai_response: String,
-    pub proposed_text: Option<String>,
-    pub final_text: Option<String>,
-    pub discussion: Vec<Message>,
-    #[serde(default)]
-    pub discussion_draft: String,
-}
-
-impl Point {
-    fn reviewer_text(&self) -> Option<&str> {
-        let original = (self.proposed_by == Speaker::Human).then_some(self.original_text.as_str());
-        self.status.listed().then(|| self.final_text.as_deref().or(original)).flatten().filter(|text| !text.trim().is_empty())
-    }
-
-    fn checked_by_assistant(&self) -> bool {
-        !self.ai_response.is_empty()
-            || self
-                .discussion
-                .iter()
-                .any(|message| message.role == Speaker::Assistant)
-    }
-
-    // Older workflows stored the initial human text outside discussion. Preserve
-    // it before editing so the shared transcript never rewrites past messages.
-    fn preserve_legacy_submission(&mut self) {
-        if self.submitted_text.is_some()
-            || self.proposed_by != Speaker::Human
-            || (self.ai_response.is_empty()
-                && !self.status.included()
-                && !self
-                    .discussion
-                    .iter()
-                    .any(|message| message.role == Speaker::Assistant))
-        {
-            return;
-        }
-        let value = self.original_text.clone();
-        self.discussion.insert(
-            0,
-            Message {
-                id: uuid::Uuid::new_v4().to_string(),
-                at: self
-                    .discussion
-                    .first()
-                    .map(|message| message.at.clone())
-                    .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
-                role: Speaker::Human,
-                text: value.clone(),
-            },
-        );
-        self.submitted_text = Some(value);
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StepData {
     pub id: Step,
-    pub points: Vec<Point>,
+    pub done: bool,
+    #[serde(skip)]
+    pub text: String,
 }
 
 impl StepData {
-    fn reviewer_text(&self) -> impl Iterator<Item = &str> {
-        self.points.iter().filter_map(Point::reviewer_text)
-    }
-
-    fn active_point(&self) -> Option<&Point> {
-        self.points.iter().find(|point| point.status.listed() &&
-            [Some(point.original_text.as_str()), point.proposed_text.as_deref(), point.final_text.as_deref()]
-                .into_iter().flatten().any(|text| !text.trim().is_empty()))
+    fn has_text(&self) -> bool {
+        !self.text.trim().is_empty()
     }
 }
 
@@ -235,30 +114,7 @@ pub(crate) struct Event {
     pub actor: Speaker,
     pub kind: String,
     pub step: Option<Step>,
-    pub point_id: Option<String>,
     pub detail: Value,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum SummaryPhase {
-    Writing,
-    Discussion,
-    Completed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum SummaryView {
-    Writing,
-    Discussion,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SummaryProgress {
-    pub phase: SummaryPhase,
-    pub view: SummaryView,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,24 +123,15 @@ pub(crate) struct Workflow {
     pub version: u32,
     pub review_id: String,
     pub reviewer_project_id: String,
+    #[serde(skip)]
     pub main_pdf: String,
     pub revision: u64,
     pub viewing_step: Step,
-    pub viewing_point_id: Option<String>,
-    pub summary: SummaryProgress,
     pub steps: Vec<StepData>,
     pub dimensions: Vec<Dimension>,
     pub assessment: Vec<Score>,
     pub assessment_done: bool,
     pub events: Vec<Event>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Resolution {
-    Accepted,
-    KeptOriginal,
-    Skipped,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,26 +145,13 @@ pub(crate) enum Action {
     View {
         step: Step,
     },
-    AddPoint {
+    SetStageText {
         step: Step,
         text: String,
     },
-    EditPoint {
-        point_id: String,
-        text: String,
-    },
     SetStageDone {
-        point_id: String,
+        step: Step,
         done: bool,
-    },
-    SubmitPoint {
-        point_id: String,
-    },
-    ResolvePoint {
-        point_id: String,
-        resolution: Resolution,
-        #[serde(default)]
-        final_text: Option<String>,
     },
     ConfigureAssessment {
         dimensions: Vec<Dimension>,
@@ -400,7 +234,20 @@ pub(crate) fn bound_review_files(app: &ServiceContext) -> Result<Vec<String>, St
 }
 
 pub(crate) fn is_stage_file(path: &str) -> bool {
-    Step::ALL.into_iter().filter_map(documents::stage_file).any(|name| name == path)
+    Step::ALL
+        .into_iter()
+        .filter_map(Step::file)
+        .any(|name| name == path)
+}
+
+pub(crate) fn initialize_stage_files(round: &Path) -> Result<(), String> {
+    let project = reviewer_agent_project_path(round);
+    fs::create_dir_all(round).map_err(|e| format!("Cannot create review directory: {e}"))?;
+    fs::create_dir(&project).map_err(|e| format!("Cannot create review project: {e}"))?;
+    for file in Step::ALL.into_iter().filter_map(Step::file) {
+        fs::File::create_new(project.join(file)).map_err(|e| format!("Cannot create {file}: {e}"))?;
+    }
+    Ok(())
 }
 
 fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
@@ -408,43 +255,37 @@ fn load_saved(app: &ServiceContext) -> Result<(PathBuf, Workflow), String> {
     read_saved(path, binding)
 }
 
-pub(crate) fn read_round(root: &std::path::Path) -> Result<Workflow, String> {
+pub(crate) fn read_round(root: &Path) -> Result<Workflow, String> {
     let _guard = WORKFLOW_LOCK.lock().map_err(|_| "HAD workflow lock is poisoned")?;
     let (path, binding) = storage_at(root)?;
     read_saved(path, binding).map(|(_, workflow)| workflow)
 }
 
 fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), String> {
-    documents::recover(&path, &binding)?;
-    let (mut workflow, legacy_navigation) = match fs::read(&path) {
-        Ok(_) => documents::read(&path, &binding)?,
-        Err(e) if e.kind() == ErrorKind::NotFound => (
-            Workflow {
-                version: VERSION,
-                review_id: binding.id.clone(),
-                reviewer_project_id: binding.reviewer_project_id.clone(),
-                main_pdf: binding.main_pdf.clone(),
-                revision: 0,
-                viewing_step: Step::Summary,
-                viewing_point_id: None,
-                summary: SummaryProgress {
-                    phase: SummaryPhase::Writing,
-                    view: SummaryView::Writing,
-                },
-                steps: Step::ALL
-                    .into_iter()
-                    .map(|id| StepData {
-                        id,
-                        points: vec![],
-                    })
-                    .collect(),
-                dimensions: binding.initial_dimensions.clone().unwrap_or_else(default_dimensions),
-                assessment: vec![],
-                assessment_done: false,
-                events: vec![],
-            },
-            false,
-        ),
+    let mut workflow = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Invalid saved HAD workflow: {e}"))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Workflow {
+            version: VERSION,
+            review_id: binding.id.clone(),
+            reviewer_project_id: binding.reviewer_project_id.clone(),
+            main_pdf: String::new(),
+            revision: 0,
+            viewing_step: Step::Summary,
+            steps: Step::ALL
+                .into_iter()
+                .filter(|step| step.is_text())
+                .map(|id| StepData {
+                    id,
+                    done: false,
+                    text: String::new(),
+                })
+                .collect(),
+            dimensions: binding.initial_dimensions.unwrap_or_else(default_dimensions),
+            assessment: vec![],
+            assessment_done: false,
+            events: vec![],
+        },
         Err(e) => return Err(format!("Cannot read HAD workflow: {e}")),
     };
     if workflow.version != VERSION {
@@ -455,19 +296,23 @@ fn read_saved(path: PathBuf, binding: Binding) -> Result<(PathBuf, Workflow), St
     {
         return Err("Saved workflow belongs to a different review".into());
     }
-    let merged = workflow.merge_stage_points();
-    workflow.validate(false)?;
-    if legacy_navigation || merged {
-        save(&path, &workflow)?;
+    workflow.validate()?;
+    workflow.main_pdf = binding.main_pdf;
+    let project = reviewer_agent_project_path(path.parent().ok_or("Missing review directory")?);
+    for stage in &mut workflow.steps {
+        let file = stage.id.file().ok_or("Invalid saved review stage")?;
+        stage.text = match fs::read_to_string(project.join(file)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Cannot read review stage {file}: {e}")),
+        };
     }
     Ok((path, workflow))
 }
 
-fn save(path: &std::path::Path, workflow: &Workflow) -> Result<(), String> {
-    documents::save(path, workflow)?;
-    // The project folder mirrors what was saved, never an unsaved state.
-    let round = path.parent().ok_or("Missing review directory")?;
-    project_mirror::write_stages(&round.join("project"), workflow)
+fn save(path: &Path, workflow: &Workflow) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(workflow).map_err(|e| e.to_string())?;
+    replace_file(path, &bytes)
 }
 
 pub(crate) fn load(app: &ServiceContext) -> Result<Workflow, String> {
@@ -493,35 +338,32 @@ pub(crate) fn update(
     if workflow.revision != expected_revision {
         return Err("The review changed; reload it before saving your changes".into());
     }
-    workflow.apply(action)?;
     workflow.revision = workflow
         .revision
         .checked_add(1)
         .ok_or("Workflow revision overflow")?;
-    workflow.validate(false)?;
-    save(&path, &workflow)?;
+    let text_change = workflow.apply(action)?;
+    if let Some((step, previous)) = text_change {
+        let file = step.file().ok_or("Missing stage filename")?;
+        let project = reviewer_agent_project_path(path.parent().ok_or("Missing review directory")?);
+        let stage_path = project.join(file);
+        replace_file(&stage_path, workflow.step(step)?.text.as_bytes())?;
+        if let Err(error) = save(&path, &workflow) {
+            replace_file(&stage_path, previous.as_bytes())
+                .map_err(|restore| format!("{error}; cannot restore {file}: {restore}"))?;
+            return Err(error);
+        }
+    } else {
+        save(&path, &workflow)?;
+    }
     Ok(workflow)
 }
 
 pub(crate) fn text(value: &str, allow_empty: bool) -> Result<(), String> {
-    text_with_limit(value, allow_empty, MAX_TEXT)
-}
-
-fn stage_text(step: Step, value: &str, allow_empty: bool) -> Result<(), String> {
-    // A merged Markdown list can contain the text of every formerly listed point.
-    let limit = if step.had_separate_points() {
-        (MAX_TEXT * 3 + 3) * MAX_POINTS
-    } else {
-        MAX_TEXT
-    };
-    text_with_limit(value, allow_empty, limit)
-}
-
-fn text_with_limit(value: &str, allow_empty: bool, limit: usize) -> Result<(), String> {
     if !allow_empty && value.trim().is_empty() {
         return Err("Enter some text first".into());
     }
-    if value.len() > limit {
+    if value.len() > MAX_TEXT {
         return Err("Review text is too long".into());
     }
     if value.contains('\0') {
@@ -584,7 +426,7 @@ impl Workflow {
             // Optional stages do not count toward progress.
             self.reachable(step).is_ok() && !guidance::stage(step).optional && match step {
                 Step::Assessment => self.assessment_done,
-                _ => self.step(step).ok().and_then(StepData::active_point).is_some_and(|p| p.done),
+                _ => self.step(step).is_ok_and(|stage| stage.done && stage.has_text()),
             }
         }).count()
     }
@@ -603,45 +445,20 @@ impl Workflow {
             .ok_or_else(|| "Missing review step".into())
     }
 
-    pub(crate) fn find_point(&self, id: &str) -> Result<(Step, &Point), String> {
-        self.steps
-            .iter()
-            .find_map(|s| s.points.iter().find(|p| p.id == id).map(|p| (s.id, p)))
-            .ok_or_else(|| "Review point was not found".into())
-    }
-
-    fn point_mut(&mut self, id: &str) -> Result<&mut Point, String> {
-        let step = self.find_point(id)?.0;
-        self.reachable(step)?;
-        self.step_mut(step)?
-            .points
-            .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or_else(|| "Review point was not found".into())
-    }
-
     pub(crate) fn reachable(&self, step: Step) -> Result<(), String> {
-        if !step.starts_unlocked() && self.step(Step::Summary)?.reviewer_text().next().is_none() {
+        if !step.starts_unlocked() && !self.step(Step::Summary)?.has_text() {
             return Err("Start Summary first".into());
         }
         Ok(())
     }
 
-    fn event(
-        &mut self,
-        actor: Speaker,
-        kind: &str,
-        step: Option<Step>,
-        point_id: Option<String>,
-        detail: Value,
-    ) {
+    fn event(&mut self, actor: Speaker, kind: &str, step: Option<Step>, detail: Value) {
         self.events.push(Event {
             id: uuid::Uuid::new_v4().to_string(),
             at: chrono::Utc::now().to_rfc3339(),
             actor,
             kind: kind.into(),
             step,
-            point_id,
             detail,
         });
     }
@@ -669,152 +486,17 @@ impl Workflow {
         Ok(())
     }
 
-    fn merge_stage_points(&mut self) -> bool {
-        let mut changed = false;
-        for stage in self
+    fn validate(&self) -> Result<(), String> {
+        if !self
             .steps
-            .iter_mut()
-            .filter(|stage| stage.id.had_separate_points())
+            .iter()
+            .map(|stage| stage.id)
+            .eq(Step::ALL.into_iter().filter(|step| step.is_text()))
         {
-            let mut listed = stage
-                .points
-                .iter()
-                .enumerate()
-                .filter(|(_, point)| point.status.listed());
-            let Some((first, _)) = listed.next() else {
-                continue;
-            };
-            if listed.next().is_some() {
-                let mut merged = stage.points.remove(first);
-                let mut wording = Vec::new();
-                let mut done = true;
-                let mut include = |point: &Point| {
-                    let value = point.final_text.as_deref().unwrap_or_else(|| {
-                        if point.proposed_by == Speaker::Assistant {
-                            point
-                                .proposed_text
-                                .as_deref()
-                                .unwrap_or(&point.original_text)
-                        } else {
-                            &point.original_text
-                        }
-                    });
-                    wording.push(format!("- {}", value.replace('\n', "\n  ")));
-                    done &= point.status.resolved();
-                };
-                include(&merged);
-                merged.preserve_legacy_submission();
-                stage.points.retain_mut(|point| {
-                    if !point.status.listed() {
-                        return true;
-                    }
-                    include(point);
-                    point.preserve_legacy_submission();
-                    if merged.submitted_text.is_none() {
-                        merged.submitted_text = point.submitted_text.take();
-                    }
-                    merged.discussion.append(&mut point.discussion);
-                    false
-                });
-                merged.original_text = wording.join("\n");
-                merged.proposed_by = Speaker::Human;
-                merged.proposed_text = None;
-                merged.ai_response.clear();
-                merged.done = false;
-                merged.final_text = done.then(|| merged.original_text.clone());
-                merged.status = if done {
-                    Status::KeptOriginal
-                } else {
-                    Status::Drafting
-                };
-                if self.viewing_step == stage.id {
-                    self.viewing_point_id = Some(merged.id.clone());
-                }
-                stage.points.insert(first, merged);
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    fn validate(&self, allow_legacy_points: bool) -> Result<(), String> {
-        let summary = self.step(Step::Summary)?.active_point();
-        if (self.summary.phase == SummaryPhase::Writing
-            && self.summary.view != SummaryView::Writing)
-            || (self.summary.phase != SummaryPhase::Writing
-                && summary
-                    .and_then(|point| point.submitted_text.as_ref())
-                    .is_none())
-            || ((self.summary.phase == SummaryPhase::Completed)
-                != summary.is_some_and(|point| point.done))
-        {
-            return Err("Invalid saved summary progress".into());
-        }
-        if self.steps.iter().map(|s| s.id).collect::<Vec<_>>() != Step::ALL {
             return Err("Invalid saved review steps".into());
         }
         dimensions_valid(&self.dimensions)?;
-        self.scores_valid(&self.assessment)?;
-        let mut unique = HashSet::new();
-        for step in &self.steps {
-            if step.points.len() > MAX_POINTS
-                || (!(allow_legacy_points && step.id.had_separate_points())
-                    && step
-                        .points
-                        .iter()
-                        .filter(|point| point.status.listed())
-                        .count()
-                        > 1)
-                || (!step.id.is_text() && !step.points.is_empty())
-            {
-                return Err("Invalid saved step state".into());
-            }
-            for point in &step.points {
-                uuid::Uuid::parse_str(&point.id).map_err(|_| "Invalid point ID")?;
-                if !unique.insert(&point.id) || point.proposed_by == Speaker::System {
-                    return Err("Invalid saved point identity".into());
-                }
-                stage_text(
-                    step.id,
-                    &point.original_text,
-                    point.proposed_by == Speaker::Assistant,
-                )?;
-                text(&point.ai_response, true)?;
-                text(&point.discussion_draft, true)?;
-                if let Some(value) = &point.submitted_text {
-                    stage_text(step.id, value, false)?;
-                }
-                if let Some(value) = &point.proposed_text {
-                    text(value, false)?;
-                }
-                if let Some(value) = &point.final_text {
-                    stage_text(step.id, value, false)?;
-                }
-                if point.status.included() != point.final_text.is_some()
-                    || (point.done && !point.status.included())
-                {
-                    return Err("Saved point resolution is missing its final text".into());
-                }
-                if matches!(point.status, Status::KeptOriginal | Status::AutoApproved)
-                    && (point.proposed_by != Speaker::Human
-                        || point.final_text.as_deref() != Some(point.original_text.as_str()))
-                {
-                    return Err("Saved original resolution does not preserve the human text".into());
-                }
-                for message in &point.discussion {
-                    stage_text(step.id, &message.text, false)?;
-                    if message.role == Speaker::System {
-                        return Err("Invalid discussion speaker".into());
-                    }
-                }
-            }
-        }
-        if let Some(id) = &self.viewing_point_id {
-            if self.find_point(id)?.0 != self.viewing_step {
-                return Err("Saved view points to a different step".into());
-            }
-        }
-        Ok(())
+        self.scores_valid(&self.assessment)
     }
 
     fn assessment_has_scores(&self) -> bool {
@@ -828,11 +510,7 @@ impl Workflow {
     fn empty_text_steps(&self) -> impl Iterator<Item = Step> + '_ {
         self.steps
             .iter()
-            .filter(|step| {
-                step.id.is_text()
-                    && !guidance::stage(step.id).optional
-                    && step.reviewer_text().next().is_none()
-            })
+            .filter(|step| !guidance::stage(step.id).optional && !step.has_text())
             .map(|step| step.id)
     }
 
@@ -841,12 +519,12 @@ impl Workflow {
             .then(|| "Available when every section has content.".into())
     }
 
-    fn serialized_state(&self) -> Result<Value, String> {
-        serde_json::to_value(self).map_err(|error| error.to_string())
-    }
-
     pub(crate) fn view(&self, round: &Path) -> Result<Value, String> {
-        let mut view = self.serialized_state()?;
+        let mut view = serde_json::to_value(self).map_err(|error| error.to_string())?;
+        view["mainPdf"] = json!(self.main_pdf);
+        for (index, stage) in self.steps.iter().enumerate() {
+            view["steps"][index]["text"] = json!(stage.text);
+        }
         view["emptyTextSteps"] = json!(self.empty_text_steps().collect::<Vec<_>>());
         if matches!(self.viewing_step, Step::Review | Step::Trace) && self.reachable(self.viewing_step).is_ok() {
             view["outputs"] = json!({"review": self.render_review()?, "trace": self.trace_disclosure(round)?});
@@ -854,232 +532,40 @@ impl Workflow {
         Ok(view)
     }
 
-    fn add_point(&mut self, step: Step, value: String) -> Result<(), String> {
-        self.reachable(step)?;
-        if !step.is_text() {
-            return Err("This step does not accept text".into());
-        }
-        let data = self.step(step)?;
-        if data.points.len() >= MAX_POINTS || data.points.iter().any(|point| point.status.listed())
-        {
-            return Err("This step cannot accept another point".into());
-        }
-        text(&value, false)?;
-        let id = uuid::Uuid::new_v4().to_string();
-        self.step_mut(step)?.points.push(Point {
-            id: id.clone(),
-            revision: 0,
-            done: false,
-            original_text: value.clone(),
-            submitted_text: None,
-            proposed_by: Speaker::Human,
-            status: Status::Drafting,
-            ai_response: String::new(),
-            proposed_text: None,
-            final_text: None,
-            discussion: vec![],
-            discussion_draft: String::new(),
-        });
-        self.event(
-            Speaker::Human,
-            "pointAdded",
-            Some(step),
-            Some(id.clone()),
-            json!({"text":value}),
-        );
-        self.viewing_step = step;
-        self.viewing_point_id = Some(id);
-        Ok(())
-    }
-
-    fn view_stage(&mut self, step: Step) {
-        self.viewing_step = step;
-        self.viewing_point_id = self
-            .step(step)
-            .ok()
-            .and_then(StepData::active_point)
-            .map(|point| point.id.clone());
-    }
-
-    fn apply(&mut self, action: Action) -> Result<(), String> {
+    fn apply(&mut self, action: Action) -> Result<Option<(Step, String)>, String> {
         match action {
-            Action::View { step } => self.view_stage(step),
-            Action::AddPoint { step, text } => self.add_point(step, text)?,
-            Action::EditPoint {
-                point_id,
-                text: value,
-            } => {
-                let step = self.find_point(&point_id)?.0;
-                stage_text(step, &value, true)?;
-                let clear = value.trim().is_empty();
-                if step == Step::Summary {
-                    if clear {
-                        self.summary.phase = SummaryPhase::Writing;
-                        self.summary.view = SummaryView::Writing;
-                    } else if self.summary.phase == SummaryPhase::Completed {
-                        self.summary.phase = SummaryPhase::Discussion;
-                    }
+            Action::View { step } => self.viewing_step = step,
+            Action::SetStageText { step, text: value } => {
+                self.reachable(step)?;
+                text(&value, true)?;
+                let stage = self.step_mut(step)?;
+                if value == stage.text {
+                    return Ok(None);
                 }
-                let point = self.point_mut(&point_id)?;
-                point.preserve_legacy_submission();
-                // Editing an AI proposal is a human-authored position from this moment.
-                let previous = point.original_text.clone();
-                point.done = false;
-                point.status = if clear {
-                    Status::Discarded
-                } else {
-                    point.original_text = value.clone();
-                    point.proposed_by = Speaker::Human;
-                    Status::Drafting
-                };
-                point.final_text = None;
-                point.proposed_text = None;
-                point.ai_response.clear();
-                point.revision = point
-                    .revision
-                    .checked_add(1)
-                    .ok_or("Point revision overflow")?;
-                if clear && self.viewing_point_id.as_ref() == Some(&point_id) {
-                    self.viewing_point_id = None;
+                let first = !stage.has_text() && !value.trim().is_empty();
+                stage.done = false;
+                let previous = std::mem::replace(&mut stage.text, value);
+                if first
+                    && !self.events.iter().any(|event| {
+                        event.step == Some(step) && event.kind == "stageFirstDraft"
+                    })
+                {
+                    self.event(Speaker::Human, "stageFirstDraft", Some(step), Value::Null);
                 }
-                self.event(
-                    Speaker::Human,
-                    "pointEdited",
-                    Some(step),
-                    Some(point_id),
-                    json!({"before":previous,"after":value}),
-                );
+                return Ok(Some((step, previous)));
             }
-            Action::SetStageDone { point_id, done } => {
-                let (step, point) = self.find_point(&point_id)?;
-                let resolved = point.status.included();
-                if !point.status.listed() || (!resolved && point.proposed_text.is_some()) {
-                    return Err("Settle the suggested wording first".into());
+            Action::SetStageDone { step, done } => {
+                self.reachable(step)?;
+                let stage = self.step_mut(step)?;
+                if !stage.has_text() {
+                    return Err("Enter some text first".into());
                 }
-                if done && !resolved {
-                    self.apply(Action::SubmitPoint {
-                        point_id: point_id.clone(),
-                    })?;
-                    let point = self.point_mut(&point_id)?;
-                    point.status = Status::KeptOriginal;
-                    point.final_text = Some(point.original_text.clone());
-                    point.revision = point
-                        .revision
-                        .checked_add(1)
-                        .ok_or("Point revision overflow")?;
-                }
-                self.point_mut(&point_id)?.done = done;
-                if step == Step::Summary {
-                    self.summary.phase = if done {
-                        SummaryPhase::Completed
-                    } else {
-                        SummaryPhase::Discussion
-                    };
-                }
+                stage.done = done;
                 self.event(
                     Speaker::Human,
                     "stageDoneChanged",
                     Some(step),
-                    Some(point_id),
                     json!({"done":done}),
-                );
-            }
-            Action::SubmitPoint { point_id } => {
-                let step = self.find_point(&point_id)?.0;
-                if step == Step::Summary {
-                    if self.summary.phase == SummaryPhase::Writing {
-                        self.summary.phase = SummaryPhase::Discussion;
-                    }
-                    self.summary.view = SummaryView::Discussion;
-                }
-                let point = self.point_mut(&point_id)?;
-                if point.proposed_by != Speaker::Human {
-                    return Err("Only a human-authored point can be submitted".into());
-                }
-                stage_text(step, &point.original_text, false)?;
-                point.preserve_legacy_submission();
-                if point.submitted_text.as_deref() == Some(point.original_text.as_str()) {
-                    return Ok(());
-                }
-                let value = point.original_text.clone();
-                point.discussion.push(Message {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    at: chrono::Utc::now().to_rfc3339(),
-                    role: Speaker::Human,
-                    text: value.clone(),
-                });
-                point.submitted_text = Some(value.clone());
-                point.revision = point
-                    .revision
-                    .checked_add(1)
-                    .ok_or("Point revision overflow")?;
-                self.event(
-                    Speaker::Human,
-                    "pointSubmitted",
-                    Some(step),
-                    Some(point_id),
-                    json!({"text":value}),
-                );
-            }
-            Action::ResolvePoint {
-                point_id,
-                resolution,
-                final_text,
-            } => {
-                let (step, point) = self.find_point(&point_id)?;
-                if step == Step::Summary
-                    && (self.summary.phase == SummaryPhase::Writing
-                        || !point.checked_by_assistant())
-                {
-                    return Err("Check your summary before choosing its wording".into());
-                }
-                let point = self.point_mut(&point_id)?;
-                let (status, selected) = match resolution {
-                    Resolution::Accepted => {
-                        let selected = final_text
-                            .or_else(|| point.proposed_text.clone())
-                            .ok_or("There is no proposed text to accept")?;
-                        text(&selected, false)?;
-                        (Status::Accepted, Some(selected))
-                    }
-                    Resolution::KeptOriginal => {
-                        if point.proposed_by != Speaker::Human {
-                            return Err(
-                                "An AI proposal has no human original; accept or skip it".into()
-                            );
-                        }
-                        if final_text.is_some() {
-                            return Err("Keep Original must preserve the original text".into());
-                        }
-                        (Status::KeptOriginal, Some(point.original_text.clone()))
-                    }
-                    Resolution::Skipped => {
-                        if final_text.is_some() {
-                            return Err("Excluded points cannot have final text".into());
-                        }
-                        if step == Step::Summary {
-                            return Err("The summary cannot be skipped".into());
-                        }
-                        (Status::Skipped, None)
-                    }
-                };
-                let before = point.original_text.clone();
-                point.status = status;
-                point.done = false;
-                point.final_text = selected.clone();
-                point.revision = point
-                    .revision
-                    .checked_add(1)
-                    .ok_or("Point revision overflow")?;
-                if status == Status::Skipped && self.viewing_point_id.as_ref() == Some(&point_id) {
-                    self.viewing_point_id = None;
-                }
-                self.event(
-                    Speaker::Human,
-                    "pointResolved",
-                    Some(step),
-                    Some(point_id),
-                    json!({"resolution":status,"finalText":selected,"beforeText":before}),
                 );
             }
             Action::ConfigureAssessment { dimensions } => {
@@ -1115,7 +601,6 @@ impl Workflow {
                     Speaker::Human,
                     "assessmentConfigured",
                     Some(Step::Assessment),
-                    None,
                     json!({"before":previous,"after":self.dimensions}),
                 );
             }
@@ -1128,7 +613,6 @@ impl Workflow {
                     Speaker::Human,
                     "assessmentEntered",
                     Some(Step::Assessment),
-                    None,
                     json!({"scores":self.assessment}),
                 );
             }
@@ -1142,22 +626,21 @@ impl Workflow {
                     Speaker::Human,
                     "stageDoneChanged",
                     Some(Step::Assessment),
-                    None,
                     json!({"done":done}),
                 );
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn render_review(&self) -> Result<String, String> {
         let mut sections = Vec::new();
         for step in Step::ALL.into_iter().filter(|step| step.is_text()) {
-            let content = self.step(step)?.reviewer_text().collect::<Vec<_>>().join("\n\n");
-            if content.is_empty() && guidance::stage(step).optional {
+            let stage = self.step(step)?;
+            if !stage.has_text() && guidance::stage(step).optional {
                 continue;
             }
-            let content = if content.is_empty() { "None provided." } else { &content };
+            let content = if stage.has_text() { &stage.text } else { "None provided." };
             sections.push(format!("## {}\n\n{}", step.label(), content));
         }
         sections.push(self.render_assessment());
@@ -1207,7 +690,7 @@ mod tests {
         let project_id = uuid::Uuid::new_v4().to_string();
         let project = temp.path().join("reviewer");
         let root = project.join("reviews").join(&id);
-        fs::create_dir_all(&root).unwrap();
+        initialize_stage_files(&root).unwrap();
         fs::write(project.join("reviewer.json"), serde_json::to_vec(&json!({
             "version":1,"id":project_id,"currentReviewId":id,"reviewIds":[id],
             "reviewFiles":{"revision":1,"paths":["paper.pdf"]}
@@ -1233,389 +716,14 @@ mod tests {
         *state = update(app, state.revision, action).unwrap();
     }
 
-    fn add(app: &ServiceContext, state: &mut Workflow, step: Step, value: &str) -> String {
-        apply(
-            app,
-            state,
-            Action::AddPoint {
-                step,
-                text: value.into(),
-            },
-        );
-        state.viewing_point_id.clone().unwrap()
-    }
-
-    #[test]
-    fn stage_mirror_follows_saved_wording_and_preserves_round_documents() {
-        let (_temp, app) = fixture();
-        let (path, _) = storage(&app).unwrap();
-        let root = path.parent().unwrap();
-        let mirror = root.join("project");
-        let baseline = tempfile::tempdir().unwrap();
-        let filenames = [
-            "summary.md",
-            "strong-points.md",
-            "weak-points.md",
-            "questions.md",
-            "feedback.md",
-            "other-comments.md",
-        ];
-        let check = |state: &Workflow, summary: &str| {
-            for filename in filenames {
-                let expected = if filename == "summary.md" {
-                    summary
-                } else {
-                    ""
-                };
-                assert_eq!(
-                    fs::read_to_string(mirror.join(filename)).unwrap(),
-                    expected,
-                    "{filename}"
-                );
-            }
-            // The previous save path called documents::save directly. Write the
-            // same snapshot so event timestamps and IDs are identical in both.
-            documents::save(&baseline.path().join("workflow.json"), state).unwrap();
-            for filename in filenames.into_iter().chain(["assessment.json", "workflow.json"]) {
-                assert_eq!(
-                    fs::read(root.join(filename)).unwrap(),
-                    fs::read(baseline.path().join(filename)).unwrap(),
-                    "{filename}"
-                );
-            }
-        };
-
-        let mut state = load(&app).unwrap();
-        check(&state, "");
-        let point_id = add(&app, &mut state, Step::Summary, "First draft.");
-        check(&state, "First draft.");
-        let edited = "Edited draft.\n\nSecond paragraph.";
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: point_id.clone(),
-                text: edited.into(),
-            },
-        );
-        let point = state.find_point(&point_id).unwrap().1;
-        assert_eq!(point.status, Status::Drafting);
-        assert!(point.submitted_text.is_none());
-        check(&state, edited);
-
-        apply(
-            &app,
-            &mut state,
-            Action::SubmitPoint {
-                point_id: point_id.clone(),
-            },
-        );
-        save_reviewed_point(&app, &mut state, &point_id, "Clarify the contribution.", Some("Proposed wording."));
-        check(&state, edited);
-        apply(
-            &app,
-            &mut state,
-            Action::ResolvePoint {
-                point_id,
-                resolution: Resolution::Accepted,
-                final_text: Some("Accepted wording.".into()),
-            },
-        );
-        check(&state, "Accepted wording.");
-    }
-
-    fn keep(app: &ServiceContext, state: &mut Workflow, id: &str) {
-        apply(
-            app,
-            state,
-            Action::SetStageDone {
-                point_id: id.into(),
-                done: true,
-            },
-        );
-    }
-
-    #[test]
-    fn strong_points_accepts_only_one_listed_point() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let summary = add(&app, &mut state, Step::Summary, "Summary.");
-        keep(&app, &mut state, &summary);
-        let first = add(&app, &mut state, Step::StrongPoints, "First strength.");
-        assert!(update(
-            &app,
-            state.revision,
-            Action::AddPoint {
-                step: Step::StrongPoints,
-                text: "Second strength.".into()
-            },
-        )
-        .unwrap_err()
-        .contains("cannot accept another point"));
-        let loaded = load(&app).unwrap();
-        assert_eq!(loaded.step(Step::StrongPoints).unwrap().points.len(), 1);
-        assert_eq!(loaded.viewing_point_id.as_deref(), Some(first.as_str()));
-    }
-
-    #[test]
-    fn summary_unlocks_later_stages_while_in_progress_and_done() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        assert_eq!(state.summary.phase, SummaryPhase::Writing);
-        for step in Step::ALL.into_iter().filter(|step| !step.starts_unlocked()) {
-            assert_eq!(state.reachable(step).unwrap_err(), "Start Summary first");
-            apply(&app, &mut state, Action::View { step });
-            assert_eq!(load(&app).unwrap().viewing_step, step);
-            assert_eq!(state.viewing_point_id, None);
-            assert!(update(
-                &app,
-                state.revision,
-                Action::AddPoint {
-                    step,
-                    text: "Locked".into()
-                }
-            )
-            .is_err());
-        }
-        let id = add(&app, &mut state, Step::Summary, "Human summary.");
-        for step in Step::ALL {
-            assert!(state.reachable(step).is_ok());
-        }
-        assert_eq!(state.done_count(), 0);
-        assert_eq!(state.summary.phase, SummaryPhase::Writing);
-        apply(
-            &app,
-            &mut state,
-            Action::SubmitPoint {
-                point_id: id.clone(),
-            },
-        );
-        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        assert!(update(
-            &app,
-            state.revision,
-            Action::ResolvePoint {
-                point_id: id.clone(),
-                resolution: Resolution::KeptOriginal,
-                final_text: None,
-            }
-        )
-        .is_err());
-        save_reviewed_point(&app, &mut state, &id, "Clarify the contribution.", Some("Refined summary."));
-        apply(
-            &app,
-            &mut state,
-            Action::ResolvePoint {
-                point_id: id.clone(),
-                resolution: Resolution::Accepted,
-                final_text: None,
-            },
-        );
-        assert!(!state.find_point(&id).unwrap().1.done);
-        apply(
-            &app,
-            &mut state,
-            Action::SetStageDone {
-                point_id: id.clone(),
-                done: true,
-            },
-        );
-        for step in Step::ALL {
-            assert!(state.reachable(step).is_ok());
-        }
-        assert_eq!(state.done_count(), 1);
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        assert_eq!(state.viewing_step, Step::Summary);
-        assert_eq!(state.viewing_point_id.as_deref(), Some(id.as_str()));
-        state = load(&app).unwrap();
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        assert_eq!(state.summary.view, SummaryView::Discussion);
-        assert_eq!(
-            state.find_point(&id).unwrap().1.final_text.as_deref(),
-            Some("Refined summary.")
-        );
-        let (path, _) = storage(&app).unwrap();
-        let disk: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(disk["summary"]["phase"], "completed");
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id.clone(),
-                text: "A later correction.".into(),
-            },
-        );
-        assert_eq!(state.summary.phase, SummaryPhase::Discussion);
-        assert!(state.missing().is_some());
-        state = load(&app).unwrap();
-        apply(
-            &app,
-            &mut state,
-            Action::View {
-                step: Step::WeakPoints,
-            },
-        );
-        assert_eq!(state.viewing_step, Step::WeakPoints);
-        keep(&app, &mut state, &id);
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-        assert_eq!(state.viewing_step, Step::WeakPoints);
-    }
-
-    #[test]
-    fn summary_can_be_marked_done_without_assistance_reopened_and_cleared() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let id = add(&app, &mut state, Step::Summary, "Human summary.");
-        let mark = |done| Action::SetStageDone {
-            point_id: id.clone(),
-            done,
-        };
-        apply(&app, &mut state, mark(true));
-        let done = load(&app).unwrap();
-        let point = done.find_point(&id).unwrap().1;
-        assert!(point.done);
-        assert!(!point.checked_by_assistant());
-        apply(&app, &mut state, mark(false));
-        let point = state.find_point(&id).unwrap().1;
-        assert!(!point.done);
-        assert_eq!(point.final_text.as_deref(), Some("Human summary."));
-        apply(&app, &mut state, mark(true));
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id.clone(),
-                text: String::new(),
-            },
-        );
-        assert_eq!(state.summary.phase, SummaryPhase::Writing);
-        assert_eq!(state.viewing_point_id, None);
-        let point = state.find_point(&id).unwrap().1;
-        assert!(!point.done);
-        assert_eq!(point.status, Status::Discarded);
-        let replacement = add(&app, &mut state, Step::Summary, "Replacement.");
-        apply(
-            &app,
-            &mut state,
-            Action::SetStageDone {
-                point_id: replacement,
-                done: true,
-            },
-        );
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
-    }
-
-    #[test]
-    fn explicit_submission_preserves_history_and_deduplicates_retries() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let id = add(&app, &mut state, Step::Summary, "Unsent draft.");
-        assert!(state.find_point(&id).unwrap().1.discussion.is_empty());
-        assert!(state.find_point(&id).unwrap().1.submitted_text.is_none());
-        apply(
-            &app,
-            &mut state,
-            Action::SubmitPoint {
-                point_id: id.clone(),
-            },
-        );
-        let revision = state.find_point(&id).unwrap().1.revision;
-        apply(
-            &app,
-            &mut state,
-            Action::SubmitPoint {
-                point_id: id.clone(),
-            },
-        );
-        assert_eq!(state.find_point(&id).unwrap().1.revision, revision);
-        assert_eq!(state.find_point(&id).unwrap().1.discussion.len(), 1);
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id.clone(),
-                text: "Revised position.".into(),
-            },
-        );
-        let point = state.find_point(&id).unwrap().1;
-        assert_eq!(point.submitted_text.as_deref(), Some("Unsent draft."));
-        assert_eq!(point.discussion[0].text, "Unsent draft.");
-        apply(
-            &app,
-            &mut state,
-            Action::SubmitPoint {
-                point_id: id.clone(),
-            },
-        );
-        let reopened = load(&app).unwrap();
-        let point = reopened.find_point(&id).unwrap().1;
-        assert_eq!(point.submitted_text.as_deref(), Some("Revised position."));
-        assert_eq!(
-            point
-                .discussion
-                .iter()
-                .map(|message| message.text.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Unsent draft.", "Revised position."]
-        );
-    }
-
-    #[test]
-    fn editing_legacy_point_preserves_its_initial_human_message() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let id = add(&app, &mut state, Step::Summary, "Legacy original.");
-        save_reviewed_point(&app, &mut state, &id, "A qualification.", Some("Qualified text."));
-        let (path, _) = storage(&app).unwrap();
-        let mut json: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        json["steps"].as_array_mut().unwrap().iter_mut().find(|step| step["id"] == "summary").unwrap()["points"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("submittedText");
-        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
-        state = load(&app).unwrap();
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id.clone(),
-                text: "New draft.".into(),
-            },
-        );
-        let point = state.find_point(&id).unwrap().1;
-        assert_eq!(point.submitted_text.as_deref(), Some("Legacy original."));
-        assert_eq!(point.discussion[0].role, Speaker::Human);
-        assert_eq!(point.discussion[0].text, "Legacy original.");
-        assert_eq!(point.discussion[1].text, "A qualification.");
-        assert_eq!(point.discussion.len(), 2);
-    }
-
-    // Seed the retained proposal state independently of the chat runtime.
-    fn save_reviewed_point(
-        app: &ServiceContext,
-        state: &mut Workflow,
-        id: &str,
-        response: &str,
-        proposed: Option<&str>,
-    ) {
-        let point = state.point_mut(id).unwrap();
-        point.ai_response = response.into();
-        point.proposed_text = proposed.map(str::to_owned);
-        point.status = Status::AiResponded;
-        point.discussion.push(Message {
-            id: uuid::Uuid::new_v4().to_string(),
-            at: chrono::Utc::now().to_rfc3339(),
-            role: Speaker::Assistant,
-            text: response.into(),
-        });
-        save(&storage(app).unwrap().0, state).unwrap();
+    fn set_text(app: &ServiceContext, state: &mut Workflow, step: Step, value: &str) {
+        apply(app, state, Action::SetStageText { step, text: value.into() });
     }
 
     fn assessment_stage(app: &ServiceContext) -> Workflow {
         let mut state = load(app).unwrap();
-        let id = add(app, &mut state, Step::Summary, "Original human summary.");
-        keep(app, &mut state, &id);
+        set_text(app, &mut state, Step::Summary, "Original human summary.");
+        apply(app, &mut state, Action::SetStageDone { step: Step::Summary, done: true });
         apply(
             app,
             &mut state,
@@ -1677,51 +785,74 @@ mod tests {
     }
 
     #[test]
-    fn legacy_navigation_keeps_selected_stage_and_ignores_skipped_flags() {
+    fn stage_file_is_the_only_saved_wording() {
+        let (_temp, app) = fixture();
+        let round = app.data_dir.parent().unwrap();
+        let project = round.join("project");
+        let mut state = load(&app).unwrap();
+        for file in Step::ALL.into_iter().filter_map(Step::file) {
+            assert_eq!(fs::read(project.join(file)).unwrap(), b"");
+            assert!(!round.join(file).exists());
+        }
+        fs::remove_file(project.join("summary.md")).unwrap();
+        assert!(load(&app).unwrap().step(Step::Summary).unwrap().text.is_empty());
+        let wording = "## A title 🌊\n\n<!-- a note -->\n";
+        set_text(&app, &mut state, Step::Summary, wording);
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), wording);
+        let metadata = fs::read_to_string(round.join("workflow.json")).unwrap();
+        let value: Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(value["steps"][0], json!({"id":"summary","done":false}));
+        assert!(!metadata.contains("A title"));
+        assert!(!round.join("assessment.json").exists());
+        assert!(!round.join(".workflow-write.json").exists());
+        let output = load(&app).unwrap().view(round).unwrap();
+        assert_eq!(output["steps"][0], json!({"id":"summary","text":wording,"done":false}));
+
+        let accepted = "New wording from the project file.";
+        fs::write(project.join("summary.md"), accepted).unwrap();
+        apply(&app, &mut state, Action::View { step: Step::Review });
+        assert!(state.render_review().unwrap().contains(accepted));
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), accepted);
+        let entries = |dir: &Path| {
+            fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        println!("reviews/<round> entries: {:?}", entries(round));
+        println!("reviews/<round>/project entries: {:?}", entries(&project));
+    }
+
+    #[test]
+    fn drafts_record_one_human_event_and_edits_reopen_done_stages() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        let id = add(&app, &mut state, Step::Summary, "Checked summary.");
-        keep(&app, &mut state, &id);
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id,
-                text: "Open again.".into(),
-            },
-        );
-        apply(
-            &app,
-            &mut state,
-            Action::View {
-                step: Step::WeakPoints,
-            },
-        );
-
-        let (path, _) = storage(&app).unwrap();
-        let mut disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        disk["currentStep"] = json!("weakPoints");
-        for step in disk["steps"].as_array_mut().unwrap() {
-            step["skipped"] = json!(step["id"] == "strongPoints");
-        }
-        fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
-
-        let restored = load(&app).unwrap();
-        assert_eq!(restored.summary.phase, SummaryPhase::Discussion);
-        assert_eq!(restored.viewing_step, Step::WeakPoints);
-        assert!(restored.step(Step::StrongPoints).unwrap().points.is_empty());
-        assert_eq!(restored.revision, state.revision);
-        let rewritten: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert!(rewritten.get("currentStep").is_none());
-        assert!(rewritten["steps"].as_array().unwrap().iter().find(|step| step["id"] == "strongPoints").unwrap().get("skipped").is_none());
+        let done = Action::SetStageDone { step: Step::Summary, done: true };
+        assert!(update(&app, state.revision, done.clone()).is_err());
+        set_text(&app, &mut state, Step::Summary, " \n");
+        assert!(state.events.is_empty());
+        set_text(&app, &mut state, Step::Summary, "Draft.");
+        apply(&app, &mut state, done);
+        assert!(load(&app).unwrap().step(Step::Summary).unwrap().done);
+        set_text(&app, &mut state, Step::Summary, "Changed draft.");
+        assert!(!state.step(Step::Summary).unwrap().done);
+        set_text(&app, &mut state, Step::Summary, "");
+        set_text(&app, &mut state, Step::Summary, "Redrafted.");
+        let events: Vec<_> = state.events.iter().filter(|event| event.kind == "stageFirstDraft").collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].actor, Speaker::Human);
+        assert_eq!(events[0].step, Some(Step::Summary));
+        assert!(events[0].detail.is_null());
+        let trace = state.trace_disclosure(app.data_dir.parent().unwrap()).unwrap();
+        assert_eq!(json!(trace)["stages"][0]["first"], "Reviewer");
     }
 
     #[test]
     fn clearing_summary_locks_records_and_later_stages_without_discarding_work() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        let summary = add(&app, &mut state, Step::Summary, "A draft.");
-        let strength = add(&app, &mut state, Step::StrongPoints, "A useful result.");
+        set_text(&app, &mut state, Step::Summary, "A draft.");
+        set_text(&app, &mut state, Step::StrongPoints, "A useful result.");
         let records = [Step::Review, Step::Trace];
         for step in records {
             apply(&app, &mut state, Action::View { step });
@@ -1729,23 +860,19 @@ mod tests {
             assert!(open["outputs"].is_object());
             assert!(open.get("reviewDone").is_none());
         }
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint { point_id: summary, text: String::new() },
-        );
+        set_text(&app, &mut state, Step::Summary, "");
         for step in Step::ALL.into_iter().filter(|step| !step.starts_unlocked()).chain(records) {
             apply(&app, &mut state, Action::View { step });
             assert_eq!(state.viewing_step, step);
             assert_eq!(state.reachable(step).unwrap_err(), "Start Summary first");
             assert!(state.view(app.data_dir.parent().unwrap()).unwrap().get("outputs").is_none());
         }
-        assert!(update(&app, state.revision, Action::EditPoint {
-            point_id: strength.clone(),
+        assert!(update(&app, state.revision, Action::SetStageText {
+            step: Step::StrongPoints,
             text: "Should not save".into(),
         }).is_err());
-        add(&app, &mut state, Step::Summary, "A replacement.");
-        assert_eq!(state.find_point(&strength).unwrap().1.original_text, "A useful result.");
+        set_text(&app, &mut state, Step::Summary, "A replacement.");
+        assert_eq!(state.step(Step::StrongPoints).unwrap().text, "A useful result.");
     }
 
     #[test]
@@ -1755,10 +882,10 @@ mod tests {
         let sections = Step::ALL.into_iter().filter(|step| {
             step.is_text() && *step != Step::Summary && !guidance::stage(*step).optional
         });
-        let summary = add(&app, &mut state, Step::Summary, "Summary draft.");
+        set_text(&app, &mut state, Step::Summary, "Summary draft.");
         assert!(state.missing().is_some());
         for step in sections {
-            add(&app, &mut state, step, "Unresolved draft.");
+            set_text(&app, &mut state, step, "Unresolved draft.");
         }
         assert!(state.missing().is_some());
         let scores = state.dimensions.iter().map(|dimension| Score {
@@ -1773,62 +900,13 @@ mod tests {
         let review = state.render_review().unwrap();
         assert!(!review.contains("## Other Comments"));
         assert!(review.contains("## Additional Feedback\n\nUnresolved draft.\n\n## Assessment"));
-        add(&app, &mut state, Step::OtherComments, "A comment for the form.");
+        set_text(&app, &mut state, Step::OtherComments, "A comment for the form.");
         assert!(state.render_review().unwrap().contains(concat!(
             "## Additional Feedback\n\nUnresolved draft.\n\n",
             "## Other Comments\n\nA comment for the form.\n\n## Assessment"
         )));
-        apply(&app, &mut state, Action::EditPoint { point_id: summary, text: "  ".into() });
+        set_text(&app, &mut state, Step::Summary, "  ");
         assert!(state.missing().is_some());
-    }
-
-    #[test]
-    fn export_status_matches_rendered_text_sections() {
-        let (_temp, app) = fixture();
-        let mut state = minimal_review(&app);
-        for step in Step::ALL.into_iter().filter(|step| step.is_text() && *step != Step::Summary) {
-            add(&app, &mut state, step, "Current wording.");
-        }
-        let human = state.step(Step::WeakPoints).unwrap().points[0].clone();
-        let pending = Point {
-            status: Status::Discussing,
-            original_text: "Current revision.".into(),
-            submitted_text: Some("Earlier submission.".into()),
-            proposed_text: Some("Unaccepted assistant revision.".into()),
-            ..human.clone()
-        };
-        let proposed = Point {
-            proposed_by: Speaker::Assistant,
-            status: Status::AiProposed,
-            proposed_text: Some("Unaccepted new point.".into()),
-            ..human.clone()
-        };
-        let accepted = Point {
-            status: Status::Accepted,
-            final_text: Some("Accepted wording.".into()),
-            ..proposed.clone()
-        };
-        for (points, expected) in [
-            (vec![], "None provided."),
-            (vec![Point { original_text: " \n ".into(), ..human.clone() }], "None provided."),
-            (vec![Point { status: Status::Skipped, ..human.clone() }], "None provided."),
-            (vec![Point { status: Status::Discarded, ..human.clone() }], "None provided."),
-            (vec![proposed], "None provided."),
-            (vec![human], "Current wording."),
-            (vec![pending.clone()], "Current revision."),
-            (vec![accepted.clone()], "Accepted wording."),
-            (vec![pending, accepted], "Current revision.\n\nAccepted wording."),
-        ] {
-            state.step_mut(Step::WeakPoints).unwrap().points = points;
-            let review = state.render_review().unwrap();
-            let (_, remainder) = review.split_once("## Weak Points\n\n").unwrap();
-            let (section, _) = remainder.split_once("\n\n## Questions").unwrap();
-            assert_eq!(section, expected);
-            let has_content = section != "None provided.";
-            assert_eq!(state.missing().is_none(), has_content);
-            assert_eq!(state.view(app.data_dir.parent().unwrap()).unwrap()["emptyTextSteps"],
-                if has_content { json!([]) } else { json!(["weakPoints"]) });
-        }
     }
 
     #[test]
@@ -1841,7 +919,7 @@ mod tests {
         assert_eq!(state.render_review().unwrap(), review);
         assert_eq!(output["outputs"]["trace"], json!(state.trace_disclosure(app.data_dir.parent().unwrap()).unwrap()));
 
-        add(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
+        set_text(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
         apply(&app, &mut state, Action::SetAssessment { scores: vec![] });
         apply(&app, &mut state, Action::View { step: Step::Review });
         let output = state.view(app.data_dir.parent().unwrap()).unwrap();
@@ -1851,116 +929,17 @@ mod tests {
     }
 
     #[test]
-    fn review_reflects_stage_decisions_and_trace_reflects_recorded_use() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let summary = add(&app, &mut state, Step::Summary, "The original summary.");
-        apply(&app, &mut state, Action::SubmitPoint { point_id: summary.clone() });
-        save_reviewed_point(&app, &mut state, &summary, "I suggest a more expansive claim.", Some("An unwanted claim."));
-        apply(&app, &mut state, Action::ResolvePoint {
-            point_id: summary.clone(), resolution: Resolution::KeptOriginal, final_text: None,
-        });
-        keep(&app, &mut state, &summary);
-
-        let strength = add(
-            &app,
-            &mut state,
-            Step::StrongPoints,
-            "- A useful method.\n- Clear presentation.",
-        );
-        save_reviewed_point(&app, &mut state, &strength, "Add the supported comparison.", Some("A useful method with a supported comparison."));
-        apply(
-            &app,
-            &mut state,
-            Action::ResolvePoint {
-                point_id: strength,
-                resolution: Resolution::Accepted,
-                final_text: Some(
-                    "- The useful method improves this measured case.\n- Clear presentation."
-                        .into(),
-                ),
-            },
-        );
-        let excluded = add(&app, &mut state, Step::Questions, "An unaccepted question.");
-        apply(
-            &app,
-            &mut state,
-            Action::ResolvePoint {
-                point_id: excluded,
-                resolution: Resolution::Skipped,
-                final_text: None,
-            },
-        );
-
-        let weak = add(&app, &mut state, Step::WeakPoints, "A discarded concern.");
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: weak,
-                text: String::new(),
-            },
-        );
-        apply(
-            &app,
-            &mut state,
-            Action::ConfigureAssessment {
-                dimensions: vec![Dimension {
-                    id: "confidence".into(),
-                    label: "Confidence".into(),
-                    min: 1.0,
-                    max: 5.0,
-                    step: 0.5,
-                }],
-            },
-        );
-        apply(
-            &app,
-            &mut state,
-            Action::SetAssessment {
-                scores: vec![Score {
-                    dimension_id: "confidence".into(),
-                    value: Some(3.5),
-                    rationale: "I checked the experiments.".into(),
-                }],
-            },
-        );
-        let review = state.render_review().unwrap();
-        let trace = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
-        assert!(review.contains("The original summary."));
-        assert!(review
-            .contains("## Strong Points\n\n- The useful method improves this measured case.\n- Clear presentation.\n\n## Weak Points"));
-        assert!(review.contains("Confidence: 3.5 / 5"));
-        assert!(trace.contains("Set by the reviewer."));
-        for excluded in [
-            "An unwanted claim.",
-            "An unaccepted question.",
-            "A discarded concern.",
-        ] {
-            assert!(!review.contains(excluded));
-            assert!(!trace.contains(excluded));
-        }
-        assert!(!trace.contains("KeptOriginal"));
-        assert!(trace.contains("I had no recorded assistant consultations"));
-        assert_eq!(load(&app).unwrap().render_review().unwrap(), review);
-    }
-
-    #[test]
     fn trace_omits_optional_text_sections_without_current_text_or_assistant_use() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        add(&app, &mut state, Step::Summary, "Summary draft.");
+        set_text(&app, &mut state, Step::Summary, "Summary draft.");
         let heading = "## Other (Optional)";
         let trace = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
         assert!(!trace.contains(heading));
         assert!(trace.contains("I wrote the first draft of 1 of 5 sections."));
-        let point_id = add(&app, &mut state, Step::OtherComments, "A comment.");
+        set_text(&app, &mut state, Step::OtherComments, "A comment.");
         assert!(state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains(heading));
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint { point_id, text: String::new() },
-        );
+        set_text(&app, &mut state, Step::OtherComments, "");
         assert!(!state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains(heading));
         let round = app.data_dir.parent().unwrap();
         let sessions = round.join("sessions");
@@ -1990,23 +969,15 @@ mod tests {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
         let done_count = state.done_count();
-        let summary = state.step(Step::Summary).unwrap().points[0].id.clone();
         apply(&app, &mut state, Action::View { step: Step::Summary });
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: summary.clone(),
-                text: "A corrected summary.".into(),
-            },
-        );
+        set_text(&app, &mut state, Step::Summary, "A corrected summary.");
         assert_eq!(state.assessment[0].value, Some(6.0));
         assert!(state.done_count() < done_count);
         let review = state.render_review().unwrap();
         assert!(!review.contains("Original human summary."));
         assert!(review.contains("A corrected summary."));
-        keep(&app, &mut state, &summary);
-        assert_eq!(state.summary.phase, SummaryPhase::Completed);
+        apply(&app, &mut state, Action::SetStageDone { step: Step::Summary, done: true });
+        assert!(state.step(Step::Summary).unwrap().done);
         assert!(state.render_review().unwrap().contains("A corrected summary."));
         assert!(state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains("I wrote the first draft of"));
     }
@@ -2015,100 +986,20 @@ mod tests {
     fn stale_workflow_mutations_never_replace_newer_work() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        let id = add(&app, &mut state, Step::Summary, "Before.");
+        set_text(&app, &mut state, Step::Summary, "Before.");
         let stale_revision = state.revision;
-        apply(
-            &app,
-            &mut state,
-            Action::EditPoint {
-                point_id: id.clone(),
-                text: "After.".into(),
-            },
-        );
+        set_text(&app, &mut state, Step::Summary, "After.");
         let expected = fs::read(storage(&app).unwrap().0).unwrap();
-        assert!(update(
-            &app,
-            stale_revision,
-            Action::View {
-                step: Step::Summary
-            }
-        )
-        .unwrap_err()
-        .contains("reload"));
+        for action in [
+            Action::SetStageText { step: Step::Summary, text: "Stale text.".into() },
+            Action::SetStageDone { step: Step::Summary, done: true },
+        ] {
+            assert!(update(&app, stale_revision, action).unwrap_err().contains("reload"));
+        }
         assert_eq!(fs::read(storage(&app).unwrap().0).unwrap(), expected);
-        assert_eq!(
-            load(&app).unwrap().find_point(&id).unwrap().1.original_text,
-            "After."
-        );
-    }
-
-    #[test]
-    fn saved_auto_approved_summary_still_loads_as_done() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        let id = add(&app, &mut state, Step::Summary, "An earlier summary.");
-        keep(&app, &mut state, &id);
-
-        let (path, _) = storage(&app).unwrap();
-        let mut disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        disk["steps"].as_array_mut().unwrap().iter_mut().find(|step| step["id"] == "summary").unwrap()["points"][0]["status"] = json!("autoApproved");
-        fs::write(&path, serde_json::to_vec(&disk).unwrap()).unwrap();
-
-        let restored = load(&app).unwrap();
-        let point = restored.find_point(&id).unwrap().1;
-        assert_eq!(point.status, Status::AutoApproved);
-        assert!(point.status.resolved());
-        assert_eq!(point.final_text.as_deref(), Some("An earlier summary."));
-        assert!(point.done);
-    }
-
-    #[test]
-    fn invalid_progress_and_resolution_cannot_skip_human_decisions() {
-        let (_temp, app) = fixture();
-        let mut state = load(&app).unwrap();
-        apply(
-            &app,
-            &mut state,
-            Action::View {
-                step: Step::Assessment,
-            },
-        );
-        assert!(update(
-            &app,
-            state.revision,
-            Action::ConfigureAssessment {
-                dimensions: default_dimensions()
-            }
-        )
-        .is_err());
-        let id = add(&app, &mut state, Step::Summary, "Original.");
-        assert!(update(
-            &app,
-            state.revision,
-            Action::ResolvePoint {
-                point_id: id.clone(),
-                resolution: Resolution::Accepted,
-                final_text: None
-            }
-        )
-        .is_err());
-        assert!(update(
-            &app,
-            state.revision,
-            Action::ResolvePoint {
-                point_id: id.clone(),
-                resolution: Resolution::KeptOriginal,
-                final_text: Some("replacement".into())
-            }
-        )
-        .is_err());
-        keep(&app, &mut state, &id);
-        add(
-            &app,
-            &mut state,
-            Step::StrongPoints,
-            "An unfinished strength.",
-        );
+        let loaded = load(&app).unwrap();
+        assert_eq!(loaded.step(Step::Summary).unwrap().text, "After.");
+        assert!(!loaded.step(Step::Summary).unwrap().done);
     }
 
     #[test]
@@ -2269,7 +1160,7 @@ mod tests {
             assert!(update(
                 &app,
                 0,
-                Action::AddPoint {
+                Action::SetStageText {
                     step: Step::Summary,
                     text: "replacement".into()
                 }
@@ -2307,7 +1198,7 @@ mod tests {
     fn workflow_follows_the_project_when_its_main_paper_changes() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
-        let point = add(&app, &mut state, Step::Summary, "Saved summary");
+        set_text(&app, &mut state, Step::Summary, "Saved summary");
         let root = app.data_dir.parent().unwrap();
         let binding = app.data_dir.ancestors().nth(3).unwrap().join("reviewer.json");
         let mut value: Value = serde_json::from_slice(&fs::read(&binding).unwrap()).unwrap();
@@ -2317,7 +1208,7 @@ mod tests {
         assert_eq!(reloaded.main_pdf, "appendix.pdf");
         // Earlier work is kept, and following the review is not an edit.
         assert_eq!(reloaded.revision, state.revision);
-        assert_eq!(reloaded.find_point(&point).unwrap().1.id, point);
+        assert_eq!(reloaded.step(Step::Summary).unwrap().text, "Saved summary");
         let saved: Value =
             serde_json::from_slice(&fs::read(root.join("workflow.json")).unwrap()).unwrap();
         assert!(saved.get("mainPdf").is_none());
@@ -2339,7 +1230,7 @@ mod tests {
                     update(
                         &context,
                         0,
-                        Action::AddPoint {
+                        Action::SetStageText {
                             step: Step::Summary,
                             text: value.into(),
                         },
@@ -2351,7 +1242,10 @@ mod tests {
         assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
         let final_state = load(&app).unwrap();
         assert_eq!(final_state.revision, 1);
-        assert_eq!(final_state.step(Step::Summary).unwrap().points.len(), 1);
+        let stage = final_state.step(Step::Summary).unwrap();
+        assert!(["first", "second"].contains(&stage.text.as_str()));
+        let project = app.data_dir.parent().unwrap().join("project");
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), stage.text);
         assert_eq!(final_state.events.len(), 1);
     }
 }

@@ -62,14 +62,6 @@ fn validate_paper_files(files: &[PaperFile], main_pdf: &str) -> Result<(), Strin
     Ok(())
 }
 
-fn verify_selected_files(app: &ServiceContext, papers: &[PaperFile]) -> Result<(), String> {
-    let files = reviewer_workflow::bound_review_files(app)?;
-    if !papers.iter().map(|paper| &paper.file).eq(&files) {
-        return Err("Use the files selected for this review".into());
-    }
-    Ok(())
-}
-
 fn verify_paper(source: &Path, papers: &[PaperFile]) -> Result<(), String> {
     for paper in papers {
         let current = crate::reviewer_pdf::document_revision(source, &paper.file)?;
@@ -84,9 +76,11 @@ fn verify_paper(source: &Path, papers: &[PaperFile]) -> Result<(), String> {
 }
 
 pub(crate) fn sync_project_papers(app: &ServiceContext, source: &Path, papers: &[PaperFile]) -> Result<(), String> {
-    let workflow = reviewer_workflow::load(app)?;
-    validate_paper_files(papers, &workflow.main_pdf)?;
-    verify_selected_files(app, papers)?;
+    let files = reviewer_workflow::bound_review_files(app)?;
+    validate_paper_files(papers, &files[0])?;
+    if !papers.iter().map(|paper| &paper.file).eq(&files) {
+        return Err("Use the files selected for this review".into());
+    }
     verify_paper(source, papers)?;
     reviewer_workflow::project_mirror::sync_papers(app, source, papers)
 }

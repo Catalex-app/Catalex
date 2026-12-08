@@ -112,12 +112,8 @@ const waitForSavedTurn = (reviewStage, text) =>
 const comments = () =>
   rpc(reviewer, "read_project_comments", { projectRoot: source });
 const allNotes = (files) => Object.values(files).flat();
-const point = (workflow, step) =>
-  workflow.steps
-    .find((item) => item.id === step)
-    .points.find(
-      ({ status }) => status !== "discarded" && status !== "skipped",
-    );
+const stageData = (workflow, step) =>
+  workflow.steps.find((item) => item.id === step);
 const button = (name) => reviewer.getByRole("button", { name, exact: true });
 const stepVisible = (step) =>
   reviewer
@@ -248,7 +244,10 @@ async function markDone(step) {
   await reviewer
     .getByRole("menuitemradio", { name: "Done", exact: true })
     .click();
-  await waitFor(async () => point(await state(), step)?.done, `${step}: Done`);
+  await waitFor(
+    async () => stageData(await state(), step)?.done,
+    `${step}: Done`,
+  );
 }
 async function openStage(step, label) {
   await reviewer
@@ -277,7 +276,7 @@ async function checkPointStageControls(stage, label) {
   const text = "Disposable draft text";
   await editor.fill(text);
   await waitFor(
-    async () => point(await state(), stage)?.originalText === text,
+    async () => stageData(await state(), stage)?.text === text,
     `${stage}: text autosaved`,
   );
   assert.equal(
@@ -293,10 +292,8 @@ async function checkPointStageControls(stage, label) {
   });
   await editor.fill("");
   await waitFor(
-    async () =>
-      (await state()).steps.find(({ id }) => id === stage).points[0].status ===
-      "discarded",
-    `${stage}: discarded text retained in the review history`,
+    async () => stageData(await state(), stage)?.text === "",
+    `${stage}: emptied text autosaved`,
   );
   await openStage(stage, label);
   await editor.locator(".cm-placeholder").waitFor({ state: "visible" });
@@ -660,14 +657,14 @@ try {
     await editor.fill("A locally saved draft, before requesting assistance.");
     await waitFor(
       async () =>
-        point(await state(), "summary")?.originalText ===
+        stageData(await state(), "summary")?.text ===
         "A locally saved draft, before requesting assistance.",
       "editor autosave",
     );
     assert.equal(
       await editor.evaluate((element) => element === document.activeElement),
       true,
-      "Assigning the first saved point ID must not remount the focused editor",
+      "The first save must not remount the focused editor",
     );
     assert.equal(
       await fs.readFile(fixtureLog, "utf8"),
@@ -692,8 +689,7 @@ try {
         .textContent(),
       "Summary",
     );
-    assert.equal(point(await state(), "summary").originalText, originalSummary);
-    assert.equal(point(await state(), "summary").proposedText, null);
+    assert.equal(stageData(await state(), "summary").text, originalSummary);
     const diff = reviewer.locator('[data-proposed-changes-panel="true"]');
     assert.equal(await diff.count(), 0);
 
@@ -754,12 +750,9 @@ try {
       await fs.readFile(fixtureLog, "utf8"),
       callsBeforeSessionChange,
     );
-    assert.equal(point(await state(), "summary").done, false);
+    assert.equal(stageData(await state(), "summary").done, false);
     await markDone("summary");
-    assert.equal((await state()).summary.phase, "completed");
-    const summary = point(await state(), "summary");
-    assert.equal(summary.originalText, originalSummary);
-    assert.equal(summary.finalText, originalSummary);
+    assert.equal(stageData(await state(), "summary").text, originalSummary);
     const savedComments = await comments();
     const messages = reviewer.locator("[data-chat-messages]");
     assert.equal(
@@ -866,11 +859,10 @@ try {
       "The paper compares the method across several datasets.",
     );
     assert.equal(await mode(), "half", "Sending preserves Half mode");
-    assert.equal(point(await state(), "summary").finalText, originalSummary);
+    assert.equal(stageData(await state(), "summary").text, originalSummary);
     await displayChat("Collapsed");
 
     await openStage("strongPoints", "Strong Points");
-    assert.equal((await state()).summary.phase, "completed");
     await displayChat("Expanded");
     await showPrompts();
     assert.equal(await button("Check my draft").isEnabled(), false);
@@ -887,7 +879,6 @@ try {
     await composer().fill(strengthQuestion);
     await composer().press("Enter");
     await waitForSavedTurn("strongPoints", "The caveat remains");
-    assert.equal(point(await state(), "strongPoints").proposedText, null);
     assert.equal(await editor.textContent(), "The evaluation is useful.");
     assert.equal(await button("Split").count(), 0);
     await button("Session history").click();
@@ -907,10 +898,9 @@ try {
       "weakPoints",
       "This is a fair limitation supported by the paper",
     );
-    assert.equal(point(await state(), "weakPoints").proposedText, null);
     await markDone("weakPoints");
     assert.equal(
-      point(await state(), "weakPoints").finalText,
+      stageData(await state(), "weakPoints").text,
       "The experimental scope is limited.",
     );
     await openStage("questions", "Questions");
@@ -1093,11 +1083,21 @@ try {
       ),
     );
     assert.ok(marks.has("summary") && marks.has("strongPoints"));
-    assert.equal(
-      diskWorkflow.steps.find((step) => step.id === "summary").points[0]
-        .originalText.document,
-      "summary.md",
+    // Stage text lives only in the round's project folder.
+    assert.deepEqual(
+      Object.keys(diskWorkflow.steps.find((step) => step.id === "summary")),
+      ["id", "done"],
     );
+    assert.equal(
+      await fs.readFile(
+        path.join(reviewDirectory, "project", "summary.md"),
+        "utf8",
+      ),
+      stageData(await state(), "summary").text,
+    );
+    await assert.rejects(fs.stat(path.join(reviewDirectory, "summary.md")), {
+      code: "ENOENT",
+    });
     assert.equal(diskWorkflow.outputs, undefined);
     const { name } = (await rpc(reviewer, "desktop:reviewer:context")).project
       .review;

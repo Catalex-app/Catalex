@@ -4,14 +4,11 @@ import {
   REVIEW_EXPORT_HINT,
   REVIEW_STEPS,
   assessmentHasScores,
-  isListedPoint,
-  isResolvedPoint,
   isTextStage,
   reviewStageStatus,
   scaleValueAt,
   scaleValueCount,
   type ReviewAction,
-  type ReviewPoint,
   type ReviewStep,
   type ReviewWorkflow,
   type TraceDisclosure,
@@ -21,30 +18,15 @@ const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 
 const stageGuidance = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!;
-const stageDocuments = (state: ReviewWorkflow) =>
-  state.steps.filter(({ id }) => isTextStage(id));
 const quote = (text: string) =>
   text
     .split(/\r?\n/)
     .map((line) => `> ${line}`)
     .join("\n");
 
-const reviewerStageText = ({ points }: ReviewWorkflow["steps"][number]) =>
-  points
-    .filter(isListedPoint)
-    .map(
-      (point) =>
-        point.finalText ??
-        (point.proposedBy === "human" ? point.originalText : ""),
-    )
-    .filter((text) => text.trim())
-    .join("\n\n");
-
 const emptyTextSteps = (state: ReviewWorkflow) =>
-  stageDocuments(state)
-    .filter(
-      (stage) => !stageGuidance(stage.id).optional && !reviewerStageText(stage),
-    )
+  state.steps
+    .filter((stage) => !stageGuidance(stage.id).optional && !stage.text.trim())
     .map(({ id }) => id);
 
 export const fixtureMissing = (state: ReviewWorkflow) =>
@@ -78,11 +60,11 @@ function renderFixtureOutputs(
     })
     .join("\n");
   const assessment = `## Assessment\n\n${scores}`;
-  const stages = stageDocuments(state);
+  const stages = state.steps;
   const review = [
     ...stages.flatMap((stage) => {
       const { optional, reviewHeading } = stageGuidance(stage.id);
-      const text = reviewerStageText(stage);
+      const text = stage.text.trim() ? stage.text : "";
       return optional && !text
         ? []
         : [`## ${reviewHeading}\n\n${text || "None provided."}`];
@@ -155,20 +137,18 @@ function fixtureTrace(
     };
   };
   const discussion = summarize("freeDiscussion");
-  const stages = stageDocuments(state).flatMap((stage) => {
+  const stages = state.steps.flatMap((stage) => {
     const use = summarize(stage.id);
-    const text = reviewerStageText(stage);
+    const text = stage.text.trim() ? stage.text : "";
     if (stageGuidance(stage.id).optional && !text && !use.chats) return [];
     const first = state.events.find(
-      ({ step, kind }) =>
-        step === stage.id &&
-        (kind === "pointAdded" || kind === "pointProposed"),
+      ({ step, kind }) => step === stage.id && kind === "stageFirstDraft",
     );
     return [
       {
         ...use,
         first:
-          first?.kind === "pointAdded" && first.actor === "human"
+          first?.actor === "human"
             ? "Reviewer"
             : first || text
               ? "Unknown"
@@ -254,11 +234,10 @@ export function createReviewerWorkflowFixture({
     revision: 0,
     emptyTextSteps: [],
     viewingStep: "summary",
-    viewingPointId: null,
-    summary: { phase: "writing", view: "writing" },
-    steps: REVIEW_STEPS.map(({ id }) => ({
+    steps: REVIEW_STEPS.filter(({ id }) => isTextStage(id)).map(({ id }) => ({
       id,
-      points: [],
+      text: "",
+      done: false,
     })),
     dimensions: [
       {
@@ -307,35 +286,18 @@ export function createReviewerWorkflowFixture({
       const label = REVIEW_STEPS.find((step) => step.id === data.id)!.label;
       const lines = samples[data.id];
       if (!lines) continue;
-      const text =
+      data.text =
         lines.length === 1
           ? lines[0]
           : lines.map((line) => `- ${line}`).join("\n");
-      data.points = [
-        {
-          id: `demo-${data.id}`,
-          revision: 0,
-          done: true,
-          originalText: text,
-          submittedText: text,
-          proposedBy: "human",
-          status: "keptOriginal",
-          aiResponse: "This is a useful point to include in your review.",
-          proposedText: null,
-          finalText: text,
-          discussion: [],
-          discussionDraft: "",
-        },
-      ];
-      const point = data.points[0];
+      data.done = data.id !== "weakPoints";
       initial.events.push({
-        id: `point-added-${data.id}`,
+        id: `first-draft-${data.id}`,
         at: createdAt,
         actor: "human",
-        kind: "pointAdded",
+        kind: "stageFirstDraft",
         step: data.id,
-        pointId: point.id,
-        detail: { text },
+        detail: null,
       });
       demoChats.push({
         shared_session_id: `demo-chat-${data.id}`,
@@ -359,24 +321,18 @@ export function createReviewerWorkflowFixture({
           {
             type: "assistant",
             provider: "codex",
-            message: { content: [{ type: "text", text: point.aiResponse }] },
+            message: {
+              content: [
+                {
+                  type: "text",
+                  text: "This is a useful point to include in your review.",
+                },
+              ],
+            },
           },
         ],
       });
     }
-    const revision = initial.steps.find(({ id }) => id === "weakPoints")!
-      .points[0];
-    revision.done = false;
-    revision.status = "aiResponded";
-    revision.finalText = null;
-    revision.proposedText = revision.originalText.replace(
-      "does not fully discuss computational cost",
-      "should report computational cost",
-    );
-    initial.summary = { phase: "completed", view: "discussion" };
-    initial.viewingPointId = initial.steps.find(
-      ({ id }) => id === "summary",
-    )!.points[0].id;
     initial.assessmentDone = true;
     initial.assessment = [
       {
@@ -413,19 +369,13 @@ export function createReviewerWorkflowFixture({
     localStorage.setItem(storageKey, JSON.stringify(state));
     return clone();
   };
-  const event = (
-    kind: string,
-    detail: unknown,
-    pointId: string | null = null,
-    step = state.viewingStep,
-  ) => {
+  const event = (kind: string, detail: unknown, step = state.viewingStep) => {
     state.events.push({
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
       actor: "human",
       kind,
       step,
-      pointId,
       detail,
     });
   };
@@ -433,161 +383,40 @@ export function createReviewerWorkflowFixture({
     if (reviewStageStatus(state, id) === "locked")
       throw new Error("Start Summary first");
   };
-  const find = (id: string) => {
-    for (const stage of state.steps) {
-      const point = stage.points.find((item) => item.id === id);
-      if (point) {
-        requireUnlocked(stage.id);
-        return point;
-      }
-    }
-    throw new Error("Point not found");
-  };
-  const add = (step: ReviewStep, text: string) => {
-    const point: ReviewPoint = {
-      id: crypto.randomUUID(),
-      revision: 0,
-      done: false,
-      originalText: text,
-      submittedText: null,
-      proposedBy: "human",
-      status: "drafting",
-      aiResponse: "",
-      proposedText: null,
-      finalText: null,
-      discussion: [],
-      discussionDraft: "",
-    };
-    const data = state.steps.find((item) => item.id === step)!;
-    if (data.points.some(isListedPoint))
-      throw new Error("This step accepts one point");
-    data.points.push(point);
-    state.viewingStep = step;
-    state.viewingPointId = point.id;
-    event("pointAdded", { text }, point.id);
-    return point;
-  };
-  const viewStage = (step: ReviewStep) => {
-    state.viewingStep = step;
-    state.viewingPointId =
-      state.steps.find(({ id }) => id === step)?.points.find(isListedPoint)
-        ?.id ?? null;
+  const findStage = (step: ReviewStep) => {
+    requireUnlocked(step);
+    const stage = state.steps.find(({ id }) => id === step);
+    if (!stage) throw new Error("This step does not accept text");
+    return stage;
   };
   const update = (expectedRevision: number, action: ReviewAction) => {
     if (state.revision !== expectedRevision)
       throw new Error(
         "The review changed; reload it before saving your changes",
       );
-    if ("step" in action && action.type !== "view")
-      requireUnlocked(action.step);
-
     switch (action.type) {
-      case "setStageDone":
-      case "submitPoint": {
-        const point = find(action.pointId);
-        const summary = state.steps
-          .find(({ id }) => id === "summary")!
-          .points.includes(point);
-        if (action.type === "setStageDone") {
-          const resolved = isResolvedPoint(point);
-          if (!isListedPoint(point) || (!resolved && point.proposedText))
-            throw new Error("Settle the suggested wording first");
-          point.done = action.done;
-          if (summary)
-            state.summary.phase = action.done ? "completed" : "discussion";
-          if (!action.done || resolved) break;
-          point.status = "keptOriginal";
-          point.finalText = point.originalText;
-          point.revision++;
-        }
-        if (summary) {
-          if (state.summary.phase === "writing")
-            state.summary.phase = "discussion";
-          state.summary.view = "discussion";
-        }
-        if (point.submittedText !== point.originalText) {
-          point.submittedText = point.originalText;
-          point.discussion.push({
-            id: crypto.randomUUID(),
-            at: new Date().toISOString(),
-            role: "human",
-            text: point.originalText,
-          });
-          point.revision++;
-        }
-        break;
-      }
       case "view":
-        viewStage(action.step);
+        state.viewingStep = action.step;
         break;
-      case "addPoint":
-        add(action.step, action.text);
-        break;
-      case "editPoint": {
-        const point = find(action.pointId);
-        const clear = !action.text.trim();
+      case "setStageText": {
+        const stage = findStage(action.step);
         if (
-          state.steps.find(({ id }) => id === "summary")!.points.includes(point)
-        ) {
-          if (clear) state.summary = { phase: "writing", view: "writing" };
-          else if (state.summary.phase === "completed")
-            state.summary.phase = "discussion";
-        }
-        if (clear && state.viewingPointId === point.id)
-          state.viewingPointId = null;
-        Object.assign(point, {
-          ...(clear ? {} : { originalText: action.text, proposedBy: "human" }),
-          done: false,
-          status: clear ? "discarded" : "drafting",
-          aiResponse: "",
-          proposedText: null,
-          finalText: null,
-          revision: point.revision + 1,
-        });
+          !stage.text.trim() &&
+          action.text.trim() &&
+          !state.events.some(
+            ({ kind, step }) => kind === "stageFirstDraft" && step === stage.id,
+          )
+        )
+          event("stageFirstDraft", null, stage.id);
+        if (stage.text !== action.text) stage.done = false;
+        stage.text = action.text;
         break;
       }
-      case "resolvePoint": {
-        const point = find(action.pointId);
-        if (
-          state.steps.find(({ id }) => id === "summary")!.points.includes(point)
-        ) {
-          if (
-            state.summary.phase === "writing" ||
-            (!point.aiResponse &&
-              !point.discussion.some(({ role }) => role === "assistant"))
-          )
-            throw new Error("Check your summary before choosing its wording");
-          if (action.resolution === "skipped")
-            throw new Error("The summary cannot be skipped");
-        }
-        if (
-          action.resolution === "keptOriginal" &&
-          point.proposedBy !== "human"
-        )
-          throw new Error("This suggestion has no human original");
-        point.status = action.resolution;
-        point.done = false;
-        point.finalText =
-          action.resolution === "accepted"
-            ? (action.finalText ?? point.proposedText)
-            : action.resolution === "keptOriginal"
-              ? point.originalText
-              : null;
-        event(
-          "pointResolved",
-          {
-            beforeText: point.originalText,
-            finalText: point.finalText,
-            resolution: action.resolution,
-          },
-          point.id,
-        );
-        point.revision++;
-        if (
-          action.resolution === "skipped" &&
-          state.viewingPointId === point.id
-        )
-          state.viewingPointId = null;
+      case "setStageDone": {
+        const stage = findStage(action.step);
+        if (!stage.text.trim()) throw new Error("Enter some text first");
+        stage.done = action.done;
+        event("stageDoneChanged", { done: action.done }, stage.id);
         break;
       }
       case "configureAssessment": {
@@ -613,12 +442,14 @@ export function createReviewerWorkflowFixture({
               old.step === dim.step;
             return { ...score, value: sameGrid ? score.value : null };
           });
+        event("assessmentConfigured", action, "assessment");
         break;
       }
       case "setAssessment":
         requireUnlocked("assessment");
         state.assessmentDone = false;
         state.assessment = action.scores;
+        event("assessmentEntered", action, "assessment");
         break;
       case "setAssessmentDone":
         requireUnlocked("assessment");
@@ -627,9 +458,9 @@ export function createReviewerWorkflowFixture({
             "Score every dimension before setting the assessment status",
           );
         state.assessmentDone = action.done;
+        event("stageDoneChanged", { done: action.done }, "assessment");
         break;
     }
-    event(action.type, action);
     state.revision++;
     return save();
   };

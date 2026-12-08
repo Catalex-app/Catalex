@@ -84,8 +84,6 @@ import {
   REVIEW_PAGES,
   reviewRecordGaps,
   assessmentHasScores,
-  isListedPoint,
-  isResolvedPoint,
   isTextStage,
   reviewStageStatus,
   scaleIndex,
@@ -384,7 +382,7 @@ export function ReviewerWorkflowPanel({
   };
   controller: ReviewerWorkflowController;
 }) {
-  const { workflow, point, draft, error } = controller;
+  const { workflow, draft, error } = controller;
   const library = usePromptLibrary("reviewer");
   const step = REVIEW_PAGES.find((item) => item.id === workflow?.viewingStep);
   const status =
@@ -444,21 +442,9 @@ export function ReviewerWorkflowPanel({
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
   const busy = controller.acting;
-  const resolved = !!point && isResolvedPoint(point);
-  const proposal = point?.proposedBy === "assistant";
   const documentText = draft.dirty
     ? draft.text
-    : resolved
-      ? (point.finalText ?? draft.text)
-      : proposal
-        ? (point.proposedText ?? draft.text)
-        : draft.text;
-  const reviewerText =
-    draft.dirty || !point
-      ? draft.text
-      : isListedPoint(point)
-        ? (point.finalText ?? point.originalText)
-        : "";
+    : (workflow?.steps.find(({ id }) => id === step?.id)?.text ?? "");
   const showDrawer = isTextStep && stage && activeChatStage === stage;
   const drawerHidden = expansion?.expanded ?? false;
   const composerContext =
@@ -467,11 +453,8 @@ export function ReviewerWorkflowPanel({
       stage,
       library,
       controller.paperComposer,
-      Boolean(reviewerText.trim()),
+      Boolean(documentText.trim()),
     );
-  const resolvePoint = (
-    resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
-  ) => fail(controller, () => controller.resolve(resolution));
   const gaps = status === "partial" && reviewRecordGaps(workflow!, draft);
   const statusHint = gaps
     ? `Still empty: ${gaps.slice(0, 4).join(", ")}${gaps.length > 4 ? `, +${gaps.length - 4} more` : ""}.`
@@ -537,7 +520,7 @@ export function ReviewerWorkflowPanel({
         ((status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow
           ? assessmentHasScores(workflow)
-          : isTextStep && !(point?.proposedText && !resolved)) ? (
+          : isTextStep) ? (
           <DropdownMenu>
             <DropdownMenuTrigger {...chipProps}>{chip}</DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -621,26 +604,8 @@ export function ReviewerWorkflowPanel({
         overlayInset={showDrawer && !drawerHidden ? drawerInset : 0}
         placeholder={step?.prompt}
         value={documentText}
-        onChange={controller.setPointText}
+        onChange={controller.setStageText}
         disabled={busy}
-        review={
-          point?.proposedText && !resolved
-            ? {
-                id: `${point.id}:${point.revision}`,
-                filename: `${step?.id ?? "review"}.md`,
-                original: point.originalText,
-                proposed: point.proposedText,
-                disabled: busy,
-                onAccept: () => resolvePoint("accepted"),
-                onReject: () =>
-                  resolvePoint(
-                    point.proposedBy === "assistant"
-                      ? "skipped"
-                      : "keptOriginal",
-                  ),
-              }
-            : undefined
-        }
         onSave={() => fail(controller, controller.flush)}
         onBlur={() => fail(controller, controller.flush)}
       />

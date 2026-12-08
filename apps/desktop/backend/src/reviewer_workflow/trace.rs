@@ -102,15 +102,14 @@ impl Workflow {
         for stage in self.steps.iter().filter(|stage| stage.id.is_text()) {
             let guidance = guidance::stage(stage.id);
             let chats = load_review_stage_sessions(round, stage.id)?;
-            let has_text = stage.reviewer_text().next().is_some();
+            let has_text = stage.has_text();
             if guidance.optional && !has_text && chats.is_empty() {
                 continue;
             }
             let first = match self.events.iter().find(|event| {
-                event.step == Some(stage.id)
-                    && matches!(event.kind.as_str(), "pointAdded" | "pointProposed")
+                event.step == Some(stage.id) && event.kind == "stageFirstDraft"
             }) {
-                Some(event) if event.kind == "pointAdded" && event.actor == Speaker::Human => {
+                Some(event) if event.actor == Speaker::Human => {
                     first_count += 1;
                     "Reviewer"
                 }

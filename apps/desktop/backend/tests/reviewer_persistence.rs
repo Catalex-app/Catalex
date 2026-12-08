@@ -229,7 +229,7 @@ fn reviewer_text_comments_follow_saved_edits_without_project_history() {
 }
 
 #[test]
-fn had_decisions_and_isolated_pdf_comments_survive_restart() {
+fn reviewer_workflow_and_isolated_pdf_comments_survive_restart() {
     use sha1::{Digest, Sha1};
     let profile = tempfile::tempdir().unwrap();
     let source = profile.path().join("review-source");
@@ -266,9 +266,8 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
         .contains("registered reviewer"));
     let loaded = service.request(4, "reviewer", "reviewer_workflow_load", json!({"expectedReviewId":review_id}));
     assert_eq!(loaded["result"]["revision"], 0, "{loaded}");
-    let added = service.request(5, "reviewer", "reviewer_workflow_update", json!({"expectedReviewId":review_id,"expectedRevision":0,"action":{"type":"addPoint","step":"summary","text":"My human summary."}}));
+    let added = service.request(5, "reviewer", "reviewer_workflow_update", json!({"expectedReviewId":review_id,"expectedRevision":0,"action":{"type":"setStageText","step":"summary","text":"My human summary."}}));
     assert_eq!(added["result"]["revision"], 1, "{added}");
-    let point_id = &added["result"]["viewingPointId"];
     let comment = |text: &str| json!({"filePath":"paper.pdf","id":"same-id","before":null,"after":{
         "id":"same-id","text":text,"from":0,"to":0,"line":1,"color":"blue",
         "pdf":{"fingerprint":digest,"text":"actual paper","regions":[{"page":1,"x":15,"y":20,"width":45,"height":10}]}
@@ -285,13 +284,6 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     let reviewer = service.request(12, "reviewer", "read_project_comments", json!({"projectRoot":source}));
     assert_eq!(reviewer["result"]["paper.pdf"][0]["text"], "My note");
     assert_eq!(reviewer["result"]["paper.pdf"].as_array().unwrap().len(), 1);
-    let submitted = service.request(
-        80,
-        "reviewer",
-        "reviewer_workflow_update",
-        json!({"expectedReviewId":review_id,"expectedRevision":1,"action":{"type":"submitPoint","pointId":point_id}}),
-    );
-    assert_eq!(submitted["result"]["summary"]["phase"], "discussion");
     let saved = service.request(81, "reviewer", "save_shared_session", json!({
         "projectPath":registered["result"]["agentProjectRoot"],
         "sharedSessionId":"summary-chat", "title":"Chat 1", "lastProvider":"codex",
@@ -302,13 +294,14 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     }));
     assert_eq!(saved["result"]["shared_session_id"], "summary-chat", "{saved}");
     let after_chat = service.request(82, "reviewer", "reviewer_workflow_load", json!({"expectedReviewId":review_id}));
-    assert_eq!(after_chat["result"], submitted["result"]);
+    assert_eq!(after_chat["result"], added["result"]);
     let kept = service.request(83, "reviewer", "reviewer_workflow_update", json!({
-        "expectedReviewId":review_id,"expectedRevision":submitted["result"]["revision"],
-        "action":{"type":"setStageDone","pointId":point_id,"done":true}
+        "expectedReviewId":review_id,"expectedRevision":added["result"]["revision"],
+        "action":{"type":"setStageDone","step":"summary","done":true}
     }));
-    assert_eq!(kept["result"]["summary"]["phase"], "completed", "{kept}");
-    assert_eq!(stage(&kept["result"], "summary")["points"][0]["finalText"], "My human summary.");
+    assert_eq!(stage(&kept["result"], "summary"), &json!({
+        "id":"summary", "text":"My human summary.", "done":true
+    }), "{kept}");
     drop(service);
 
     let projects = profile.path().join("data/projects");
@@ -329,9 +322,9 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     assert!(!reviewer_project.join("history.git").exists());
     let workflow_path = review_root.join("workflow.json");
     let metadata: Value = serde_json::from_slice(&std::fs::read(&workflow_path).unwrap()).unwrap();
-    assert_eq!(metadata["version"], 2);
-    assert!(stage(&metadata, "summary")["points"][0]["originalText"].is_object());
-    assert!(std::fs::read_to_string(review_root.join("summary.md"))
+    assert_eq!(metadata["version"], 1);
+    assert_eq!(stage(&metadata, "summary"), &json!({"id":"summary","done":true}));
+    assert!(std::fs::read_to_string(review_root.join("project/summary.md"))
         .unwrap()
         .contains("My human summary."));
 
@@ -344,7 +337,7 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     );
     let restored = restarted.request(2, "reviewer", "reviewer_workflow_load", json!({"expectedReviewId":review_id}));
     assert_eq!(restored["result"], kept["result"]);
-    assert!(std::fs::read_to_string(review_root.join("summary.md"))
+    assert!(std::fs::read_to_string(review_root.join("project/summary.md"))
         .unwrap()
         .contains("My human summary."));
     let restored = restarted.request(4, "reviewer", "read_project_comments", json!({"projectRoot":source}));
@@ -446,7 +439,7 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
         reply["result"].clone()
     };
     for step in ["summary", "strongPoints", "weakPoints", "questions", "feedback"] {
-        update(&mut service, json!({"type":"addPoint","step":step,"text":format!("First round {step}")}));
+        update(&mut service, json!({"type":"setStageText","step":step,"text":format!("First round {step}")}));
     }
     let dimensions = json!([{"id":"overall","label":"Custom scale","min":1.0,"max":3.0,"step":0.5}]);
     update(&mut service, json!({"type":"configureAssessment","dimensions":dimensions}));
@@ -508,7 +501,7 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
         ["Summary · Chat 1", "Reviewer\nCheck my draft", "Assistant\nThe scope is clear."],
         ["Strong Points · Chat 1", "Reviewer\nExplain this strength", "Assistant\nThe paper compares three datasets."],
     ]));
-    assert_eq!(original["events"].as_array().unwrap().iter().filter(|event| event["kind"] == "pointAdded").count(), 5);
+    assert_eq!(original["events"].as_array().unwrap().iter().filter(|event| event["kind"] == "stageFirstDraft").count(), 5);
 
     let action = |service: &mut ServiceProcess, round: &Value, action: Value| {
         service.request(4, "reviewer", "reviewer_rounds", json!({"projectRoot":source,"expectedReviewId":round,"action":action}))
@@ -534,7 +527,8 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     assert_eq!(workflow["viewingStep"], "summary");
     assert_eq!(workflow["events"], json!([]));
     assert_eq!(workflow["assessment"], json!([]));
-    assert!(stage(&workflow, "freeDiscussion").get("conversations").is_none());
+    assert_eq!(workflow["steps"].as_array().unwrap().len(), 6);
+    assert!(workflow["steps"].as_array().unwrap().iter().all(|stage| stage["text"] == "" && stage["done"] == false));
     let historical_trace = action(&mut service, carried_id, json!({"type":"export","id":first,"trace":true}));
     let historical_markdown = historical_trace["result"][1].as_str().unwrap();
     assert!(historical_markdown.contains("Free Discussion: 1 chat · 2 exchanges"));
@@ -690,7 +684,7 @@ mod reviewer_workspace {
             assert_eq!(selected["paths"], json!(["paper.pdf"]));
             fixture.call("reviewer_workflow_update", json!({
                 "expectedReviewId": fixture.review_id, "expectedRevision": 0,
-                "action": {"type": "addPoint", "step": "summary", "text": SUMMARY},
+                "action": {"type": "setStageText", "step": "summary", "text": SUMMARY},
             }));
             fixture
         }
@@ -807,7 +801,6 @@ mod reviewer_workspace {
         let project_before = filenames(reviewer_dir);
         let project_root = &first["agentProjectRoot"];
         assert_eq!(project_root, &json!(round_path(first).canonicalize().unwrap().join("project")));
-        assert!(!Path::new(project_root.as_str().unwrap()).exists());
         assert_eq!(request("list_agent_workspaces", json!({"projectRoot":project_root}))["result"], json!([]));
 
         let save_args = |root: &Value, id: &str, stage: &str, title: &str| {
@@ -859,6 +852,14 @@ mod reviewer_workspace {
         let second = second.get("result").unwrap();
         let second_root = &second["agentProjectRoot"];
         assert_ne!(second_root, project_root);
+        for root in [project_root, second_root] {
+            let files = file_bytes(Path::new(root.as_str().unwrap()));
+            assert_eq!(files.keys().map(String::as_str).collect::<Vec<_>>(), [
+                "feedback.md", "other-comments.md", "questions.md",
+                "strong-points.md", "summary.md", "weak-points.md",
+            ]);
+            assert!(files.values().all(Vec::is_empty));
+        }
         assert_eq!(request("list_shared_sessions", json!({"projectPath":second_root}))["result"], json!([]));
         assert!(request("save_shared_session", save_args(project_root, "summary-chat", "summary", "Stale"))["error"].is_string());
         assert!(request("project_session_storage", json!({"projectRoot":source}))["error"].is_string());
@@ -935,6 +936,18 @@ mod reviewer_workspace {
         assert_eq!(accepted["result"]["changedPaths"], json!(["summary.md"]));
         assert!(accepted["result"]["remainingPreview"].is_null());
         assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), edited);
+        fixture.sync();
+        let loaded = fixture.call("reviewer_workflow_load", json!({
+            "expectedReviewId": fixture.review_id
+        }));
+        assert_eq!(stage(&loaded, "summary")["text"], edited);
+        let review = fixture.call("reviewer_workflow_update", json!({
+            "expectedReviewId": fixture.review_id, "expectedRevision": loaded["revision"],
+            "action": {"type": "view", "step": "review"},
+        }));
+        assert!(review["outputs"]["review"].as_str().unwrap().contains(&edited));
+        assert_eq!(review["outputs"]["trace"]["stages"][0]["first"], "Reviewer");
+
         assert_eq!(fs::read(project.join("paper.pdf")).unwrap(), source_before["paper.pdf"]);
         assert!(!project.join("added.md").exists());
 
@@ -983,9 +996,14 @@ mod reviewer_workspace {
         assert_eq!(filenames(&projects), projects_before);
         assert_eq!(filenames(reviewer_storage), reviewer_storage_before);
         for (label, path) in [("first", &round), ("second", &fixture.round)] {
-            println!("{label} reviews/<round> entries: {:?}", filenames(path));
-            println!("{label} reviews/<round>/project entries: {:?}", filenames(&path.join("project")));
+            let root_entries = filenames(path);
+            let project_entries = filenames(&path.join("project"));
+            assert!(root_entries.iter().all(|name| !name.ends_with(".md")));
+            assert_eq!(project_entries.iter().filter(|name| name.ends_with(".md")).count(), 6);
+            println!("{label} reviews/<round> entries: {root_entries:?}");
+            println!("{label} reviews/<round>/project entries: {project_entries:?}");
         }
+
     }
 
     #[test]

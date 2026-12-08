@@ -1,4 +1,4 @@
-use super::{documents, read_saved, storage, Workflow, WORKFLOW_LOCK};
+use super::{storage, WORKFLOW_LOCK};
 use crate::{
     host::ServiceContext, project_files::replace_file, reviewer_agent::PaperFile,
     reviewer_pdf::document_revision,
@@ -10,23 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn write_stages(root: &Path, workflow: &Workflow) -> Result<(), String> {
-    fs::create_dir_all(root).map_err(|e| format!("Cannot create review project: {e}"))?;
-    for stage in &workflow.steps {
-        if let Some(name) = documents::stage_file(stage.id) {
-            let text = stage.reviewer_text().collect::<Vec<_>>().join("\n\n");
-            write_text(&root.join(name), &text)?;
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn sync_papers(
     app: &ServiceContext,
     source: &Path,
     papers: &[PaperFile],
 ) -> Result<(), String> {
-    // Use the latest saved wording and serialize writes across reviewer windows.
+    // Serialize paper sync across reviewer windows.
     let _guard = WORKFLOW_LOCK
         .lock()
         .map_err(|_| "HAD workflow lock is poisoned")?;
@@ -34,12 +23,10 @@ pub(crate) fn sync_papers(
     if !papers.iter().map(|paper| &paper.file).eq(&binding.files) {
         return Err("Use the files selected for this review".into());
     }
-    let (path, workflow) = read_saved(path, binding)?;
     let root = path
         .parent()
         .ok_or("Missing review directory")?
         .join("project");
-    write_stages(&root, &workflow)?;
 
     let source =
         fs::canonicalize(source).map_err(|e| format!("Cannot open source project: {e}"))?;

@@ -36,34 +36,6 @@ export const isTextStage = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.some(
     (stage) => stage.id === id && stage.kind === "single",
   );
-export type ReviewResolution = "accepted" | "keptOriginal" | "skipped";
-export type ReviewPointStatus =
-  | ReviewResolution
-  | "discarded"
-  | "drafting"
-  | "aiResponded"
-  | "discussing"
-  | "autoApproved"
-  | "aiProposed";
-export interface ReviewPoint {
-  id: string;
-  revision: number;
-  done: boolean;
-  originalText: string;
-  submittedText: string | null;
-  proposedBy: "human" | "assistant";
-  status: ReviewPointStatus;
-  aiResponse: string;
-  proposedText: string | null;
-  finalText: string | null;
-  discussion: {
-    id: string;
-    at: string;
-    role: "human" | "assistant" | "system";
-    text: string;
-  }[];
-  discussionDraft: string;
-}
 export interface ReviewDimension {
   id: string;
   label: string;
@@ -126,14 +98,10 @@ export interface ReviewWorkflow {
   revision: number;
   emptyTextSteps: ReviewStep[];
   viewingStep: ReviewStep;
-  viewingPointId: string | null;
-  summary: {
-    phase: "writing" | "discussion" | "completed";
-    view: "writing" | "discussion";
-  };
   steps: {
     id: ReviewStep;
-    points: ReviewPoint[];
+    text: string;
+    done: boolean;
   }[];
   dimensions: ReviewDimension[];
   assessment: ReviewScore[];
@@ -144,34 +112,17 @@ export interface ReviewWorkflow {
     actor: string;
     kind: string;
     step: ReviewStep | null;
-    pointId: string | null;
     detail: unknown;
   }[];
   outputs?: { review: string; trace: TraceDisclosure };
 }
 export type ReviewAction =
-  | { type: "submitPoint"; pointId: string }
   | { type: "view"; step: ReviewStep }
-  | { type: "addPoint"; step: ReviewStep; text: string }
-  | { type: "editPoint"; pointId: string; text: string }
-  | { type: "setStageDone"; pointId: string; done: boolean }
-  | {
-      type: "resolvePoint";
-      pointId: string;
-      resolution: ReviewResolution;
-      finalText?: string;
-    }
+  | { type: "setStageText"; step: ReviewStep; text: string }
+  | { type: "setStageDone"; step: ReviewStep; done: boolean }
   | { type: "configureAssessment"; dimensions: ReviewDimension[] }
   | { type: "setAssessment"; scores: ReviewScore[] }
   | { type: "setAssessmentDone"; done: boolean };
-
-export const isResolvedPoint = (point: ReviewPoint) =>
-  ["accepted", "keptOriginal", "autoApproved", "skipped", "discarded"].includes(
-    point.status,
-  );
-
-export const isListedPoint = (point: ReviewPoint) =>
-  point.status !== "skipped" && point.status !== "discarded";
 
 function unscoredDimensions(workflow: ReviewWorkflow) {
   return workflow.dimensions.filter(
@@ -227,17 +178,9 @@ export function reviewStageStatus(
   }
   if (draft?.step === step && draft.dirty)
     return draft.text.trim() ? "inProgress" : "empty";
-  const point = workflow.steps
-    .find((data) => data.id === step)
-    ?.points.find(
-      (point) =>
-        isListedPoint(point) &&
-        [point.originalText, point.proposedText, point.finalText].some((text) =>
-          text?.trim(),
-        ),
-    );
-  if (!point) return "empty";
-  return point.done ? "done" : "inProgress";
+  const stage = workflow.steps.find((data) => data.id === step);
+  if (!stage?.text.trim()) return "empty";
+  return stage.done ? "done" : "inProgress";
 }
 
 export const loadReviewWorkflow = (expectedReviewId: string) =>

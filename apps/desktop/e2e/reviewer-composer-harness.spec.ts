@@ -924,10 +924,6 @@ for (const theme of ["light", "dark"]) {
     await page.evaluate(() => {
       const harness = window.__reviewerHarness!;
       const workflow = harness.load();
-      const weakness = workflow.steps.find(({ id }) => id === "weakPoints")!
-        .points[0];
-      weakness.status = "keptOriginal";
-      weakness.finalText = weakness.originalText;
       workflow.dimensions[0].step = 0.5;
       harness.replace(workflow);
     });
@@ -2110,7 +2106,7 @@ for (const theme of ["light", "dark"]) {
       workflow.assessment.find(
         ({ dimensionId }) => dimensionId === "confidence",
       )!.value = null;
-      workflow.steps.find(({ id }) => id === "questions")!.points = [];
+      workflow.steps.find(({ id }) => id === "questions")!.text = "";
       harness.replace(workflow);
     });
     const nav = page.getByRole("navigation", { name: "Review steps" });
@@ -2205,7 +2201,6 @@ for (const theme of ["light", "dark"]) {
     );
 
     await row("Weak Points").click();
-    await button("Reject All").click();
     await page.getByRole("textbox", { name: "Review point" }).fill(edited);
     await setStageStatus(page, "Done");
     await reviewRow.click();
@@ -3133,30 +3128,9 @@ test("Guided composer sizes content after drawer and width changes", async ({
   await page.evaluate(() => {
     const state: ReviewWorkflow = window.__reviewerHarness!.load();
     state.viewingStep = "strongPoints";
-    state.steps.find((step) => step.id === "strongPoints")!.points = [
-      {
-        id: "strength",
-        revision: 0,
-        done: false,
-        originalText: "A clear presentation.",
-        submittedText: "A clear presentation.",
-        proposedBy: "human",
-        status: "drafting",
-        aiResponse: "",
-        proposedText: null,
-        finalText: null,
-        discussion: [],
-        discussionDraft: "",
-      },
-    ];
-    state.steps.find((step) => step.id === "summary")!.points = [
-      {
-        ...state.steps.find((step) => step.id === "strongPoints")!.points[0],
-        id: "summary",
-        originalText: "A draft.",
-      },
-    ];
-    state.viewingPointId = "strength";
+    state.steps.find((step) => step.id === "strongPoints")!.text =
+      "A clear presentation.";
+    state.steps.find((step) => step.id === "summary")!.text = "A draft.";
     localStorage.setItem(
       "catalex-reviewer-workflow-harness-summary-progress",
       JSON.stringify(state),
@@ -3798,11 +3772,6 @@ for (const theme of ["light", "dark"] as const) {
           step: label === "Clarity" ? 0.1 : 1,
         });
       }
-      const weakness = state.steps.find(({ id }) => id === "weakPoints")!
-        .points[0];
-      weakness.status = "keptOriginal";
-      weakness.proposedText = null;
-      weakness.finalText = weakness.originalText;
       harness.replace(state);
     });
     const inspect = () =>

@@ -192,6 +192,7 @@ impl ReviewerStorage {
         };
         // Publish the pointer last. An interrupted creation may leave
         // an orphan, but never an acknowledged project missing its review.
+        workflow::initialize_stage_files(&self.paths.data_dir.join("reviews").join(&review.id))?;
         write_json(&self.review_path(&review.id)?, &review)?;
         write_json(&manifest_path, &manifest)?;
         Ok(manifest)
@@ -512,6 +513,7 @@ pub(crate) fn switch_round(app: &ServiceContext, action: RoundSwitch) -> Result<
                 round.initial_dimensions = storage.read_workflow(&manifest, &current)?
                     .map(|saved| saved.dimensions).or(current.initial_dimensions);
             }
+            workflow::initialize_stage_files(&storage.paths.data_dir.join("reviews").join(&round.id))?;
             write_json(&storage.review_path(&round.id)?, &round)?;
             manifest.review_ids.push(round.id.clone());
             round
@@ -636,8 +638,8 @@ mod tests {
             state = workflow::update(&app, state.revision, action).unwrap();
             state.clone()
         };
-        let added = update(Action::AddPoint { step: Step::Summary, text: "Earlier round summary.".into() });
-        update(Action::SetStageDone { point_id: added.viewing_point_id.unwrap(), done: true });
+        update(Action::SetStageText { step: Step::Summary, text: "Earlier round summary.".into() });
+        update(Action::SetStageDone { step: Step::Summary, done: true });
         update(Action::ConfigureAssessment { dimensions: vec![Dimension {
             id: "overall".into(), label: "Overall".into(), min: 1.0, max: 5.0, step: 1.0,
         }] });
@@ -646,7 +648,7 @@ mod tests {
             assert_eq!(export(trace).unwrap_err(), "Available when every section has content.");
         }
         for step in [Step::StrongPoints, Step::WeakPoints, Step::Questions, Step::Feedback] {
-            update(Action::AddPoint { step, text: "Draft.".into() });
+            update(Action::SetStageText { step, text: "Draft.".into() });
         }
         update(Action::SetAssessment { scores: vec![Score {
             dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),

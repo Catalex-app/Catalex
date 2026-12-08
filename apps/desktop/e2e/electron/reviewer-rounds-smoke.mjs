@@ -151,13 +151,12 @@ try {
       expectedRevision: (await workflow()).revision,
       action,
     });
-  const added = await update({
-    type: "addPoint",
+  await update({
+    type: "setStageText",
     step: "summary",
     text: "The original round's summary.",
   });
-  const pointId = added.viewingPointId;
-  await update({ type: "setStageDone", pointId, done: true });
+  await update({ type: "setStageDone", step: "summary", done: true });
   await update({ type: "view", step: "assessment" });
   const customScale = {
     id: "overall",
@@ -175,7 +174,7 @@ try {
   });
   await update({ type: "setAssessmentDone", done: true });
   for (const step of ["strongPoints", "weakPoints", "questions", "feedback"]) {
-    await update({ type: "addPoint", step, text: "Draft wording." });
+    await update({ type: "setStageText", step, text: "Draft wording." });
   }
   const original = await update({ type: "view", step: "review" });
   await saveSharedData();
