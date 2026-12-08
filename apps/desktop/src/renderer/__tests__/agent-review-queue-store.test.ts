@@ -1478,6 +1478,8 @@ describe("Reviewer stage drafts", () => {
           type: "stageProposalSettled",
           step: "summary",
           outcome: decision === "accept" ? "accepted" : "declined",
+          before: "Reviewer wording",
+          proposed: "Agent wording",
           previouslyEmpty: false,
           textChanged: decision === "accept",
         },

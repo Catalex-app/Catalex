@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import type {
@@ -2376,8 +2376,23 @@ for (const theme of ["light", "dark"]) {
   }
 }
 
+const traceArtifacts = process.env.CATALEX_485_3C_3C_ARTIFACTS;
+
+async function captureTrace(page: Page, name: string) {
+  if (!traceArtifacts) return;
+  await expect(
+    page.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible();
+  await mkdir(traceArtifacts, { recursive: true });
+  await page.mouse.move(4, 4);
+  await page.screenshot({
+    path: `${traceArtifacts}/trace-${name}.png`,
+    animations: "disabled",
+  });
+}
+
 for (const theme of ["light", "dark"]) {
-  test(`Guided Trace discloses stage chats and fits in Split in ${theme}`, async ({
+  test(`Guided Trace discloses settled wording and fits in Split in ${theme}`, async ({
     page,
     context,
   }) => {
@@ -2396,13 +2411,58 @@ for (const theme of ["light", "dark"]) {
     const trace = page.getByRole("article", { name: "Trace disclosure" });
     const statement = trace.getByRole("region", { name: "Statement" });
     const sections = trace.getByRole("region", { name: "By section" });
-    const summary = sections.getByRole("button", {
-      name: "Summary 1 chat · 1 exchange",
-    });
+    const row = (name: string) =>
+      sections.getByRole("button", { name: `${name} 1 chat · 1 exchange` });
+    const summary = row("Summary");
     await expect(summary).toBeVisible();
+    const grid = trace.getByRole("img", {
+      name: /of 100 squares from accepted suggestions/,
+    });
+    await expect(grid.locator("[data-credited]")).toHaveCount(100);
+    await expect(
+      trace.getByText("Suggestions accepted", { exact: true }),
+    ).toBeVisible();
+    await expect(trace.getByText("2 of 3", { exact: true })).toBeVisible();
+    const words = await trace
+      .getByText(/words still in the review/)
+      .innerText();
+    await captureTrace(page, theme === "light" ? "top" : "top-dark");
     await summary.click();
     await expect(sections.getByText("First draft: Reviewer")).toHaveCount(1);
     await expect(sections.getByText("Codex", { exact: true })).toBeVisible();
+    const accepted = sections.getByText("Suggest wording · accepted", {
+      exact: true,
+    });
+    await expect(accepted).toBeVisible();
+    await expect(sections.locator("mark").first()).toContainText("The results");
+    if (theme === "light") {
+      await sections.locator("[data-trace-pair]").scrollIntoViewIfNeeded();
+      await captureTrace(page, "section-accepted");
+      await summary.click();
+      for (const [label, status, heading] of [
+        [
+          "Weak Points",
+          "accepted, later rewritten",
+          "Accepted wording no longer in the text",
+        ],
+        ["Questions", "declined", "Reviewer kept"],
+      ]) {
+        const trigger = row(label);
+        await trigger.click();
+        await expect(
+          sections.getByText(`Suggest wording · ${status}`, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          sections.getByText(heading, { exact: true }),
+        ).toBeVisible();
+        await sections.locator("[data-trace-pair]").scrollIntoViewIfNeeded();
+        await captureTrace(
+          page,
+          `section-${label === "Questions" ? "declined" : "rewritten"}`,
+        );
+        await trigger.click();
+      }
+    }
     await sections.getByRole("button", { name: "Expand all" }).click();
     await expect(sections.getByText("First draft: Reviewer")).toHaveCount(5);
     await sections.getByRole("button", { name: "Collapse all" }).click();
@@ -2410,6 +2470,25 @@ for (const theme of ["light", "dark"]) {
     await expect(statement).toContainText(
       "I wrote the first draft of every section.",
     );
+    await expect(statement).toContainText(
+      "I accepted 2 of 3 recorded wording suggestions.",
+    );
+    if (theme === "light") {
+      await page.setViewportSize({ width: 800, height: 660 });
+      await trace.evaluate((element) => {
+        element.scrollTop = 0;
+      });
+      await expect(grid).toBeInViewport();
+      await expect
+        .poll(() =>
+          trace.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          ),
+        )
+        .toBeLessThanOrEqual(0);
+      await captureTrace(page, "narrow");
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
     await statement.getByRole("button", { name: "Copy statement" }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
@@ -2435,7 +2514,16 @@ for (const theme of ["light", "dark"]) {
       "## Summary\n\n- First draft: Reviewer\n- 1 chat · 1 exchange",
     );
     expect(markdown).toContain("### Summary · Chat 1");
-    expect(markdown).not.toContain("Suggestions accepted");
+    expect(markdown).toContain(
+      `**${words.replace(" still in the review", "")}** from accepted suggestions, still in the review.`,
+    );
+    expect(markdown).toContain("- Suggestions accepted: 2 of 3");
+    expect(markdown).toContain(
+      "### Suggest wording · accepted, later rewritten",
+    );
+    expect(markdown).toContain("### Suggest wording · declined");
+    if (theme === "light" && traceArtifacts)
+      await writeFile(`${traceArtifacts}/trace-export.md`, markdown!);
 
     const viewMode = page.getByRole("tablist", { name: "Workspace view mode" });
     await page.setViewportSize({ width: 1920, height: 1050 });
@@ -2473,6 +2561,68 @@ for (const theme of ["light", "dark"]) {
     ).toHaveAttribute("aria-label", /of .* characters selected/);
   });
 }
+
+test("Guided Trace shows zero in a round without settled suggestions", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace");
+  await page
+    .getByRole("textbox", { name: "Review point", exact: true })
+    .fill(summaryDraft);
+  await page
+    .getByRole("navigation", { name: "Review steps" })
+    .getByRole("button", { name: "Trace", exact: true })
+    .click();
+  const trace = page.getByRole("article", { name: "Trace disclosure" });
+  const grid = trace.getByRole("img", {
+    name: "0 of 100 squares from accepted suggestions",
+  });
+  await expect(
+    trace.getByRole("button", { name: "0%", exact: true }),
+  ).toBeVisible();
+  await expect(grid.locator('[data-credited="true"]')).toHaveCount(0);
+  await expect(
+    trace.getByText("0 of 10 words still in the review"),
+  ).toBeVisible();
+  await expect(trace.getByText("0 of 0", { exact: true })).toBeVisible();
+  await captureTrace(page, "empty");
+});
+
+test("Guided Trace counts demo decisions after accepting or rejecting", async ({
+  page,
+}) => {
+  const view = await setupStageProposalPreview(
+    page,
+    "summary,strongPoints,questions",
+  );
+  const trace = page.getByRole("article", { name: "Trace disclosure" });
+  await view.row("Trace").click();
+  await expect(trace.getByText("2 of 3", { exact: true })).toBeVisible();
+  await view.row("Summary").click();
+  await view.accept.click();
+  await view.row("Questions").click();
+  await view.reject.click();
+  await view.row("Trace").click();
+  await expect(trace.getByText("3 of 5", { exact: true })).toBeVisible();
+  await expect(trace.getByRole("region", { name: "Statement" })).toContainText(
+    "I accepted 3 of 5 recorded wording suggestions.",
+  );
+  await trace
+    .getByRole("button", { name: "Questions 1 chat · 1 exchange", exact: true })
+    .click();
+  await expect(
+    trace.getByText(
+      /How well does the method transfer to documents from unseen domains/,
+    ),
+  ).toBeVisible();
+  const stages = await page.evaluate(
+    () => window.__reviewerHarness!.inspect().workflow.outputs!.trace.stages,
+  );
+  expect(stages.find(({ label }) => label === "Strong Points")?.wording).toBe(
+    "0 of 0",
+  );
+});
 
 for (const theme of ["light", "dark"]) {
   test(`Guided stage chat sends pinned paper selections in ${theme}`, async ({

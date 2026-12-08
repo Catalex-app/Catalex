@@ -757,10 +757,10 @@ export function ReviewerWorkspaceHarness() {
             (item) => item.step === step,
           );
           if (!proposal) return;
-          const next =
-            decision === "accept"
-              ? proposalPreview.fixture.acceptStageProposal(proposal)
-              : undefined;
+          const next = proposalPreview.fixture.settleStageProposal(
+            proposal,
+            decision,
+          );
           setProposalPreview(
             (current) =>
               current && {

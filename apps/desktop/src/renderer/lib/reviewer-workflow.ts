@@ -104,7 +104,8 @@ export interface ReviewScore {
 }
 export interface TraceDisclosure {
   statement: string;
-  overview: [string, string];
+  overview: [string, string, string, string];
+  word_count: string;
   models: string[];
   stages: {
     label: string;
@@ -112,10 +113,20 @@ export interface TraceDisclosure {
     chats: number;
     consultations: number;
     models: string[];
+    wording: string;
+    word_count: string;
+    accepted: TraceChange[];
+    declined: TraceChange[];
   }[];
   scores: string;
   record: string[][];
   free_discussion: string;
+}
+
+export interface TraceChange {
+  before: string;
+  after: [string, boolean][];
+  rewritten: boolean;
 }
 
 export interface ReviewWorkflow {
@@ -148,6 +159,8 @@ export interface StageProposalSettlement {
   type: "stageProposalSettled";
   step: ReviewStep;
   outcome: "accepted" | "declined";
+  before: string;
+  proposed: string;
   textChanged: boolean;
   previouslyEmpty: boolean;
 }
@@ -185,7 +198,7 @@ export function reviewerStageVersions(change: ProposedChange) {
 export interface ReviewStageProposalInput {
   reviewId: string;
   proposals: readonly ReviewStageProposal[];
-  /** Returns the updated workflow when accepting changes its text. */
+  /** Returns the updated workflow when the proposal input handles persistence. */
   settle: (
     step: ReviewStep,
     decision: "accept" | "reject",

@@ -721,6 +721,8 @@ async function applyWorkspaceReview(
             type: "stageProposalSettled",
             step,
             outcome: decision.accept ? "accepted" : "declined",
+            before: original,
+            proposed,
             textChanged:
               decision.accept &&
               result.changedPaths.includes(path) &&

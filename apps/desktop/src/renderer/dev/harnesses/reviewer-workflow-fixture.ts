@@ -12,6 +12,8 @@ import {
   type ReviewStageProposal,
   type ReviewStep,
   type ReviewWorkflow,
+  type StageProposalSettlement,
+  type TraceChange,
   type TraceDisclosure,
 } from "@/lib/reviewer-workflow";
 
@@ -47,6 +49,71 @@ const quote = (text: string) =>
     .split(/\r?\n/)
     .map((line) => `> ${line}`)
     .join("\n");
+
+const wordPattern = /[\p{Alphabetic}\p{Number}]+/gu;
+function words(text: string) {
+  const counts = new Map<string, number>();
+  for (const word of text.match(wordPattern) ?? []) {
+    const key = word.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function fixtureWording(state: ReviewWorkflow, step: ReviewStep, text: string) {
+  const current = words(text);
+  const credit = new Map<string, number>();
+  const accepted: TraceChange[] = [];
+  const declined: TraceChange[] = [];
+  for (const event of state.events) {
+    if (event.step !== step || event.kind !== "stageProposalSettled") continue;
+    const detail = event.detail as Partial<
+      StageProposalSettlement & { after: string }
+    >;
+    const { before, proposed, after, outcome } = detail;
+    if (before === undefined || proposed === undefined) continue;
+    if (outcome === "declined")
+      declined.push({
+        before: proposed,
+        after: [[before, false]],
+        rewritten: false,
+      });
+    if (outcome !== "accepted" || after === undefined) continue;
+    const prior = words(before);
+    const proposal = words(proposed);
+    const remaining = words(after);
+    const added = new Map<string, number>();
+    for (const [word, count] of remaining) {
+      const extra =
+        Math.min(count, proposal.get(word) ?? 0) - (prior.get(word) ?? 0);
+      if (extra <= 0) continue;
+      added.set(word, extra);
+      credit.set(word, (credit.get(word) ?? 0) + extra);
+    }
+    const parts: TraceChange["after"] = [];
+    for (const [part, token] of after.matchAll(
+      /([\p{Alphabetic}\p{Number}]+)[^\p{Alphabetic}\p{Number}]?|[^\p{Alphabetic}\p{Number}]/gu,
+    )) {
+      const word = token?.toLowerCase();
+      const count = word === undefined ? 0 : (remaining.get(word) ?? 0);
+      const marked = word !== undefined && count <= (added.get(word) ?? 0);
+      if (word !== undefined) remaining.set(word, count - 1);
+      const last = parts[parts.length - 1];
+      if (last?.[1] === marked) last[0] += part;
+      else parts.push([part, marked]);
+    }
+    const rewritten =
+      added.size > 0 && [...added.keys()].every((word) => !current.has(word));
+    accepted.push({ before, after: parts, rewritten });
+  }
+  let total = 0;
+  let retained = 0;
+  for (const [word, count] of current) {
+    total += count;
+    retained += Math.min(count, credit.get(word) ?? 0);
+  }
+  return { accepted, declined, total, retained };
+}
 
 const emptyTextSteps = (state: ReviewWorkflow) =>
   state.steps
@@ -161,16 +228,31 @@ function fixtureTrace(
     };
   };
   const discussion = summarize("freeDiscussion");
+  let total = 0;
+  let retained = 0;
+  let acceptedCount = 0;
+  let offered = 0;
   const stages = state.steps.flatMap((stage) => {
     const use = summarize(stage.id);
     const text = stage.text.trim() ? stage.text : "";
-    if (stageGuidance(stage.id).optional && !text && !use.chats) return [];
+    const wording = fixtureWording(state, stage.id, text);
+    const settled = wording.accepted.length + wording.declined.length;
+    if (stageGuidance(stage.id).optional && !text && !use.chats && !settled)
+      return [];
+    total += wording.total;
+    retained += wording.retained;
+    acceptedCount += wording.accepted.length;
+    offered += settled;
     const first = state.events.find(
       ({ step, kind }) => step === stage.id && kind === "stageFirstDraft",
     );
     return [
       {
         ...use,
+        accepted: wording.accepted,
+        declined: wording.declined,
+        wording: `${wording.accepted.length} of ${settled}`,
+        word_count: `${wording.retained} of ${wording.total} words`,
         first:
           first?.actor === "human"
             ? "Reviewer"
@@ -191,10 +273,22 @@ function fixtureTrace(
     ? `I consulted an AI assistant (${[...models].join(", ")}) ${consultations} ${consultations === 1 ? "time" : "times"}.`
     : "I had no recorded assistant consultations in this review.";
   const scored = state.assessment.some(({ value }) => value !== null);
+  const percentage = total ? `${Math.round((100 * retained) / total)}%` : "—";
+  const wordCount = `${retained} of ${total} words`;
+  const estimate = total ? ` (about ${percentage})` : "";
+  const wording = offered
+    ? ` I accepted ${acceptedCount ? `${acceptedCount} of` : "none of the"} ${offered} recorded wording suggestions.`
+    : "";
   return {
     free_discussion: `Free Discussion: ${chatCounts(discussion)}`,
-    statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
-    overview: [`${first} of ${stages.length}`, String(consultations)],
+    statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${wordCount} in the current text come from accepted suggestions${estimate}. ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
+    overview: [
+      `${first} of ${stages.length}`,
+      String(consultations),
+      `${acceptedCount} of ${offered}`,
+      percentage,
+    ],
+    word_count: wordCount,
     models: [...models],
     stages,
     record,
@@ -213,12 +307,14 @@ function chatCounts({
 }
 
 function fixtureTraceMarkdown(trace: TraceDisclosure) {
-  const [first, consultations] = trace.overview;
+  const [first, consultations, suggestions] = trace.overview;
   return `${[
     "# Trace",
+    `**${trace.word_count}** from accepted suggestions, still in the review.`,
     [
       `- Sections drafted by the reviewer: ${first}`,
       `- Consultations: ${consultations}`,
+      `- Suggestions accepted: ${suggestions}`,
       ...(trace.models.length ? [`- Models: ${trace.models.join(", ")}`] : []),
       `- ${trace.free_discussion}`,
     ].join("\n"),
@@ -230,7 +326,25 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
         `- First draft: ${row.first}`,
         `- ${chatCounts(row)}`,
         ...(row.models.length ? [`- Models: ${row.models.join(", ")}`] : []),
+        `- From accepted suggestions: ${row.word_count}`,
+        `- Suggestions accepted: ${row.wording}`,
       ].join("\n"),
+      ...row.accepted.flatMap(({ before, after, rewritten }) => [
+        `### Suggest wording · accepted${rewritten ? ", later rewritten" : ""}`,
+        "Reviewer's wording",
+        quote(before),
+        rewritten
+          ? "Accepted wording no longer in the text"
+          : "Accepted wording",
+        quote(after.map(([part]) => part).join("") || "No wording kept."),
+      ]),
+      ...row.declined.flatMap(({ before, after }) => [
+        "### Suggest wording · declined",
+        "Reviewer kept",
+        quote(after.map(([part]) => part).join("") || "No wording kept."),
+        "Assistant offered",
+        quote(before),
+      ]),
     ]),
     "## Scores",
     trace.scores,
@@ -359,6 +473,41 @@ export function createReviewerWorkflowFixture({
         ],
       });
     }
+    const summary = samples.summary![0];
+    const weakPoints = initial.steps.find(
+      ({ id }) => id === "weakPoints",
+    )!.text;
+    const questions = initial.steps.find(({ id }) => id === "questions")!.text;
+    const rewritten = `${weakPoints}\n- External validation remains unavailable.`;
+    const settlements = {
+      summary: {
+        outcome: "accepted",
+        before: summary.split(" The results")[0],
+        proposed: summary,
+        after: summary,
+      },
+      weakPoints: {
+        outcome: "accepted",
+        before: weakPoints,
+        proposed: rewritten,
+        after: rewritten,
+      },
+      questions: {
+        outcome: "declined",
+        before: questions,
+        proposed: "What explains errors on out-of-domain documents?",
+      },
+    };
+    for (const [step, detail] of Object.entries(settlements)) {
+      initial.events.push({
+        id: `demo-settlement-${step}`,
+        at: createdAt,
+        actor: "assistant",
+        kind: "stageProposalSettled",
+        step: step as keyof typeof settlements,
+        detail,
+      });
+    }
     initial.assessmentDone = true;
     initial.assessment = [
       {
@@ -467,7 +616,12 @@ export function createReviewerWorkflowFixture({
         }
         event(
           "stageProposalSettled",
-          { outcome: action.outcome },
+          {
+            outcome: action.outcome,
+            before: action.before,
+            proposed: action.proposed,
+            ...(action.outcome === "accepted" ? { after: stage.text } : {}),
+          },
           stage.id,
           "assistant",
         );
@@ -538,8 +692,23 @@ export function createReviewerWorkflowFixture({
         const separator = original.startsWith("- ") ? "\n- " : "\n\n";
         return [{ step, original, proposed: proposed + separator + added }];
       }),
-    acceptStageProposal: ({ step, proposed }: ReviewStageProposal) =>
-      update(state.revision, { type: "setStageText", step, text: proposed }),
+    settleStageProposal: (
+      { step, original, proposed }: ReviewStageProposal,
+      decision: "accept" | "reject",
+    ) => {
+      const stage = state.steps.find(({ id }) => id === step)!;
+      const accepted = decision === "accept";
+      if (accepted) stage.text = proposed;
+      return update(state.revision, {
+        type: "stageProposalSettled",
+        step,
+        outcome: accepted ? "accepted" : "declined",
+        before: original,
+        proposed,
+        textChanged: accepted && original !== proposed,
+        previouslyEmpty: !original.trim(),
+      });
+    },
     demoChats,
     setMainPdf: (file: string) => {
       state.mainPdf = file;

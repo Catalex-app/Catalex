@@ -484,13 +484,16 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     let original = update(&mut service, json!({"type":"view","step":"trace"}));
     let trace = &original["outputs"]["trace"];
     assert_eq!(trace["free_discussion"], "Free Discussion: 1 chat · 2 exchanges");
-    assert_eq!(trace["overview"], json!(["5 of 5", "4"]));
+    assert_eq!(trace["overview"], json!(["5 of 5", "4", "0 of 0", "0%"]));
+    assert_eq!(trace["word_count"], "0 of 15 words");
     assert_eq!(trace["models"], json!(["Codex", "codex/summary-model", "codex/strengths-model"]));
     assert_eq!(trace["stages"][0], json!({
-        "label":"Summary", "first":"Reviewer", "chats":1, "consultations":1, "models":["codex/summary-model"]
+        "label":"Summary", "first":"Reviewer", "chats":1, "consultations":1, "models":["codex/summary-model"],
+        "wording":"0 of 0", "word_count":"0 of 3 words", "accepted":[], "declined":[]
     }));
     assert_eq!(trace["stages"][1], json!({
-        "label":"Strong Points", "first":"Reviewer", "chats":1, "consultations":1, "models":["codex/strengths-model"]
+        "label":"Strong Points", "first":"Reviewer", "chats":1, "consultations":1, "models":["codex/strengths-model"],
+        "wording":"0 of 0", "word_count":"0 of 3 words", "accepted":[], "declined":[]
     }));
     assert_eq!(trace["stages"][2]["chats"], 0);
     assert_eq!(trace["record"], json!([
@@ -535,7 +538,7 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     assert!(historical_markdown.contains("See page four."));
     assert!(historical_markdown.contains("## Summary\n\n- First draft: Reviewer\n- 1 chat · 1 exchange\n- Models: codex/summary-model"));
     assert!(historical_markdown.contains("### Strong Points · Chat 1\n\n> Reviewer\n> Explain this strength"));
-    assert!(!historical_markdown.contains("Suggestions accepted"));
+    assert!(historical_markdown.contains("- Suggestions accepted: 0 of 0"));
     assert!(!historical_markdown.contains("Requests across the review"));
 
     let edited = files(&mut service, 1, &["appendix.pdf", "paper.pdf"]);
@@ -895,6 +898,7 @@ mod reviewer_workspace {
             "expectedReviewId": fixture.review_id, "expectedRevision": 1,
             "action": {"type": "setStageDone", "step": "summary", "done": true},
         }));
+        let before = stage(&done, "summary")["text"].as_str().unwrap();
         let draft = fixture.prepare("stage-settlement");
         let edited = "Accepted wording from the draft.\n";
         fs::write(candidate(&draft).join("summary.md"), edited).unwrap();
@@ -909,6 +913,7 @@ mod reviewer_workspace {
         let settled = fixture.call("reviewer_workflow_update", json!({
             "expectedReviewId": fixture.review_id, "expectedRevision": done["revision"],
             "action": {"type": "stageProposalSettled", "step": "summary", "outcome": "accepted",
+                "before": before, "proposed": "Accepted wording from the draft.",
                 "textChanged": true, "previouslyEmpty": false},
         }));
         assert_eq!(settled["revision"], 3);
@@ -918,7 +923,10 @@ mod reviewer_workspace {
         assert_eq!(event["kind"], "stageProposalSettled");
         assert_eq!(event["step"], "summary");
         assert_eq!(event["actor"], "assistant");
-        assert_eq!(event["detail"], json!({"outcome": "accepted"}));
+        assert_eq!(event["detail"], json!({
+            "outcome": "accepted", "before": before,
+            "proposed": "Accepted wording from the draft.", "after": edited,
+        }));
         let next = fixture.call("reviewer_workflow_update", json!({
             "expectedReviewId": fixture.review_id, "expectedRevision": settled["revision"],
             "action": {"type": "setStageText", "step": "summary", "text": "Later typing"},
@@ -934,6 +942,7 @@ mod reviewer_workspace {
         let first_draft = fixture.call("reviewer_workflow_update", json!({
             "expectedReviewId": fixture.review_id, "expectedRevision": next["revision"],
             "action": {"type": "stageProposalSettled", "step": "strongPoints", "outcome": "accepted",
+                "before": "", "proposed": "First strength.\n",
                 "textChanged": true, "previouslyEmpty": true},
         }));
         let trace = fixture.call("reviewer_workflow_update", json!({

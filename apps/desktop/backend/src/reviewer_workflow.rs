@@ -164,6 +164,8 @@ pub(crate) enum Action {
     StageProposalSettled {
         step: Step,
         outcome: ProposalOutcome,
+        before: String,
+        proposed: String,
         text_changed: bool,
         previously_empty: bool,
     },
@@ -585,11 +587,19 @@ impl Workflow {
             Action::StageProposalSettled {
                 step,
                 outcome,
+                before,
+                proposed,
                 text_changed,
                 previously_empty,
             } => {
+                text(&before, true)?;
+                text(&proposed, true)?;
                 // update() already hydrated the stage from the settled file under the lock.
                 let stage = self.step_mut(step)?;
+                let mut detail = json!({"outcome": outcome, "before": before, "proposed": proposed});
+                if matches!(outcome, ProposalOutcome::Accepted) {
+                    detail["after"] = json!(stage.text);
+                }
                 if matches!(outcome, ProposalOutcome::Accepted) && text_changed {
                     stage.done = false;
                     if previously_empty
@@ -605,7 +615,7 @@ impl Workflow {
                     Speaker::Assistant,
                     "stageProposalSettled",
                     Some(step),
-                    json!({"outcome": outcome}),
+                    detail,
                 );
             }
             Action::ConfigureAssessment { dimensions } => {
@@ -1002,6 +1012,51 @@ mod tests {
         assert!(trace.contains("1 chat · 0 exchanges"));
         assert!(trace.contains("What is the scope?"));
         assert!(!trace.contains("Cancelled"));
+    }
+
+    #[test]
+    fn reviewer_trace_exports_settled_wording_and_retained_credit() {
+        let (_temp, app) = fixture();
+        let round = app.data_dir.parent().unwrap();
+        let mut state = load(&app).unwrap();
+        let summary = "Method clear clear.";
+        for (step, outcome, before, proposed, after, current) in [
+            (Step::Summary, ProposalOutcome::Accepted, "Method.", summary, summary, summary),
+            (Step::Summary, ProposalOutcome::Accepted, summary, summary, summary, summary),
+            (Step::WeakPoints, ProposalOutcome::Accepted, "Scope limited.", "Scope limited calibration.", "Scope limited calibration.", "Scope limited."),
+            (Step::Questions, ProposalOutcome::Declined, "Why now?", "Why later?", "Why now?", "Why now?"),
+        ] {
+            set_text(&app, &mut state, step, after);
+            apply(&app, &mut state, Action::StageProposalSettled {
+                step,
+                outcome,
+                before: before.into(),
+                proposed: proposed.into(),
+                text_changed: before != after,
+                previously_empty: false,
+            });
+            set_text(&app, &mut state, step, current);
+        }
+        let trace = json!(state.trace_disclosure(round).unwrap());
+        assert_eq!(trace["overview"], json!(["3 of 5", "0", "3 of 4", "29%"]));
+        assert_eq!(trace["word_count"], "2 of 7 words");
+        let summary = &trace["stages"][0];
+        assert_eq!(summary["word_count"], "2 of 3 words");
+        assert_eq!(summary["accepted"][0]["after"], json!([["Method ", false], ["clear clear.", true]]));
+        assert_eq!(summary["accepted"][1]["after"], json!([["Method clear clear.", false]]));
+        assert_eq!(summary["accepted"][1]["rewritten"], false);
+        assert_eq!(trace["stages"][2]["accepted"][0]["rewritten"], true);
+        assert_eq!(trace["stages"][3]["declined"][0]["after"], json!([["Why now?", false]]));
+        assert!(state.events.last().unwrap().detail.get("after").is_none());
+
+        let markdown = state.render_trace(round).unwrap();
+        assert!(markdown.contains("**2 of 7 words** from accepted suggestions, still in the review."));
+        assert!(markdown.contains("- Suggestions accepted: 3 of 4"));
+        assert!(markdown.contains("- From accepted suggestions: 2 of 3 words\n- Suggestions accepted: 2 of 2"));
+        assert!(markdown.contains(trace["statement"].as_str().unwrap()));
+        assert!(markdown.contains("I accepted 3 of 4 recorded wording suggestions. 2 of 7 words in the current text come from accepted suggestions (about 29%)."));
+        assert!(markdown.contains("### Suggest wording · accepted, later rewritten"));
+        assert!(markdown.contains("Reviewer kept\n\n> Why now?\n\nAssistant offered\n\n> Why later?"));
     }
 
     #[test]
