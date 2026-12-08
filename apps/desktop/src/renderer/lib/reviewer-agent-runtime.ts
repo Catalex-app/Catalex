@@ -76,7 +76,6 @@ export function reviewerComposerContext(
     | "onPreviewContext"
   >,
   hasStageText = false,
-  proposalWaiting = false,
 ): AgentComposerContext {
   const textStage = isTextStage(stage);
   return {
@@ -89,8 +88,6 @@ export function reviewerComposerContext(
       ? useAgentChatStore.getState().requestDrawerOpen
       : undefined,
     resolvePrompt: (prompt, contexts) => {
-      if (textStage && proposalWaiting)
-        return { unavailable: "Review the proposal first" };
       if (textStage && !hasStageText)
         return {
           unavailable:

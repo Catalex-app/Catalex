@@ -1,13 +1,17 @@
 import { useAgentEvents } from "@/hooks/use-agent-events";
-import type {
-  AgentWorkspaceChange,
-  AgentWorkspaceSession,
+import {
+  recoverLatestAgentWorkspace,
+  type AgentWorkspaceChange,
+  type AgentWorkspaceSession,
 } from "@/lib/agent-workspace";
 import { invoke } from "@/lib/desktop/core";
 import { listen, type Event } from "@/lib/desktop/event";
 import * as projectFiles from "@/lib/project-files";
 import { prepareReviewFiles } from "@/lib/reviewer-evidence";
-import { switchReviewerAgentRound } from "@/lib/reviewer-agent-runtime";
+import {
+  reviewerStageSelectionContext,
+  switchReviewerAgentRound,
+} from "@/lib/reviewer-agent-runtime";
 import { subscribeProjectChats } from "@/lib/project-chat-lifecycle";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
@@ -183,6 +187,11 @@ describe("Reviewer round agent runtime", () => {
           if (!workspace) throw new Error("No draft to reconcile.");
           workspace = { ...workspace, status: "review" };
           return { session: workspace, changes: [proposedChange] };
+        case "resume_agent_workspace":
+          if (!workspace || args?.sessionId !== workspace.sessionId)
+            throw new Error("No draft to resume.");
+          workspace = { ...workspace, status: "active" };
+          return workspace;
         case "preview_agent_workspace":
           return {
             session: workspace,
@@ -322,6 +331,69 @@ describe("Reviewer round agent runtime", () => {
     } finally {
       await act(async () => reactRoot.unmount());
     }
+  });
+
+  it("refines the owning stage chat's draft with a proposed selection", async () => {
+    await openFirstRound();
+    await recoverLatestAgentWorkspace(firstRound, "reviewer");
+    const chat = useAgentChatStore.getState();
+    const tabId = chat.createTab("summary");
+    const tab = useAgentChatStore
+      .getState()
+      .tabs.find(({ id }) => id === tabId)!;
+    const reviewSession: AgentWorkspaceSession = {
+      ...draft,
+      tabId,
+      sharedSessionId: tab.sharedSessionId,
+      status: "review",
+    };
+    workspace = reviewSession;
+    chat._setAgentWorkspace(tabId, reviewSession);
+    await useAgentReviewQueueStore.getState().enqueue(reviewSession);
+    expect(useDocumentStore.getState().agentWorkspaceSessionId).toBeNull();
+    expect(useProposedChangesStore.getState().workspaceReview?.session).toEqual(
+      reviewSession,
+    );
+
+    const selection = reviewerStageSelectionContext(
+      { id: "summary", label: "Summary" },
+      proposedChange.newContent!,
+      { from: 0, to: 9, text: "Suggested", clear: () => {} },
+    );
+    expect(selection?.label).toBe("@Summary:1:1-1:10");
+    await chat.sendPrompt("Make the selected wording more specific.", [
+      selection!,
+    ]);
+    chat._setStreaming(tabId, false);
+    expect(
+      useAgentChatStore.getState().tabs.find(({ id }) => id === tabId)?.error,
+    ).toBeNull();
+
+    expect(invoke).toHaveBeenCalledWith("resume_agent_workspace", {
+      projectRoot: firstRound,
+      sessionId: draft.sessionId,
+      tabId,
+      sharedSessionId: tab.sharedSessionId,
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "prepare_agent_workspace",
+      expect.anything(),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "execute_codex_code",
+      expect.objectContaining({
+        projectPath: draft.candidateRoot,
+        sourceProjectPath: firstRound,
+        tabId,
+        prompt: expect.stringContaining(
+          "User feedback:\n[Selected text]\nFile: summary.md\nRange: line 1, column 1 to line 1, column 10\nText:\nSuggested",
+        ),
+      }),
+    );
+    expect(useAgentReviewQueueStore.getState().entries[0]).toMatchObject({
+      phase: "revising",
+      session: { sessionId: draft.sessionId, status: "active" },
+    });
   });
 
   it("checkpoints chats per round and restores each when switching back", async () => {

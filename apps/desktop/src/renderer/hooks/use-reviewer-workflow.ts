@@ -36,6 +36,7 @@ import {
   type ReviewAction,
   type ReviewDimension,
   type ReviewScore,
+  type ReviewStageProposal,
   type ReviewStageProposalInput,
   type ReviewStep,
   type ReviewWorkflow,
@@ -64,12 +65,16 @@ const emptyDraft: StageDraft = {
   generation: 0,
 };
 
+type StageProposalInput = Omit<ReviewStageProposalInput, "proposals"> & {
+  proposals: readonly (ReviewStageProposal & { workspaceSessionId?: string })[];
+};
+
 export const ReviewerStageProposalContext =
-  createContext<ReviewStageProposalInput | null>(null);
+  createContext<StageProposalInput | null>(null);
 
 export function useReviewerStageProposalInput(
   reviewId?: string,
-): ReviewStageProposalInput | null {
+): StageProposalInput | null {
   const root = useDocumentStore((state) => state.agentProjectRoot);
   const key =
     reviewId && root && reviewIdForAgentProject(root) === reviewId
@@ -79,11 +84,16 @@ export function useReviewerStageProposalInput(
     key ? state.changesByProject[key] : undefined,
   );
   if (!reviewId || !key) return null;
-  const proposals = (changes ?? []).flatMap((change) =>
-    change.workspaceSessionId
-      ? reviewerStageVersions(change).map((version) => ({ ...version, change }))
-      : [],
-  );
+  const proposals = (changes ?? []).flatMap((change) => {
+    const { workspaceSessionId } = change;
+    return workspaceSessionId
+      ? reviewerStageVersions(change).map((version) => ({
+          ...version,
+          change,
+          workspaceSessionId,
+        }))
+      : [];
+  });
   return {
     reviewId,
     proposals,

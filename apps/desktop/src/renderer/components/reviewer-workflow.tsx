@@ -429,6 +429,11 @@ export function ReviewerWorkflowPanel({
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.reviewStage,
   );
+  const activeWorkspaceSessionId = useAgentChatStore(
+    (state) =>
+      state.tabs.find((tab) => tab.id === state.activeTabId)?.agentWorkspace
+        ?.sessionId,
+  );
   const hasStageHistory = useAgentChatStore((state) =>
     state.tabs.some(
       (tab) =>
@@ -513,26 +518,40 @@ export function ReviewerWorkflowPanel({
   const nanoAvailable = drawerAvailable && promptOnly && !proposal;
   const hasText = Boolean(documentText.trim());
   const documentKey = controller.documentKey;
+  const proposalSessionId = proposal?.workspaceSessionId;
+  const proposedText = proposal?.proposed;
+  const canSelectStageText =
+    !proposal ||
+    (drawerAvailable &&
+      !!proposalSessionId &&
+      proposalSessionId === activeWorkspaceSessionId);
+  const selectionSurface = useMemo(
+    () => ({ documentKey, proposalSessionId, proposedText }),
+    [documentKey, proposalSessionId, proposedText],
+  );
   const [selection, setSelection] = useState<{
-    key: string;
+    surface: typeof selectionSurface;
     range: MarkdownSelection;
   } | null>(null);
   const [preview, setPreview] = useState<{
-    key: string;
+    surface: typeof selectionSurface;
     context: ChatContextBadge;
   }>();
   const [reveal, setReveal] = useState<{
-    key: string;
+    surface: typeof selectionSurface;
     from: number;
     to: number;
   }>();
-  const editorText = documentText.replace(/\r\n?/g, "\n");
+  const editorText = (proposedText ?? documentText).replace(/\r\n?/g, "\n");
   const stageContext = useMemo(
     () =>
-      !proposal && stage && step && selection?.key === documentKey
+      canSelectStageText &&
+      stage &&
+      step &&
+      selection?.surface === selectionSurface
         ? reviewerStageSelectionContext(step, editorText, selection.range)
         : null,
-    [proposal, stage, step, selection, documentKey, editorText],
+    [canSelectStageText, stage, step, selection, selectionSurface, editorText],
   );
   const paper = controller.paperComposer;
   const liveContexts = useMemo(
@@ -543,7 +562,7 @@ export function ReviewerWorkflowPanel({
   const stageRange = useCallback(
     (context: ChatContextBadge) => {
       if (
-        proposal ||
+        !canSelectStageText ||
         !stage ||
         context.filePath !== reviewerStageFileName(stage)
       )
@@ -560,15 +579,17 @@ export function ReviewerWorkflowPanel({
         ? target
         : null;
     },
-    [proposal, stage, editorText],
+    [canSelectStageText, stage, editorText],
   );
   const selectionPreview = useMemo(
     () =>
       createSelectionChipPreviewHighlight(
-        preview?.key === documentKey ? stageRange(preview.context) : null,
+        preview?.surface === selectionSurface
+          ? stageRange(preview.context)
+          : null,
         editorText.length,
       ),
-    [preview, documentKey, stageRange, editorText.length],
+    [preview, selectionSurface, stageRange, editorText.length],
   );
   const restingPhase = hasText ? "visible" : "hidden";
   const [nano, setNano] = useState<{
@@ -627,7 +648,7 @@ export function ReviewerWorkflowPanel({
                 const range = stageRange(context);
                 if (range)
                   setReveal({
-                    key: documentKey,
+                    surface: selectionSurface,
                     from: range.start,
                     to: range.end,
                   });
@@ -636,14 +657,13 @@ export function ReviewerWorkflowPanel({
             onPreviewContext: (context) => {
               setPreview(
                 context && !context.pdf
-                  ? { key: documentKey, context }
+                  ? { surface: selectionSurface, context }
                   : undefined,
               );
               paper.onPreviewContext(context?.pdf ? context : undefined);
             },
           },
-      hasText,
-      !!proposal,
+      hasText || !!proposal,
     );
   const drawerComposerContext =
     promptOnly && composerContext
@@ -858,11 +878,15 @@ export function ReviewerWorkflowPanel({
         }
         onSelectionChange={(range) =>
           setSelection(
-            range && !proposal && stage ? { key: documentKey, range } : null,
+            range && canSelectStageText && stage
+              ? { surface: selectionSurface, range }
+              : null,
           )
         }
         revealRange={
-          !proposal && reveal?.key === documentKey ? reveal : undefined
+          canSelectStageText && reveal?.surface === selectionSurface
+            ? reveal
+            : undefined
         }
         extraExtensions={selectionPreview}
         onChange={controller.setStageText}
