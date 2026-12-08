@@ -141,9 +141,9 @@ async function assertSharedData() {
 
 try {
   await launch();
-  const chooser = () => dialog("Files to Review");
-  await chooser().getByRole("button", { name: "Save", exact: true }).click();
-  await expect(chooser()).toBeHidden();
+  // A project with no chosen files starts on the Files to Review page.
+  await button("Start Review").click();
+  await expect(button("Start Review")).toBeHidden();
   const first = await review();
   const update = async (action) =>
     rpc("reviewer_workflow_update", {
@@ -229,7 +229,7 @@ try {
 
   await create("Empty", false);
   assert.deepEqual((await project()).reviewFiles.paths, ["paper.pdf"]);
-  await expect(chooser()).toBeHidden();
+  await expect(dialog("Files to Review")).toBeHidden();
   const empty = await workflow();
   assert.deepEqual(
     empty.dimensions.map(({ id }) => id),

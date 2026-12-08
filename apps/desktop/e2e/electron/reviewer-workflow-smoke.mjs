@@ -300,9 +300,11 @@ async function checkPointStageControls(stage, label) {
 }
 
 async function selectMainPaper() {
-  const reviewFiles = reviewer.getByRole("dialog", { name: "Files to Review" });
-  // The project's only PDF is already the main paper.
-  await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
+  // A project with no chosen files starts on the Files to Review page, and
+  // the project's only PDF is already the main paper.
+  await reviewer
+    .getByRole("button", { name: "Start Review", exact: true })
+    .click();
   await stepVisible("summary");
 }
 
