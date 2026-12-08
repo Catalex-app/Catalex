@@ -18,6 +18,8 @@ import { prepareReviewFiles } from "@/lib/reviewer-evidence";
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import { useSettingsStore } from "@/stores/settings-store";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { useDocumentStore } from "@/stores/document-store";
 
 vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/desktop/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -637,63 +639,43 @@ it("reads the saved reviewer instructions for every turn without sending author 
   }
 });
 
-it("sends a first Free Discussion question with only the attached paper passage", async () => {
-  saved.viewingStep = "freeDiscussion";
-  vi.mocked(prepareReviewFiles).mockResolvedValue([
-    {
-      file: "paper.pdf",
-      documentRevision: "a".repeat(40),
-      pages: [{ page: 1, text: "Paper text" }],
-    },
-    {
-      file: "appendix.pdf",
-      documentRevision: "b".repeat(40),
-      pages: [{ page: 1, text: "Appendix text" }],
-    },
-  ]);
-  vi.mocked(invoke).mockResolvedValue({ workflow: null });
-  await act(async () => {
-    await controller.reload();
-  });
-  act(() => {
-    controller.setDiscussionText("What did the authors evaluate?");
-    controller.addPaperContext("paper.pdf", {
-      pageNumber: 1,
-      text: "Paper text",
-      pdfX: 0,
-      pdfY: 0,
-    });
-  });
-  await act(async () => {
-    await controller.startAgent(
-      "discuss",
-      { provider: "codex" },
-      { requestKind: "typed" },
-    );
-  });
-  const request = vi
-    .mocked(invoke)
-    .mock.calls.find(([command]) => command === "reviewer_agent_start")?.[1];
-  expect(request).toMatchObject({
-    step: "freeDiscussion",
-    operation: "discuss",
-    requestKind: "typed",
-    conversationId: "chat-1",
-    text: "What did the authors evaluate?",
-    contexts: [
-      {
-        kind: "paperSelection",
-        file: "paper.pdf",
-        page: 1,
+it("puts pinned paper passages in the stage chat draft and skips the legacy assistant", async () => {
+  const { getState } = useAgentChatStore;
+  getState().restoreProjectTabs("/round/project");
+  try {
+    await act(async () => controller.navigate("freeDiscussion"));
+    act(() => {
+      controller.addPaperContext("paper.pdf", {
+        pageNumber: 1,
         text: "Paper text",
+        pdfX: 0,
+        pdfY: 0,
+      });
+    });
+    expect(
+      getState().tabs.find(({ id }) => id === getState().activeTabId),
+    ).toMatchObject({
+      reviewStage: "freeDiscussion",
+      draft: {
+        pinnedContexts: [
+          {
+            filePath: "paper.pdf",
+            selectedText: "Paper text",
+            selectionPinned: true,
+          },
+        ],
       },
-    ],
-  });
-  expect(request).not.toHaveProperty("pointId");
-  expect(saved.steps.find(({ id }) => id === "freeDiscussion")?.points).toEqual(
-    [],
-  );
-  expect(reviewStageStatus(saved, "trace")).toBe("locked");
+    });
+    await act(async () =>
+      controller.startAgent("discuss", { provider: "codex" }),
+    );
+    expect(
+      vi.mocked(invoke).mock.calls.map(([command]) => command),
+    ).not.toContain("reviewer_agent_start");
+    expect(controller.conversations).toEqual([]);
+  } finally {
+    getState().restoreProjectTabs(null);
+  }
 });
 
 it("restores each conversation draft without replacing the editor document", async () => {
@@ -728,43 +710,45 @@ it("restores each conversation draft without replacing the editor document", asy
   ).toHaveLength(0);
 });
 
-it("opens a sidebar conversation with one workflow write", async () => {
-  const initialDocument = controller.documentKey;
-  await act(async () => {
-    await controller.newConversation("freeDiscussion");
+it("opens and switches Free Discussion tabs with their own drafts", async () => {
+  const { getState } = useAgentChatStore;
+  const original = useDocumentStore.getState();
+  useDocumentStore.setState({
+    projectRole: "reviewer",
+    agentProjectRoot: "/round/project",
   });
-  expect(updateReviewWorkflow).toHaveBeenCalledExactlyOnceWith(
-    0,
-    {
-      type: "newConversation",
-      step: "freeDiscussion",
-      openStage: true,
-    },
-    "review",
-  );
-  expect(controller.workflow?.viewingStep).toBe("freeDiscussion");
-  expect(controller.documentKey).not.toBe(initialDocument);
-  const firstConversation = controller.activeConversation!.id;
-
-  await act(async () => {
-    await controller.newConversation();
-    await controller.navigate("summary");
-  });
-  vi.mocked(updateReviewWorkflow).mockClear();
-  const previousRevision = saved.revision;
-  await act(async () => {
-    await controller.selectConversation(firstConversation, "freeDiscussion");
-  });
-  expect(updateReviewWorkflow).toHaveBeenCalledExactlyOnceWith(
-    previousRevision,
-    {
-      type: "selectConversation",
-      step: "freeDiscussion",
-      conversationId: firstConversation,
-      openStage: true,
-    },
-    "review",
-  );
-  expect(controller.workflow?.viewingStep).toBe("freeDiscussion");
-  expect(controller.activeConversation?.id).toBe(firstConversation);
+  getState().restoreProjectTabs("/round/project");
+  try {
+    await act(async () => controller.navigate("freeDiscussion"));
+    const first = getState().activeTabId;
+    getState().saveDraft(first, {
+      input: "First chat draft",
+      pinnedContexts: [],
+    });
+    await act(async () => controller.navigate("freeDiscussion", null));
+    const second = getState().activeTabId;
+    expect(second).not.toBe(first);
+    expect(getState().tabs.find(({ id }) => id === second)).toMatchObject({
+      title: "Chat 2",
+      reviewStage: "freeDiscussion",
+      draft: { input: "" },
+    });
+    await act(async () => controller.navigate("summary"));
+    await act(async () => controller.navigate("freeDiscussion", first));
+    expect(getState().activeTabId).toBe(first);
+    expect(getState().tabs.find(({ id }) => id === first)?.draft.input).toBe(
+      "First chat draft",
+    );
+    expect(
+      vi
+        .mocked(updateReviewWorkflow)
+        .mock.calls.map(([, action]) => action.type),
+    ).toEqual(["view", "view", "view"]);
+  } finally {
+    getState().restoreProjectTabs(null);
+    useDocumentStore.setState({
+      projectRole: original.projectRole,
+      agentProjectRoot: original.agentProjectRoot,
+    });
+  }
 });

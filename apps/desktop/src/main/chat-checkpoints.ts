@@ -395,6 +395,7 @@ async function writeSharedChat(
     last_pi_model: state.selectedPiModel ?? null,
     provider_session_ids: tab.providerSessionIds ?? {},
     provider_sync_cursors: tab.providerSyncCursors ?? {},
+    reviewStage: tab.reviewStage,
     pending_question: tab.pendingQuestion ?? null,
   };
   const target = path.join(directory, "..", `${id}.json`);

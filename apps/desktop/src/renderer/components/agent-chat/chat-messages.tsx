@@ -1,4 +1,5 @@
 import { useDocumentStore } from "@/stores/document-store";
+import { agentRuntimeProject } from "@/lib/agent-runtime-project";
 import {
   type ParsedReviewerReferences,
   parseReviewerReferences,
@@ -506,7 +507,7 @@ const ChatMessagesForTab: FC<
   const conversationMessages = useAgentChatStore((s) => s.messages);
   const isStreaming = useAgentChatStore((s) => s.isStreaming);
   const reviewerReferences = useDocumentStore(
-    (s) => s.projectRole === "reviewer",
+    (s) => !agentRuntimeProject(s).documentEditor,
   );
   const isPaused = useAgentChatStore(
     (s) =>

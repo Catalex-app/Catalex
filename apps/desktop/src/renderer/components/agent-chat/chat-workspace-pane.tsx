@@ -13,8 +13,7 @@ import {
 } from "react";
 import { usePreviewSearch } from "../workspace/preview/preview-search-panel";
 import { AgentDraftNotice } from "./agent-question-prompt";
-import type { ChatDrawerController } from "./agent-chat-drawer";
-import { ChatComposer } from "./chat-composer";
+import { type AgentComposerContext, ChatComposer } from "./chat-composer";
 import { ChatMessages } from "./chat-messages";
 import { PromptSuggestions } from "./prompt-suggestions";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -35,19 +34,18 @@ import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 
-export type ChatReadinessTitle = {
+type ChatReadinessTitle = {
   label: string;
   tone: "ready" | "pending" | "error";
 };
 
 type ChatWorkspacePaneProps = {
-  controller?: ChatDrawerController;
-  controlledTitle?: ChatReadinessTitle;
   expansion?: WorkspacePanelExpansion;
   displayControl?: ReactNode;
   header?: ReactNode;
   messages?: ReactNode;
   composer?: ReactNode;
+  composerContext?: AgentComposerContext;
   showTabBar?: boolean;
   composerTransferPhase?:
     | "idle"
@@ -57,7 +55,6 @@ type ChatWorkspacePaneProps = {
     | "panel_enter";
   forceHideComposer?: boolean;
   acceptPendingAttachments?: boolean;
-  /** Saved author chat history only; controlled reviewer messages are not searched. */
   searchAvailable?: boolean;
 };
 
@@ -67,13 +64,12 @@ export function ChatWorkspacePane({
   header,
   messages,
   composer,
+  composerContext,
   showTabBar = true,
   composerTransferPhase = "idle",
   forceHideComposer = false,
   acceptPendingAttachments = true,
   searchAvailable = true,
-  controller,
-  controlledTitle,
 }: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
@@ -85,7 +81,7 @@ export function ChatWorkspacePane({
     panelRef,
     JSON.stringify([projectRoot, activeTab?.id]),
     {
-      active: searchAvailable && !controller && !messages,
+      active: searchAvailable && !messages,
       panelTestId: "chat-search-panel",
     },
   );
@@ -128,7 +124,7 @@ export function ChatWorkspacePane({
           : authorStatus === "error"
             ? "Agent unavailable"
             : "Ready";
-  const readiness: ChatReadinessTitle = controlledTitle ?? {
+  const readiness: ChatReadinessTitle = {
     label: authorReadinessLabel,
     tone:
       authorReadinessLabel === "Ready"
@@ -157,13 +153,12 @@ export function ChatWorkspacePane({
   ]
     .filter(Boolean)
     .join(" · ");
-  const showAuthorExchange = !controlledTitle && !!provider;
   const titleTransitionKey = JSON.stringify(
-    showAuthorExchange
+    provider
       ? [provider, model, lastExchange?.effort]
       : [readiness.label, readiness.tone],
   );
-  const title = showAuthorExchange ? (
+  const title = provider ? (
     <span className="flex min-w-0 items-baseline gap-2">
       <span data-chat-last-provider="" className="shrink-0">
         {provider === "claude"
@@ -249,7 +244,7 @@ export function ChatWorkspacePane({
     };
   }, [outgoingTitle]);
 
-  const chatSearchAvailable = searchAvailable && !controller && !messages;
+  const chatSearchAvailable = searchAvailable && !messages;
   return ChatWorkspacePaneSurface({
     panelRef,
     searchSlot: chatSearchAvailable ? (
@@ -292,31 +287,25 @@ export function ChatWorkspacePane({
           </div>
         </WorkspacePanelHeader>
       )),
-    messages: controller
-      ? controller.messages
-      : (messages ?? (
-          <ChatMessages
-            reservePromptSpace
-            search={search}
-            searchHost={searchHost}
-          />
-        )),
-    composer: controller
-      ? controller.composer({
-          open: true,
-          showMessages: true,
-          sessionsInHeader: false,
-        })
-      : (composer ?? (
-          <ChatComposer
-            isOpen
-            isExpanded
-            acceptPendingAttachments={acceptPendingAttachments}
-          />
-        )),
-    notice: controller ? controller.notice : <AgentDraftNotice />,
-    foldedPromptToggle:
-      !controller && promptsFolded ? <PromptSuggestions /> : undefined,
+    messages: messages ?? (
+      <ChatMessages
+        reservePromptSpace
+        search={search}
+        searchHost={searchHost}
+      />
+    ),
+    composer: composer ?? (
+      <ChatComposer
+        isOpen
+        isExpanded
+        acceptPendingAttachments={acceptPendingAttachments}
+        composerContext={composerContext}
+      />
+    ),
+    notice: <AgentDraftNotice />,
+    foldedPromptToggle: promptsFolded ? (
+      <PromptSuggestions promptLibrary={composerContext} />
+    ) : undefined,
     composerTransferPhase,
     forceHideComposer,
   });

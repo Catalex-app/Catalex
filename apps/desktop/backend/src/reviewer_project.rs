@@ -273,7 +273,12 @@ impl ReviewerStorage {
                 let round = self.member(&manifest, &id)?;
                 let saved = self.read_workflow(&manifest, &round)?.ok_or("Missing: main paper")?;
                 saved.missing().map_or(Ok(()), Err)?;
-                return Ok(json!([export_filename(if trace { "trace" } else { "full-review" }, Some(&round.name), chrono::Local::now().date_naive()), if trace { saved.render_trace() } else { saved.render_review()? }]));
+                let markdown = if trace {
+                    saved.render_trace(&self.paths.data_dir.join("reviews").join(&round.id))?
+                } else {
+                    saved.render_review()?
+                };
+                return Ok(json!([export_filename(if trace { "trace" } else { "full-review" }, Some(&round.name), chrono::Local::now().date_naive()), markdown]));
             }
             RoundAction::Rename { id, name } => {
                 let mut round = self.member(&manifest, &id)?;
@@ -514,7 +519,7 @@ pub(crate) fn switch_round(app: &ServiceContext, action: RoundSwitch) -> Result<
         RoundSwitch::Open { id } => storage.member(&manifest, &id)?,
     };
     if let Some(workflow) = storage.read_workflow(&manifest, &round)? {
-        workflow.view()?;
+        workflow.view(&storage.paths.data_dir.join("reviews").join(&round.id))?;
     }
     manifest.current_review_id.clone_from(&round.id);
     let scope = storage.context(storage.project(&manifest, round))?;

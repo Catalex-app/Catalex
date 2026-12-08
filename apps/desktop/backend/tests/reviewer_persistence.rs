@@ -476,12 +476,47 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     update(&mut service, json!({"type":"configureAssessment","dimensions":dimensions}));
     let scores = json!([{"dimensionId":"overall","value":2.5,"rationale":"First round rationale"}]);
     update(&mut service, json!({"type":"setAssessment","scores":scores}));
-    let discussion = update(&mut service, json!({"type":"view","step":"freeDiscussion"}));
-    let conversation = &stage(&discussion, "freeDiscussion")["selectedConversationId"];
-    let original = update(&mut service, json!({
-        "type":"setConversationDraft","step":"freeDiscussion",
-        "conversationId":conversation,"text":"A question that stays in this round"
+    let first_root = &registered["result"]["agentProjectRoot"];
+    let saved = service.request(15, "reviewer", "save_shared_session", json!({
+        "projectPath": first_root,
+        "sharedSessionId": "first-discussion",
+        "title": "Chat 1",
+        "lastProvider": "codex",
+        "providerSessionIds": {},
+        "reviewStage": "freeDiscussion",
+        "messages": [
+            {"type":"user","sentAt":1767225600000i64,"provider":"codex","message":{"content":[{"type":"text","text":"How was it evaluated?"}]}},
+            {"type":"user","message":{"content":[{"type":"tool_result","content":"Unrelated tool output."}]}},
+            {"type":"assistant","message":{"content":[{"type":"text","text":"It uses three datasets."}]}},
+            {"type":"user","subtype":"question_answer","message":{"content":[{"type":"text","text":"Show the validation."}]}},
+            {"type":"assistant","roundCompletedAt":1767225601000i64,"message":{"content":[{"type":"text","text":"See page four."}]}},
+            {"type":"result","result":"See page four."},
+            {"type":"user","sentAt":1767225602000i64,"message":{"content":[{"type":"text","text":"What about the baseline?"}]}},
+            {"type":"result","result":"It uses the reference model."},
+            {"type":"user","sentAt":1767225603000i64,"message":{"content":[{"type":"text","text":"What are its limitations?"}]}}
+        ]
     }));
+    assert_eq!(saved["result"]["shared_session_id"], "first-discussion", "{saved}");
+    for (id, review_stage) in [("unmarked", Value::Null), ("summary-chat", json!("summary"))] {
+        let saved = service.request(16, "reviewer", "save_shared_session", json!({
+            "projectPath":first_root, "sharedSessionId":id, "title":id,
+            "lastProvider":"codex", "providerSessionIds":{}, "reviewStage":review_stage,
+            "messages":[{"type":"user","message":{"content":[{"type":"text","text":"Outside Free Discussion"}]}}]
+        }));
+        assert_eq!(saved["result"]["shared_session_id"], id, "{saved}");
+    }
+    let original = update(&mut service, json!({"type":"view","step":"trace"}));
+    let trace = &original["outputs"]["trace"];
+    assert_eq!(trace["free_discussion"], "Free Discussion: 1 chat · 2 exchanges");
+    assert_eq!(trace["overview"][1], "2");
+    assert_eq!(trace["models"], json!(["Codex"]));
+    assert_eq!(trace["record"], json!([
+        ["Free Discussion · Chat 1 · 2026-01-01T00:00:01.000Z", "Reviewer\nHow was it evaluated?", "Assistant\nIt uses three datasets.",
+            "Reviewer\nShow the validation.", "Assistant\nSee page four."],
+        ["Free Discussion · Chat 1 · 2026-01-01T00:00:02.000Z", "Reviewer\nWhat about the baseline?", "Assistant\nIt uses the reference model."],
+        ["Free Discussion · Chat 1 · 2026-01-01T00:00:03.000Z", "Reviewer\nWhat are its limitations?"],
+    ]));
+    assert!(!original["events"].as_array().unwrap().iter().any(|event| event["kind"] == "agentExchange"));
 
     let action = |service: &mut ServiceProcess, round: &Value, action: Value| {
         service.request(4, "reviewer", "reviewer_rounds", json!({"projectRoot":source,"expectedReviewId":round,"action":action}))
@@ -507,7 +542,11 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     assert_eq!(workflow["viewingStep"], "summary");
     assert_eq!(workflow["events"], json!([]));
     assert_eq!(workflow["assessment"], json!([]));
-    assert_eq!(stage(&workflow, "freeDiscussion")["conversations"], json!([]));
+    assert!(stage(&workflow, "freeDiscussion").get("conversations").is_none());
+    let historical_trace = action(&mut service, carried_id, json!({"type":"export","id":first,"trace":true}));
+    let historical_markdown = historical_trace["result"][1].as_str().unwrap();
+    assert!(historical_markdown.contains("Free Discussion: 1 chat · 2 exchanges"));
+    assert!(historical_markdown.contains("See page four."));
 
     let edited = files(&mut service, 1, &["appendix.pdf", "paper.pdf"]);
     assert_eq!(edited["result"]["paths"], json!(["appendix.pdf", "paper.pdf"]));
@@ -782,6 +821,7 @@ mod reviewer_workspace {
                 "title": title,
                 "lastProvider": "codex",
                 "providerSessionIds": {},
+                "reviewStage": "freeDiscussion",
                 "messages": [{"type":"user","message":{"content":[{"type":"text","text":title}]}}],
             })
         };
@@ -799,9 +839,13 @@ mod reviewer_workspace {
             assert_eq!(saved["result"]["shared_session_id"], "saved-chat", "{saved}");
             let listed = request("list_shared_sessions", json!({"projectPath":root}));
             assert_eq!(listed["result"][0]["title"], title, "{listed}");
+            assert_eq!(listed["result"][0]["reviewStage"], "freeDiscussion");
+            let raw: Value = serde_json::from_slice(&fs::read(round.join("sessions/saved-chat.json")).unwrap()).unwrap();
+            assert_eq!(raw["reviewStage"], "freeDiscussion");
             println!("{title} round entries: {:?}", filenames(round));
             println!("{title} sessions entries: {:?}", filenames(&round.join("sessions")));
             println!("{title} checkpoint entries: {:?}", filenames(&checkpoints));
+            println!("{title} sessions/saved-chat.json reviewStage: {}", raw["reviewStage"]);
             checkpoints
         };
         let first_checkpoints = write_chat(&mut request, first, "First");
@@ -826,7 +870,9 @@ mod reviewer_workspace {
             "action": {"type":"open","id":first["project"]["review"]["id"]},
         }));
         assert_eq!(back["result"]["agentProjectRoot"], *project_root, "{back}");
-        assert_eq!(request("load_shared_session", json!({"projectPath":project_root,"sharedSessionId":"saved-chat"}))["result"]["title"], "First");
+        let restored = request("load_shared_session", json!({"projectPath":project_root,"sharedSessionId":"saved-chat"}));
+        assert_eq!(restored["result"]["title"], "First");
+        assert_eq!(restored["result"]["reviewStage"], "freeDiscussion");
         assert_eq!(fs::read_to_string(first_checkpoints.join("fixture.json")).unwrap(), "First");
         assert_eq!(fs::read(data.join("project-registry.json")).unwrap(), registry_before);
         assert_eq!(filenames(&data.join("projects")), projects_before);

@@ -2,7 +2,17 @@ import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
+import { useAgentEvents } from "@/hooks/use-agent-events";
+import {
+  restoreProjectChats,
+  subscribeProjectChats,
+} from "@/lib/project-chat-lifecycle";
+import {
+  useAgentChatStore,
+  type SharedSessionPayload,
+} from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
+import { useSettingsStore } from "@/stores/settings-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { emit } from "@/lib/desktop/event";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
@@ -12,7 +22,10 @@ import type {
   ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
 import type { ConflictFile } from "@/lib/git-conflicts";
-import type { AgentMergeSegment } from "@/lib/agent-workspace";
+import type {
+  AgentMergeSegment,
+  AgentWorkspaceSession,
+} from "@/lib/agent-workspace";
 import type { ReviewAction } from "@/lib/reviewer-workflow";
 import threeWayFixtures from "./agent-three-way-fixtures.json";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
@@ -26,6 +39,8 @@ declare global {
       setSwitchDelay: (ms: number) => void;
       holdNextReply: () => void;
       isHoldingReply: () => boolean;
+      runtimeRequests: () => readonly { prompt: string; projectPath: string }[];
+      savedChats: () => SharedSessionPayload[];
       gitStatusLoads: () => number;
       startGitOperation: () => Promise<void>;
     };
@@ -33,6 +48,8 @@ declare global {
 }
 
 const PROJECT_ROOT = "/tmp/reviewer-workspace-harness";
+const roundProjectRoot = (id: string) =>
+  `${PROJECT_ROOT}/reviews/${id}/project`;
 const PDF_EXAMPLES = {
   ancestor: { name: "letter-formal", size: 135428 },
   current: { name: "paper-standard", size: 73340 },
@@ -92,6 +109,7 @@ function createReviewerTextConflicts() {
 /** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
 export function ReviewerWorkspaceHarness() {
   const [ready, setReady] = useState(false);
+  useAgentEvents();
   useEffect(() => {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;
@@ -100,7 +118,13 @@ export function ReviewerWorkspaceHarness() {
     const choosing = query.has("choose");
     const pdfCount = choosing ? query.get("pdfs") : null;
     const demo = query.get("demo") === "all";
-    const fixture = createReviewerWorkflowFixture({ demo });
+    const savedChats = new Map<string, SharedSessionPayload[]>();
+    const roundChats = (projectRoot: string) =>
+      savedChats.get(projectRoot) ?? [];
+    const fixture = createReviewerWorkflowFixture({
+      demo,
+      savedChats: (roundId) => roundChats(roundProjectRoot(roundId)),
+    });
     window.__reviewerHarness = fixture;
     // `?many` reviews thirty long-named files, to check lists that overflow.
     const many = query.has("many")
@@ -128,7 +152,10 @@ export function ReviewerWorkspaceHarness() {
     let failSwitch = false;
     let switchDelay = 0;
     let holdReply = false;
-    let releaseReply: (() => void) | undefined;
+    const heldReplies = new Set<string>();
+    const workspaces = new Map<string, AgentWorkspaceSession>();
+    const runtimeRequests: { prompt: string; projectPath: string }[] = [];
+    const activeRoundRoot = () => roundProjectRoot(project.review.id);
     let gitStatusLoads = 0;
     window.__reviewerRoundHarness = {
       failNextSwitch: () => {
@@ -140,7 +167,9 @@ export function ReviewerWorkspaceHarness() {
       holdNextReply: () => {
         holdReply = true;
       },
-      isHoldingReply: () => !!releaseReply,
+      isHoldingReply: () => heldReplies.size > 0,
+      runtimeRequests: () => runtimeRequests,
+      savedChats: () => roundChats(activeRoundRoot()),
       gitStatusLoads: () => gitStatusLoads,
       startGitOperation: async () => {
         operationActive = true;
@@ -404,23 +433,156 @@ export function ReviewerWorkspaceHarness() {
         };
         return fixture.update(expectedRevision, action);
       }
-      if (command === "reviewer_agent_start") {
-        const reply = await fixture.agent(
-          args as Parameters<typeof fixture.agent>[0],
-        );
-        if (holdReply) {
-          holdReply = false;
-          await new Promise<void>((resolve) => {
-            releaseReply = resolve;
-          });
-          releaseReply = undefined;
-        }
-        return reply;
-      }
+      if (command === "reviewer_agent_start")
+        return fixture.agent(args as Parameters<typeof fixture.agent>[0]);
       if (command === "reviewer_agent_cancel") {
         fixture.cancel((args as { requestId: string }).requestId);
-        releaseReply?.();
         return;
+      }
+      if (command === "reviewer_agent_sync_papers") return;
+      if (command === "desktop:project:context")
+        return {
+          projectRoot: PROJECT_ROOT,
+          agentProjectRoot: activeRoundRoot(),
+          role: "reviewer",
+        };
+      if (command === "check_antigravity_status")
+        return {
+          installed: true,
+          models: [{ value: "gemini-pro", label: "Gemini Pro" }],
+        };
+      if (command === "prepare_agent_workspace") {
+        const { tabId, projectRoot, mode } = args as Pick<
+          AgentWorkspaceSession,
+          "tabId" | "projectRoot" | "mode"
+        >;
+        const sessionId = crypto.randomUUID();
+        const session: AgentWorkspaceSession = {
+          version: 2,
+          sessionId,
+          projectRoot,
+          tabId,
+          mode,
+          status: "active",
+          createdAt: 1,
+          updatedAt: 1,
+          sourceCommit: "fixture-source",
+          baselineCommit: "fixture-baseline",
+          candidateRoot: `${PROJECT_ROOT}/reviews/${project.review.id}/agent-workspaces/${sessionId}/candidate`,
+          warnings: [],
+        };
+        workspaces.set(sessionId, session);
+        return session;
+      }
+      if (command === "reconcile_agent_workspace") {
+        const { sessionId } = args as { sessionId: string };
+        return { session: workspaces.get(sessionId), changes: [] };
+      }
+      if (command === "list_agent_workspaces") return [];
+      if (command === "discard_agent_workspace") {
+        workspaces.delete((args as { sessionId: string }).sessionId);
+        return;
+      }
+      if (command === "execute_codex_code" || command === "resume_codex_code") {
+        const { prompt, projectPath, tabId } = args as {
+          prompt: string;
+          projectPath: string;
+          tabId: string;
+        };
+        runtimeRequests.push({ prompt, projectPath });
+        if (holdReply) {
+          holdReply = false;
+          heldReplies.add(tabId);
+          return;
+        }
+        setTimeout(async () => {
+          await emit("codex-output", {
+            tab_id: tabId,
+            data: JSON.stringify({
+              type: "thread.started",
+              thread_id: `reviewer-${tabId}`,
+            }),
+          });
+          await emit("codex-final", {
+            tab_id: tabId,
+            data: 'The paper compares the method across several datasets. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
+          });
+          await emit("codex-complete", { tab_id: tabId, success: true });
+        }, 100);
+        return;
+      }
+      if (command === "cancel_codex_execution") {
+        const { tabId } = args as { tabId: string };
+        if (heldReplies.delete(tabId))
+          await emit("codex-complete", { tab_id: tabId, success: false });
+        return;
+      }
+      if (command === "desktop:chat:sync-shared") {
+        const { projectRoot, tabId, sharedSessionId } = args as {
+          projectRoot: string;
+          tabId: string;
+          sharedSessionId: string;
+        };
+        const chat = useAgentChatStore.getState();
+        const tab = chat.tabs.find((item) => item.id === tabId)!;
+        const messages = await previousInvoke("desktop:chat:messages", {
+          projectRoot,
+          tabId,
+          start: 0,
+          limit: Number.MAX_SAFE_INTEGER,
+        });
+        return harness.invoke("save_shared_session", {
+          projectPath: projectRoot,
+          sharedSessionId,
+          title: tab.title,
+          reviewStage: tab.reviewStage,
+          lastProvider: tab.provider,
+          lastCodexModel: chat.selectedCodexModel,
+          messages,
+        });
+      }
+      if (command === "save_shared_session") {
+        const input = args as {
+          projectPath: string;
+          sharedSessionId?: string;
+          title: string;
+          reviewStage?: SharedSessionPayload["reviewStage"];
+          lastProvider: string;
+          lastCodexModel?: string;
+          messages: SharedSessionPayload["messages"];
+        };
+        const session: SharedSessionPayload = {
+          shared_session_id: input.sharedSessionId ?? crypto.randomUUID(),
+          title: input.title,
+          reviewStage: input.reviewStage,
+          last_provider: input.lastProvider,
+          last_codex_model: input.lastCodexModel,
+          last_modified: Math.floor(Date.now() / 1000),
+          messages: structuredClone(input.messages),
+        };
+        savedChats.set(input.projectPath, [
+          ...roundChats(input.projectPath).filter(
+            (chat) => chat.shared_session_id !== session.shared_session_id,
+          ),
+          session,
+        ]);
+        return session;
+      }
+      if (
+        command === "list_shared_sessions" ||
+        command === "load_shared_session"
+      ) {
+        const { projectPath, sharedSessionId } = args as {
+          projectPath: string;
+          sharedSessionId?: string;
+        };
+        const sessions = roundChats(projectPath);
+        return command === "list_shared_sessions"
+          ? sessions.map(({ shared_session_id }) => ({
+              shared_session_id,
+              archived: false,
+            }))
+          : sessions.find((chat) => chat.shared_session_id === sharedSessionId);
       }
       if (command === "desktop:reviewer:export") {
         const { kind, roundId } = args as {
@@ -430,7 +592,11 @@ export function ReviewerWorkspaceHarness() {
         return roundId ? rounds.export(roundId, kind) : fixture.export(kind);
       }
       if (command === "desktop:reviewer:context")
-        return { projectRoot: PROJECT_ROOT, project: structuredClone(project) };
+        return {
+          projectRoot: PROJECT_ROOT,
+          agentProjectRoot: activeRoundRoot(),
+          project: structuredClone(project),
+        };
       if (command === "desktop:reviewer:switch-round") {
         if (switchDelay)
           await new Promise((resolve) => setTimeout(resolve, switchDelay));
@@ -478,6 +644,7 @@ export function ReviewerWorkspaceHarness() {
     useDocumentStore.setState({
       projectRoot: PROJECT_ROOT,
       projectRole: "reviewer",
+      agentProjectRoot: activeRoundRoot(),
       files: projectFiles.map((name) => {
         const textFile = textFiles.get(name);
         return {
@@ -501,8 +668,45 @@ export function ReviewerWorkspaceHarness() {
       openFileIds: [projectFiles[0]],
       initialized: true,
     });
-    setReady(true);
+    useSettingsStore.setState((settings) => ({
+      defaultAgent: "codex",
+      enabledProviders: {
+        ...settings.enabledProviders,
+        antigravity:
+          query.has("antigravity") || settings.enabledProviders.antigravity,
+      },
+      reviewerAgentPrompt: "Use the reviewer’s instructions.",
+    }));
+    const unsubscribe = subscribeProjectChats(console.error);
+    let cancelled = false;
+    void (async () => {
+      if (demo) {
+        const earlier = rounds
+          .run({ type: "list" })
+          ?.find(({ name }) => name === "Earlier round");
+        if (earlier) {
+          const chat = {
+            ...useAgentChatStore.getState().tabs[0],
+            title: "Chat 1",
+            provider: "codex",
+            reviewStage: "freeDiscussion",
+            draft: {
+              input: "An earlier question about the evaluation.",
+              pinnedContexts: [],
+            },
+          };
+          await previousInvoke("desktop:chat:checkpoint-save", {
+            projectRoot: roundProjectRoot(earlier.id),
+            snapshot: { version: 1, tabs: [chat], activeTabId: chat.id },
+          });
+        }
+      }
+      await restoreProjectChats(activeRoundRoot());
+      if (!cancelled) setReady(true);
+    })();
     return () => {
+      cancelled = true;
+      unsubscribe();
       harness.invoke = previousInvoke;
     };
   }, []);

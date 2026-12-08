@@ -1,12 +1,81 @@
 import { invoke } from "@/lib/desktop/core";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
+import type { AgentComposerContext } from "@/components/agent-chat/chat-composer";
+import { isSameSelectionContext, type ChatContextBadge } from "./chat-context";
+import { PRODUCT_NAME } from "../../branding";
+import type { LibraryPrompt } from "../../prompt-library";
+import type { ReviewStep } from "../../reviewer-guidance";
 import type { ReviewerProject } from "./reviewer-project";
 import { recoverLatestAgentWorkspace } from "./agent-workspace";
 import {
   prepareProjectExit,
   restoreProjectChats,
 } from "./project-chat-lifecycle";
+
+export function selectReviewerStageChat(
+  stage: ReviewStep,
+  chatId?: string | null,
+) {
+  const chat = useAgentChatStore.getState();
+  if (!chat.chatProjectRoot || chat.isLeavingProject) return;
+  const tabs = chat.tabs.filter(
+    (tab) => tab.reviewStage === stage && !tab.archived,
+  );
+  const selected =
+    chatId === undefined
+      ? (tabs.find((tab) => tab.id === chat.activeTabId) ?? tabs[0])
+      : tabs.find((tab) => tab.id === chatId);
+  if (selected) chat.setActiveTab(selected.id);
+  else if (chatId == null) chat.createTab(stage);
+}
+
+export function reviewerComposerContext(
+  stage: ReviewStep,
+  library: LibraryPrompt[],
+  paper: Pick<
+    AgentComposerContext,
+    | "liveContext"
+    | "onRemoveLiveContext"
+    | "onActivateContext"
+    | "onPreviewContext"
+  >,
+): AgentComposerContext {
+  return {
+    ...paper,
+    placeholder: `Write with ${PRODUCT_NAME}…`,
+    prompts: library.filter(
+      (prompt) => prompt.enabled && prompt.stages?.includes(stage),
+    ),
+    resolvePrompt: (prompt, contexts) => {
+      const selections = contexts.filter(
+        (badge) => badge.pdf && badge.selectedText.trim(),
+      );
+      const context =
+        selections.find((badge) => !badge.selectionPinned) ?? selections[0];
+      return prompt.availability === "selection" && !context
+        ? { unavailable: "Select text first" }
+        : { context };
+    },
+  };
+}
+
+export function attachReviewerPaper(
+  stage: ReviewStep,
+  badge: ChatContextBadge,
+) {
+  const chat = useAgentChatStore.getState();
+  const tab = chat.tabs.find(({ id }) => id === chat.activeTabId);
+  if (tab?.reviewStage !== stage || chat.isLeavingProject) return;
+  const { pinnedContexts } = tab.draft;
+  chat.saveDraft(tab.id, {
+    ...tab.draft,
+    pinnedContexts: [
+      ...pinnedContexts.filter((item) => !isSameSelectionContext(item, badge)),
+      badge,
+    ],
+  });
+}
 
 export async function syncReviewerAgentPapers(projectRoot: string) {
   const context = await invoke<{

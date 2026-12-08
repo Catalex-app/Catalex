@@ -1,5 +1,7 @@
 use super::{Speaker, Step, Workflow, guidance};
-use std::{collections::HashMap, fmt::Write};
+use crate::shared_sessions::{SharedSessionFile, load_review_stage_sessions};
+use serde_json::Value;
+use std::{collections::HashMap, fmt::Write, path::Path};
 const EARLIER: &str = "Some earlier exchanges were recorded without these details and are not counted.";
 const REQUESTS: [(&str, &str); 3] = [
     ("feedback", "Check my draft"), ("rewrite", "Suggest wording"), ("typed", "Typed question"),
@@ -57,33 +59,85 @@ fn share(credited: usize, words: usize) -> Option<usize> {
 }
 fn percent(value: Option<usize>) -> String { value.map_or_else(|| "—".into(), |value| format!("{value}%")) }
 
+fn message_text(message: &Value) -> String {
+    let Some(content) = message["message"]["content"].as_array() else { return message["result"].as_str().unwrap_or_default().to_owned() };
+    content.iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn append_discussion(
+    chats: &[SharedSessionFile], record: &mut Vec<Vec<String>>, models: &mut Vec<String>,
+) -> usize {
+    let mut exchanges = 0;
+    for chat in chats {
+        let messages = &chat.messages;
+        let starts = messages.iter().enumerate().filter_map(|(index, message)| {
+            (message["type"] == "user" && message["subtype"] != "question_answer" && !message_text(message).trim().is_empty()).then_some(index)
+        });
+        for (start, end) in starts.clone().zip(starts.skip(1).chain([messages.len()])) {
+            let messages = &messages[start..end];
+            let prompt = &messages[0];
+            let mut heading = format!("Free Discussion · {}", chat.title);
+            if let Some(at) = messages.iter().rev().find_map(|message| message["roundCompletedAt"].as_i64())
+                .or_else(|| prompt["sentAt"].as_i64()).and_then(chrono::DateTime::from_timestamp_millis)
+            {
+                let _ = write!(heading, " · {}", at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            }
+            let mut turn = vec![heading];
+            let mut replied = false;
+            let mut failed = false;
+            for message in messages {
+                failed |= message["is_error"] == true || message["error"].is_string();
+                let speaker = match message["type"].as_str() {
+                    Some("user") => "Reviewer",
+                    Some(kind) if kind == "assistant" || (kind == "result" && !replied && !failed) => "Assistant",
+                    _ => continue,
+                };
+                let text = message_text(message);
+                if !text.trim().is_empty() {
+                    replied |= speaker == "Assistant";
+                    turn.push(format!("{speaker}\n{text}"));
+                }
+            }
+            if replied && !failed {
+                exchanges += 1;
+                let provider = prompt["provider"].as_str().unwrap_or(&chat.last_provider);
+                let model = prompt["model"].as_str().filter(|model| !model.is_empty())
+                    .map_or_else(|| provider_name(provider).to_owned(), |model| format!("{provider}/{model}"));
+                if !model.is_empty() && !models.contains(&model) { models.push(model); }
+            }
+            record.push(turn);
+        }
+    }
+    exchanges
+}
+
+fn provider_name(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude", "codex" => "Codex", "pi" => "Pi",
+        "antigravity" => "Antigravity", name => name,
+    }
+}
+
 impl Workflow {
-    pub(super) fn trace_disclosure(&self) -> TraceDisclosure {
+    pub(super) fn trace_disclosure(&self, chats: &[SharedSessionFile]) -> TraceDisclosure {
         let mut stages = Vec::new();
-        let presets = &guidance::stage(Step::FreeDiscussion).prompts;
         let mut requests = request_counts([0; REQUESTS.len()]);
-        requests.extend(presets.iter().map(|prompt| (prompt.title.as_deref().unwrap_or(&prompt.id), 0)));
         let mut models = Vec::new();
         let mut record = Vec::new();
         let mut stage_requests = HashMap::<Step, [usize; REQUESTS.len()]>::new();
         let (mut earlier, mut first_count, mut offered, mut total, mut credited) = (false, 0, 0, 0, 0);
         let mut replies = HashMap::new();
-        let (mut discussion, mut before_summary) = (0, 0);
-        for event in self.events.iter().filter(|event| event.kind == "agentExchange") {
+        for event in self.events.iter().filter(|event| {
+            event.kind == "agentExchange" && event.step != Some(Step::FreeDiscussion)
+        }) {
             let d = &event.detail;
-            let free = event.step == Some(Step::FreeDiscussion);
-            let before = free && d["beforeSummary"].as_bool() == Some(true);
-            let kind = if free && d["requestKind"] == "ask" {
-                presets.iter().position(|prompt| d["presetId"].as_str() == Some(prompt.id.as_str()))
-                    .map(|index| REQUESTS.len() + index)
-            } else {
-                REQUESTS.iter().position(|(key, _)| d["requestKind"].as_str() == Some(*key))
-            };
-            let preset_title = kind.filter(|&kind| kind >= REQUESTS.len())
-                .map_or_else(String::new, |kind| format!(" · {}", requests[kind].0));
-            let label = event.step.filter(|step| step.is_text() || free).map_or("Review", |step| guidance::stage(step).label.as_str());
-            let timing = if before { " · Before the first Summary draft" } else { "" };
-            let mut turn = vec![format!("{label}{preset_title} · {}{timing}", event.at)];
+            let kind = REQUESTS.iter().position(|(key, _)| d["requestKind"].as_str() == Some(*key));
+            let label = event.step.filter(|step| step.is_text()).map_or("Review", |step| guidance::stage(step).label.as_str());
+            let mut turn = vec![format!("{label} · {}", event.at)];
             for (key, speaker) in [("task", "Reviewer"), ("response", "Assistant"), ("proposedText", "Offered wording"), ("error", "Failed")] {
                 if let Some(text) = d[key].as_str().filter(|text| !text.is_empty()) { turn.push(format!("{speaker}\n{text}")); }
             }
@@ -99,14 +153,13 @@ impl Workflow {
             if !d["error"].is_null() || !d["response"].as_str().is_some_and(|reply| !reply.trim().is_empty()) { continue; }
             if let std::collections::hash_map::Entry::Vacant(entry) = replies.entry(id) { entry.insert(event.step); } else { continue; }
             requests[kind].1 += 1;
-            discussion += usize::from(free);
-            before_summary += usize::from(before);
-            if let Some(step) = event.step.filter(|_| kind < REQUESTS.len()) { stage_requests.entry(step).or_default()[kind] += 1; }
+            if let Some(step) = event.step { stage_requests.entry(step).or_default()[kind] += 1; }
             let selected = selection.as_str().map(|id| d["selectedModelLabel"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(id)).unwrap_or(provider);
             let model = serde_json::from_str::<[String; 2]>(selected).map_or_else(|_| selected.into(), |[provider, model]| format!("{provider}/{model}"));
             let model = match model.as_str() { "claude" => "Claude".into(), "codex" => "Codex".into(), "pi" => "Pi".into(), _ => model };
             if !models.contains(&model) { models.push(model); }
         }
+        let discussion = append_discussion(chats, &mut record, &mut models);
         for stage in self.steps.iter().filter(|stage| stage.id.is_text()) {
             let guidance = guidance::stage(stage.id);
             let events = || self.events.iter().filter(|event| event.step == Some(stage.id));
@@ -166,7 +219,7 @@ impl Workflow {
             (offered, total, credited) = (offered + stage_offered, total + stage_words, credited + stage_credit);
         }
         let first = if first_count == stages.len() { "every section".into() } else { format!("{first_count} of {} sections", stages.len()) };
-        let consultations = replies.len();
+        let consultations = replies.len() + discussion;
         let accepted: usize = stages.iter().map(|stage| stage.accepted.len()).sum();
         let percentage = percent(share(credited, total));
         let use_statement = if consultations == 0 { "I had no recorded assistant consultations in this review.".into() }
@@ -179,11 +232,10 @@ impl Workflow {
         let (scores, score_statement) = if self.assessment.iter().any(|score| score.value.is_some()) {
             ("Set by the reviewer. The assistant is unavailable in Assessment.", "I set the scores entered in Assessment.")
         } else { ("No scores entered yet. The assistant is unavailable in Assessment.", "I have not entered scores yet.") };
-        let noun = if discussion == 1 { "exchange" } else { "exchanges" };
-        let mut free_discussion = format!("Free Discussion: {discussion} {noun}");
-        if before_summary > 0 {
-            let _ = write!(free_discussion, " · {before_summary} before the first Summary draft");
-        }
+        let chat_count = chats.len();
+        let chat_label = if chat_count == 1 { "chat" } else { "chats" };
+        let exchange_label = if discussion == 1 { "exchange" } else { "exchanges" };
+        let free_discussion = format!("Free Discussion: {chat_count} {chat_label} · {discussion} {exchange_label}");
         TraceDisclosure {
             free_discussion,
             statement: format!("I wrote the first draft of {first}. {use_statement}{wording} {word_count} in the current text come from accepted suggestions{estimate}. {score_statement}"),
@@ -192,8 +244,9 @@ impl Workflow {
         }
     }
 
-    pub(crate) fn render_trace(&self) -> String {
-        let trace = self.trace_disclosure();
+    pub(crate) fn render_trace(&self, round: &Path) -> Result<String, String> {
+        let chats = load_review_stage_sessions(round, Step::FreeDiscussion)?;
+        let trace = self.trace_disclosure(&chats);
         let format_requests = |requests: &[(&str, usize)]|
             requests.iter().map(|(label, count)| format!("{label} ({count})")).collect::<Vec<_>>().join(", ");
         let mut out = format!("# Trace\n\n**{}** from accepted suggestions, still in the review.\n\n", trace.word_count);
@@ -229,7 +282,7 @@ impl Workflow {
             let _ = writeln!(out, "### {}\n", turn[0]);
             for part in &turn[1..] { let _ = writeln!(out, "{}\n", quote(part)); }
         }
-        out
+        Ok(out)
     }
 }
 

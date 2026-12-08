@@ -619,6 +619,15 @@ export const useAgentReviewQueueStore = create<{
           (entry) => workspaceProjectKey(entry.session) === key,
         );
         if (!head || head.phase !== "queued") return;
+        // Stage chats keep draft edits queued until the Reviewer can present them.
+        if (
+          useAgentChatStore
+            .getState()
+            .tabs.some(
+              (tab) => tab.id === head.session.tabId && tab.reviewStage,
+            )
+        )
+          return;
         const { projectRoot } = head.session;
         processing.add(key);
         const id = head.session.sessionId;

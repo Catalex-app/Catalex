@@ -37,7 +37,7 @@ export interface ReviewerAgentSelection {
 }
 
 /** Review-local choices, initialized from shared application preferences. */
-export function useReviewerAgentSelection() {
+export function useReviewerAgentSelection(active = true) {
   const settings = useSettingsStore();
   const claude = useClaudeSetupStore();
   const codex = useCodexSetupStore();
@@ -62,13 +62,14 @@ export function useReviewerAgentSelection() {
         (provider) => settings.enabledProviders[provider],
       ) ?? requestedProvider);
   useEffect(() => {
+    if (!active) return;
     if (settings.enabledProviders.claude)
       void useClaudeSetupStore.getState().checkStatus();
     if (settings.enabledProviders.codex)
       void useCodexSetupStore.getState().checkStatus();
     if (settings.enabledProviders.pi)
       void usePiSetupStore.getState().checkStatus();
-  }, [settings.enabledProviders]);
+  }, [active, settings.enabledProviders]);
   const requestedModel =
     models[provider] ??
     (provider === "claude"

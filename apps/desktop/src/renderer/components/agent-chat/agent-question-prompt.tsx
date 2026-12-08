@@ -1,4 +1,7 @@
-import { agentProjectRoot } from "@/lib/agent-runtime-project";
+import {
+  agentProjectRoot,
+  agentRuntimeProject,
+} from "@/lib/agent-runtime-project";
 import { workspaceProjectKey } from "@/lib/agent-workspace";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import {
@@ -249,6 +252,9 @@ export function useInterruptedReviewHold() {
 }
 
 export function AgentDraftStatus() {
+  const documentEditor = useDocumentStore(
+    (state) => agentRuntimeProject(state).documentEditor,
+  );
   const holdsReview = useInterruptedReviewHold();
   const tabId = useAgentChatStore((s) => s.activeTabId);
   const key = useDocumentStore(workspaceProjectKey);
@@ -296,7 +302,7 @@ export function AgentDraftStatus() {
   const messages = {
     queued: "Waiting for review",
     checking: "Checking…",
-    review: "Review in editor",
+    review: documentEditor ? "Review in editor" : "Waiting for review",
     revising: "Revising draft…",
     applying: "Applying…",
     question: "Needs your answer",
@@ -318,6 +324,9 @@ export function AgentDraftStatus() {
 }
 
 export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
+  const documentEditor = useDocumentStore(
+    (state) => agentRuntimeProject(state).documentEditor,
+  );
   const tabId = useAgentChatStore((s) => s.activeTabId);
   const key = useDocumentStore(workspaceProjectKey);
   const review = useProposedChangesStore((s) => s.workspaceReview);
@@ -330,6 +339,7 @@ export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
     ),
   );
   const ownChanges =
+    documentEditor &&
     review?.session.tabId === tabId &&
     workspaceProjectKey(review.session) === key &&
     (!entry || entry.phase === "review")

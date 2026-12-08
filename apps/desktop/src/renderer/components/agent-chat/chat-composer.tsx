@@ -1,4 +1,7 @@
-import { agentProjectRoot } from "@/lib/agent-runtime-project";
+import {
+  agentProjectRoot,
+  agentRuntimeProject,
+} from "@/lib/agent-runtime-project";
 import {
   ChatPromptShelf,
   ControlledChatComposer,
@@ -7,7 +10,10 @@ import {
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
-import { PromptSuggestions } from "./prompt-suggestions";
+import {
+  type ChatPromptLibrary,
+  PromptSuggestions,
+} from "./prompt-suggestions";
 import { PRODUCT_NAME } from "../../../branding";
 import { isPromptSelection, selectionPlaceholder } from "@/lib/prompt-library";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
@@ -436,10 +442,19 @@ function providerBadgeClasses(provider: ChatProvider): string {
       : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300";
 }
 
+export interface AgentComposerContext extends ChatPromptLibrary {
+  placeholder: string;
+  liveContext: ChatContextBadge | null;
+  onRemoveLiveContext: () => void;
+  onActivateContext: (context: ChatContextBadge) => void;
+  onPreviewContext: (context?: ChatContextBadge) => void;
+}
+
 export interface AuthorChatComposerProps {
   isOpen?: boolean;
   isExpanded?: boolean;
   acceptPendingAttachments?: boolean;
+  composerContext?: AgentComposerContext;
 }
 export function ChatComposer(
   props: AuthorChatComposerProps | { controller: ControlledChatComposerProps },
@@ -454,6 +469,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   isOpen,
   isExpanded,
   acceptPendingAttachments = true,
+  composerContext,
 }) => {
   const isCollapsed = !isOpen && !isExpanded;
   const renderErrorPreview = useContext(ComposerErrorPreviewContext);
@@ -675,11 +691,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
           : codexModelsError,
     modelLoading,
   );
-  const isReviewer = useDocumentStore((s) => s.projectRole === "reviewer");
-  const configuredProviders = useSettingsStore((s) => s.enabledProviders);
-  const enabledProviders = isReviewer
-    ? { ...configuredProviders, antigravity: false }
-    : configuredProviders;
+  const documentEditor = useDocumentStore(
+    (s) => agentRuntimeProject(s).documentEditor,
+  );
+  const enabledProviders = useSettingsStore((s) => s.enabledProviders);
   const providerDisabled = !enabledProviders[selectedProvider];
   const noProvidersEnabled = !Object.values(enabledProviders).some(Boolean);
   const multipleProvidersEnabled =
@@ -1116,14 +1131,15 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       ),
   );
   const needsComments =
-    isOpen ||
-    isExpanded ||
-    !!selectionRange ||
-    !!markdownSelectionContext ||
-    !!pdfSelectionContext ||
-    !!commentSelectionContext ||
-    hasSavedCommentContexts ||
-    pinnedContexts.some((context) => !!context.comment);
+    documentEditor &&
+    (isOpen ||
+      isExpanded ||
+      !!selectionRange ||
+      !!markdownSelectionContext ||
+      !!pdfSelectionContext ||
+      !!commentSelectionContext ||
+      hasSavedCommentContexts ||
+      pinnedContexts.some((context) => !!context.comment));
   const [commentsByFile, , , commentsLoaded] = useProjectComments(
     needsComments ? projectRoot : null,
   );
@@ -1659,7 +1675,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
   }, [acceptPendingAttachments, pendingAttachments, consumePendingAttachments]);
 
   const editorSelection = useMemo(() => {
-    if (!selectionRange) return null;
+    if (!documentEditor || !selectionRange) return null;
     const file = files.find((f) => f.id === activeFileId);
     if (!file?.content) return null;
     const start = offsetToLineCol(file.content, selectionRange.start);
@@ -1673,9 +1689,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         selectionRange.end,
       ),
     };
-  }, [draftSessionId, selectionRange, activeFileId, files]);
-  const liveTextSelection =
-    markdownSelectionContext ?? pdfSelectionContext ?? editorSelection;
+  }, [documentEditor, draftSessionId, selectionRange, activeFileId, files]);
+  const liveTextSelection = documentEditor
+    ? (markdownSelectionContext ?? pdfSelectionContext ?? editorSelection)
+    : composerContext?.liveContext;
 
   const handlePinnedContextMouseEnter = useCallback(
     (context: PinnedContext) => {
@@ -1696,10 +1713,18 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
   const handlePinnedContextRemove = useCallback(
     (index: number) => {
+      const context = pinnedContexts[index];
+      if (composerContext) {
+        composerContext.onPreviewContext();
+        const live = composerContext.liveContext;
+        if (context && live && isSameSelectionContext(context, live))
+          composerContext.onRemoveLiveContext();
+        setPinnedContexts((prev) => prev.filter((_, i) => i !== index));
+        return;
+      }
       // Removing a hovered chip unmounts it before mouseleave can clear the
       // editor preview, so reset the preview as part of the removal itself.
       setSelectionPreviewRange(null);
-      const context = pinnedContexts[index];
       if (
         context?.comment &&
         context.selectionKey === commentSelectionContext?.selectionKey
@@ -1728,6 +1753,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       editorSelection?.label,
       liveTextSelection,
       commentSelectionContext,
+      composerContext,
       setSelectionRange,
       setSelectionPreviewRange,
     ],
@@ -1811,7 +1837,9 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         }
       }
     }
-    const liveContext = commentSelectionContext ?? liveTextSelection;
+    const liveContext = documentEditor
+      ? (commentSelectionContext ?? liveTextSelection)
+      : liveTextSelection;
     setPinnedContexts((prev) => {
       const retained = prev.filter(
         (context) =>
@@ -1824,9 +1852,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         retained.some((context) =>
           isSameSelectionContext(context, liveContext),
         );
-      const target = liveContext
-        ? resolveSelectionContextTarget(liveContext, files)
-        : null;
+      const target =
+        documentEditor && liveContext
+          ? resolveSelectionContextTarget(liveContext, files)
+          : null;
       const comments = target
         ? commentsInSelection(
             target.filePath,
@@ -1834,7 +1863,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
             target.start,
             target.end,
           )
-        : liveContext &&
+        : documentEditor &&
+            liveContext &&
             liveContext === pdfSelectionContext &&
             pdfSelectionAnchor
           ? commentsInPdfSelection(
@@ -1864,6 +1894,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     });
   }, [
     liveTextSelection,
+    documentEditor,
     pdfSelectionContext,
     pdfSelectionAnchor,
     pdfComments,
@@ -2279,6 +2310,15 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       pinnedContexts.length ? pinnedContexts : undefined,
       false,
       () => {
+        const liveContext = composerContext?.liveContext;
+        if (
+          composerContext &&
+          liveContext &&
+          pinnedContexts.some((context) =>
+            isSameSelectionContext(context, liveContext),
+          )
+        )
+          composerContext.onRemoveLiveContext();
         setInput((current) => (current === input ? "" : current));
         setMentionQuery(null);
         setSlashQuery(null);
@@ -2298,6 +2338,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
     sendBlockedReason,
     sendPrompt,
     pinnedContexts,
+    composerContext,
     slashCommands,
     selectedProvider,
   ]);
@@ -2400,7 +2441,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
       }
 
       // Detect @ mention trigger (only when not in slash command mode)
-      if (!slashMatch) {
+      if (documentEditor && !slashMatch) {
         // Match @ at start of input or after a space
         const atMatch = textBefore.match(/(?:^|[\s])@([^\s]*)$/);
         if (atMatch) {
@@ -2412,7 +2453,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
 
       resizeTextarea(e.target);
     },
-    [resizeTextarea],
+    [documentEditor, resizeTextarea],
   );
 
   // Scroll active mention into view
@@ -2510,6 +2551,12 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         : null,
     [activeQuestion, pinnedContexts],
   );
+  const activateContext =
+    composerContext?.onActivateContext ?? handlePinnedContextActivate;
+  const previewContext =
+    composerContext?.onPreviewContext ?? handlePinnedContextMouseEnter;
+  const clearContextPreview =
+    composerContext?.onPreviewContext ?? handlePinnedContextMouseLeave;
   const contextBadges = (
     <ContextBadgeList
       contexts={answerContexts ?? pinnedContexts}
@@ -2547,7 +2594,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
             context={ctx}
             draftLabel={draftLabel}
             commentColor={cardColor}
-            onActivate={() => handlePinnedContextActivate(ctx)}
+            onActivate={() => activateContext(ctx)}
             onRemove={() => handlePinnedContextRemove(i)}
             onRemoveMouseDown={handleContextRemoveMouseDown}
             onPin={() =>
@@ -2557,8 +2604,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                 ),
               )
             }
-            onPreview={() => handlePinnedContextMouseEnter(ctx)}
-            onPreviewEnd={handlePinnedContextMouseLeave}
+            onPreview={() => previewContext(ctx)}
+            onPreviewEnd={clearContextPreview}
           />
         );
       }}
@@ -2571,6 +2618,7 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
         <ChatPromptShelf expanded={promptsExpanded} full={isExpanded}>
           <PromptSuggestions
             foldedPlacement={isExpanded ? undefined : "half"}
+            promptLibrary={composerContext}
           />
         </ChatPromptShelf>
       )}
@@ -3404,7 +3452,10 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                   onScroll={(event) => updateMiniTextFade(event.currentTarget)}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
-                  placeholder={selectionPlaceholder(pinnedContexts, "Message…")}
+                  placeholder={selectionPlaceholder(
+                    pinnedContexts,
+                    composerContext?.placeholder ?? "Message…",
+                  )}
                   className={cn(
                     "app-scrollbar col-start-1 row-start-1 max-h-full min-w-0 resize-none self-start justify-self-stretch overflow-x-hidden bg-transparent py-[5px] outline-none [--scrollbar-rail-inset:4px] placeholder:truncate placeholder:text-muted-foreground",
                     MINI_INPUT_TEXT,
@@ -3433,7 +3484,8 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                   onPaste={handlePaste}
                   placeholder={selectionPlaceholder(
                     pinnedContexts,
-                    `Write with ${PRODUCT_NAME}…`,
+                    composerContext?.placeholder ??
+                      `Write with ${PRODUCT_NAME}…`,
                   )}
                   className={cn(
                     "app-scrollbar app-scrollbar-rail max-h-40 min-h-0 resize-none overflow-x-hidden bg-transparent pt-[13px] pr-2 pb-[3px] pl-3 text-sm outline-none placeholder:text-muted-foreground",
@@ -3518,13 +3570,15 @@ const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
                         >
                           / commands
                         </button>
-                        <button
-                          type="button"
-                          onClick={openMentionTrigger}
-                          className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
-                        >
-                          @ mention
-                        </button>
+                        {documentEditor && (
+                          <button
+                            type="button"
+                            onClick={openMentionTrigger}
+                            className="rounded-md px-1 py-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
+                          >
+                            @ mention
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

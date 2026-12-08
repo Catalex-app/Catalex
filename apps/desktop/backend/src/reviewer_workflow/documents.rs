@@ -56,7 +56,7 @@ fn append(document: &mut String, text: &str, filename: &str) -> Value {
 }
 
 fn encode(workflow: &Workflow) -> Result<(Value, BTreeMap<String, String>), String> {
-    let mut metadata = serde_json::to_value(workflow).map_err(|e| e.to_string())?;
+    let mut metadata = workflow.serialized_state()?;
     metadata["version"] = json!(FORMAT);
     let mut documents: BTreeMap<String, String> = BTreeMap::new();
     for (index, step) in workflow.steps.iter().enumerate() {

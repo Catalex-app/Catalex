@@ -1372,6 +1372,10 @@ try {
       .locator("nav")
       .getByRole("button", { name: "Trace", exact: true })
       .click();
+    await reviewer
+      .getByRole("article", { name: "Trace disclosure" })
+      .getByText("Free Discussion: 0 chats · 0 exchanges", { exact: true })
+      .waitFor();
     await button("Export Trace").click();
     await waitFor(
       async () =>

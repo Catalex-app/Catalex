@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Hint } from "@/components/ui/tooltip";
 import { invoke } from "@/lib/desktop/core";
+import type { ChatContextBadge } from "@/lib/chat-context";
 import {
   resolveLibraryPromptContext,
   visiblePromptLibrary,
@@ -42,6 +43,13 @@ export interface PromptSuggestionsController {
   unavailable: (prompt: LibraryPrompt) => string | undefined;
   send: (prompt: LibraryPrompt) => void;
 }
+export interface ChatPromptLibrary {
+  prompts: LibraryPrompt[];
+  resolvePrompt: (
+    prompt: LibraryPrompt,
+    contexts: ChatContextBadge[],
+  ) => { context?: ChatContextBadge; unavailable?: string };
+}
 interface PromptSuggestionsProps {
   collapsible?: boolean;
   compact?: boolean;
@@ -50,25 +58,59 @@ interface PromptSuggestionsProps {
   onCompactExpandedChange?: (expanded: boolean) => void;
   foldedPlacement?: "half";
   controller?: PromptSuggestionsController;
+  promptLibrary?: ChatPromptLibrary;
 }
 export function PromptSuggestions(props: PromptSuggestionsProps) {
   return props.controller ? (
     <PromptSuggestionsSurface {...props} controller={props.controller} />
+  ) : props.promptLibrary ? (
+    <SharedPromptSuggestions {...props} promptLibrary={props.promptLibrary} />
   ) : (
     <AuthorPromptSuggestions {...props} />
   );
 }
+function AuthorPromptSuggestions(props: PromptSuggestionsProps) {
+  const library = usePromptLibrary("author");
+  const activeFile = useDocumentStore((state) =>
+    state.files.find((file) => file.id === state.activeFileId),
+  );
+  const draftSessionId = useDocumentStore(
+    (state) => state.agentWorkspaceSessionId,
+  );
+  const diagnostics = useDocumentStore((state) => state.promptDiagnostics);
+  const projectRoot = useDocumentStore((state) => state.projectRoot);
+  return (
+    <SharedPromptSuggestions
+      {...props}
+      promptLibrary={{
+        prompts: visiblePromptLibrary(library).filter(
+          (prompt) => prompt.enabled,
+        ),
+        resolvePrompt: (prompt, contexts) =>
+          resolveLibraryPromptContext(
+            prompt,
+            contexts,
+            activeFile,
+            draftSessionId,
+            diagnostics,
+            projectRoot,
+          ),
+      }}
+    />
+  );
+}
+
 /** Send in the current conversation without consuming its composer draft. */
-function AuthorPromptSuggestions({
+function SharedPromptSuggestions({
   compact = false,
   menuOnly = false,
   compactExpanded = true,
   onCompactExpandedChange,
   foldedPlacement,
-}: PromptSuggestionsProps) {
+  promptLibrary,
+}: PromptSuggestionsProps & { promptLibrary: ChatPromptLibrary }) {
   const pinned = useSettingsStore((state) => state.keepMiniPromptsOpen);
   const setPinned = useSettingsStore((state) => state.setKeepMiniPromptsOpen);
-  const library = usePromptLibrary("author");
   const activeTab = useAgentChatStore((state) =>
     state.tabs.find((tab) => tab.id === state.activeTabId),
   );
@@ -81,26 +123,9 @@ function AuthorPromptSuggestions({
         .getState()
         .setMiniPromptsExpanded(activeTab.id, expanded);
   };
-  const activeFile = useDocumentStore((state) =>
-    state.files.find((file) => file.id === state.activeFileId),
-  );
-  const draftSessionId = useDocumentStore(
-    (state) => state.agentWorkspaceSessionId,
-  );
-  const diagnostics = useDocumentStore((state) => state.promptDiagnostics);
-  const projectRoot = useDocumentStore((state) => state.projectRoot);
-  const prompts = visiblePromptLibrary(library).filter(
-    (prompt) => prompt.enabled,
-  );
+  const { prompts, resolvePrompt } = promptLibrary;
   const resolve = (prompt: LibraryPrompt) =>
-    resolveLibraryPromptContext(
-      prompt,
-      draft?.pinnedContexts ?? [],
-      activeFile,
-      draftSessionId,
-      diagnostics,
-      projectRoot,
-    );
+    resolvePrompt(prompt, draft?.pinnedContexts ?? []);
   const send = (prompt: LibraryPrompt) => {
     const result = resolve(prompt);
     if (result.unavailable) return;

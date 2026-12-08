@@ -437,6 +437,7 @@ async fn dispatch(
                 argument(&args, "messages")?,
                 argument(&args, "pendingQuestion")?,
                 argument(&args, "lastActivityAt")?,
+                argument(&args, "reviewStage")?,
             )
             .await,
         ),
@@ -1004,7 +1005,9 @@ async fn dispatch(
             result(reviewer_agent::sync_project_papers(&service, &source, &papers))
         }),
         "reviewer_workflow_load" => tokio::task::block_in_place(|| {
-            result(reviewer_workflow::load(&service).and_then(|workflow| workflow.view()))
+            result(reviewer_workflow::load(&service).and_then(|workflow| {
+                workflow.view(service.reviewer_round_dir().ok_or("Missing review storage")?)
+            }))
         }),
         "reviewer_rounds" => tokio::task::block_in_place(|| {
             result(reviewer_project::review_rounds(
@@ -1018,7 +1021,9 @@ async fn dispatch(
                 &service,
                 argument(&args, "expectedRevision")?,
                 argument(&args, "action")?,
-            ).and_then(|workflow| workflow.view()))
+            ).and_then(|workflow| {
+                workflow.view(service.reviewer_round_dir().ok_or("Missing review storage")?)
+            }))
         }),
         "open_reviewer_project" => tokio::task::block_in_place(|| {
             result(reviewer_project::open_reviewer_project(

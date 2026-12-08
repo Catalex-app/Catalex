@@ -34,16 +34,6 @@ export function createReviewerRoundsFixture(
     const other = structuredClone(initial);
     other.reviewId = id;
     other.viewingStep = "freeDiscussion";
-    const discussion = other.steps.find(({ id }) => id === "freeDiscussion")!;
-    discussion.selectedConversationId = "earlier-discussion";
-    discussion.conversations = [
-      {
-        id: "earlier-discussion",
-        title: "Earlier discussion",
-        createdAt: "2026-12-01T02:30:00Z",
-        draft: "An earlier question about the evaluation.",
-      },
-    ];
     records.set(id, {
       name: "Earlier round",
       createdAt: "2026-12-01T02:30:00Z",

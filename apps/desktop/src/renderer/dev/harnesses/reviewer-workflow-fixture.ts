@@ -2,6 +2,7 @@ import { emit } from "@/lib/desktop/event";
 import type { ReviewerContext } from "@/hooks/use-reviewer-workflow";
 import { REVIEW_GUIDANCE_STAGES } from "../../../reviewer-guidance";
 import type { ReviewPaper } from "@/lib/reviewer-evidence";
+import type { SharedSessionPayload } from "@/stores/agent-chat-store";
 import {
   REVIEW_EXPORT_HINT,
   REVIEW_STEPS,
@@ -59,7 +60,10 @@ export const fixtureMissing = (state: ReviewWorkflow) =>
     ? null
     : REVIEW_EXPORT_HINT;
 
-function renderFixtureOutputs(state: ReviewWorkflow) {
+function renderFixtureOutputs(
+  state: ReviewWorkflow,
+  chats: SharedSessionPayload[],
+) {
   const allScores = [
     ...state.assessment,
     ...state.dimensions
@@ -90,21 +94,20 @@ function renderFixtureOutputs(state: ReviewWorkflow) {
     }),
     assessment,
   ].join("\n\n");
-  return { review, trace: fixtureTrace(state) };
+  return { review, trace: fixtureTrace(state, chats) };
 }
 
 // Browser-only IPC substitute. Native tests verify the production projection and export.
-function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
+function fixtureTrace(
+  state: ReviewWorkflow,
+  sessions: SharedSessionPayload[],
+): TraceDisclosure {
   const requests: TraceDisclosure["requests"] = [
     ["Check my draft", 0],
     ["Suggest wording", 0],
     ["Typed question", 0],
   ];
   const kinds = ["feedback", "rewrite", "typed"];
-  const discussion = stageGuidance("freeDiscussion").prompts;
-  const discussionRequests: TraceDisclosure["requests"] = discussion.map(
-    ({ title }) => [title!, 0],
-  );
   const record: string[][] = [];
   const turns = new Map<string, ReviewWorkflow["events"][number]>();
   const models = new Set<string>();
@@ -129,16 +132,11 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       selectedModel?: string | null;
       selectedModelLabel?: string | null;
       sources?: ReviewSource[];
-      beforeSummary?: boolean;
     };
     const label =
       REVIEW_STEPS.find(({ id }) => id === event.step)?.label ?? "Review";
-    const preset =
-      event.step === "freeDiscussion" && detail.requestKind === "ask"
-        ? discussion.findIndex(({ id }) => id === detail.presetId)
-        : -1;
     record.push([
-      `${label}${preset >= 0 ? ` · ${discussionRequests[preset][0]}` : ""} · ${event.at}${detail.beforeSummary ? " · Before the first Summary draft" : ""}`,
+      `${label} · ${event.at}`,
       ...[
         ["Reviewer", detail.task],
         ["Assistant", detail.response],
@@ -151,7 +149,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     ]);
     const kind = kinds.indexOf(detail.requestKind);
     if (
-      (kind < 0 && preset < 0) ||
+      kind < 0 ||
       !detail.provider ||
       detail.selectedModel === undefined ||
       (!detail.presetId && detail.requestKind !== "typed")
@@ -164,7 +162,7 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
       !turns.has(detail.requestId)
     ) {
       turns.set(detail.requestId, event);
-      (preset >= 0 ? discussionRequests[preset] : requests[kind])[1]++;
+      requests[kind][1]++;
       models.add(
         (detail.selectedModel
           ? detail.selectedModelLabel || detail.selectedModel
@@ -296,29 +294,63 @@ function fixtureTrace(state: ReviewWorkflow): TraceDisclosure {
     : accepted
       ? ` I accepted ${accepted} of ${offered} recorded wording suggestions.`
       : ` I accepted none of the ${offered} recorded wording suggestions.`;
-  const use = turns.size
-    ? `I consulted an AI assistant (${[...models].join(", ")}) ${turns.size} ${turns.size === 1 ? "time" : "times"}.`
+  const chats = sessions.filter(
+    (chat) => chat.reviewStage === "freeDiscussion",
+  );
+  let exchanges = 0;
+  for (const chat of chats) {
+    let prompt: string | undefined;
+    let at: number | undefined;
+    let replies: string[] = [];
+    const finish = () => {
+      if (!prompt) return;
+      record.push([
+        `Free Discussion · ${chat.title}${at === undefined ? "" : ` · ${new Date(at).toISOString()}`}`,
+        `Reviewer\n${prompt}`,
+        ...(replies.length ? [`Assistant\n${replies.join("\n\n")}`] : []),
+      ]);
+      if (replies.length) {
+        exchanges++;
+        models.add(chat.last_codex_model || chat.last_provider);
+      }
+    };
+    for (const message of chat.messages) {
+      const text = message.message?.content
+        ?.flatMap((block) =>
+          block.type === "text" && block.text ? [block.text] : [],
+        )
+        .join("\n\n");
+      if (!text) continue;
+      if (message.type === "user") {
+        finish();
+        prompt = text;
+        at = message.sentAt;
+        replies = [];
+      } else if (message.type === "assistant") {
+        replies.push(text);
+        at = message.roundCompletedAt ?? at;
+      }
+    }
+    finish();
+  }
+  const consultations = turns.size + exchanges;
+  const use = consultations
+    ? `I consulted an AI assistant (${[...models].join(", ")}) ${consultations} ${consultations === 1 ? "time" : "times"}.`
     : "I had no recorded assistant consultations in this review.";
   const wordCount = `${retained} of ${total} words`;
-  const free = [...turns.values()].filter(
-    ({ step }) => step === "freeDiscussion",
-  );
-  const before = free.filter(
-    ({ detail }) => (detail as { beforeSummary?: boolean }).beforeSummary,
-  ).length;
   return {
-    free_discussion: `Free Discussion: ${free.length} ${free.length === 1 ? "exchange" : "exchanges"}${before ? ` · ${before} before the first Summary draft` : ""}`,
+    free_discussion: `Free Discussion: ${chats.length} ${chats.length === 1 ? "chat" : "chats"} · ${exchanges} ${exchanges === 1 ? "exchange" : "exchanges"}`,
     statement: `I wrote the first draft of ${first === stages.length ? "every section" : `${first} of ${stages.length} sections`}. ${use}${wording} ${fixtureCurrentWording(wordCount, percentage)} ${scored ? "I set the scores entered in Assessment." : "I have not entered scores yet."}`,
     overview: [
       `${first} of ${stages.length}`,
-      String(turns.size),
+      String(consultations),
       `${accepted} of ${offered}`,
       percentage,
     ],
     word_count: wordCount,
     models: [...models],
     stages,
-    requests: [...requests, ...discussionRequests],
+    requests,
     earlier,
     record,
     scores: `${scored ? "Set by the reviewer." : "No scores entered yet."} The assistant is unavailable in Assessment.`,
@@ -394,8 +426,10 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
 /** In-memory IPC fixture; native transition/persistence rules have separate Rust tests. */
 export function createReviewerWorkflowFixture({
   demo = false,
+  savedChats = () => [],
 }: {
   demo?: boolean;
+  savedChats?: (roundId: string) => SharedSessionPayload[];
 } = {}) {
   const storageKey = demo ? `${STORAGE_KEY}-demo-all-v5` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
@@ -635,7 +669,10 @@ export function createReviewerWorkflowFixture({
       (workflow.viewingStep === "review" || workflow.viewingStep === "trace") &&
       reviewStageStatus(workflow, workflow.viewingStep) !== "locked"
     )
-      workflow.outputs = renderFixtureOutputs(workflow);
+      workflow.outputs = renderFixtureOutputs(
+        workflow,
+        savedChats(workflow.reviewId),
+      );
     return workflow;
   };
   const save = () => {
@@ -715,8 +752,7 @@ export function createReviewerWorkflowFixture({
   };
   const viewStage = (step: ReviewStep) => {
     state.viewingStep = step;
-    if (state.steps.some(({ id }) => id === step && id !== "summary"))
-      ensureConversation(step);
+    if (isTextStage(step) && step !== "summary") ensureConversation(step);
     state.viewingPointId =
       state.steps.find(({ id }) => id === step)?.points.find(isListedPoint)
         ?.id ?? null;
@@ -955,13 +991,7 @@ export function createReviewerWorkflowFixture({
     const point = args.pointId ? find(args.pointId) : undefined;
     const step = args.step ?? state.viewingStep;
     requireUnlocked(step);
-    const free = step === "freeDiscussion";
-    const beforeSummary =
-      free &&
-      !state.events.some(
-        ({ step, kind }) => step === "summary" && kind === "pointAdded",
-      );
-    if (!isTextStage(step) && !free)
+    if (!isTextStage(step))
       throw new Error(
         "Assessment and final judgments belong to the human reviewer",
       );
@@ -969,7 +999,6 @@ export function createReviewerWorkflowFixture({
     if (stageDiscussion) {
       if (!args.text?.trim()) throw new Error("Enter some text first");
       if (
-        !free &&
         !state.events.some(
           (event) =>
             event.kind === "agentExchange" &&
@@ -1057,7 +1086,6 @@ export function createReviewerWorkflowFixture({
           requestId: args.requestId,
           conversationId: args.conversationId,
           requestKind: args.requestKind,
-          beforeSummary,
           presetId: args.presetId,
           provider: args.provider,
           selectedModel: args.model ?? null,
@@ -1167,7 +1195,10 @@ export function createReviewerWorkflowFixture({
       canceled.add(id);
     },
     export: (kind: "review" | "trace", workflow = state) => {
-      const output = renderFixtureOutputs(workflow);
+      const output = renderFixtureOutputs(
+        workflow,
+        savedChats(workflow.reviewId),
+      );
       const missing = fixtureMissing(workflow);
       if (missing) throw new Error(missing);
       exports.push({

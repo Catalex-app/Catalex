@@ -8,12 +8,16 @@ import type {
 } from "../src/renderer/lib/reviewer-workflow";
 
 const reviewerModeLabels = { Guided: "Duet", Freeform: "Artisan" };
+const freeDiscussion = (page: Page) =>
+  page.locator('[data-review-step="freeDiscussion"]');
+const freeDiscussionInput = (page: Page) =>
+  freeDiscussion(page).locator("textarea[data-chat-composer-input]");
 
 for (const theme of ["light", "dark"]) {
   test(`Free Discussion presets use paper selections in ${theme}`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1400, height: 900 });
     await page.addInitScript(
       (theme) => localStorage.setItem("theme", theme),
       theme,
@@ -27,7 +31,7 @@ for (const theme of ["light", "dark"]) {
         animations: "disabled",
       });
     };
-    await page.goto("/?debug=reviewer-workspace");
+    await page.goto("/?debug=reviewer-workspace&antigravity");
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
     const nav = page.getByRole("navigation", { name: "Review steps" });
     const stage = (name: string) =>
@@ -41,7 +45,7 @@ for (const theme of ["light", "dark"]) {
     await page.mouse.down();
     await page.mouse.move(x - 120, y + height / 2, { steps: 8 });
     await page.mouse.up();
-    const pane = page.locator('[data-review-step="freeDiscussion"]');
+    const pane = freeDiscussion(page);
     const titles = ["Explain passage", "Background", "Find in paper"];
     const prompts = titles.map((name) =>
       pane.getByRole("button", { name, exact: true }),
@@ -57,7 +61,9 @@ for (const theme of ["light", "dark"]) {
 
     await selectReviewerPdfExcerpt(page);
     const badgeName = /Show selection PDF p\.1 · @paper\.pdf/;
-    const badge = pane.getByRole("button", { name: badgeName });
+    const badge = pane
+      .locator("[data-chat-composer-surface]")
+      .getByRole("button", { name: badgeName });
     await expect(badge).toHaveAttribute("data-selection-pinned", "false");
     await badge.getByRole("button", { name: "Pin selection" }).click();
     await expect(badge).toHaveAttribute("data-selection-pinned", "true");
@@ -66,38 +72,67 @@ for (const theme of ["light", "dark"]) {
     if (theme === "dark") return;
 
     await prompts[0].click();
-    const message = pane.locator('[data-review-message="human"]');
-    await expect(message).toContainText(
-      "Explain what the attached passage says in plain terms. Define the terms and notation it uses. Do not evaluate it.",
-    );
+    const explanation =
+      "Explain what the attached passage says in plain terms. Define the terms and notation it uses. Do not evaluate it.";
+    const sent = pane.locator("[data-chat-messages]").getByText(explanation);
+    await expect(sent).toBeVisible();
     await expect(
-      message.getByRole("button", { name: badgeName }),
+      pane.getByText(/method across several datasets/),
     ).toBeVisible();
+    await expect(sent).toContainText("PDF p.1 · @paper.pdf");
+    await expect(sent.getByRole("button", { name: badgeName })).toHaveCount(0);
+    await expect(badge).toHaveAttribute("data-selection-pinned", "true");
     await expect
       .poll(() =>
-        page.evaluate(() =>
-          window
-            .__reviewerHarness!.load()
-            .events.findLast(({ kind }) => kind === "agentExchange"),
-        ),
+        page.evaluate(() => window.__reviewerRoundHarness!.savedChats()[0]),
       )
       .toMatchObject({
-        step: "freeDiscussion",
-        detail: {
-          presetId: "explain-passage",
-          requestKind: "ask",
-          contexts: [
-            {
-              kind: "paperSelection",
-              file: "paper.pdf",
-              page: 1,
-              text: "Your abstract here.",
-            },
-          ],
-          beforeSummary: true,
-        },
+        title: "Chat 1",
+        reviewStage: "freeDiscussion",
+        messages: expect.arrayContaining([
+          expect.objectContaining({ type: "user" }),
+          expect.objectContaining({ type: "assistant" }),
+        ]),
       });
+    const [request] = await page.evaluate(() =>
+      window.__reviewerRoundHarness!.runtimeRequests(),
+    );
+    expect(request.projectPath).toMatch(
+      /\/reviews\/[^/]+\/agent-workspaces\/[^/]+\/candidate$/,
+    );
+    expect(request.prompt).toContain("Use the reviewer’s instructions.");
+    expect(request.prompt).toContain("Cite the paper where relevant");
+    expect(request.prompt).toContain("PDF page: 1");
+    expect(request.prompt).toContain("Your abstract here.");
+    expect(request.prompt).toContain(explanation);
+    expect(
+      await page.evaluate(() =>
+        window
+          .__reviewerHarness!.load()
+          .events.some(
+            ({ kind, step }) =>
+              kind === "agentExchange" && step === "freeDiscussion",
+          ),
+      ),
+    ).toBe(false);
+    const evidencePath = process.env.CATALEX_485_3B_SCREENSHOT;
+    await badge.getByRole("button", { name: "Remove context" }).click();
+    if (evidencePath) {
+      await page.mouse.move(4, 4);
+      await page.screenshot({ path: evidencePath, animations: "disabled" });
+    }
     await shot("04-explain-passage-turn");
+    await pane.getByRole("button", { name: "Show reference 1" }).click();
+    await expect(page.locator("[data-pdf-reference-highlight]")).toBeVisible();
+
+    await pane.getByRole("button", { name: /Model settings/ }).click();
+    const antigravity = page
+      .getByRole("dialog", { name: "Model settings" })
+      .getByRole("button", { name: "Antigravity", exact: true });
+    await expect(antigravity).toBeEnabled();
+    await antigravity.click();
+    await expect(antigravity).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
 
     await stage("Summary").click();
     await page
@@ -106,17 +141,17 @@ for (const theme of ["light", "dark"]) {
     await stage("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
     await expect(
-      trace.getByText(
-        "Free Discussion: 1 exchange · 1 before the first Summary draft",
-      ),
+      trace.getByText("Free Discussion: 1 chat · 1 exchange"),
     ).toBeVisible();
     await trace
       .getByRole("button", { name: "1 exchange", exact: true })
       .click();
-    const record = trace.getByText(
-      /Free Discussion · Explain passage .*Before the first Summary draft/,
-    );
+    const record = trace.getByText(/^Free Discussion · Chat 1/);
     await expect(record).toBeVisible();
+    await expect(trace.getByText(explanation)).toBeVisible();
+    await expect(
+      trace.getByText(/method across several datasets/),
+    ).toBeVisible();
     await record.scrollIntoViewIfNeeded();
     await shot("06-trace-record");
 
@@ -165,8 +200,8 @@ test("Free Discussion keeps live paper selections through chat focus and sends t
   await page.mouse.move(x - 120, y + height / 2, { steps: 8 });
   await page.mouse.up();
 
-  const pane = page.locator('[data-review-step="freeDiscussion"]');
-  const input = pane.getByRole("textbox", { name: "Review message" });
+  const pane = freeDiscussion(page);
+  const input = freeDiscussionInput(page);
   const composer = pane.locator("[data-chat-composer-surface]");
   const shell = composer.locator("[data-context-row-shell]");
   const paperBadge = (passage: string) =>
@@ -228,31 +263,13 @@ test("Free Discussion keeps live paper selections through chat focus and sends t
   await expect(second).toHaveAttribute("data-selection-pinned", "false");
   await captureLivePaperSelection(page, "04-pinned-and-live");
 
-  await prompts[0].click();
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        window
-          .__reviewerHarness!.load()
-          .events.findLast(({ kind }) => kind === "agentExchange"),
-      ),
-    )
-    .toMatchObject({
-      step: "freeDiscussion",
-      detail: {
-        presetId: "explain-passage",
-        contexts: expect.arrayContaining(
-          [abstract, nextPassage].map((text) =>
-            expect.objectContaining({
-              kind: "paperSelection",
-              file: "paper.pdf",
-              page: 1,
-              text,
-            }),
-          ),
-        ),
-      },
-    });
+  await input.press("Enter");
+  await expect(pane.getByText(/method across several datasets/)).toBeVisible();
+  const [request] = await page.evaluate(() =>
+    window.__reviewerRoundHarness!.runtimeRequests(),
+  );
+  for (const excerpt of [abstract, nextPassage])
+    expect(request.prompt).toContain(`Text:\n${excerpt}\n`);
   await expect(first).toHaveCount(0);
   await expect(second).toHaveCount(0);
 });
@@ -300,8 +317,8 @@ test("Free Discussion previews paper badges and removes only the matching select
     .click();
 
   const pdf = page.getByTestId("pdf-scroll-container");
-  const pane = page.locator('[data-review-step="freeDiscussion"]');
-  const input = pane.getByRole("textbox", { name: "Review message" });
+  const pane = freeDiscussion(page);
+  const input = freeDiscussionInput(page);
   const badge = (text: string) =>
     pane.getByRole("button", {
       name: `Show selection PDF p.1 · @paper.pdf · “${text}”`,
@@ -472,9 +489,9 @@ test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet"
 
   const views = page.getByRole("tablist", { name: "Workspace view mode" });
   const view = (name: string) => views.getByRole("tab", { name, exact: true });
-  const input = page.getByRole("textbox", { name: "Review message" });
+  const input = freeDiscussionInput(page);
   await view("Paper").click();
-  await expect(input).toHaveCount(0);
+  await expect(input).toBeHidden();
   await selectReviewerPdfExcerpt(page);
   await expect(sendSelection(page)).toBeVisible();
   await view("Split").click();
@@ -486,6 +503,9 @@ test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet"
     .click();
   const expectAnnotationsOnly = async () => {
     await expect(input).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { name: "Review message" }),
+    ).toHaveCount(0);
     await selectReviewerPdfExcerpt(page);
     await expect(comment).toBeVisible();
     await expect(sendSelection(page)).toHaveCount(0);
@@ -504,6 +524,7 @@ test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet"
 test("switching and creating rounds keep the reader mounted without reloading Git status", async ({
   page,
 }) => {
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace&demo=all&git=ready&multipage");
   const button = (name: string) =>
@@ -520,6 +541,9 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
   const reader = page.getByTestId("pdf-scroll-container");
   const git = page.locator("[data-workspace-header-git]");
   await expect(reader).toBeVisible();
+  await expect(
+    page.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible();
   await expect(stage("Summary")).toHaveAttribute("aria-current", "step");
   await zoom.fill("125%");
   await zoom.press("Enter");
@@ -589,9 +613,9 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
     "aria-current",
     "step",
   );
-  await expect(
-    page.getByRole("textbox", { name: "Review message" }),
-  ).toHaveValue("An earlier question about the evaluation.");
+  await expect(freeDiscussionInput(page)).toHaveValue(
+    "An earlier question about the evaluation.",
+  );
   await assertProject();
   await page.screenshot({
     path: "../../output/worker-reports/524-b/round-switched.png",
@@ -613,6 +637,14 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
     page.getByRole("option", { name: /supplement.pdf/ }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
+  await stage("Free Discussion").click();
+  const question = "What is this round’s evaluation question?";
+  await freeDiscussionInput(page).fill(question);
+  await freeDiscussionInput(page).press("Enter");
+  await expect(
+    freeDiscussion(page).getByText(/method across several datasets/),
+  ).toBeVisible();
+  await stage("Summary").click();
   await button("New review round").click();
   await page
     .getByRole("dialog", { name: "New review round" })
@@ -627,6 +659,19 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
   await expect(
     page.getByRole("option", { name: /supplement.pdf/ }),
   ).toBeVisible();
+  await page.keyboard.press("Escape");
+  const chat = page.getByRole("button", { name: /^Chat 1\b/ });
+  await expect(chat).toHaveCount(0);
+  await stage("Free Discussion").click();
+  await expect(freeDiscussionInput(page)).toHaveValue("");
+  await expect(freeDiscussion(page).getByText(question)).toHaveCount(0);
+  await selectRound("Initial review");
+  await button("Continue").click();
+  await chat.click();
+  await expect(freeDiscussion(page).getByText(question)).toBeVisible();
+  await expect(
+    freeDiscussion(page).getByText(/method across several datasets/),
+  ).toBeVisible();
 });
 
 test("an outgoing assistant reply and citation cannot change the new round", async ({
@@ -637,7 +682,7 @@ test("an outgoing assistant reply and citation cannot change the new round", asy
   await nav
     .getByRole("button", { name: "Free Discussion", exact: true })
     .click();
-  const composer = page.getByRole("textbox", { name: "Review message" });
+  const composer = freeDiscussionInput(page);
   await composer.fill("Late outgoing question");
   await page.evaluate(() => window.__reviewerRoundHarness!.holdNextReply());
   await composer.press("Enter");
@@ -754,8 +799,8 @@ for (const theme of ["light", "dark"]) {
     await expect(
       title.locator("..").locator(".lucide-message-circle"),
     ).toBeVisible();
-    const pane = page.locator('[data-review-step="freeDiscussion"]');
-    const composer = pane.getByRole("textbox", { name: "Review message" });
+    const pane = freeDiscussion(page);
+    const composer = freeDiscussionInput(page);
     await expect(composer).toBeEditable();
     await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(newChat).toBeVisible();
@@ -850,18 +895,16 @@ for (const theme of ["light", "dark"]) {
       .fill("The paper evaluates a document analysis method.");
     await row("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
-    const timing =
-      "Free Discussion: 1 exchange · 1 before the first Summary draft";
-    await expect(trace.getByText(timing, { exact: true })).toBeVisible();
+    await expect(
+      trace.getByText("Free Discussion: 2 chats · 1 exchange", { exact: true }),
+    ).toBeVisible();
     await expect(
       trace.getByRole("region", { name: "By section" }),
     ).not.toContainText("Free Discussion");
     await trace
       .getByRole("button", { name: "1 exchange", exact: true })
       .click();
-    await expect(
-      trace.getByText(/Free Discussion · .*Before the first Summary draft/),
-    ).toBeVisible();
+    await expect(trace.getByText(/^Free Discussion · Chat 1/)).toBeVisible();
     await shot("trace");
 
     await row("Full Review").click();

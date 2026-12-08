@@ -15,13 +15,14 @@ import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
 import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
 import type { LibraryPrompt } from "../../prompt-library";
-import { PRODUCT_NAME } from "../../branding";
 import type { ReviewSource } from "@/lib/reviewer-workflow";
 import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
+import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
 import {
-  ChatWorkspacePane,
-  type ChatReadinessTitle,
-} from "./agent-chat/chat-workspace-pane";
+  reviewerComposerContext,
+  selectReviewerStageChat,
+} from "@/lib/reviewer-agent-runtime";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
 import {
@@ -64,7 +65,14 @@ import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
 import { oceanKeywordColors } from "@/components/workspace/editor/editor-appearance";
 import { ProblemsMotion } from "@/components/workspace/editor/problems-motion";
 import { ReviewBarLayout, reviewActions } from "./workspace/review-bar-layout";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 import { scaleTrackColor } from "./assessment-track-colors";
 import * as Dnd from "@dnd-kit/core";
@@ -246,32 +254,19 @@ export function reviewerArrow(
 
 function reviewerSessionNavigation(
   review: ReviewerWorkflowController,
-  sidebarStage?: ReviewStep,
 ): SessionNavigationController {
-  const { workflow } = review;
-  const viewingStage = workflow?.viewingStep;
-  const targetStage = sidebarStage ?? viewingStage;
-  const stage = workflow?.steps.find(({ id }) => id === targetStage);
-  const selectedConversationId =
-    targetStage === viewingStage
-      ? (stage?.selectedConversationId ?? null)
-      : null;
   return {
-    sessions: (stage?.conversations ?? []).map((conversation) => ({
+    sessions: review.conversations.map((conversation) => ({
       shared_session_id: conversation.id,
-      title:
-        targetStage === "freeDiscussion"
-          ? conversation.title.replace(/^Free [Dd]iscussion chat /, "Chat ")
-          : conversation.title,
+      title: conversation.title,
       last_modified: Date.parse(conversation.createdAt) / 1000 || 0,
       archived: false,
       last_provider: "",
     })),
-    selectedId: selectedConversationId,
+    selectedId: review.activeConversation?.id ?? null,
     busy: !!review.running || review.acting,
-    onSelect: (id) =>
-      fail(review, () => review.selectConversation(id, sidebarStage)),
-    onNew: () => fail(review, () => review.newConversation(sidebarStage)),
+    onSelect: (id) => fail(review, () => review.selectConversation(id)),
+    onNew: () => fail(review, review.newConversation),
   };
 }
 
@@ -285,7 +280,25 @@ export function ReviewerWorkflowNavigation({
   const { workflow } = controller;
   const [expanded, setExpanded] = useState(true);
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
-  const sessions = reviewerSessionNavigation(controller, "freeDiscussion");
+  const tabs = useAgentChatStore((state) => state.tabs);
+  const activeTabId = useAgentChatStore((state) => state.activeTabId);
+  const sessions: SessionNavigationController = {
+    sessions: tabs
+      .filter((tab) => tab.reviewStage === "freeDiscussion" && !tab.archived)
+      .map((tab) => ({
+        shared_session_id: tab.id,
+        title: tab.title,
+        last_modified: tab.lastActivityAt ?? 0,
+        archived: false,
+        last_provider: tab.provider,
+      })),
+    selectedId: workflow?.viewingStep === "freeDiscussion" ? activeTabId : null,
+    busy: controller.acting,
+    onSelect: (id) =>
+      fail(controller, () => controller.navigate("freeDiscussion", id)),
+    onNew: () =>
+      fail(controller, () => controller.navigate("freeDiscussion", null)),
+  };
   if (!workflow || switching)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -417,7 +430,6 @@ export function ReviewerWorkflowPanel({
   controller: ReviewerWorkflowController;
 }) {
   const { workflow, point, draft, error } = controller;
-  const agent = useReviewerAgentSelection();
   const library = usePromptLibrary("reviewer");
   const [promptsExpanded, setPromptsExpanded] = useState<boolean>();
   const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
@@ -427,15 +439,22 @@ export function ReviewerWorkflowPanel({
     step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
   const locked = status === "locked";
   const isTextStep = !!step && isTextStage(step.id);
+  const agent = useReviewerAgentSelection(isTextStep);
   const freeDiscussion = step?.id === "freeDiscussion";
+  const chatRoot = useAgentChatStore((state) => state.chatProjectRoot);
+  const activeChatStage = useAgentChatStore(
+    (state) =>
+      state.tabs.find((tab) => tab.id === state.activeTabId)?.reviewStage,
+  );
+  const discussionChatRoot =
+    freeDiscussion && !controller.acting && !switching && !chatHidden && !setup
+      ? chatRoot
+      : null;
+  useLayoutEffect(() => {
+    if (discussionChatRoot) selectReviewerStageChat("freeDiscussion");
+  }, [discussionChatRoot]);
   const hasChat = !locked && isTextStep;
-  const turnStage = controller.running?.step;
-  const switchingBetweenDiscussionAndReview =
-    turnStage !== step?.id &&
-    (turnStage === "freeDiscussion" || freeDiscussion);
-  const running = switchingBetweenDiscussionAndReview
-    ? null
-    : controller.running;
+  const running = freeDiscussion ? null : controller.running;
   const conversationId = controller.activeConversation?.id;
   useEffect(() => {
     setPromptsExpanded(undefined);
@@ -791,13 +810,6 @@ export function ReviewerWorkflowPanel({
     if (busy) return "Wait for the current action";
     if (!agent.ready && (!promptOnly || documentText.trim()))
       return "Choose an available assistant";
-    if (freeDiscussion)
-      return prompt.availability === "selection" &&
-        !controller.composerContexts.some(
-          ({ request }) => request.kind === "paperSelection",
-        )
-        ? "Select text first"
-        : undefined;
     if (
       !documentText.trim() ||
       (point && !isListedPoint(point) && !draft.dirty) ||
@@ -810,14 +822,12 @@ export function ReviewerWorkflowPanel({
   };
   const sendPrompt = (prompt: LibraryPrompt) => {
     if (promptUnavailable(prompt)) return;
-    if (!freeDiscussion) {
-      const nano = document.querySelector<HTMLElement>(
-        "[data-chat-drawer-mode=nano]",
-      );
-      if (nano) nano.style.height = `${nano.offsetHeight}px`;
-      nano?.getBoundingClientRect();
-      saveDrawer("half");
-    }
+    const nano = document.querySelector<HTMLElement>(
+      "[data-chat-drawer-mode=nano]",
+    );
+    if (nano) nano.style.height = `${nano.offsetHeight}px`;
+    nano?.getBoundingClientRect();
+    saveDrawer("half");
     if (prompt.action === "feedback") ask("critique", prompt);
     else if (prompt.action === "rewrite" || prompt.action === "ask")
       ask("discuss", prompt);
@@ -981,9 +991,7 @@ export function ReviewerWorkflowPanel({
         revealHistory={
           drawerMotion?.composerTransferPhase !== "drawer_enter_prep"
         }
-        reservePromptSpace={
-          (!freeDiscussion || prompts.length > 0) && !showPrompts
-        }
+        reservePromptSpace={!showPrompts}
         items={items}
         reviewerReferences
         sessionKey={
@@ -1005,17 +1013,15 @@ export function ReviewerWorkflowPanel({
       />
     ),
     composer: ({ open, ...presentation }): ReactNode => [
-      !freeDiscussion && (
-        <div
-          key="nano"
-          inert={!promptOnly}
-          // Match only this element's own inert state: an inert ancestor (a hidden or
-          // leaving drawer) must not collapse the card mid-animation.
-          className="z-20 bg-background transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none [&[inert]]:pointer-events-none [&[inert]]:absolute [&[inert]]:inset-x-0 [&[inert]]:bottom-0 [&[inert]]:hidden [&[inert]]:opacity-0"
-        >
-          {chatController.header({ ...presentation, open: false }, true)}
-        </div>
-      ),
+      <div
+        key="nano"
+        inert={!promptOnly}
+        // Match only this element's own inert state: an inert ancestor (a hidden or
+        // leaving drawer) must not collapse the card mid-animation.
+        className="z-20 bg-background transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none [&[inert]]:pointer-events-none [&[inert]]:absolute [&[inert]]:inset-x-0 [&[inert]]:bottom-0 [&[inert]]:hidden [&[inert]]:opacity-0"
+      >
+        {chatController.header({ ...presentation, open: false }, true)}
+      </div>,
       <ChatComposer
         key="chat"
         controller={{
@@ -1050,12 +1056,9 @@ export function ReviewerWorkflowPanel({
           onBlur: () => fail(controller, controller.flush),
           label: "Review message",
           mini: !open,
-          expanded: freeDiscussion,
           inputDisabled: busy || !agent.ready,
           hideInput: promptOnly,
-          placeholder: freeDiscussion
-            ? `Write with ${PRODUCT_NAME}…`
-            : "Message the assistant…",
+          placeholder: "Message the assistant…",
           busy: !!running,
           disabled: busy || !agent.ready,
           controls: <ChatModelPicker {...agent.picker} compact={!open} />,
@@ -1088,11 +1091,6 @@ export function ReviewerWorkflowPanel({
       />,
     ],
   } satisfies ChatDrawerController;
-  const chatTitle: ChatReadinessTitle = agent.ready
-    ? { label: "Ready", tone: "ready" }
-    : agent.checking
-      ? { label: "Checking agent…", tone: "pending" }
-      : { label: agent.error ?? agent.picker.label, tone: "error" };
   const card = "flex min-h-0 flex-1 flex-col";
   const showStage = workflow && !switching;
   const stageCards = !showStage ? (
@@ -1111,12 +1109,16 @@ export function ReviewerWorkflowPanel({
       </div>
     </WorkspacePanel>
   ) : freeDiscussion ? (
-    <ChatWorkspacePane
-      key={chatController.contentKey}
-      controller={chatController}
-      expansion={expansion}
-      controlledTitle={chatTitle}
-    />
+    activeChatStage === "freeDiscussion" && (
+      <ChatWorkspacePane
+        expansion={expansion}
+        composerContext={reviewerComposerContext(
+          "freeDiscussion",
+          library,
+          controller.paperComposer,
+        )}
+      />
+    )
   ) : locked && step ? (
     <WorkspacePanel
       expansion={expansion}

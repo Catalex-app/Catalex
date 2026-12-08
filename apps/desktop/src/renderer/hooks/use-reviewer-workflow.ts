@@ -18,11 +18,18 @@ import { invoke } from "@/lib/desktop/core";
 import { useSettingsStore } from "@/stores/settings-store";
 import { listen } from "@/lib/desktop/event";
 import {
+  attachReviewerPaper,
+  selectReviewerStageChat,
+} from "@/lib/reviewer-agent-runtime";
+import { SHARED_SESSION_SAVED_EVENT } from "@/lib/workspace-events";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
+import {
   loadReviewWorkflow,
   updateReviewWorkflow,
   registerReviewerWorkflowFlush,
   isResolvedPoint,
   isListedPoint,
+  isTextStage,
   REVIEW_STEPS,
   type ReviewAction,
   type ReviewDimension,
@@ -148,6 +155,7 @@ export function useReviewerWorkflow(
   const [previewKey, setPreviewKey] = useState<string>();
   const [stageTextRemoved, setStageTextRemoved] = useState(false);
   const paperPositions = useRef(new Map<string, Array<number | undefined>>());
+  const paperBadges = useRef(new Map<string, ComposerContext>());
   const [running, setRunning] = useState<{
     requestId: string;
     operation: Operation;
@@ -187,7 +195,9 @@ export function useReviewerWorkflow(
     [reviewId],
   );
   const selectConversationDraft = useCallback((next: ReviewWorkflow) => {
-    const data = next.steps.find((step) => step.id === next.viewingStep);
+    const data = isTextStage(next.viewingStep)
+      ? next.steps.find((step) => step.id === next.viewingStep)
+      : undefined;
     const conversation = data?.conversations?.find(
       (item) => item.id === data.selectedConversationId,
     );
@@ -202,6 +212,20 @@ export function useReviewerWorkflow(
     };
     setDiscussionText(text);
   }, []);
+  useEffect(() => {
+    if (workflow?.viewingStep !== "trace") return;
+    const refresh = (event: Event) => {
+      const { projectRoot } = (event as CustomEvent<{ projectRoot: string }>)
+        .detail;
+      if (projectRoot === useAgentChatStore.getState().chatProjectRoot)
+        void loadReviewWorkflow(reviewId)
+          .then(apply)
+          .catch(() => {});
+    };
+    window.addEventListener(SHARED_SESSION_SAVED_EVENT, refresh);
+    return () =>
+      window.removeEventListener(SHARED_SESSION_SAVED_EVENT, refresh);
+  }, [apply, reviewId, workflow?.viewingStep]);
   const selectDraft = useCallback(
     (next: ReviewWorkflow) => {
       const point = next.steps
@@ -462,14 +486,16 @@ export function useReviewerWorkflow(
     };
   }, []);
 
-  const navigate = async (step: ReviewStep) => {
+  const navigate = async (step: ReviewStep, chatId?: string | null) => {
+    if (step === "freeDiscussion" && current.current?.viewingStep === step) {
+      selectReviewerStageChat(step, chatId);
+      return;
+    }
     await flush();
     selectDraft(await mutate({ type: "view", step }));
+    if (step === "freeDiscussion") selectReviewerStageChat(step, chatId);
   };
-  const changeConversation = async (
-    conversationId: string | null,
-    sidebarStage?: ReviewStep,
-  ) => {
+  const changeConversation = async (conversationId: string | null) => {
     if (runningRef.current)
       throw new Error(
         conversationId === null
@@ -477,16 +503,19 @@ export function useReviewerWorkflow(
           : "Wait for the current response before switching chats.",
       );
     await flush();
-    const previousStage = current.current!.viewingStep;
-    const step = sidebarStage ?? previousStage;
-    const openStage = sidebarStage !== undefined;
+    const step = current.current!.viewingStep;
+    if (!isTextStage(step)) return;
     const next = await mutate(
       conversationId === null
-        ? { type: "newConversation", step, openStage }
-        : { type: "selectConversation", step, conversationId, openStage },
+        ? { type: "newConversation", step, openStage: false }
+        : {
+            type: "selectConversation",
+            step,
+            conversationId,
+            openStage: false,
+          },
     );
-    if (next.viewingStep !== previousStage) selectDraft(next);
-    else selectConversationDraft(next);
+    selectConversationDraft(next);
   };
   const navigateSummary = async (view: "writing" | "discussion") => {
     await flush();
@@ -555,13 +584,21 @@ export function useReviewerWorkflow(
       omitSelections?: boolean;
     } = {},
   ) => {
-    if (closing.current || runningRef.current || !projectRoot || !mainPdf)
+    const step = current.current?.viewingStep;
+    if (
+      closing.current ||
+      runningRef.current ||
+      !projectRoot ||
+      !mainPdf ||
+      !step ||
+      !isTextStage(step)
+    )
       return;
     const requestId = crypto.randomUUID();
     const request = {
       requestId,
       operation,
-      step: current.current?.viewingStep,
+      step,
       omitSelections,
     };
     runningRef.current = request;
@@ -573,11 +610,7 @@ export function useReviewerWorkflow(
         await flush();
         if (closing.current) return;
         let state = current.current!;
-        if (
-          request.step === "freeDiscussion" &&
-          state.viewingStep !== request.step
-        )
-          return;
+        if (!isTextStage(state.viewingStep)) return;
         let stage = state.steps.find((step) => step.id === state.viewingStep)!;
         if (!stage.selectedConversationId) {
           state = await mutate({
@@ -588,8 +621,7 @@ export function useReviewerWorkflow(
         }
         const conversationId = stage.selectedConversationId!;
         const requiresText =
-          operation === "critique" ||
-          (state.viewingStep !== "freeDiscussion" && promptText !== undefined);
+          operation === "critique" || promptText !== undefined;
         if (requiresText) {
           const point = stage.points.find(
             (point) => point.id === draftRef.current.pointId,
@@ -672,19 +704,14 @@ export function useReviewerWorkflow(
               conversationId,
               text: "",
             });
-            if (
-              request.step !== "freeDiscussion" ||
-              current.current?.viewingStep === request.step
-            ) {
-              discussionDraft.current = {
-                pointId: draftRef.current.pointId,
-                conversationId,
-                step: state.viewingStep,
-                text: "",
-                dirty: false,
-              };
-              setDiscussionText("");
-            }
+            discussionDraft.current = {
+              pointId: draftRef.current.pointId,
+              conversationId,
+              step: state.viewingStep,
+              text: "",
+              dirty: false,
+            };
+            setDiscussionText("");
           }
         }
         const point = state.steps
@@ -758,7 +785,8 @@ export function useReviewerWorkflow(
   const stage = workflow?.steps.find(
     (step) => step.id === workflow.viewingStep,
   );
-  const conversations = stage?.conversations ?? [];
+  const conversations =
+    stage && isTextStage(stage.id) ? (stage.conversations ?? []) : [];
   const activeConversation = conversations.find(
     (conversation) => conversation.id === stage?.selectedConversationId,
   );
@@ -851,6 +879,14 @@ export function useReviewerWorkflow(
       badge.selectionKey = pdfSelectionKey(badge.pdf!, pdfX, pdfY, text);
       badge.selectionPinned = pinned;
       const context = { request, badge, paperY: pdfY, paper };
+      const stage = current.current?.viewingStep;
+      if (stage === "freeDiscussion") {
+        paperBadges.current.set(badge.selectionKey, context);
+        if (pinned) {
+          attachReviewerPaper(stage, badge);
+          return;
+        }
+      }
       if (!pinned) {
         setPaperSelection(context);
         return;
@@ -946,9 +982,28 @@ export function useReviewerWorkflow(
     stream,
     discussionText,
     composerContexts,
-    previewContext: composerContexts.find(
-      ({ badge }) => badge.selectionKey === previewKey,
-    ),
+    previewContext:
+      stage?.id === "freeDiscussion" && previewKey
+        ? paperBadges.current.get(previewKey)
+        : composerContexts.find(
+            ({ badge }) => badge.selectionKey === previewKey,
+          ),
+    paperComposer: {
+      liveContext: paperSelection?.badge ?? null,
+      onRemoveLiveContext: () => {
+        if (paperSelection) removeContext(paperSelection.badge);
+      },
+      onActivateContext: (badge: ChatContextBadge) => {
+        if (badge.pdf)
+          onRevealPaper?.(
+            badge.filePath,
+            badge.pdf.page,
+            paperBadges.current.get(badge.selectionKey ?? "")?.paperY,
+          );
+      },
+      onPreviewContext: (badge?: ChatContextBadge) =>
+        setPreviewKey(badge?.selectionKey),
+    },
     previewSelection: (badge?: ChatContextBadge) =>
       setPreviewKey(badge?.selectionKey),
     addPaperContext,
@@ -967,6 +1022,7 @@ export function useReviewerWorkflow(
       onRevealPaper?.(context.file, context.page, y);
     },
     setDiscussionText: (text: string) => {
+      if (!isTextStage(draftRef.current.step)) return;
       discussionDraft.current = {
         pointId: draftRef.current.pointId,
         conversationId:
@@ -981,10 +1037,8 @@ export function useReviewerWorkflow(
     },
     setError,
     reload,
-    newConversation: (sidebarStage?: ReviewStep) =>
-      perform(() => changeConversation(null, sidebarStage)),
-    selectConversation: (id: string, sidebarStage?: ReviewStep) =>
-      perform(() => changeConversation(id, sidebarStage)),
+    newConversation: () => perform(() => changeConversation(null)),
+    selectConversation: (id: string) => perform(() => changeConversation(id)),
     navigateSummary: (view: "writing" | "discussion") =>
       perform(() => navigateSummary(view)),
     navigate: (...args: Parameters<typeof navigate>) =>

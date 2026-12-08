@@ -3,6 +3,7 @@ import {
   agentRuntimeProject,
 } from "@/lib/agent-runtime-project";
 import { createStore, type StateCreator } from "zustand";
+import type { ReviewStep } from "../../reviewer-guidance";
 import { createPanelStore, isChatPanelOpen } from "@/lib/panel-window-runtime";
 import { startsChatModelSection } from "@/lib/chat-model-sections";
 import {
@@ -215,6 +216,7 @@ export interface PendingResumeChoice {
 export interface SharedSessionPayload {
   shared_session_id: string;
   title: string;
+  reviewStage?: ReviewStep;
   last_modified: number;
   last_provider: string;
   last_claude_model?: string | null;
@@ -252,6 +254,7 @@ function getCurrentSelectionDraftContext():
   | TabDraft["pinnedContexts"][number]
   | null {
   const docState = useDocumentStore.getState();
+  if (!agentRuntimeProject(docState).documentEditor) return null;
   if (docState.markdownSelectionContext)
     return docState.markdownSelectionContext;
   if (docState.pdfSelectionContext) return docState.pdfSelectionContext;
@@ -292,6 +295,7 @@ function getPinnedSelectionContext(
 }
 
 export interface TabState {
+  reviewStage?: ReviewStep;
   /** Prompt visibility across chat modes; reset on file changes and chat entry. */
   miniPromptsExpanded?: boolean;
   /** Per-conversation composer choices, shared by its workspace and pop-out. */
@@ -710,6 +714,7 @@ export function tabFromSharedSession(session: SharedSessionPayload): TabState {
   return {
     ...tab,
     title: session.title?.trim() || "New Chat",
+    reviewStage: session.reviewStage,
     sharedSessionId: session.shared_session_id,
     lastActivityAt: session.last_modified,
     ...restoreProviderState(
@@ -755,10 +760,15 @@ function hasNewChatDraft(tab: TabState): boolean {
   return tab.draft.input.length > 0 || tab.draft.pinnedContexts.length > 0;
 }
 
+function nextStageChatTitle(tabs: TabState[], stage: ReviewStep) {
+  return `Chat ${tabs.filter((tab) => tab.reviewStage === stage).length + 1}`;
+}
+
 function discardEmptyNewChats(tabs: TabState[], keepId?: string): TabState[] {
   return tabs.filter(
     (tab) =>
       tab.id === keepId ||
+      tab.reviewStage ||
       isChatPanelOpen(tab.id) ||
       !isNewChatTab(tab) ||
       hasNewChatDraft(tab),
@@ -866,7 +876,7 @@ interface AgentChatState {
   ) => Promise<void>;
 
   // Tab actions
-  createTab: () => string;
+  createTab: (reviewStage?: ReviewStep) => string;
   requestNewChat: () => string;
   composerFocusRequestNonce: number;
   loadHistory: (tabId: string, start?: number, limit?: number) => Promise<void>;
@@ -970,6 +980,7 @@ async function syncTabToSharedSession(
 
   if (
     !tab.sharedSessionId &&
+    !tab.reviewStage &&
     !getUnansweredQuestion(tab) &&
     tab.messages.length === 0 &&
     !Object.values(tab.providerSessionIds).some(Boolean)
@@ -1020,6 +1031,7 @@ async function syncTabToSharedSession(
           projectPath,
           sharedSessionId: current?.sharedSessionId ?? tab.sharedSessionId,
           title: tab.title,
+          ...(tab.reviewStage ? { reviewStage: tab.reviewStage } : {}),
           lastProvider: tab.provider,
           lastClaudeModel: state.selectedClaudeModel,
           lastCodexModel: state.selectedCodexModel,
@@ -1331,7 +1343,12 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       (tab) => !tab.archived && tab.pauseState === "paused",
     );
     let active: TabState | undefined =
-      paused.find((tab) => tab.id === savedActiveTabId) ?? paused[0];
+      tabs.find(
+        (tab) =>
+          tab.reviewStage && tab.id === savedActiveTabId && !tab.archived,
+      ) ??
+      paused.find((tab) => tab.id === savedActiveTabId) ??
+      paused[0];
     if (!active) {
       active = tabs.find(isNewChatTab);
       if (!active) {
@@ -2172,9 +2189,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Auto-set tab title from first prompt
     const isFirstMessage =
       activeTab && activeTab.messages.length === 0 && !activeTab.history?.total;
-    const tabTitle = isFirstMessage
-      ? userPrompt.slice(0, 40) + (userPrompt.length > 40 ? "..." : "")
-      : undefined;
+    const tabTitle =
+      isFirstMessage && !activeTab.reviewStage
+        ? userPrompt.slice(0, 40) + (userPrompt.length > 40 ? "..." : "")
+        : undefined;
 
     set((s) => {
       const messages = [
@@ -2523,16 +2541,19 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Instruction edits affect new sessions, never an existing conversation.
     const providerSessionId =
       selectedProvider === "codex" ? codexThreadId : sessionId;
-    const globalPrompt = settings.globalAgentPrompt.trim();
-    if (!providerSessionId && globalPrompt) {
+    const instructions = providerSessionId
+      ? ""
+      : runtime.initialInstructions(settings, activeTab.reviewStage);
+    if (instructions) {
       prompt = [
         "[Agent instructions]",
-        `[Global]\n${globalPrompt}`,
+        instructions,
         "[User/context prompt]",
         prompt,
       ].join("\n\n");
     }
     const verificationContext = (() => {
+      if (!runtime.documentEditor) return null;
       const { rootFolder, mainFile } = getLatexProjectOptions();
       const resolved = resolveCompileTarget(
         docState.activeFileId,
@@ -3059,6 +3080,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pausedRequest: null,
         provider: targetProvider,
         title: session.title?.trim() || "New Chat",
+        reviewStage: session.reviewStage,
         lastActivityAt: session.last_modified,
         roundTiming: null,
         messages,
@@ -3114,17 +3136,22 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     return id;
   },
 
-  createTab: () => {
+  createTab: (reviewStage) => {
     log.debug("Creating new tab");
     const state = get();
     const id = nextTabId();
     const newTab = makeDefaultTab(id, state.selectedProvider);
     const activeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
-    const selectionContext =
-      getPinnedSelectionContext(activeTab?.draft.pinnedContexts ?? []) ??
-      getCurrentSelectionDraftContext();
-    if (selectionContext) {
-      newTab.draft = { input: "", pinnedContexts: [selectionContext] };
+    if (reviewStage) {
+      newTab.reviewStage = reviewStage;
+      newTab.title = nextStageChatTitle(state.tabs, reviewStage);
+      newTab.lastActivityAt = Math.floor(Date.now() / 1000);
+    } else {
+      const selectionContext =
+        getPinnedSelectionContext(activeTab?.draft.pinnedContexts ?? []) ??
+        getCurrentSelectionDraftContext();
+      if (selectionContext)
+        newTab.draft = { input: "", pinnedContexts: [selectionContext] };
     }
     set((s) => ({
       tabs: [...s.tabs, newTab],
@@ -3140,6 +3167,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       totalOutputTokens: newTab.totalOutputTokens,
     }));
     void showDocumentWorkspaceForTab(newTab);
+    if (reviewStage) void syncTabToSharedSession(id, get, set);
     return id;
   },
 
@@ -3256,7 +3284,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         const id = nextTabId();
         const metadata = makeDefaultTab(id, source.provider);
         Object.assign(metadata, source.modelSelection, {
-          title: `${source.title.trim() || "New Chat"} (fork)`,
+          reviewStage: source.reviewStage,
+          title: source.reviewStage
+            ? nextStageChatTitle(state.tabs, source.reviewStage)
+            : `${source.title.trim() || "New Chat"} (fork)`,
         });
         const fork = await invoke<TabState>("desktop:chat:fork", {
           projectRoot,
@@ -3358,7 +3389,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const id = nextTabId();
     const forkedTab = makeDefaultTab(id, sourceTab.provider);
     Object.assign(forkedTab, sourceTab.modelSelection);
-    forkedTab.title = `${sourceTab.title.trim() || "New Chat"} (fork)`;
+    forkedTab.reviewStage = sourceTab.reviewStage;
+    forkedTab.title = sourceTab.reviewStage
+      ? nextStageChatTitle(state.tabs, sourceTab.reviewStage)
+      : `${sourceTab.title.trim() || "New Chat"} (fork)`;
     forkedTab.messages = sourceTab.messages
       .slice(0, messageIndex + 1)
       .map((message) => ({
@@ -4272,7 +4306,7 @@ export function createChatPanelStore(tabId: string) {
     ),
   );
   actions.setActiveTab = () => {};
-  actions.createTab = () => owner.getState().createTab();
+  actions.createTab = (reviewStage) => owner.getState().createTab(reviewStage);
   actions.requestNewChat = () => owner.getState().requestNewChat();
   view.setState(get(), true);
   const dispose = owner.subscribe(() => view.setState(get(), true));

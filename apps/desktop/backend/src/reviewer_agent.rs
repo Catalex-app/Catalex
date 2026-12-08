@@ -232,16 +232,11 @@ Reply with one JSON object and nothing else:
 - proposedText: null unless the reviewer asks for wording. Then the complete replacement for that point, in their voice and position, with no commentary."#;
 
 fn system_prompt(request: &Request, step: Step) -> String {
-    let addition = if step == Step::FreeDiscussion {
-        r#"You have no tools. Base statements about the paper on the supplied pages and copy passages and file paths exactly. Reply only with JSON: {"response":"…","verdict":"answer","proposedText":null}"#
-    } else {
-        GUIDED_ADDITION
-    };
     [
         crate::agent_prompt::reviewer_shared_instructions(),
         request.reviewer_prompt.trim(),
         step.instructions(),
-        addition,
+        GUIDED_ADDITION,
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -300,7 +295,7 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
         }
     };
     workflow.reachable(step)?;
-    if !step.is_text() && step != Step::FreeDiscussion {
+    if !step.is_text() {
         return Err("Assessment and final judgments belong to the human reviewer".into());
     }
     if let Some(id) = &request.conversation_id {
@@ -311,15 +306,7 @@ fn validate_request(request: &Request, workflow: &Workflow) -> Result<Step, Stri
             .conversation_id
             .as_deref()
             .ok_or("Choose a review chat")?;
-        if step == Step::FreeDiscussion {
-            if let Some(id) = &request.preset_id {
-                if step.preset_needs_selection(id).ok_or("Unknown Free Discussion preset")?
-                    && request.contexts.is_empty()
-                {
-                    return Err("Attach a passage from a file selected for this review".into());
-                }
-            }
-        } else if conversation_exchanges(workflow, step, id).next().is_none() && !id.starts_with("legacy-") {
+        if conversation_exchanges(workflow, step, id).next().is_none() && !id.starts_with("legacy-") {
             return Err("Use a preset prompt before sending a message".into());
         }
     }
@@ -409,28 +396,6 @@ fn verify_selected_files(app: &ServiceContext, papers: &[PaperFile]) -> Result<(
         return Err("Use the files selected for this review".into());
     }
     Ok(())
-}
-
-fn verify_discussion_contexts(request: &Request) -> Result<(), String> {
-    if request.contexts.iter().any(|context| {
-        context.kind != ContextKind::PaperSelection
-            || !request.paper_files.iter().any(|paper| {
-                context.file.as_ref() == Some(&paper.file)
-                    && paper.pages.iter().any(|page| Some(page.page) == context.page)
-            })
-    }) {
-        return Err("Attach a passage from a file selected for this review".into());
-    }
-    Ok(())
-}
-
-fn before_summary_draft(workflow: &Workflow) -> bool {
-    !workflow.events.iter().any(|event| {
-        event.step == Some(Step::Summary)
-            && event.actor == Speaker::Human
-            && event.kind == "pointAdded"
-            && event.detail["text"].as_str().is_some_and(|text| !text.trim().is_empty())
-    })
 }
 
 fn verify_paper(source: &Path, papers: &[PaperFile]) -> Result<(), String> {
@@ -1073,20 +1038,10 @@ pub(crate) async fn start(
     let step = validate_request(&request, &workflow)?;
     verify_selected_files(&window.service, &request.paper_files)?;
     verify_paper(Path::new(&request.project_root), &request.paper_files)?;
-    let free_discussion = step == Step::FreeDiscussion;
     let turn = window
         .service
         .reviewer_agent
         .begin(&window.id, &request.request_id)?;
-    let workflow = if free_discussion {
-        verify_discussion_contexts(&request)?;
-        request.request_kind = Some(if request.preset_id.is_some() { "ask" } else { "typed" }.into());
-        // Snapshot persisted Summary and the conversation at admission.
-        reviewer_workflow::load(&window.service)?
-    } else {
-        workflow
-    };
-    let before_summary = free_discussion && before_summary_draft(&workflow);
     let prompt = build_prompt(&request, &workflow, step)?;
     let task = task_message(&request, &workflow, step)?;
     reviewer_workflow::project_mirror::sync_papers(
@@ -1148,9 +1103,7 @@ pub(crate) async fn start(
         verify_paper(Path::new(&request.project_root), &request.paper_files)?;
         verify_selected_files(&window.service, &request.paper_files)?;
         let (response, sources, dropped_evidence) = parse_response(response, &request)?;
-        if !free_discussion {
-            save_response(&window.service, &request, &response)?;
-        }
+        save_response(&window.service, &request, &response)?;
         Ok((response, sources, dropped_evidence))
     })();
     let (text, error, sources) = match &outcome {
@@ -1169,24 +1122,17 @@ pub(crate) async fn start(
         "contexts": contexts,
         "proposedText": outcome.as_ref().ok().and_then(|(response, _, _)| response.proposed_text.clone()),
     });
-    if before_summary {
-        detail["beforeSummary"] = json!(true);
-    }
     if let Ok((_, _, dropped)) = &outcome {
         if *dropped > 0 {
             detail["droppedEvidence"] = json!(dropped);
         }
     }
-    let saved = if free_discussion {
-        reviewer_workflow::record_free_discussion(&window.service, detail)?
-    } else {
-        let current = reviewer_workflow::load(&window.service)?;
-        reviewer_workflow::update(
-            &window.service,
-            current.revision,
-            Action::RecordExchange { step, point_id: request.point_id.clone(), detail },
-        )?
-    };
+    let current = reviewer_workflow::load(&window.service)?;
+    let saved = reviewer_workflow::update(
+        &window.service,
+        current.revision,
+        Action::RecordExchange { step, point_id: request.point_id.clone(), detail },
+    )?;
     let (response, sources, _) = outcome?;
     Ok(TurnResult {
         request_id: request.request_id,
@@ -1194,7 +1140,7 @@ pub(crate) async fn start(
         document_revision: request.paper_files[0].document_revision.clone(),
         result: response,
         sources,
-        workflow: Some(saved.view()?),
+        workflow: Some(saved.view(window.service.data_dir.parent().ok_or("Missing review storage")?)?),
     })
 }
 
@@ -1421,144 +1367,16 @@ mod tests {
     }
 
     #[test]
-    fn reviewer_free_discussion_admits_a_first_typed_turn_and_preserves_its_summary_timing() {
+    fn old_assistant_rejects_free_discussion() {
         let (_dir, window, mut request, initial) = fixture_with_summary(false);
-        let app = &window.service;
         let step = Step::FreeDiscussion;
-        assert_eq!(initial.viewing_step, Step::Summary);
-        assert!(initial.reachable(step).is_ok());
-        assert!(initial.reachable(Step::Trace).is_err());
-        assert!(reviewer_workflow::update(app, initial.revision, Action::AddPoint {
-            step, text: "This is a chat.".into(),
-        }).is_err());
-        let admission = reviewer_workflow::update(app, initial.revision, Action::View { step }).unwrap();
+        let workflow = reviewer_workflow::update(
+            &window.service, initial.revision, Action::View { step },
+        ).unwrap();
         request.operation = Operation::Discuss;
         request.step = Some(step);
         request.text = Some("How was the method evaluated?".into());
-        request.request_kind = Some("typed".into());
-        request.preset_id = None;
-        assert!(validate_request(&request, &admission).is_err());
-        request.conversation_id = admission.step(step).unwrap().selected_conversation_id.clone();
-        assert_eq!(admission.step(step).unwrap().conversations[0].title, "Free Discussion chat 1");
-        assert_eq!(validate_request(&request, &admission).unwrap(), step);
-        request.contexts = serde_json::from_value(json!([{
-            "kind":"paperSelection","label":"PDF p.1","file":"paper.pdf","page":1,"text":EVALUATION
-        }])).unwrap();
-        verify_selected_files(app, &request.paper_files).unwrap();
-        verify_discussion_contexts(&request).unwrap();
-        request.contexts[0].kind = ContextKind::ReviewSelection;
-        assert!(verify_discussion_contexts(&request).is_err());
-        request.contexts[0].kind = ContextKind::PaperSelection;
-        add_supporting_paper(&mut request);
-        assert!(verify_selected_files(app, &request.paper_files).is_err());
-        request.paper_files.pop();
-
-        let before = before_summary_draft(&admission);
-        assert!(before);
-        let with_summary = reviewer_workflow::update(app, admission.revision, Action::AddPoint {
-            step: Step::Summary, text: "Private review wording.".into(),
-        }).unwrap();
-        let mut with_summary = with_summary;
-        let summary_point = &mut with_summary.step_mut(Step::Summary).unwrap().points[0];
-        summary_point.final_text = Some("Private accepted wording.".into());
-        let prompt = build_prompt(&request, &with_summary, step).unwrap();
-        assert!(!prompt.contains("Private"));
-        assert!(prompt.contains(EVALUATION));
-        let payload: Value = serde_json::from_str(&prompt).unwrap();
-        let mut fields: Vec<_> = payload
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        fields.sort_unstable();
-        // A review-only field added later must stay on the text-stage side of this boundary.
-        assert_eq!(
-            fields,
-            [
-                "contextInstructions",
-                "conversation",
-                "operation",
-                "paperFiles",
-                "responseInstructions",
-                "reviewerContexts",
-                "step",
-                "stepLabel",
-                "task",
-            ]
-        );
-        assert!(!before_summary_draft(&with_summary));
-        assert!(parse_response(&response().to_string(), &request).is_err());
-        assert!(parse_response(r#"{"response":"It uses three datasets.","verdict":"answer","proposedText":null}"#, &request).is_ok());
-
-        let exchange = json!({
-            "conversationId":request.conversation_id,"requestId":request.request_id,
-            "requestKind":"typed","provider":"codex","selectedModel":null,
-            "task":request.text,"response":"It uses three datasets.","beforeSummary":before
-        });
-        reviewer_workflow::record_free_discussion(app, exchange.clone()).unwrap();
-        reviewer_workflow::record_free_discussion(app, exchange).unwrap();
-        let saved = reviewer_workflow::record_free_discussion(app, json!({
-            "conversationId":request.conversation_id,"requestId":"failed","requestKind":"typed",
-            "provider":"codex","selectedModel":null,"beforeSummary":true,"error":"Unavailable",
-            "response":"Partial reply"
-        })).unwrap();
-        let viewed = reviewer_workflow::update(app, saved.revision, Action::View { step: Step::Trace }).unwrap();
-        let view = viewed.view().unwrap();
-        let trace = &view["outputs"]["trace"];
-        assert_eq!(trace["overview"][1], "1");
-        assert_eq!(trace["stages"].as_array().unwrap().len(), 5);
-        assert_eq!(trace["requests"][2], json!(["Typed question", 1]));
-        assert_eq!(trace["record"].as_array().unwrap().len(), 3);
-        assert!(trace["record"][2][0].as_str().unwrap().contains("Before the first Summary draft"));
-        assert_eq!(trace["record"][2][2], "Failed\nUnavailable");
-        let line = "Free Discussion: 1 exchange · 1 before the first Summary draft";
-        assert_eq!(trace["free_discussion"], line);
-        assert!(viewed.render_trace().contains(line));
-        assert!(!view["outputs"]["review"].as_str().unwrap().contains("Free Discussion"));
-        assert!(saved.step(step).unwrap().points.is_empty());
-        assert_eq!(saved.done_count(), 0);
-        let review_root = app.data_dir.parent().unwrap();
-        assert!(!review_root.join("free-discussion.md").exists());
-        let cleared = reviewer_workflow::update(app, viewed.revision, Action::EditPoint {
-            point_id: viewed.step(Step::Summary).unwrap().points[0].id.clone(), text: " ".into(),
-        }).unwrap();
-        assert!(cleared.reachable(step).is_ok());
-        assert!(cleared.reachable(Step::Trace).is_err());
-        assert!(!before_summary_draft(&cleared));
-    }
-
-    #[test]
-    fn reviewer_free_discussion_admits_only_its_presets_and_names_them_in_trace() {
-        let (_dir, window, mut request, initial) = fixture_with_summary(false);
-        let app = &window.service;
-        let step = Step::FreeDiscussion;
-        let workflow = reviewer_workflow::update(app, initial.revision, Action::View { step }).unwrap();
-        request.operation = Operation::Discuss;
-        request.step = Some(step);
-        request.conversation_id = workflow.step(step).unwrap().selected_conversation_id.clone();
-        request.text = Some("Explain what the attached passage says in plain terms.".into());
-        request.request_kind = Some("ask".into());
-        request.preset_id = Some("explain-passage".into());
-        assert!(validate_request(&request, &workflow).unwrap_err().contains("Attach a passage"));
-        request.contexts = serde_json::from_value(json!([{
-            "kind":"paperSelection","label":"PDF p.1","file":"paper.pdf","page":1,"text":EVALUATION
-        }])).unwrap();
-        for id in ["reviewer.feedback", "unknown", "explain-passage"] {
-            request.preset_id = Some(id.into());
-            assert_eq!(validate_request(&request, &workflow).is_ok(), id == "explain-passage");
-        }
-        verify_discussion_contexts(&request).unwrap();
-        let saved = reviewer_workflow::record_free_discussion(app, json!({
-            "conversationId": request.conversation_id, "requestId": request.request_id,
-            "requestKind": request.request_kind, "presetId": request.preset_id,
-            "provider": "codex", "selectedModel": null, "task": request.text,
-            "response": "It uses three datasets.", "beforeSummary": before_summary_draft(&workflow),
-        })).unwrap();
-        let trace = saved.render_trace();
-        assert!(trace.contains("Explain passage (1)"));
-        assert!(trace.contains("### Free Discussion · Explain passage ·"));
-        assert!(trace.contains("Free Discussion: 1 exchange · 1 before the first Summary draft"));
+        assert!(validate_request(&request, &workflow).is_err());
     }
 
     #[test]

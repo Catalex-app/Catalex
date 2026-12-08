@@ -3,7 +3,7 @@
 use crate::host::ServiceContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, io::ErrorKind, path::PathBuf, sync::Mutex};
+use std::{collections::HashSet, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
 
 mod documents;
 mod guidance;
@@ -567,35 +567,12 @@ pub(crate) fn update(
     expected_revision: u64,
     action: Action,
 ) -> Result<Workflow, String> {
-    update_saved(app, Some(expected_revision), action)
-}
-
-pub(crate) fn record_free_discussion(app: &ServiceContext, detail: Value) -> Result<Workflow, String> {
-    // Append to the latest revision under the workflow lock, preserving human edits.
-    update_saved(
-        app,
-        None,
-        Action::RecordExchange {
-            step: Step::FreeDiscussion,
-            point_id: None,
-            detail,
-        },
-    )
-}
-
-fn update_saved(
-    app: &ServiceContext,
-    expected_revision: Option<u64>,
-    action: Action,
-) -> Result<Workflow, String> {
     let _guard = WORKFLOW_LOCK
         .lock()
         .map_err(|_| "HAD workflow lock is poisoned")?;
     let (path, mut workflow) = load_saved(app)?;
-    if let Some(expected) = expected_revision {
-        if workflow.revision != expected {
-            return Err("The review changed; reload it before saving your changes".into());
-        }
+    if workflow.revision != expected_revision {
+        return Err("The review changed; reload it before saving your changes".into());
     }
     workflow.apply(action)?;
     workflow.revision = workflow
@@ -697,7 +674,7 @@ impl Workflow {
     // first conversation without changing any point or accepted decision.
     fn restore_conversations(&mut self) -> bool {
         let mut changed = false;
-        for (index, data) in self.steps.iter_mut().enumerate() {
+        for (index, data) in self.steps.iter_mut().enumerate().filter(|(_, data)| data.id != Step::FreeDiscussion) {
             let has_history = self
                 .events
                 .iter()
@@ -760,6 +737,9 @@ impl Workflow {
 
     fn new_conversation(&mut self, step: Step) -> Result<(), String> {
         self.reachable(step)?;
+        if step == Step::FreeDiscussion {
+            return Err("Free Discussion uses saved chats".into());
+        }
         let data = self.step_mut(step)?;
         if data.conversations.len() >= 200 {
             return Err("Too many conversations in this stage".into());
@@ -926,6 +906,11 @@ impl Workflow {
     fn validate(&self, allow_legacy_points: bool) -> Result<(), String> {
         let mut conversation_ids = HashSet::new();
         for data in &self.steps {
+            if data.id == Step::FreeDiscussion
+                && (!data.conversations.is_empty() || data.selected_conversation_id.is_some())
+            {
+                return Err("Unexpected workflow conversation for Free Discussion".into());
+            }
             if data.conversations.len() > 200 {
                 return Err("Too many conversations".into());
             }
@@ -1044,11 +1029,24 @@ impl Workflow {
             .then(|| "Available when every section has content.".into())
     }
 
-    pub(crate) fn view(&self) -> Result<Value, String> {
-        let mut view = serde_json::to_value(self).map_err(|error| error.to_string())?;
+    fn serialized_state(&self) -> Result<Value, String> {
+        let mut state = serde_json::to_value(self).map_err(|error| error.to_string())?;
+        for (index, step) in self.steps.iter().enumerate() {
+            if step.id == Step::FreeDiscussion {
+                let data = state["steps"][index].as_object_mut().ok_or("Invalid Free Discussion stage")?;
+                data.remove("conversations");
+                data.remove("selectedConversationId");
+            }
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn view(&self, round: &Path) -> Result<Value, String> {
+        let mut view = self.serialized_state()?;
         view["emptyTextSteps"] = json!(self.empty_text_steps().collect::<Vec<_>>());
         if matches!(self.viewing_step, Step::Review | Step::Trace) && self.reachable(self.viewing_step).is_ok() {
-            view["outputs"] = json!({"review": self.render_review()?, "trace": self.trace_disclosure()});
+            let chats = crate::shared_sessions::load_review_stage_sessions(round, Step::FreeDiscussion)?;
+            view["outputs"] = json!({"review": self.render_review()?, "trace": self.trace_disclosure(&chats)});
         }
         Ok(view)
     }
@@ -1092,8 +1090,7 @@ impl Workflow {
     }
 
     fn view_stage(&mut self, step: Step) -> Result<(), String> {
-        if step != Step::Summary
-            && !matches!(step, Step::Review | Step::Trace)
+        if !matches!(step, Step::Summary | Step::FreeDiscussion | Step::Review | Step::Trace)
             && self.reachable(step).is_ok()
             && self.step(step)?.conversations.is_empty()
         {
@@ -1619,7 +1616,7 @@ mod tests {
         );
         save(&path, &workflow).unwrap();
         let workflow = load(&app).unwrap();
-        let trace = workflow.render_trace();
+        let trace = workflow.render_trace(app.data_dir.parent().unwrap()).unwrap();
         assert!(trace.contains("A recorded question"));
         assert!(trace.contains("A recorded response"));
         for private in [
@@ -1892,78 +1889,26 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_conversation_creation_and_selection_save_the_stage_in_one_revision() {
+    fn free_discussion_does_not_create_workflow_conversations() {
         let (_temp, app) = fixture();
         let initial = load(&app).unwrap();
         let step = Step::FreeDiscussion;
-        let initial_count = initial.step(step).unwrap().conversations.len();
-
-        let created = update(
-            &app,
-            initial.revision,
-            Action::NewConversation {
-                step,
-                open_stage: true,
-            },
-        )
-        .unwrap();
-        let saved = load(&app).unwrap();
-        assert_eq!(saved.revision, initial.revision + 1);
-        assert_eq!(saved.viewing_step, step);
-        assert_eq!(saved.viewing_point_id, None);
-        let first = saved
-            .step(step)
-            .unwrap()
-            .selected_conversation_id
-            .clone()
-            .unwrap();
-        assert_eq!(
-            saved.step(step).unwrap().conversations.len(),
-            initial_count + 1
-        );
-
-        let other = update(
-            &app,
-            created.revision,
-            Action::NewConversation {
-                step,
-                open_stage: false,
-            },
-        )
-        .unwrap();
-        let summary = update(
-            &app,
-            other.revision,
-            Action::View {
-                step: Step::Summary,
-            },
-        )
-        .unwrap();
-        update(
-            &app,
-            summary.revision,
-            Action::SelectConversation {
-                step,
-                conversation_id: first.clone(),
-                open_stage: true,
-            },
-        )
-        .unwrap();
-        let saved = load(&app).unwrap();
-        assert_eq!(saved.revision, summary.revision + 1);
-        assert_eq!(saved.viewing_step, step);
-        assert_eq!(
-            saved
-                .step(step)
-                .unwrap()
-                .selected_conversation_id
-                .as_deref(),
-            Some(first.as_str())
-        );
-        assert_eq!(
-            saved.step(step).unwrap().conversations.len(),
-            initial_count + 2
-        );
+        let viewed = update(&app, initial.revision, Action::View { step }).unwrap();
+        assert_eq!(viewed.viewing_step, step);
+        assert_eq!(viewed.viewing_point_id, None);
+        assert!(viewed.step(step).unwrap().conversations.is_empty());
+        let view = viewed.view(app.data_dir.parent().unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(storage(&app).unwrap().0).unwrap()).unwrap();
+        for data in [view, saved] {
+            let stage = data["steps"].as_array().unwrap().iter()
+                .find(|stage| stage["id"] == "freeDiscussion").unwrap();
+            assert!(stage.get("conversations").is_none());
+            assert!(stage.get("selectedConversationId").is_none());
+        }
+        assert!(update(&app, viewed.revision, Action::NewConversation { step, open_stage: false }).is_err());
+        assert!(update(&app, viewed.revision, Action::RecordExchange {
+            step, point_id: None, detail: json!({"task":"A question"}),
+        }).is_err());
     }
 
     #[test]
@@ -2402,7 +2347,7 @@ mod tests {
         let records = [Step::Review, Step::Trace];
         for step in records {
             apply(&app, &mut state, Action::View { step });
-            let open = state.view().unwrap();
+            let open = state.view(app.data_dir.parent().unwrap()).unwrap();
             assert!(open["outputs"].is_object());
             assert!(open.get("reviewDone").is_none());
         }
@@ -2415,7 +2360,7 @@ mod tests {
             apply(&app, &mut state, Action::View { step });
             assert_eq!(state.viewing_step, step);
             assert_eq!(state.reachable(step).unwrap_err(), "Start Summary first");
-            assert!(state.view().unwrap().get("outputs").is_none());
+            assert!(state.view(app.data_dir.parent().unwrap()).unwrap().get("outputs").is_none());
         }
         assert!(update(&app, state.revision, Action::EditPoint {
             point_id: strength.clone(),
@@ -2446,7 +2391,7 @@ mod tests {
         apply(&app, &mut state, Action::SetAssessment { scores });
         assert_eq!(state.done_count(), 0);
         assert!(state.missing().is_none());
-        assert_eq!(state.view().unwrap()["emptyTextSteps"], json!([]));
+        assert_eq!(state.view(app.data_dir.parent().unwrap()).unwrap()["emptyTextSteps"], json!([]));
         let review = state.render_review().unwrap();
         assert!(!review.contains("## Other Comments"));
         assert!(review.contains("## Additional Feedback\n\nUnresolved draft.\n\n## Assessment"));
@@ -2503,7 +2448,7 @@ mod tests {
             assert_eq!(section, expected);
             let has_content = section != "None provided.";
             assert_eq!(state.missing().is_none(), has_content);
-            assert_eq!(state.view().unwrap()["emptyTextSteps"],
+            assert_eq!(state.view(app.data_dir.parent().unwrap()).unwrap()["emptyTextSteps"],
                 if has_content { json!([]) } else { json!(["weakPoints"]) });
         }
     }
@@ -2512,19 +2457,19 @@ mod tests {
     fn live_documents_render_complete_and_incomplete_reviews() {
         let (_temp, app) = fixture();
         let mut state = minimal_review(&app);
-        let output = state.view().unwrap();
+        let output = state.view(app.data_dir.parent().unwrap()).unwrap();
         let review = output["outputs"]["review"].as_str().unwrap();
         assert_eq!(review.matches("None provided.").count(), 4);
         assert_eq!(state.render_review().unwrap(), review);
-        assert_eq!(output["outputs"]["trace"], json!(state.trace_disclosure()));
+        assert_eq!(output["outputs"]["trace"], json!(state.trace_disclosure(&[])));
 
         add(&app, &mut state, Step::WeakPoints, "Unresolved concern.");
         apply(&app, &mut state, Action::SetAssessment { scores: vec![] });
         apply(&app, &mut state, Action::View { step: Step::Review });
-        let output = state.view().unwrap();
+        let output = state.view(app.data_dir.parent().unwrap()).unwrap();
         assert!(output["outputs"]["review"].as_str().unwrap().contains("Overall Assessment: Not scored"));
         assert_eq!(output["outputs"]["trace"]["stages"][2]["first"], "Reviewer");
-        assert!(state.render_trace().contains("No scores entered yet."));
+        assert!(state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains("No scores entered yet."));
     }
 
     #[test]
@@ -2621,7 +2566,7 @@ mod tests {
             },
         );
         let review = state.render_review().unwrap();
-        let trace = state.render_trace();
+        let trace = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
         assert!(review.contains("The original summary."));
         assert!(review
             .contains("## Strong Points\n\n- The useful method improves this measured case.\n- Clear presentation.\n\n## Weak Points"));
@@ -2646,17 +2591,17 @@ mod tests {
         let mut state = load(&app).unwrap();
         add(&app, &mut state, Step::Summary, "Summary draft.");
         let heading = "## Other (Optional)";
-        let trace = state.render_trace();
+        let trace = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
         assert!(!trace.contains(heading));
         assert!(trace.contains("I wrote the first draft of 1 of 5 sections."));
         let point_id = add(&app, &mut state, Step::OtherComments, "A comment.");
-        assert!(state.render_trace().contains(heading));
+        assert!(state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains(heading));
         apply(
             &app,
             &mut state,
             Action::EditPoint { point_id, text: String::new() },
         );
-        assert!(!state.render_trace().contains(heading));
+        assert!(!state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains(heading));
         apply(
             &app,
             &mut state,
@@ -2666,7 +2611,7 @@ mod tests {
                 detail: json!({"task":"Could you check this?", "error":"Cancelled"}),
             },
         );
-        let trace = state.render_trace();
+        let trace = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
         assert!(trace.contains(heading));
         assert!(trace.contains("I wrote the first draft of 2 of 6 sections."));
         assert!(trace.contains("Cancelled"));
@@ -2709,7 +2654,7 @@ mod tests {
             "task":"Earlier question", "response":"Earlier reply", "proposedText":"No linked decision"
         }) });
         apply(&app, &mut state, Action::View { step: Step::Trace });
-        let view = state.view().unwrap();
+        let view = state.view(app.data_dir.parent().unwrap()).unwrap();
         let trace = &view["outputs"]["trace"];
         assert_eq!(trace["overview"], json!(["1 of 5", "3", "1 of 3", "25%"]));
         assert_eq!(trace["word_count"], "1 of 4 words");
@@ -2727,8 +2672,8 @@ mod tests {
         assert!(statement.contains("I consulted an AI assistant (Sample Model, fallback-model, Codex) 3 times."));
         let wording = "1 of 4 words in the current text come from accepted suggestions (about 25%).";
         assert!(statement.contains(wording));
-        let markdown = state.render_trace();
-        assert_eq!(load(&app).unwrap().render_trace(), markdown);
+        let markdown = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
+        assert_eq!(load(&app).unwrap().render_trace(app.data_dir.parent().unwrap()).unwrap(), markdown);
         assert!(markdown.contains(statement));
         assert!(markdown.starts_with("# Trace\n\n**1 of 4 words** from accepted suggestions, still in the review.\n"));
         assert!(markdown.contains("## Summary\n\n- From accepted suggestions: 1 of 4 words\n- First draft: Reviewer\n- Consultations: 3\n- Suggestions accepted: 1 of 3"));
@@ -2739,20 +2684,20 @@ mod tests {
         assert!(markdown.contains("Cancelled"));
         assert!(markdown.find("## Statement").unwrap() < markdown.find("## Full record").unwrap());
         apply(&app, &mut state, Action::EditPoint { point_id: point.clone(), text: "The approach holds.".into() });
-        let rewritten = json!(load(&app).unwrap().trace_disclosure());
+        let rewritten = json!(load(&app).unwrap().trace_disclosure(&[]));
         assert_eq!(rewritten["overview"], json!(["1 of 5", "3", "1 of 3", "0%"]));
         assert_eq!(rewritten["word_count"], "0 of 3 words");
         assert_eq!(rewritten["stages"][0]["accepted"][0]["rewritten"], true);
-        let markdown = state.render_trace();
+        let markdown = state.render_trace(app.data_dir.parent().unwrap()).unwrap();
         assert!(markdown.contains("### Suggest wording · accepted, later rewritten\n"));
         assert!(markdown.contains("Accepted wording no longer in the text\n"));
 
         apply(&app, &mut state, Action::EditPoint { point_id: point.clone(), text: String::new() });
         state = load(&app).unwrap();
-        assert_eq!(json!(state.trace_disclosure())["word_count"], "0 of 0 words");
+        assert_eq!(json!(state.trace_disclosure(&[]))["word_count"], "0 of 0 words");
         let replacement = add(&app, &mut state, Step::Summary, "The useful method works.");
         assert_ne!(replacement, point);
-        let retyped = json!(load(&app).unwrap().trace_disclosure());
+        let retyped = json!(load(&app).unwrap().trace_disclosure(&[]));
         assert_eq!(retyped["word_count"], "1 of 4 words");
         assert_eq!(retyped["stages"][0]["accepted"][0]["rewritten"], false);
     }
@@ -2780,7 +2725,7 @@ mod tests {
         keep(&app, &mut state, &summary);
         assert_eq!(state.summary.phase, SummaryPhase::Completed);
         assert!(state.render_review().unwrap().contains("A corrected summary."));
-        assert!(state.render_trace().contains("I wrote the first draft of"));
+        assert!(state.render_trace(app.data_dir.parent().unwrap()).unwrap().contains("I wrote the first draft of"));
     }
 
     #[test]
@@ -3138,7 +3083,7 @@ mod tests {
             point_revision
         );
         assert_eq!(restored.events.len(), events);
-        assert!(!restored.render_trace().contains("An unfinished thought"));
+        assert!(!restored.render_trace(app.data_dir.parent().unwrap()).unwrap().contains("An unfinished thought"));
         apply(
             &app,
             &mut state,

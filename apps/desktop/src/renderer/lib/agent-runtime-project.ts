@@ -1,4 +1,8 @@
 import type { ProjectRole } from "../../project-role";
+import {
+  REVIEW_GUIDANCE_STAGES,
+  type ReviewStep,
+} from "../../reviewer-guidance";
 
 export interface AgentProjectIdentity {
   projectRoot: string | null;
@@ -25,5 +29,25 @@ export function agentRuntimeProject(state: AgentProjectIdentity) {
     documentEditor,
     ready: documentEditor || Boolean(state.agentProjectRoot),
     syncPapers: documentEditor ? undefined : syncPapers,
+    initialInstructions: (
+      settings: {
+        globalAgentPrompt: string;
+        reviewerAgentPrompt: string;
+      },
+      stage?: ReviewStep,
+    ) => {
+      if (documentEditor) {
+        const prompt = settings.globalAgentPrompt.trim();
+        return prompt ? `[Global]\n${prompt}` : "";
+      }
+      const guidance = REVIEW_GUIDANCE_STAGES.find(({ id }) => id === stage);
+      const prompt = settings.reviewerAgentPrompt.trim();
+      return [
+        prompt && `[Reviewer]\n${prompt}`,
+        guidance && `[${guidance.label}]\n${guidance.instructions}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    },
   };
 }
