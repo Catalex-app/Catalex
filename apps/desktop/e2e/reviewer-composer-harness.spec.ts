@@ -2,11 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
-import type {
-  AgentWorkspaceDecision,
-  AgentWorkspaceMode,
-  AgentWorkspaceSession,
-} from "../src/renderer/lib/agent-workspace";
+import type { AgentWorkspaceMode } from "../src/renderer/lib/agent-workspace";
 import type {
   ReviewAction,
   ReviewWorkflow,
@@ -6102,127 +6098,88 @@ async function enqueueStageDraft(
   mode: AgentWorkspaceMode,
   owner?: "summary" | "freeDiscussion",
 ) {
-  const fixtureOptions = { mode, owner };
-  await page.evaluate(async ({ mode, owner }) => {
-    const queuePath = "/src/renderer/stores/agent-review-queue-store.ts";
-    const { useAgentReviewQueueStore } = await import(queuePath);
-    const { __TAURI_INTERNALS__: harness } = window as Window & {
-      __TAURI_INTERNALS__: BrowserHarness;
-    };
-    const invoke = harness.invoke;
-    const fixture = window.__reviewerHarness!;
-    const { agentProjectRoot: projectRoot } = (await invoke(
-      "desktop:project:context",
-    )) as {
-      agentProjectRoot: string;
-    };
-    const { reviewId, steps } = fixture.load();
-    const path = "summary.md";
-    const original = steps.find(({ id }) => id === "summary")!.text;
-    const firstLine = "This wording came from the agent draft.";
-    let proposed = owner
-      ? `${firstLine}\nThe evaluation cost is unclear.`
-      : firstLine;
-    const chatPath = "/src/renderer/stores/agent-chat-store.ts";
-    const { useAgentChatStore } = (await import(
-      chatPath
-    )) as typeof import("../src/renderer/stores/agent-chat-store");
-    const chat = useAgentChatStore.getState();
-    let ownerTab = chat.tabs.find(
-      ({ reviewStage }) => owner && reviewStage === owner,
-    );
-    if (owner && !ownerTab) {
-      const id = chat.createTab(owner);
-      ownerTab = useAgentChatStore.getState().tabs.find((tab) => tab.id === id);
-      chat.setActiveTab(chat.activeTabId);
-    }
-    const session: AgentWorkspaceSession = {
-      version: 2,
-      sessionId: "composition-stage-draft",
-      projectRoot,
-      projectRole: "reviewer",
-      tabId: ownerTab?.id ?? "composition-stage-chat",
-      sharedSessionId: ownerTab?.sharedSessionId,
-      mode,
-      status: "review",
-      createdAt: 1,
-      updatedAt: 1,
-      candidateRoot: `${projectRoot}/../agent-workspaces/fixture/candidate`,
-      warnings: [],
-    };
-    const preview = () => ({
-      session,
-      sourceRevision: "fixture-preview",
-      conflicts: [],
-      changes: [
-        {
-          id: path,
-          filePath: path,
-          kind: "modified",
-          oldFilePath: path,
-          newFilePath: path,
-          oldContent: original,
-          newContent: proposed,
-          sourceAbsolutePath: `${projectRoot}/${path}`,
-          candidateAbsolutePath: `${session.candidateRoot}/${path}`,
-        },
-      ],
-      mergedContents: { [path]: proposed },
-      currentContents: { [path]: original },
-    });
-    let open = true;
-    let refinements = 0;
-    harness.invoke = async (command, args, options) => {
-      const workspaceArgs = args as
-        | Partial<Pick<AgentWorkspaceSession, "projectRoot" | "sessionId">>
-        | undefined;
-      if (command === "preview_agent_workspace") return preview();
-      if (command === "list_agent_workspaces")
-        return open && workspaceArgs?.projectRoot === projectRoot
-          ? [session]
-          : [];
-      if (
-        command === "resume_agent_workspace" &&
-        workspaceArgs?.sessionId === session.sessionId
-      )
-        return { ...session, status: "active" };
-      if (
-        command === "reconcile_agent_workspace" &&
-        workspaceArgs?.sessionId === session.sessionId
-      ) {
-        if (owner === "summary") {
-          refinements++;
-          proposed = `${firstLine}\nThe evaluation cost is unclear.\nRefinement ${refinements}: Report the time per document.`;
-        }
-        return preview();
-      }
-      if (command === "discard_agent_workspace") open = false;
-      if (command === "apply_agent_workspace") {
-        const { decisions } = args as { decisions: AgentWorkspaceDecision[] };
-        const updated = fixture.load();
-        if (updated.reviewId !== reviewId) throw new Error("Wrong round");
-        const accepted = decisions.some(
-          ({ changeId, accept }) => changeId === path && accept,
-        );
-        if (accepted) {
-          updated.steps.find(({ id }) => id === "summary")!.text = proposed;
-          fixture.replace(updated);
-        }
-        return {
-          applied: true,
-          changedPaths: accepted ? [path] : [],
-          conflicts: [],
-        };
-      }
-      return invoke(command, args, options);
-    };
-    if (owner) {
-      if (!ownerTab) throw new Error(`Missing fixture chat for ${owner}`);
-      chat._setAgentWorkspace(ownerTab.id, session);
-    }
-    await useAgentReviewQueueStore.getState().enqueue(session);
-  }, fixtureOptions);
+  await page.evaluate(
+    (options) => window.__reviewerRoundHarness!.enqueueStageDraft(options),
+    { mode, owner },
+  );
 }
+
+test("Duet demo opens a chat-owned Summary draft for refinement and review", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?debug=reviewer-workspace&demo=all&draft=summary");
+  const view = stageProposalView(page);
+  const drawer = stageDrawer(page);
+  const proposalLine = view.editor.locator(".cm-line").nth(1);
+  const badge = drawer.getByRole("button", {
+    name: "Show selection @Summary:2:1-2:20",
+  });
+  const capture = async (name: string) => {
+    await page.mouse.move(4, 4);
+    await page.screenshot({
+      path: testInfo.outputPath(`${name}.png`),
+      animations: "disabled",
+    });
+  };
+  const pendingDrafts = () =>
+    page.evaluate(async () => {
+      const { __TAURI_INTERNALS__: harness } = window as Window & {
+        __TAURI_INTERNALS__: BrowserHarness;
+      };
+      const { agentProjectRoot: projectRoot } = (await harness.invoke(
+        "desktop:project:context",
+      )) as { agentProjectRoot: string };
+      return harness.invoke("list_agent_workspaces", { projectRoot });
+    });
+  await expect(page.locator("html")).toHaveClass(/\blight\b/);
+  await expect(
+    page.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible();
+  await expect(view.title).toHaveText("Summary");
+  await expect(view.accept).toBeVisible();
+  await expect(drawer).toBeVisible();
+  await expect(proposalLine).toHaveText("The evaluation cost is unclear.");
+  await expect.poll(pendingDrafts).toHaveLength(1);
+  await capture("opened");
+
+  const lineStart = "This wording came from the agent draft.\n".length;
+  await selectReviewRange(view.editor, lineStart, lineStart + 19);
+  await expect(badge).toBeVisible();
+  await capture("badge");
+
+  await stageComposer(page).fill("Make the selected wording more specific.");
+  await stageComposer(page).press("Enter");
+  const lastLine = view.editor.locator(".cm-line").last();
+  await expect(lastLine).toHaveText(
+    "Refinement 1: Report the time per document.",
+  );
+  await expect(view.accept).toBeVisible();
+  await expect(badge).toHaveCount(0);
+  await capture("refined");
+
+  await showStagePrompts(drawer);
+  await drawer
+    .getByRole("button", { name: "Check my draft", exact: true })
+    .click();
+  const acceptedLine = "Refinement 2: Report the time per document.";
+  await expect(lastLine).toHaveText(acceptedLine);
+  await view.accept.click();
+  await expect(view.waitingRows).toHaveCount(0);
+  await expect(view.accept).toHaveCount(0);
+  await expect(view.editor).toBeEditable();
+  await expect(lastLine).toHaveText(acceptedLine);
+  await expect.poll(pendingDrafts).toEqual([]);
+  await capture("accepted");
+
+  await page.reload();
+  await expect(view.reject).toBeVisible();
+  await view.reject.click();
+  await expect(view.waitingRows).toHaveCount(0);
+  await expect(lastLine).toHaveText(acceptedLine);
+  await expect.poll(pendingDrafts).toEqual([]);
+});
 
 test("Duet live stage draft follows its round and saves typing after acceptance", async ({
   page,

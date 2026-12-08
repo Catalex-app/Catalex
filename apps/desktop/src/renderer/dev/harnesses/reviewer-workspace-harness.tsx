@@ -12,6 +12,7 @@ import {
   useAgentChatStore,
   type SharedSessionPayload,
 } from "@/stores/agent-chat-store";
+import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { browserHarness } from "@/lib/desktop/bridge";
@@ -25,6 +26,8 @@ import type {
 import type { ConflictFile } from "@/lib/git-conflicts";
 import type {
   AgentMergeSegment,
+  AgentWorkspaceDecision,
+  AgentWorkspaceMode,
   AgentWorkspaceSession,
 } from "@/lib/agent-workspace";
 import type {
@@ -36,10 +39,16 @@ import threeWayFixtures from "./agent-three-way-fixtures.json";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
 import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
 
+type StageDraftOwner = "summary" | "freeDiscussion";
+
 declare global {
   interface Window {
     __reviewerHarness?: ReturnType<typeof createReviewerWorkflowFixture>;
     __reviewerRoundHarness?: {
+      enqueueStageDraft: (options: {
+        mode: AgentWorkspaceMode;
+        owner?: StageDraftOwner;
+      }) => Promise<void>;
       failNextSwitch: () => void;
       setSwitchDelay: (ms: number) => void;
       holdNextReply: () => void;
@@ -120,6 +129,13 @@ function createReviewerTextConflicts() {
 /** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
 export function ReviewerWorkspaceHarness() {
   const [ready, setReady] = useState(false);
+  const [query] = useState(() => new URLSearchParams(window.location.search));
+  const demo = query.get("demo") === "all";
+  const draft = query.get("draft");
+  const draftOwner =
+    demo && (draft === "summary" || draft === "freeDiscussion")
+      ? draft
+      : undefined;
   const [proposalPreview, setProposalPreview] = useState<{
     reviewId: string;
     fixture: ReturnType<typeof createReviewerWorkflowFixture>;
@@ -130,10 +146,8 @@ export function ReviewerWorkspaceHarness() {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;
     const previousInvoke = harness.invoke;
-    const query = new URLSearchParams(window.location.search);
     const choosing = query.has("choose");
     const pdfCount = choosing ? query.get("pdfs") : null;
-    const demo = query.get("demo") === "all";
     const sessionsKey = (root: string) => `reviewer-harness-sessions:${root}`;
     const roundChats = (root: string): SharedSessionPayload[] =>
       JSON.parse(localStorage.getItem(sessionsKey(root)) ?? "[]");
@@ -150,9 +164,12 @@ export function ReviewerWorkspaceHarness() {
             `supplementary/extra_ablations_router_sparsity_sweep_and_seed_variance_v${index + 1}.pdf`,
         )
       : [];
-    const { reviewerProjectId, reviewId } = fixture.load();
+    const workflow = fixture.load();
+    const { reviewerProjectId, reviewId } = workflow;
+    if (draftOwner && workflow.viewingStep !== "summary")
+      fixture.replace({ ...workflow, viewingStep: "summary" });
     const proposalSteps = query.get("proposals");
-    if (demo && proposalSteps)
+    if (demo && proposalSteps && !draftOwner)
       setProposalPreview({
         reviewId,
         fixture,
@@ -189,6 +206,119 @@ export function ReviewerWorkspaceHarness() {
     const activeRoundRoot = () => roundProjectRoot(project.review.id);
     let gitStatusLoads = 0;
     window.__reviewerRoundHarness = {
+      enqueueStageDraft: async ({ mode, owner }) => {
+        const invoke = harness.invoke;
+        const projectRoot = activeRoundRoot();
+        const { reviewId, steps } = fixture.load();
+        const path = "summary.md";
+        const original = steps.find(({ id }) => id === "summary")!.text;
+        const firstLine = "This wording came from the agent draft.";
+        let proposed = owner
+          ? `${firstLine}\nThe evaluation cost is unclear.`
+          : firstLine;
+        const chat = useAgentChatStore.getState();
+        const preferredTab = owner && chat.reviewStageSelections[owner];
+        const ownerTabs = chat.tabs.filter(
+          ({ reviewStage, archived }) =>
+            owner && reviewStage === owner && !archived,
+        );
+        let ownerTab: (typeof ownerTabs)[number] | undefined =
+          ownerTabs.find(({ id }) => id === chat.activeTabId) ??
+          ownerTabs.find(({ id }) => id === preferredTab) ??
+          ownerTabs[0];
+        if (owner && !ownerTab) {
+          const id = chat.createTab(owner);
+          ownerTab = useAgentChatStore
+            .getState()
+            .tabs.find((tab) => tab.id === id);
+          chat.setActiveTab(chat.activeTabId);
+        }
+        const session: AgentWorkspaceSession = {
+          version: 2,
+          sessionId: "composition-stage-draft",
+          projectRoot,
+          projectRole: "reviewer",
+          tabId: ownerTab?.id ?? "composition-stage-chat",
+          sharedSessionId: ownerTab?.sharedSessionId,
+          mode,
+          status: "review",
+          createdAt: 1,
+          updatedAt: 1,
+          candidateRoot: `${projectRoot}/../agent-workspaces/fixture/candidate`,
+          warnings: [],
+        };
+        const preview = () => ({
+          session,
+          sourceRevision: "fixture-preview",
+          conflicts: [],
+          changes: [
+            {
+              id: path,
+              filePath: path,
+              kind: "modified",
+              oldFilePath: path,
+              newFilePath: path,
+              oldContent: original,
+              newContent: proposed,
+              sourceAbsolutePath: `${projectRoot}/${path}`,
+              candidateAbsolutePath: `${session.candidateRoot}/${path}`,
+            },
+          ],
+          mergedContents: { [path]: proposed },
+          currentContents: { [path]: original },
+        });
+        let open = true;
+        let refinements = 0;
+        harness.invoke = async (command, args, options) => {
+          const workspaceArgs = args as
+            | Partial<Pick<AgentWorkspaceSession, "projectRoot" | "sessionId">>
+            | undefined;
+          const sameRound = workspaceArgs?.projectRoot === projectRoot;
+          if (command === "list_agent_workspaces" && sameRound)
+            return open ? [session] : [];
+          if (!open || workspaceArgs?.sessionId !== session.sessionId)
+            return invoke(command, args, options);
+          if (command === "preview_agent_workspace") return preview();
+          if (command === "resume_agent_workspace")
+            return { ...session, status: "active" };
+          if (command === "reconcile_agent_workspace") {
+            if (owner) {
+              refinements++;
+              proposed = `${firstLine}\nThe evaluation cost is unclear.\nRefinement ${refinements}: Report the time per document.`;
+            }
+            return preview();
+          }
+          if (command === "discard_agent_workspace") {
+            open = false;
+            return;
+          }
+          if (command === "apply_agent_workspace") {
+            const { decisions } = args as {
+              decisions: AgentWorkspaceDecision[];
+            };
+            const updated = fixture.load();
+            if (updated.reviewId !== reviewId) throw new Error("Wrong round");
+            const accepted = decisions.some(
+              ({ changeId, accept }) => changeId === path && accept,
+            );
+            if (accepted) {
+              updated.steps.find(({ id }) => id === "summary")!.text = proposed;
+              fixture.replace(updated);
+            }
+            return {
+              applied: true,
+              changedPaths: accepted ? [path] : [],
+              conflicts: [],
+            };
+          }
+          return invoke(command, args, options);
+        };
+        if (owner) {
+          if (!ownerTab) throw new Error(`Missing fixture chat for ${owner}`);
+          chat._setAgentWorkspace(ownerTab.id, session);
+        }
+        await useAgentReviewQueueStore.getState().enqueue(session);
+      },
       failNextSwitch: () => {
         failSwitch = true;
       },
@@ -768,7 +898,14 @@ export function ReviewerWorkspaceHarness() {
       unsubscribe();
       harness.invoke = previousInvoke;
     };
-  }, []);
+  }, [demo, draftOwner, query]);
+  useEffect(() => {
+    if (ready && draftOwner)
+      void window.__reviewerRoundHarness!.enqueueStageDraft({
+        mode: "ask",
+        owner: draftOwner,
+      });
+  }, [ready, draftOwner]);
   const proposalInput: ReviewStageProposalInput | null = proposalPreview
     ? {
         reviewId: proposalPreview.reviewId,
