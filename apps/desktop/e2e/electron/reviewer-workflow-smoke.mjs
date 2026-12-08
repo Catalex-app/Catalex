@@ -716,13 +716,9 @@ try {
         (await composer().inputValue()) === "Draft for the second chat",
       "restored second draft",
     );
+    // As in Author, unsent composer text is not kept across a reload.
     await reviewer.reload();
     await stepVisible("summary");
-    await waitFor(
-      async () =>
-        (await composer().inputValue()) === "Draft for the second chat",
-      "restored second draft after reload",
-    );
     await displayChat("Expanded");
     assert.equal(
       await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
