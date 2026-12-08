@@ -12,6 +12,7 @@ let turnId;
 let stage;
 let turns = 0;
 let resuming = false;
+let interrupted = false;
 
 function finish(text) {
   const params = { threadId, turnId, itemId: "review-response" };
@@ -63,7 +64,8 @@ function review(params) {
     if (!stage)
       throw new Error("The first Reviewer turn is missing stage guidance");
   }
-  const cancel = prompt.includes("[fixture-cancel]");
+  // The app repeats a stopped request in the next prompt; hang only once.
+  const cancel = prompt.includes("[fixture-cancel]") && !interrupted;
   fs.appendFileSync(
     process.env.CATALEX_REVIEW_FIXTURE_LOG,
     `${JSON.stringify({
@@ -194,6 +196,7 @@ if (args.includes("--version")) {
       send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
       review(params);
     } else if (method === "turn/interrupt") {
+      interrupted = true;
       send({ id, result: {} });
       send({
         method: "turn/completed",

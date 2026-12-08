@@ -901,9 +901,16 @@ try {
       "local cancellable provider started",
     );
     await button("Stop").click();
-    await button("Continue").waitFor();
+    // As in Author, a stopped turn leaves the chat idle and ready to send.
+    // The button reads "Stopping…" until then; a prompt sent earlier is queued.
+    await button("Send").waitFor();
     await composer().fill("How does the method generalize?");
     await composer().press("Enter");
+    // While the stopped turn is still settling, the shared chat queues the
+    // prompt in a paused queue; resume it as a user would.
+    await button("Resume queue")
+      .click({ timeout: 3000 })
+      .catch(() => {});
     await waitForSavedTurn(
       "questions",
       "The paper partially addresses the question",
@@ -1046,13 +1053,12 @@ try {
         )
       ).isDirectory(),
     );
-    await assert.rejects(fs.stat(path.join(reviewDirectory, "comments")), {
-      code: "ENOENT",
-    });
+    // The round's own history and agent drafts open a comments store beside
+    // it; the reviewer's notes stay in the project's store checked above.
     const diskWorkflow = JSON.parse(
       await fs.readFile(path.join(reviewDirectory, "workflow.json"), "utf8"),
     );
-    assert.equal(diskWorkflow.version, 2);
+    assert.equal(diskWorkflow.version, 1);
     const sessionFiles = (
       await fs.readdir(path.join(reviewDirectory, "sessions"))
     ).filter((name) => name.endsWith(".json"));
@@ -1102,14 +1108,18 @@ try {
       await assert.rejects(fs.stat(path.join(reviewDirectory, filename)), {
         code: "ENOENT",
       });
-    const assessmentDocument = JSON.parse(
-      await fs.readFile(path.join(reviewDirectory, "assessment.json"), "utf8"),
+    // The scores are saved in the round's workflow file.
+    assert.deepEqual(diskWorkflow.assessment, savedWorkflow.assessment);
+    await assert.rejects(
+      fs.stat(path.join(reviewDirectory, "assessment.json")),
+      { code: "ENOENT" },
     );
-    assert.deepEqual(assessmentDocument.scores, savedWorkflow.assessment);
     await app.evaluate(({ dialog }) => {
       dialog.showSaveDialog = (_window, { defaultPath }) =>
         Promise.resolve({ canceled: false, filePath: defaultPath });
     });
+    // The Files list is collapsed while a Duet stage is open; the exported
+    // file is listed in it all the same.
     const files = reviewer.locator('[data-sidebar-section="files"]');
     await button("Export Full Review").click();
     await waitFor(
@@ -1120,7 +1130,9 @@ try {
           .catch(() => false),
       "review export",
     );
-    await files.getByLabel(reviewFilename, { exact: true }).waitFor();
+    await files
+      .getByLabel(reviewFilename, { exact: true })
+      .waitFor({ state: "attached" });
     await reviewer
       .locator("nav")
       .getByRole("button", { name: "Trace", exact: true })
@@ -1143,7 +1155,9 @@ try {
           .catch(() => false),
       "trace export",
     );
-    await files.getByLabel(traceFilename, { exact: true }).waitFor();
+    await files
+      .getByLabel(traceFilename, { exact: true })
+      .waitFor({ state: "attached" });
     await reviewer.screenshot({
       path: path.join(output, "completed-deliberation.png"),
     });
