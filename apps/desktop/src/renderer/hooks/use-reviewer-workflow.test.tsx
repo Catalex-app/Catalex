@@ -275,6 +275,36 @@ it("preserves unsaved text when a stale write refreshes the authoritative workfl
   expect(controller.draft.dirty).toBe(true);
 });
 
+it("retries a failed stage save without waiting for another keystroke", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(updateReviewWorkflow).mockRejectedValueOnce(
+      new Error("The review changed; reload it before saving your changes"),
+    );
+    act(() => controller.setStageText("Typed once"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700);
+    });
+    expect(controller.draft.dirty).toBe(true);
+    expect(controller.error).toContain("review changed");
+    // The retry is scheduled by a render, so the two waits are separate.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700);
+    });
+    expect(controller.draft.dirty).toBe(false);
+    expect(controller.error).toBeNull();
+    expect(saved.steps.find(({ id }) => id === "summary")?.text).toBe(
+      "Typed once",
+    );
+    expect(updateReviewWorkflow).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reloads workflow progress after a failed round switch", async () => {
   await act(async () => controller.flushForSwitch());
   await expect(controller.navigate("freeDiscussion")).rejects.toThrow(

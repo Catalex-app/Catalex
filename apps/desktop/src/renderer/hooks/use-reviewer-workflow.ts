@@ -321,14 +321,30 @@ export function useReviewerWorkflow(
       }),
     [flush, flushForSwitch],
   );
+  // A failed save has already reloaded the review, so the same text can be
+  // saved again. Retry a few times per edit instead of waiting for a keystroke.
+  const [saveRetry, setSaveRetry] = useState(0);
+  const saveRetries = useRef({ generation: -1, count: 0 });
   useEffect(() => {
     if (!draft.dirty) return;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(
-      () => void flushStage().catch((error) => setError(String(error))),
+      () =>
+        void flushStage().catch((error) => {
+          setError(String(error));
+          const { generation } = draftRef.current;
+          if (saveRetries.current.generation !== generation)
+            saveRetries.current = { generation, count: 0 };
+          if (mounted.current && saveRetries.current.count++ < 3)
+            retry = setTimeout(() => setSaveRetry((value) => value + 1), 2000);
+        }),
       600,
     );
-    return () => clearTimeout(timer);
-  }, [draft, flushStage]);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(retry);
+    };
+  }, [draft, flushStage, saveRetry]);
   useEffect(() => {
     if (!scoresRef.current.dirty) return;
     const timer = setTimeout(
