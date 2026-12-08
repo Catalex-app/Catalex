@@ -9,7 +9,6 @@ import {
   scaleValueAt,
   scaleValueCount,
   type ReviewAction,
-  type ReviewStageProposal,
   type ReviewStep,
   type ReviewWorkflow,
   type StageProposalSettlement,
@@ -20,10 +19,6 @@ import {
 const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
 
 const proposedWording: Partial<Record<ReviewStep, [string, string]>> = {
-  summary: [
-    "The authors evaluate a document analysis method on several datasets.",
-    "The evaluation also reports the cost of running the method.",
-  ],
   strongPoints: [
     "The paper describes the method clearly enough to follow each step.",
     "The comparisons help put the reported gains in context.",
@@ -40,7 +35,22 @@ const proposedWording: Partial<Record<ReviewStep, [string, string]>> = {
     "Please explain the main limitations and describe how the evaluation was configured.",
     "Include the dataset selection criteria so readers can assess coverage.",
   ],
+  otherComments: [
+    "The supplemental material makes the evaluation easier to follow.",
+    "Please include the configuration used for each experiment.",
+  ],
 };
+
+export function draftStageWording(step: ReviewStep, original: string) {
+  const [reworded, added] = proposedWording[step]!;
+  if (!original.trim()) return `${reworded}\n\n${added}`;
+  const revised = original.replace(
+    /^(- )?[^.!?\n]+[.!?]/,
+    (_, bullet = "") => `${bullet}${reworded}`,
+  );
+  const separator = original.startsWith("- ") ? "\n- " : "\n\n";
+  return revised + separator + added;
+}
 
 const stageGuidance = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!;
@@ -682,35 +692,6 @@ export function createReviewerWorkflowFixture({
       state = source;
     },
     update,
-    stageProposals: (steps: readonly string[]): ReviewStageProposal[] =>
-      state.steps.flatMap(({ id: step, text: original }) => {
-        const wording = proposedWording[step];
-        if (!steps.includes(step) || !wording || !original.trim()) return [];
-        const [reworded, added] = wording;
-        const proposed = original.replace(
-          /^(- )?[^.!?\n]+[.!?]/,
-          (_, bullet = "") => `${bullet}${reworded}`,
-        );
-        const separator = original.startsWith("- ") ? "\n- " : "\n\n";
-        return [{ step, original, proposed: proposed + separator + added }];
-      }),
-    settleStageProposal: (
-      { step, original, proposed }: ReviewStageProposal,
-      decision: "accept" | "reject",
-    ) => {
-      const stage = state.steps.find(({ id }) => id === step)!;
-      const accepted = decision === "accept";
-      if (accepted) stage.text = proposed;
-      return update(state.revision, {
-        type: "stageProposalSettled",
-        step,
-        outcome: accepted ? "accepted" : "declined",
-        before: original,
-        proposed,
-        textChanged: accepted && original !== proposed,
-        previouslyEmpty: !original.trim(),
-      });
-    },
     demoChats,
     setMainPdf: (file: string) => {
       state.mainPdf = file;

@@ -2,7 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
-import type { AgentWorkspaceMode } from "../src/renderer/lib/agent-workspace";
+import type {
+  AgentWorkspaceMode,
+  AgentWorkspaceSession,
+} from "../src/renderer/lib/agent-workspace";
 import type {
   ReviewAction,
   ReviewWorkflow,
@@ -18,6 +21,10 @@ const summaryDraft =
   "The paper evaluates a document analysis method across several datasets.";
 const stagePrompt = "Check my draft against the paper and explain any issues.";
 const stageTitle = "Check my draft against the paper and exp...";
+const ownedSummaryProposal = [
+  "This wording came from the agent draft.",
+  "The evaluation cost is unclear.",
+];
 
 async function captureChatPolish(page: Page, name: string) {
   const directory = process.env.CATALEX_485_CHAT_POLISH_ARTIFACTS;
@@ -3015,7 +3022,7 @@ test("Guided Trace shows zero in a round without settled suggestions", async ({
 test("Guided Trace counts demo decisions after accepting or rejecting", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(
+  const view = await setupStageDraftDemo(
     page,
     "summary,strongPoints,questions",
   );
@@ -3024,8 +3031,10 @@ test("Guided Trace counts demo decisions after accepting or rejecting", async ({
   await expect(trace.getByText("2 of 3", { exact: true })).toBeVisible();
   await view.row("Summary").click();
   await view.accept.click();
+  await expect(view.editor).toBeEditable();
   await view.row("Questions").click();
   await view.reject.click();
+  await expect(view.editor).toBeEditable();
   await view.row("Trace").click();
   await expect(trace.getByText("3 of 5", { exact: true })).toBeVisible();
   await expect(trace.getByRole("region", { name: "Statement" })).toContainText(
@@ -5553,8 +5562,8 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
   await verifyFileColors("rgb(56, 189, 248)");
 });
 
-const stageProposalDemo = (steps: string) =>
-  `/?debug=reviewer-workspace&demo=all${steps ? `&proposals=${steps}` : ""}`;
+const stageDraftDemo = (steps: string) =>
+  `/?debug=reviewer-workspace&demo=all${steps ? `&draft=${steps}` : ""}`;
 
 function stageProposalView(page: Page) {
   const steps = page.getByRole("navigation", { name: "Review steps" });
@@ -5576,10 +5585,10 @@ function stageProposalView(page: Page) {
   };
 }
 
-async function setupStageProposalPreview(page: Page, proposals: string) {
+async function setupStageDraftDemo(page: Page, stages = "") {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(stageProposalDemo(proposals));
+  await page.goto(stageDraftDemo(stages));
   await expect(page.locator("html")).toHaveClass(/light/);
   const view = stageProposalView(page);
   await expect(view.title).toHaveText("Summary");
@@ -5671,7 +5680,7 @@ test("Duet stage proposals take precedence over a visible nano bar", async ({
 test("Duet stage proposals show a single waiting edit on the opened stage", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(page, "summary");
+  const view = await setupStageDraftDemo(page, "summary");
   const summary = view.row("Summary");
   await expect(view.waitingRows).toHaveCount(1);
   await expect(summary).toHaveAccessibleName("Summary. Proposal waiting");
@@ -5718,12 +5727,12 @@ test("Duet stage proposals show a single waiting edit on the opened stage", asyn
   await expect(
     view.editor
       .locator(".cm-changedLine")
-      .filter({ hasText: "The authors evaluate" }),
+      .filter({ hasText: ownedSummaryProposal[0] }),
   ).toBeVisible();
   await expect(
     view.editor
       .locator(".cm-changedLine")
-      .filter({ hasText: "The evaluation also reports" }),
+      .filter({ hasText: ownedSummaryProposal[1] }),
   ).toBeVisible();
   await captureStageProposal(page, "one-own");
   await view.accept.click();
@@ -5751,7 +5760,7 @@ async function captureProposalSelection(page: Page, name: string) {
 test("Duet stage proposals let the owning chat select and refine proposed wording", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(page, "");
+  const view = await setupStageDraftDemo(page);
   await enqueueStageDraft(page, "ask", "summary");
   await expect(view.accept).toBeVisible();
   const drawer = stageDrawer(page);
@@ -5837,8 +5846,7 @@ test("Duet stage proposals let the owning chat select and refine proposed wordin
 test("Duet stage proposals hide the badge in a chat that does not own the draft", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(page, "");
-  await enqueueStageDraft(page, "ask", "freeDiscussion");
+  const view = await setupStageDraftDemo(page, "freeDiscussion");
   await expect(view.accept).toBeVisible();
   const badge = stageDrawer(page).getByRole("button", {
     name: /Show selection @Summary/,
@@ -5855,7 +5863,7 @@ test("Duet stage proposals hide the badge in a chat that does not own the draft"
 test("Duet stage proposals clear the live badge after rejecting the owning chat's draft", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(page, "");
+  const view = await setupStageDraftDemo(page);
   await enqueueStageDraft(page, "ask", "summary");
   await expect(view.reject).toBeVisible();
   const badge = stageDrawer(page).getByRole("button", {
@@ -5873,7 +5881,7 @@ test("Duet stage proposals clear the live badge after rejecting the owning chat'
 test("Duet stage proposals mark a single waiting edit on another stage", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(page, "weakPoints");
+  const view = await setupStageDraftDemo(page, "weakPoints");
   const weakPoints = view.row("Weak Points");
   await expect(view.waitingRows).toHaveCount(1);
   await expect(weakPoints).toHaveAccessibleName(
@@ -5916,10 +5924,10 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
   page,
 }) => {
   const proposals = "summary,weakPoints,questions";
-  const view = await setupStageProposalPreview(page, "");
+  const view = await setupStageDraftDemo(page);
   await expect(view.status.and(page.getByRole("button"))).toHaveText("Done");
   const plain = await measureSectionNavigation(view.title);
-  await page.goto(stageProposalDemo("questions,summary,weakPoints"));
+  await page.goto(stageDraftDemo("questions,summary,weakPoints"));
   const counter = view.navigator.getByRole("status");
   const next = view.navigator.getByRole("button", { name: "Next proposal" });
   const previous = view.navigator.getByRole("button", {
@@ -5931,6 +5939,17 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
   await expect(counter).toHaveAccessibleName("1 of 3 sections awaiting review");
   await expect(view.title).toHaveText("Summary");
   await expect(view.status).toHaveCount(0);
+  const expectSelectionBadge = async (stage: string, count: number) => {
+    await selectReviewRange(view.editor, 0, 12);
+    await expect(
+      stageDrawer(page).getByRole("button", {
+        name: new RegExp(`Show selection @${stage}`),
+      }),
+    ).toHaveCount(count);
+  };
+  await expect
+    .poll(() => pendingStageDrafts(page))
+    .toMatchObject([{ sharedSessionId: "demo-chat-questions" }]);
   const multi = await measureSectionNavigation(view.title);
   expect(multi.widths).toEqual(plain.widths);
   expect(multi.gaps).toEqual(plain.gaps);
@@ -5939,11 +5958,15 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
   await next.click();
   await expect(view.title).toHaveText("Weak Points");
   await expect(counter).toHaveText("Review2/3");
+  await expect(view.accept).toBeVisible();
+  await expectSelectionBadge("Weak Points", 0);
+  await captureStageProposal(page, "multi-other");
   await previous.click();
   await expect(view.title).toHaveText("Summary");
   await previous.click();
   await expect(view.title).toHaveText("Questions");
   await expect(counter).toHaveText("Review3/3");
+  await expectSelectionBadge("Questions", 1);
   await next.click();
   await expect(view.title).toHaveText("Summary");
   await view.row("Strong Points").click();
@@ -5959,8 +5982,10 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
     ["without", proposals],
   ]) {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(`${stageProposalDemo(steps)}&many`);
+    await page.goto(`${stageDraftDemo(steps)}&many`);
     await view.row("Strong Points").click();
+    await expect(view.waitingRows).toHaveCount(3);
+    await expect(view.accept).toHaveCount(state === "with" ? 1 : 0);
     const file = page.getByRole("combobox", { name: "Viewed file" });
     await file.click();
     await page
@@ -6005,7 +6030,7 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
 
   await page.evaluate(() => localStorage.setItem("theme", "dark"));
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(stageProposalDemo(proposals));
+  await page.goto(stageDraftDemo(proposals));
   await expect(page.locator("html")).toHaveClass(/dark/);
   await view.row("Summary").click();
   await expect(counter).toHaveText("Review1/3");
@@ -6030,17 +6055,14 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
 test("Duet stage proposals accept and reject wording in place as the count drops", async ({
   page,
 }) => {
-  const view = await setupStageProposalPreview(
-    page,
-    "summary,weakPoints,questions",
-  );
+  const view = await setupStageDraftDemo(page, "summary,weakPoints,questions");
   const readStages = () =>
     page.evaluate(() => window.__reviewerHarness!.load().steps);
   const initial = await readStages();
-  const proposed = await page.evaluate(
-    () => window.__reviewerHarness!.stageProposals(["summary"])[0].proposed,
-  );
   expect(initial.find(({ id }) => id === "summary")?.done).toBe(true);
+  await expect(view.accept).toBeVisible();
+  const [draft] = await pendingStageDrafts(page);
+  expect(draft.sharedSessionId).toBe("demo-chat-summary");
   await view.accept.click();
   await expect(view.title).toHaveText("Summary");
   await expect(view.accept).toHaveCount(0);
@@ -6049,11 +6071,14 @@ test("Duet stage proposals accept and reject wording in place as the count drops
   await expect(view.waitingRows).toHaveCount(2);
   await expect(view.status).toHaveCount(0);
   await expect(view.editor.locator(".cm-line")).toHaveText(
-    proposed.split("\n"),
+    ownedSummaryProposal,
   );
   expect((await readStages()).find(({ id }) => id === "summary")).toMatchObject(
-    { text: proposed, done: false },
+    { text: ownedSummaryProposal.join("\n"), done: false },
   );
+  await expect
+    .poll(() => pendingStageDrafts(page))
+    .toMatchObject([{ sessionId: draft.sessionId }]);
   await expect(view.openFirst).toHaveText("Review2 left");
 
   await view.openFirst.click();
@@ -6077,6 +6102,9 @@ test("Duet stage proposals accept and reject wording in place as the count drops
   expect((await readStages()).find(({ id }) => id === "questions")).toEqual(
     questions,
   );
+  await expect
+    .poll(() => pendingStageDrafts(page))
+    .toMatchObject([{ sessionId: draft.sessionId }]);
 
   await view.openFirst.click();
   await expect(view.title).toHaveText("Weak Points");
@@ -6085,6 +6113,7 @@ test("Duet stage proposals accept and reject wording in place as the count drops
   await expect(view.title).toHaveText("Weak Points");
   await expect(view.waitingRows).toHaveCount(0);
   await expect(view.navigator).toHaveCount(0);
+  await expect.poll(() => pendingStageDrafts(page)).toEqual([]);
   const statusButton = view.status.and(page.getByRole("button"));
   await expect(statusButton).toHaveText("In progress");
   await statusButton.click();
@@ -6104,12 +6133,26 @@ async function enqueueStageDraft(
   );
 }
 
+async function pendingStageDrafts(page: Page) {
+  return page.evaluate(async () => {
+    const { __TAURI_INTERNALS__: harness } = window as Window & {
+      __TAURI_INTERNALS__: BrowserHarness;
+    };
+    const { agentProjectRoot: projectRoot } = (await harness.invoke(
+      "desktop:project:context",
+    )) as { agentProjectRoot: string };
+    return (await harness.invoke("list_agent_workspaces", {
+      projectRoot,
+    })) as AgentWorkspaceSession[];
+  });
+}
+
 test("Duet demo opens a chat-owned Summary draft for refinement and review", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/?debug=reviewer-workspace&demo=all&draft=summary");
+  await page.goto(stageDraftDemo("summary"));
   const view = stageProposalView(page);
   const drawer = stageDrawer(page);
   const proposalLine = view.editor.locator(".cm-line").nth(1);
@@ -6123,16 +6166,7 @@ test("Duet demo opens a chat-owned Summary draft for refinement and review", asy
       animations: "disabled",
     });
   };
-  const pendingDrafts = () =>
-    page.evaluate(async () => {
-      const { __TAURI_INTERNALS__: harness } = window as Window & {
-        __TAURI_INTERNALS__: BrowserHarness;
-      };
-      const { agentProjectRoot: projectRoot } = (await harness.invoke(
-        "desktop:project:context",
-      )) as { agentProjectRoot: string };
-      return harness.invoke("list_agent_workspaces", { projectRoot });
-    });
+  const pendingDrafts = () => pendingStageDrafts(page);
   await expect(page.locator("html")).toHaveClass(/\blight\b/);
   await expect(
     page.locator("canvas[data-pdf-rendered-scale]").first(),
@@ -6184,7 +6218,7 @@ test("Duet demo opens a chat-owned Summary draft for refinement and review", asy
 test("Duet live stage draft follows its round and saves typing after acceptance", async ({
   page,
 }, testInfo) => {
-  const view = await setupStageProposalPreview(page, "");
+  const view = await setupStageDraftDemo(page);
   await enqueueStageDraft(page, "ask");
   await expect(view.navigator.getByRole("status")).toHaveText("Review1/1");
   await expect(view.status).toHaveCount(0);
@@ -6228,7 +6262,7 @@ test("Duet live stage draft follows its round and saves typing after acceptance"
 test("Duet live stage draft refreshes Summary after automatic apply", async ({
   page,
 }, testInfo) => {
-  const view = await setupStageProposalPreview(page, "");
+  const view = await setupStageDraftDemo(page);
   await expect(view.status).toHaveText("Done");
   await enqueueStageDraft(page, "edit");
   await expect(view.editor).toHaveText(

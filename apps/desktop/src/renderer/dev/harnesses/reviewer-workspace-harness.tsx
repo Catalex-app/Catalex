@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
-import { ReviewerStageProposalContext } from "@/hooks/use-reviewer-workflow";
 import { useAgentEvents } from "@/hooks/use-agent-events";
 import {
   restoreProjectChats,
@@ -14,6 +13,7 @@ import {
 } from "@/stores/agent-chat-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useDocumentStore } from "@/stores/document-store";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { emit } from "@/lib/desktop/event";
@@ -24,22 +24,26 @@ import type {
   ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
 import type { ConflictFile } from "@/lib/git-conflicts";
-import type {
-  AgentMergeSegment,
-  AgentWorkspaceDecision,
-  AgentWorkspaceMode,
-  AgentWorkspaceSession,
+import {
+  sameWorkspaceProject,
+  type AgentMergeSegment,
+  type AgentWorkspaceDecision,
+  type AgentWorkspaceMode,
+  type AgentWorkspaceSession,
 } from "@/lib/agent-workspace";
-import type {
-  ReviewAction,
-  ReviewStageProposal,
-  ReviewStageProposalInput,
+import {
+  isTextStage,
+  reviewerStageFileName,
+  REVIEW_STEPS,
+  type ReviewAction,
+  type ReviewStep,
 } from "@/lib/reviewer-workflow";
 import threeWayFixtures from "./agent-three-way-fixtures.json";
-import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
+import {
+  createReviewerWorkflowFixture,
+  draftStageWording,
+} from "./reviewer-workflow-fixture";
 import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
-
-type StageDraftOwner = "summary" | "freeDiscussion";
 
 declare global {
   interface Window {
@@ -47,7 +51,8 @@ declare global {
     __reviewerRoundHarness?: {
       enqueueStageDraft: (options: {
         mode: AgentWorkspaceMode;
-        owner?: StageDraftOwner;
+        owner?: ReviewStep;
+        stages?: readonly ReviewStep[];
       }) => Promise<void>;
       failNextSwitch: () => void;
       setSwitchDelay: (ms: number) => void;
@@ -131,16 +136,19 @@ export function ReviewerWorkspaceHarness() {
   const [ready, setReady] = useState(false);
   const [query] = useState(() => new URLSearchParams(window.location.search));
   const demo = query.get("demo") === "all";
-  const draft = query.get("draft");
-  const draftOwner =
-    demo && (draft === "summary" || draft === "freeDiscussion")
-      ? draft
-      : undefined;
-  const [proposalPreview, setProposalPreview] = useState<{
-    reviewId: string;
-    fixture: ReturnType<typeof createReviewerWorkflowFixture>;
-    proposals: ReviewStageProposal[];
-  }>();
+  const [draftDemo] = useState(() => {
+    const draft = query.get("draft");
+    if (!demo || !draft) return;
+    if (draft === "freeDiscussion")
+      return { owner: "freeDiscussion", stages: ["summary"] } as const;
+    const stages = [...new Set(draft.split(",").map((step) => step.trim()))];
+    if (
+      stages.every((step): step is ReviewStep =>
+        REVIEW_STEPS.some(({ id }) => id === step && isTextStage(id)),
+      )
+    )
+      return { owner: stages[0], stages };
+  });
   useAgentEvents();
   useEffect(() => {
     ensureDesktopBrowserMocks();
@@ -166,15 +174,20 @@ export function ReviewerWorkspaceHarness() {
       : [];
     const workflow = fixture.load();
     const { reviewerProjectId, reviewId } = workflow;
-    if (draftOwner && workflow.viewingStep !== "summary")
-      fixture.replace({ ...workflow, viewingStep: "summary" });
-    const proposalSteps = query.get("proposals");
-    if (demo && proposalSteps && !draftOwner)
-      setProposalPreview({
-        reviewId,
-        fixture,
-        proposals: fixture.stageProposals(proposalSteps.split(",")),
-      });
+    if (draftDemo) {
+      const projectRoot = roundProjectRoot(reviewId);
+      const round = { projectRoot, projectRole: "reviewer" } as const;
+      useAgentReviewQueueStore.setState(({ entries }) => ({
+        entries: entries.filter(
+          ({ session }) => !sameWorkspaceProject(session, round),
+        ),
+      }));
+      useProposedChangesStore
+        .getState()
+        .clearWorkspaceReview(projectRoot, round.projectRole);
+      if (workflow.viewingStep !== "summary")
+        fixture.replace({ ...workflow, viewingStep: "summary" });
+    }
     const initialSessionsKey = sessionsKey(roundProjectRoot(reviewId));
     if (demo && !localStorage.getItem(initialSessionsKey))
       localStorage.setItem(
@@ -206,16 +219,25 @@ export function ReviewerWorkspaceHarness() {
     const activeRoundRoot = () => roundProjectRoot(project.review.id);
     let gitStatusLoads = 0;
     window.__reviewerRoundHarness = {
-      enqueueStageDraft: async ({ mode, owner }) => {
+      enqueueStageDraft: async ({ mode, owner, stages = ["summary"] }) => {
         const invoke = harness.invoke;
         const projectRoot = activeRoundRoot();
         const { reviewId, steps } = fixture.load();
-        const path = "summary.md";
-        const original = steps.find(({ id }) => id === "summary")!.text;
         const firstLine = "This wording came from the agent draft.";
-        let proposed = owner
-          ? `${firstLine}\nThe evaluation cost is unclear.`
-          : firstLine;
+        const pending = new Map(
+          stages.map((step) => {
+            const original = steps.find(({ id }) => id === step)!.text;
+            let proposed =
+              step !== "summary"
+                ? draftStageWording(step, original)
+                : owner
+                  ? `${firstLine}\nThe evaluation cost is unclear.`
+                  : firstLine;
+            if (proposed === original)
+              proposed += "\nReport the time per document.";
+            return [reviewerStageFileName(step), { step, original, proposed }];
+          }),
+        );
         const chat = useAgentChatStore.getState();
         const preferredTab = owner && chat.reviewStageSelections[owner];
         const ownerTabs = chat.tabs.filter(
@@ -251,21 +273,23 @@ export function ReviewerWorkspaceHarness() {
           session,
           sourceRevision: "fixture-preview",
           conflicts: [],
-          changes: [
-            {
-              id: path,
-              filePath: path,
-              kind: "modified",
-              oldFilePath: path,
-              newFilePath: path,
-              oldContent: original,
-              newContent: proposed,
-              sourceAbsolutePath: `${projectRoot}/${path}`,
-              candidateAbsolutePath: `${session.candidateRoot}/${path}`,
-            },
-          ],
-          mergedContents: { [path]: proposed },
-          currentContents: { [path]: original },
+          changes: Array.from(pending, ([path, { original, proposed }]) => ({
+            id: path,
+            filePath: path,
+            kind: "modified",
+            oldFilePath: path,
+            newFilePath: path,
+            oldContent: original,
+            newContent: proposed,
+            sourceAbsolutePath: `${projectRoot}/${path}`,
+            candidateAbsolutePath: `${session.candidateRoot}/${path}`,
+          })),
+          mergedContents: Object.fromEntries(
+            Array.from(pending, ([path, { proposed }]) => [path, proposed]),
+          ),
+          currentContents: Object.fromEntries(
+            Array.from(pending, ([path, { original }]) => [path, original]),
+          ),
         });
         let open = true;
         let refinements = 0;
@@ -284,7 +308,11 @@ export function ReviewerWorkspaceHarness() {
           if (command === "reconcile_agent_workspace") {
             if (owner) {
               refinements++;
-              proposed = `${firstLine}\nThe evaluation cost is unclear.\nRefinement ${refinements}: Report the time per document.`;
+              const change =
+                pending.get(reviewerStageFileName(owner)) ??
+                pending.values().next().value;
+              if (change)
+                change.proposed = `${change.proposed.replace(/\nRefinement \d+: Report the time per document\.$/, "")}\nRefinement ${refinements}: Report the time per document.`;
             }
             return preview();
           }
@@ -298,17 +326,23 @@ export function ReviewerWorkspaceHarness() {
             };
             const updated = fixture.load();
             if (updated.reviewId !== reviewId) throw new Error("Wrong round");
-            const accepted = decisions.some(
-              ({ changeId, accept }) => changeId === path && accept,
-            );
-            if (accepted) {
-              updated.steps.find(({ id }) => id === "summary")!.text = proposed;
-              fixture.replace(updated);
+            const changedPaths: string[] = [];
+            for (const { changeId, accept, content } of decisions) {
+              const change = pending.get(changeId);
+              if (!change) continue;
+              if (accept) {
+                updated.steps.find(({ id }) => id === change.step)!.text =
+                  content ?? change.proposed;
+                changedPaths.push(changeId);
+              }
+              pending.delete(changeId);
             }
+            if (changedPaths.length) fixture.replace(updated);
             return {
               applied: true,
-              changedPaths: accepted ? [path] : [],
+              changedPaths,
               conflicts: [],
+              remainingPreview: pending.size ? preview() : undefined,
             };
           }
           return invoke(command, args, options);
@@ -898,51 +932,19 @@ export function ReviewerWorkspaceHarness() {
       unsubscribe();
       harness.invoke = previousInvoke;
     };
-  }, [demo, draftOwner, query]);
+  }, [demo, draftDemo, query]);
   useEffect(() => {
-    if (ready && draftOwner)
+    if (ready && draftDemo)
       void window.__reviewerRoundHarness!.enqueueStageDraft({
+        ...draftDemo,
         mode: "ask",
-        owner: draftOwner,
       });
-  }, [ready, draftOwner]);
-  const proposalInput: ReviewStageProposalInput | null = proposalPreview
-    ? {
-        reviewId: proposalPreview.reviewId,
-        proposals: proposalPreview.proposals,
-        settle: (step, decision) => {
-          const proposal = proposalPreview.proposals.find(
-            (item) => item.step === step,
-          );
-          if (!proposal) return;
-          const next = proposalPreview.fixture.settleStageProposal(
-            proposal,
-            decision,
-          );
-          setProposalPreview(
-            (current) =>
-              current && {
-                ...current,
-                proposals: current.proposals.filter(
-                  (item) => item.step !== step,
-                ),
-              },
-          );
-          return next;
-        },
-      }
-    : null;
+  }, [ready, draftDemo]);
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
       <Toaster />
       <div className="h-screen w-screen">
-        <ReviewerStageProposalContext.Provider value={proposalInput}>
-          {ready ? (
-            <ReviewerProjectScreen />
-          ) : (
-            <div className="p-6">Welcome</div>
-          )}
-        </ReviewerStageProposalContext.Provider>
+        {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}
       </div>
     </ThemeProvider>
   );
