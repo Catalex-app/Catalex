@@ -572,21 +572,9 @@ try {
           exact: true,
         });
         await floatingEditor.waitFor();
-        await floatingDrawer.waitFor();
         await floatingEditor.fill("Draft entered from the reviewer pop-out.");
-        assert.equal(await drawerIsInsideEditor(panel), true);
-        assert.equal(
-          await floatingDrawer
-            .locator("textarea[data-chat-composer-input]")
-            .count(),
-          1,
-        );
-        assert.equal(
-          await floatingDrawer
-            .getByRole("button", { name: "Model settings" })
-            .isVisible(),
-          true,
-        );
+        // As in Author, a popped-out panel has no chat drawer.
+        assert.equal(await floatingDrawer.count(), 0);
         await reviewer
           .getByRole("textbox", { name: "Review point", exact: true })
           .getByText("Draft entered from the reviewer pop-out.")
@@ -615,10 +603,7 @@ try {
       .first()
       .waitFor({ state: "visible", timeout: 30000 });
     await summaryDrawer.waitFor();
-    assert.equal(
-      await summaryDrawer.getAttribute("data-chat-drawer-mode"),
-      "half",
-    );
+    await displayChat("Expanded");
     await showPrompts();
     assert.equal(await button("Check my draft").isEnabled(), true);
     assert.equal(await button("Suggest wording").isEnabled(), true);
