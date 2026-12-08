@@ -38,9 +38,12 @@ export const isTextStage = (id: ReviewStep) =>
     (stage) => stage.id === id && stage.kind === "single",
   );
 
+export const reviewerStageFileName = (id: ReviewStep) =>
+  `${id.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}.md`;
+
 const stageFiles = new Map(
   REVIEW_STEPS.filter(({ id }) => isTextStage(id)).map(({ id }) => [
-    `${id.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}.md`,
+    reviewerStageFileName(id),
     id,
   ]),
 );

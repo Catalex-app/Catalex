@@ -1,13 +1,18 @@
 import { invoke } from "@/lib/desktop/core";
-import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { offsetToLineCol, useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import type { AgentComposerContext } from "@/components/agent-chat/chat-composer";
+import type { MarkdownSelection } from "@/components/workspace/editor/markdown-editor";
 import { isSameSelectionContext, type ChatContextBadge } from "./chat-context";
 import { PRODUCT_NAME } from "../../branding";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewStep } from "../../reviewer-guidance";
 import type { ReviewerProject } from "./reviewer-project";
-import { flushReviewerWorkflowWrites, isTextStage } from "./reviewer-workflow";
+import {
+  flushReviewerWorkflowWrites,
+  isTextStage,
+  reviewerStageFileName,
+} from "./reviewer-workflow";
 import { recoverLatestAgentWorkspace } from "./agent-workspace";
 import {
   prepareProjectExit,
@@ -45,17 +50,33 @@ export function selectReviewerStageChat(
   else if (chatId == null) chat.createTab(stage);
 }
 
+export function reviewerStageSelectionContext(
+  stage: { id: ReviewStep; label: string },
+  text: string,
+  { text: excerpt, from, to }: MarkdownSelection,
+): ChatContextBadge | null {
+  if (!excerpt.trim() || text.slice(from, to) !== excerpt) return null;
+  const start = offsetToLineCol(text, from);
+  const end = offsetToLineCol(text, to);
+  return {
+    label: `@${stage.label}:${start.line}:${start.col}-${end.line}:${end.col}`,
+    filePath: reviewerStageFileName(stage.id),
+    selectedText: excerpt,
+  };
+}
+
 export function reviewerComposerContext(
   stage: ReviewStep,
   library: LibraryPrompt[],
   paper: Pick<
     AgentComposerContext,
-    | "liveContext"
+    | "liveContexts"
     | "onRemoveLiveContext"
     | "onActivateContext"
     | "onPreviewContext"
   >,
   hasStageText = false,
+  proposalWaiting = false,
 ): AgentComposerContext {
   const textStage = isTextStage(stage);
   return {
@@ -68,6 +89,8 @@ export function reviewerComposerContext(
       ? useAgentChatStore.getState().requestDrawerOpen
       : undefined,
     resolvePrompt: (prompt, contexts) => {
+      if (textStage && proposalWaiting)
+        return { unavailable: "Review the proposal first" };
       if (textStage && !hasStageText)
         return {
           unavailable:

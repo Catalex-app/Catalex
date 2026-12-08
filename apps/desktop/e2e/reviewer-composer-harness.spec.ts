@@ -1739,6 +1739,8 @@ test("Guided nano keeps its selected model and permission for the first prompt a
 test("Guided nano sends only the full draft and preserves selections for chat", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
   await page.goto("/?debug=reviewer-workspace");
   const editor = page.getByRole("textbox", { name: "Review point" });
   const drawer = stageDrawer(page);
@@ -1746,6 +1748,7 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
 
   const excerpt = "Your abstract here.";
+  await selectReviewRange(editor, 4, 9);
   await page.getByTestId("pdf-scroll-container").focus();
   await selectReviewerPdfExcerpt(page, excerpt);
   await expect(
@@ -1755,6 +1758,7 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
   ).toBeVisible();
   await expect(drawer.locator("[data-context-row-shell]")).toHaveCount(0);
   await expect(stageComposer(page)).toHaveCount(0);
+  await captureStageSelection(page, "nano-no-badge");
   await drawer
     .getByRole("button", { name: "Check my draft", exact: true })
     .click();
@@ -1768,6 +1772,7 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
   expect(request.prompt).toContain(stagePrompt);
   expect(request.prompt).toContain("summary.md");
   expect(request.prompt).not.toContain(excerpt);
+  expect(request.prompt).not.toContain("[Selected text]");
   expect(
     await page.evaluate(() => window.__reviewerHarness!.load().steps[0].text),
   ).toBe(summaryDraft);
@@ -1776,6 +1781,120 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
       .locator("[data-chat-composer-surface]")
       .getByRole("button", { name: /Show selection PDF.*paper\.pdf/ }),
   ).toHaveAttribute("data-selection-pinned", "false");
+  await expect(
+    drawer.getByRole("button", { name: "Show selection @Summary:1:5-1:10" }),
+  ).toHaveAttribute("data-selection-pinned", "false");
+  await captureStageSelection(page, "with-pdf-badge");
+});
+
+async function captureStageSelection(page: Page, name: string) {
+  const directory = process.env.CATALEX_485_STAGE_SELECTION_ARTIFACTS;
+  if (!directory) return;
+  await expect(page.locator("html")).toHaveClass(/\blight\b/);
+  await expect(
+    page.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible();
+  await page.mouse.move(4, 4);
+  await page.screenshot({
+    path: `${directory}/${name}.png`,
+    animations: "disabled",
+  });
+}
+
+test("Guided stage selection uses shared badges and sends the unsaved range", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => localStorage.setItem("theme", "light"));
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const drawer = stageDrawer(page);
+  const editor = page.getByRole("textbox", { name: "Review point" });
+  const select = (start: number, end: number) =>
+    selectReviewRange(editor, start, end);
+  const badge = drawer.getByRole("button", {
+    name: "Show selection @Summary:2:1-2:17",
+  });
+  const draft = `${summaryDraft}\nSelected wording stays tied to this edit.`;
+  const start = summaryDraft.length + 1;
+  await editor.fill(draft);
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+  await select(start, start + 16);
+  await expect(badge).toHaveAttribute("data-selection-pinned", "false");
+  await captureStageSelection(page, "mini-badge");
+  await select(start, start);
+  await expect(badge).toHaveCount(0);
+
+  await select(start, start + 16);
+  await badge.getByRole("button", { name: "Pin selection" }).click();
+  await select(start, start);
+  await expect(badge).toHaveAttribute("data-selection-pinned", "true");
+  await badge.hover();
+  await expect(editor.locator(".cm-selectionChipPreview")).toHaveText(
+    "Selected wording",
+  );
+  await badge.click();
+  await badge.getByRole("button", { name: "Remove context" }).click();
+  await expect(badge).toHaveCount(0);
+
+  await drawer.getByRole("button", { name: "Toggle drawer" }).click();
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await select(start, start + 16);
+  await expect(badge).toHaveAttribute("data-selection-pinned", "false");
+  await captureStageSelection(page, "half-badge");
+
+  const question = "Can you clarify the selected wording?";
+  const input = stageComposer(page);
+  await input.fill(question);
+  await input.press("Enter");
+  const messages = drawer.locator("[data-chat-messages]");
+  await expect(messages.getByText(question, { exact: true })).toBeVisible();
+  const sentBadge = messages.getByText("@Summary:2:1-2:17", { exact: true });
+  await expect(sentBadge).toBeVisible();
+  await expect(messages.getByText(stageReply)).toBeVisible();
+  await sentBadge.scrollIntoViewIfNeeded();
+  await expect(sentBadge).toBeInViewport({ ratio: 1 });
+  await captureStageSelection(page, "sent-message");
+  expect(
+    await page.evaluate(
+      () => window.__reviewerRoundHarness!.runtimeRequests().at(-1)?.prompt,
+    ),
+  ).toContain(
+    "[Selected text]\nFile: summary.md\nRange: line 2, column 1 to line 2, column 17\nText:\nSelected wording",
+  );
+  expect(
+    await page.evaluate(() => window.__reviewerHarness!.load().steps[0].text),
+  ).toBe(draft);
+  await expect(badge).toHaveCount(0);
+
+  const stage = (name: string) =>
+    page
+      .getByRole("navigation", { name: "Review steps" })
+      .getByRole("button", { name, exact: true });
+  await select(start, start + 16);
+  await expect(badge).toBeVisible();
+  await stage("Weak Points").click();
+  await expect(badge).toHaveCount(0);
+  await stage("Summary").click();
+  await expect(badge).toHaveCount(0);
+  await select(start, start + 16);
+  await expect(badge).toBeVisible();
+  await page
+    .getByRole("button", { name: "Review rounds", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Manage review rounds" })
+    .getByRole("checkbox", { name: "Earlier round", exact: true })
+    .check();
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(stage("Free Discussion")).toHaveAttribute(
+    "aria-current",
+    "step",
+  );
+  await expect(
+    page.getByRole("button", { name: /Show selection @Summary/ }),
+  ).toHaveCount(0);
 });
 
 for (const theme of ["light", "dark"]) {
@@ -5593,6 +5712,17 @@ test("Duet stage proposals show a single waiting edit on the opened stage", asyn
   await expect(page.locator(".cm-deletedChunk")).toContainText(
     "This paper presents a method",
   );
+  const drawer = stageDrawer(page);
+  await drawer.getByRole("button", { name: "Toggle drawer" }).click();
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await showStagePrompts(drawer);
+  await expect(
+    drawer.getByRole("button", { name: "Check my draft", exact: true }),
+  ).toBeDisabled();
+  await selectReviewRange(view.editor, 0, 3);
+  await expect(
+    drawer.getByRole("button", { name: /Show selection @Summary/ }),
+  ).toHaveCount(0);
   await expect(
     view.editor
       .locator(".cm-changedLine")

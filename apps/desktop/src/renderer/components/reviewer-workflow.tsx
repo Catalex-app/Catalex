@@ -5,9 +5,12 @@ import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
 import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
 import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
+import { resolveSelectionContextTarget } from "./agent-chat/chat-composer";
+import type { ChatContextBadge } from "@/lib/chat-context";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import {
   reviewerComposerContext,
+  reviewerStageSelectionContext,
   selectReviewerStageChat,
 } from "@/lib/reviewer-agent-runtime";
 import {
@@ -20,7 +23,10 @@ import {
   workspaceMotionEnabled,
 } from "@/components/agent-chat/drawer-motion";
 import { AUTO_COMPILE_IDLE_MS } from "@/lib/workspace-compile";
-import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
+import {
+  MarkdownEditor,
+  type MarkdownSelection,
+} from "@/components/workspace/editor/markdown-editor";
 import {
   AGENT_REVIEW_NAVIGATION_COLORS,
   PENDING_AI_REVIEW_SELECTED_CLASS,
@@ -46,10 +52,14 @@ import {
 } from "@codemirror/view";
 import { createRoot, type Root } from "react-dom/client";
 import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
-import { oceanKeywordColors } from "@/components/workspace/editor/editor-appearance";
+import {
+  createSelectionChipPreviewHighlight,
+  oceanKeywordColors,
+} from "@/components/workspace/editor/editor-appearance";
 import { ProblemsMotion } from "@/components/workspace/editor/problems-motion";
 import { ReviewBarLayout, reviewActions } from "./workspace/review-bar-layout";
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -97,6 +107,7 @@ import {
   assessmentHasScores,
   isTextStage,
   reviewStageStatus,
+  reviewerStageFileName,
   scaleIndex,
   scaleValueAt,
   scaleValueCount,
@@ -502,6 +513,63 @@ export function ReviewerWorkflowPanel({
   const nanoAvailable = drawerAvailable && promptOnly && !proposal;
   const hasText = Boolean(documentText.trim());
   const documentKey = controller.documentKey;
+  const [selection, setSelection] = useState<{
+    key: string;
+    range: MarkdownSelection;
+  } | null>(null);
+  const [preview, setPreview] = useState<{
+    key: string;
+    context: ChatContextBadge;
+  }>();
+  const [reveal, setReveal] = useState<{
+    key: string;
+    from: number;
+    to: number;
+  }>();
+  const editorText = documentText.replace(/\r\n?/g, "\n");
+  const stageContext = useMemo(
+    () =>
+      !proposal && stage && step && selection?.key === documentKey
+        ? reviewerStageSelectionContext(step, editorText, selection.range)
+        : null,
+    [proposal, stage, step, selection, documentKey, editorText],
+  );
+  const paper = controller.paperComposer;
+  const liveContexts = useMemo(
+    () =>
+      stageContext ? [stageContext, ...paper.liveContexts] : paper.liveContexts,
+    [stageContext, paper.liveContexts],
+  );
+  const stageRange = useCallback(
+    (context: ChatContextBadge) => {
+      if (
+        proposal ||
+        !stage ||
+        context.filePath !== reviewerStageFileName(stage)
+      )
+        return null;
+      const target = resolveSelectionContextTarget(context, [
+        {
+          id: stage,
+          relativePath: context.filePath,
+          content: editorText,
+        },
+      ]);
+      return target &&
+        editorText.slice(target.start, target.end) === context.selectedText
+        ? target
+        : null;
+    },
+    [proposal, stage, editorText],
+  );
+  const selectionPreview = useMemo(
+    () =>
+      createSelectionChipPreviewHighlight(
+        preview?.key === documentKey ? stageRange(preview.context) : null,
+        editorText.length,
+      ),
+    [preview, documentKey, stageRange, editorText.length],
+  );
   const restingPhase = hasText ? "visible" : "hidden";
   const [nano, setNano] = useState<{
     key: string;
@@ -542,7 +610,41 @@ export function ReviewerWorkflowPanel({
   const drawerHidden = expansion?.expanded ?? false;
   const composerContext =
     stage &&
-    reviewerComposerContext(stage, library, controller.paperComposer, hasText);
+    reviewerComposerContext(
+      stage,
+      library,
+      freeDiscussion
+        ? paper
+        : {
+            liveContexts,
+            onRemoveLiveContext: (context) => {
+              if (context.pdf) paper.onRemoveLiveContext();
+              else selection?.range.clear?.();
+            },
+            onActivateContext: (context) => {
+              if (context.pdf) paper.onActivateContext(context);
+              else {
+                const range = stageRange(context);
+                if (range)
+                  setReveal({
+                    key: documentKey,
+                    from: range.start,
+                    to: range.end,
+                  });
+              }
+            },
+            onPreviewContext: (context) => {
+              setPreview(
+                context && !context.pdf
+                  ? { key: documentKey, context }
+                  : undefined,
+              );
+              paper.onPreviewContext(context?.pdf ? context : undefined);
+            },
+          },
+      hasText,
+      !!proposal,
+    );
   const drawerComposerContext =
     promptOnly && composerContext
       ? {
@@ -754,13 +856,22 @@ export function ReviewerWorkflowPanel({
         value={
           draft.dirty ? documentText : (proposal?.proposed ?? documentText)
         }
+        onSelectionChange={(range) =>
+          setSelection(
+            range && !proposal && stage ? { key: documentKey, range } : null,
+          )
+        }
+        revealRange={
+          !proposal && reveal?.key === documentKey ? reveal : undefined
+        }
+        extraExtensions={selectionPreview}
         onChange={controller.setStageText}
         disabled={busy}
         review={
           proposal
             ? {
                 id: `${workflow.reviewId}:${proposal.step}`,
-                filename: `${proposal.step.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}.md`,
+                filename: reviewerStageFileName(proposal.step),
                 original: proposal.original,
                 proposed: proposal.proposed,
                 disabled: busy,

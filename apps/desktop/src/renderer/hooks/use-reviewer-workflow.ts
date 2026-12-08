@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -456,6 +457,10 @@ export function useReviewerWorkflow(
     return work;
   };
 
+  const livePaperContexts = useMemo(
+    () => (paperSelection ? [paperSelection.badge] : []),
+    [paperSelection],
+  );
   return {
     workflow,
     draft,
@@ -482,7 +487,7 @@ export function useReviewerWorkflow(
       ? paperBadges.current.get(previewKey)
       : undefined,
     paperComposer: {
-      liveContext: paperSelection?.badge ?? null,
+      liveContexts: livePaperContexts,
       onRemoveLiveContext: () => {
         paperSelection?.paper.clear?.();
         setPaperSelection(null);

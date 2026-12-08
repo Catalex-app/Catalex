@@ -264,7 +264,7 @@ function lineColToOffset(
 
 export function resolveSelectionContextTarget(
   context: Pick<PinnedContext, "label" | "filePath"> & Partial<PinnedContext>,
-  files: ProjectFile[],
+  files: Pick<ProjectFile, "id" | "relativePath" | "content">[],
 ): SelectionContextTarget | null {
   const parsed = parseSelectionContextLabel(context.label);
   if (!parsed) return null;
@@ -440,8 +440,8 @@ function providerBadgeClasses(provider: ChatProvider): string {
 
 export interface AgentComposerContext extends ChatPromptLibrary {
   placeholder: string;
-  liveContext: ChatContextBadge | null;
-  onRemoveLiveContext: () => void;
+  liveContexts: ChatContextBadge[];
+  onRemoveLiveContext: (context: ChatContextBadge) => void;
   onActivateContext: (context: ChatContextBadge) => void;
   onPreviewContext: (context?: ChatContextBadge) => void;
 }
@@ -1694,7 +1694,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   }, [documentEditor, draftSessionId, selectionRange, activeFileId, files]);
   const liveTextSelection = documentEditor
     ? (markdownSelectionContext ?? pdfSelectionContext ?? editorSelection)
-    : composerContext?.liveContext;
+    : null;
+  const roleLiveContexts = composerContext?.liveContexts;
 
   const handlePinnedContextMouseEnter = useCallback(
     (context: PinnedContext) => {
@@ -1718,9 +1719,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       const context = pinnedContexts[index];
       if (composerContext) {
         composerContext.onPreviewContext();
-        const live = composerContext.liveContext;
-        if (context && live && isSameSelectionContext(context, live))
-          composerContext.onRemoveLiveContext();
+        const live =
+          context &&
+          roleLiveContexts?.find((item) =>
+            isSameSelectionContext(context, item),
+          );
+        if (live) composerContext.onRemoveLiveContext(live);
         setPinnedContexts((prev) => prev.filter((_, i) => i !== index));
         return;
       }
@@ -1756,6 +1760,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       liveTextSelection,
       commentSelectionContext,
       composerContext,
+      roleLiveContexts,
       setSelectionRange,
       setSelectionPreviewRange,
     ],
@@ -1841,7 +1846,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     }
     const liveContext = documentEditor
       ? (commentSelectionContext ?? liveTextSelection)
-      : liveTextSelection;
+      : null;
+    const liveContexts = documentEditor
+      ? liveContext
+        ? [liveContext]
+        : []
+      : (roleLiveContexts ?? []);
     setPinnedContexts((prev) => {
       const retained = prev.filter(
         (context) =>
@@ -1849,11 +1859,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           (context.selectionPinned ||
             (!isSelectionRangeContextLabel(context.label) && !context.comment)),
       );
-      const alreadyPinned =
-        liveContext &&
-        retained.some((context) =>
-          isSameSelectionContext(context, liveContext),
-        );
       const target =
         documentEditor && liveContext
           ? resolveSelectionContextTarget(liveContext, files)
@@ -1882,9 +1887,11 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           : [];
       const next = [
         ...retained,
-        ...(liveContext && keepContext(liveContext) && !alreadyPinned
-          ? [liveContext]
-          : []),
+        ...liveContexts.filter(
+          (live) =>
+            keepContext(live) &&
+            !retained.some((context) => isSameSelectionContext(context, live)),
+        ),
         ...comments.filter(
           (comment) =>
             !retained.some(
@@ -1896,6 +1903,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     });
   }, [
     liveTextSelection,
+    roleLiveContexts,
     documentEditor,
     pdfSelectionContext,
     pdfSelectionAnchor,
@@ -2310,15 +2318,14 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       pinnedContexts.length ? pinnedContexts : undefined,
       false,
       () => {
-        const liveContext = composerContext?.liveContext;
-        if (
-          composerContext &&
-          liveContext &&
-          pinnedContexts.some((context) =>
-            isSameSelectionContext(context, liveContext),
+        for (const live of composerContext?.liveContexts ?? []) {
+          if (
+            pinnedContexts.some((context) =>
+              isSameSelectionContext(context, live),
+            )
           )
-        )
-          composerContext.onRemoveLiveContext();
+            composerContext?.onRemoveLiveContext(live);
+        }
         setInput((current) => (current === input ? "" : current));
         setMentionQuery(null);
         setSlashQuery(null);
