@@ -48,6 +48,8 @@ declare global {
         prompt: string;
         projectPath: string;
         reviewStage?: SharedSessionPayload["reviewStage"];
+        model: string;
+        permission: string;
       }[];
       savedChats: () => SharedSessionPayload[];
       gitStatusLoads: () => number;
@@ -262,6 +264,17 @@ export function ReviewerWorkspaceHarness() {
       return new Uint8Array(await response.arrayBuffer());
     };
     harness.invoke = async (command, args, options) => {
+      if (command === "list_codex_models" && query.has("nano-models")) {
+        const models = await previousInvoke(command, args, options);
+        if (Array.isArray(models) && models.length)
+          return ["gpt-5.4", "gpt-5.4-mini"].map((model, index) => ({
+            ...models[0],
+            model,
+            display_name: index === 0 ? "GPT-5.4" : "GPT-5.4 Mini",
+            description: `Reviewer harness model ${index + 1}`,
+            is_default: index === 0,
+          }));
+      }
       if (command === "git_panel_status") gitStatusLoads++;
       if (command === "plugin:path|join")
         return (args as { paths: string[] }).paths.join("/");
@@ -507,15 +520,23 @@ export function ReviewerWorkspaceHarness() {
         return;
       }
       if (command === "execute_codex_code" || command === "resume_codex_code") {
-        const { prompt, projectPath, tabId } = args as {
+        const { prompt, projectPath, tabId, model, permission } = args as {
           prompt: string;
           projectPath: string;
           tabId: string;
+          model: string;
+          permission: string;
         };
         const reviewStage = useAgentChatStore
           .getState()
           .tabs.find((tab) => tab.id === tabId)?.reviewStage;
-        runtimeRequests.push({ prompt, projectPath, reviewStage });
+        runtimeRequests.push({
+          prompt,
+          projectPath,
+          reviewStage,
+          model,
+          permission,
+        });
         if (holdReply) {
           holdReply = false;
           heldReplies.add(tabId);
@@ -725,7 +746,7 @@ export function ReviewerWorkspaceHarness() {
         if (earlier) {
           const chat = {
             ...useAgentChatStore.getState().tabs[0],
-            title: "Chat 1",
+            title: "New Chat",
             provider: "codex",
             reviewStage: "freeDiscussion",
             draft: {

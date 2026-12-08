@@ -100,6 +100,7 @@ function AuthorPromptSuggestions(props: PromptSuggestionsProps) {
 
 /** Send in the current conversation without consuming its composer draft. */
 function SharedPromptSuggestions({
+  collapsible,
   compact = false,
   menuOnly = false,
   compactExpanded = true,
@@ -139,6 +140,7 @@ function SharedPromptSuggestions({
   };
   return (
     <PromptSuggestionsSurface
+      collapsible={collapsible}
       compact={compact}
       menuOnly={menuOnly}
       compactExpanded={compactExpanded}

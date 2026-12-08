@@ -457,7 +457,7 @@ it("opens and switches Free Discussion tabs with their own drafts", async () => 
     const second = getState().activeTabId;
     expect(second).not.toBe(first);
     expect(getState().tabs.find(({ id }) => id === second)).toMatchObject({
-      title: "Chat 2",
+      title: "New Chat",
       reviewStage: "freeDiscussion",
       draft: { input: "" },
     });

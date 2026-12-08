@@ -760,10 +760,6 @@ function hasNewChatDraft(tab: TabState): boolean {
   return tab.draft.input.length > 0 || tab.draft.pinnedContexts.length > 0;
 }
 
-function nextStageChatTitle(tabs: TabState[], stage: ReviewStep) {
-  return `Chat ${tabs.filter((tab) => tab.reviewStage === stage).length + 1}`;
-}
-
 function discardEmptyNewChats(tabs: TabState[], keepId?: string): TabState[] {
   return tabs.filter(
     (tab) =>
@@ -3146,7 +3142,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const activeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
     if (reviewStage) {
       newTab.reviewStage = reviewStage;
-      newTab.title = nextStageChatTitle(state.tabs, reviewStage);
       newTab.lastActivityAt = Math.floor(Date.now() / 1000);
     } else {
       const selectionContext =
@@ -3287,9 +3282,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         const metadata = makeDefaultTab(id, source.provider);
         Object.assign(metadata, source.modelSelection, {
           reviewStage: source.reviewStage,
-          title: source.reviewStage
-            ? nextStageChatTitle(state.tabs, source.reviewStage)
-            : `${source.title.trim() || "New Chat"} (fork)`,
+          title: `${source.title.trim() || "New Chat"} (fork)`,
         });
         const fork = await invoke<TabState>("desktop:chat:fork", {
           projectRoot,
@@ -3392,9 +3385,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const forkedTab = makeDefaultTab(id, sourceTab.provider);
     Object.assign(forkedTab, sourceTab.modelSelection);
     forkedTab.reviewStage = sourceTab.reviewStage;
-    forkedTab.title = sourceTab.reviewStage
-      ? nextStageChatTitle(state.tabs, sourceTab.reviewStage)
-      : `${sourceTab.title.trim() || "New Chat"} (fork)`;
+    forkedTab.title = `${sourceTab.title.trim() || "New Chat"} (fork)`;
     forkedTab.messages = sourceTab.messages
       .slice(0, messageIndex + 1)
       .map((message) => ({

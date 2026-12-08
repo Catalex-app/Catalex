@@ -297,6 +297,9 @@ async function checkPointStageControls(stage, label) {
   );
   await openStage(stage, label);
   await editor.locator(".cm-placeholder").waitFor({ state: "visible" });
+  await reviewer
+    .locator("[data-chat-drawer-panel]")
+    .waitFor({ state: "detached" });
 }
 
 async function selectMainPaper() {
@@ -481,7 +484,7 @@ try {
     );
 
     const summaryDrawer = reviewer.locator("[data-chat-drawer-panel]");
-    await summaryDrawer.waitFor();
+    assert.equal(await summaryDrawer.count(), 0);
     await reviewer.evaluate(
       (reviewId) =>
         localStorage.setItem(
@@ -492,7 +495,7 @@ try {
     );
     await reviewer.reload();
     await stepVisible("summary");
-    await summaryDrawer.waitFor();
+    assert.equal(await summaryDrawer.count(), 0);
     for (const label of ["PDF", "Review"]) {
       await button(`More ${label} view actions`).click();
       await reviewer
@@ -603,8 +606,11 @@ try {
       .first()
       .waitFor({ state: "visible", timeout: 30000 });
     await summaryDrawer.waitFor();
-    await displayChat("Expanded");
-    await showPrompts();
+    assert.equal(
+      await summaryDrawer.getAttribute("data-chat-drawer-mode"),
+      "nano",
+    );
+    assert.equal(await composer().count(), 0);
     assert.equal(await button("Check my draft").isEnabled(), true);
     assert.equal(await button("Suggest wording").isEnabled(), true);
     await reviewer.screenshot({
@@ -691,6 +697,9 @@ try {
       async () => (await composer().inputValue()) === "",
       "new Summary chat",
     );
+    await summaryDrawer
+      .getByRole("button", { name: "New Chat", exact: true })
+      .waitFor();
     assert.equal(await fs.readFile(fixtureLog, "utf8"), callsBeforeNewChat);
     await showPrompts();
     await button("Suggest wording").click();
@@ -850,9 +859,7 @@ try {
     await displayChat("Collapsed");
 
     await openStage("strongPoints", "Strong Points");
-    await displayChat("Expanded");
-    await showPrompts();
-    assert.equal(await button("Check my draft").isEnabled(), false);
+    assert.equal(await summaryDrawer.count(), 0);
     assert.equal(await button("Edit").count(), 0);
     assert.equal(await button("Save changes").count(), 0);
     assert.equal(await button("New point").count(), 0);
@@ -892,7 +899,8 @@ try {
     );
     await openStage("questions", "Questions");
     await checkPointStageControls("questions", "Questions");
-    await editor.fill("How does the method generalize?");
+    await ask("How does the method generalize?");
+    await waitForSavedTurn("questions", "Here is my reply to your question.");
     await composer().fill("[fixture-cancel] Can the method generalize?");
     await composer().press("Enter");
     await waitFor(
@@ -1139,7 +1147,7 @@ try {
       .click();
     await reviewer
       .getByRole("article", { name: "Trace disclosure" })
-      .getByText("Free Discussion: 0 chats · 0 exchanges", { exact: true })
+      .getByLabel("Free Discussion: 0 chats · 0 exchanges", { exact: true })
       .waitFor();
     await button("Export Trace").click();
     await waitFor(

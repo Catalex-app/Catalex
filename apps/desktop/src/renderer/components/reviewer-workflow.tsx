@@ -15,6 +15,11 @@ import {
   ChatDisplayControl,
   type ChatDisplayMode,
 } from "@/components/agent-chat/agent-chat-drawer";
+import {
+  afterDrawerMotion,
+  workspaceMotionEnabled,
+} from "@/components/agent-chat/drawer-motion";
+import { AUTO_COMPILE_IDLE_MS } from "@/lib/workspace-compile";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import {
   AGENT_REVIEW_NAVIGATION_COLORS,
@@ -257,8 +262,10 @@ export function ReviewerWorkflowNavigation({
 }) {
   const { workflow } = controller;
   const [expanded, setExpanded] = useState(true);
-  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
   const sessions = useReviewerSessionNavigation(controller, "freeDiscussion");
+  const hasSessions = sessions.sessions.length > 0;
+  const sessionsExpanded = hasSessions && expanded;
+  const Chevron = sessionsExpanded ? ChevronDownIcon : ChevronRightIcon;
   if (!workflow || switching)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -272,8 +279,7 @@ export function ReviewerWorkflowNavigation({
       {REVIEW_PAGES.map((step) => {
         const selected = workflow.viewingStep === step.id;
         const discussion = step.id === "freeDiscussion";
-        const showSessions =
-          discussion && expanded && sessions.sessions.length > 0;
+        const showSessions = discussion && sessionsExpanded;
         const status = reviewStageStatus(workflow, step.id, controller.draft);
         const label = discussion ? undefined : recordStatuses[status].label;
         const StageIcon = stageIcons[step.id];
@@ -333,10 +339,10 @@ export function ReviewerWorkflowNavigation({
                   type="button"
                   data-review-discussion-toggle=""
                   aria-label="Toggle Free Discussion chats"
-                  aria-expanded={expanded}
+                  aria-expanded={sessionsExpanded}
                   className="absolute top-2 left-[var(--sidebar-inset)] flex size-4 items-center justify-center rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
                   onClick={() => {
-                    if (controller.acting) return;
+                    if (controller.acting || !hasSessions) return;
                     setExpanded((previous) => !previous);
                   }}
                 >
@@ -412,6 +418,18 @@ export function ReviewerWorkflowPanel({
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.reviewStage,
   );
+  const hasStageHistory = useAgentChatStore((state) =>
+    state.tabs.some(
+      (tab) =>
+        tab.reviewStage === step?.id &&
+        (tab.messages.length > 0 ||
+          !!tab.history?.total ||
+          tab.isStreaming ||
+          tab.isSettling ||
+          !!tab.turnPhase ||
+          !!tab.queuedPrompts?.length),
+    ),
+  );
   const stage =
     hasChat && !switching && !chatHidden && !setup ? step?.id : undefined;
   useLayoutEffect(() => {
@@ -479,16 +497,70 @@ export function ReviewerWorkflowPanel({
         : (proposalIndex + direction + count) % count;
     fail(controller, () => controller.navigate(proposalSteps[index].id));
   };
-  const showDrawer = isTextStep && stage && activeChatStage === stage;
+  const drawerAvailable = isTextStep && !!stage && activeChatStage === stage;
+  const promptOnly = isTextStep && !hasStageHistory;
+  const nanoAvailable = drawerAvailable && promptOnly && !proposal;
+  const hasText = Boolean(documentText.trim());
+  const documentKey = controller.documentKey;
+  const restingPhase = hasText ? "visible" : "hidden";
+  const [nano, setNano] = useState<{
+    key: string;
+    phase: "hidden" | "revealing" | "visible" | "exiting";
+  }>({ key: documentKey, phase: restingPhase });
+  const editorCard = useRef<HTMLDivElement>(null);
+  if (nano.key !== documentKey || !nanoAvailable) {
+    if (nano.key !== documentKey || nano.phase !== restingPhase)
+      setNano({ key: documentKey, phase: restingPhase });
+  } else if (
+    !hasText &&
+    (nano.phase === "visible" || nano.phase === "revealing")
+  ) {
+    setNano({
+      ...nano,
+      phase: workspaceMotionEnabled() ? "exiting" : "hidden",
+    });
+  } else if (hasText && nano.phase === "exiting") {
+    setNano({ ...nano, phase: "hidden" });
+  }
+  useEffect(() => {
+    if (!nanoAvailable) return;
+    if (nano.phase === "exiting" || nano.phase === "revealing")
+      return afterDrawerMotion(
+        editorCard.current?.querySelector("[data-chat-drawer-panel]"),
+        () => setNano({ ...nano, phase: restingPhase }),
+      );
+    if (nano.phase !== "hidden" || !hasText) return;
+    const timer = setTimeout(
+      () => setNano({ ...nano, phase: "revealing" }),
+      AUTO_COMPILE_IDLE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [nanoAvailable, nano, hasText, documentText, restingPhase]);
+  const showDrawer =
+    drawerAvailable &&
+    (!promptOnly || (nanoAvailable && nano.phase !== "hidden"));
   const drawerHidden = expansion?.expanded ?? false;
   const composerContext =
     stage &&
-    reviewerComposerContext(
-      stage,
-      library,
-      controller.paperComposer,
-      Boolean(documentText.trim()),
-    );
+    reviewerComposerContext(stage, library, controller.paperComposer, hasText);
+  const drawerComposerContext =
+    promptOnly && composerContext
+      ? {
+          ...composerContext,
+          resolvePrompt: (prompt: (typeof library)[number]) =>
+            composerContext.resolvePrompt(prompt, []),
+          onAccepted: () => {
+            const panel = editorCard.current?.querySelector<HTMLElement>(
+              "[data-chat-drawer-mode=nano]",
+            );
+            if (panel) {
+              panel.style.height = `${panel.offsetHeight}px`;
+              panel.getBoundingClientRect();
+            }
+            saveDrawer("half");
+          },
+        }
+      : composerContext;
   const gaps = status === "partial" && reviewRecordGaps(workflow!, draft);
   const statusHint = gaps
     ? `Still empty: ${gaps.slice(0, 4).join(", ")}${gaps.length > 4 ? `, +${gaps.length - 4} more` : ""}.`
@@ -668,6 +740,7 @@ export function ReviewerWorkflowPanel({
     </WorkspacePanel>
   ) : isTextStep ? (
     <WorkspacePanel
+      ref={editorCard}
       expansion={expansion}
       className={cn(card, "relative")}
       data-review-card="editor"
@@ -714,6 +787,11 @@ export function ReviewerWorkflowPanel({
         >
           <AgentChatDrawer
             {...drawerMotion}
+            nano={promptOnly}
+            isExiting={drawerMotion?.isExiting || nano.phase === "exiting"}
+            introRevealActive={
+              drawerMotion?.introRevealActive || nano.phase === "revealing"
+            }
             displayControl={
               <ChatDisplayControl
                 mode={drawerMode}
@@ -730,7 +808,7 @@ export function ReviewerWorkflowPanel({
               saveDrawer(drawerModeRef.current, height)
             }
             onOccupiedHeightChange={setDrawerInset}
-            composerContext={composerContext}
+            composerContext={drawerComposerContext}
             sessionNavigation={sessions}
           />
         </div>
@@ -756,7 +834,9 @@ export function ReviewerWorkflowPanel({
       className="flex h-full min-h-0 flex-col gap-2"
       data-review-step={workflow?.viewingStep}
       data-reviewer-editor-workspace="true"
-      data-reviewer-chat-mode={showDrawer ? drawerMode : undefined}
+      data-reviewer-chat-mode={
+        showDrawer ? (promptOnly ? "nano" : drawerMode) : undefined
+      }
     >
       {error && !switching && (
         <WorkspacePanel

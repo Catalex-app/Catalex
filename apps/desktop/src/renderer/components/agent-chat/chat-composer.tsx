@@ -451,13 +451,19 @@ export interface AuthorChatComposerProps {
   isExpanded?: boolean;
   acceptPendingAttachments?: boolean;
   composerContext?: AgentComposerContext;
+  renderControlsOnly?: (
+    controls: React.ReactNode,
+    unavailable?: string,
+  ) => React.ReactNode;
 }
 export const ChatComposer: FC<AuthorChatComposerProps> = ({
   isOpen,
   isExpanded,
-  acceptPendingAttachments = true,
+  acceptPendingAttachments: acceptAttachments = true,
   composerContext,
+  renderControlsOnly,
 }) => {
+  const acceptPendingAttachments = acceptAttachments && !renderControlsOnly;
   const isCollapsed = !isOpen && !isExpanded;
   const renderErrorPreview = useContext(ComposerErrorPreviewContext);
   const composerError = useAgentChatStore((s) => s.error);
@@ -702,6 +708,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       : selectedProvider === "claude"
         ? "Claude"
         : "Codex";
+  const providerDisabledMessage = noProvidersEnabled
+    ? "No AI provider enabled"
+    : `${providerName} is disabled`;
   const visibleError = providerDisabled
     ? null
     : (composerError ?? setupError ?? modelError);
@@ -1291,7 +1300,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       <button
         ref={modelButtonRef}
         aria-label={
-          isCollapsed
+          isCollapsed && !renderControlsOnly
             ? "Model settings"
             : `${modelTooltipLabel} · Model settings`
         }
@@ -1536,8 +1545,14 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     </Popover>
   );
   const agentControls = (
-    <div data-chat-agent-controls className="flex min-w-0 items-center">
-      {contextIndicator}
+    <div
+      data-chat-agent-controls
+      className={cn(
+        "flex min-w-0 items-center",
+        renderControlsOnly && "shrink-0",
+      )}
+    >
+      {!renderControlsOnly && contextIndicator}
       {permissionButton}
       {modelButton}
     </div>
@@ -2115,6 +2130,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
 
   // Listen for native OS file drops
   useEffect(() => {
+    if (renderControlsOnly) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
 
@@ -2168,7 +2184,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       cancelled = true;
       unlisten?.();
     };
-  }, [isNativeDropOverChatDrawer]);
+  }, [isNativeDropOverChatDrawer, renderControlsOnly]);
 
   // Clipboard and pathless screenshot drops share the same project attachment flow.
   const attachBrowserFiles = useCallback(
@@ -2257,15 +2273,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           Boolean(context.filePath)),
     );
 
+  const modelSendBlocked = modelSelectionBlocked && !isBusy;
+  const messageSendBlocked =
+    modelSendBlocked || (isAntigravity && isBusy) || Boolean(sendBlockedReason);
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
-    if (
-      !hasMessageInput ||
-      (modelSelectionBlocked && !isBusy) ||
-      (isAntigravity && isBusy) ||
-      sendBlockedReason
-    )
-      return;
+    if (!hasMessageInput || messageSendBlocked) return;
 
     // Resolve slash commands: if input starts with /command, find the command and substitute $ARGUMENTS
     // Skills are passed through as provider-native markers: /skill for Claude, $skill for Codex.
@@ -2319,10 +2332,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   }, [
     input,
     hasMessageInput,
-    isBusy,
-    isAntigravity,
-    modelSelectionBlocked,
-    sendBlockedReason,
+    messageSendBlocked,
     sendPrompt,
     pinnedContexts,
     composerContext,
@@ -2503,8 +2513,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         !sendBlockedReason &&
         ((showStop && isStopping) ||
           (!showStop &&
-            ((modelSelectionBlocked && !isBusy) ||
-              (!showContinue && !hasMessageInput))))
+            (modelSendBlocked || (!showContinue && !hasMessageInput))))
       }
     >
       {showStop ? (
@@ -2599,9 +2608,20 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     />
   );
 
+  const controlsUnavailable = providerDisabled
+    ? providerDisabledMessage
+    : messageSendBlocked
+      ? (sendBlockedReason ??
+        (modelSendBlocked ? pickerLabel : "Wait for the current action"))
+      : undefined;
   return (
-    <div ref={composerRef} className="relative flex min-h-0 flex-col p-3">
-      {!isCollapsed && queueTab && (
+    <div
+      ref={renderControlsOnly ? undefined : composerRef}
+      className={
+        renderControlsOnly ? "contents" : "relative flex min-h-0 flex-col p-3"
+      }
+    >
+      {!renderControlsOnly && !isCollapsed && queueTab && (
         <ChatPromptShelf expanded={promptsExpanded} full={isExpanded}>
           <PromptSuggestions
             foldedPlacement={isExpanded ? undefined : "half"}
@@ -2610,7 +2630,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         </ChatPromptShelf>
       )}
       {/* / slash command picker — portal to body to escape all stacking contexts */}
-      {slashQuery !== null && (
+      {!renderControlsOnly && slashQuery !== null && (
         <SlashCommandPicker
           projectPath={projectRoot}
           provider={selectedProvider}
@@ -3009,7 +3029,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         )}
 
       {/* @ mention dropdown — portal to body to escape drawer clipping */}
-      {slashQuery === null &&
+      {!renderControlsOnly &&
+        slashQuery === null &&
         mentionQuery !== null &&
         mentionFiles.length > 0 &&
         createPortal(
@@ -3058,7 +3079,15 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           document.body,
         )}
 
-      <div data-chat-feedback-slot="above" />
+      {!renderControlsOnly && <div data-chat-feedback-slot="above" />}
+      {renderControlsOnly
+        ? renderControlsOnly(agentControls, controlsUnavailable)
+        : renderComposerInput()}
+    </div>
+  );
+
+  function renderComposerInput() {
+    return (
       <div
         ref={inputSurfaceRef}
         className={cn(
@@ -3256,11 +3285,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         )}
         {providerDisabled && !isStreaming ? (
           <ChatErrorPanel
-            message={
-              noProvidersEnabled
-                ? "No AI provider enabled"
-                : `${providerName} is disabled`
-            }
+            message={providerDisabledMessage}
             guidance={
               <p className="mt-1 text-white/80">
                 Enable an AI provider in Settings to start chatting.
@@ -3612,6 +3637,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           </>
         )}
       </div>
-    </div>
-  );
+    );
+  }
 };

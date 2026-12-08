@@ -439,9 +439,11 @@ export function createReviewerWorkflowFixture({
         step: data.id,
         detail: null,
       });
+      const firstPrompt = `Check my ${label.toLowerCase()} against the paper.`;
       demoChats.push({
         shared_session_id: `demo-chat-${data.id}`,
-        title: "Chat 1",
+        title:
+          firstPrompt.slice(0, 40) + (firstPrompt.length > 40 ? "..." : ""),
         reviewStage: data.id,
         last_modified: Math.floor(new Date(createdAt).getTime() / 1000),
         last_provider: "codex",
@@ -453,7 +455,7 @@ export function createReviewerWorkflowFixture({
               content: [
                 {
                   type: "text",
-                  text: `Check my ${label.toLowerCase()} against the paper.`,
+                  text: firstPrompt,
                 },
               ],
             },
