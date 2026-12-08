@@ -20,10 +20,16 @@ import {
 } from "@/lib/reviewer-agent-runtime";
 import { SHARED_SESSION_SAVED_EVENT } from "@/lib/workspace-events";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { useDocumentStore } from "@/stores/document-store";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
+import { workspaceProjectKey } from "@/lib/agent-workspace";
 import {
   loadReviewWorkflow,
   updateReviewWorkflow,
   registerReviewerWorkflowFlush,
+  registerStageProposalWriter,
+  reviewIdForAgentProject,
+  reviewerStageVersions,
   isTextStage,
   reviewStageStatus,
   type ReviewAction,
@@ -59,6 +65,50 @@ const emptyDraft: StageDraft = {
 
 export const ReviewerStageProposalContext =
   createContext<ReviewStageProposalInput | null>(null);
+
+export function useReviewerStageProposalInput(
+  reviewId?: string,
+): ReviewStageProposalInput | null {
+  const root = useDocumentStore((state) => state.agentProjectRoot);
+  const key =
+    reviewId && root && reviewIdForAgentProject(root) === reviewId
+      ? workspaceProjectKey({ projectRoot: root, projectRole: "reviewer" })
+      : null;
+  const changes = useProposedChangesStore((state) =>
+    key ? state.changesByProject[key] : undefined,
+  );
+  if (!reviewId || !key) return null;
+  const proposals = (changes ?? []).flatMap((change) =>
+    change.workspaceSessionId
+      ? reviewerStageVersions(change).map((version) => ({ ...version, change }))
+      : [],
+  );
+  return {
+    reviewId,
+    proposals,
+    settle: async (step, decision) => {
+      const change = proposals.find(
+        (proposal) => proposal.step === step,
+      )?.change;
+      const store = useProposedChangesStore.getState();
+      if (
+        !change ||
+        store.activeProjectRoot !== key ||
+        workspaceProjectKey(useDocumentStore.getState()) !== key ||
+        !store.changes.includes(change)
+      )
+        return;
+      if (decision === "reject") return store.undoChange(change.id);
+      if (change.conflictContents)
+        store.resolveConflict(
+          change.id,
+          change.newContent,
+          change.workspaceChangeKind === "deleted",
+        );
+      await store.keepChange(change.id);
+    },
+  };
+}
 
 export function useReviewerWorkflow(
   reviewId: string,
@@ -173,7 +223,10 @@ export function useReviewerWorkflow(
       const work = queue.current
         .catch(() => {})
         .then(async () => {
-          const state = current.current;
+          const settlement = action.type === "stageProposalSettled";
+          const state =
+            current.current ??
+            (settlement ? await loadReviewWorkflow(reviewId) : null);
           if (!mounted.current)
             throw new Error("The active review round has changed.");
           if (!state) throw new Error("The review is not loaded.");
@@ -182,7 +235,15 @@ export function useReviewerWorkflow(
               state.revision,
               action,
               reviewId,
-            );
+            ).catch(async (error) => {
+              if (
+                !settlement ||
+                !String(error).includes("The review changed; reload it")
+              )
+                throw error;
+              const latest = await loadReviewWorkflow(reviewId);
+              return updateReviewWorkflow(latest.revision, action, reviewId);
+            });
             if (!mounted.current || next.reviewId !== reviewId)
               throw new Error("The active review round has changed.");
             apply(next);
@@ -204,6 +265,10 @@ export function useReviewerWorkflow(
     },
     [apply, reviewId],
   );
+
+  useLayoutEffect(() => {
+    if (reviewId) return registerStageProposalWriter(reviewId, mutate);
+  }, [mutate, reviewId]);
 
   const flushStage = useCallback(async () => {
     if (stageSave.current) return stageSave.current;
@@ -245,14 +310,16 @@ export function useReviewerWorkflow(
   }, [flush]);
   useEffect(
     () =>
-      registerReviewerWorkflowFlush(async () => {
+      registerReviewerWorkflowFlush(async (reason) => {
+        // Finishing a decision can advance the next draft before that action resolves.
+        if (reason === "preview") return flush();
         try {
           await flushForSwitch();
         } finally {
           closing.current = false;
         }
       }),
-    [flushForSwitch],
+    [flush, flushForSwitch],
   );
   useEffect(() => {
     if (!draft.dirty) return;

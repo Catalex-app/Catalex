@@ -1,4 +1,8 @@
 import { agentRuntimeProject } from "@/lib/agent-runtime-project";
+import {
+  flushReviewerWorkflowWrites,
+  reviewerStagePaths,
+} from "@/lib/reviewer-workflow";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { normalizeDocumentText, encodeDocumentText } from "@/lib/document-text";
 import { invoke } from "@/lib/desktop/core";
@@ -70,13 +74,16 @@ function previewDecisions(entry: ReviewQueueEntry) {
 function reviewChanges(
   preview: AgentWorkspacePreview,
   editedContents?: Record<string, string>,
+  documentEditor = true,
 ) {
   return preview.changes
     .filter(
       (change) =>
+        (!documentEditor && !reviewerStagePaths(change).length) ||
         !preview.conflicts.some(
           (conflict) => conflict.changeId === change.id,
-        ) || !!preview.conflictContents?.[change.id],
+        ) ||
+        !!preview.conflictContents?.[change.id],
     )
     .map((change) => ({
       ...change,
@@ -619,15 +626,6 @@ export const useAgentReviewQueueStore = create<{
           (entry) => workspaceProjectKey(entry.session) === key,
         );
         if (!head || head.phase !== "queued") return;
-        // Stage chats keep draft edits queued until the Reviewer can present them.
-        if (
-          useAgentChatStore
-            .getState()
-            .tabs.some(
-              (tab) => tab.id === head.session.tabId && tab.reviewStage,
-            )
-        )
-          return;
         const { projectRoot } = head.session;
         processing.add(key);
         const id = head.session.sessionId;
@@ -645,10 +643,9 @@ export const useAgentReviewQueueStore = create<{
             return;
           }
           // Flush source buffers before comparing; never save another agent's draft as source.
-          if (
-            agentRuntimeProject(doc).documentEditor &&
-            !doc.agentWorkspaceRoot
-          )
+          const { documentEditor } = agentRuntimeProject(doc);
+          if (!documentEditor) await flushReviewerWorkflowWrites("preview");
+          else if (!doc.agentWorkspaceRoot)
             await doc.saveAllFiles({ requireClean: true });
           const preview = await previewAgentWorkspace(
             projectRoot,
@@ -673,32 +670,46 @@ export const useAgentReviewQueueStore = create<{
               ),
             }));
           } else {
+            const stageChanges = documentEditor
+              ? preview.changes
+              : preview.changes.filter(
+                  (change) => reviewerStagePaths(change).length,
+                );
+            const rejectOnly = !documentEditor && stageChanges.length === 0;
+            const conflicts = documentEditor
+              ? preview.conflicts
+              : preview.conflicts.filter((conflict) =>
+                  stageChanges.some(
+                    (change) => change.id === conflict.changeId,
+                  ),
+                );
             update({
               preview,
               editedContents: undefined,
-              conflicts: preview.conflicts,
-              phase: preview.conflicts.some(
+              conflicts,
+              phase: conflicts.some(
                 (conflict) => !preview.conflictContents?.[conflict.changeId],
               )
                 ? "question"
-                : preview.conflicts.length
+                : conflicts.length
                   ? "review"
-                  : autoApply
+                  : autoApply || rejectOnly
                     ? "applying"
                     : "review",
             });
             if (
-              preview.conflicts.length &&
-              preview.conflicts.every(
+              conflicts.length &&
+              conflicts.every(
                 (conflict) => preview.conflictContents?.[conflict.changeId],
               )
             ) {
               await get().show(id);
-            } else if (!preview.conflicts.length) {
-              if (autoApply) {
+            } else if (!conflicts.length) {
+              if (autoApply || rejectOnly) {
                 if (
-                  head.session.status !== "review" ||
-                  head.session.dirtyBuffers?.length
+                  !rejectOnly &&
+                  (head.session.status !== "review" ||
+                    head.session.dirtyBuffers?.length)
                 ) {
                   update({
                     phase: "question",
@@ -710,6 +721,12 @@ export const useAgentReviewQueueStore = create<{
                     head.session,
                     preview.changes.map((change) => ({
                       ...change,
+                      ...(!documentEditor
+                        ? {
+                            oldContent:
+                              preview.currentContents[change.id] ?? null,
+                          }
+                        : {}),
                       newContent: Object.prototype.hasOwnProperty.call(
                         preview.mergedContents,
                         change.id,
@@ -738,9 +755,13 @@ export const useAgentReviewQueueStore = create<{
         if (!entry || entry.phase !== "review" || !entry.preview) return;
         const { session, preview } = entry;
         if (!sameWorkspaceProject(useDocumentStore.getState(), session)) return;
-        const changes = reviewChanges(preview, entry.editedContents);
         const doc = useDocumentStore.getState();
         const { documentEditor } = agentRuntimeProject(doc);
+        const changes = reviewChanges(
+          preview,
+          entry.editedContents,
+          documentEditor,
+        );
         const keptOpen =
           documentEditor &&
           options?.decidedPaths !== undefined &&
@@ -786,6 +807,14 @@ export const useAgentReviewQueueStore = create<{
             preview.sourceRevision,
             preview.conflictContents,
           );
+        if (
+          !documentEditor &&
+          changes.length &&
+          !changes.some((change) => reviewerStagePaths(change).length)
+        ) {
+          await useProposedChangesStore.getState().settleIfReviewed();
+          return;
+        }
         // The decision that leads here is still finishing. Keep the new review
         // marked as applying until it does: its controls are not offered while
         // a click on them would be ignored, and the editor stays read-only.
@@ -851,7 +880,8 @@ export const useAgentReviewQueueStore = create<{
             const next = { ...review, decisions };
             const pending = review.originalChanges.filter(
               (change) =>
-                !Object.prototype.hasOwnProperty.call(decisions, change.id),
+                !Object.prototype.hasOwnProperty.call(decisions, change.id) &&
+                (documentEditor || reviewerStagePaths(change).length > 0),
             );
             return {
               workspaceReview: next,

@@ -1,4 +1,10 @@
 import { agentRuntimeProject } from "@/lib/agent-runtime-project";
+import {
+  recordStageProposalSettlements,
+  reviewerStagePaths,
+  reviewerStageVersions,
+  type StageProposalSettlement,
+} from "@/lib/reviewer-workflow";
 import type { ProjectRole } from "../../project-role";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { PRODUCT_NAME } from "../../branding";
@@ -68,6 +74,15 @@ interface WorkspaceReview {
   settlementError: string | null;
   sourceRevision?: string;
   isApplying?: boolean;
+}
+
+function visibleWorkspaceChanges(
+  session: AgentWorkspaceSession,
+  changes: ProposedChange[],
+) {
+  return agentRuntimeProject(session).documentEditor
+    ? changes
+    : changes.filter((change) => reviewerStagePaths(change).length);
 }
 
 interface ProposedChangesState {
@@ -346,11 +361,12 @@ async function applyWorkspaceReview(
   const projectKey = workspaceProjectKey(review.session);
   if (!projectKey) return;
   const settlementDecisions: AgentWorkspaceDecision[] =
-    review.originalChanges.flatMap((change) =>
-      review.decisions[change.id]
-        ? [{ changeId: change.id, ...review.decisions[change.id] }]
-        : [],
-    );
+    review.originalChanges.flatMap((change) => {
+      if (!documentEditor && !reviewerStagePaths(change).length)
+        return [{ changeId: change.id, accept: false }];
+      const decision = review.decisions[change.id];
+      return decision ? [{ changeId: change.id, ...decision }] : [];
+    });
   if (!settlementDecisions.length) return;
   const inlineChanges = review.originalChanges.filter(
     (change) =>
@@ -591,9 +607,13 @@ async function applyWorkspaceReview(
           settlementError: String(error),
           isApplying: false,
         };
+        const changes = visibleWorkspaceChanges(
+          review.session,
+          review.originalChanges,
+        );
         const changesByProject = {
           ...current.changesByProject,
-          [projectKey]: review.originalChanges,
+          [projectKey]: changes,
         };
         return {
           changesByProject,
@@ -603,7 +623,7 @@ async function applyWorkspaceReview(
           },
           ...(current.activeProjectRoot === projectKey
             ? {
-                changes: review.originalChanges,
+                changes,
                 workspaceReview: restoredReview,
               }
             : {}),
@@ -650,10 +670,14 @@ async function applyWorkspaceReview(
           settlementError:
             message || "The source changed while the agent was working.",
         };
+        const changes = visibleWorkspaceChanges(
+          review.session,
+          review.originalChanges,
+        );
         return {
           changesByProject: {
             ...current.changesByProject,
-            [projectKey]: review.originalChanges,
+            [projectKey]: changes,
           },
           workspaceReviewsByProject: {
             ...current.workspaceReviewsByProject,
@@ -661,7 +685,7 @@ async function applyWorkspaceReview(
           },
           ...(current.activeProjectRoot === projectKey
             ? {
-                changes: review.originalChanges,
+                changes,
                 workspaceReview: restoredReview,
               }
             : {}),
@@ -687,6 +711,33 @@ async function applyWorkspaceReview(
   }
 
   const postApplyErrors: string[] = [];
+  if (!documentEditor) {
+    const outcomes = review.originalChanges.flatMap(
+      (change): StageProposalSettlement[] => {
+        const decision = review.decisions[change.id];
+        if (!decision) return [];
+        return reviewerStageVersions(change).map(
+          ({ path, step, original, proposed }) => ({
+            type: "stageProposalSettled",
+            step,
+            outcome: decision.accept ? "accepted" : "declined",
+            textChanged:
+              decision.accept &&
+              result.changedPaths.includes(path) &&
+              original !== proposed,
+            previouslyEmpty: !original.trim(),
+          }),
+        );
+      },
+    );
+    await recordStageProposalSettlements(projectRoot, outcomes).catch(
+      (error) => {
+        postApplyErrors.push(
+          `could not update the review workflow: ${String(error)}`,
+        );
+      },
+    );
+  }
   const sourceUpdated = result.changedPaths.length > 0;
   const documentStore = useDocumentStore.getState();
   const remainingPreview = result.remainingPreview;
@@ -756,7 +807,13 @@ async function applyWorkspaceReview(
   }
   const { useAgentChatStore } = await import("./agent-chat-store");
   const chatStore = useAgentChatStore.getState();
-  if (!automatic) {
+  const reviewerDecisions =
+    !documentEditor && !automatic
+      ? visibleWorkspaceChanges(review.session, review.originalChanges).filter(
+          (change) => review.decisions[change.id],
+        )
+      : undefined;
+  if (!automatic && (documentEditor || reviewerDecisions?.length)) {
     await chatStore
       ._recordReviewDecision(review.session.tabId, {
         uuid: `draft-review-${review.session.sessionId}-${Date.now()}`,
@@ -767,22 +824,25 @@ async function applyWorkspaceReview(
             {
               type: "text",
               text: JSON.stringify(
-                review.originalChanges
-                  .filter((change) => review.decisions[change.id])
-                  .map((change) => ({
-                    path: change.filePath,
-                    kind: change.workspaceChangeKind,
-                    decision: review.decisions[change.id]?.accept
-                      ? "accepted"
-                      : "rejected",
-                    ...(review.decisions[change.id]?.accept
-                      ? {}
-                      : {
-                          proposed: change.binary
-                            ? "Non-text proposal rejected; it was not applied."
-                            : change.newContent,
-                        }),
-                  })),
+                (
+                  reviewerDecisions ??
+                  review.originalChanges.filter(
+                    (change) => review.decisions[change.id],
+                  )
+                ).map((change) => ({
+                  path: change.filePath,
+                  kind: change.workspaceChangeKind,
+                  decision: review.decisions[change.id]?.accept
+                    ? "accepted"
+                    : "rejected",
+                  ...(review.decisions[change.id]?.accept
+                    ? {}
+                    : {
+                        proposed: change.binary
+                          ? "Non-text proposal rejected; it was not applied."
+                          : change.newContent,
+                      }),
+                })),
               ),
             },
           ],
@@ -995,7 +1055,7 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           ) {
             decisions = {};
           }
-          const changes = allChanges.filter(
+          const changes = visibleWorkspaceChanges(session, allChanges).filter(
             (change) =>
               !Object.prototype.hasOwnProperty.call(decisions, change.id),
           );
@@ -1167,7 +1227,13 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           await settleWorkspaceDecision(
             id,
             true,
-            change.binary || !documentEditor ? undefined : file?.content,
+            documentEditor
+              ? change.binary
+                ? undefined
+                : file?.content
+              : change.resolvedConflict
+                ? change.newContent
+                : undefined,
             get,
             set,
           );

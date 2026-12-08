@@ -1,6 +1,10 @@
 import { useSettingsStore } from "@/stores/settings-store";
 import { retireAgentDraft } from "@/lib/retire-agent-draft";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { useReviewerStageProposalInput } from "@/hooks/use-reviewer-workflow";
+import { registerReviewerWorkflowFlush } from "@/lib/reviewer-workflow";
 import { invoke } from "@/lib/desktop/core";
 import * as projectFiles from "@/lib/project-files";
 import * as workspaceStorage from "@/lib/workspace-state-storage";
@@ -1272,6 +1276,7 @@ it("isolates pending reviews for both project roles", async () => {
       return {
         ...preview("b"),
         session: reviewer,
+        changes: [stageChange("summary.md")],
       };
     }
   });
@@ -1295,4 +1300,322 @@ it("isolates pending reviews for both project roles", async () => {
   expect(
     useProposedChangesStore.getState().workspaceReviewsByProject["/project"],
   ).toEqual(authorProposal);
+});
+
+function stageChange(filePath: string) {
+  return {
+    ...preview("a").changes[0],
+    id: filePath,
+    filePath,
+    oldFilePath: filePath,
+    newFilePath: filePath,
+    proposalRevision: `revision-${filePath}`,
+    newContent: "Agent wording",
+  };
+}
+
+describe("Reviewer stage drafts", () => {
+  const root = "/reviewer/reviews/round-a/project";
+  const reviewer: AgentWorkspaceSession = {
+    ...session("a"),
+    projectRole: "reviewer",
+    projectRoot: root,
+  };
+  const paper = { ...stageChange("paper.pdf"), binary: true };
+  const summary = stageChange("summary.md");
+  let mounted: Root | undefined;
+  const mountStageFeed = async (id: string) => {
+    const result = {
+      current: null as ReturnType<typeof useReviewerStageProposalInput>,
+    };
+    function Feed({ reviewId }: { reviewId: string }) {
+      result.current = useReviewerStageProposalInput(reviewId);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    mounted = root;
+    const rerender = (reviewId: string) =>
+      act(async () => root.render(createElement(Feed, { reviewId })));
+    await rerender(id);
+    return { result, rerender };
+  };
+  const stagePreview = (
+    changes: AgentWorkspacePreview["changes"],
+    draft = reviewer,
+  ): AgentWorkspacePreview => ({
+    session: draft,
+    sourceRevision: "previewed source",
+    changes,
+    conflicts: [],
+    currentContents: { "summary.md": "Reviewer wording" },
+    mergedContents: { "summary.md": "Merged wording" },
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    useDocumentStore.setState({
+      projectRole: "reviewer",
+      agentProjectRoot: root,
+    });
+    useProposedChangesStore.getState().activateProject(root, "reviewer");
+    useAgentChatStore.setState((state) => ({
+      tabs: state.tabs.map((tab) =>
+        tab.id === reviewer.tabId ? { ...tab, reviewStage: "summary" } : tab,
+      ),
+    }));
+  });
+  afterEach(() => {
+    act(() => mounted?.unmount());
+    mounted = undefined;
+    useDocumentStore.setState({ agentProjectRoot: undefined });
+    vi.unstubAllGlobals();
+  });
+
+  it("feeds two stage proposals from a three-file draft in its own round", async () => {
+    vi.mocked(invoke).mockResolvedValue(
+      stagePreview([summary, paper, stageChange("questions.md")]),
+    );
+    await useAgentReviewQueueStore.getState().enqueue(reviewer);
+    const { result, rerender } = await mountStageFeed("round-a");
+    expect(result.current?.proposals).toMatchObject([
+      {
+        step: "summary",
+        original: "Reviewer wording",
+        proposed: "Merged wording",
+      },
+      { step: "questions", proposed: "Agent wording" },
+    ]);
+    await rerender("round-b");
+    expect(result.current).toBeNull();
+    await rerender("round-a");
+    expect(result.current?.proposals).toHaveLength(2);
+  });
+
+  it.each([
+    "accept",
+    "reject",
+  ] as const)("can %s an overlap with the two-way stage proposal", async (decision) => {
+    const change = { ...summary, sourceChanged: true };
+    const preview = {
+      ...stagePreview([change]),
+      mergedContents: {},
+      conflicts: [
+        {
+          changeId: change.id,
+          filePath: change.filePath,
+          reason: "Overlapping edits",
+        },
+      ],
+      conflictContents: {
+        [change.id]: [
+          {
+            kind: "conflict",
+            ancestor: "old",
+            current: "Reviewer wording",
+            agent: change.newContent!,
+          },
+        ],
+      },
+    };
+    const expectedText =
+      decision === "accept" ? "Agent wording" : "Reviewer wording";
+    let source = "Reviewer wording";
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "preview_agent_workspace") return preview;
+      if (command === "apply_agent_workspace") {
+        const [decision] = args?.decisions as {
+          accept: boolean;
+          content?: string;
+        }[];
+        if (decision.accept) source = decision.content!;
+        return {
+          applied: true,
+          changedPaths: decision.accept ? [change.filePath] : [],
+        };
+      }
+      if (command === "reviewer_workflow_load") return { revision: 2 };
+    });
+    await useAgentReviewQueueStore.getState().enqueue(reviewer);
+    const { result } = await mountStageFeed("round-a");
+    expect(result.current?.proposals).toMatchObject([
+      {
+        step: "summary",
+        proposed: change.newContent,
+        original: "Reviewer wording",
+      },
+    ]);
+    await act(async () => {
+      await result.current!.settle("summary", decision);
+    });
+    expect(source).toBe(expectedText);
+    expect(invoke).toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.objectContaining({
+        expectedSourceRevision: "previewed source",
+        decisions: [
+          decision === "accept"
+            ? {
+                accept: true,
+                content: change.newContent,
+                changeId: change.id,
+                proposalRevision: change.proposalRevision,
+                resolvedConflict: true,
+              }
+            : {
+                accept: false,
+                changeId: change.id,
+                proposalRevision: change.proposalRevision,
+              },
+        ],
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "reviewer_workflow_update",
+      expect.objectContaining({
+        expectedReviewId: "round-a",
+        expectedRevision: 2,
+        action: {
+          type: "stageProposalSettled",
+          step: "summary",
+          outcome: decision === "accept" ? "accepted" : "declined",
+          previouslyEmpty: false,
+          textChanged: decision === "accept",
+        },
+      }),
+    );
+  });
+
+  it.each([
+    "ask",
+    "edit",
+  ] as const)("settles a mixed Reviewer draft in %s mode", async (mode) => {
+    const draft = { ...reviewer, mode };
+    const flush = vi.fn(async () => {});
+    const unregister = registerReviewerWorkflowFlush(flush);
+    try {
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === "preview_agent_workspace") {
+          expect(flush).toHaveBeenCalledWith("preview");
+          return {
+            ...stagePreview([summary, paper], draft),
+            conflicts: [
+              {
+                changeId: paper.id,
+                filePath: paper.filePath,
+                reason: "Binary changed",
+              },
+            ],
+          };
+        }
+        if (command === "apply_agent_workspace")
+          return { applied: true, changedPaths: [summary.filePath] };
+        if (command === "reviewer_workflow_load") return { revision: 2 };
+      });
+      await useAgentReviewQueueStore.getState().enqueue(draft);
+      const proposed = useProposedChangesStore.getState();
+      if (mode === "ask") {
+        expect(proposed.changes.map(({ filePath }) => filePath)).toEqual([
+          summary.filePath,
+        ]);
+        await proposed.keepChange(summary.id);
+      }
+      expect(invoke).toHaveBeenCalledWith(
+        "apply_agent_workspace",
+        expect.objectContaining({
+          decisions: [
+            {
+              accept: true,
+              changeId: summary.id,
+              proposalRevision: summary.proposalRevision,
+              ...(mode === "edit" ? { content: "Merged wording" } : {}),
+            },
+            { accept: false, changeId: paper.id },
+          ],
+        }),
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        "discard_agent_workspace",
+        expect.objectContaining({ sessionId: draft.sessionId }),
+      );
+      expect(useAgentReviewQueueStore.getState().entries).toHaveLength(0);
+      expect(useProposedChangesStore.getState().changes).toHaveLength(0);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("re-previews a stage after typing makes the source revision stale", async () => {
+    useAgentChatStore.setState({ activeTabId: reviewer.tabId });
+    let fresh = stagePreview([summary]);
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "preview_agent_workspace") return fresh;
+      if (command === "git_panel_status") return { repo_found: false };
+      if (command === "review_project_state")
+        return { revision: "clean worktree", gitPending: false };
+      if (command === "apply_agent_workspace")
+        return {
+          applied: false,
+          changedPaths: [],
+          conflicts: [
+            {
+              changeId: summary.id,
+              filePath: summary.filePath,
+              reason:
+                "Source changed since review; review the latest changes again",
+            },
+          ],
+        };
+    });
+    const queue = useAgentReviewQueueStore.getState();
+    await queue.enqueue(reviewer);
+    const { result } = await mountStageFeed("round-a");
+    await act(async () => {
+      await result.current!.settle("summary", "accept");
+    });
+    expect(useAgentReviewQueueStore.getState().entries[0]).toMatchObject({
+      phase: "question",
+      projectChangePending: true,
+    });
+    expect(result.current?.proposals).toHaveLength(0);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "reviewer_workflow_update",
+      expect.anything(),
+    );
+    fresh = {
+      ...fresh,
+      sourceRevision: "new source",
+      currentContents: { [summary.id]: "New typing" },
+      mergedContents: { [summary.id]: "New typing with merged agent wording" },
+    };
+    await act(async () => {
+      await queue.acknowledgeProjectChange(reviewer.sessionId);
+      await queue.answer(reviewer.sessionId, "Check again");
+    });
+    expect(result.current?.proposals).toMatchObject([
+      {
+        original: "New typing",
+        proposed: "New typing with merged agent wording",
+      },
+    ]);
+  });
+
+  it("retires a Reviewer approval draft containing only a non-stage edit", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "preview_agent_workspace") return stagePreview([paper]);
+      if (command === "apply_agent_workspace")
+        return { applied: true, changedPaths: [] };
+    });
+    await useAgentReviewQueueStore.getState().enqueue(reviewer);
+    expect(invoke).toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.objectContaining({
+        decisions: [{ accept: false, changeId: paper.id }],
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "reviewer_workflow_update",
+      expect.anything(),
+    );
+    expect(useAgentReviewQueueStore.getState().entries).toHaveLength(0);
+  });
 });

@@ -1,4 +1,5 @@
 import { invoke } from "@/lib/desktop/core";
+import type { ProposedChange } from "@/stores/proposed-changes-store";
 import {
   REVIEW_GUIDANCE_STAGES,
   type ReviewStep,
@@ -36,6 +37,33 @@ export const isTextStage = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.some(
     (stage) => stage.id === id && stage.kind === "single",
   );
+
+const stageFiles = new Map(
+  REVIEW_STEPS.filter(({ id }) => isTextStage(id)).map(({ id }) => [
+    `${id.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}.md`,
+    id,
+  ]),
+);
+
+export function reviewerStagePaths(change: {
+  filePath: string;
+  oldFilePath?: string | null;
+  newFilePath?: string | null;
+  binary?: boolean;
+}) {
+  const paths = [
+    ...new Set([change.filePath, change.oldFilePath, change.newFilePath]),
+  ].filter((path): path is string => path != null);
+  if (change.binary || paths.some((path) => !stageFiles.has(path))) return [];
+  return paths.map((path) => ({ path, step: stageFiles.get(path)! }));
+}
+
+export function reviewIdForAgentProject(root: string) {
+  return /(?:^|\/)reviews\/([^/]+)\/project\/?$/.exec(
+    root.replace(/\\/g, "/"),
+  )?.[1];
+}
+
 export interface ReviewDimension {
   id: string;
   label: string;
@@ -116,10 +144,19 @@ export interface ReviewWorkflow {
   }[];
   outputs?: { review: string; trace: TraceDisclosure };
 }
+export interface StageProposalSettlement {
+  type: "stageProposalSettled";
+  step: ReviewStep;
+  outcome: "accepted" | "declined";
+  textChanged: boolean;
+  previouslyEmpty: boolean;
+}
+
 export type ReviewAction =
   | { type: "view"; step: ReviewStep }
   | { type: "setStageText"; step: ReviewStep; text: string }
   | { type: "setStageDone"; step: ReviewStep; done: boolean }
+  | StageProposalSettlement
   | { type: "configureAssessment"; dimensions: ReviewDimension[] }
   | { type: "setAssessment"; scores: ReviewScore[] }
   | { type: "setAssessmentDone"; done: boolean };
@@ -128,6 +165,21 @@ export interface ReviewStageProposal {
   step: ReviewStep;
   original: string;
   proposed: string;
+}
+
+export function reviewerStageVersions(change: ProposedChange) {
+  return reviewerStagePaths(change).map(({ path, step }) => ({
+    path,
+    step,
+    original:
+      change.oldFilePath && path !== change.oldFilePath
+        ? ""
+        : change.oldContent,
+    proposed:
+      change.newFilePath && path !== change.newFilePath
+        ? ""
+        : change.newContent,
+  }));
 }
 
 export interface ReviewStageProposalInput {
@@ -212,15 +264,52 @@ export const updateReviewWorkflow = (
     expectedReviewId,
   });
 
+const settlementWriters = new Map<
+  string,
+  (action: StageProposalSettlement) => Promise<unknown>
+>();
+
+export function registerStageProposalWriter(
+  reviewId: string,
+  write: (action: StageProposalSettlement) => Promise<unknown>,
+) {
+  settlementWriters.set(reviewId, write);
+  return () => {
+    if (settlementWriters.get(reviewId) === write)
+      settlementWriters.delete(reviewId);
+  };
+}
+
+export async function recordStageProposalSettlements(
+  root: string,
+  outcomes: StageProposalSettlement[],
+) {
+  if (!outcomes.length) return;
+  const reviewId = reviewIdForAgentProject(root);
+  if (!reviewId) throw new Error("Missing review round for the settled draft.");
+  for (const outcome of outcomes) {
+    const write = settlementWriters.get(reviewId);
+    if (write) await write(outcome);
+    else {
+      const { revision } = await loadReviewWorkflow(reviewId);
+      await updateReviewWorkflow(revision, outcome, reviewId);
+    }
+  }
+}
+
 // The normal project exit gate waits for the mounted review controller too.
 // A failed save rejects exit, keeping the review and its local edits on screen.
-const exitHandlers = new Set<() => Promise<void>>();
-export function registerReviewerWorkflowFlush(flush: () => Promise<void>) {
+const exitHandlers = new Set<(reason?: "preview") => Promise<void>>();
+export function registerReviewerWorkflowFlush(
+  flush: (reason?: "preview") => Promise<void>,
+) {
   exitHandlers.add(flush);
   return () => {
     exitHandlers.delete(flush);
   };
 }
-export async function flushReviewerWorkflowWrites() {
-  for (const flush of exitHandlers) await flush();
+export async function flushReviewerWorkflowWrites(
+  ...args: [reason?: "preview"]
+) {
+  for (const flush of exitHandlers) await flush(...args);
 }

@@ -113,6 +113,7 @@ impl Workflow {
                     first_count += 1;
                     "Reviewer"
                 }
+                Some(event) if event.actor == Speaker::Assistant => "Assistant",
                 None if !has_text => "Not started",
                 _ => "Unknown",
             };

@@ -886,6 +886,102 @@ mod reviewer_workspace {
     }
 
     #[test]
+    fn reviewer_stage_draft_settlement_updates_workflow_revision() {
+        let mut fixture = Fixture::start(Stdio::inherit());
+        fixture.sync();
+        let project = fixture.round.join("project");
+        let paper = fs::read(project.join("paper.pdf")).unwrap();
+        let done = fixture.call("reviewer_workflow_update", json!({
+            "expectedReviewId": fixture.review_id, "expectedRevision": 1,
+            "action": {"type": "setStageDone", "step": "summary", "done": true},
+        }));
+        let draft = fixture.prepare("stage-settlement");
+        let edited = "Accepted wording from the draft.\n";
+        fs::write(candidate(&draft).join("summary.md"), edited).unwrap();
+        fs::write(candidate(&draft).join("paper.pdf"), dummy_pdf("Draft-only paper")).unwrap();
+        fixture.reconcile(&draft);
+        let accepted = fixture.apply(&draft, "summary.md");
+        assert_eq!(accepted["result"]["changedPaths"], json!(["summary.md"]));
+        assert!(accepted["result"]["remainingPreview"].is_null());
+        assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), edited);
+        assert_eq!(fs::read(project.join("paper.pdf")).unwrap(), paper);
+
+        let settled = fixture.call("reviewer_workflow_update", json!({
+            "expectedReviewId": fixture.review_id, "expectedRevision": done["revision"],
+            "action": {"type": "stageProposalSettled", "step": "summary", "outcome": "accepted",
+                "textChanged": true, "previouslyEmpty": false},
+        }));
+        assert_eq!(settled["revision"], 3);
+        assert_eq!(stage(&settled, "summary")["text"], edited);
+        assert_eq!(stage(&settled, "summary")["done"], false);
+        let event = settled["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(event["kind"], "stageProposalSettled");
+        assert_eq!(event["step"], "summary");
+        assert_eq!(event["actor"], "assistant");
+        assert_eq!(event["detail"], json!({"outcome": "accepted"}));
+        let next = fixture.call("reviewer_workflow_update", json!({
+            "expectedReviewId": fixture.review_id, "expectedRevision": settled["revision"],
+            "action": {"type": "setStageText", "step": "summary", "text": "Later typing"},
+        }));
+        assert_eq!(stage(&next, "summary")["text"], "Later typing");
+        fixture.discard(&draft);
+
+        let first = fixture.prepare("first-stage-draft");
+        fs::write(candidate(&first).join("strong-points.md"), "First strength.\n").unwrap();
+        fixture.reconcile(&first);
+        let accepted = fixture.apply(&first, "strong-points.md");
+        assert_eq!(accepted["result"]["changedPaths"], json!(["strong-points.md"]));
+        let first_draft = fixture.call("reviewer_workflow_update", json!({
+            "expectedReviewId": fixture.review_id, "expectedRevision": next["revision"],
+            "action": {"type": "stageProposalSettled", "step": "strongPoints", "outcome": "accepted",
+                "textChanged": true, "previouslyEmpty": true},
+        }));
+        let trace = fixture.call("reviewer_workflow_update", json!({
+            "expectedReviewId": fixture.review_id, "expectedRevision": first_draft["revision"],
+            "action": {"type": "view", "step": "trace"},
+        }));
+        assert_eq!(trace["outputs"]["trace"]["stages"][1]["first"], "Assistant");
+        fixture.discard(&first);
+    }
+
+    #[test]
+    fn reviewer_stage_overlap_accepts_agent_text_or_keeps_reviewer_text() {
+        let mut fixture = Fixture::start(Stdio::inherit());
+        let project = fixture.round.join("project");
+        let mut revision = json!(1);
+        for accept in [false, true] {
+            let draft = fixture.prepare("overlap");
+            let reviewer = if accept { "Second reviewer wording.\n" } else { "Reviewer wording.\n" };
+            let agent = "Agent wording.\n";
+            let edited = fixture.call("reviewer_workflow_update", json!({
+                "expectedReviewId": fixture.review_id, "expectedRevision": revision,
+                "action": {"type": "setStageText", "step": "summary", "text": reviewer},
+            }));
+            revision = edited["revision"].clone();
+            fs::write(candidate(&draft).join("summary.md"), agent).unwrap();
+            fixture.reconcile(&draft);
+            let preview = fixture.call("preview_agent_workspace", json!({"sessionId": draft["sessionId"]}));
+            let change = &preview["changes"][0];
+            assert_eq!(preview["conflicts"][0]["filePath"], "summary.md");
+            let mut decision = json!({
+                "changeId": change["id"], "proposalRevision": change["proposalRevision"], "accept": accept,
+            });
+            if accept {
+                decision["resolvedConflict"] = json!(true);
+                decision["content"] = json!(agent);
+            }
+            let result = fixture.call("apply_agent_workspace", json!({
+                "sessionId": draft["sessionId"], "decisions": [decision],
+                "expectedSourceRevision": preview["sourceRevision"],
+                "expectedProjectRevision": preview["projectRevision"],
+            }));
+            assert_eq!(result["applied"], true);
+            assert_eq!(fs::read_to_string(project.join("summary.md")).unwrap(), if accept { agent } else { reviewer });
+            fixture.discard(&draft);
+        }
+    }
+
+    #[test]
     fn reviewer_workspace_round_trip() {
         let mut fixture = Fixture::start(Stdio::inherit());
         let round = fixture.round.clone();

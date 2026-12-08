@@ -3,6 +3,11 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import type {
+  AgentWorkspaceDecision,
+  AgentWorkspaceMode,
+  AgentWorkspaceSession,
+} from "../src/renderer/lib/agent-workspace";
+import type {
   ReviewAction,
   ReviewWorkflow,
 } from "../src/renderer/lib/reviewer-workflow";
@@ -5357,4 +5362,147 @@ test("Duet stage proposals accept and reject wording in place as the count drops
   await expect(
     page.getByRole("menuitemradio", { name: "In progress" }),
   ).toBeChecked();
+});
+
+async function enqueueStageDraft(page: Page, mode: AgentWorkspaceMode) {
+  await page.evaluate(async (mode) => {
+    const queuePath = "/src/renderer/stores/agent-review-queue-store.ts";
+    const { useAgentReviewQueueStore } = await import(queuePath);
+    const { __TAURI_INTERNALS__: harness } = window as Window & {
+      __TAURI_INTERNALS__: BrowserHarness;
+    };
+    const invoke = harness.invoke;
+    const fixture = window.__reviewerHarness!;
+    const { agentProjectRoot: projectRoot } = (await invoke(
+      "desktop:project:context",
+    )) as {
+      agentProjectRoot: string;
+    };
+    const { reviewId, steps } = fixture.load();
+    const path = "summary.md";
+    const original = steps.find(({ id }) => id === "summary")!.text;
+    const proposed = "This wording came from the agent draft.";
+    const session: AgentWorkspaceSession = {
+      version: 2,
+      sessionId: "composition-stage-draft",
+      projectRoot,
+      projectRole: "reviewer",
+      tabId: "composition-stage-chat",
+      mode,
+      status: "review",
+      createdAt: 1,
+      updatedAt: 1,
+      candidateRoot: `${projectRoot}/../agent-workspaces/fixture/candidate`,
+      warnings: [],
+    };
+    const preview = {
+      session,
+      sourceRevision: "fixture-preview",
+      conflicts: [],
+      changes: [
+        {
+          id: path,
+          filePath: path,
+          kind: "modified",
+          oldFilePath: path,
+          newFilePath: path,
+          oldContent: original,
+          newContent: proposed,
+          sourceAbsolutePath: `${projectRoot}/${path}`,
+          candidateAbsolutePath: `${session.candidateRoot}/${path}`,
+        },
+      ],
+      mergedContents: { [path]: proposed },
+      currentContents: { [path]: original },
+    };
+    let open = true;
+    harness.invoke = async (command, args, options) => {
+      if (command === "preview_agent_workspace") return preview;
+      if (command === "list_agent_workspaces")
+        return open &&
+          (args as { projectRoot: string }).projectRoot === projectRoot
+          ? [session]
+          : [];
+      if (command === "reconcile_agent_workspace") return preview;
+      if (command === "discard_agent_workspace") open = false;
+      if (command === "apply_agent_workspace") {
+        const { decisions } = args as { decisions: AgentWorkspaceDecision[] };
+        const updated = fixture.load();
+        if (updated.reviewId !== reviewId) throw new Error("Wrong round");
+        const accepted = decisions.some(
+          ({ changeId, accept }) => changeId === path && accept,
+        );
+        if (accepted) {
+          updated.steps.find(({ id }) => id === "summary")!.text = proposed;
+          fixture.replace(updated);
+        }
+        return {
+          applied: true,
+          changedPaths: accepted ? [path] : [],
+          conflicts: [],
+        };
+      }
+      return invoke(command, args, options);
+    };
+    await useAgentReviewQueueStore.getState().enqueue(session);
+  }, mode);
+}
+
+test("Duet live stage draft follows its round and saves typing after acceptance", async ({
+  page,
+}, testInfo) => {
+  const view = await setupStageProposalPreview(page, "");
+  await enqueueStageDraft(page, "ask");
+  await expect(view.navigator.getByRole("status")).toHaveText("Review1/1");
+  await expect(view.status).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("waiting.png") });
+
+  const openRound = async (name: string) => {
+    await page
+      .getByRole("button", { name: "Review rounds", exact: true })
+      .click();
+    await page.getByRole("checkbox", { name }).check();
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Manage review rounds" }),
+    ).toBeHidden();
+  };
+  await openRound("Earlier round");
+  await expect(view.row("Free Discussion")).toHaveAttribute(
+    "aria-current",
+    "step",
+  );
+  await expect(view.waitingRows).toHaveCount(0);
+  await openRound("Initial review");
+  await expect(view.accept).toBeVisible();
+  await view.accept.click();
+  await expect(view.editor).toHaveText(
+    "This wording came from the agent draft.",
+  );
+  await expect(view.waitingRows).toHaveCount(0);
+  await expect(view.status).toHaveText("In progress");
+  await page.screenshot({ path: testInfo.outputPath("accepted.png") });
+
+  await view.editor.fill("Typing after acceptance");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__reviewerHarness!.load().steps[0].text),
+    )
+    .toBe("Typing after acceptance");
+});
+
+test("Duet live stage draft refreshes Summary after automatic apply", async ({
+  page,
+}, testInfo) => {
+  const view = await setupStageProposalPreview(page, "");
+  await expect(view.status).toHaveText("Done");
+  await enqueueStageDraft(page, "edit");
+  await expect(view.editor).toHaveText(
+    "This wording came from the agent draft.",
+  );
+  await expect(view.status).toHaveText("In progress");
+  await expect(view.waitingRows).toHaveCount(0);
+  await expect(view.accept).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("automatic.png") });
 });

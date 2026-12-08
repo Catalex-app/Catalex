@@ -71,6 +71,7 @@ impl Step {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Speaker {
     Human,
+    Assistant,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +136,13 @@ pub(crate) struct Workflow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProposalOutcome {
+    Accepted,
+    Declined,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -152,6 +160,12 @@ pub(crate) enum Action {
     SetStageDone {
         step: Step,
         done: bool,
+    },
+    StageProposalSettled {
+        step: Step,
+        outcome: ProposalOutcome,
+        text_changed: bool,
+        previously_empty: bool,
     },
     ConfigureAssessment {
         dimensions: Vec<Dimension>,
@@ -566,6 +580,32 @@ impl Workflow {
                     "stageDoneChanged",
                     Some(step),
                     json!({"done":done}),
+                );
+            }
+            Action::StageProposalSettled {
+                step,
+                outcome,
+                text_changed,
+                previously_empty,
+            } => {
+                // update() already hydrated the stage from the settled file under the lock.
+                let stage = self.step_mut(step)?;
+                if matches!(outcome, ProposalOutcome::Accepted) && text_changed {
+                    stage.done = false;
+                    if previously_empty
+                        && stage.has_text()
+                        && !self.events.iter().any(|event| {
+                            event.step == Some(step) && event.kind == "stageFirstDraft"
+                        })
+                    {
+                        self.event(Speaker::Assistant, "stageFirstDraft", Some(step), Value::Null);
+                    }
+                }
+                self.event(
+                    Speaker::Assistant,
+                    "stageProposalSettled",
+                    Some(step),
+                    json!({"outcome": outcome}),
                 );
             }
             Action::ConfigureAssessment { dimensions } => {

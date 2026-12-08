@@ -653,7 +653,7 @@ export function ReviewerWorkflowPanel({
         composerContext={composerContext}
       />
     )
-  ) : locked && step ? (
+  ) : locked && step && !proposal ? (
     <WorkspacePanel
       expansion={expansion}
       className={card}
@@ -688,7 +688,7 @@ export function ReviewerWorkflowPanel({
             ? {
                 id: `${workflow.reviewId}:${proposal.step}`,
                 filename: `${proposal.step.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}.md`,
-                original: documentText,
+                original: proposal.original,
                 proposed: proposal.proposed,
                 disabled: busy,
                 onAccept: () =>

@@ -174,9 +174,11 @@ function fixtureTrace(
         first:
           first?.actor === "human"
             ? "Reviewer"
-            : first || text
-              ? "Unknown"
-              : "Not started",
+            : first?.actor === "assistant"
+              ? "Assistant"
+              : text
+                ? "Unknown"
+                : "Not started",
       },
     ];
   });
@@ -393,11 +395,16 @@ export function createReviewerWorkflowFixture({
     localStorage.setItem(storageKey, JSON.stringify(state));
     return clone();
   };
-  const event = (kind: string, detail: unknown, step = state.viewingStep) => {
+  const event = (
+    kind: string,
+    detail: unknown,
+    step = state.viewingStep,
+    actor = "human",
+  ) => {
     state.events.push({
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
-      actor: "human",
+      actor,
       kind,
       step,
       detail,
@@ -441,6 +448,29 @@ export function createReviewerWorkflowFixture({
         if (!stage.text.trim()) throw new Error("Enter some text first");
         stage.done = action.done;
         event("stageDoneChanged", { done: action.done }, stage.id);
+        break;
+      }
+      case "stageProposalSettled": {
+        const stage = state.steps.find(({ id }) => id === action.step);
+        if (!stage) throw new Error("This step does not accept text");
+        if (action.outcome === "accepted" && action.textChanged) {
+          stage.done = false;
+          if (
+            action.previouslyEmpty &&
+            stage.text.trim() &&
+            !state.events.some(
+              ({ kind, step }) =>
+                kind === "stageFirstDraft" && step === stage.id,
+            )
+          )
+            event("stageFirstDraft", null, stage.id, "assistant");
+        }
+        event(
+          "stageProposalSettled",
+          { outcome: action.outcome },
+          stage.id,
+          "assistant",
+        );
         break;
       }
       case "configureAssessment": {

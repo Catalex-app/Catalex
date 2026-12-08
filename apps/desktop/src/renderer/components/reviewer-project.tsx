@@ -51,6 +51,7 @@ import type {
   ReviewerPanelSnapshot,
 } from "@/lib/panel-window-runtime";
 import {
+  useContext,
   useEffect,
   useCallback,
   useLayoutEffect,
@@ -107,6 +108,8 @@ import {
   type CommentPathChange,
 } from "@/components/workspace/editor/comment-paths";
 import {
+  ReviewerStageProposalContext,
+  useReviewerStageProposalInput,
   useReviewerWorkflow,
   type ReviewerWorkflowController,
 } from "@/hooks/use-reviewer-workflow";
@@ -356,6 +359,8 @@ export function ReviewerProjectScreen({
   }, [handleOutlinePosition]);
   const projectId = context?.project.id;
   const reviewId = context?.project.review.id;
+  const fixtureProposals = useContext(ReviewerStageProposalContext);
+  const stageProposals = useReviewerStageProposalInput(reviewId);
   const sourceRoot = context?.projectRoot;
   const {
     conflictPaths,
@@ -1837,26 +1842,30 @@ export function ReviewerProjectScreen({
         onClose={() => setFilesDialogOpen(false)}
       />
       {renderWorkspace()}
-      <ReviewerRound
-        key={reviewId}
-        reviewId={reviewId ?? ""}
-        mainPdf={reviewPaths[0]}
-        revealPaper={revealPaper}
-        publishController={publishController}
-        cardsTarget={cardsTarget}
-        headerTarget={headerTarget}
-        navigationTarget={navigationTarget}
-        switching={switchingRound}
-        chatDisplay={{
-          mode: drawerMode,
-          height: drawerHeight,
-          onChange: changeChatDisplay,
-        }}
-        chatHidden={freeform}
-        drawerMotion={drawerPhase}
-        expansion={panelExpansion("reviewer-review", "Review")}
-        setup={discussion}
-      />
+      <ReviewerStageProposalContext.Provider
+        value={fixtureProposals ?? stageProposals}
+      >
+        <ReviewerRound
+          key={reviewId}
+          reviewId={reviewId ?? ""}
+          mainPdf={reviewPaths[0]}
+          revealPaper={revealPaper}
+          publishController={publishController}
+          cardsTarget={cardsTarget}
+          headerTarget={headerTarget}
+          navigationTarget={navigationTarget}
+          switching={switchingRound}
+          chatDisplay={{
+            mode: drawerMode,
+            height: drawerHeight,
+            onChange: changeChatDisplay,
+          }}
+          chatHidden={freeform}
+          drawerMotion={drawerPhase}
+          expansion={panelExpansion("reviewer-review", "Review")}
+          setup={discussion}
+        />
+      </ReviewerStageProposalContext.Provider>
     </ReferenceLinks>
   );
 }
