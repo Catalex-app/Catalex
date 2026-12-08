@@ -273,7 +273,7 @@ export function ensureDesktopBrowserMocks() {
     }
     if (cmd === "agent_app_instructions")
       return args?.role === "reviewer"
-        ? `Reviewer assistant\n\nDemo Reviewer app instructions for ${String(args.provider)}.\n\nDemo stage guidance and reply format.`
+        ? `Demo Reviewer app instructions for ${String(args.provider)}.`
         : `Demo app instructions for ${String(args?.provider)}.\nThe desktop app shows the text each provider gets.`;
     if (cmd === "check_codex_status" || cmd === "check_claude_status") {
       return {

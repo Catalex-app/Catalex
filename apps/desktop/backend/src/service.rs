@@ -992,13 +992,6 @@ async fn dispatch(
             result(project_storage::project_session_storage(&service, &argument::<String>(&args, "projectRoot")?)
                 .map(|(id, sessions)| json!({"projectId": id, "sessionsDir": sessions})))
         }),
-        "reviewer_agent_start" => {
-            result(reviewer_agent::start(window, serde_json::from_value(args)
-                .map_err(|e| json!(e.to_string()))?).await)
-        },
-        "reviewer_agent_cancel" => {
-            result(reviewer_agent::cancel(window, argument(&args, "requestId")?))
-        },
         "reviewer_agent_sync_papers" => tokio::task::block_in_place(|| {
             let source: std::path::PathBuf = argument(&args, "projectRoot")?;
             let papers: Vec<reviewer_agent::PaperFile> = argument(&args, "paperFiles")?;
@@ -1114,14 +1107,12 @@ pub async fn run() -> Result<(), String> {
                 let action = serde_json::from_value(request.args["action"].clone())
                     .map_err(|error| error.to_string())?;
                 reviewer_project::validate_round_switch(old, &action)?;
-                old.reviewer_agent.pause_for_switch(&request.window_id);
                 // The request loop pauses during the drain. Existing project tasks
                 // and the watcher are outside this round's request set.
                 if let Some(mut requests) = round_requests.remove(&request.window_id) {
                     let drain = async { while requests.join_next().await.is_some() {} };
                     if tokio::time::timeout(std::time::Duration::from_secs(5), drain).await.is_err() {
                         requests.abort_all();
-                        old.reviewer_agent.resume_after_failed_switch();
                         return Err("Timed out stopping the outgoing review round".into());
                     }
                 }
@@ -1131,10 +1122,7 @@ pub async fn run() -> Result<(), String> {
                         reviewer_services.insert(request.window_id, next);
                         Ok(scope)
                     }
-                    Err(error) => {
-                        old.reviewer_agent.resume_after_failed_switch();
-                        Err(error)
-                    }
+                    Err(error) => Err(error),
                 }
             }.await;
             let message = match switched {
@@ -1274,7 +1262,7 @@ pub async fn run() -> Result<(), String> {
                 continue;
             }
         }
-        if request.command.starts_with("reviewer_agent_") {
+        if request.command == "reviewer_agent_sync_papers" {
             let Some(root) = reviewer_sources.get(&request.window_id) else {
                 write_message(&json!({"id": request.id, "error": "Missing host-registered reviewer source"}))?;
                 continue;

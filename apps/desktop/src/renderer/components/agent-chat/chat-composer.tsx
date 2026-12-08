@@ -2,11 +2,7 @@ import {
   agentProjectRoot,
   agentRuntimeProject,
 } from "@/lib/agent-runtime-project";
-import {
-  ChatPromptShelf,
-  ControlledChatComposer,
-  type ControlledChatComposerProps,
-} from "./chat-composer-input";
+import { ChatPromptShelf } from "./chat-composer-input";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
@@ -456,16 +452,7 @@ export interface AuthorChatComposerProps {
   acceptPendingAttachments?: boolean;
   composerContext?: AgentComposerContext;
 }
-export function ChatComposer(
-  props: AuthorChatComposerProps | { controller: ControlledChatComposerProps },
-) {
-  return "controller" in props ? (
-    <ControlledChatComposer {...props.controller} />
-  ) : (
-    <AuthorChatComposer {...props} />
-  );
-}
-const AuthorChatComposer: FC<AuthorChatComposerProps> = ({
+export const ChatComposer: FC<AuthorChatComposerProps> = ({
   isOpen,
   isExpanded,
   acceptPendingAttachments = true,

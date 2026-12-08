@@ -8,6 +8,20 @@ import type {
 } from "../src/renderer/lib/reviewer-workflow";
 
 const reviewerModeLabels = { Guided: "Duet", Freeform: "Artisan" };
+const stageDrawer = (page: Page) => page.locator("[data-chat-drawer-panel]");
+const stageComposer = (page: Page) =>
+  stageDrawer(page).locator("textarea[data-chat-composer-input]");
+const stageReply =
+  "The point is clear. Consider making the reasoning more specific.";
+const summaryDraft =
+  "The paper evaluates a document analysis method across several datasets.";
+
+async function showStagePrompts(drawer: Locator) {
+  await expect(drawer).toBeVisible();
+  const show = drawer.getByRole("button", { name: /^Show prompt(s| cards)$/ });
+  if (await show.isVisible()) await show.click();
+}
+
 const freeDiscussion = (page: Page) =>
   page.locator('[data-review-step="freeDiscussion"]');
 const freeDiscussionInput = (page: Page) =>
@@ -84,7 +98,11 @@ for (const theme of ["light", "dark"]) {
     await expect(badge).toHaveAttribute("data-selection-pinned", "true");
     await expect
       .poll(() =>
-        page.evaluate(() => window.__reviewerRoundHarness!.savedChats()[0]),
+        page.evaluate(() =>
+          window
+            .__reviewerRoundHarness!.savedChats()
+            .find(({ reviewStage }) => reviewStage === "freeDiscussion"),
+        ),
       )
       .toMatchObject({
         title: "Chat 1",
@@ -105,16 +123,6 @@ for (const theme of ["light", "dark"]) {
     expect(request.prompt).toContain("PDF page: 1");
     expect(request.prompt).toContain("Your abstract here.");
     expect(request.prompt).toContain(explanation);
-    expect(
-      await page.evaluate(() =>
-        window
-          .__reviewerHarness!.load()
-          .events.some(
-            ({ kind, step }) =>
-              kind === "agentExchange" && step === "freeDiscussion",
-          ),
-      ),
-    ).toBe(false);
     const evidencePath = process.env.CATALEX_485_3B_SCREENSHOT;
     await badge.getByRole("button", { name: "Remove context" }).click();
     if (evidencePath) {
@@ -284,9 +292,7 @@ test("Guided Mini shows a live paper selection", async ({ page }) => {
     .click();
   const drawer = page.locator('[data-chat-drawer-panel="true"]');
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
-  await expect(
-    drawer.getByRole("textbox", { name: "Review message" }),
-  ).toBeEditable();
+  await expect(stageComposer(page)).toBeEditable();
   await selectReviewerPdfExcerpt(page);
   await expect(
     drawer.getByRole("button", {
@@ -377,64 +383,36 @@ test("Free Discussion previews paper badges and removes only the matching select
   await expect(input).toHaveAttribute("placeholder", /^Write with /);
 });
 
-test("Guided previews review badges and clears the source selection on removal", async ({
+test("Guided previews a pinned paper badge and clears its matching selection", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript(() => localStorage.setItem("theme", "light"));
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  await page
-    .getByRole("navigation", { name: "Review steps" })
-    .getByRole("button", { name: /^Strong Points/ })
-    .click();
-
-  const editor = page.getByRole("textbox", {
-    name: "Review point",
-    exact: true,
-  });
-  const drawer = page.locator("[data-chat-drawer-panel]");
-  const input = drawer.getByRole("textbox", { name: "Review message" });
-  const excerpt = "The writing is clear";
-  const from = 2;
-  const to = from + excerpt.length;
+  const drawer = stageDrawer(page);
+  const input = stageComposer(page);
   const badge = drawer.getByRole("button", {
-    name: `Show selection @Strong Points:1:${from + 1}-1:${to + 1}`,
-    exact: true,
+    name: /Show selection PDF.*paper\.pdf/,
   });
-  const preview = editor.locator(".cm-selectionChipPreview");
-  await expect(input).toHaveAttribute("placeholder", "Message the assistant…");
-  await selectReviewRange(editor, from, to);
+  const preview = page.locator("[data-pdf-reference-highlight]");
+  await expect(input).toHaveAttribute("placeholder", /^Write with /);
+  await selectReviewerPdfExcerpt(page);
   await expect(input).toHaveAttribute(
     "placeholder",
     "Ask about this selection…",
   );
   await badge.getByRole("button", { name: "Pin selection" }).click();
   await expect(badge).toHaveAttribute("data-selection-pinned", "true");
-  await selectReviewRange(editor, to, to);
-  await expect
-    .poll(() => editor.evaluate(() => window.getSelection()?.toString()))
-    .toBe("");
-  await expect(input).toHaveAttribute(
-    "placeholder",
-    "Ask about this selection…",
-  );
   await badge.hover();
-  await expect(preview).toHaveText(excerpt);
-  await captureBadgePreview(page, "review-badge-preview");
+  await expect(preview).toBeInViewport();
+  await captureBadgePreview(page, "stage-paper-badge-preview");
   await page.mouse.move(5, 5);
   await expect(preview).toHaveCount(0);
-
-  // Reselecting the pinned range makes it the source selection again.
-  await selectReviewRange(editor, from, to);
-  const selected = () =>
-    editor.evaluate(() => window.getSelection()?.toString());
-  await expect.poll(selected).toBe(excerpt);
-  await badge
-    .getByRole("button", { name: "Remove context" })
-    .evaluate((button: HTMLButtonElement) => button.click());
+  await badge.getByRole("button", { name: "Remove context" }).click();
   await expect(badge).toHaveCount(0);
-  await expect.poll(selected).toBe("");
-  await expect(input).toHaveAttribute("placeholder", "Message the assistant…");
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString()))
+    .toBe("");
+  await expect(input).toHaveAttribute("placeholder", /^Write with /);
 });
 
 test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet", async ({
@@ -503,9 +481,7 @@ test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet"
     .click();
   const expectAnnotationsOnly = async () => {
     await expect(input).toHaveCount(0);
-    await expect(
-      page.getByRole("textbox", { name: "Review message" }),
-    ).toHaveCount(0);
+    await expect(stageComposer(page)).toHaveCount(0);
     await selectReviewerPdfExcerpt(page);
     await expect(comment).toBeVisible();
     await expect(sendSelection(page)).toHaveCount(0);
@@ -1163,19 +1139,6 @@ async function captureSingleStage(page: Page, theme: string, state: string) {
   });
 }
 
-async function captureGuidedContext(page: Page, theme: string, state: string) {
-  await page.mouse.move(5, 5);
-  await page.screenshot({
-    path: fileURLToPath(
-      new URL(
-        `../../../output/playwright/478/${theme}-${state}.png`,
-        import.meta.url,
-      ),
-    ),
-    animations: "disabled",
-  });
-}
-
 async function addReviewedPdf(page: Page, file: string) {
   await page.getByRole("combobox", { name: "Viewed file" }).click();
   await page.getByRole("option", { name: "Configure files" }).click();
@@ -1337,7 +1300,9 @@ for (const theme of ["light", "dark"]) {
       await nextSection.click();
       await expect(title).toHaveText(stage);
       await expect(row(stage)).toHaveAttribute("aria-current", "step");
-      expect((await title.boundingBox())!.x).toBeCloseTo(titleStart, 0);
+      await expect
+        .poll(async () => (await title.boundingBox())?.x ?? Number.NaN)
+        .toBeCloseTo(titleStart, 0);
     }
     await expect(nextSection).toBeDisabled();
     for (const stage of stages.slice(0, -1).reverse()) {
@@ -1393,66 +1358,46 @@ function worker518Image(theme: string, name: string) {
   );
 }
 
-test("Guided nano waits for a pause in a new draft", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.goto("/?debug=reviewer-workspace&demo=all");
-  const stages = page.getByRole("navigation", { name: "Review steps" });
+test("Guided draft prompts follow the current stage text", async ({ page }) => {
+  await page.goto("/?debug=reviewer-workspace");
   const stage = (name: string) =>
-    stages.getByRole("button", { name, exact: true });
-  const title = page.locator("[data-review-stage-title]");
+    page
+      .getByRole("navigation", { name: "Review steps" })
+      .getByRole("button", { name, exact: true });
   const editor = page.getByRole("textbox", { name: "Review point" });
-  const nano = page.locator('[data-chat-drawer-mode="nano"]');
-  const prompt = nano.getByRole("button", { name: "Check my draft" });
+  const drawer = stageDrawer(page);
+  await expect(drawer).toBeVisible();
+  await selectDrawerSize(drawer, "Half");
+  await showStagePrompts(drawer);
+  const check = drawer.getByRole("button", { name: "Check my draft" });
+  const rewrite = drawer.getByRole("button", { name: "Suggest wording" });
+  for (const prompt of [check, rewrite]) {
+    await expect(prompt).toBeDisabled();
+    await expect(prompt).toContainText("Write your summary first");
+  }
+  await editor.fill(summaryDraft);
+  await expect(check).toBeEnabled();
+  await expect(rewrite).toBeEnabled();
+
+  const other = "Other (Optional)";
   const draft = "The appendix clarifies the evaluation.";
-
-  await stage("Other (Optional)").click();
-  await expect(title).toHaveText("Other (Optional)");
-  await expect(editor).toBeEditable();
-  await expect(nano).toHaveCount(0);
-  await page.clock.install();
-  await page.clock.pauseAt(new Date(Date.now() + 100));
-
-  await editor.fill("The appendix");
-  await expect(nano).toHaveCount(0);
-  await page.clock.runFor(400);
+  await stage(other).click();
+  await showStagePrompts(drawer);
+  await expect(check).toBeDisabled();
+  await expect(check).toContainText("Write your text first");
   await editor.fill(draft);
-  await page.clock.runFor(400);
-  await expect(nano).toHaveCount(0);
-  await page.clock.runFor(400);
-  await expect(nano).toBeVisible();
-  await expect(nano).toHaveCSS("animation-name", "drawer-rise-reveal");
-  await expect(prompt).toBeEnabled();
-  const height = await nano.evaluate((element) => element.offsetHeight);
-
-  await editor.fill("");
-  await expect(nano).toHaveCSS("animation-name", "workspace-drawer-tv-off");
-  // The card keeps its content while it squeezes, or the exit is invisible.
-  expect(await nano.evaluate((element) => element.offsetHeight)).toBe(height);
-  await expect(prompt).toBeVisible();
-  await page.clock.runFor(220);
-  await expect(nano).toHaveCount(0);
-
-  await editor.fill(draft);
+  await expect(check).toBeEnabled();
   await stage("Summary").click();
-  await expect(title).toHaveText("Summary");
-  await stage("Other (Optional)").click();
-  await expect(title).toHaveText("Other (Optional)");
+  await stage(other).click();
+  await showStagePrompts(drawer);
   await expect(editor).toHaveText(draft);
-  await expect(nano).toBeVisible();
-  await expect(nano).toHaveCSS("animation-name", "none");
-  await expect(prompt).toBeEnabled();
-
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(check).toBeEnabled();
   await editor.fill("");
-  await expect(nano).toHaveCount(0);
-  await editor.fill(draft);
-  await expect(nano).toHaveCount(0);
-  await page.clock.runFor(800);
-  await expect(nano).toBeVisible();
-  await expect(nano).toHaveCSS("animation-name", "none");
+  await expect(check).toBeDisabled();
+  await expect(rewrite).toBeDisabled();
 });
 
-test("Guided writing expansion fades the mounted nano and Half drawer", async ({
+test("Guided writing expansion fades the mounted Mini and Half drawer", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1538,7 +1483,8 @@ test("Guided writing expansion fades the mounted nano and Half drawer", async ({
 
   const point = "The paper evaluates its method across several datasets.";
   await editor.fill(point);
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
+  await showStagePrompts(drawer);
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
   await expect(drawer).toHaveCSS("animation-name", "none");
   const originalPrompt = await prompt.elementHandle();
   await toggleWritingPanel(true);
@@ -1549,7 +1495,7 @@ test("Guided writing expansion fades the mounted nano and Half drawer", async ({
   await expect(editor).toHaveText(point);
   await expect(prompt).toBeEnabled();
   await editor.fill("");
-  await expect(drawer).toHaveCount(0);
+  await expect(prompt).toBeDisabled();
 
   await editor.fill(point);
   await prompt.click();
@@ -1584,61 +1530,38 @@ test("Guided writing expansion fades the mounted nano and Half drawer", async ({
   await shot("03-restored");
 });
 
-test("Guided nano sends only the full draft and preserves selections for chat", async ({
+test("Guided passes stage guidance once and sends the preset as an ordinary message", async ({
   page,
 }) => {
   await page.goto("/?debug=reviewer-workspace");
   const editor = page.getByRole("textbox", { name: "Review point" });
-  const nano = page.locator('[data-chat-drawer-mode="nano"]');
-  const prompt = nano.getByRole("button", { name: "Check my draft" });
-  await editor.fill("The paper assesses document analysis across datasets.");
-  await expect(prompt).toBeEnabled();
-  const nanoHeight = () => nano.evaluate((element) => element.offsetHeight);
-  const height = await nanoHeight();
-  const expectBareNano = async () => {
-    await expect(nano.locator("[data-context-row-shell]")).toHaveCount(0);
-    expect(await nanoHeight()).toBe(height);
-  };
+  await editor.fill(summaryDraft);
+  const drawer = stageDrawer(page);
+  await showStagePrompts(drawer);
+  await drawer.getByRole("button", { name: "Check my draft" }).click();
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+  await expect(drawer.getByText(stageReply)).toBeVisible();
+  await expect(stageComposer(page)).toBeEditable();
+  await stageComposer(page).fill("Can you explain this in more detail?");
+  await stageComposer(page).press("Enter");
 
-  await page.getByTestId("pdf-scroll-container").focus();
-  await selectReviewerPdfExcerpt(page);
-  await expectBareNano();
-  const toolbar = page.locator("[data-selection-toolbar]");
-  await expect(
-    toolbar.getByRole("button", { name: "Comment", exact: true }),
-  ).toBeVisible();
-  await expect(
-    toolbar.getByRole("button", { name: "Send to chat" }),
-  ).toHaveCount(0);
-  await selectReviewRange(editor, 0, "The paper".length);
-  await expectBareNano();
-
-  await prompt.click();
-  await expect(
-    page.getByRole("textbox", { name: "Review message" }),
-  ).toBeEnabled();
-  const exchange = await page.evaluate(() =>
-    window
-      .__reviewerHarness!.inspect()
-      .workflow.events.findLast((event) => event.kind === "agentExchange"),
-  );
-  expect(exchange?.detail).toMatchObject({
-    contexts: [{ kind: "reviewText", label: "@Summary", file: "summary" }],
-  });
-  const composer = page.locator("[data-chat-composer-surface]");
-  await expect(
-    composer.getByRole("button", { name: /^Show selection @Summary:/ }),
-  ).toBeVisible();
-  await expect(
-    composer.getByRole("button", { name: /Show selection PDF.*paper\.pdf/ }),
-  ).toHaveAttribute("data-selection-pinned", "false");
+  const requests = () =>
+    page.evaluate(() => window.__reviewerRoundHarness!.runtimeRequests());
+  await expect.poll(async () => (await requests()).length).toBe(2);
+  const [first, second] = await requests();
+  expect(first.reviewStage).toBe("summary");
+  expect(first.prompt).toContain("Use the reviewer’s instructions.");
+  expect(first.prompt).toContain("summary.md");
+  expect(first.prompt).not.toContain(summaryDraft);
+  expect(second.reviewStage).toBe("summary");
+  expect(second.prompt).not.toContain("[Reviewer]");
+  expect(second.prompt).toContain("Can you explain this in more detail?");
 });
 
 for (const theme of ["light", "dark"]) {
-  test(`Guided nano hands off to Half and keeps Files in Freeform in ${theme}`, async ({
+  test(`Guided Mini opens Half and keeps Files in Freeform in ${theme}`, async ({
     page,
   }) => {
-    await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
       (theme) => localStorage.setItem("theme", theme),
@@ -1646,146 +1569,39 @@ for (const theme of ["light", "dark"]) {
     );
     await page.goto("/?debug=reviewer-workspace");
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
-    const drawer = page.locator("[data-chat-drawer-panel]");
-    const chrome = drawer.locator("[data-drawer-chrome]");
-    const model = drawer.getByRole("button", { name: "Model settings" });
-    const prompt = drawer.getByRole("button", { name: "Check my draft" });
-    const promptGroup = drawer.getByRole("group", {
-      name: "Suggested prompts",
-    });
-    const promptSurface = () =>
-      promptGroup.evaluate((node) => {
-        const style = getComputedStyle(node);
-        return {
-          background: style.backgroundColor,
-          border: style.borderTop,
-          radius: style.borderRadius,
-          height: style.height,
-        };
-      });
-    const history = drawer.getByRole("button", { name: "Session history" });
-    const newChat = drawer.getByRole("button", { name: "New chat" });
-    const capture = (name: string) =>
-      page.screenshot({
-        path: fileURLToPath(
-          new URL(
-            `../../../output/worker-reports/518-b/${theme}-${name}.png`,
-            import.meta.url,
-          ),
-        ),
-        animations: "disabled",
-      });
-    await expect(
-      page.getByTestId("pdf-scroll-container").locator("canvas").first(),
-    ).toBeVisible();
-    await expect(drawer).toHaveCount(0);
-    await capture("nano-empty");
+    const drawer = stageDrawer(page);
+    const message = stageComposer(page);
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+    await expect(message).toBeEditable();
     await page
       .getByRole("textbox", { name: "Review point" })
-      .fill(
-        "The paper evaluates a document analysis method across several datasets.",
-      );
-    await expect(prompt).toHaveAttribute("data-variant", "ghost");
-    await expect(promptGroup).not.toHaveCSS(
-      "background-color",
-      "rgba(0, 0, 0, 0)",
-    );
-    await expect(promptGroup).toHaveCSS("border-top-width", "1px");
-    await expect(promptGroup).toHaveCSS("box-shadow", "none");
-    const nanoSurface = await promptSurface();
-    for (const [size, width, height] of [
-      ["wide", 1440, 900],
-      ["narrow", 800, 660],
-    ] as const) {
-      await page.setViewportSize({ width, height });
-      await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-      await expect(history).toHaveCount(0);
-      await expect(newChat).toHaveCount(0);
-      await expect(model).toBeVisible();
-      await expect(prompt).toBeEnabled();
-      await expect(drawer.getByRole("button")).toHaveCount(2);
-      await expect(drawer.locator("[data-prompt-divider]")).toHaveCount(0);
-      await expect(prompt.locator("svg.lucide-message-circle")).toBeVisible();
-      await expect(prompt.getByText("Check my draft")).toBeInViewport();
-      if (size === "narrow")
-        expect((await drawer.boundingBox())!.width).toBeLessThan(280);
-      await capture(`nano-${size}`);
+      .fill(summaryDraft);
+    for (const viewport of [
+      { width: 800, height: 660 },
+      { width: 1440, height: 900 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await expect(message).toBeEditable();
+      await expect(
+        drawer.getByRole("button", { name: "Model settings" }),
+      ).toBeVisible();
     }
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await expect(chrome).toHaveCSS("opacity", "0");
-    const nanoHeight = (await drawer.boundingBox())!.height;
-    const motion = await drawer.evaluateHandle(async (panel) => {
-      const row = panel.querySelector("[data-mini-chat-bar]")!;
-      const header = panel.querySelector("[data-drawer-chrome]")!;
-      const overlay = row.parentElement!.parentElement!;
-      const firstTransition = new Promise<void>((resolve) =>
-        header.addEventListener("transitionrun", () => resolve(), {
-          once: true,
-        }),
-      );
-      row
-        .querySelector<HTMLButtonElement>(
-          'button[aria-label="Check my draft"]',
-        )!
-        .click();
-      await firstTransition;
-      const animations = [panel, header, overlay].flatMap((node) =>
-        node.getAnimations(),
-      );
-      animations.forEach((animation) => animation.pause());
-      return { animations, row };
-    });
-    const seek = (time: number) =>
-      motion.evaluate(({ animations }, time) => {
-        animations.forEach((animation) => {
-          animation.currentTime = time;
-        });
-      }, time);
+    await drawer.getByRole("button", { name: "Toggle drawer" }).click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
-    await expect(history).toBeVisible();
-    await expect(newChat).toBeVisible();
-    expect(await motion.evaluate(({ row }) => row.isConnected)).toBe(true);
-    await seek(0);
-    await expect(chrome).toHaveCSS("opacity", "0");
-    expect((await drawer.boundingBox())!.height).toBeCloseTo(nanoHeight, 0);
-    await seek(75);
-    const opacity = Number(
-      await chrome.evaluate((node) => getComputedStyle(node).opacity),
-    );
-    expect(opacity).toBeGreaterThan(0);
-    expect(opacity).toBeLessThan(1);
-    await motion.evaluate(({ animations }) =>
-      animations.forEach((animation) => animation.finish()),
-    );
-    await expect(chrome).toHaveCSS("opacity", "1");
-
     await expect(
-      drawer.getByText("The point is clear.", { exact: false }),
+      drawer.getByRole("button", { name: "Session history" }),
     ).toBeVisible();
-    const openPrompts = drawer.getByRole("button", {
-      name: "Show prompt cards",
-    });
-    if (await openPrompts.isVisible()) await openPrompts.click();
-    const chatPrompts = drawer
-      .locator("[data-prompt-scroll]")
-      .getByRole("button");
-    await expect(chatPrompts).toHaveCount(2);
-    await expect(chatPrompts.nth(0)).toHaveAccessibleName("Check my draft");
-    await expect(chatPrompts.nth(1)).toHaveAccessibleName("Suggest wording");
-    await expect(chatPrompts.nth(0)).toContainText(
-      "Checks your text against the paper.",
-    );
-    await expect(chatPrompts.nth(1)).toContainText(
-      "Proposes wording that keeps your position and voice.",
-    );
-    await page.mouse.move(5, 5);
-    await capture("chat-prompt-row");
+    await expect(
+      drawer.getByRole("button", { name: "New chat" }),
+    ).toBeVisible();
+    await showStagePrompts(drawer);
+    await expect(
+      drawer.getByRole("button", { name: "Check my draft" }),
+    ).toContainText("Checks your text against the paper.");
+    await expect(
+      drawer.getByRole("button", { name: "Suggest wording" }),
+    ).toContainText("Proposes wording that keeps your position and voice.");
     await selectDrawerSize(drawer, "Mini");
-    const showPrompts = drawer.getByRole("button", { name: "Show prompts" });
-    if (await showPrompts.isVisible()) await showPrompts.click();
-    await expect(prompt).toBeVisible();
-    expect(await promptSurface()).toEqual(nanoSurface);
-    await expect(promptGroup).toHaveCSS("box-shadow", "none");
 
     const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
     const files = sidebar.getByRole("button", { name: "Files", exact: true });
@@ -2005,22 +1821,18 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
-test("Guided nano opens Half immediately with reduced motion", async ({
+test("Guided Mini opens Half immediately with reduced motion", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?debug=reviewer-workspace");
-  await page
-    .getByRole("textbox", { name: "Review point" })
-    .fill("A review summary.");
-  const drawer = page.locator("[data-chat-drawer-panel]");
-  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-  await drawer.getByRole("button", { name: "Check my draft" }).click();
+  const drawer = stageDrawer(page);
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+  await drawer.getByRole("button", { name: "Toggle drawer" }).click();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
   await expect(
     drawer.getByRole("button", { name: "Session history" }),
   ).toBeVisible();
-  await expect(drawer.getByRole("button", { name: "New chat" })).toBeVisible();
   await expect(drawer.locator("[data-drawer-chrome]")).toHaveCSS(
     "opacity",
     "1",
@@ -2055,84 +1867,31 @@ async function selectDrawerSize(drawer: Locator, size: "Mini" | "Half") {
   );
 }
 
-test("Guided shares Mini status, prompt visibility and the Half history fade", async ({
+test("Guided keeps its prompt shelf preference through a new chat and reload", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=reviewer-workspace&demo=all");
-  const drawer = page.locator("[data-chat-drawer-panel]");
+  const drawer = stageDrawer(page);
   const button = (name: string) =>
     drawer.getByRole("button", { name, exact: true });
-  const stage = (name: string) =>
-    page
-      .getByRole("navigation", { name: "Review steps" })
-      .getByRole("button", { name, exact: true });
-  const summary = drawer.getByTestId("collapsed-chat-status");
-  const icon = drawer.locator("[data-mini-status-icon]");
-  const shelf = drawer.locator("[data-prompt-shelf]");
-  const clearance = drawer.locator("[data-prompt-scroll-clearance]");
-  const shot = (state: string) =>
-    page.screenshot({
-      path: fileURLToPath(
-        new URL(
-          `../../../output/worker-reports/517/${state}.png`,
-          import.meta.url,
-        ),
-      ),
-      animations: "disabled",
-    });
-  const reply = "This is a useful point to include in your review.";
-
-  await expect(summary).toBeVisible();
-  await expect(summary).toHaveText(reply);
-  await expect(icon).toHaveAccessibleName(reply);
-  await summary.hover();
-  await expect(page.getByRole("tooltip")).toHaveText(reply);
-  await page.mouse.move(5, 5);
-  await shot("guided-mini-folded");
-  await button("Show prompts").click();
-  await expect(summary).toBeHidden();
-  await shot("guided-mini-expanded");
-  await stage("Strong Points").click();
-  await expect(button("Show prompts")).toBeVisible();
-  await stage("Summary").click();
-  await expect(summary).toBeVisible();
-
+  const input = stageComposer(page);
   await selectDrawerSize(drawer, "Half");
-  await expect(drawer.getByTestId("virtuoso-scroller")).toHaveCSS(
-    "animation-name",
-    "chat-history-reveal",
-  );
-  await expect(clearance).toBeVisible();
-  await shot("guided-half");
-  await button("Show prompt cards").click();
-  await expect(clearance).toHaveCount(0);
-  await button("Check my draft").click();
-  await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
-
-  const input = drawer.getByRole("textbox", { name: "Review message" });
-  await expect(input).toBeEnabled();
-  await button("New chat").click();
-  await expect(shelf).toHaveAttribute("data-prompt-shelf", "expanded");
-  await input.fill("Please explain the evaluation.");
-  await input.press("Enter");
-  await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
-  await expect(input).toBeEnabled();
-
-  await button("Show prompt cards").click();
+  await showStagePrompts(drawer);
   await button("All prompts").click();
   await page.getByRole("menuitemcheckbox", { name: "Pin prompt bar" }).click();
+  await button("New chat").click();
+  await expect(input).toBeEditable();
   await input.fill("What could the authors clarify?");
   await input.press("Enter");
   await expect(
     drawer.getByText("What could the authors clarify?", { exact: true }),
   ).toBeVisible();
   await expect(button("Unpin and collapse")).toBeVisible();
-  await expect(clearance).toHaveCount(0);
   await page.reload();
   await expect(button("Unpin and collapse")).toBeVisible();
   await button("Unpin and collapse").click();
-  await expect(shelf).toHaveAttribute("data-prompt-shelf", "folded");
+  await expect(button("Show prompt cards")).toBeVisible();
 });
 
 async function selectReviewRange(editor: Locator, from: number, to: number) {
@@ -2606,11 +2365,10 @@ for (const theme of ["light", "dark"]) {
 }
 
 for (const theme of ["light", "dark"]) {
-  test(`Guided Trace disclosure evidence and Split in ${theme}`, async ({
+  test(`Guided Trace discloses stage chats and fits in Split in ${theme}`, async ({
     page,
     context,
   }) => {
-    test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.addInitScript(
@@ -2618,545 +2376,61 @@ for (const theme of ["light", "dark"]) {
       theme,
     );
     await page.goto("/?debug=reviewer-workspace&demo=all");
-    await expect(
-      page.locator("canvas[data-pdf-rendered-scale]").first(),
-    ).toBeVisible();
-    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
-    await page.evaluate(() => {
-      const harness = window.__reviewerHarness!;
-      const state = harness.load();
-      const feedback = state.events.find(
-        ({ step, kind }) => step === "feedback" && kind === "agentExchange",
-      )!;
-      feedback.step = "summary";
-      feedback.pointId = state.steps.find(
-        (step) => step.id === "summary",
-      )!.points[0].id;
-      (feedback.detail as { task: string }).task =
-        "Check my summary against the paper.";
-      harness.replace(state);
-    });
-    const nav = page.getByRole("navigation", { name: "Review steps" });
-    const row = nav.getByRole("button", { name: "Trace", exact: true });
-    const fullReviewRow = nav.getByRole("button", {
-      name: "Full Review",
-      exact: true,
-    });
-    const output = page.locator('[data-review-card="output"]');
-    const header = output.locator("[data-workspace-panel-header]");
-    const exportAction = (kind: string) =>
-      header.getByRole("button", { name: `Export ${kind}`, exact: true });
-    const exportOffset = (button: Locator) =>
-      button.evaluate(
-        (element) =>
-          element.getBoundingClientRect().left -
-          element
-            .closest("[data-workspace-panel-header]")!
-            .getBoundingClientRect().left,
-      );
-    const checkExport = async (kind: string, compact: boolean) => {
-      const button = exportAction(kind);
-      await expect(button).toBeVisible();
-      const label = button.getByText("Export", { exact: true });
-      if (compact) await expect(label).toBeHidden();
-      else await expect(label).toBeVisible();
-      const pdf = page
-        .locator("[data-pdf-toolbar]")
-        .getByRole("button", { name: "Export PDF", exact: true });
-      expect(await exportOffset(button)).toBeCloseTo(
-        await exportOffset(pdf),
-        0,
-      );
-    };
-    await nav.getByRole("button", { name: "Assessment", exact: true }).click();
-    const justification = page.getByRole("button", {
-      name: "A promising contribution with room for a broader evaluation.",
-      exact: true,
-    });
-    const noteStyle = (note: Locator) =>
-      note.evaluate(async (element) => {
-        await Promise.allSettled(
-          element.getAnimations().map((animation) => animation.finished),
-        );
-        const {
-          backgroundColor,
-          borderRadius,
-          borderWidth,
-          fontSize,
-          lineHeight,
-          padding,
-        } = getComputedStyle(element);
-        return {
-          backgroundColor,
-          borderRadius,
-          borderWidth,
-          fontSize,
-          lineHeight,
-          padding,
-        };
-      });
-    const assessmentStyle = await noteStyle(justification);
-    await row.click();
+    const stage = (name: string) =>
+      page
+        .getByRole("navigation", { name: "Review steps" })
+        .getByRole("button", { name, exact: true });
+    await stage("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
-    const artifactDirectory = process.env.CATALEX_481F_ARTIFACTS;
-    const shot = async (name: string) => {
-      if (artifactDirectory)
-        await page.screenshot({
-          path: `${artifactDirectory}/${theme}-${name}.png`,
-          animations: "disabled",
-        });
-    };
-    const statement = trace.getByText(/^I wrote the first draft/);
-    const statementSection = trace.getByRole("region", { name: "Statement" });
-    await expect(
-      statementSection.getByRole("heading", { name: "Statement", level: 2 }),
-    ).toBeVisible();
-    const statementBlock = statement.locator("..");
-    await expect(statementBlock).toHaveCSS("user-select", "text");
-    expect(await noteStyle(statementBlock)).toEqual(assessmentStyle);
+    const statement = trace.getByRole("region", { name: "Statement" });
+    const sections = trace.getByRole("region", { name: "By section" });
+    const summary = sections.getByRole("button", {
+      name: "Summary 1 chat · 1 exchange",
+    });
+    await expect(summary).toBeVisible();
+    await summary.click();
+    await expect(sections.getByText("First draft: Reviewer")).toHaveCount(1);
+    await expect(sections.getByText("Codex", { exact: true })).toBeVisible();
+    await sections.getByRole("button", { name: "Expand all" }).click();
+    await expect(sections.getByText("First draft: Reviewer")).toHaveCount(5);
+    await sections.getByRole("button", { name: "Collapse all" }).click();
+    await expect(sections.getByText("First draft: Reviewer")).toHaveCount(0);
     await expect(statement).toContainText(
-      "I consulted an AI assistant (Claude Sonnet 4.5) 6 times.",
+      "I wrote the first draft of every section.",
     );
-    await expect(statement).toContainText(
-      "I accepted 2 of 4 recorded wording suggestions.",
-    );
-    const headline = trace.getByRole("button", { name: "7%", exact: true });
-    await expect(headline).toBeVisible();
-    await expect(headline).toHaveCSS("font-size", "48px");
-    await expect(
-      trace.getByText("from accepted suggestions", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      trace.getByText("7 of 104 words still in the review", { exact: true }),
-    ).toBeVisible();
-    const share = 7;
-    const wording =
-      "7 of 104 words in the current text come from accepted suggestions (about 7%).";
-    await expect(statement).toContainText(wording);
-    const strip = trace.getByRole("img", {
-      name: `${share} of 100 squares from accepted suggestions`,
-    });
-    await expect(strip.locator("[data-credited]")).toHaveCount(100);
-    expect(
-      await strip
-        .locator("[data-credited]")
-        .evaluateAll((squares) =>
-          squares.map(
-            (square) => square.getAttribute("data-credited") === "true",
-          ),
-        ),
-    ).toEqual(Array.from({ length: 100 }, (_, index) => index < share));
-    for (const [label, ...values] of [
-      ["Sections drafted by the reviewer", "5 of 5"],
-      ["Consultations", "6", "Claude Sonnet 4.5"],
-      ["Suggestions accepted", "2 of 4"],
-    ]) {
-      await expect(
-        trace.getByText(label, { exact: true }).locator("..").locator("dd"),
-      ).toHaveText(values);
-    }
-    const facts = trace.locator("dl");
-    const columns = () =>
-      facts.evaluate(
-        (element) =>
-          getComputedStyle(element).gridTemplateColumns.split(" ").length,
-      );
-    expect(await columns()).toBe(3);
-    await expect(facts.locator("div").nth(1)).toHaveCSS(
-      "border-left-width",
-      "1px",
-    );
-    const bySection = trace.getByRole("region", { name: "By section" });
-    await expect(
-      bySection.getByRole("heading", { name: "By section", level: 2 }),
-    ).toBeVisible();
-    const sections = bySection.getByRole("listitem");
-    await expect(sections).toHaveCount(5);
-    const sectionButton = (name: string) =>
-      bySection.getByRole("button", { name: new RegExp(`^${name}\\b`) });
-    const sectionContent = (button: Locator) => button.locator("..");
-    const triggers = bySection.getByRole("list").getByRole("button");
-    const visibleCounts = triggers.locator("span[role=img] + span");
-    await expect(
-      triggers.and(bySection.locator('[aria-expanded="false"]')),
-    ).toHaveCount(5);
-    await expect(visibleCounts).toHaveText([
-      "7 of 31 words",
-      "0 of 19 words",
-      "0 of 22 words",
-      "0 of 18 words",
-      "0 of 14 words",
-    ]);
-    await expect(bySection.locator('[data-slot="badge"]')).toHaveCount(0);
-    const recordSection = trace.getByRole("region", { name: "Full record" });
-    await expect(
-      recordSection.getByRole("heading", { name: "Full record", level: 2 }),
-    ).toBeVisible();
-    const fullRecord = recordSection.getByRole("button", {
-      name: "6 exchanges",
-      exact: true,
-    });
-    const recordCard = fullRecord.locator("..");
-    const recordChevron = fullRecord.locator(".lucide-chevron-right");
-    await expect(fullRecord).toHaveAttribute("aria-expanded", "false");
-    await expect(fullRecord.locator("svg:first-child")).toHaveCount(1);
-    expect(await noteStyle(recordCard)).toEqual(
-      await noteStyle(statementBlock),
-    );
-    await page.mouse.move(0, 0);
-    await checkExport("Trace", false);
-    const copyButton = statementSection.getByRole("button", {
-      name: "Copy statement",
-      exact: true,
-    });
-    await expect(
-      header.getByRole("button", { name: "Copy statement" }),
-    ).toHaveCount(0);
-    await expect(
-      statementSection
-        .getByRole("heading", { name: "Statement" })
-        .locator("+ button"),
-    ).toHaveAttribute("aria-label", "Copy statement");
-    const expandAll = bySection.getByRole("button", {
-      name: "Expand all",
-      exact: true,
-    });
-    const collapseAll = bySection.getByRole("button", {
-      name: "Collapse all",
-      exact: true,
-    });
-    await expect(expandAll).toBeVisible();
-    await shot("page-top");
-    await expandAll.click();
-    await expect(collapseAll).toBeVisible();
-    await expect(
-      triggers.and(bySection.locator('[aria-expanded="true"]')),
-    ).toHaveCount(5);
-    await collapseAll.click();
-    await expect(expandAll).toBeVisible();
-    await expect(
-      triggers.and(bySection.locator('[aria-expanded="false"]')),
-    ).toHaveCount(5);
-    await headline.focus();
-    await expect(page.getByRole("tooltip")).toContainText(
-      "Counts words added by accepted suggestions that are still in the text.",
-    );
-    await headline.blur();
-    const summaryButton = sectionButton("Summary");
-    const evidence = sectionContent(summaryButton);
-    const checkChevronAlignment = async () => {
-      const inset = await summaryButton.evaluate((button) => {
-        const list = button.closest("ul")!.getBoundingClientRect();
-        const name = button.firstElementChild!.getBoundingClientRect();
-        const svg = button.querySelector("svg")!;
-        const icon = svg.getBoundingClientRect();
-        const path = svg.querySelector("path")!;
-        const halfStroke =
-          (parseFloat(getComputedStyle(path).strokeWidth) * icon.width) /
-          svg.viewBox.baseVal.width /
-          2;
-        return {
-          left: name.left - list.left,
-          paintedRight:
-            list.right - path.getBoundingClientRect().right - halfStroke,
-        };
-      });
-      expect(Math.abs(inset.left - inset.paintedRight)).toBeLessThan(1);
-    };
-    await checkChevronAlignment();
-    const centers = (button: Locator) =>
-      button.evaluate((element) => {
-        const track = element.querySelector("[role=img]")!;
-        return [
-          element.firstElementChild!,
-          track,
-          track.nextElementSibling!,
-          element.querySelector("svg")!,
-        ].map((child) => {
-          const rect = child.getBoundingClientRect();
-          return rect.top + rect.height / 2;
-        });
-      });
-    const aligned = await centers(summaryButton);
-    expect(Math.max(...aligned) - Math.min(...aligned)).toBeLessThan(1);
-    await expect(visibleCounts.first().locator("strong")).toHaveText("7");
-    const tracks = bySection.getByRole("img");
-    await expect(tracks).toHaveCount(5);
-    const getTrackMetrics = () =>
-      tracks.evaluateAll((elements) =>
-        elements.map((track) => {
-          const rect = track.getBoundingClientRect();
-          const count = track.nextElementSibling!.getBoundingClientRect();
-          const chevron = track
-            .closest("button")!
-            .querySelector("svg")!
-            .getBoundingClientRect();
-          return {
-            left: rect.left,
-            width: rect.width,
-            fill: track.firstElementChild?.getBoundingClientRect().width ?? 0,
-            countGap: count.left - rect.right,
-            countEnd: count.right,
-            chevronLeft: chevron.left,
-          };
-        }),
-      );
-    const checkTrackLengths = async () => {
-      const [summaryTrack, ...neutralTracks] = await getTrackMetrics();
-      expect(summaryTrack.fill / summaryTrack.width).toBeCloseTo(7 / 31, 3);
-      for (const track of [summaryTrack, ...neutralTracks]) {
-        expect(track.countGap).toBeCloseTo(6, 0);
-        expect(track.chevronLeft).toBeCloseTo(summaryTrack.chevronLeft, 1);
-        expect(track.countEnd).toBeLessThan(track.chevronLeft);
-      }
-      for (const [index, words] of [19, 22, 18, 14].entries()) {
-        const track = neutralTracks[index];
-        expect(track.left).toBeCloseTo(summaryTrack.left, 1);
-        expect(track.width / summaryTrack.width).toBeCloseTo(words / 31, 3);
-        expect(track.fill).toBe(0);
-      }
-    };
-    await checkTrackLengths();
-    const summaryTrack = summaryButton.getByRole("img", {
-      name: "7 of 31 words from accepted suggestions",
-    });
-    await expect(summaryTrack).toBeVisible();
-    const accentToken =
-      theme === "dark" ? "--color-violet-400" : "--color-violet-600";
-    const accent = await trace.evaluate((element, token) => {
-      const sample = document.createElement("span");
-      sample.style.color = `var(${token})`;
-      element.append(sample);
-      const color = getComputedStyle(sample).color;
-      sample.remove();
-      return color;
-    }, accentToken);
-    await expect(summaryTrack.locator("span")).toHaveCSS(
-      "background-color",
-      accent,
-    );
-    await expect(strip.locator('[data-credited="true"]').first()).toHaveCSS(
-      "background-color",
-      accent,
-    );
-    await expect(
-      trace.getByText("From the assistant", { exact: true }).locator("span"),
-    ).toHaveCSS("background-color", accent);
-    const summaryChevron = summaryButton.locator(".lucide-chevron-right");
-    await expect(summaryChevron).toHaveCSS("rotate", "none");
-    await expect(
-      evidence.getByText("Suggest wording · accepted", { exact: true }),
-    ).toBeHidden();
-    await summaryButton.press("Enter");
-    await expect(summaryButton).toBeFocused();
-    await expect(summaryButton).toHaveCSS("outline-style", "solid");
-    await expect(summaryButton).toHaveAttribute("aria-expanded", "true");
-    await expect(summaryChevron).toHaveCSS("rotate", "90deg");
-    await expect(expandAll).toBeVisible();
-    await expect(
-      evidence.getByText("Check my draft", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      evidence.getByText("Suggest wording · accepted", { exact: true }),
-    ).toHaveClass(/bg-violet-500\/15/);
-    await expect(evidence.locator("mark").first()).toHaveClass(
-      /bg-violet-500\/15/,
-    );
-    const summaryPair = evidence.locator("[data-trace-pair]");
-    await expect(summaryPair).toHaveCount(1);
-    await expect(summaryPair.getByText("Reviewer's wording")).toBeVisible();
-    await expect(
-      summaryPair.getByText("Accepted wording", { exact: true }),
-    ).toBeVisible();
-    await expect(summaryPair.locator("blockquote").first()).toHaveCSS(
-      "border-right-width",
-      "1px",
-    );
-    await expect(evidence).toContainText("ablation study");
-    await summaryButton.press("Space");
-    await expect(summaryButton).toHaveAttribute("aria-expanded", "false");
-    await expect(summaryChevron).toHaveCSS("rotate", "none");
-    await expect(evidence.getByText("Reviewer's wording")).toBeHidden();
-    await copyButton.click();
+    await statement.getByRole("button", { name: "Copy statement" }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(await statement.textContent());
-    const strongButton = sectionButton("Strong Points");
-    const declined = sectionContent(strongButton);
-    const rewrittenChip = declined.getByText(
-      "Suggest wording · accepted, later rewritten",
-      { exact: true },
-    );
-    await expect(rewrittenChip).toBeHidden();
-    await strongButton.click();
-    await expect(strongButton).toHaveAttribute("aria-expanded", "true");
-    await expect(rewrittenChip).toBeVisible();
-    await expect(rewrittenChip).not.toHaveClass(/bg-violet-/);
-    const strongPairs = declined.locator("[data-trace-pair]");
-    await expect(strongPairs).toHaveCount(2);
+      .toContain("I consulted an AI assistant (Codex) 5 times.");
+    const record = trace.getByRole("region", { name: "Full record" });
+    await record.getByRole("button", { name: "5 exchanges" }).click();
+    await expect(record.getByText(/^Summary · Chat 1/)).toBeVisible();
     await expect(
-      strongPairs.first().getByText("Reviewer's wording"),
+      record.getByText(/Check my summary against the paper/),
     ).toBeVisible();
     await expect(
-      strongPairs.first().getByText("Accepted wording no longer in the text", {
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(declined).toContainText("helpful contrasts");
-    await expect(strongPairs.last().getByText("Reviewer kept")).toBeVisible();
+      record.getByText(/This is a useful point to include in your review/),
+    ).toHaveCount(5);
     await expect(
-      strongPairs.last().getByText("Assistant offered"),
-    ).toBeVisible();
-    await expect(declined).toContainText("particularly accessible");
-    const feedbackButton = sectionButton("Feedback");
-    if (theme === "dark") {
-      await feedbackButton.click();
-      await bySection
-        .getByRole("heading")
-        .evaluate((element) => element.scrollIntoView({ block: "start" }));
-    } else {
-      await strongButton.evaluate((element) =>
-        element.scrollIntoView({ block: "center" }),
-      );
-    }
-    await fullRecord.scrollIntoViewIfNeeded();
-    await page.mouse.move(0, 0);
-    await shot("row-open");
-    if (theme === "dark") await feedbackButton.click();
-    await strongButton.click();
-    for (const [section, label] of [
-      ["Weak Points", "Suggest wording · pending"],
-      ["Questions", "Typed question"],
-      ["Feedback", "No assistant use"],
-    ]) {
-      const button = sectionButton(section);
-      const chip = sectionContent(button).getByText(label, { exact: true });
-      await expect(chip).toBeHidden();
-      await button.click();
-      await expect(chip).toBeVisible();
-      if (section === "Feedback") {
-        await expect(chip).toHaveAttribute("data-slot", "badge");
-        await expect(chip).toHaveClass(/text-muted-foreground/);
-        await expect(chip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-        await expect(chip).toHaveCSS("border-top-width", "1px");
-      }
-      await button.click();
-    }
-    await fullRecord.press("Enter");
-    await expect(fullRecord).toBeFocused();
-    await expect(fullRecord).toHaveCSS("outline-style", "solid");
-    await expect(fullRecord).toHaveAttribute("aria-expanded", "true");
-    await expect(recordChevron).toHaveCSS("rotate", "90deg");
-    await expect(
-      recordCard.getByText("Your abstract here.", { exact: false }),
-    ).toBeVisible();
-    if (theme === "dark") {
-      await recordSection
-        .getByRole("heading")
-        .evaluate((element) => element.scrollIntoView({ block: "start" }));
-      await page.mouse.move(0, 0);
-      await shot("full-record-open");
-    }
-    await fullRecord.press("Space");
-    await expect(fullRecord).toHaveAttribute("aria-expanded", "false");
-    await page
-      .getByRole("button", { name: "Export Trace", exact: true })
-      .click();
+      record.getByText(/Verified source|Offered wording/),
+    ).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Export Trace" }).click();
     const markdown = await page.evaluate(
       () => window.__reviewerHarness!.inspect().exports.at(-1)?.content,
     );
-    expect(markdown).toContain((await statement.textContent())!);
     expect(markdown).toContain(
-      "# Trace\n\n**7 of 104 words** from accepted suggestions, still in the review.",
+      "## Summary\n\n- First draft: Reviewer\n- 1 chat · 1 exchange",
     );
-    expect(markdown).toContain("- From accepted suggestions: 7 of 31 words");
-    expect(markdown).toContain("### Suggest wording · accepted\n");
-    expect(markdown).toContain("### Suggest wording · declined");
-    expect(markdown).toContain(
-      "### Suggest wording · accepted, later rewritten",
-    );
-    expect(markdown).toContain("Accepted wording no longer in the text");
-    expect(markdown).toContain("### Suggest wording · pending");
-    expect(markdown).not.toContain("Find gaps");
-    expect(markdown?.match(/^## .+$/gm)).toEqual([
-      "## Statement",
-      "## Summary",
-      "## Strong Points",
-      "## Weak Points",
-      "## Questions",
-      "## Feedback",
-      "## Scores",
-      "## Full record",
-    ]);
+    expect(markdown).toContain("### Summary · Chat 1");
+    expect(markdown).not.toContain("Suggestions accepted");
+
     const viewMode = page.getByRole("tablist", { name: "Workspace view mode" });
     await page.setViewportSize({ width: 1920, height: 1050 });
     await viewMode.getByRole("tab", { name: "Review", exact: true }).click();
-    const content = trace.locator(":scope > div");
-    await expect(content).toHaveCSS("width", "980px");
-    await checkChevronAlignment();
-    await expect
-      .poll(async () => (await header.boundingBox())!.width)
-      .toBeGreaterThan(1450);
-    const { left, right } = await content.evaluate((element) => {
-      const content = element.getBoundingClientRect();
-      const viewport = element.parentElement!;
-      const offset = viewport.getBoundingClientRect().left;
-      return {
-        left: content.left - offset,
-        right: offset + viewport.clientWidth - content.right,
-      };
-    });
-    expect(left).toBeCloseTo(right, 0);
-    await trace.evaluate((element) => {
-      element.scrollTop = 0;
-    });
-    await page.mouse.move(0, 0);
-    await shot("wide");
+    await expect(trace.locator(":scope > div")).toHaveCSS("width", "980px");
     await viewMode.getByRole("tab", { name: "Split", exact: true }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
-
-    const checkFullReview = async (compact: boolean) => {
-      await fullReviewRow.click();
-      await checkExport("Full Review", compact);
-      await expect(
-        header.getByRole("button", {
-          name: /Heading style|Formatting options|Bold/,
-        }),
-      ).toHaveCount(0);
-      const review = output.getByRole("textbox", {
-        name: "Full Review output",
-      });
-      const counts = header.getByTestId("markdown-editor-statistics");
-      const paneMenu = header.locator("[data-panel-expand-control]");
-      await expect(paneMenu).toBeVisible();
-      await expect(counts).toHaveAttribute(
-        "aria-label",
-        /^\d+ words, \d+ characters$/,
-      );
-      await selectReviewRange(review, 0, "## Summary".length);
-      await expect(counts).toHaveAttribute(
-        "aria-label",
-        /of .* characters selected/,
-      );
-      if ((await counts.getAttribute("aria-hidden")) === "true") {
-        await paneMenu.click();
-        await expect(
-          page.locator("[data-editor-statistics-menu]"),
-        ).toContainText(/\d+\/\d+/);
-      } else await expect(counts).toBeVisible();
-      if (!compact)
-        await expect(
-          header.getByRole("button", { name: "Find", exact: true }),
-        ).toBeVisible();
-      await page.mouse.move(0, 0);
-      if (await page.locator("[data-editor-statistics-menu]").isVisible())
-        await page.keyboard.press("Escape");
-    };
-    await checkFullReview(false);
-    await row.click();
-    await trace.evaluate((element) => {
-      element.scrollTop = 0;
-    });
     const handle = page.getByRole("separator", {
       name: "Resize review writing pane",
     });
@@ -3169,282 +2443,69 @@ for (const theme of ["light", "dark"]) {
     await page.mouse.move(1320, bounds.y + bounds.height / 2, { steps: 10 });
     await page.mouse.up();
     await expect
-      .poll(async () => (await trace.boundingBox())?.width ?? 999)
+      .poll(async () => (await trace.boundingBox())!.width)
       .toBeLessThan(300);
-    expect(
-      await trace.evaluate((element) => element.scrollWidth),
-    ).toBeLessThanOrEqual(
-      await trace.evaluate((element) => element.clientWidth + 1),
-    );
-    await expect.poll(columns).toBe(2);
-    await checkChevronAlignment();
-    const [nameCenter, trackCenter, countCenter, chevronCenter] =
-      await centers(summaryButton);
-    expect(trackCenter).toBeGreaterThan(nameCenter + 4);
-    expect(trackCenter).toBeCloseTo(countCenter, 0);
-    expect(nameCenter).toBeCloseTo(chevronCenter, 0);
-    await checkTrackLengths();
+    await expect
+      .poll(() =>
+        trace.evaluate((element) => element.scrollWidth - element.clientWidth),
+      )
+      .toBeLessThanOrEqual(0);
     await expect(
-      page.getByRole("button", { name: "Export Trace", exact: true }),
+      page.getByRole("button", { name: "Export Trace" }),
     ).toBeInViewport();
-    await page.mouse.move(0, 0);
-    await checkExport("Trace", true);
-    await expect(headline).toBeVisible();
-    await shot("narrow");
-    await summaryButton.click();
-    await expect(summaryPair).toHaveCount(1);
-    await expect(summaryPair.locator("blockquote").first()).toHaveCSS(
-      "border-bottom-width",
-      "1px",
-    );
-    await expect(summaryPair.locator("blockquote").first()).toHaveCSS(
-      "border-right-width",
-      "0px",
-    );
-    await summaryButton.click();
-    await checkFullReview(true);
-    await handle.dblclick();
-
-    await page.evaluate(() => {
-      const harness = window.__reviewerHarness!;
-      const workflow = harness.load();
-      const feedback = workflow.steps.find(({ id }) => id === "feedback")!
-        .points[0];
-      feedback.finalText += " extra".repeat(5000);
-      harness.replace(workflow);
-    });
-    await row.click();
-    await expect(tracks.last()).toHaveAccessibleName(
-      "0 of 5014 words from accepted suggestions",
-    );
-    expect((await summaryTrack.boundingBox())!.width).toBeLessThan(3);
-    await expect(summaryTrack.locator("span")).toHaveCSS("width", "3px");
-
-    await page.goto("/?debug=reviewer-workspace");
-    await page
-      .getByRole("textbox", { name: "Review point" })
-      .fill("The review draft is in progress.");
-    await row.click();
-    await expect(statement).toContainText(
-      "I had no recorded assistant consultations",
-    );
+    await stage("Full Review").click();
+    const review = page.getByRole("textbox", { name: "Full Review output" });
+    await selectReviewRange(review, 0, "## Summary".length);
     await expect(
-      trace.getByRole("button", { name: "0%", exact: true }),
-    ).toBeVisible();
-    await expect(
-      trace.getByText("0 of 6 words still in the review"),
-    ).toBeVisible();
-    await expect(
-      recordSection.getByText("No exchanges recorded", { exact: true }),
-    ).toBeVisible();
-    await expect(recordSection.getByRole("button")).toHaveCount(0);
-    await summaryButton.click();
-    await expect(
-      sectionContent(summaryButton).getByText("No assistant use", {
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(visibleCounts.filter({ hasText: /^0 words$/ })).toHaveCount(4);
-    await expect(tracks.last()).toHaveAccessibleName(
-      "0 of 0 words from accepted suggestions",
-    );
-    await expect(tracks.last()).toHaveCSS("position", "absolute");
-    await expect(
-      trace
-        .getByRole("img", {
-          name: "0 of 100 squares from accepted suggestions",
-        })
-        .locator('[data-credited="true"]'),
-    ).toHaveCount(0);
-    await expect(exportAction("Trace")).toBeDisabled();
-    await page.mouse.move(0, 0);
-    await shot("empty");
-    await exportAction("Trace").locator("..").focus();
-    await expect(page.getByRole("tooltip")).toHaveText(
-      "Available when every section has content.",
-    );
-    await exportAction("Trace").locator("..").blur();
-    await expect(page.locator("[data-tooltip-exit]")).toHaveCount(0);
+      page.getByTestId("markdown-editor-statistics"),
+    ).toHaveAttribute("aria-label", /of .* characters selected/);
   });
 }
 
 for (const theme of ["light", "dark"]) {
-  test(`Guided shares stage, review range and PDF badges in ${theme}`, async ({
+  test(`Guided stage chat sends pinned paper selections in ${theme}`, async ({
     page,
   }) => {
-    test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
       (theme) => localStorage.setItem("theme", theme),
       theme,
     );
-    await page.goto("/?debug=reviewer-workspace");
-    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
-    const editor = page.getByRole("textbox", {
-      name: "Review point",
-      exact: true,
-    });
-    const input = page.getByRole("textbox", { name: "Review message" });
-    const drawer = page.locator("[data-chat-drawer-panel]");
-    const composer = drawer.locator("[data-chat-composer-surface]");
-    const messages = drawer.locator("[data-chat-messages]");
-    const lastExchange = () =>
-      page.evaluate(() =>
-        window
-          .__reviewerHarness!.inspect()
-          .workflow.events.findLast((event) => event.kind === "agentExchange"),
-      );
-    const summary =
-      "The paper presents and evaluates a document analysis method.";
-    await editor.fill(summary);
-    await expect(
-      drawer.getByRole("button", { name: "Show file @Summary" }),
-    ).toHaveCount(0);
-    await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(2000));
-    await drawer.getByRole("button", { name: "Check my draft" }).click();
-    const summaryMessage = messages
-      .locator('[data-review-message="human"]')
-      .filter({
-        hasText: "Check my summary against the paper.",
-      });
-    await expect(
-      summaryMessage.getByText("Check my summary against the paper.", {
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      summaryMessage.getByRole("button", { name: "Show file @Summary" }),
-    ).toHaveCount(0);
-    await expect(summaryMessage).not.toContainText(summary);
-    expect(await lastExchange()).toBeUndefined();
-    await expect(stageStatus(page)).toHaveText("In progress");
-    expect(await stageStatus(page).getAttribute("aria-haspopup")).toBe("menu");
-    await expect.poll(lastExchange).toMatchObject({
-      detail: {
-        task: "Check my summary against the paper.",
-        contexts: [{ kind: "reviewText", label: "@Summary", file: "summary" }],
-      },
-    });
-    await expect(
-      composer.getByRole("button", { name: "Show file @Summary" }),
-    ).toHaveCount(0);
-    await captureGuidedContext(page, theme, "stage-text");
-    await setStageStatus(page, "Done");
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    const drawer = stageDrawer(page);
     await page
       .getByRole("navigation", { name: "Review steps" })
       .getByRole("button", { name: "Weak Points", exact: true })
       .click();
-
-    const firstTwoLines = "Small sample.\nLimited baselines.";
-    await editor.fill(`${firstTwoLines}\nNo error bars.`);
-    await expect(
-      drawer.getByRole("button", { name: "Show file @Weak Points" }),
-    ).toHaveCount(0);
-    const check = drawer.getByRole("button", {
-      name: "Check my draft",
-      exact: true,
-    });
-    await expect(check).toBeEnabled();
-    await captureGuidedContext(page, theme, "nano");
-    await page.evaluate(() => window.__reviewerHarness!.setAgentDelay(200));
-    await check.click();
-    await expect(input).toBeEnabled();
-    await selectReviewRange(editor, 0, firstTwoLines.length);
-    const selectionName = "Show selection @Weak Points:1:1-2:19";
-    const live = drawer.getByRole("button", { name: selectionName });
-    await expect(live).toHaveAttribute("data-selection-pinned", "false");
-    await live.getByRole("button", { name: "Pin selection" }).click();
-    await selectReviewRange(editor, firstTwoLines.length, firstTwoLines.length);
-    await expect(live).toHaveAttribute("data-selection-pinned", "true");
-    await input.fill("Can you clarify these points?");
-    await input.press("Enter");
-    const sent = messages.getByRole("button", { name: selectionName });
-    await expect(sent).toBeVisible();
-    await expect(
-      sent.getByRole("button", { name: "Pin selection" }),
-    ).toHaveCount(0);
-    await expect(
-      sent.getByRole("button", { name: "Remove context" }),
-    ).toHaveCount(0);
-    await expect(input).toBeEnabled();
-    await enlargeChat(page);
-    await expect(sent).toBeInViewport({ ratio: 1 });
-    await captureGuidedContext(page, theme, "sent-badges");
-    await sent.click();
-    await expect(editor).toBeFocused();
-    await expect
-      .poll(() => editor.evaluate(() => window.getSelection()?.toString()))
-      .toBe(firstTwoLines);
-    await expect(
-      composer.getByRole("button", { name: selectionName }),
-    ).toBeVisible();
-    await captureGuidedContext(page, theme, "review-selection");
-    await selectReviewRange(editor, 0, 0);
-
-    await expect(
-      composer.getByRole("button", { name: "Show file @Weak Points" }),
-    ).toHaveCount(0);
-    const discussion = "How is the evaluation described overall?";
-    await input.fill(discussion);
-    await input.press("Enter");
-    const discussionMessage = messages
-      .locator('[data-review-message="human"]')
-      .filter({ hasText: discussion });
-    await expect(discussionMessage).toBeVisible();
-    await expect(
-      discussionMessage.getByRole("button", { name: "Show file @Weak Points" }),
-    ).toHaveCount(0);
-    await expect(input).toBeEnabled();
-    expect(await lastExchange()).toMatchObject({
-      detail: {
-        task: discussion,
-        contexts: [{ kind: "reviewText", file: "weakPoints" }],
-      },
-    });
-
-    const viewedFile = page.getByRole("combobox", { name: "Viewed file" });
+    await selectDrawerSize(drawer, "Half");
     await addReviewedPdf(page, "supplement.pdf");
     await viewReviewedPdf(page, "supplement.pdf");
-    await expect(viewedFile).toContainText("supplement.pdf");
-    const excerpt = await selectReviewerPdfExcerpt(page);
-    const toolbar = page.locator("[data-selection-toolbar]");
-    await expect(
-      toolbar.getByRole("button", { name: "Comment", exact: true }),
-    ).toBeVisible();
-    const materialName =
-      "Show selection PDF p.1 · @supplement.pdf · “Your abstract here.”";
-    const material = composer.getByRole("button", { name: materialName });
+    await selectReviewerPdfExcerpt(page);
+    const material = drawer.getByRole("button", {
+      name: "Show selection PDF p.1 · @supplement.pdf · “Your abstract here.”",
+    });
     await expect(material).toHaveAttribute("data-selection-pinned", "false");
     await material.getByRole("button", { name: "Pin selection" }).click();
     await expect(material).toHaveAttribute("data-selection-pinned", "true");
-    await captureGuidedContext(page, theme, "pdf-selection");
-    await input.fill("Does this passage address the concern?");
+
+    const question = "Does this passage address the concern?";
+    const input = stageComposer(page);
+    await input.fill(question);
     await input.press("Enter");
-    const materialMessage = messages
-      .locator('[data-review-message="human"]')
-      .filter({ hasText: "Does this passage address the concern?" });
+    const sent = drawer.locator("[data-chat-messages]").getByText(question);
+    await expect(sent).toBeVisible();
+    await expect(sent).toContainText("PDF p.1 · @supplement.pdf");
     await expect(
-      materialMessage.getByRole("button", { name: materialName }),
-    ).toBeVisible();
-    await expect(input).toBeEnabled();
-    expect(await lastExchange()).toMatchObject({
-      detail: {
-        contexts: [
-          { kind: "reviewText", file: "weakPoints" },
-          {
-            kind: "paperSelection",
-            file: "supplement.pdf",
-            page: 1,
-            text: "Your abstract here.",
-          },
-        ],
-      },
-    });
-    await viewReviewedPdf(page, "paper.pdf");
-    await expect(viewedFile).toContainText("paper.pdf");
-    await materialMessage.getByRole("button", { name: materialName }).click();
-    await expect(viewedFile).toContainText("supplement.pdf");
-    await expect(excerpt).toBeInViewport();
+      sent.getByRole("button", { name: /Pin selection/ }),
+    ).toHaveCount(0);
+    await expect(drawer.getByText(stageReply)).toBeVisible();
+    const request = await page.evaluate(() =>
+      window.__reviewerRoundHarness!.runtimeRequests().at(-1),
+    );
+    expect(request?.reviewStage).toBe("weakPoints");
+    expect(request?.prompt).toContain("supplement.pdf");
+    expect(request?.prompt).toContain("Your abstract here.");
+    await expect(material).toHaveCount(0);
   });
 }
 
@@ -3653,8 +2714,11 @@ for (const theme of ["light", "dark"]) {
     await page
       .getByRole("textbox", { name: "Review point", exact: true })
       .fill("The paper presents and evaluates a document analysis method.");
+    await showStagePrompts(stageDrawer(page));
     await page.getByRole("button", { name: "Check my draft" }).click();
-    const reply = page.locator('[data-review-message="assistant"]');
+    const reply = stageDrawer(page)
+      .locator("[data-message-index]")
+      .filter({ hasText: stageReply });
     await expect(
       reply.getByRole("button", { name: "Show reference 2", exact: true }),
     ).toBeVisible();
@@ -3851,7 +2915,6 @@ for (const theme of ["light", "dark"]) {
     const weakPointsRow = row("Weak Points");
     const editorLines = editor.locator(".cm-line");
     await expect(editor).toHaveCount(1);
-    await expect(button("Check my draft")).toHaveCount(0);
     await expect(button("Split")).toHaveCount(0);
     await expect(editor.locator(".cm-placeholder")).toHaveText(
       "What should be improved or clarified? One point per line or paragraph.",
@@ -3895,41 +2958,12 @@ for (const theme of ["light", "dark"]) {
     await expect(editorLines).toHaveText(points);
     await setStageStatus(page, "Done");
 
-    const drawer = page.locator("[data-chat-drawer-panel]");
-    const showPrompts = button("Show prompt cards");
-    const feedback = button("Check my draft");
-    await expect(feedback).toBeEnabled();
-    await feedback.click();
-    await expect(
-      drawer.getByText(
-        "The point is clear. Consider making the reasoning more specific.",
-      ),
-    ).toBeVisible();
-    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
-    await expect(weakPointsRow.locator("svg.lucide-circle-check")).toHaveCount(
-      0,
-    );
-    await expect(originalKept).toHaveCount(0);
-    await expect(chip).toBeEnabled();
-    await expect(editorLines).toHaveText(points);
-    await setStageStatus(page, "Done");
+    const drawer = stageDrawer(page);
+    await showStagePrompts(drawer);
+    await drawer.getByRole("button", { name: "Check my draft" }).click();
+    await expect(drawer.getByText(stageReply)).toBeVisible();
     await expect(weakPointsRow).toHaveAccessibleDescription("Done");
-
-    if (await showPrompts.isVisible()) await showPrompts.click();
-    await button("Suggest wording").click();
-    await expect(
-      drawer.getByText("Here is a wording suggestion that keeps your point.", {
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
-    await expect(originalKept).toHaveCount(0);
-    await expect(chip.and(page.getByRole("button"))).toHaveCount(0);
-    await expect(button("Reject All")).toBeVisible();
-    await button("Reject All").click();
-    await expect(weakPointsRow).toHaveAccessibleDescription("In progress");
     await expect(editorLines).toHaveText(points);
-    await setStageStatus(page, "Done");
 
     await editor.press("End");
     await page.keyboard.insertText(" Needs more detail.");
@@ -3982,204 +3016,111 @@ for (const theme of ["light", "dark"]) {
 }
 
 for (const theme of ["light", "dark"]) {
-  test(`Guided chat starts with prompts and continues freely in ${theme}`, async ({
+  test(`Guided stage chats keep separate history and drafts in ${theme}`, async ({
     page,
   }) => {
-    test.setTimeout(90_000);
-    await page.setViewportSize({ width: 1440, height: 900 });
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1400, height: 900 });
     await page.addInitScript(
-      (value) => localStorage.setItem("theme", value),
+      (theme) => localStorage.setItem("theme", theme),
       theme,
     );
     await page.goto("/?debug=reviewer-workspace");
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
-
-    const nav = page.getByRole("navigation", { name: "Review steps" });
     const row = (name: string) =>
-      nav.getByRole("button", { name, exact: true });
-    const button = (name: string) =>
-      page.getByRole("button", { name, exact: true });
-    const editor = page.getByRole("textbox", {
-      name: "Review point",
-      exact: true,
-    });
-    const input = page.getByRole("textbox", {
-      name: "Review message",
-      exact: true,
-    });
-    const drawer = page.locator("[data-chat-drawer-panel]");
+      page
+        .getByRole("navigation", { name: "Review steps" })
+        .getByRole("button", { name, exact: true });
+    const drawer = stageDrawer(page);
     const messages = drawer.locator("[data-chat-messages]");
-    const diff = page.locator('[data-proposed-changes-panel="true"]');
-    const rewrite = button("Suggest wording");
-    const snapshot = async (state: string) => {
-      await page.mouse.move(5, 5);
+    const input = stageComposer(page);
+    const editor = page.getByRole("textbox", { name: "Review point" });
+    const persisted = () =>
+      page.evaluate(() => window.__reviewerRoundHarness!.savedChats());
+
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+    await editor.fill(summaryDraft);
+    await drawer.getByRole("button", { name: "Toggle drawer" }).click();
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    const question = "Does the Summary cover the main contribution?";
+    await input.fill(question);
+    await input.press("Enter");
+    await expect(messages.getByText(question, { exact: true })).toBeVisible();
+    await expect(messages.getByText(stageReply)).toBeVisible();
+    await expect.poll(persisted).toEqual([
+      expect.objectContaining({
+        reviewStage: "summary",
+        messages: expect.arrayContaining([
+          expect.objectContaining({ type: "user" }),
+          expect.objectContaining({ type: "assistant" }),
+        ]),
+      }),
+    ]);
+    await expect(editor).toHaveText(summaryDraft);
+    if (theme === "light" && process.env.CATALEX_485_3C_1_SCREENSHOT) {
+      await expect(
+        page.getByTestId("pdf-scroll-container").locator("canvas").first(),
+      ).toBeVisible();
+      await enlargeChat(page);
+      await expect(
+        messages.getByText(question, { exact: true }),
+      ).toBeInViewport();
+      await expect(messages.getByText(stageReply)).toBeInViewport();
+      await page.mouse.move(4, 4);
       await page.screenshot({
-        path: fileURLToPath(
-          new URL(
-            `../../../output/playwright/471/${theme}-${state}.png`,
-            import.meta.url,
-          ),
-        ),
+        path: process.env.CATALEX_485_3C_1_SCREENSHOT,
         animations: "disabled",
       });
-    };
-    const inspect = () =>
-      page.evaluate(() => window.__reviewerHarness!.inspect());
+    }
 
-    const check = button("Check my draft");
-    await expect(editor).toBeEditable();
-    await expect(drawer).toHaveCount(0);
-    await expect(input).toHaveCount(0);
-    await expect(rewrite).toHaveCount(0);
-    const summary =
-      "The paper presents and evaluates a document analysis method.";
-    await editor.fill(summary);
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-    await check.click();
-    const checkReply =
-      "The point is clear. Consider making the reasoning more specific.";
-    await expect(messages.getByText(checkReply)).toBeVisible();
-    await expect(diff).toHaveCount(0);
-    await expect(editor).toHaveText(summary);
-    await captureWordingCheck(page, theme, "summary-check");
-    await setStageStatus(page, "Done");
-    await button("Show prompt cards").click();
-    await expect(rewrite).toBeEnabled();
-    await row("Strong Points").click();
-    await expect(page.locator("[data-review-stage-title]")).toHaveText(
-      "Strong Points",
-    );
-    await expect(drawer).toHaveCount(0);
-    await expect(input).toHaveCount(0);
-    await expect(rewrite).toHaveCount(0);
-    const strength = "The evaluation uses several datasets.";
-    await editor.fill(strength);
-    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-    await expect(check).toBeEnabled();
-    await snapshot("strong-points-nano");
-    await check.click();
-    await expect(input).toBeEnabled();
-    await expect(input).toHaveAttribute(
-      "placeholder",
-      "Message the assistant…",
-    );
-    const revisionNotice = messages.getByText(
-      "Suggested a revision. Review it in the editor.",
-      { exact: true },
-    );
-    await expect(messages.getByText(checkReply)).toBeVisible();
-    await expect(diff).toHaveCount(0);
-    await expect(editor).toHaveText(strength);
-    await captureWordingCheck(page, theme, "feedback-check");
-
-    const discussion = "Why does dataset diversity matter?";
-    await input.fill(discussion);
-    await input.press("Enter");
-    await expect(messages.getByText(discussion, { exact: true })).toBeVisible();
-    await expect(input).toBeEnabled();
-    await expect(diff).toHaveCount(0);
-
-    const unsent = "An unsent draft stays here.";
+    const unsent = "This draft belongs to Summary.";
     await input.fill(unsent);
-    await button("Show prompt cards").click();
-    await rewrite.click();
-    await expect(
-      messages.getByText(
-        "Suggest improved wording for this point. Keep my position and my voice.",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    await expect(revisionNotice).toBeVisible();
-    await expect(input).toHaveValue(unsent);
-    const improved = "The evaluation covers multiple datasets.";
-    await expect(messages.getByText(improved, { exact: true })).toHaveCount(0);
-    await expect(diff).toBeVisible();
-    await expect(button("Accept All")).toBeVisible();
-    await captureWordingCheck(page, theme, "suggest-wording-diff");
-
-    await button("Accept All").click();
-    await expect(diff).toHaveCount(0);
-    await expect(editor).toHaveText(improved);
-    const message = "Which datasets does the paper use?";
-    await input.fill(message);
-    await input.press("Enter");
-    await expect(messages.getByText(message, { exact: true })).toBeVisible();
-    await expect(
-      messages.getByText(
-        "The paper compares the method across several datasets.",
-      ),
-    ).toBeVisible();
-    await expect(button("Accept All")).toHaveCount(0);
-    await expect(revisionNotice).toHaveCount(1);
-    const afterDiscussion = (await inspect()).workflow;
-    const reply = afterDiscussion.events.findLast(
-      (event) => event.kind === "agentExchange",
-    );
-    expect(reply?.pointId).toBeNull();
-    expect(reply?.detail).toMatchObject({
-      task: message,
-      proposedText: null,
-    });
-    expect(reply?.detail).not.toHaveProperty("points");
-    expect(
-      afterDiscussion.steps.find(({ id }) => id === "strongPoints")?.points,
-    ).toHaveLength(1);
-    await snapshot("stage-reply");
-
-    const decisions = afterDiscussion.steps.find(
-      ({ id }) => id === "strongPoints",
-    )?.points;
-    expect(decisions?.map(({ status }) => status)).toEqual(["accepted"]);
-    await expect(stageStatus(page)).toHaveText("In progress");
-
-    const newChatMode = theme === "light" ? "Half" : "Mini";
-    await selectDrawerSize(drawer, newChatMode);
-    await drawer.getByRole("button", { name: "New chat", exact: true }).click();
-    await expect(drawer).toHaveAttribute(
-      "data-chat-drawer-mode",
-      newChatMode.toLowerCase(),
-    );
-    await expect(input).toBeEnabled();
+    await row("Strong Points").click();
+    await expect(editor).not.toContainText(summaryDraft);
     await expect(input).toHaveValue("");
-    const followUp = "Can we discuss a different strength?";
-    await input.fill(followUp);
-    await input.press("Enter");
-    await expect(input).toHaveValue("");
-
-    await row("Feedback").click();
-    const discard = page
-      .getByTestId("markdown-editor-toolbar")
-      .getByRole("button", { name: "Discard text" });
-    await editor.fill("Please expand the description of the evaluation.");
-    await expect(stageStatus(page)).toHaveText("In progress");
-    await expect(discard).toHaveCount(0);
-    await button("Check my draft").click();
-    await expect(messages.getByText(checkReply)).toBeVisible();
-    await expect(diff).toHaveCount(0);
-    await input.fill("Please reword this feedback in my voice.");
-    await input.press("Enter");
-    await expect(button("Accept All")).toBeVisible();
-    await button("Reject All").click();
-    await editor.fill("");
-    await expect(stageStatus(page)).toHaveText("Not started");
-    await expect(discard).toHaveCount(0);
+    await expect(messages.getByText(question, { exact: true })).toHaveCount(0);
+    await editor.fill("The paper compares its method with two baselines.");
+    await showStagePrompts(drawer);
+    const wording =
+      "Suggest improved wording for this point. Keep my position and my voice.";
+    await drawer.getByRole("button", { name: "Suggest wording" }).click();
+    await expect(messages.getByText(wording, { exact: true })).toBeVisible();
+    await expect(messages.getByText(stageReply)).toBeVisible();
     await expect
-      .poll(
-        async () =>
-          (await inspect()).workflow.steps.find(({ id }) => id === "feedback")
-            ?.points[0].status,
+      .poll(async () =>
+        (await persisted()).map((chat) => chat.reviewStage).sort(),
       )
-      .toBe("discarded");
+      .toEqual(["strongPoints", "summary"]);
+    await expect(editor).toHaveText(
+      "The paper compares its method with two baselines.",
+    );
+    await expect(page.getByRole("button", { name: "Accept All" })).toHaveCount(
+      0,
+    );
 
-    const beforeAssessment = (await inspect()).requestCount;
-    await row("Assessment").click();
-    await expect(drawer).toHaveCount(0);
-    await expect(input).toHaveCount(0);
-    await expect(button("Edit scales")).toBeVisible();
-    await snapshot("assessment");
-    await row("Full Review").click();
-    await expect(drawer).toHaveCount(0);
-    expect((await inspect()).requestCount).toBe(beforeAssessment);
+    await row("Summary").click();
+    await expect(input).toHaveValue(unsent);
+    await expect(messages.getByText(question, { exact: true })).toBeVisible();
+    await expect(messages.getByText(wording, { exact: true })).toHaveCount(0);
+    await drawer.getByRole("button", { name: "New chat", exact: true }).click();
+    await expect(input).toHaveValue("");
+    await expect(messages.getByText(question, { exact: true })).toHaveCount(0);
+    await row("Trace").click();
+    const trace = page.getByRole("article", { name: "Trace disclosure" });
+    await expect(
+      trace.getByRole("button", { name: "Summary 2 chats · 1 exchange" }),
+    ).toBeVisible();
+    await expect(
+      trace.getByRole("button", { name: "Strong Points 1 chat · 1 exchange" }),
+    ).toBeVisible();
+    const record = trace.getByRole("region", { name: "Full record" });
+    await record
+      .getByRole("button", { name: "2 exchanges", exact: true })
+      .click();
+    await expect(record.getByText(/^Summary · Chat 1/)).toBeVisible();
+    await expect(record.getByText(/^Strong Points · Chat 1/)).toBeVisible();
+    await expect(record.getByText(question, { exact: false })).toBeVisible();
+    await expect(record.getByText(wording, { exact: false })).toBeVisible();
   });
 }
 
@@ -4222,10 +3163,8 @@ test("Guided composer sizes content after drawer and width changes", async ({
     );
   });
   await page.reload();
-  const input = page.getByRole("textbox", {
-    name: "Review message",
-    exact: true,
-  });
+  const input = stageComposer(page);
+  await showStagePrompts(stageDrawer(page));
   await page
     .getByRole("button", { name: "Check my draft", exact: true })
     .click();
@@ -4628,7 +3567,7 @@ test("Guided keeps review writing and its drawer together on the right", async (
   await selectDrawerSize(drawer, "Half");
 
   await expect(button("Session history")).toBeVisible();
-  const input = page.getByRole("textbox", { name: "Review message" });
+  const input = stageComposer(page);
   expect((await input.boundingBox())!.x).toBeGreaterThan(reviewBounds!.x);
   await page.reload();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
@@ -4653,7 +3592,7 @@ for (const theme of ["light", "dark"]) {
       name: "Review point",
       exact: true,
     });
-    const input = drawer.getByRole("textbox", { name: "Review message" });
+    const input = stageComposer(page);
     const capture = async (state: string) => {
       await expect(
         page
@@ -4707,74 +3646,28 @@ for (const theme of ["light", "dark"]) {
             panel.getBoundingClientRect().bottom,
         );
       });
-    const checkNano = async () => {
-      await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
-      await expect(input).toHaveCount(0);
+    const checkMini = async () => {
+      await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
+      await expect(input).toBeEditable();
       await expect(
         drawer.getByRole("button", { name: "Toggle drawer" }),
-      ).toHaveCount(0);
-      await expect(drawer.locator("[data-chat-display]")).toHaveCount(0);
+      ).toBeVisible();
       await expect(model).toBeVisible();
-      await expect(prompt).toBeVisible();
-      await expect(
-        drawer.getByRole("button", { name: "New chat" }),
-      ).toHaveCount(0);
-      await expect(
-        drawer.getByRole("button", { name: "Session history" }),
-      ).toHaveCount(0);
-      const [promptsBox, modelBox] = await Promise.all([
-        drawer.getByRole("group", { name: "Suggested prompts" }).boundingBox(),
-        model.boundingBox(),
-      ]);
-      expect(modelBox!.x).toBeGreaterThanOrEqual(
-        promptsBox!.x + promptsBox!.width,
-      );
-      expect(modelBox!.y).toBeGreaterThanOrEqual(promptsBox!.y);
-      expect(modelBox!.y + modelBox!.height).toBeLessThanOrEqual(
-        promptsBox!.y + promptsBox!.height,
-      );
       await checkPlacement();
-      const spacing = await model.evaluate((button) => {
-        const bar = button.closest("[data-mini-chat-bar]")!;
-        const style = getComputedStyle(bar);
-        return {
-          top: style.paddingTop,
-          right: style.paddingRight,
-          bottom: style.paddingBottom,
-          left: style.paddingLeft,
-          rowHeight: button.parentElement!.getBoundingClientRect().height,
-        };
-      });
-      expect(spacing).toEqual({
-        top: "12px",
-        right: "12px",
-        bottom: "12px",
-        left: "12px",
-        rowHeight: 30,
-      });
-      const gap = await bottomGap();
-      console.log(
-        `Nano ${theme} ${page.viewportSize()!.width}px ${JSON.stringify({ ...spacing, editorBottomGap: gap })}`,
-      );
-      return gap;
+      return bottomGap();
     };
 
     await expect(editor).toBeEditable();
-    await expect(drawer).toHaveCount(0);
-    await editor.fill(
-      "The paper presents and evaluates a document analysis method.",
-    );
-    await expect(prompt).toBeEnabled();
+    await expect(drawer).toBeVisible();
+    await editor.fill(summaryDraft);
     await expect(drawer).toHaveCSS("animation-name", "none");
-    const wideGap = await checkNano();
+    const wideGap = await checkMini();
     await expect(modelLabel).toBeVisible();
-    await capture("guided-nano");
+    await capture("guided-mini");
 
     await page.setViewportSize({ width: 920, height: 660 });
-    const narrowGap = await checkNano();
-    await expect(modelLabel).toBeHidden();
-    await expect(model.locator("svg.lucide-bot-message-square")).toBeVisible();
-    await capture("guided-narrow-nano");
+    const narrowGap = await checkMini();
+    await capture("guided-narrow-mini");
     await model.click();
     const modelSettings = page.getByRole("dialog", { name: "Model settings" });
     await expect(modelSettings).toBeVisible();
@@ -4814,7 +3707,8 @@ for (const theme of ["light", "dark"]) {
         expect(line!.y + line!.height).toBeLessThan(chat!.y);
       }).toPass();
     await checkLastLine();
-    const nanoCard = await card.boundingBox();
+    const miniCard = await card.boundingBox();
+    await showStagePrompts(drawer);
     await prompt.click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
     await expect(
@@ -4824,8 +3718,10 @@ for (const theme of ["light", "dark"]) {
       0,
     );
     await checkPlacement();
-    expect(await card.boundingBox()).toEqual(nanoCard);
-    const reply = drawer.locator('[data-review-message="assistant"]');
+    expect(await card.boundingBox()).toEqual(miniCard);
+    const reply = drawer
+      .locator("[data-message-index]")
+      .filter({ hasText: stageReply });
     await expect(reply).toBeVisible();
     await expect(
       drawer.getByRole("button", { name: "Session history" }),
@@ -5459,7 +4355,11 @@ for (const theme of ["light", "dark"] as const) {
     expect((await inspect()).workflow.outputs?.trace.scores).toBe(
       "Set by the reviewer. The assistant is unavailable in Assessment.",
     );
-    expect((await inspect()).requestCount).toBe(0);
+    expect(
+      await page.evaluate(() =>
+        window.__reviewerRoundHarness!.runtimeRequests(),
+      ),
+    ).toHaveLength(0);
   });
 }
 
@@ -5491,7 +4391,7 @@ test.describe("Assessment focus", () => {
         });
       };
       const composer = page.locator("[data-chat-composer-surface]");
-      await composer.getByRole("textbox", { name: "Review message" }).click();
+      await composer.locator("textarea[data-chat-composer-input]").click();
       await expect(composer).toHaveCSS(
         "border-top-color",
         await composer.evaluate((element) =>

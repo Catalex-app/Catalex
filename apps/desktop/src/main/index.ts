@@ -1604,7 +1604,7 @@ async function hostCommand(
     default:
       if (command.startsWith("desktop:") || command.startsWith("__"))
         throw new Error(`Unknown desktop operation: ${command}`);
-      if (command.startsWith("reviewer_agent_")) {
+      if (command === "reviewer_agent_sync_papers") {
         if (!reviewer)
           throw new Error("This action requires a reviewer workspace.");
         return service.request(senderId, command, {

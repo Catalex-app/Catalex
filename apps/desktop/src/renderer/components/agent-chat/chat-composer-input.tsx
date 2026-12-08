@@ -1,9 +1,4 @@
 import {
-  ContextBadge,
-  ContextBadgeList,
-  type ChatContextBadge,
-} from "./context-badge-list";
-import {
   type ComponentProps,
   type ReactNode,
   type Ref,
@@ -13,11 +8,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { ArrowUpIcon, MinusIcon, PlusIcon, SquareIcon } from "lucide-react";
-import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
+import { MinusIcon, PlusIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { isComposingKey, consumeKey } from "@/lib/keyboard-events";
-import { selectionPlaceholder } from "@/lib/prompt-library";
 
 const MINI_INPUT_TEXT = "app-scrollbar-rail pr-2 pl-1.5 text-sm leading-[18px]";
 
@@ -69,19 +61,6 @@ export function useChatTextareaAutosize(
     return () => observer.disconnect();
   }, [ref, value, resize, mini]);
   return resize;
-}
-
-export function ChatComposerContainer({
-  className,
-  ...props
-}: ComponentProps<"div">) {
-  return (
-    <div
-      data-chat-composer-frame=""
-      {...props}
-      className={cn("relative flex min-h-0 flex-col p-3", className)}
-    />
-  );
 }
 
 /** Shared prompt shelf: folded prompts float above Half's composer. */
@@ -387,161 +366,5 @@ export function ChatComposerMiniInput({
         {controls}
       </div>
     </div>
-  );
-}
-export interface ControlledChatComposerProps {
-  contexts?: ChatContextBadge[];
-  isLiveContext?: (context: ChatContextBadge) => boolean;
-  onRemoveContext?: (context: ChatContextBadge) => void;
-  onActivateContext?: (context: ChatContextBadge) => void;
-  onPinContext?: (context: ChatContextBadge) => void;
-  onPreviewContext?: (context?: ChatContextBadge) => void;
-  value: string;
-  onChange: (text: string) => void;
-  onSubmit: () => void;
-  onStop: () => void;
-  onBlur?: () => void;
-  placeholder?: string;
-  label?: string;
-  busy: boolean;
-  disabled?: boolean;
-  inputDisabled?: boolean;
-  hideInput?: boolean;
-  controls: ReactNode;
-  leading?: ReactNode;
-  notice?: ReactNode;
-  promptBar?: ReactNode;
-  focusKey?: string;
-  mini?: boolean;
-  expanded?: boolean;
-}
-/** Controlled presentation only: no author chat/session or editing capabilities. */
-export function ControlledChatComposer({
-  contexts = [],
-  isLiveContext,
-  onRemoveContext,
-  onActivateContext,
-  onPinContext,
-  onPreviewContext,
-  value,
-  onChange,
-  onSubmit,
-  onStop,
-  onBlur,
-  placeholder = "Ask me anything",
-  label = "Message",
-  busy,
-  disabled,
-  inputDisabled,
-  hideInput = false,
-  controls,
-  leading,
-  notice,
-  promptBar,
-  focusKey,
-  mini = false,
-  expanded = false,
-}: ControlledChatComposerProps) {
-  const textarea = useRef<HTMLTextAreaElement>(null);
-  useChatTextareaAutosize(textarea, value, mini ? 48 : 160, {
-    minHeight: mini ? 0 : 40,
-    mini,
-  });
-  useLayoutEffect(() => {
-    if (focusKey) textarea.current?.focus();
-  }, [focusKey]);
-  if (hideInput) return null;
-  const submit = (
-    <TooltipIconButton
-      data-composer-submit
-      tooltip={busy ? "Stop" : "Send"}
-      aria-label={busy ? "Stop" : "Send"}
-      side="top"
-      variant={busy ? "secondary" : "default"}
-      size="icon"
-      className="size-7 shrink-0 rounded-full"
-      onClick={busy ? onStop : onSubmit}
-      disabled={!busy && (disabled || !value.trim())}
-    >
-      {busy ? (
-        <SquareIcon className="size-3 fill-current" />
-      ) : (
-        <ArrowUpIcon className="size-3.5" />
-      )}
-    </TooltipIconButton>
-  );
-  const inputProps = {
-    textareaRef: textarea,
-    "aria-label": label,
-    value,
-    placeholder: selectionPlaceholder(contexts, placeholder),
-    disabled: busy || inputDisabled,
-    onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) =>
-      onChange(e.target.value),
-    onBlur,
-    onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (
-        !isComposingKey(e) &&
-        !e.defaultPrevented &&
-        e.key === "Enter" &&
-        !e.shiftKey
-      ) {
-        consumeKey(e);
-        if (!disabled && !busy && value.trim()) onSubmit();
-      }
-    },
-  };
-  const contextRow = (
-    <ContextBadgeList
-      contexts={contexts}
-      maxRows={expanded ? 3 : 2}
-      className={expanded ? undefined : "shrink"}
-      isLive={isLiveContext ?? (() => false)}
-      renderContext={(context) => (
-        <ContextBadge
-          context={context}
-          onActivate={onActivateContext && (() => onActivateContext(context))}
-          onRemove={onRemoveContext && (() => onRemoveContext(context))}
-          onRemoveMouseDown={(event) => {
-            event.stopPropagation();
-            if (
-              event.currentTarget.ownerDocument.activeElement ===
-              textarea.current
-            )
-              event.preventDefault();
-          }}
-          onPin={onPinContext && (() => onPinContext(context))}
-          onPreview={onPreviewContext && (() => onPreviewContext(context))}
-          onPreviewEnd={onPreviewContext && (() => onPreviewContext())}
-        />
-      )}
-    />
-  );
-  return (
-    <ChatComposerContainer>
-      {promptBar}
-      {notice}
-      <ChatComposerSurface className="border-input bg-muted/30 focus-within:border-ring focus-within:bg-background">
-        {contextRow}
-        {mini ? (
-          <ChatComposerMiniInput
-            {...inputProps}
-            controls={
-              <>
-                {controls}
-                {submit}
-              </>
-            }
-          />
-        ) : (
-          <ChatComposerInput
-            {...inputProps}
-            leading={leading}
-            controls={controls}
-            submit={submit}
-          />
-        )}
-      </ChatComposerSurface>
-    </ChatComposerContainer>
   );
 }

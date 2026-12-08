@@ -316,7 +316,7 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await expect(reviewer).toBeFocused();
   await expect(reviewer).toHaveAttribute("aria-selected", "true");
   await expect(text).toHaveValue(
-    /^Reviewer assistant\n[\s\S]*Demo Reviewer app instructions for claude\.[\s\S]*Demo stage guidance and reply format\./,
+    /^Demo Reviewer app instructions for claude\./,
   );
   await page.screenshot({
     path: test.info().outputPath("app-instructions-reviewer.png"),

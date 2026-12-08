@@ -4,8 +4,6 @@ import {
   type ParsedReviewerReferences,
   parseReviewerReferences,
 } from "@/lib/reviewer-references";
-import type { ReviewSource } from "@/lib/reviewer-workflow";
-import { ContextBadge, type ChatContextBadge } from "./context-badge-list";
 import { createPortal } from "react-dom";
 import {
   PreviewSearchPanel,
@@ -157,7 +155,7 @@ function groupResponseReferences(
     const parsed = parseReviewerReferences(
       response.flatMap(({ blocks }) => blocks),
       streaming,
-      incomplete ? [] : undefined,
+      incomplete,
     );
     let blockOffset = 0;
     const responseKey = `freeform:${chatKey}:${response[0].messageIndex}`;
@@ -254,17 +252,6 @@ const StreamingIndicator: FC = memo(() => {
 
 // ─── Chat Messages (main component) ───
 
-export interface ControlledChatMessage {
-  groupId?: string;
-  id: string;
-  role: "human" | "assistant";
-  text: string;
-  after?: ReactNode;
-  referenceSources?: readonly ReviewSource[];
-  streaming?: boolean;
-  contexts?: ChatContextBadge[];
-  onActivateContext?: (context: ChatContextBadge) => void;
-}
 type ChatMessageSearch = {
   search?: ReturnType<typeof usePreviewSearch>;
   searchHost?: HTMLElement | null;
@@ -310,169 +297,7 @@ function useChatHistoryReveal(
   return { fadeClass, reveal };
 }
 
-export function toChatStreamMessage(
-  item: ControlledChatMessage,
-): AgentStreamMessage {
-  return {
-    type: item.role === "human" ? "user" : "assistant",
-    uuid: item.id,
-    message: { content: [{ type: "text", text: item.text }] },
-  };
-}
-
-export function ChatMessages(
-  props:
-    | Parameters<typeof ControlledChatMessages>[0]
-    | (ChatMessageSearch & {
-        revealHistory?: boolean;
-        reservePromptSpace?: boolean;
-      }),
-) {
-  return "items" in props ? (
-    <ControlledChatMessages {...props} />
-  ) : (
-    <AuthorChatMessages {...props} />
-  );
-}
-function ControlledChatMessages({
-  items,
-  reviewerReferences,
-  sessionKey,
-  activeGroupId,
-  reservePromptSpace = false,
-  footer,
-  revealHistory,
-}: {
-  reservePromptSpace?: boolean;
-  items: ControlledChatMessage[];
-  reviewerReferences?: boolean;
-  sessionKey: string;
-  activeGroupId?: string;
-  footer?: ReactNode;
-  revealHistory?: boolean;
-}) {
-  const list = useRef<VirtuosoHandle>(null);
-  const currentItems = useRef(items);
-  const userScrolled = useRef(false);
-  const viewport = useRef<HTMLElement | null>(null);
-  const { fadeClass, reveal } = useChatHistoryReveal(
-    !items.length && revealHistory ? undefined : revealHistory,
-    viewport,
-  );
-  const followFrame = useRef<number | null>(null);
-  const followTail = useCallback(() => {
-    if (userScrolled.current) return;
-    if (followFrame.current !== null) cancelAnimationFrame(followFrame.current);
-    followFrame.current = requestAnimationFrame(() => {
-      followFrame.current = null;
-      if (!userScrolled.current && viewport.current)
-        viewport.current.scrollTop = viewport.current.scrollHeight;
-    });
-  }, []);
-  useLayoutEffect(followTail, [items, followTail]);
-  useEffect(
-    () => () => {
-      if (followFrame.current !== null)
-        cancelAnimationFrame(followFrame.current);
-    },
-    [],
-  );
-  const initialPosition = useMemo(
-    () => ({ index: Math.max(0, items.length - 1), align: "end" as const }),
-    [sessionKey],
-  );
-  currentItems.current = items;
-  useEffect(() => {
-    userScrolled.current = !!activeGroupId;
-    if (!activeGroupId) return;
-    const index = currentItems.current.findIndex(
-      (item) => item.groupId === activeGroupId,
-    );
-    if (index >= 0)
-      list.current?.scrollToIndex({ index, align: "start", behavior: "auto" });
-  }, [activeGroupId, sessionKey]);
-  const messagesView = (
-    <Virtuoso
-      key={sessionKey}
-      ref={list}
-      // The drawer's intrinsic height does not establish a percentage-height basis.
-      style={{ position: "absolute", inset: 0, height: "auto" }}
-      className={`app-scrollbar absolute inset-0 ${fadeClass}`}
-      itemsRendered={revealHistory === undefined ? undefined : reveal}
-      data={items}
-      initialTopMostItemIndex={initialPosition}
-      scrollerRef={(element) => {
-        viewport.current = element instanceof HTMLElement ? element : null;
-        followTail();
-      }}
-      alignToBottom
-      followOutput={() => (!userScrolled.current ? "auto" : false)}
-      totalListHeightChanged={followTail}
-      onWheel={(event) => {
-        if (event.deltaY < 0) userScrolled.current = true;
-      }}
-      onPointerDown={() => {
-        userScrolled.current = true;
-      }}
-      onTouchMove={() => {
-        userScrolled.current = true;
-      }}
-      onKeyDown={(event) => {
-        if (["ArrowUp", "PageUp", "Home"].includes(event.key))
-          userScrolled.current = true;
-      }}
-      onScroll={(event) => {
-        const viewport = event.currentTarget;
-        if (
-          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <
-          50
-        )
-          userScrolled.current = false;
-      }}
-      atBottomThreshold={50}
-      increaseViewportBy={300}
-      components={{
-        Footer: () => (
-          <>
-            {footer && (
-              <div className="px-4 pb-2" data-chat-messages-footer="">
-                {footer}
-              </div>
-            )}
-            {reservePromptSpace && (
-              <div
-                data-prompt-scroll-clearance
-                aria-hidden="true"
-                className="h-9"
-              />
-            )}
-          </>
-        ),
-      }}
-      itemContent={(_, item) => (
-        <div className="px-4" data-review-message={item.role}>
-          <MessageBubble
-            stateKey={`${sessionKey}:${item.id}`}
-            contexts={item.contexts}
-            onActivateContext={item.onActivateContext}
-            toolResultMap={new Map()}
-            reviewerReferences={reviewerReferences}
-            referenceSources={item.referenceSources}
-            streaming={item.streaming}
-            message={toChatStreamMessage(item)}
-          />
-          {item.after}
-        </div>
-      )}
-    />
-  );
-  return reviewerReferences ? (
-    <ReferenceLinks key={sessionKey}>{messagesView}</ReferenceLinks>
-  ) : (
-    messagesView
-  );
-}
-const AuthorChatMessages: FC<
+export const ChatMessages: FC<
   ChatMessageSearch & {
     revealHistory?: boolean;
     reservePromptSpace?: boolean;
@@ -1203,34 +1028,10 @@ const MessageBubble: FC<{
   message: AgentStreamMessage;
   toolResultMap: Map<string, ContentBlock>;
   onFork?: () => void;
-  reviewerReferences?: boolean;
   responseReferences?: ResponseReferences;
-  referenceSources?: readonly ReviewSource[];
-  streaming?: boolean;
-  contexts?: ChatContextBadge[];
-  onActivateContext?: (context: ChatContextBadge) => void;
 }> = memo(
-  ({
-    message,
-    toolResultMap,
-    onFork,
-    stateKey,
-    contexts,
-    onActivateContext,
-    reviewerReferences,
-    responseReferences,
-    referenceSources,
-    streaming,
-  }) => {
-    if (message.type === "user") {
-      return (
-        <UserMessage
-          message={message}
-          contexts={contexts}
-          onActivateContext={onActivateContext}
-        />
-      );
-    }
+  ({ message, toolResultMap, onFork, stateKey, responseReferences }) => {
+    if (message.type === "user") return <UserMessage message={message} />;
     if (message.type === "assistant") {
       return (
         <AssistantMessage
@@ -1238,10 +1039,7 @@ const MessageBubble: FC<{
           stateKey={stateKey}
           toolResultMap={toolResultMap}
           onFork={onFork}
-          reviewerReferences={reviewerReferences}
           responseReferences={responseReferences}
-          referenceSources={referenceSources}
-          streaming={streaming}
         />
       );
     }
@@ -1343,11 +1141,7 @@ const UserMessageActions: FC<{ sentAt?: number; rawText: string }> = ({
   );
 };
 
-const UserMessage: FC<{
-  message: AgentStreamMessage;
-  contexts?: ChatContextBadge[];
-  onActivateContext?: (context: ChatContextBadge) => void;
-}> = ({ message, contexts, onActivateContext }) => {
+const UserMessage: FC<{ message: AgentStreamMessage }> = ({ message }) => {
   const rawContent = message.message?.content;
   const textContent = Array.isArray(rawContent)
     ? rawContent
@@ -1479,19 +1273,6 @@ const UserMessage: FC<{
               ))}
             </div>
           )}
-          {!!contexts?.length && (
-            <div className="mb-1 flex flex-wrap items-center gap-1.5">
-              {contexts.map((context, index) => (
-                <ContextBadge
-                  key={`${context.selectionKey ?? context.label}:${index}`}
-                  context={context}
-                  onActivate={
-                    onActivateContext && (() => onActivateContext(context))
-                  }
-                />
-              ))}
-            </div>
-          )}
           {contextLabel && (
             <span className="mb-1 inline-flex items-center rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-muted-foreground text-xs">
               {contextLabel}
@@ -1516,36 +1297,15 @@ const AssistantMessage: FC<{
   message: AgentStreamMessage;
   toolResultMap: Map<string, ContentBlock>;
   onFork?: () => void;
-  reviewerReferences?: boolean;
   responseReferences?: ResponseReferences;
-  referenceSources?: readonly ReviewSource[];
-  streaming?: boolean;
-}> = ({
-  message,
-  toolResultMap,
-  onFork,
-  stateKey,
-  reviewerReferences,
-  responseReferences,
-  referenceSources,
-  streaming,
-}) => {
+}> = ({ message, toolResultMap, onFork, stateKey, responseReferences }) => {
   const content = message.message?.content;
   if (!Array.isArray(content) || !hasRenderableAssistantContent(content))
     return null;
 
-  const parsed =
-    responseReferences?.parsed ??
-    (reviewerReferences
-      ? parseReviewerReferences(
-          assistantTextBlocks(content),
-          Boolean(streaming),
-          referenceSources,
-        )
-      : undefined);
+  const parsed = responseReferences?.parsed;
   const blockOffset = responseReferences?.blockOffset ?? 0;
-  const referenceResponseKey =
-    responseReferences?.responseKey ?? `guided:${stateKey}`;
+  const referenceResponseKey = responseReferences?.responseKey;
 
   return (
     <div className="w-full py-1.5">
@@ -1596,11 +1356,11 @@ const AssistantMessage: FC<{
           }
           return null;
         })}
-        {parsed && (responseReferences?.showPanel ?? true) && (
+        {responseReferences?.showPanel && (
           <ReviewerReferencePanel
             key={referenceResponseKey}
-            references={parsed.uniqueReferences}
-            responseKey={referenceResponseKey}
+            references={responseReferences.parsed.uniqueReferences}
+            responseKey={responseReferences.responseKey}
           />
         )}
       </div>

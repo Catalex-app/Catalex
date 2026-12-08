@@ -87,9 +87,6 @@ pub(crate) struct ClaudeBridgeChild {
 }
 
 impl ClaudeBridgeChild {
-    pub(crate) fn pid(&self) -> u32 {
-        self.pid
-    }
     pub(crate) async fn write(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
         self.stdin.write_all(bytes).await
     }
@@ -141,10 +138,6 @@ pub(crate) fn spawn_claude_bridge(args: &[&str], cwd: Option<&std::path::Path>) 
         .filter(|value| !value.is_empty())
         .ok_or("Electron did not provide the Claude bridge entry point.")?;
     let mut command = Command::new(runtime);
-    #[cfg(unix)]
-    if args.first() == Some(&"--reviewer") {
-        command.process_group(0);
-    }
     command.arg(entry).args(args)
         // Set this only on our bridge, never on the Rust service environment.
         // The JS entry removes it before spawning Claude and its tool children.

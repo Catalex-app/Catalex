@@ -76,6 +76,39 @@ const state = async () => {
     expectedReviewId: project.review.id,
   });
 };
+const composer = () =>
+  reviewer.locator(
+    "[data-chat-drawer-panel] textarea[data-chat-composer-input]",
+  );
+const savedChats = async () => {
+  const { agentProjectRoot } = await rpc(reviewer, "desktop:reviewer:context");
+  const args = { projectPath: agentProjectRoot };
+  const sessions = await rpc(reviewer, "list_shared_sessions", args);
+  return Promise.all(
+    sessions.map(({ shared_session_id }) =>
+      rpc(reviewer, "load_shared_session", {
+        ...args,
+        sharedSessionId: shared_session_id,
+      }),
+    ),
+  );
+};
+const waitForSavedTurn = (reviewStage, text) =>
+  waitFor(
+    async () =>
+      (await savedChats()).some(
+        (chat) =>
+          chat.reviewStage === reviewStage &&
+          chat.messages.some(
+            (message) =>
+              message.type === "assistant" &&
+              message.message?.content?.some(
+                (block) => block.type === "text" && block.text.includes(text),
+              ),
+          ),
+      ),
+    `saved ${reviewStage} reply`,
+  );
 const comments = () =>
   rpc(reviewer, "read_project_comments", { projectRoot: source });
 const allNotes = (files) => Object.values(files).flat();
@@ -210,13 +243,6 @@ async function ask(text) {
     .fill(text);
   await button("Check my draft").click();
 }
-async function resolve(name, step, status) {
-  await button(name).click();
-  await waitFor(
-    async () => point(await state(), step).status === status,
-    `${step}: ${status}`,
-  );
-}
 async function markDone(step) {
   await reviewer.locator("[data-review-stage-status]").click();
   await reviewer
@@ -325,11 +351,11 @@ try {
     await settings.waitForFunction(() =>
       document
         .querySelector('[aria-label="App instructions"]')
-        ?.value.includes("Reply with one JSON object and nothing else:"),
+        ?.value.includes("You are in a Catalex Reviewer project"),
     );
     assert.match(
       await fixed.inputValue(),
-      /^Reviewer assistant\n[\s\S]*Duet requests add instructions/,
+      /^You are in a Catalex Reviewer project/,
     );
     const native = await app.browserWindow(settings);
     await native.evaluate((window) => window.setSize(960, 940));
@@ -350,7 +376,7 @@ try {
     await settings.screenshot({
       path: path.join(
         process.env.CATALEX_501_SCREENSHOTS,
-        "settings-guided-addition.png",
+        "settings-reviewer-citations.png",
       ),
       animations: "disabled",
     });
@@ -456,7 +482,7 @@ try {
     );
 
     const summaryDrawer = reviewer.locator("[data-chat-drawer-panel]");
-    assert.equal(await summaryDrawer.count(), 0);
+    await summaryDrawer.waitFor();
     await reviewer.evaluate(
       (reviewId) =>
         localStorage.setItem(
@@ -467,7 +493,7 @@ try {
     );
     await reviewer.reload();
     await stepVisible("summary");
-    assert.equal(await summaryDrawer.count(), 0);
+    await summaryDrawer.waitFor();
     for (const label of ["PDF", "Review"]) {
       await button(`More ${label} view actions`).click();
       await reviewer
@@ -547,29 +573,14 @@ try {
           exact: true,
         });
         await floatingEditor.waitFor();
-        assert.equal(await floatingDrawer.count(), 0);
-        await floatingEditor.fill("Draft entered from the reviewer pop-out.");
         await floatingDrawer.waitFor();
-        assert.equal(
-          await floatingDrawer.getAttribute("data-chat-drawer-mode"),
-          "nano",
-        );
+        await floatingEditor.fill("Draft entered from the reviewer pop-out.");
         assert.equal(await drawerIsInsideEditor(panel), true);
         assert.equal(
-          await floatingDrawer.locator("[data-chat-display]").count(),
-          0,
-        );
-        assert.equal(
           await floatingDrawer
-            .getByRole("button", { name: "Toggle drawer" })
+            .locator("textarea[data-chat-composer-input]")
             .count(),
-          0,
-        );
-        assert.equal(
-          await floatingDrawer
-            .getByRole("textbox", { name: "Review message" })
-            .count(),
-          0,
+          1,
         );
         assert.equal(
           await floatingDrawer
@@ -607,13 +618,11 @@ try {
     await summaryDrawer.waitFor();
     assert.equal(
       await summaryDrawer.getAttribute("data-chat-drawer-mode"),
-      "nano",
+      "half",
     );
-    assert.equal(
-      await button("Check my draft").getAttribute("data-variant"),
-      "ghost",
-    );
-    assert.equal(await button("Suggest wording").count(), 0);
+    await showPrompts();
+    assert.equal(await button("Check my draft").isEnabled(), true);
+    assert.equal(await button("Suggest wording").isEnabled(), true);
     await reviewer.screenshot({
       path: path.join(output, "summary-prompt-bar.png"),
     });
@@ -667,219 +676,90 @@ try {
     );
 
     const originalSummary = "The paper introduces a document analysis method.";
-    const rewrittenSummary =
-      "The paper presents a method for document analysis.";
     const rewriteRequest =
       "Suggest improved wording for this point. Keep my position and my voice.";
+    const checkReply = "The stated contribution can be made more precise.";
     await ask(originalSummary);
-    await waitFor(
-      async () => point(await state(), "summary").status === "aiResponded",
-      "summary response",
+    await reviewer.getByText(checkReply).waitFor();
+    await waitForSavedTurn("summary", checkReply);
+    assert.equal(
+      await summaryDrawer.getAttribute("data-chat-drawer-mode"),
+      "half",
     );
     assert.equal(
       await reviewer
-        .locator("[data-chat-drawer-panel]")
-        .getAttribute("data-chat-drawer-mode"),
-      "half",
-      "Requesting critique opens the shared drawer",
-    );
-    const titlebar = reviewer.locator("[data-workspace-titlebar]");
-    assert.equal(
-      await titlebar.locator("[data-review-stage-title]").textContent(),
+        .locator("[data-workspace-titlebar] [data-review-stage-title]")
+        .textContent(),
       "Summary",
     );
-    await displayChat("Expanded");
     assert.equal(point(await state(), "summary").originalText, originalSummary);
-    assert.equal(
-      point(await state(), "summary").finalText,
-      null,
-      "The check leaves the wording decision to the reviewer",
-    );
-    await reviewer
-      .getByText("The stated contribution can be made more precise.")
-      .waitFor();
     assert.equal(point(await state(), "summary").proposedText, null);
     const diff = reviewer.locator('[data-proposed-changes-panel="true"]');
     assert.equal(await diff.count(), 0);
-    const summaryWorkflow = await state();
-    const summaryExchange = summaryWorkflow.events.findLast(
-      (event) => event.kind === "agentExchange" && event.step === "summary",
-    );
-    assert.equal(
-      summaryExchange.detail.task,
-      "Check my summary against the paper.",
-    );
-    assert.deepEqual(summaryExchange.detail.contexts, [
-      { kind: "reviewText", label: "@Summary", file: "summary" },
-    ]);
-    assert.equal(
-      await reviewer
-        .locator('[data-review-message="human"]')
-        .getByRole("button", { name: "Show file @Summary" })
-        .count(),
-      0,
-    );
-    const draftRoot = path.join(
-      profile,
-      "data/projects",
-      summaryWorkflow.reviewerProjectId,
-      "reviews",
-      summaryWorkflow.reviewId,
-      "runtime-data/review-assistance",
-    );
-    await waitFor(
-      async () => (await fs.readdir(draftRoot)).length === 0,
-      "Summary removes its temporary working directory",
-    );
-    assert.equal((await state()).summary.phase, "discussion");
+
     const callsBeforeNewChat = await fs.readFile(fixtureLog, "utf8");
-    const initialSummary = (await state()).steps.find(
-      (step) => step.id === "summary",
-    );
-    const firstChat = initialSummary.conversations.find(
-      (chat) => chat.id === initialSummary.selectedConversationId,
-    );
-    const beforeSessionPoint = point(await state(), "summary");
-    await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
-      .fill("Draft for the first conversation");
-    await reviewer
-      .locator("[data-chat-drawer-panel]")
+    await composer().fill("Draft for the first chat");
+    await summaryDrawer
       .getByRole("button", { name: "New chat", exact: true })
       .click();
     await waitFor(
-      async () =>
-        (await state()).steps.find((step) => step.id === "summary")
-          .conversations.length === 2,
-      "second Summary conversation",
+      async () => (await composer().inputValue()) === "",
+      "new Summary chat",
     );
-    const secondChat = (await state()).steps.find(
-      (step) => step.id === "summary",
-    ).conversations[1];
-    await reviewer.locator('[data-chat-drawer-mode="half"]').waitFor();
-    const freshComposer = reviewer.getByRole("textbox", {
-      name: "Review message",
-      exact: true,
-    });
-    await freshComposer.waitFor();
-    assert.equal(await freshComposer.inputValue(), "");
-    assert.deepEqual(point(await state(), "summary"), beforeSessionPoint);
     assert.equal(await fs.readFile(fixtureLog, "utf8"), callsBeforeNewChat);
+    await showPrompts();
     await button("Suggest wording").click();
-    await waitFor(
-      async () =>
-        (await state()).events.some(
-          (event) =>
-            event.kind === "agentExchange" &&
-            event.detail.conversationId === secondChat.id &&
-            event.detail.task === rewriteRequest &&
-            event.detail.proposedText === rewrittenSummary,
-        ),
-      "Suggest wording initializes the second conversation with a proposal",
-    );
-    await diff.waitFor({ state: "visible" });
-    assert.equal(point(await state(), "summary").originalText, originalSummary);
+    await summaryDrawer.getByText(rewriteRequest, { exact: true }).waitFor();
+    await waitForSavedTurn("summary", "Here is a wording suggestion");
+    assert.equal(await diff.count(), 0);
+    await composer().fill("Draft for the second chat");
+
     const callsBeforeSessionChange = await fs.readFile(fixtureLog, "utf8");
-    await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
-      .fill("Draft for the second conversation");
-    await button("Session history").click();
-    await reviewer
-      .getByRole("menuitem")
-      .filter({ hasText: firstChat.title })
-      .click();
+    const chooseChat = async (title) => {
+      await button("Session history").click();
+      await reviewer.getByRole("menuitem").filter({ hasText: title }).click();
+    };
+    await chooseChat("Chat 1");
     await waitFor(
       async () =>
-        (await state()).steps.find((step) => step.id === "summary")
-          .selectedConversationId === firstChat.id,
-      "restore first conversation",
+        (await composer().inputValue()) === "Draft for the first chat",
+      "restored first draft",
     );
-    assert.equal(
-      await reviewer
-        .getByRole("textbox", { name: "Review message", exact: true })
-        .inputValue(),
-      "Draft for the first conversation",
-    );
-    await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
-      .fill("");
-    await button("Session history").click();
-    await reviewer
-      .getByRole("menuitem")
-      .filter({ hasText: secondChat.title })
-      .click();
+    await chooseChat("Chat 2");
     await waitFor(
       async () =>
-        (await state()).steps.find((step) => step.id === "summary")
-          .selectedConversationId === secondChat.id,
-      "restore second conversation",
+        (await composer().inputValue()) === "Draft for the second chat",
+      "restored second draft",
     );
     await reviewer.reload();
     await stepVisible("summary");
-    assert.equal(
-      await reviewer
-        .getByRole("textbox", { name: "Review message", exact: true })
-        .inputValue(),
-      "Draft for the second conversation",
+    await waitFor(
+      async () =>
+        (await composer().inputValue()) === "Draft for the second chat",
+      "restored second draft after reload",
     );
     await displayChat("Expanded");
     assert.equal(
       await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
       false,
-      "Half uses drawer sessions",
     );
-    const halfTabs = reviewer.locator("[data-chat-tab-strip]");
+    const halfTabs = summaryDrawer.locator("[data-chat-tab-strip]");
     assert.equal(await halfTabs.locator("[data-tab-id]").count(), 2);
-    await halfTabs
-      .getByRole("button", { name: secondChat.title, exact: true })
-      .click();
-    await waitFor(
-      async () =>
-        (await state()).steps.find((step) => step.id === "summary")
-          .selectedConversationId === secondChat.id,
-      "Half tab selects stage conversation",
-    );
-    await halfTabs
-      .getByRole("button", { name: firstChat.title, exact: true })
-      .click();
-    await waitFor(
-      async () =>
-        (await state()).steps.find((step) => step.id === "summary")
-          .selectedConversationId === firstChat.id,
-      "Half tab restores conversation",
-    );
+    await halfTabs.getByRole("button", { name: "Chat 1", exact: true }).click();
+    await reviewer.getByText(checkReply).waitFor();
     await reviewer.screenshot({
       path: path.join(output, "summary-half-sessions.png"),
     });
-
     assert.equal(
       await fs.readFile(fixtureLog, "utf8"),
       callsBeforeSessionChange,
-      "Session navigation never sends a provider turn",
     );
-    await resolve("Accept All", "summary", "accepted");
     assert.equal(point(await state(), "summary").done, false);
-    assert.equal((await state()).summary.phase, "discussion");
     await markDone("summary");
-    assert.equal(
-      (await state()).summary.phase,
-      "completed",
-      "Marking Done completes Summary without changing stages",
-    );
-    await stepVisible("summary");
+    assert.equal((await state()).summary.phase, "completed");
     const summary = point(await state(), "summary");
     assert.equal(summary.originalText, originalSummary);
-    assert.equal(summary.finalText, rewrittenSummary);
-    const summarySource = (await state()).events
-      .filter(
-        (event) => event.kind === "agentExchange" && event.step === "summary",
-      )
-      .flatMap((event) => event.detail.sources ?? [])
-      .find((source) => source.file === "paper.pdf");
-    assert.ok(summarySource);
-    assert.ok(summarySource.quote.length >= 20);
-    assert.equal(summarySource.documentRevision.length, 40);
-    assert.equal(summarySource.commentId, undefined);
+    assert.equal(summary.finalText, originalSummary);
     const savedComments = await comments();
     const messages = reviewer.locator("[data-chat-messages]");
     assert.equal(
@@ -887,11 +767,7 @@ try {
       0,
     );
     await messages
-      .getByRole("group", { name: "References", exact: true })
-      .getByRole("button", {
-        name: `Show selection PDF p.${summarySource.page} · @${summarySource.file} ·`,
-      })
-      .last()
+      .getByRole("button", { name: "Show reference 1", exact: true })
       .click();
     const highlight = reviewer
       .locator("[data-pdf-reference-highlight]")
@@ -911,13 +787,8 @@ try {
       .getByTestId("pdf-scroll-container")
       .click({ position: { x: 8, y: 12 } });
     await highlight.waitFor({ state: "detached" });
-    assert.ok(
-      (await state()).events.some((event) =>
-        event.detail.sources?.some((source) => source.id === summarySource.id),
-      ),
-    );
     await displayChat("Collapsed");
-    await reviewer.locator("[data-chat-composer-mini]").waitFor();
+    await composer().waitFor();
     const miniBar = reviewer.locator("[data-mini-chat-bar]");
     await miniBar.waitFor();
     assert.equal(
@@ -938,9 +809,7 @@ try {
     await reviewer.screenshot({
       path: path.join(output, "summary-mini-sessions.png"),
     });
-    await reviewer
-      .getByRole("textbox", { name: "Review message" })
-      .fill("Please reconsider this summary.");
+    await composer().fill("Please reconsider this summary.");
     await displayChat("Expanded");
     const mode = () =>
       reviewer
@@ -970,21 +839,11 @@ try {
       await reviewer.locator('[data-sidebar-section="sessions"]').isVisible(),
       false,
     );
-    await waitFor(
-      async () =>
-        (await state()).steps
-          .find((step) => step.id === "summary")
-          .conversations.find((chat) => chat.id === firstChat.id)?.draft ===
-        "Please reconsider this summary.",
-      "discussion draft saved before mode reload",
-    );
     await reviewer.reload();
     await stepVisible("summary");
     await waitFor(async () => (await mode()) === "half", "restored Half mode");
     assert.equal(
-      await reviewer
-        .getByRole("textbox", { name: "Review message" })
-        .inputValue(),
+      await composer().inputValue(),
       "Please reconsider this summary.",
     );
     await reviewer
@@ -997,197 +856,96 @@ try {
     for (const display of ["Collapsed", "Expanded"]) {
       await displayChat(display);
       assert.equal(
-        await reviewer
-          .getByRole("textbox", { name: "Review message" })
-          .inputValue(),
+        await composer().inputValue(),
         "Please reconsider this summary.",
       );
     }
     await button("Send").click();
-    await waitFor(async () => {
-      const exchange = (await state()).events.findLast(
-        (event) => event.kind === "agentExchange",
-      );
-      return (
-        exchange?.detail.task === "Please reconsider this summary." &&
-        exchange.detail.response.startsWith(
-          "The paper compares the method across several datasets. <ref",
-        ) &&
-        !exchange.detail.response.includes("unknown.pdf") &&
-        exchange.pointId === null &&
-        exchange.detail.proposedText === null &&
-        exchange.detail.sources.length === 1 &&
-        exchange.detail.droppedEvidence === 1
-      );
-    }, "stage discussion of a resolved summary");
-    await reviewer
-      .getByText("1 source could not be found in the paper and was removed.", {
-        exact: true,
-      })
-      .waitFor({ state: "visible" });
+    await waitForSavedTurn(
+      "summary",
+      "The paper compares the method across several datasets.",
+    );
     assert.equal(await mode(), "half", "Sending preserves Half mode");
-    assert.equal(point(await state(), "summary").status, "accepted");
-    assert.equal(point(await state(), "summary").finalText, rewrittenSummary);
+    assert.equal(point(await state(), "summary").finalText, originalSummary);
     await displayChat("Collapsed");
 
     await openStage("strongPoints", "Strong Points");
     assert.equal((await state()).summary.phase, "completed");
-    assert.equal(await reviewer.locator("[data-chat-drawer-panel]").count(), 0);
-    assert.equal(
-      (await state()).steps.find((stage) => stage.id === "strongPoints")
-        .conversations.length,
-      1,
-    );
+    await displayChat("Expanded");
+    await showPrompts();
+    assert.equal(await button("Check my draft").isEnabled(), false);
     assert.equal(await button("Edit").count(), 0);
     assert.equal(await button("Save changes").count(), 0);
     assert.equal(await button("New point").count(), 0);
     await ask("The evaluation is useful.");
-    await waitFor(
-      async () => point(await state(), "strongPoints").status === "aiResponded",
-      "strength response",
+    await waitForSavedTurn(
+      "strongPoints",
+      "Consider narrowing the strength to the evaluated setting.",
     );
-    await reviewer
-      .getByText("Consider narrowing the strength to the evaluated setting.")
-      .waitFor();
-    assert.equal(await diff.count(), 0);
+    const strengthQuestion =
+      "I still consider the dataset coverage a strength.";
+    await composer().fill(strengthQuestion);
+    await composer().press("Enter");
+    await waitForSavedTurn("strongPoints", "The caveat remains");
     assert.equal(point(await state(), "strongPoints").proposedText, null);
-    await reviewer.screenshot({
-      path: path.join(output, "strong-points-sidebar.png"),
-    });
+    assert.equal(await editor.textContent(), "The evaluation is useful.");
+    assert.equal(await button("Split").count(), 0);
     await button("Session history").click();
     assert.equal(
       await reviewer
         .getByRole("menuitem")
-        .filter({ hasText: firstChat.title })
+        .filter({ hasText: "Chat 2" })
         .count(),
       0,
-      "Strong Points cannot select Summary conversations",
     );
     await reviewer.keyboard.press("Escape");
-    await reviewer
-      .getByRole("textbox", { name: "Review message", exact: true })
-      .fill(
-        "Please reword this strength. I still consider the dataset coverage a strength.",
-      );
-    await button("Send").click();
-    await waitFor(
-      async () =>
-        point(await state(), "strongPoints").proposedText ===
-        "The evaluation adds value.",
-      "typed rewriting request receives a proposal",
-    );
-    await resolve("Reject All", "strongPoints", "keptOriginal");
-    const savedStrength = point(await state(), "strongPoints");
-    await openStage("strongPoints", "Strong Points");
-    assert.equal(await editor.textContent(), savedStrength.originalText);
-    assert.equal(await button("Split").count(), 0);
 
     await openStage("weakPoints", "Weak Points");
     await checkPointStageControls("weakPoints", "Weak Points");
-
-    await ask("[fixture-invalid] Check this weak point.");
-    await reviewer
-      .getByRole("alert")
-      .filter({ hasText: "invalid review response" })
-      .waitFor({ state: "visible" });
-    await reviewer
-      .getByText(/^Failed: .*invalid review response/)
-      .waitFor({ state: "visible" });
-    assert.equal(point(await state(), "weakPoints").status, "drafting");
-    await button("Dismiss review error").click();
-    await editor.fill("The experimental scope is limited.");
-    if (await button("Show prompt cards").isVisible())
-      await button("Show prompt cards").click();
-    assert.equal(await button("Retry response").count(), 0);
-    await button("Check my draft").click();
-    await waitFor(
-      async () => point(await state(), "weakPoints").status === "aiResponded",
-      "no-change reply awaiting the reviewer",
+    await ask("The experimental scope is limited.");
+    await waitForSavedTurn(
+      "weakPoints",
+      "This is a fair limitation supported by the paper",
     );
-    assert.equal(point(await state(), "weakPoints").finalText, null);
     assert.equal(point(await state(), "weakPoints").proposedText, null);
-    assert.equal(await diff.count(), 0);
-    assert.equal(
-      point(await state(), "weakPoints").aiResponse,
-      "This is a fair limitation supported by the paper; I have no changes to suggest.",
-    );
-    await reviewer
-      .getByText(
-        "This is a fair limitation supported by the paper; I have no changes to suggest.",
-        { exact: true },
-      )
-      .waitFor();
     await markDone("weakPoints");
     assert.equal(
       point(await state(), "weakPoints").finalText,
       "The experimental scope is limited.",
     );
-    if (await button("Show prompt cards").isVisible())
-      await button("Show prompt cards").click();
-    await button("Check my draft").click();
-    await waitFor(
-      async () => point(await state(), "weakPoints").status === "aiResponded",
-      "feedback reopens finished Weak Points",
-    );
-    assert.equal(point(await state(), "weakPoints").finalText, null);
-    assert.equal(
-      await editor.textContent(),
-      "The experimental scope is limited.",
-    );
-    await markDone("weakPoints");
     await openStage("questions", "Questions");
     await checkPointStageControls("questions", "Questions");
-
-    await ask("[fixture-cancel] Can the method generalize?");
+    await editor.fill("How does the method generalize?");
+    await composer().fill("[fixture-cancel] Can the method generalize?");
+    await composer().press("Enter");
     await waitFor(
       async () =>
         (await fs.readFile(fixtureLog, "utf8")).includes('"cancel":true'),
       "local cancellable provider started",
     );
     await button("Stop").click();
-    await reviewer
-      .getByRole("alert")
-      .filter({ hasText: "cancelled" })
-      .waitFor({ state: "visible" });
-    assert.equal(point(await state(), "questions").status, "drafting");
-    assert.equal(point(await state(), "questions").aiResponse, "");
-    await button("Dismiss review error").click();
-    await ask("How does the method generalize?");
-    await waitFor(
-      async () => point(await state(), "questions").status === "aiResponded",
-      "question answer",
+    await button("Continue").waitFor();
+    await composer().fill("How does the method generalize?");
+    await composer().press("Enter");
+    await waitForSavedTurn(
+      "questions",
+      "The paper partially addresses the question",
     );
     await markDone("questions");
     await openStage("feedback", "Feedback");
-    assert.equal(await button("Edit").count(), 0);
-    assert.equal(await button("Save changes").count(), 0);
     await ask("Please clarify the evaluation details.");
-    await waitFor(
-      async () => point(await state(), "feedback").status === "aiResponded",
-      "feedback check response",
-    );
-    await reviewer
-      .getByText(
-        "The feedback would be more actionable with a specific request.",
-      )
-      .waitFor();
-    assert.equal(await diff.count(), 0);
+    await waitForSavedTurn("feedback", "The feedback would be more actionable");
     await showPrompts();
     await button("Suggest wording").click();
-    await button("Accept All").waitFor();
-    await reviewer.screenshot({
-      path: path.join(output, "feedback-shared-editor.png"),
-    });
-    await resolve("Reject All", "feedback", "keptOriginal");
-    await editor.fill("");
-    await waitFor(
-      async () =>
-        (await state()).steps.find(({ id }) => id === "feedback").points[0]
-          .status === "discarded",
-      "feedback discarded",
+    await waitForSavedTurn(
+      "feedback",
+      "Please describe the evaluation in more detail.",
     );
-    await editor.fill("Please clarify the evaluation details.");
-    await displayChat("Expanded");
+    assert.equal(await diff.count(), 0);
+    assert.equal(
+      await editor.textContent(),
+      "Please clarify the evaluation details.",
+    );
     await openStage("assessment", "Assessment");
     assert.equal(
       (await state()).assessment.length,
@@ -1263,28 +1021,24 @@ try {
       .getByRole("textbox", { name: "Full Review output", exact: true })
       .waitFor({ state: "visible" });
     const live = (await state()).outputs;
-    assert.ok(live.review.includes(rewrittenSummary));
+    assert.ok(live.review.includes(originalSummary));
     assert.ok(live.review.includes("The evaluation is useful."));
     assert.ok(live.review.includes("Human rationale for Overall Assessment."));
     assert.ok(!live.review.includes("The evaluation adds value."));
-    assert.ok(
-      live.trace.stages
-        .flatMap(({ accepted }) => accepted)
-        .some(
-          ({ after }) =>
-            after.map(([text]) => text).join("") === rewrittenSummary,
-        ),
+    assert.equal(
+      live.trace.stages.find(({ label }) => label === "Summary").chats,
+      2,
     );
-    assert.ok(
-      live.trace.stages
-        .flatMap(({ declined }) => declined)
-        .some(({ before }) => before.includes("The evaluation adds value.")),
+    assert.equal(
+      live.trace.stages.find(({ label }) => label === "Strong Points").chats,
+      1,
     );
     const record = live.trace.record.flat().join("\n");
     assert.ok(
       record.includes("I still consider the dataset coverage a strength."),
     );
-    assert.ok(record.includes(summarySource.quote));
+    assert.ok(record.includes("Summary · Chat 1"));
+    assert.ok(record.includes("Strong Points · Chat 1"));
     assert.ok(!record.includes("UNSENT PRIVATE DRAFT"));
 
     assert.equal(
@@ -1322,11 +1076,23 @@ try {
       await fs.readFile(path.join(reviewDirectory, "workflow.json"), "utf8"),
     );
     assert.equal(diskWorkflow.version, 2);
-    assert.ok(
-      diskWorkflow.events.some((event) =>
-        event.detail.sources?.some((source) => source.id === summarySource.id),
+    const sessionFiles = (
+      await fs.readdir(path.join(reviewDirectory, "sessions"))
+    ).filter((name) => name.endsWith(".json"));
+    const marks = new Set(
+      await Promise.all(
+        sessionFiles.map(
+          async (name) =>
+            JSON.parse(
+              await fs.readFile(
+                path.join(reviewDirectory, "sessions", name),
+                "utf8",
+              ),
+            ).reviewStage,
+        ),
       ),
     );
+    assert.ok(marks.has("summary") && marks.has("strongPoints"));
     assert.equal(
       diskWorkflow.steps.find((step) => step.id === "summary").points[0]
         .originalText.document,

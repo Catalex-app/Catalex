@@ -34,7 +34,7 @@ import { useEffect, useId, useRef } from "react";
 import { toast } from "sonner";
 import "./prompt-suggestions.css";
 
-export interface PromptSuggestionsController {
+interface PromptSuggestionsController {
   prompts: LibraryPrompt[];
   folded: boolean;
   pinned: boolean;
@@ -45,6 +45,7 @@ export interface PromptSuggestionsController {
 }
 export interface ChatPromptLibrary {
   prompts: LibraryPrompt[];
+  onAccepted?: () => void;
   resolvePrompt: (
     prompt: LibraryPrompt,
     contexts: ChatContextBadge[],
@@ -57,13 +58,10 @@ interface PromptSuggestionsProps {
   compactExpanded?: boolean;
   onCompactExpandedChange?: (expanded: boolean) => void;
   foldedPlacement?: "half";
-  controller?: PromptSuggestionsController;
   promptLibrary?: ChatPromptLibrary;
 }
 export function PromptSuggestions(props: PromptSuggestionsProps) {
-  return props.controller ? (
-    <PromptSuggestionsSurface {...props} controller={props.controller} />
-  ) : props.promptLibrary ? (
+  return props.promptLibrary ? (
     <SharedPromptSuggestions {...props} promptLibrary={props.promptLibrary} />
   ) : (
     <AuthorPromptSuggestions {...props} />
@@ -131,7 +129,12 @@ function SharedPromptSuggestions({
     if (result.unavailable) return;
     void useAgentChatStore
       .getState()
-      .sendPrompt(prompt.prompt, result.context ? [result.context] : [])
+      .sendPrompt(
+        prompt.prompt,
+        result.context ? [result.context] : [],
+        false,
+        promptLibrary.onAccepted,
+      )
       .catch((error) => toast.error(`Could not send prompt: ${String(error)}`));
   };
   return (

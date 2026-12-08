@@ -102,46 +102,20 @@ export interface ReviewScore {
   value: number | null;
   rationale: string;
 }
-export interface ReviewConversation {
-  id: string;
-  title: string;
-  createdAt: string;
-  draft: string;
-}
-export interface ReviewSource {
-  id: string;
-  file: string;
-  page: number;
-  quote: string;
-  documentRevision: string;
-}
-
 export interface TraceDisclosure {
   statement: string;
-  overview: string[];
-  word_count: string;
+  overview: [string, string];
   models: string[];
   stages: {
     label: string;
     first: string;
+    chats: number;
     consultations: number;
-    wording: string;
-    word_count: string;
-    pending: number;
-    requests: [string, number][];
-    accepted: TraceChange[];
-    declined: TraceChange[];
+    models: string[];
   }[];
-  requests: [string, number][];
   scores: string;
-  earlier: string | null;
   record: string[][];
   free_discussion: string;
-}
-export interface TraceChange {
-  before: string;
-  after: [string, boolean][];
-  rewritten: boolean;
 }
 
 export interface ReviewWorkflow {
@@ -160,8 +134,6 @@ export interface ReviewWorkflow {
   steps: {
     id: ReviewStep;
     points: ReviewPoint[];
-    conversations?: ReviewConversation[];
-    selectedConversationId?: string | null;
   }[];
   dimensions: ReviewDimension[];
   assessment: ReviewScore[];
@@ -178,27 +150,11 @@ export interface ReviewWorkflow {
   outputs?: { review: string; trace: TraceDisclosure };
 }
 export type ReviewAction =
-  | { type: "newConversation"; step: ReviewStep; openStage?: boolean }
-  | {
-      type: "selectConversation";
-      step: ReviewStep;
-      conversationId: string;
-      openStage?: boolean;
-    }
-  | {
-      type: "setConversationDraft";
-      step: ReviewStep;
-      conversationId: string;
-      text: string;
-    }
-  | { type: "viewSummary"; view: "writing" | "discussion" }
   | { type: "submitPoint"; pointId: string }
-  | { type: "setDiscussionDraft"; pointId: string; text: string }
   | { type: "view"; step: ReviewStep }
   | { type: "addPoint"; step: ReviewStep; text: string }
   | { type: "editPoint"; pointId: string; text: string }
   | { type: "setStageDone"; pointId: string; done: boolean }
-  | { type: "discuss"; pointId: string; text: string }
   | {
       type: "resolvePoint";
       pointId: string;
@@ -216,10 +172,6 @@ export const isResolvedPoint = (point: ReviewPoint) =>
 
 export const isListedPoint = (point: ReviewPoint) =>
   point.status !== "skipped" && point.status !== "discarded";
-
-export const hasAssistantCheck = (point: ReviewPoint) =>
-  !!point.aiResponse ||
-  point.discussion.some((message) => message.role === "assistant");
 
 function unscoredDimensions(workflow: ReviewWorkflow) {
   return workflow.dimensions.filter(

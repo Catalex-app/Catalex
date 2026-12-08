@@ -7,6 +7,7 @@ import { PRODUCT_NAME } from "../../branding";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewStep } from "../../reviewer-guidance";
 import type { ReviewerProject } from "./reviewer-project";
+import { flushReviewerWorkflowWrites, isTextStage } from "./reviewer-workflow";
 import { recoverLatestAgentWorkspace } from "./agent-workspace";
 import {
   prepareProjectExit,
@@ -19,12 +20,26 @@ export function selectReviewerStageChat(
 ) {
   const chat = useAgentChatStore.getState();
   if (!chat.chatProjectRoot || chat.isLeavingProject) return;
+  const active = chat.tabs.find(
+    (tab) => tab.id === chat.activeTabId && !tab.archived,
+  );
+  if (active?.reviewStage && active.reviewStage !== stage)
+    useAgentChatStore.setState({
+      reviewStageSelections: {
+        ...chat.reviewStageSelections,
+        [active.reviewStage]: active.id,
+      },
+    });
   const tabs = chat.tabs.filter(
     (tab) => tab.reviewStage === stage && !tab.archived,
   );
+  const preferredId =
+    active?.reviewStage === stage
+      ? active.id
+      : chat.reviewStageSelections[stage];
   const selected =
     chatId === undefined
-      ? (tabs.find((tab) => tab.id === chat.activeTabId) ?? tabs[0])
+      ? (tabs.find((tab) => tab.id === preferredId) ?? tabs[0])
       : tabs.find((tab) => tab.id === chatId);
   if (selected) chat.setActiveTab(selected.id);
   else if (chatId == null) chat.createTab(stage);
@@ -40,14 +55,26 @@ export function reviewerComposerContext(
     | "onActivateContext"
     | "onPreviewContext"
   >,
+  hasStageText = false,
 ): AgentComposerContext {
+  const textStage = isTextStage(stage);
   return {
     ...paper,
     placeholder: `Write with ${PRODUCT_NAME}…`,
     prompts: library.filter(
       (prompt) => prompt.enabled && prompt.stages?.includes(stage),
     ),
+    onAccepted: textStage
+      ? useAgentChatStore.getState().requestDrawerOpen
+      : undefined,
     resolvePrompt: (prompt, contexts) => {
+      if (textStage && !hasStageText)
+        return {
+          unavailable:
+            stage === "summary"
+              ? "Write your summary first"
+              : "Write your text first",
+        };
       const selections = contexts.filter(
         (badge) => badge.pdf && badge.selectedText.trim(),
       );
@@ -78,6 +105,7 @@ export function attachReviewerPaper(
 }
 
 export async function syncReviewerAgentPapers(projectRoot: string) {
+  await flushReviewerWorkflowWrites();
   const context = await invoke<{
     projectRoot: string;
     project: ReviewerProject;

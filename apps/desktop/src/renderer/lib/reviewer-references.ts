@@ -1,9 +1,10 @@
-import type { ReviewSource } from "./reviewer-workflow";
-
 export const REVIEWER_REFERENCE_EVENT = "catalex:reviewer-reference";
 
-export type ReviewerReference = Pick<ReviewSource, "file" | "page" | "quote"> &
-  Partial<Pick<ReviewSource, "documentRevision">>;
+export interface ReviewerReference {
+  file: string;
+  page: number;
+  quote: string;
+}
 
 export type NumberedReference = ReviewerReference & { number: number };
 
@@ -20,12 +21,10 @@ function referenceKey({ file, page, quote }: ReviewerReference) {
 export function parseReviewerReferences(
   blocks: readonly string[],
   streaming: boolean,
-  sources?: readonly ReviewSource[],
+  hideReferences = false,
 ) {
   const references: NumberedReference[] = [];
   const unique = new Map<string, NumberedReference>();
-  const saved =
-    sources && new Map(sources.map((source) => [referenceKey(source), source]));
   let marker = "\uE000";
   while (blocks.some((block) => block.includes(marker))) marker += "\uE000";
 
@@ -33,7 +32,7 @@ export function parseReviewerReferences(
     const complete = block.replace(/<ref(?=\s|>)[\s\S]*?<\/ref>/gu, (tag) => {
       const match =
         /^<ref file="([^"]+)" page="([0-9]+)">([\s\S]*)<\/ref>$/u.exec(tag);
-      if (!match) return "";
+      if (hideReferences || !match) return "";
       const [, file, rawPage, quote] = match;
       const page = Number(rawPage);
       if (
@@ -44,8 +43,6 @@ export function parseReviewerReferences(
       )
         return "";
       const key = referenceKey({ file, page, quote });
-      const source = saved?.get(key);
-      if (saved && !source) return "";
       let reference = unique.get(key);
       if (!reference) {
         reference = {
@@ -53,7 +50,6 @@ export function parseReviewerReferences(
           page,
           quote,
           number: unique.size + 1,
-          documentRevision: source?.documentRevision,
         };
         unique.set(key, reference);
       }

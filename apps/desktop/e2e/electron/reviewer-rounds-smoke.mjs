@@ -157,16 +157,6 @@ try {
     text: "The original round's summary.",
   });
   const pointId = added.viewingPointId;
-  const submitted = await update({ type: "submitPoint", pointId });
-  await update({
-    type: "recordAgentResult",
-    pointId,
-    pointRevision: submitted.steps.find((step) => step.id === "summary")
-      .points[0].revision,
-    response: "Fixture feedback.",
-    verdict: "answer",
-  });
-  await update({ type: "resolvePoint", pointId, resolution: "keptOriginal" });
   await update({ type: "setStageDone", pointId, done: true });
   await update({ type: "view", step: "assessment" });
   const customScale = {

@@ -12,7 +12,6 @@ pub struct ServiceState {
     pub reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
     pub(crate) bound_project_storage: Option<(PathBuf, crate::project_storage::ProjectStoragePaths, String)>,
     pub claude: crate::claude::ClaudeProcessState,
-    pub reviewer_agent: crate::reviewer_agent::ReviewerAgentState,
     pub codex: crate::codex::CodexProcessState,
     pub pi: crate::pi::PiProcessState,
     pub antigravity: crate::antigravity::AntigravityProcessState,
@@ -64,7 +63,6 @@ impl ServiceState {
             reviewer_chat_storage,
             bound_project_storage: project,
             claude: Default::default(),
-            reviewer_agent: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             antigravity: Default::default(),
@@ -102,7 +100,6 @@ impl ServiceState {
     }
 
     pub async fn close_window(&self, window_id: &str) {
-        self.reviewer_agent.close_window(window_id);
         crate::git_credentials::close_window(window_id);
         self.project_files.close_window(window_id);
         self.questions.close_window(window_id);

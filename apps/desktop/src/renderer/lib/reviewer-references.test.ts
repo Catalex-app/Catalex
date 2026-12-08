@@ -45,24 +45,9 @@ describe("inline reviewer references", () => {
     ).toHaveLength(1);
   });
 
-  it("uses Guided fingerprints and skips tags outside the saved references", () => {
-    const result = parseReviewerReferences([`${second} ${first}`], false, [
-      {
-        id: "saved",
-        file: "paper.pdf",
-        page: 4,
-        quote: 'The condition is "x < y".',
-        documentRevision: "saved-pdf",
-      },
-    ]);
-    expect(result.references).toEqual([
-      {
-        file: "paper.pdf",
-        page: 4,
-        quote: 'The condition is "x < y".',
-        number: 1,
-        documentRevision: "saved-pdf",
-      },
-    ]);
+  it("hides references when their preceding response history is incomplete", () => {
+    const result = parseReviewerReferences([`Claim. ${first}`], false, true);
+    expect(result.text).toEqual(["Claim. "]);
+    expect(result.references).toEqual([]);
   });
 });

@@ -21,7 +21,6 @@ import { catalexMcpConfig, type CatalexMcpConnection } from "./catalex-mcp.js";
 import { reviewSkillName, catalexSkillPlugin } from "./catalex-skills.js";
 import { discoverClaudeModels, verifyClaudeModel } from "./model-discovery.js";
 import { readClaudeSubscriptionUsage } from "./subscription-usage.js";
-import { reviewerOptions } from "./reviewer-turn.js";
 
 // The host uses Electron's executable as Node for this bridge only. Never pass
 // this launch flag to Claude or tools that may themselves open Electron apps.
@@ -31,7 +30,6 @@ type ChatPermissionMode = "default" | "acceptEdits" | "auto";
 
 interface StartTurnCommand {
   type: "start_turn";
-  policy?: "reviewer";
   requestId: string;
   conversationKey: string;
   prompt: string;
@@ -62,7 +60,6 @@ interface DisposeCommand {
 type SidecarCommand = StartTurnCommand | CancelTurnCommand | DisposeCommand;
 
 interface QueryConfiguration {
-  policy?: "reviewer";
   mcpUrl: string;
   conversationKey: string;
   cwd: string;
@@ -224,7 +221,6 @@ function restartRequired(
   // resume/continue only select the session when the query is created. Once a
   // conversation is live, the MessageChannel must stay attached to that query.
   return (
-    current.policy !== next.policy ||
     current.mcpUrl !== next.mcpUrl ||
     current.conversationKey !== next.conversationKey ||
     current.cwd !== next.cwd ||
@@ -256,16 +252,6 @@ async function closeQuery(): Promise<void> {
 }
 
 function buildOptions(command: StartTurnCommand): Options {
-  if (command.policy === "reviewer") {
-    return {
-      ...reviewerOptions(command),
-      abortController: activeAbortController ?? undefined,
-      env: {
-        ...process.env,
-        CLAUDE_AGENT_SDK_CLIENT_APP: `catalex-desktop/${command.clientVersion}`,
-      },
-    };
-  }
   return {
     cwd: command.cwd,
     pathToClaudeCodeExecutable: command.claudeCliPath,
@@ -349,7 +335,6 @@ async function consume(query: Query): Promise<void> {
       if (
         message.type === "system" &&
         message.subtype === "init" &&
-        activeConfiguration?.policy !== "reviewer" &&
         !message.skills.includes(reviewSkillName)
       ) {
         throw new Error(
@@ -419,8 +404,7 @@ async function consume(query: Query): Promise<void> {
 
 async function ensureQuery(command: StartTurnCommand): Promise<void> {
   const configuration: QueryConfiguration = {
-    policy: command.policy,
-    mcpUrl: command.policy === "reviewer" ? "" : command.mcp.url,
+    mcpUrl: command.mcp.url,
     conversationKey: command.conversationKey,
     cwd: command.cwd,
     sourceRoot: command.sourceRoot,

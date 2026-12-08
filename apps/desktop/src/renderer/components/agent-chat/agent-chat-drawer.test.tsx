@@ -4,22 +4,30 @@ import { expect, it, vi } from "vitest";
 import { AgentChatDrawer, ChatDisplayControl } from "./agent-chat-drawer";
 
 vi.mock("@/stores/agent-chat-store", () => ({
-  useAgentChatStore: () => {
-    throw new Error("Reviewer drawer accessed author chat state");
-  },
+  isNewChatTab: () => false,
+  useAgentChatStore: (select: (state: object) => unknown) =>
+    select({ activeTabId: "summary-chat", tabs: [], pendingAttachments: [] }),
 }));
 vi.mock("./agent-question-prompt", () => ({
   AgentDraftNotice: () => null,
-  useActiveAgentQuestion: () => {
-    throw new Error("Reviewer drawer accessed author questions");
-  },
+  useActiveAgentQuestion: () => ({ resume: null }),
 }));
-vi.mock("./chat-messages", () => ({ ChatMessages: () => null }));
-vi.mock("./chat-composer", () => ({ ChatComposer: () => null }));
-vi.mock("./chat-tab-bar", () => ({ ChatTabBar: () => null }));
-vi.mock("./session-selector", () => ({ SessionSelector: () => null }));
+vi.mock("./chat-messages", () => ({
+  ChatMessages: () => <p>Reviewer response</p>,
+}));
+vi.mock("./chat-composer", () => ({
+  ChatComposer: () => <textarea defaultValue="Unsent reply" />,
+}));
+vi.mock("./chat-tab-bar", () => ({
+  ChatTabBar: ({ compact }: { compact: boolean }) => (
+    <span>{compact ? "Mini session" : "Point discussion"}</span>
+  ),
+}));
+vi.mock("./session-selector", () => ({
+  SessionSelector: () => <button type="button">Session history</button>,
+}));
 
-it("keeps reviewer content independent of author state while switching Mini/Half", () => {
+it("keeps a Reviewer stage chat's shared composer mounted while switching Mini and Half", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal(
     "ResizeObserver",
@@ -32,7 +40,6 @@ it("keeps reviewer content independent of author state while switching Mini/Half
   const root = createRoot(container);
   function Reviewer() {
     const [open, setOpen] = useState(false);
-    const [nano, setNano] = useState(true);
     return (
       <AgentChatDrawer
         open={open}
@@ -44,27 +51,12 @@ it("keeps reviewer content independent of author state while switching Mini/Half
             onChange={(mode) => setOpen(mode === "half")}
           />
         }
-        controller={{
-          nano,
-          header: ({ sessionsInHeader }) => (
-            <span>
-              {sessionsInHeader ? "Point discussion" : "Mini session"}
-            </span>
-          ),
-          headerLeading: <button type="button">Session history</button>,
-          headerTrailing: <button type="button">New chat</button>,
-          composer: () =>
-            nano ? (
-              <button type="button" onClick={() => setNano(false)}>
-                Check my draft
-              </button>
-            ) : (
-              <textarea
-                aria-label="Review discussion"
-                defaultValue="Unsent reply"
-              />
-            ),
-          messages: <p>Reviewer response</p>,
+        sessionNavigation={{
+          sessions: [],
+          selectedId: "summary-chat",
+          busy: false,
+          onNew: vi.fn(),
+          onSelect: vi.fn(),
         }}
       />
     );
@@ -72,12 +64,8 @@ it("keeps reviewer content independent of author state while switching Mini/Half
   try {
     act(() => root.render(<Reviewer />));
     expect(
-      container.querySelector('[data-chat-drawer-mode="nano"]'),
+      container.querySelector('[data-chat-drawer-mode="mini"]'),
     ).not.toBeNull();
-    expect(container.querySelector('[aria-label="Toggle drawer"]')).toBeNull();
-    expect(container.querySelector("[data-chat-display]")).toBeNull();
-    expect(container.querySelector("textarea")).toBeNull();
-    act(() => container.querySelector("button")!.click());
     const composer = container.querySelector("textarea")!;
     expect(composer.value).toBe("Unsent reply");
     expect(container.textContent).toContain("Mini session");
@@ -93,7 +81,9 @@ it("keeps reviewer content independent of author state while switching Mini/Half
     expect(container.textContent).toContain("Reviewer response");
     expect(container.textContent).toContain("Point discussion");
     expect(container.textContent).toContain("Session history");
-    expect(container.textContent).toContain("New chat");
+    expect(
+      container.querySelector('button[aria-label="New chat"]'),
+    ).not.toBeNull();
     expect(container.querySelector("textarea")).toBe(composer);
     expect(
       container.querySelector('[data-chat-display="Workspace"]'),

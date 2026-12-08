@@ -6,36 +6,51 @@ import {
 import { useDocumentStore } from "@/stores/document-store";
 import { act, Fragment, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ChatMessages, type ControlledChatMessage } from "./chat-messages";
+import { ChatMessages } from "./chat-messages";
 
 vi.mock("react-virtuoso", () => ({
   Virtuoso: ({
     data,
     itemContent,
   }: {
-    data: ControlledChatMessage[];
-    itemContent: (index: number, item: ControlledChatMessage) => ReactNode;
+    data: { messageIndex: number }[];
+    itemContent: (index: number, item: { messageIndex: number }) => ReactNode;
   }) => (
     <>
       {data.map((item, index) => (
-        <Fragment key={item.id ?? index}>{itemContent(index, item)}</Fragment>
+        <Fragment key={item.messageIndex}>{itemContent(index, item)}</Fragment>
       ))}
     </>
   ),
 }));
 
-function renderReply(text: string, { streaming = false } = {}) {
+function setReviewerReply(text: string, isStreaming: boolean) {
+  useDocumentStore.setState({ projectRole: "reviewer" });
+  useAgentChatStore.setState({
+    isStreaming,
+    messages: [
+      { type: "assistant", message: { content: [{ type: "text", text }] } },
+    ],
+  });
+}
+
+async function renderReply(text: string, { streaming = false } = {}) {
   const container = document.createElement("div");
-  container.innerHTML = renderToStaticMarkup(
-    <ChatMessages
-      sessionKey="reviewer"
-      reviewerReferences
-      items={[{ id: "reply", role: "assistant", text, streaming }]}
-    />,
-  );
-  return container;
+  const root = createRoot(container);
+  const { projectRole } = useDocumentStore.getState();
+  const { messages, isStreaming } = useAgentChatStore.getState();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    setReviewerReply(text, streaming);
+    await act(async () => root.render(<ChatMessages />));
+    return container.cloneNode(true) as HTMLElement;
+  } finally {
+    await act(async () => root.unmount());
+    useAgentChatStore.setState({ messages, isStreaming });
+    useDocumentStore.setState({ projectRole });
+    vi.unstubAllGlobals();
+  }
 }
 
 const paper = '<ref file="paper.pdf" page="4">A passage from the paper.</ref>';
@@ -45,8 +60,8 @@ const panelSelector = '[role="group"][aria-label="References"]';
 const { useAgentChatStore } = agentChatStore;
 
 describe("Reviewer reply references", () => {
-  it("renders number-only inline markers and one chip per reference in first-use order", () => {
-    const reply = renderReply(
+  it("renders number-only inline markers and one chip per reference in first-use order", async () => {
+    const reply = await renderReply(
       `First. ${paper} then ${supplement} and ${paper}.`,
     );
     const markdown = reply.querySelector(".chat-markdown");
@@ -85,12 +100,12 @@ describe("Reviewer reply references", () => {
   it.each([
     "A reply without references.",
     'Invalid <ref file="paper.pdf" page="0">A passage.</ref>',
-  ])("omits the references panel for %s", (text) => {
-    expect(renderReply(text).querySelector(panelSelector)).toBeNull();
+  ])("omits the references panel for %s", async (text) => {
+    expect((await renderReply(text)).querySelector(panelSelector)).toBeNull();
   });
 
-  it("shows complete references during streaming and hides unfinished ones", () => {
-    const reply = renderReply(
+  it("shows complete references during streaming and hides unfinished ones", async () => {
+    const reply = await renderReply(
       `${paper} <ref file="paper.pdf" page="3">unfinished`,
       {
         streaming: true,
@@ -108,22 +123,14 @@ describe("Reviewer reply references", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const chat = document.createElement("div");
     const root = createRoot(chat);
+    const { projectRole } = useDocumentStore.getState();
+    const { messages, isStreaming } = useAgentChatStore.getState();
     try {
-      await act(async () =>
-        root.render(
-          <ChatMessages
-            sessionKey="reviewer"
-            reviewerReferences
-            items={[
-              {
-                id: "reply",
-                role: "assistant",
-                text: `First. ${paper} Again. ${paper} Another. ${supplement}`,
-              },
-            ]}
-          />,
-        ),
+      setReviewerReply(
+        `First. ${paper} Again. ${paper} Another. ${supplement}`,
+        false,
       );
+      await act(async () => root.render(<ChatMessages />));
       const panel = chat.querySelector(panelSelector)!;
       const disclosure = panel.querySelector<HTMLButtonElement>(
         "button[aria-expanded]",
@@ -173,6 +180,8 @@ describe("Reviewer reply references", () => {
       ).toBe("true");
     } finally {
       await act(async () => root.unmount());
+      useAgentChatStore.setState({ messages, isStreaming });
+      useDocumentStore.setState({ projectRole });
       vi.unstubAllGlobals();
     }
   });

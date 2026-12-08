@@ -23,7 +23,8 @@ pub(super) struct Stage {
     #[serde(rename = "description")]
     _description: Option<String>,
     pub(super) optional: bool,
-    pub(super) instructions: String,
+    #[serde(rename = "instructions")]
+    _instructions: String,
     prompts: Vec<Prompt>,
 }
 

@@ -1,48 +1,21 @@
-import type { ChatContextBadge } from "@/lib/chat-context";
-import { ChatPromptShelf } from "./agent-chat/chat-composer-input";
-import { ChatTabBar, ChatMiniBar } from "./agent-chat/chat-tab-bar";
-import { collapsedStatus } from "./agent-chat/collapsed-status";
-import {
-  SessionSelector,
-  type SessionNavigationController,
-} from "./agent-chat/session-selector";
+import { type SessionNavigationController } from "./agent-chat/session-selector";
 import { SessionListPanel } from "./agent-chat/session-list-panel";
-import { PromptSuggestions } from "./agent-chat/prompt-suggestions";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
-import { useSettingsStore } from "@/stores/settings-store";
-import { areLibraryPromptsExpanded } from "@/lib/prompt-library";
 import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
 import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
-import type { LibraryPrompt } from "../../prompt-library";
-import type { ReviewSource } from "@/lib/reviewer-workflow";
-import { useReviewerAgentSelection } from "@/hooks/use-reviewer-agent-selection";
 import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import {
   reviewerComposerContext,
   selectReviewerStageChat,
 } from "@/lib/reviewer-agent-runtime";
-import { ChatComposer } from "@/components/agent-chat/chat-composer";
-import { ChatModelPicker } from "@/components/agent-chat/chat-model-picker";
-import {
-  afterDrawerMotion,
-  workspaceMotionEnabled,
-} from "./agent-chat/drawer-motion";
-import { AUTO_COMPILE_IDLE_MS } from "@/lib/workspace-compile";
-import {
-  ChatMessages,
-  toChatStreamMessage,
-  type ControlledChatMessage,
-} from "@/components/agent-chat/chat-messages";
 import {
   AgentChatDrawer,
   ChatDisplayControl,
   type ChatDisplayMode,
-  type ChatDrawerController,
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
-import { createSelectionChipPreviewHighlight } from "@/components/workspace/editor/editor-appearance";
 import {
   diagnosticTooltipPosition,
   type DiagnosticTooltipView,
@@ -99,18 +72,13 @@ import {
   MessageSquareTextIcon,
   CircleEllipsisIcon,
   DownloadIcon,
-  LoaderCircleIcon,
   PlusIcon,
   PencilIcon,
   Trash2Icon,
   TextIcon,
   XIcon,
 } from "lucide-react";
-import {
-  reviewContextBadge,
-  type ReviewerContext,
-  type ReviewerWorkflowController,
-} from "@/hooks/use-reviewer-workflow";
+import type { ReviewerWorkflowController } from "@/hooks/use-reviewer-workflow";
 import {
   REVIEW_EXPORT_HINT,
   REVIEW_PAGES,
@@ -125,9 +93,7 @@ import {
   scaleValueCount,
   type ReviewDimension,
   type ReviewStep,
-  type ReviewPoint,
 } from "@/lib/reviewer-workflow";
-import { invoke } from "@/lib/desktop/core";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { badgeVariants } from "@/components/ui/badge";
@@ -216,13 +182,6 @@ function ReviewStageMotion({ status }: { status: keyof typeof recordStatuses }) 
   return <span ref={slot} aria-hidden="true" className="relative size-3.5 shrink-0"><span key={displayed.status} className={`file-status-indicator ${color}`} data-exiting={exiting}><span className={exiting || displayed.entering ? "file-status-glyph" : "inline-flex"}><Icon {...stageIconProps(color)} /></span></span></span>;
 }
 
-const submittedPointText = (point: ReviewPoint) =>
-  point.submittedText ??
-  (point.aiResponse ||
-  point.discussion.some((message) => message.role === "assistant") ||
-  isResolvedPoint(point)
-    ? point.originalText || null
-    : null);
 const fail = (
   controller: ReviewerWorkflowController,
   action: () => Promise<unknown>,
@@ -252,21 +211,35 @@ export function reviewerArrow(
   );
 }
 
-function reviewerSessionNavigation(
+function useReviewerSessionNavigation(
   review: ReviewerWorkflowController,
+  stage: ReviewStep | undefined,
 ): SessionNavigationController {
+  const tabs = useAgentChatStore((state) => state.tabs);
+  const activeTabId = useAgentChatStore((state) => state.activeTabId);
+  const sessions = tabs.filter(
+    (tab) => tab.reviewStage === stage && !tab.archived,
+  );
   return {
-    sessions: review.conversations.map((conversation) => ({
-      shared_session_id: conversation.id,
-      title: conversation.title,
-      last_modified: Date.parse(conversation.createdAt) / 1000 || 0,
+    sessions: sessions.map((tab) => ({
+      shared_session_id: tab.id,
+      title: tab.title,
+      last_modified: tab.lastActivityAt ?? 0,
       archived: false,
-      last_provider: "",
+      last_provider: tab.provider,
     })),
-    selectedId: review.activeConversation?.id ?? null,
-    busy: !!review.running || review.acting,
-    onSelect: (id) => fail(review, () => review.selectConversation(id)),
-    onNew: () => fail(review, review.newConversation),
+    selectedId:
+      review.workflow?.viewingStep === stage &&
+      sessions.some((tab) => tab.id === activeTabId)
+        ? activeTabId
+        : null,
+    busy: review.acting,
+    onSelect: (id) => {
+      if (stage) fail(review, () => review.navigate(stage, id));
+    },
+    onNew: () => {
+      if (stage) fail(review, () => review.navigate(stage, null));
+    },
   };
 }
 
@@ -280,25 +253,7 @@ export function ReviewerWorkflowNavigation({
   const { workflow } = controller;
   const [expanded, setExpanded] = useState(true);
   const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
-  const tabs = useAgentChatStore((state) => state.tabs);
-  const activeTabId = useAgentChatStore((state) => state.activeTabId);
-  const sessions: SessionNavigationController = {
-    sessions: tabs
-      .filter((tab) => tab.reviewStage === "freeDiscussion" && !tab.archived)
-      .map((tab) => ({
-        shared_session_id: tab.id,
-        title: tab.title,
-        last_modified: tab.lastActivityAt ?? 0,
-        archived: false,
-        last_provider: tab.provider,
-      })),
-    selectedId: workflow?.viewingStep === "freeDiscussion" ? activeTabId : null,
-    busy: controller.acting,
-    onSelect: (id) =>
-      fail(controller, () => controller.navigate("freeDiscussion", id)),
-    onNew: () =>
-      fail(controller, () => controller.navigate("freeDiscussion", null)),
-  };
+  const sessions = useReviewerSessionNavigation(controller, "freeDiscussion");
   if (!workflow || switching)
     return (
       <p className="px-2 text-muted-foreground text-xs">
@@ -431,58 +386,24 @@ export function ReviewerWorkflowPanel({
 }) {
   const { workflow, point, draft, error } = controller;
   const library = usePromptLibrary("reviewer");
-  const [promptsExpanded, setPromptsExpanded] = useState<boolean>();
-  const promptsPinned = useSettingsStore((s) => s.keepMiniPromptsOpen);
-  const setPromptsPinned = useSettingsStore((s) => s.setKeepMiniPromptsOpen);
   const step = REVIEW_PAGES.find((item) => item.id === workflow?.viewingStep);
   const status =
     step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
   const locked = status === "locked";
   const isTextStep = !!step && isTextStage(step.id);
-  const agent = useReviewerAgentSelection(isTextStep);
   const freeDiscussion = step?.id === "freeDiscussion";
+  const hasChat = !locked && (isTextStep || freeDiscussion);
   const chatRoot = useAgentChatStore((state) => state.chatProjectRoot);
   const activeChatStage = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.reviewStage,
   );
-  const discussionChatRoot =
-    freeDiscussion && !controller.acting && !switching && !chatHidden && !setup
-      ? chatRoot
-      : null;
+  const stage =
+    hasChat && !switching && !chatHidden && !setup ? step?.id : undefined;
   useLayoutEffect(() => {
-    if (discussionChatRoot) selectReviewerStageChat("freeDiscussion");
-  }, [discussionChatRoot]);
-  const hasChat = !locked && isTextStep;
-  const running = freeDiscussion ? null : controller.running;
-  const conversationId = controller.activeConversation?.id;
-  useEffect(() => {
-    setPromptsExpanded(undefined);
-  }, [workflow?.viewingStep, conversationId]);
-  useEffect(() => {
-    if (controller.acceptedRequestId) setPromptsExpanded(false);
-  }, [controller.acceptedRequestId]);
-  const stageExchanges = (workflow?.events ?? []).filter(
-    (event) => event.kind === "agentExchange" && event.step === step?.id,
-  );
-  const exchanges = stageExchanges.filter(
-    (event) =>
-      (event.detail as { conversationId?: string }).conversationId ===
-      conversationId,
-  );
-  const legacyPoint =
-    hasChat && !exchanges.length && conversationId?.startsWith("legacy-")
-      ? point
-      : undefined;
-  const hasHistory =
-    stageExchanges.length > 0 ||
-    controller.conversations.some(({ id }) => id.startsWith("legacy-"));
-  // A stage's first turn needs a predefined prompt. Later chats can start with a message.
-  const promptOnly = hasChat && !running && !hasHistory;
-  const hasConversation = exchanges.length > 0 || !!legacyPoint;
-  const showPrompts =
-    promptOnly ||
-    areLibraryPromptsExpanded(hasConversation, promptsPinned, promptsExpanded);
+    if (chatRoot && stage && !controller.acting) selectReviewerStageChat(stage);
+  }, [chatRoot, stage, controller.acting]);
+  const sessions = useReviewerSessionNavigation(controller, stage);
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const drawerMode: "mini" | "half" =
     (chatDisplay?.mode ?? localDrawerMode) === "mini" ? "mini" : "half";
@@ -490,9 +411,8 @@ export function ReviewerWorkflowPanel({
   const drawerModeRef = useRef(drawerMode);
   drawerModeRef.current = drawerMode;
   const assessmentOnly = workflow?.viewingStep === "assessment";
-  const drawerOpen = !promptOnly && drawerMode === "half";
+  const drawerOpen = drawerMode === "half";
   const [drawerInset, setDrawerInset] = useState(0);
-  const drawerAvailable = hasChat && !chatHidden && !setup;
   const [localDrawerHeight, setDrawerHeight] = useState<number>();
   const drawerHeight = chatDisplay ? chatDisplay.height : localDrawerHeight;
   const preferenceKey =
@@ -523,8 +443,7 @@ export function ReviewerWorkflowPanel({
     if (preferenceKey)
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
-  const busy = !!controller.running || controller.acting;
-  const isSummary = step?.id === "summary";
+  const busy = controller.acting;
   const resolved = !!point && isResolvedPoint(point);
   const proposal = point?.proposedBy === "assistant";
   const documentText = draft.dirty
@@ -534,58 +453,22 @@ export function ReviewerWorkflowPanel({
       : proposal
         ? (point.proposedText ?? draft.text)
         : draft.text;
-  const hasText = Boolean(documentText.trim());
-  const documentKey = controller.documentKey;
-  const restingPhase = hasText ? "visible" : "hidden";
-  const [nano, setNano] = useState<{
-    key: string;
-    phase: "hidden" | "revealing" | "visible" | "exiting";
-  }>({ key: documentKey, phase: restingPhase });
-  const editorCard = useRef<HTMLDivElement>(null);
-  if (nano.key !== documentKey || !promptOnly || !drawerAvailable) {
-    if (nano.key !== documentKey || nano.phase !== restingPhase)
-      setNano({ key: documentKey, phase: restingPhase });
-  } else if (
-    !hasText &&
-    (nano.phase === "visible" || nano.phase === "revealing")
-  ) {
-    setNano({
-      ...nano,
-      phase: workspaceMotionEnabled() ? "exiting" : "hidden",
-    });
-  } else if (hasText && nano.phase === "exiting") {
-    setNano({ ...nano, phase: "hidden" });
-  }
-  useEffect(() => {
-    if (!drawerAvailable || !promptOnly) return;
-    if (nano.phase === "exiting" || nano.phase === "revealing")
-      return afterDrawerMotion(
-        editorCard.current?.querySelector("[data-chat-drawer-panel]"),
-        () => setNano({ ...nano, phase: restingPhase }),
-      );
-    if (nano.phase !== "hidden" || !hasText) return;
-    const timer = setTimeout(
-      () => setNano({ ...nano, phase: "revealing" }),
-      AUTO_COMPILE_IDLE_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [drawerAvailable, promptOnly, nano, hasText, documentText, restingPhase]);
-  const showDrawer =
-    drawerAvailable && (!promptOnly || nano.phase !== "hidden");
+  const reviewerText =
+    draft.dirty || !point
+      ? draft.text
+      : isListedPoint(point)
+        ? (point.finalText ?? point.originalText)
+        : "";
+  const showDrawer = isTextStep && stage && activeChatStage === stage;
   const drawerHidden = expansion?.expanded ?? false;
-  const ask = (operation: "critique" | "discuss", prompt?: LibraryPrompt) => {
-    fail(controller, () =>
-      controller.startAgent(operation, agent.selection, {
-        promptText:
-          prompt?.action === "rewrite" || prompt?.action === "ask"
-            ? prompt.prompt
-            : undefined,
-        requestKind: prompt?.action ?? "typed",
-        presetId: prompt?.id,
-        omitSelections: promptOnly,
-      }),
+  const composerContext =
+    stage &&
+    reviewerComposerContext(
+      stage,
+      library,
+      controller.paperComposer,
+      Boolean(reviewerText.trim()),
     );
-  };
   const resolvePoint = (
     resolution: Parameters<ReviewerWorkflowController["resolve"]>[0],
   ) => fail(controller, () => controller.resolve(resolution));
@@ -614,224 +497,6 @@ export function ReviewerWorkflowPanel({
   };
   const setStageStatus = (value: string) =>
     fail(controller, () => controller.setStageDone(value === "done"));
-  const proposalNotice = (
-    <p className="text-muted-foreground text-xs">
-      Suggested a revision. Review it in the editor.
-    </p>
-  );
-  const [reveal, setReveal] = useState<{
-    stage: ReviewStep;
-    from: number;
-    to: number;
-  }>();
-  useEffect(() => {
-    setReveal(undefined);
-  }, [step?.id]);
-  const activate = (
-    context: ReviewerContext,
-    requestId?: string,
-    index?: number,
-  ) => {
-    if (context.kind === "paperSelection") {
-      controller.revealPaperContext(context, requestId, index);
-    } else {
-      fail(controller, async () => {
-        const stage = context.file ?? step?.id;
-        if (!stage) return;
-        if (stage !== step?.id) await controller.navigate(stage);
-        if (context.kind === "reviewSelection")
-          setReveal({
-            stage,
-            from: context.from,
-            to: context.to,
-          });
-      });
-    }
-  };
-  const sentContextProps = (
-    contexts: ReviewerContext[] | undefined,
-    requestId: string,
-  ) => {
-    if (!contexts?.length) return {};
-    const visibleContexts = contexts.flatMap((context, index) =>
-      context.kind === "reviewText" && (context.file ?? step?.id) === step?.id
-        ? []
-        : [{ badge: reviewContextBadge(context, step?.id), context, index }],
-    );
-    return {
-      contexts: visibleContexts.map(({ badge }) => badge),
-      onActivateContext: (badge: ChatContextBadge) => {
-        const entry = visibleContexts.find((entry) => entry.badge === badge);
-        if (entry) activate(entry.context, requestId, entry.index);
-      },
-    };
-  };
-  const contextBadges = useMemo(
-    () =>
-      controller.composerContexts
-        .filter(
-          ({ request }) =>
-            request.kind !== "reviewText" ||
-            (request.file ?? step?.id) !== step?.id,
-        )
-        .map(({ badge }) => badge),
-    [controller.composerContexts, step?.id],
-  );
-  const activateComposerContext = (badge: ChatContextBadge) => {
-    const context = controller.composerContexts.find(
-      (item) => item.badge === badge,
-    );
-    if (context) activate(context.request);
-  };
-  const preview = controller.previewContext?.request;
-  const reviewPreview = useMemo(
-    () =>
-      createSelectionChipPreviewHighlight(
-        preview?.kind === "reviewSelection" && preview.file === step?.id
-          ? { start: preview.from, end: preview.to }
-          : null,
-        documentText.length,
-      ),
-    [preview, step?.id, documentText.length],
-  );
-  const isLiveContext = (badge: ChatContextBadge) =>
-    !badge.selectionPinned &&
-    (!!badge.pdf || badge.selectionKey?.startsWith("review:") === true);
-  const items: ControlledChatMessage[] = [];
-  let exchangeError: string | null = null;
-  for (const event of exchanges) {
-    const exchange = event.detail as {
-      requestId: string;
-      task: string;
-      response: string;
-      error: string | null;
-      sources?: ReviewSource[];
-      contexts?: ReviewerContext[];
-      droppedEvidence?: number;
-      proposedText?: string | null;
-    };
-    exchangeError = exchange.error;
-    items.push({
-      id: `task-${exchange.requestId}`,
-      role: "human",
-      text: exchange.task,
-      ...sentContextProps(exchange.contexts, exchange.requestId),
-    });
-    items.push({
-      id: `stream-${exchange.requestId}`,
-      role: "assistant",
-      text: exchange.response,
-      referenceSources: exchange.error ? [] : (exchange.sources ?? []),
-      after: (
-        <>
-          {exchange.error && (
-            <p className="text-destructive text-xs">Failed: {exchange.error}</p>
-          )}
-          {!!exchange.droppedEvidence && (
-            <p className="text-muted-foreground text-xs">
-              {exchange.droppedEvidence === 1
-                ? "1 source could not be found in the paper and was removed."
-                : `${exchange.droppedEvidence} sources could not be found in the paper and were removed.`}
-            </p>
-          )}
-          {exchange.proposedText && proposalNotice}
-        </>
-      ),
-    });
-  }
-  if (legacyPoint) {
-    const point = legacyPoint;
-    const submitted = submittedPointText(point);
-    if (
-      submitted &&
-      !point.discussion.some(
-        (message) => message.role === "human" && message.text === submitted,
-      )
-    )
-      items.push({
-        id: `original-${point.id}`,
-        role: "human",
-        text: submitted,
-      });
-    let lastAssistant = -1;
-    point.discussion.forEach((message, index) => {
-      if (message.role === "assistant") lastAssistant = index;
-    });
-    for (const [index, message] of point.discussion.entries()) {
-      items.push({
-        id: message.id,
-        role: message.role === "human" ? "human" : "assistant",
-        text: message.text,
-        after: (
-          <>{index === lastAssistant && point.proposedText && proposalNotice}</>
-        ),
-      });
-    }
-    if (lastAssistant < 0 && (point.aiResponse || point.proposedText))
-      items.push({
-        id: `proposal-${point.id}`,
-        role: "assistant",
-        text: point.aiResponse,
-        after: point.proposedText ? proposalNotice : undefined,
-      });
-  }
-  const turnStart = running ? items.length : 0;
-  if (
-    running?.task &&
-    !exchanges.some(
-      (event) =>
-        (event.detail as { requestId: string }).requestId === running.requestId,
-    )
-  )
-    items.push({
-      id: `task-${running.requestId}`,
-      role: "human",
-      text: running.task,
-      ...sentContextProps(running.contexts, running.requestId),
-    });
-  if (
-    running &&
-    controller.stream &&
-    !exchanges.some(
-      (event) =>
-        (event.detail as { requestId: string }).requestId === running.requestId,
-    )
-  )
-    items.push({
-      id: `stream-${running.requestId}`,
-      role: "assistant",
-      text: controller.stream,
-      streaming: true,
-    });
-  const prompts = library.filter(
-    (prompt) => prompt.enabled && step && prompt.stages?.includes(step.id),
-  );
-  const promptUnavailable = (prompt: LibraryPrompt): string | undefined => {
-    if (busy) return "Wait for the current action";
-    if (!agent.ready && (!promptOnly || documentText.trim()))
-      return "Choose an available assistant";
-    if (
-      !documentText.trim() ||
-      (point && !isListedPoint(point) && !draft.dirty) ||
-      (proposal && !resolved) ||
-      (prompt.action === "rewrite" &&
-        !(point?.finalText ?? point?.originalText)?.trim())
-    )
-      return isSummary ? "Write your summary first" : "Write your text first";
-    return undefined;
-  };
-  const sendPrompt = (prompt: LibraryPrompt) => {
-    if (promptUnavailable(prompt)) return;
-    const nano = document.querySelector<HTMLElement>(
-      "[data-chat-drawer-mode=nano]",
-    );
-    if (nano) nano.style.height = `${nano.offsetHeight}px`;
-    nano?.getBoundingClientRect();
-    saveDrawer("half");
-    if (prompt.action === "feedback") ask("critique", prompt);
-    else if (prompt.action === "rewrite" || prompt.action === "ask")
-      ask("discuss", prompt);
-  };
   const StageIcon = stageIcons[step?.id ?? "review"];
   const sectionIndex = step ? REVIEW_PAGES.indexOf(step) : -1;
   const previousSection = REVIEW_PAGES[sectionIndex - 1];
@@ -905,192 +570,6 @@ export function ReviewerWorkflowPanel({
     </>
   );
 
-  const sessions = reviewerSessionNavigation(controller);
-  const newChatButton = (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      className="size-7 text-muted-foreground disabled:hover:bg-transparent disabled:hover:text-muted-foreground dark:disabled:hover:bg-transparent"
-      aria-label="New chat"
-      disabled={busy}
-      onClick={sessions.onNew}
-    >
-      <PlusIcon className="size-3.5" />
-    </Button>
-  );
-  const chatController = {
-    nano: promptOnly,
-    contentKey:
-      controller.activeConversation?.id ??
-      `${workflow?.reviewId}:${draft.step}`,
-    headerLeading: <SessionSelector controller={sessions} />,
-    headerTrailing: newChatButton,
-    header: ({ open, sessionsInHeader }, promptOnly = false) =>
-      open ? (
-        <ChatTabBar
-          controller={sessions}
-          insetDivider
-          showSessionSelector={!sessionsInHeader}
-          showNewChatButton={!sessionsInHeader}
-        />
-      ) : (
-        <div className={promptOnly ? "@container/mini-composer" : "contents"}>
-          <ChatMiniBar
-            className={promptOnly ? "py-3" : undefined}
-            hideSessions={promptOnly}
-            showNew={!promptOnly}
-            controller={sessions}
-            title={controller.activeConversation?.title ?? "New chat"}
-            onNew={sessions.onNew}
-            showPromptSuggestions={showPrompts}
-            statusMeta={
-              !promptOnly && (hasConversation || running)
-                ? collapsedStatus({
-                    messages: items.slice(turnStart).map(toChatStreamMessage),
-                    isStreaming: !!running,
-                    error: running ? null : exchangeError,
-                  })
-                : undefined
-            }
-            presentationKey={JSON.stringify([
-              promptOnly ? null : controller.activeConversation?.id,
-              promptsPinned,
-              promptOnly || showPrompts,
-            ])}
-            trailing={
-              promptOnly && (
-                <ChatModelPicker
-                  {...agent.picker}
-                  compact
-                  className="shrink-0"
-                />
-              )
-            }
-          >
-            <PromptSuggestions
-              compact
-              compactExpanded={promptOnly || showPrompts}
-              collapsible={!promptOnly}
-              controller={{
-                prompts: promptOnly
-                  ? library.filter(({ action }) => action === "feedback")
-                  : prompts,
-                folded: !showPrompts,
-                pinned: promptsPinned,
-                setExpanded: setPromptsExpanded,
-                setPinned: setPromptsPinned,
-                unavailable: promptUnavailable,
-                send: sendPrompt,
-              }}
-            />
-          </ChatMiniBar>
-        </div>
-      ),
-    messages: (
-      <ChatMessages
-        revealHistory={
-          drawerMotion?.composerTransferPhase !== "drawer_enter_prep"
-        }
-        reservePromptSpace={!showPrompts}
-        items={items}
-        reviewerReferences
-        sessionKey={
-          controller.activeConversation?.id ??
-          `${workflow?.reviewId}:${draft.step}`
-        }
-        footer={
-          running &&
-          !controller.stream && (
-            <div
-              role="status"
-              className="flex items-center gap-2 py-2 text-muted-foreground text-sm"
-            >
-              <LoaderCircleIcon className="size-3.5 animate-spin" />
-              Reading and discussing…
-            </div>
-          )
-        }
-      />
-    ),
-    composer: ({ open, ...presentation }): ReactNode => [
-      <div
-        key="nano"
-        inert={!promptOnly}
-        // Match only this element's own inert state: an inert ancestor (a hidden or
-        // leaving drawer) must not collapse the card mid-animation.
-        className="z-20 bg-background transition-[opacity,display] transition-discrete duration-150 ease-out motion-reduce:transition-none [&[inert]]:pointer-events-none [&[inert]]:absolute [&[inert]]:inset-x-0 [&[inert]]:bottom-0 [&[inert]]:hidden [&[inert]]:opacity-0"
-      >
-        {chatController.header({ ...presentation, open: false }, true)}
-      </div>,
-      <ChatComposer
-        key="chat"
-        controller={{
-          promptBar:
-            open && prompts.length ? (
-              <ChatPromptShelf expanded={showPrompts} full={false}>
-                <PromptSuggestions
-                  foldedPlacement="half"
-                  compactExpanded={showPrompts}
-                  controller={{
-                    prompts,
-                    folded: !showPrompts,
-                    pinned: promptsPinned,
-                    setExpanded: setPromptsExpanded,
-                    setPinned: setPromptsPinned,
-                    unavailable: promptUnavailable,
-                    send: sendPrompt,
-                  }}
-                />
-              </ChatPromptShelf>
-            ) : undefined,
-          contexts: promptOnly ? undefined : contextBadges,
-          isLiveContext,
-          onRemoveContext: controller.removeContext,
-          onActivateContext: activateComposerContext,
-          onPinContext: controller.pinContext,
-          onPreviewContext: controller.previewSelection,
-          value: controller.discussionText,
-          onChange: controller.setDiscussionText,
-          onSubmit: () => ask("discuss"),
-          onStop: () => fail(controller, controller.cancel),
-          onBlur: () => fail(controller, controller.flush),
-          label: "Review message",
-          mini: !open,
-          inputDisabled: busy || !agent.ready,
-          hideInput: promptOnly,
-          placeholder: "Message the assistant…",
-          busy: !!running,
-          disabled: busy || !agent.ready,
-          controls: <ChatModelPicker {...agent.picker} compact={!open} />,
-          notice: !agent.ready ? (
-            <div className="px-2 pt-2 text-muted-foreground text-xs">
-              {agent.checking ? (
-                "Loading assistant…"
-              ) : (
-                <>
-                  {agent.error ?? "Choose an available assistant."}{" "}
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() =>
-                      fail(controller, () =>
-                        invoke("open_settings_window", {
-                          section: "agent",
-                          provider: agent.selection.provider,
-                        }),
-                      )
-                    }
-                  >
-                    Settings
-                  </button>
-                </>
-              )}
-            </div>
-          ) : undefined,
-        }}
-      />,
-    ],
-  } satisfies ChatDrawerController;
   const card = "flex min-h-0 flex-1 flex-col";
   const showStage = workflow && !switching;
   const stageCards = !showStage ? (
@@ -1109,14 +588,11 @@ export function ReviewerWorkflowPanel({
       </div>
     </WorkspacePanel>
   ) : freeDiscussion ? (
-    activeChatStage === "freeDiscussion" && (
+    activeChatStage === "freeDiscussion" &&
+    composerContext && (
       <ChatWorkspacePane
         expansion={expansion}
-        composerContext={reviewerComposerContext(
-          "freeDiscussion",
-          library,
-          controller.paperComposer,
-        )}
+        composerContext={composerContext}
       />
     )
   ) : locked && step ? (
@@ -1134,7 +610,6 @@ export function ReviewerWorkflowPanel({
     </WorkspacePanel>
   ) : isTextStep ? (
     <WorkspacePanel
-      ref={editorCard}
       expansion={expansion}
       className={cn(card, "relative")}
       data-review-card="editor"
@@ -1144,11 +619,6 @@ export function ReviewerWorkflowPanel({
         hideMinimap
         ariaLabel="Review point"
         overlayInset={showDrawer && !drawerHidden ? drawerInset : 0}
-        onSelectionChange={
-          hasChat && !chatHidden ? controller.setReviewSelection : undefined
-        }
-        revealRange={reveal?.stage === step?.id ? reveal : undefined}
-        extraExtensions={reviewPreview}
         placeholder={step?.prompt}
         value={documentText}
         onChange={controller.setPointText}
@@ -1183,10 +653,6 @@ export function ReviewerWorkflowPanel({
         >
           <AgentChatDrawer
             {...drawerMotion}
-            isExiting={drawerMotion?.isExiting || nano.phase === "exiting"}
-            introRevealActive={
-              drawerMotion?.introRevealActive || nano.phase === "revealing"
-            }
             displayControl={
               <ChatDisplayControl
                 mode={drawerMode}
@@ -1203,7 +669,8 @@ export function ReviewerWorkflowPanel({
               saveDrawer(drawerModeRef.current, height)
             }
             onOccupiedHeightChange={setDrawerInset}
-            controller={chatController}
+            composerContext={composerContext}
+            sessionNavigation={sessions}
           />
         </div>
       )}
@@ -1228,9 +695,7 @@ export function ReviewerWorkflowPanel({
       className="flex h-full min-h-0 flex-col gap-2"
       data-review-step={workflow?.viewingStep}
       data-reviewer-editor-workspace="true"
-      data-reviewer-chat-mode={
-        showDrawer ? (promptOnly ? "nano" : drawerMode) : undefined
-      }
+      data-reviewer-chat-mode={showDrawer ? drawerMode : undefined}
     >
       {error && !switching && (
         <WorkspacePanel
@@ -1266,7 +731,7 @@ function ReviewerAssessment({
   const { dimensions } = controller.workflow!;
   const [draft, setDraft] = useState<ReviewDimension[] | null>(null);
   const [fresh, setFresh] = useState<string>();
-  const busy = controller.acting || !!controller.running;
+  const busy = controller.acting;
   const editing = draft !== null;
   const scaleForm = useId();
   const scales = draft ?? dimensions;

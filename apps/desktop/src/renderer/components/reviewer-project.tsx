@@ -585,7 +585,7 @@ export function ReviewerProjectScreen({
     guidedHasChat && contentView !== "paper" && !discussion;
   const paperPreview = useStore(panelState, (state) => {
     const context = state?.workflow.previewContext;
-    return context?.request.file === viewing && context.paper?.source === pdf
+    return context?.badge.filePath === viewing && context.paper?.source === pdf
       ? context.paper?.regions
       : undefined;
   });
@@ -1051,9 +1051,7 @@ export function ReviewerProjectScreen({
     }
     setNeedsReviewFiles(false);
   };
-  const workflowBusy = useStore(panelState, (state) =>
-    Boolean(state?.workflow.running || state?.workflow.acting),
-  );
+  const workflowBusy = useStore(panelState, (state) => state?.workflow.acting);
   const reviewFilesBusy = busy || switchingRound || workflowBusy;
   const switchRound = async (action: ReviewRoundSwitch) => {
     if (!context || pendingRoundSwitch.current) return;
@@ -1842,9 +1840,7 @@ export function ReviewerProjectScreen({
       <ReviewerRound
         key={reviewId}
         reviewId={reviewId ?? ""}
-        sourceRoot={sourceRoot}
-        files={reviewPaths}
-        guided={!freeform}
+        mainPdf={reviewPaths[0]}
         revealPaper={revealPaper}
         publishController={publishController}
         cardsTarget={cardsTarget}
@@ -1869,9 +1865,7 @@ export function ReviewerProjectScreen({
 // and the controller remount when the round key changes.
 function ReviewerRound({
   reviewId,
-  sourceRoot,
-  files,
-  guided,
+  mainPdf,
   revealPaper,
   publishController,
   cardsTarget,
@@ -1883,23 +1877,14 @@ function ReviewerRound({
   "controller" | "renderWorkspace"
 > & {
   reviewId: string;
-  sourceRoot?: string;
-  files: readonly string[];
-  guided: boolean;
+  mainPdf?: string;
   revealPaper: (file: string, page: number, y?: number) => void;
   publishController: (controller: ReviewerWorkflowController | null) => void;
   cardsTarget: HTMLDivElement | null;
   headerTarget: HTMLDivElement | null;
   navigationTarget: HTMLDivElement | null;
 }) {
-  const controller = useReviewerWorkflow(
-    reviewId,
-    sourceRoot,
-    files[0],
-    files,
-    guided,
-    revealPaper,
-  );
+  const controller = useReviewerWorkflow(reviewId, mainPdf, revealPaper);
   useLayoutEffect(() => {
     if (reviewId) publishController(controller);
   });

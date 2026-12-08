@@ -1,27 +1,17 @@
 // Deterministic local fixture for the same app-server protocol as installed Codex.
 // Never imports or launches a real provider, and rejects a paid/exec fallback.
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 const send = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
-const threadId = "reviewer-fixture-thread";
-const turnId = "reviewer-fixture-turn";
-const policyKeys = [
-  "features.hooks",
-  "features.shell_tool",
-  "features.unified_exec",
-  "features.apps",
-  "features.plugins",
-  "features.remote_plugin",
-  "features.multi_agent",
-  "features.computer_use",
-  "features.browser_use",
-  "features.image_generation",
-  "features.code_mode",
-  "features.code_mode_host",
-];
+let threadId = randomUUID();
+let turnId;
+let stage;
+let turns = 0;
+let resuming = false;
 
 function finish(text) {
   const params = { threadId, turnId, itemId: "review-response" };
@@ -46,92 +36,79 @@ function finish(text) {
 }
 
 function review(params) {
-  if (
-    params.sandboxPolicy.type !== "readOnly" ||
-    params.sandboxPolicy.networkAccess !== false ||
-    params.approvalPolicy !== "never"
-  )
-    throw new Error("Reviewer turn lacks read-only policy");
+  if (params.sandboxPolicy.type !== "workspaceWrite")
+    throw new Error("Reviewer turn lacks the shared workspace policy");
   if (params.model === "default")
     throw new Error("Model picker placeholder reached provider");
-  const context = JSON.parse(params.input[0].text);
-  if (JSON.stringify(context).includes("UNSENT PRIVATE DRAFT"))
-    throw new Error("Unsent discussion was exposed to the provider");
+  const prompt = params.input[0].text;
+  if (/UNSENT PRIVATE DRAFT|AUTHOR-ONLY-PROMPT/.test(prompt))
+    throw new Error(
+      "Private draft or Author instructions reached the provider",
+    );
+  if (turns === 1 && !resuming) {
+    if (
+      !prompt.includes("REVIEWER-SAVED-PROMPT") ||
+      !prompt.includes("[Reviewer]")
+    )
+      throw new Error(
+        "The first Reviewer turn is missing its saved instructions",
+      );
+    stage = [
+      "Summary",
+      "Strong Points",
+      "Weak Points",
+      "Questions",
+      "Feedback",
+    ].find((label) => prompt.includes(`[${label}]`));
+    if (!stage)
+      throw new Error("The first Reviewer turn is missing stage guidance");
+  }
+  const cancel = prompt.includes("[fixture-cancel]");
   fs.appendFileSync(
     process.env.CATALEX_REVIEW_FIXTURE_LOG,
     `${JSON.stringify({
-      operation: context.operation,
-      step: context.step,
+      stage,
       pid: process.pid,
       model: params.model,
       reasoningEffort: params.effort,
       serviceTier: params.serviceTierForTurn,
-      cancel: context.currentPoint?.originalText?.includes("[fixture-cancel]"),
+      cancel,
     })}\n`,
   );
-  if (context.currentPoint?.originalText?.includes("[fixture-cancel]")) {
-    setInterval(() => {}, 1000);
+  if (cancel) return;
+  const rewrite = prompt.includes("Suggest improved wording for this point.");
+  if (rewrite) {
+    finish(
+      stage === "Feedback"
+        ? "Please describe the evaluation in more detail."
+        : "Here is a wording suggestion that keeps your point.",
+    );
     return;
   }
-  if (context.currentPoint?.originalText?.includes("[fixture-invalid]")) {
-    finish("This is deliberately invalid JSON.");
-  } else {
-    const paper = context.paperFiles[0];
-    const page = paper.pages.find((page) => page.text.trim().length > 20);
-    const compact = page.text.replace(/\s+/g, " ").trim();
-    const quote =
-      compact.match(/[^.!?]{20,}[.!?]/)?.[0]?.trim() ?? compact.slice(0, 100);
-    const result = {
-      response: "The stated contribution can be made more precise.",
-      verdict: "changesSuggested",
-      proposedText: "Accepted fixture summary grounded in the paper.",
-    };
-    if (context.operation === "discuss" && context.currentPoint === null) {
-      result.response =
-        "The paper compares the method across several datasets.";
-      result.verdict = "answer";
-      result.proposedText = null;
-    } else if (context.operation === "discuss") {
-      result.response =
-        "The caveat remains, while your original point is reasonable.";
-      result.proposedText = null;
-      if (/^(?:Suggest improved wording|Please reword)\b/i.test(context.task)) {
-        result.response = "Here is a wording suggestion that keeps your point.";
-        result.verdict = "answer";
-        result.proposedText =
-          {
-            summary: "The paper presents a method for document analysis.",
-            strongPoints: "The evaluation adds value.",
-            feedback: "Please describe the evaluation in more detail.",
-          }[context.step] ?? context.currentPoint.originalText;
-      }
-    } else if (context.step === "strongPoints") {
-      result.response =
-        "Consider narrowing the strength to the evaluated setting.";
-      result.proposedText = "Suggested fixture strength with a caveat.";
-    } else if (context.step === "weakPoints") {
-      result.response =
-        "This is a fair limitation supported by the paper; I have no changes to suggest.";
-      result.verdict = "noChanges";
-      result.proposedText = null;
-    } else if (context.step === "feedback") {
-      result.response =
-        "The feedback would be more actionable with a specific request.";
-      result.proposedText =
-        "Please clarify the evaluation details, including dataset selection and baseline settings.";
-    } else if (context.step === "questions") {
-      result.response =
-        "The paper partially addresses the question in this passage.";
-      result.verdict = "answer";
-      result.proposedText = null;
-    }
-    if (result.verdict !== "noChanges") {
-      result.response += ` <ref file="${paper.file}" page="${page.page}">${quote}</ref>`;
-      if (context.operation === "discuss" && context.currentPoint === null)
-        result.response += ` <ref file="unknown.pdf" page="${page.page}">${quote}</ref>`;
-    }
-    finish(JSON.stringify(result));
+  if (prompt.includes("Please reconsider this summary.")) {
+    finish(
+      'The paper compares the method across several datasets. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
+    );
+    return;
   }
+  if (prompt.includes("I still consider the dataset coverage a strength.")) {
+    finish("The caveat remains, while your original point is reasonable.");
+    return;
+  }
+  if (prompt.includes("How does the method generalize?")) {
+    finish("The paper partially addresses the question in this passage.");
+    return;
+  }
+  const response = {
+    Summary:
+      'The stated contribution can be made more precise. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
+    "Strong Points":
+      "Consider narrowing the strength to the evaluated setting.",
+    "Weak Points":
+      "This is a fair limitation supported by the paper; I have no changes to suggest.",
+    Feedback: "The feedback would be more actionable with a specific request.",
+  }[stage];
+  finish(response ?? "Here is my reply to your question.");
 }
 
 if (args.includes("--version")) {
@@ -200,45 +177,28 @@ if (args.includes("--version")) {
           },
         },
       });
-    else if (method === "thread/start") {
-      if (fs.readdirSync(params.cwd).length)
-        throw new Error(
-          "Reviewer provider did not start in an empty directory",
-        );
+    else if (method === "thread/start" || method === "thread/resume") {
+      resuming = method === "thread/resume";
+      if (resuming) threadId = params.threadId;
       if (
-        !params.developerInstructions?.includes("REVIEWER-SAVED-PROMPT") ||
-        !params.developerInstructions.includes(
-          "Reply with one JSON object and nothing else:",
-        ) ||
-        params.developerInstructions.includes("AUTHOR-ONLY-PROMPT") ||
-        params.baseInstructions !== ""
+        !params.developerInstructions?.startsWith(
+          "You are in a Catalex Reviewer project",
+        )
       )
-        throw new Error(
-          "Saved reviewer instructions missing, author instructions leaked, or response protocol missing",
-        );
-      if (args.includes("--ignore-user-config"))
-        throw new Error("Reviewer discarded connection settings");
-      if (
-        params.ephemeral !== true ||
-        params.sandbox !== "read-only" ||
-        params.approvalPolicy !== "never" ||
-        params.modelProvider !== null
-      )
-        throw new Error(
-          "Reviewer thread policy missing or provider overridden",
-        );
-      for (const key of policyKeys) {
-        if (params.config[key] !== false || !args.includes(`${key}=false`))
-          throw new Error(`Missing startup/thread reviewer policy: ${key}`);
-      }
-      if (params.config.mcp_servers?.["fixture-tool"]?.enabled !== false)
-        throw new Error("Inherited MCP server was not disabled");
+        throw new Error("Expected the shared Reviewer role instructions");
+      if (!params.config.mcp_servers?.catalex?.url)
+        throw new Error("Expected the shared draft workspace tools");
       send({ id, result: { thread: { id: threadId } } });
     } else if (method === "turn/start") {
+      turnId = `reviewer-fixture-turn-${++turns}`;
       send({ id, result: { turn: { id: turnId, status: "inProgress" } } });
       review(params);
     } else if (method === "turn/interrupt") {
       send({ id, result: {} });
+      send({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "interrupted" } },
+      });
     } else if (method === "account/rateLimits/read") send({ id, result: {} });
     else send({ id, error: { message: `Unsupported fixture RPC: ${method}` } });
   }

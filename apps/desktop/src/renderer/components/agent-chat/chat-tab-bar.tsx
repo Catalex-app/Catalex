@@ -9,7 +9,10 @@ import { openPanelWindow } from "@/lib/panel-windows";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import { useSettingsStore } from "@/stores/settings-store";
-import { PromptSuggestions } from "./prompt-suggestions";
+import {
+  type ChatPromptLibrary,
+  PromptSuggestions,
+} from "./prompt-suggestions";
 import { isChatArchiveEligible } from "@/lib/chat-archive-eligibility";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { RoundElapsedTime } from "./round-elapsed-time";
@@ -64,6 +67,7 @@ import { collapsedStatus } from "./collapsed-status";
 
 export function ChatTabBar({
   controller,
+  promptLibrary,
   compact = false,
   chrome = "panel",
   showSessionSelector = true,
@@ -71,6 +75,7 @@ export function ChatTabBar({
   insetDivider = false,
 }: {
   controller?: SessionNavigationController;
+  promptLibrary?: ChatPromptLibrary;
   compact?: boolean;
   chrome?: "panel" | "header" | "handoff";
   showSessionSelector?: boolean;
@@ -255,6 +260,7 @@ export function ChatTabBar({
     return (
       <ChatMiniBar
         title={activeTab?.title}
+        controller={controller}
         onNew={handleCreate}
         showNew={showNewChatButton && !isNewChatActive}
         statusMeta={isNewChatActive ? undefined : statusMeta}
@@ -270,6 +276,7 @@ export function ChatTabBar({
         <PromptSuggestions
           compact
           compactExpanded={showPromptSuggestions}
+          promptLibrary={promptLibrary}
           onCompactExpandedChange={(expanded) =>
             setMiniPromptsExpanded(authorActiveTabId, expanded)
           }
@@ -342,10 +349,11 @@ export function ChatTabBar({
                         reviewer: true,
                       }}
                       isActive={session.shared_session_id === activeTabId}
-                      isStreaming={
-                        controller.busy &&
-                        session.shared_session_id === activeTabId
-                      }
+                      isStreaming={tabs.some(
+                        (tab) =>
+                          tab.id === session.shared_session_id &&
+                          tab.isStreaming,
+                      )}
                       disabled={controller.busy}
                       chrome={chrome}
                       onClick={() =>

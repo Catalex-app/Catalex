@@ -39,7 +39,11 @@ declare global {
       setSwitchDelay: (ms: number) => void;
       holdNextReply: () => void;
       isHoldingReply: () => boolean;
-      runtimeRequests: () => readonly { prompt: string; projectPath: string }[];
+      runtimeRequests: () => readonly {
+        prompt: string;
+        projectPath: string;
+        reviewStage?: SharedSessionPayload["reviewStage"];
+      }[];
       savedChats: () => SharedSessionPayload[];
       gitStatusLoads: () => number;
       startGitOperation: () => Promise<void>;
@@ -118,9 +122,9 @@ export function ReviewerWorkspaceHarness() {
     const choosing = query.has("choose");
     const pdfCount = choosing ? query.get("pdfs") : null;
     const demo = query.get("demo") === "all";
-    const savedChats = new Map<string, SharedSessionPayload[]>();
-    const roundChats = (projectRoot: string) =>
-      savedChats.get(projectRoot) ?? [];
+    const sessionsKey = (root: string) => `reviewer-harness-sessions:${root}`;
+    const roundChats = (root: string): SharedSessionPayload[] =>
+      JSON.parse(localStorage.getItem(sessionsKey(root)) ?? "[]");
     const fixture = createReviewerWorkflowFixture({
       demo,
       savedChats: (roundId) => roundChats(roundProjectRoot(roundId)),
@@ -135,6 +139,12 @@ export function ReviewerWorkspaceHarness() {
         )
       : [];
     const { reviewerProjectId, reviewId } = fixture.load();
+    const initialSessionsKey = sessionsKey(roundProjectRoot(reviewId));
+    if (demo && !localStorage.getItem(initialSessionsKey))
+      localStorage.setItem(
+        initialSessionsKey,
+        JSON.stringify(fixture.demoChats),
+      );
     const project: ReviewerProject = {
       id: reviewerProjectId,
       role: "reviewer",
@@ -154,7 +164,9 @@ export function ReviewerWorkspaceHarness() {
     let holdReply = false;
     const heldReplies = new Set<string>();
     const workspaces = new Map<string, AgentWorkspaceSession>();
-    const runtimeRequests: { prompt: string; projectPath: string }[] = [];
+    const runtimeRequests: ReturnType<
+      NonNullable<Window["__reviewerRoundHarness"]>["runtimeRequests"]
+    >[number][] = [];
     const activeRoundRoot = () => roundProjectRoot(project.review.id);
     let gitStatusLoads = 0;
     window.__reviewerRoundHarness = {
@@ -433,12 +445,6 @@ export function ReviewerWorkspaceHarness() {
         };
         return fixture.update(expectedRevision, action);
       }
-      if (command === "reviewer_agent_start")
-        return fixture.agent(args as Parameters<typeof fixture.agent>[0]);
-      if (command === "reviewer_agent_cancel") {
-        fixture.cancel((args as { requestId: string }).requestId);
-        return;
-      }
       if (command === "reviewer_agent_sync_papers") return;
       if (command === "desktop:project:context")
         return {
@@ -489,7 +495,10 @@ export function ReviewerWorkspaceHarness() {
           projectPath: string;
           tabId: string;
         };
-        runtimeRequests.push({ prompt, projectPath });
+        const reviewStage = useAgentChatStore
+          .getState()
+          .tabs.find((tab) => tab.id === tabId)?.reviewStage;
+        runtimeRequests.push({ prompt, projectPath, reviewStage });
         if (holdReply) {
           holdReply = false;
           heldReplies.add(tabId);
@@ -503,9 +512,18 @@ export function ReviewerWorkspaceHarness() {
               thread_id: `reviewer-${tabId}`,
             }),
           });
+          const reference =
+            '<ref file="paper.pdf" page="1">Your abstract here.</ref>';
+          const repeatedReferences = query.has("repeatedReference")
+            ? ` The supplement also leaves the abstract as a placeholder. <ref file="supplement.pdf" page="1">Your abstract here.</ref> The main paper still needs an abstract. ${reference}`
+            : "";
+          const response =
+            reviewStage === "freeDiscussion"
+              ? "The paper compares the method across several datasets."
+              : "The point is clear. Consider making the reasoning more specific.";
           await emit("codex-final", {
             tab_id: tabId,
-            data: 'The paper compares the method across several datasets. <ref file="paper.pdf" page="1">Your abstract here.</ref>',
+            data: `${response} ${reference}${repeatedReferences}`,
           });
           await emit("codex-complete", { tab_id: tabId, success: true });
         }, 100);
@@ -560,12 +578,15 @@ export function ReviewerWorkspaceHarness() {
           last_modified: Math.floor(Date.now() / 1000),
           messages: structuredClone(input.messages),
         };
-        savedChats.set(input.projectPath, [
-          ...roundChats(input.projectPath).filter(
-            (chat) => chat.shared_session_id !== session.shared_session_id,
-          ),
-          session,
-        ]);
+        localStorage.setItem(
+          sessionsKey(input.projectPath),
+          JSON.stringify([
+            ...roundChats(input.projectPath).filter(
+              (chat) => chat.shared_session_id !== session.shared_session_id,
+            ),
+            session,
+          ]),
+        );
         return session;
       }
       if (

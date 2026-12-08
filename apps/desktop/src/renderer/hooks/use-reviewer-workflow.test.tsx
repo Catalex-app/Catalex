@@ -14,16 +14,12 @@ import {
   updateReviewWorkflow,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
-import { prepareReviewFiles } from "@/lib/reviewer-evidence";
 import { invoke } from "@/lib/desktop/core";
-import { listen } from "@/lib/desktop/event";
-import { useSettingsStore } from "@/stores/settings-store";
+import { SHARED_SESSION_SAVED_EVENT } from "@/lib/workspace-events";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 
 vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
-vi.mock("@/lib/desktop/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("@/lib/reviewer-evidence", () => ({ prepareReviewFiles: vi.fn() }));
 vi.mock("@/lib/reviewer-workflow", async (original) => ({
   ...(await original<typeof import("@/lib/reviewer-workflow")>()),
   loadReviewWorkflow: vi.fn(),
@@ -35,14 +31,7 @@ let controller: ReviewerWorkflowController;
 let saved: ReviewWorkflow;
 
 function Harness() {
-  controller = useReviewerWorkflow(
-    "review",
-    "/paper",
-    "paper.pdf",
-    ["paper.pdf", "appendix.pdf"],
-    true,
-    undefined,
-  );
+  controller = useReviewerWorkflow("review", "paper.pdf");
   return null;
 }
 beforeEach(async () => {
@@ -70,31 +59,7 @@ beforeEach(async () => {
     structuredClone(saved),
   );
   vi.mocked(updateReviewWorkflow).mockImplementation(async (_, action) => {
-    const targetStage = "step" in action ? action.step : saved.viewingStep;
-    const step = saved.steps.find((item) => item.id === targetStage)!;
-    if (action.type === "newConversation") {
-      const conversations = (step.conversations ??= []);
-      const id = `chat-${conversations.length + 1}`;
-      conversations.push({
-        id,
-        title: `Chat ${conversations.length + 1}`,
-        createdAt: new Date().toISOString(),
-        draft: "",
-      });
-      step.selectedConversationId = id;
-    } else if (action.type === "selectConversation") {
-      step.selectedConversationId = action.conversationId;
-    } else if (action.type === "setConversationDraft") {
-      step.conversations!.find(
-        (chat) => chat.id === action.conversationId,
-      )!.draft = action.text;
-    }
-    if (
-      action.type === "view" ||
-      ((action.type === "newConversation" ||
-        action.type === "selectConversation") &&
-        action.openStage)
-    ) {
+    if (action.type === "view") {
       saved.viewingStep = action.step;
       saved.viewingPointId = null;
     }
@@ -378,120 +343,19 @@ it("preserves unsaved text when a stale write refreshes the authoritative workfl
   expect(controller.draft.dirty).toBe(true);
 });
 
-it("tracks only a matching acknowledgement and retains it after the reply", async () => {
-  const event = "reviewer-agent-request";
-  const onRequest = vi
-    .mocked(listen)
-    .mock.calls.find(([name]) => name === event)![1];
-  let complete!: () => void;
-  vi.mocked(prepareReviewFiles).mockResolvedValue([]);
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command !== "reviewer_agent_start") return null;
-    await new Promise<void>((resolve) => {
-      complete = resolve;
-    });
-    return { workflow: null };
-  });
-  let starting!: Promise<void>;
-  await act(async () => {
-    controller.setDiscussionText("What did the authors evaluate?");
-    starting = controller.startAgent("discuss", { provider: "codex" });
-  });
-  const requestId = controller.running!.requestId;
-  expect(controller.acting).toBe(true);
-  const acknowledge = (requestId: string) =>
-    onRequest({
-      event,
-      id: 1,
-      payload: { requestId, task: "What did the authors evaluate?" },
-    });
-  act(() => acknowledge("other-request"));
-  expect(controller.acceptedRequestId).toBeUndefined();
-  act(() => acknowledge(requestId));
-  expect(controller.acceptedRequestId).toBe(requestId);
-  await act(async () => {
-    complete();
-    await starting;
-  });
-  expect(controller.running).toBeNull();
-  expect(controller.acting).toBe(false);
-  expect(controller.acceptedRequestId).toBe(requestId);
-});
-
-it("reloads the old revision after a failed switch cancels a turn", async () => {
-  let cancelTurn!: (error: Error) => void;
-  vi.mocked(prepareReviewFiles).mockResolvedValue([]);
-  vi.mocked(invoke).mockImplementation(async (command) => {
-    if (command === "reviewer_agent_start")
-      return new Promise((_, reject) => {
-        cancelTurn = reject;
-      });
-    if (command === "reviewer_agent_cancel") {
-      saved.revision++;
-      cancelTurn(new Error("Review assistance cancelled"));
-    }
-    return null;
-  });
-  await act(async () => {
-    controller.setDiscussionText("What did the authors evaluate?");
-    void controller.startAgent("discuss", { provider: "codex" });
-  });
-  await act(async () => {
-    await controller.flushForSwitch();
-    await controller.resumeAfterFailedSwitch();
-  });
-  expect(controller.running).toBeNull();
-  expect(controller.workflow?.revision).toBe(saved.revision);
-  const revision = saved.revision;
-  await act(async () => controller.navigate("summary"));
+it("reloads workflow progress after a failed round switch", async () => {
+  await act(async () => controller.flushForSwitch());
+  await expect(controller.navigate("freeDiscussion")).rejects.toThrow(
+    "switching",
+  );
+  saved.revision++;
+  await act(async () => controller.resumeAfterFailedSwitch());
+  await act(async () => controller.navigate("freeDiscussion"));
   expect(updateReviewWorkflow).toHaveBeenLastCalledWith(
-    revision,
-    { type: "view", step: "summary" },
+    1,
+    { type: "view", step: "freeDiscussion" },
     "review",
   );
-});
-
-it("cancels during paper preparation without starting a provider request afterward", async () => {
-  let release!: (paper: Awaited<ReturnType<typeof prepareReviewFiles>>) => void;
-  vi.mocked(prepareReviewFiles).mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        release = resolve;
-      }),
-  );
-  let starting!: Promise<void>;
-  await act(async () => {
-    controller.setDiscussionText("What did the authors evaluate?");
-    starting = controller.startAgent("discuss", { provider: "codex" });
-    for (let index = 0; index < 5; index++) await Promise.resolve();
-  });
-  await vi.waitFor(() =>
-    expect(prepareReviewFiles).toHaveBeenCalledExactlyOnceWith("/paper", [
-      "paper.pdf",
-      "appendix.pdf",
-    ]),
-  );
-  let stopping!: Promise<void>;
-  await act(async () => {
-    stopping = controller.cancel();
-    await Promise.resolve();
-  });
-  await act(async () => {
-    release([
-      {
-        file: "paper.pdf",
-        documentRevision: "a".repeat(40),
-        pages: [{ page: 1, text: "Paper text" }],
-      },
-    ]);
-    await Promise.all([starting, stopping]);
-  });
-  expect(
-    vi
-      .mocked(invoke)
-      .mock.calls.some(([command]) => command === "reviewer_agent_start"),
-  ).toBe(false);
-  expect(controller.running).toBeNull();
 });
 
 it("finishes a resolution before a rapidly requested navigation changes the selected point", async () => {
@@ -548,102 +412,11 @@ it("finishes a resolution before a rapidly requested navigation changes the sele
   expect(controller.workflow?.viewingStep).toBe("strongPoints");
 });
 
-it("uses saved workflow progress for summary navigation instead of old browser preferences", async () => {
-  saved.summary = { phase: "discussion", view: "writing" };
-  localStorage.setItem("catalex-reviewer-summary-view:review", "discussion");
-  await act(async () => {
-    await controller.reload();
-  });
-  expect(controller.summaryView).toBe("writing");
-  vi.mocked(updateReviewWorkflow).mockImplementation(
-    async (revision, action) => {
-      expect(revision).toBe(saved.revision);
-      if (action.type !== "viewSummary") throw new Error("Unexpected action");
-      saved.summary.view = action.view;
-      saved.revision++;
-      return structuredClone(saved);
-    },
-  );
-  await act(async () => {
-    await controller.navigateSummary("discussion");
-  });
-  expect(controller.summaryView).toBe("discussion");
-  expect(saved.summary.phase).toBe("discussion");
-  await act(async () => {
-    await controller.navigateSummary("writing");
-  });
-  expect(saved.summary.phase).toBe("discussion");
-  await act(async () => {
-    await controller.reload();
-  });
-  expect(controller.summaryView).toBe("writing");
-  expect(
-    vi
-      .mocked(invoke)
-      .mock.calls.some(([command]) => command === "reviewer_agent_start"),
-  ).toBe(false);
-  localStorage.removeItem("catalex-reviewer-summary-view:review");
-});
-
-it("reads the saved reviewer instructions for every turn without sending author instructions", async () => {
-  const initial = useSettingsStore.getState();
-  const author = initial.globalAgentPrompt;
-  const reviewer = initial.reviewerAgentPrompt;
-  try {
-    initial.setGlobalAgentPrompt("AUTHOR-ONLY INSTRUCTIONS");
-    initial.setReviewerAgentPrompt("Review instructions A");
-    vi.mocked(prepareReviewFiles).mockResolvedValue([
-      {
-        file: "paper.pdf",
-        documentRevision: "a".repeat(40),
-        pages: [{ page: 1, text: "Paper text" }],
-      },
-      {
-        file: "appendix.pdf",
-        documentRevision: "b".repeat(40),
-        pages: [{ page: 1, text: "Appendix text" }],
-      },
-    ]);
-    vi.mocked(invoke).mockImplementation(async (command) =>
-      command === "reviewer_agent_start" ? { workflow: null } : null,
-    );
-    await act(async () => {
-      controller.setDiscussionText("What did the authors evaluate?");
-      await controller.startAgent("discuss", { provider: "codex" });
-    });
-    useSettingsStore.getState().setReviewerAgentPrompt("Review instructions B");
-    await act(async () => {
-      controller.setDiscussionText("What did the authors evaluate?");
-      await controller.startAgent("discuss", { provider: "codex" });
-    });
-    const requests = vi
-      .mocked(invoke)
-      .mock.calls.filter(([command]) => command === "reviewer_agent_start");
-    expect(requests).toHaveLength(2);
-    expect(requests[0][1]).toMatchObject({
-      reviewerPrompt: "Review instructions A",
-      paperFiles: [{ file: "paper.pdf" }, { file: "appendix.pdf" }],
-    });
-    expect(requests[1][1]).toMatchObject({
-      reviewerPrompt: "Review instructions B",
-    });
-    expect(JSON.stringify(requests)).not.toContain("AUTHOR-ONLY");
-    expect(useSettingsStore.getState().globalAgentPrompt).toBe(
-      "AUTHOR-ONLY INSTRUCTIONS",
-    );
-  } finally {
-    useSettingsStore.setState({
-      globalAgentPrompt: author,
-      reviewerAgentPrompt: reviewer,
-    });
-  }
-});
-
-it("puts pinned paper passages in the stage chat draft and skips the legacy assistant", async () => {
+it("puts pinned paper passages in a text-stage chat draft", async () => {
   const { getState } = useAgentChatStore;
   getState().restoreProjectTabs("/round/project");
   try {
-    await act(async () => controller.navigate("freeDiscussion"));
+    await act(async () => controller.navigate("summary"));
     act(() => {
       controller.addPaperContext("paper.pdf", {
         pageNumber: 1,
@@ -652,10 +425,10 @@ it("puts pinned paper passages in the stage chat draft and skips the legacy assi
         pdfY: 0,
       });
     });
-    expect(
-      getState().tabs.find(({ id }) => id === getState().activeTabId),
-    ).toMatchObject({
-      reviewStage: "freeDiscussion",
+    const { tabs, activeTabId } = getState();
+    const summary = tabs.find(({ id }) => id === activeTabId);
+    expect(summary).toMatchObject({
+      reviewStage: "summary",
       draft: {
         pinnedContexts: [
           {
@@ -666,48 +439,75 @@ it("puts pinned paper passages in the stage chat draft and skips the legacy assi
         ],
       },
     });
-    await act(async () =>
-      controller.startAgent("discuss", { provider: "codex" }),
+    act(() =>
+      controller.paperComposer.onPreviewContext?.(
+        summary?.draft.pinnedContexts[0],
+      ),
     );
-    expect(
-      vi.mocked(invoke).mock.calls.map(([command]) => command),
-    ).not.toContain("reviewer_agent_start");
-    expect(controller.conversations).toEqual([]);
+    expect(controller.previewContext?.badge).toMatchObject({
+      filePath: "paper.pdf",
+      selectedText: "Paper text",
+    });
   } finally {
     getState().restoreProjectTabs(null);
   }
 });
 
-it("restores each conversation draft without replacing the editor document", async () => {
-  await act(async () => {
-    await controller.newConversation();
-  });
-  const first = controller.activeConversation!.id;
-  const documentKey = controller.documentKey;
-  act(() => controller.setDiscussionText("First chat draft"));
-  await act(async () => {
-    await controller.newConversation();
-  });
-  const second = controller.activeConversation!.id;
-  expect(second).not.toBe(first);
-  expect(controller.discussionText).toBe("");
-  act(() => controller.setDiscussionText("Second chat draft"));
-  await act(async () => {
-    await controller.selectConversation(first);
-  });
-  expect(controller.discussionText).toBe("First chat draft");
-  expect(controller.documentKey).toBe(documentKey);
-  await act(async () => {
-    await controller.reload();
-  });
-  expect(controller.activeConversation?.id).toBe(first);
-  await act(async () => {
-    await controller.selectConversation(second);
-  });
-  expect(controller.discussionText).toBe("Second chat draft");
-  expect(
-    saved.steps.find((step) => step.id === "summary")!.points,
-  ).toHaveLength(0);
+it("keeps stage chat drafts separate without replacing the editor for the same stage", async () => {
+  const { getState } = useAgentChatStore;
+  saved.steps.find(({ id }) => id === "summary")!.points.push(summaryDraft);
+  getState().restoreProjectTabs("/round/project");
+  try {
+    await act(async () => controller.navigate("summary"));
+    const summary = getState().activeTabId;
+    const documentKey = controller.documentKey;
+    getState().saveDraft(summary, {
+      input: "Summary chat draft",
+      pinnedContexts: [],
+    });
+    await act(async () => controller.navigate("summary", null));
+    const secondSummary = getState().activeTabId;
+    expect(secondSummary).not.toBe(summary);
+    expect(controller.documentKey).toBe(documentKey);
+    await act(async () => controller.navigate("strongPoints"));
+    expect(
+      getState().tabs.find(({ id }) => id === getState().activeTabId),
+    ).toMatchObject({
+      reviewStage: "strongPoints",
+      draft: { input: "" },
+    });
+    await act(async () => controller.navigate("summary"));
+    expect(getState().activeTabId).toBe(secondSummary);
+    await act(async () => controller.navigate("summary", summary));
+    expect(getState().activeTabId).toBe(summary);
+    expect(getState().tabs.find(({ id }) => id === summary)).toMatchObject({
+      reviewStage: "summary",
+      draft: { input: "Summary chat draft" },
+    });
+  } finally {
+    getState().restoreProjectTabs(null);
+  }
+});
+
+it("refreshes the Trace when the active round saves a shared chat", async () => {
+  const { getState } = useAgentChatStore;
+  getState().restoreProjectTabs("/round/project");
+  try {
+    await act(async () => controller.navigate("trace"));
+    const savedEvent = (projectRoot: string) =>
+      new CustomEvent(SHARED_SESSION_SAVED_EVENT, { detail: { projectRoot } });
+    vi.mocked(loadReviewWorkflow).mockClear();
+    await act(async () => {
+      window.dispatchEvent(savedEvent("/other/project"));
+    });
+    expect(loadReviewWorkflow).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(savedEvent("/round/project"));
+    });
+    expect(loadReviewWorkflow).toHaveBeenCalledExactlyOnceWith("review");
+  } finally {
+    getState().restoreProjectTabs(null);
+  }
 });
 
 it("opens and switches Free Discussion tabs with their own drafts", async () => {

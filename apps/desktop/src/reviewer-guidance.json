@@ -46,11 +46,11 @@
       "kind": "single",
       "placeholder": "Summarize the paper in your own words.",
       "optional": false,
-      "instructions": "Summary stage. The summary should state what the paper claims and does, without judging its quality. Check it for contributions the reviewer left out, claims the paper does not actually make, and results described more strongly or more broadly than the paper reports.",
+      "instructions": "Read the stage text in summary.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Summary stage. The summary should state what the paper claims and does, without judging its quality. Check it for contributions the reviewer left out, claims the paper does not actually make, and results described more strongly or more broadly than the paper reports.",
       "prompts": [
         {
           "id": "reviewer.feedback",
-          "prompt": "Discuss your draft with the assistant.",
+          "prompt": "Check my draft against the paper and explain any issues.",
           "action": "feedback",
           "icon": "message-circle"
         },
@@ -69,11 +69,11 @@
       "kind": "single",
       "placeholder": "What does this paper do well? One point per line or paragraph.",
       "optional": false,
-      "instructions": "Strong Points stage. Test whether each strength is really supported: does the paper show it, under what conditions, and does the paper contain a caveat or limitation the reviewer should acknowledge?",
+      "instructions": "Read the stage text in strong-points.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Strong Points stage. Test whether each strength is really supported: does the paper show it, under what conditions, and does the paper contain a caveat or limitation the reviewer should acknowledge?",
       "prompts": [
         {
           "id": "reviewer.feedback",
-          "prompt": "Discuss your draft with the assistant.",
+          "prompt": "Check my draft against the paper and explain any issues.",
           "action": "feedback",
           "icon": "message-circle"
         },
@@ -92,11 +92,11 @@
       "kind": "single",
       "placeholder": "What should be improved or clarified? One point per line or paragraph.",
       "optional": false,
-      "instructions": "Weak Points stage. Test whether each weakness is factually right and whether it matters: does the paper already address it somewhere, is the criticism aimed at something the paper does not claim, and what is its consequence for the conclusions?",
+      "instructions": "Read the stage text in weak-points.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Weak Points stage. Test whether each weakness is factually right and whether it matters: does the paper already address it somewhere, is the criticism aimed at something the paper does not claim, and what is its consequence for the conclusions?",
       "prompts": [
         {
           "id": "reviewer.feedback",
-          "prompt": "Discuss your draft with the assistant.",
+          "prompt": "Check my draft against the paper and explain any issues.",
           "action": "feedback",
           "icon": "message-circle"
         },
@@ -115,11 +115,11 @@
       "kind": "single",
       "placeholder": "What would you ask the authors? One question per line or paragraph.",
       "optional": false,
-      "instructions": "Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, use noChanges to keep the question and say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
+      "instructions": "Read the stage text in questions.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
       "prompts": [
         {
           "id": "reviewer.feedback",
-          "prompt": "Discuss your draft with the assistant.",
+          "prompt": "Check my draft against the paper and explain any issues.",
           "action": "feedback",
           "icon": "message-circle"
         },
@@ -138,11 +138,11 @@
       "kind": "single",
       "placeholder": "Add any further feedback for the authors.",
       "optional": false,
-      "instructions": "Feedback stage. Check that the feedback is clear, specific enough for the authors to act on, consistent with the points already made, and constructive in tone.",
+      "instructions": "Read the stage text in feedback.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Feedback stage. Check that the feedback is clear, specific enough for the authors to act on, consistent with the points already made, and constructive in tone.",
       "prompts": [
         {
           "id": "reviewer.feedback",
-          "prompt": "Discuss your draft with the assistant.",
+          "prompt": "Check my draft against the paper and explain any issues.",
           "action": "feedback",
           "icon": "message-circle"
         },
@@ -161,11 +161,11 @@
       "kind": "single",
       "placeholder": "Add anything else your review form asks for.",
       "optional": true,
-      "instructions": "Other Comments stage. Free writing for anything the review form asks for that the other stages do not cover. Check that it is clear and consistent with the points already made.",
+      "instructions": "Read the stage text in other-comments.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Other Comments stage. Free writing for anything the review form asks for that the other stages do not cover. Check that it is clear and consistent with the points already made.",
       "prompts": [
         {
           "id": "reviewer.feedback",
-          "prompt": "Discuss your draft with the assistant.",
+          "prompt": "Check my draft against the paper and explain any issues.",
           "action": "feedback",
           "icon": "message-circle"
         },

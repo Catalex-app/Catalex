@@ -226,8 +226,6 @@ export async function locateReviewEvidence(
   reference: ReviewerReference,
 ): Promise<PdfCommentAnchor | null> {
   const fingerprint = await reviewPdfFingerprint(snapshot);
-  if (reference.documentRevision && reference.documentRevision !== fingerprint)
-    return null;
   const { docId, pageSizes } = await getOrOpenDocument(snapshot);
   const page = reference.page;
   const size = pageSizes[page - 1];

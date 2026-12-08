@@ -782,6 +782,7 @@ const DEFAULT_TAB_ID = nextTabId();
 interface AgentChatState {
   chatProjectRoot: string | null;
   isLeavingProject: boolean;
+  reviewStageSelections: Partial<Record<ReviewStep, string>>;
   restoreProjectTabs: (
     projectRoot: string | null,
     tabs?: TabState[],
@@ -1299,6 +1300,7 @@ const initialDefaultProvider = initialAgentDefaults.selectedProvider;
 const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   chatProjectRoot: null,
   isLeavingProject: false,
+  reviewStageSelections: {},
   restoreProjectTabs: (projectRoot, savedTabs, savedActiveTabId) => {
     set(getAgentDefaults());
     const tabs = savedTabs?.length
@@ -1361,6 +1363,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       composerFocusRequestNonce: state.composerFocusRequestNonce + 1,
       chatProjectRoot: projectRoot,
       isLeavingProject: false,
+      reviewStageSelections: {},
       tabs: discardEmptyNewChats(tabs, selected.id),
       activeTabId: selected.id,
       ...applyTabUpdate(

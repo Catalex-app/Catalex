@@ -292,38 +292,23 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
         json!({"expectedReviewId":review_id,"expectedRevision":1,"action":{"type":"submitPoint","pointId":point_id}}),
     );
     assert_eq!(submitted["result"]["summary"]["phase"], "discussion");
-    let resolve = json!({"type":"resolvePoint","pointId":point_id,"resolution":"keptOriginal"});
-    let premature = service.request(81, "reviewer", "reviewer_workflow_update", json!({"expectedReviewId":review_id,"expectedRevision":2,"action":resolve}));
-    assert_eq!(premature["error"], "Check your summary before choosing its wording");
-    let checked = service.request(
-        82,
-        "reviewer",
-        "reviewer_workflow_update",
-        json!({"expectedReviewId":review_id,"expectedRevision":2,"action":{
-            "type":"recordAgentResult",
-            "pointId":point_id,
-            "pointRevision":stage(&submitted["result"], "summary")["points"][0]["revision"],
-            "response":"The summary captures the paper's goal.",
-            "verdict":"answer"
-        }}),
-    );
-    assert_eq!(checked["result"]["revision"], 3, "{checked}");
-    let kept = service.request(
-        8,
-        "reviewer",
-        "reviewer_workflow_update",
-        json!({"expectedReviewId":review_id,"expectedRevision":3,"action":resolve}),
-    );
-    assert_eq!(kept["result"]["summary"]["phase"], "discussion", "{kept}");
-    assert_eq!(
-        stage(&kept["result"], "summary")["points"][0]["finalText"], "My human summary.",
-        "{kept}"
-    );
+    let saved = service.request(81, "reviewer", "save_shared_session", json!({
+        "projectPath":registered["result"]["agentProjectRoot"],
+        "sharedSessionId":"summary-chat", "title":"Chat 1", "lastProvider":"codex",
+        "providerSessionIds":{}, "reviewStage":"summary", "messages":[
+            {"type":"user","message":{"content":[{"type":"text","text":"Check my draft"}]}},
+            {"type":"assistant","message":{"content":[{"type":"text","text":"The summary captures the paper's goal."}]}}
+        ]
+    }));
+    assert_eq!(saved["result"]["shared_session_id"], "summary-chat", "{saved}");
+    let after_chat = service.request(82, "reviewer", "reviewer_workflow_load", json!({"expectedReviewId":review_id}));
+    assert_eq!(after_chat["result"], submitted["result"]);
     let kept = service.request(83, "reviewer", "reviewer_workflow_update", json!({
-        "expectedReviewId":review_id,"expectedRevision":kept["result"]["revision"],
+        "expectedReviewId":review_id,"expectedRevision":submitted["result"]["revision"],
         "action":{"type":"setStageDone","pointId":point_id,"done":true}
     }));
     assert_eq!(kept["result"]["summary"]["phase"], "completed", "{kept}");
+    assert_eq!(stage(&kept["result"], "summary")["points"][0]["finalText"], "My human summary.");
     drop(service);
 
     let projects = profile.path().join("data/projects");
@@ -365,20 +350,11 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
     let restored = restarted.request(4, "reviewer", "read_project_comments", json!({"projectRoot":source}));
     assert_eq!(restored["result"], reviewer["result"]);
 
-    // Earlier reviews can still load source records with the old comment link.
-    let mut workflow: Value = serde_json::from_slice(&std::fs::read(&workflow_path).unwrap()).unwrap();
-    workflow["events"].as_array_mut().unwrap().push(json!({
-        "id":uuid::Uuid::new_v4().to_string(), "at":"2026-08-01T00:00:00Z",
-        "actor":"assistant", "kind":"agentExchange", "step":"summary", "pointId":null,
-        "detail":{"requestId":uuid::Uuid::new_v4().to_string(), "response":"A legacy response.",
-            "sources":[{"id":uuid::Uuid::new_v4().to_string(),"file":"paper.pdf","page":1,
-                "quote":"actual paper","documentRevision":digest,"commentId":"legacy"}]}
+    let restored = restarted.request(50, "reviewer", "load_shared_session", json!({
+        "projectPath":registered["result"]["agentProjectRoot"], "sharedSessionId":"summary-chat"
     }));
-    std::fs::write(&workflow_path, serde_json::to_vec(&workflow).unwrap()).unwrap();
-    let loaded = restarted.request(50, "reviewer", "reviewer_workflow_load", json!({"expectedReviewId":review_id}));
-    assert_eq!(loaded["result"]["events"].as_array().unwrap().last().unwrap()["detail"]["response"], "A legacy response.");
-    let shared = restarted.request(51, "reviewer", "read_project_comments", json!({"projectRoot":source}));
-    assert_eq!(shared["result"], reviewer["result"]);
+    assert_eq!(restored["result"]["reviewStage"], "summary");
+    assert_eq!(restored["result"]["messages"][1]["message"]["content"][0]["text"], "The summary captures the paper's goal.");
 
     // Only the fixture changes the current review pointer. The first window stays bound.
     let second_id = uuid::Uuid::new_v4().to_string();
@@ -415,7 +391,7 @@ fn had_decisions_and_isolated_pdf_comments_survive_restart() {
         "read_project_comments",
         json!({"projectRoot":source}),
     );
-    assert_eq!(notes["result"], shared["result"]);
+    assert_eq!(notes["result"], reviewer["result"]);
     assert_eq!(
         std::fs::read_to_string(second_root.join("comments/untouched")).unwrap(),
         "older data"
@@ -497,26 +473,42 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
         ]
     }));
     assert_eq!(saved["result"]["shared_session_id"], "first-discussion", "{saved}");
-    for (id, review_stage) in [("unmarked", Value::Null), ("summary-chat", json!("summary"))] {
+    for (id, review_stage, model, prompt, reply) in [
+        ("unmarked", Value::Null, "ignored", "Outside the stage chats", "Ignored reply"),
+        ("summary-chat", json!("summary"), "summary-model", "Check my draft", "The scope is clear."),
+        ("strengths-chat", json!("strongPoints"), "strengths-model", "Explain this strength", "The paper compares three datasets."),
+    ] {
         let saved = service.request(16, "reviewer", "save_shared_session", json!({
-            "projectPath":first_root, "sharedSessionId":id, "title":id,
+            "projectPath":first_root, "sharedSessionId":id, "title":"Chat 1",
             "lastProvider":"codex", "providerSessionIds":{}, "reviewStage":review_stage,
-            "messages":[{"type":"user","message":{"content":[{"type":"text","text":"Outside Free Discussion"}]}}]
+            "messages":[
+                {"type":"user","model":model,"message":{"content":[{"type":"text","text":prompt}]}},
+                {"type":"assistant","message":{"content":[{"type":"text","text":reply}]}}
+            ]
         }));
         assert_eq!(saved["result"]["shared_session_id"], id, "{saved}");
     }
     let original = update(&mut service, json!({"type":"view","step":"trace"}));
     let trace = &original["outputs"]["trace"];
     assert_eq!(trace["free_discussion"], "Free Discussion: 1 chat · 2 exchanges");
-    assert_eq!(trace["overview"][1], "2");
-    assert_eq!(trace["models"], json!(["Codex"]));
+    assert_eq!(trace["overview"], json!(["5 of 5", "4"]));
+    assert_eq!(trace["models"], json!(["Codex", "codex/summary-model", "codex/strengths-model"]));
+    assert_eq!(trace["stages"][0], json!({
+        "label":"Summary", "first":"Reviewer", "chats":1, "consultations":1, "models":["codex/summary-model"]
+    }));
+    assert_eq!(trace["stages"][1], json!({
+        "label":"Strong Points", "first":"Reviewer", "chats":1, "consultations":1, "models":["codex/strengths-model"]
+    }));
+    assert_eq!(trace["stages"][2]["chats"], 0);
     assert_eq!(trace["record"], json!([
         ["Free Discussion · Chat 1 · 2026-01-01T00:00:01.000Z", "Reviewer\nHow was it evaluated?", "Assistant\nIt uses three datasets.",
             "Reviewer\nShow the validation.", "Assistant\nSee page four."],
         ["Free Discussion · Chat 1 · 2026-01-01T00:00:02.000Z", "Reviewer\nWhat about the baseline?", "Assistant\nIt uses the reference model."],
         ["Free Discussion · Chat 1 · 2026-01-01T00:00:03.000Z", "Reviewer\nWhat are its limitations?"],
+        ["Summary · Chat 1", "Reviewer\nCheck my draft", "Assistant\nThe scope is clear."],
+        ["Strong Points · Chat 1", "Reviewer\nExplain this strength", "Assistant\nThe paper compares three datasets."],
     ]));
-    assert!(!original["events"].as_array().unwrap().iter().any(|event| event["kind"] == "agentExchange"));
+    assert_eq!(original["events"].as_array().unwrap().iter().filter(|event| event["kind"] == "pointAdded").count(), 5);
 
     let action = |service: &mut ServiceProcess, round: &Value, action: Value| {
         service.request(4, "reviewer", "reviewer_rounds", json!({"projectRoot":source,"expectedReviewId":round,"action":action}))
@@ -547,6 +539,10 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     let historical_markdown = historical_trace["result"][1].as_str().unwrap();
     assert!(historical_markdown.contains("Free Discussion: 1 chat · 2 exchanges"));
     assert!(historical_markdown.contains("See page four."));
+    assert!(historical_markdown.contains("## Summary\n\n- First draft: Reviewer\n- 1 chat · 1 exchange\n- Models: codex/summary-model"));
+    assert!(historical_markdown.contains("### Strong Points · Chat 1\n\n> Reviewer\n> Explain this strength"));
+    assert!(!historical_markdown.contains("Suggestions accepted"));
+    assert!(!historical_markdown.contains("Requests across the review"));
 
     let edited = files(&mut service, 1, &["appendix.pdf", "paper.pdf"]);
     assert_eq!(edited["result"]["paths"], json!(["appendix.pdf", "paper.pdf"]));
@@ -814,18 +810,18 @@ mod reviewer_workspace {
         assert!(!Path::new(project_root.as_str().unwrap()).exists());
         assert_eq!(request("list_agent_workspaces", json!({"projectRoot":project_root}))["result"], json!([]));
 
-        let save_args = |root: &Value, title: &str| {
+        let save_args = |root: &Value, id: &str, stage: &str, title: &str| {
             json!({
                 "projectPath": root,
-                "sharedSessionId": "saved-chat",
+                "sharedSessionId": id,
                 "title": title,
                 "lastProvider": "codex",
                 "providerSessionIds": {},
-                "reviewStage": "freeDiscussion",
+                "reviewStage": stage,
                 "messages": [{"type":"user","message":{"content":[{"type":"text","text":title}]}}],
             })
         };
-        let write_chat = |request: &mut dyn FnMut(&str, Value) -> Value, scope: &Value, title: &str| {
+        let write_chats = |request: &mut dyn FnMut(&str, Value) -> Value, scope: &Value, title: &str, chats: &[(&str, &str)]| {
             let root = &scope["agentProjectRoot"];
             let round = Path::new(root.as_str().unwrap()).parent().unwrap();
             let storage = request("project_session_storage", json!({"projectRoot":root}));
@@ -835,20 +831,27 @@ mod reviewer_workspace {
             let checkpoints = round.join("sessions/checkpoints");
             fs::create_dir_all(&checkpoints).unwrap();
             fs::write(checkpoints.join("fixture.json"), title).unwrap();
-            let saved = request("save_shared_session", save_args(root, title));
-            assert_eq!(saved["result"]["shared_session_id"], "saved-chat", "{saved}");
+            for &(id, stage) in chats {
+                let saved = request("save_shared_session", save_args(root, id, stage, title));
+                assert_eq!(saved["result"]["shared_session_id"], id, "{saved}");
+            }
             let listed = request("list_shared_sessions", json!({"projectPath":root}));
-            assert_eq!(listed["result"][0]["title"], title, "{listed}");
-            assert_eq!(listed["result"][0]["reviewStage"], "freeDiscussion");
-            let raw: Value = serde_json::from_slice(&fs::read(round.join("sessions/saved-chat.json")).unwrap()).unwrap();
-            assert_eq!(raw["reviewStage"], "freeDiscussion");
+            let sessions = listed["result"].as_array().unwrap();
+            assert_eq!(sessions.len(), chats.len());
             println!("{title} round entries: {:?}", filenames(round));
             println!("{title} sessions entries: {:?}", filenames(&round.join("sessions")));
             println!("{title} checkpoint entries: {:?}", filenames(&checkpoints));
-            println!("{title} sessions/saved-chat.json reviewStage: {}", raw["reviewStage"]);
+            for &(id, stage) in chats {
+                let entry = sessions.iter().find(|entry| entry["shared_session_id"] == id).unwrap();
+                assert_eq!(entry["title"], title);
+                assert_eq!(entry["reviewStage"], stage);
+                let raw: Value = serde_json::from_slice(&fs::read(round.join(format!("sessions/{id}.json"))).unwrap()).unwrap();
+                assert_eq!(raw["reviewStage"], stage);
+                println!("{title} sessions/{id}.json reviewStage: {}", raw["reviewStage"]);
+            }
             checkpoints
         };
-        let first_checkpoints = write_chat(&mut request, first, "First");
+        let first_checkpoints = write_chats(&mut request, first, "First", &[("summary-chat", "summary"), ("strengths-chat", "strongPoints")]);
         let second = request("__switch_reviewer_round", json!({
             "expectedReviewId": first["project"]["review"]["id"],
             "action": {"type":"create","name":"Second","carryScales":false},
@@ -857,22 +860,23 @@ mod reviewer_workspace {
         let second_root = &second["agentProjectRoot"];
         assert_ne!(second_root, project_root);
         assert_eq!(request("list_shared_sessions", json!({"projectPath":second_root}))["result"], json!([]));
-        assert!(request("save_shared_session", save_args(project_root, "Stale"))["error"].is_string());
+        assert!(request("save_shared_session", save_args(project_root, "summary-chat", "summary", "Stale"))["error"].is_string());
         assert!(request("project_session_storage", json!({"projectRoot":source}))["error"].is_string());
-        let mut escape = save_args(second_root, "Escaped");
-        escape["sharedSessionId"] = json!("../escaped");
+        let escape = save_args(second_root, "../escaped", "summary", "Escaped");
         assert_eq!(request("save_shared_session", escape)["error"], "Invalid shared session ID");
-        write_chat(&mut request, second, "Second");
-        assert_eq!(request("load_shared_session", json!({"projectPath":second_root,"sharedSessionId":"saved-chat"}))["result"]["title"], "Second");
+        write_chats(&mut request, second, "Second", &[("summary-chat", "summary")]);
+        assert_eq!(request("load_shared_session", json!({"projectPath":second_root,"sharedSessionId":"summary-chat"}))["result"]["title"], "Second");
 
         let back = request("__switch_reviewer_round", json!({
             "expectedReviewId": second["project"]["review"]["id"],
             "action": {"type":"open","id":first["project"]["review"]["id"]},
         }));
         assert_eq!(back["result"]["agentProjectRoot"], *project_root, "{back}");
-        let restored = request("load_shared_session", json!({"projectPath":project_root,"sharedSessionId":"saved-chat"}));
+        let restored = request("load_shared_session", json!({"projectPath":project_root,"sharedSessionId":"summary-chat"}));
         assert_eq!(restored["result"]["title"], "First");
-        assert_eq!(restored["result"]["reviewStage"], "freeDiscussion");
+        assert_eq!(restored["result"]["reviewStage"], "summary");
+        let restored = request("load_shared_session", json!({"projectPath":project_root,"sharedSessionId":"strengths-chat"}));
+        assert_eq!(restored["result"]["reviewStage"], "strongPoints");
         assert_eq!(fs::read_to_string(first_checkpoints.join("fixture.json")).unwrap(), "First");
         assert_eq!(fs::read(data.join("project-registry.json")).unwrap(), registry_before);
         assert_eq!(filenames(&data.join("projects")), projects_before);

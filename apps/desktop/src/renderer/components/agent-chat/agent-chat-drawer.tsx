@@ -20,9 +20,12 @@ import {
   useActiveAgentQuestion,
 } from "./agent-question-prompt";
 import { ChatMessages } from "./chat-messages";
-import { ChatComposer } from "./chat-composer";
+import { type AgentComposerContext, ChatComposer } from "./chat-composer";
 import { ChatTabBar } from "./chat-tab-bar";
-import { SessionSelector } from "./session-selector";
+import {
+  SessionSelector,
+  type SessionNavigationController,
+} from "./session-selector";
 
 const MIN_OPEN_HEIGHT = 150;
 const DEFAULT_HEIGHT = 360;
@@ -127,8 +130,7 @@ interface DrawerPresentation {
   sessionsInHeader: boolean;
 }
 
-export interface ChatDrawerController {
-  nano?: boolean;
+interface ChatDrawerController {
   header: (presentation: DrawerPresentation) => ReactNode;
   composer: (presentation: DrawerPresentation) => ReactNode;
   messages: ReactNode;
@@ -160,20 +162,13 @@ interface AgentChatDrawerProps {
     | "drawer_enter";
   introRevealActive?: boolean;
   introPreparing?: boolean;
-  controller?: ChatDrawerController;
+  composerContext?: AgentComposerContext;
+  sessionNavigation?: SessionNavigationController;
   onOccupiedHeightChange?: (height: number) => void;
 }
 
-/** Both roles share drawer geometry and interaction; only author binds author state. */
 export function AgentChatDrawer(props: AgentChatDrawerProps) {
-  return props.controller ? (
-    <ChatDrawerSurface {...props} controller={props.controller} />
-  ) : (
-    <AuthorChatDrawer {...props} />
-  );
-}
-
-function AuthorChatDrawer(props: AgentChatDrawerProps) {
+  const { composerContext, sessionNavigation } = props;
   const { resume } = useActiveAgentQuestion();
   const collapseRequestNonce = useAgentChatStore(
     (s) => s.drawerCollapseRequestNonce,
@@ -198,22 +193,24 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
         contentKey: activeTabId,
         header: ({ open, sessionsInHeader }) => (
           <ChatTabBar
+            controller={sessionNavigation}
+            promptLibrary={composerContext}
             compact={props.transitionMorphActive ? false : !open}
             showSessionSelector={!sessionsInHeader}
             showNewChatButton={!sessionsInHeader}
             insetDivider
           />
         ),
-        headerLeading: <SessionSelector />,
+        headerLeading: <SessionSelector controller={sessionNavigation} />,
         headerTrailing: (
           <Hint content="New chat">
             <Button
               variant="ghost"
               size="icon-sm"
               className="size-7 text-muted-foreground disabled:hover:bg-transparent disabled:hover:text-muted-foreground dark:disabled:hover:bg-transparent"
-              aria-label="New tab"
-              disabled={hasNewChat}
-              onClick={() => requestNewChat()}
+              aria-label={sessionNavigation ? "New chat" : "New tab"}
+              disabled={sessionNavigation?.busy ?? hasNewChat}
+              onClick={sessionNavigation?.onNew ?? requestNewChat}
             >
               <PlusIcon className="size-3.5" />
             </Button>
@@ -226,7 +223,12 @@ function AuthorChatDrawer(props: AgentChatDrawerProps) {
           />
         ),
         notice: <AgentDraftNotice />,
-        composer: ({ showMessages }) => <ChatComposer isOpen={showMessages} />,
+        composer: ({ showMessages }) => (
+          <ChatComposer
+            isOpen={showMessages}
+            composerContext={composerContext}
+          />
+        ),
       }}
     />
   );
@@ -248,13 +250,12 @@ function ChatDrawerSurface({
   controller,
   onOccupiedHeightChange,
 }: AgentChatDrawerProps & { controller: ChatDrawerController }) {
-  const nano = controller.nano ?? false;
   const heightRatio = controller.maxHeightRatio ?? DRAWER_HEIGHT_RATIO;
   const drawerCollapseRequestNonce = controller.collapseRequestNonce ?? 0;
   const drawerOpenRequested = controller.openRequested;
 
   const [localIsOpen, setLocalIsOpen] = useState(false);
-  const isOpen = !nano && (open ?? localIsOpen);
+  const isOpen = open ?? localIsOpen;
   const setIsOpen = onOpenChange ?? setLocalIsOpen;
   const [localPreferredHeight, setLocalPreferredHeight] =
     useState(DEFAULT_HEIGHT);
@@ -276,7 +277,6 @@ function ChatDrawerSurface({
   }, []);
   useEffect(() => clearHandleHoverTimer, [clearHandleHoverTimer]);
   const showDisplayControl =
-    !nano &&
     Boolean(displayControl) &&
     !transitionMorphActive &&
     (isOpen || isHandleHovered || isHandleFocused || isDragging);
@@ -517,7 +517,7 @@ function ChatDrawerSurface({
     controller.onOpenRequestHandled?.();
   }, [drawerOpenRequested, setDrawerOpen, controller.onOpenRequestHandled]);
 
-  const showFullChatContent = !nano && (isOpen || transitionMorphActive);
+  const showFullChatContent = isOpen || transitionMorphActive;
   const sessionsInHeader = isOpen && !transitionMorphActive;
   const presentation = {
     open: isOpen,
@@ -525,26 +525,18 @@ function ChatDrawerSurface({
     sessionsInHeader,
   };
   const isComposerTransferActive = composerTransferPhase !== "idle";
-  const hideChrome = nano || (transitionMorphActive && morphToPanel);
-  const morphChrome = transitionMorphActive || controller.nano !== undefined;
-  const chromeTransition = morphChrome
+  const hideChrome = transitionMorphActive && morphToPanel;
+  const chromeTransition = transitionMorphActive
     ? morphToPanel
       ? "opacity 80ms cubic-bezier(0.2, 0.9, 0.25, 1), transform 120ms cubic-bezier(0.2, 0.9, 0.25, 1), max-height 120ms cubic-bezier(0.2, 0.9, 0.25, 1)"
       : "opacity 110ms cubic-bezier(0.2, 0.9, 0.25, 1) 40ms, transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1) 20ms, max-height 140ms cubic-bezier(0.2, 0.9, 0.25, 1) 20ms"
     : undefined;
 
   useEffect(() => {
-    if (!transitionMorphActive && !nano) return;
+    if (!transitionMorphActive) return;
     clearHandleHoverTimer();
     setIsHandleHovered(false);
-    if (nano) {
-      setTransitionFor();
-      dragCleanupRef.current?.();
-      setIsDragging(false);
-      setIsCollapsePreview(false);
-      setIsHandleFocused(false);
-    }
-  }, [transitionMorphActive, nano, clearHandleHoverTimer, setTransitionFor]);
+  }, [transitionMorphActive, clearHandleHoverTimer]);
 
   const handle = (
     <div
@@ -656,7 +648,7 @@ function ChatDrawerSurface({
       <div
         ref={panelRef}
         data-chat-drawer-panel="true"
-        data-chat-drawer-mode={nano ? "nano" : isOpen ? "half" : "mini"}
+        data-chat-drawer-mode={isOpen ? "half" : "mini"}
         className={cn(
           "flex w-full flex-col overflow-hidden border bg-background transition-[height,max-width,border-radius,border-color,box-shadow,opacity,transform] duration-300 ease-out",
           transitionMorphActive ? "pointer-events-none" : "pointer-events-auto",
@@ -665,8 +657,6 @@ function ChatDrawerSurface({
             : "border-border shadow-2xl",
           "scale-100 opacity-100",
           introRevealActive && !isExiting && "motion-reduce:animate-none!",
-          controller.nano !== undefined &&
-            "data-[chat-drawer-mode=nano]:transition-none! motion-reduce:transition-none! motion-reduce:[&_[data-drawer-chrome]]:transition-none!",
           isDragging && "!transition-none",
         )}
         style={{
@@ -694,28 +684,26 @@ function ChatDrawerSurface({
             pointerEvents: transitionMorphActive ? "none" : undefined,
           }}
         >
-          {!nano && (
-            <div
-              className={cn(
-                "relative",
-                sessionsInHeader &&
-                  "grid grid-cols-[minmax(2.75rem,1fr)_auto_minmax(2.75rem,1fr)]",
-              )}
-            >
-              {handle}
-              {sessionsInHeader && (
-                <>
-                  <div className="absolute inset-y-0 left-2 flex items-center">
-                    {controller.headerLeading}
-                  </div>
-                  <div className="absolute inset-y-0 right-2 flex items-center">
-                    {controller.headerTrailing}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-          {!nano && controller.header(presentation)}
+          <div
+            className={cn(
+              "relative",
+              sessionsInHeader &&
+                "grid grid-cols-[minmax(2.75rem,1fr)_auto_minmax(2.75rem,1fr)]",
+            )}
+          >
+            {handle}
+            {sessionsInHeader && (
+              <>
+                <div className="absolute inset-y-0 left-2 flex items-center">
+                  {controller.headerLeading}
+                </div>
+                <div className="absolute inset-y-0 right-2 flex items-center">
+                  {controller.headerTrailing}
+                </div>
+              </>
+            )}
+          </div>
+          {controller.header(presentation)}
         </div>
 
         {/* History fills the remaining space without increasing the autofit height. */}
