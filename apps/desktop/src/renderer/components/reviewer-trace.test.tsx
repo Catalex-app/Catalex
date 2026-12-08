@@ -102,8 +102,11 @@ it("renders retained wording, stage chat counts and the saved exchange record", 
     expect(
       host.querySelector('[aria-label="Statement"]')?.textContent,
     ).toContain(trace.statement);
-    expect(host.textContent).toContain(trace.free_discussion);
-    const section = host.querySelector<HTMLLIElement>("ul > li")!;
+    expect(
+      host.querySelector(`[aria-label="${trace.free_discussion}"]`)
+        ?.textContent,
+    ).toBe("Free Discussion0 chats · 0 exchanges");
+    const section = host.querySelector<HTMLLIElement>("ul > li:nth-child(2)")!;
     const trigger = section.querySelector("button")!;
     expect(trigger.textContent).toContain("1 chat · 1 exchange");
     const bar = trigger.querySelector<HTMLElement>(
@@ -121,7 +124,8 @@ it("renders retained wording, stage chat counts and the saved exchange record", 
     expect(
       [...section.querySelectorAll("mark")].map((mark) => mark.textContent),
     ).toEqual(["clear clear."]);
-    const rows = [...host.querySelectorAll("ul > li")];
+    // The first row is Free Discussion.
+    const rows = [...host.querySelectorAll("ul > li")].slice(1);
     await act(async () => rows[1].querySelector("button")!.click());
     expect(rows[1].textContent).toContain(
       "Suggest wording · accepted, later rewritten",

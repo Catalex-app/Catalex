@@ -55,7 +55,6 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
               {index === 1 && trace.models.length > 0 && <dd className="text-muted-foreground text-xs">{trace.models.join(", ")}</dd>}
             </div>)}
           </dl>
-          <p className="text-muted-foreground text-xs">{trace.free_discussion}</p>
           <section aria-label="Statement" className="space-y-2">
             <div className="flex items-center gap-1">
               <DialogSectionTitle as="h2">Statement</DialogSectionTitle>
@@ -71,7 +70,11 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
                 {allOpen ? <ChevronsDownUpIcon aria-hidden="true" /> : <ChevronsUpDownIcon aria-hidden="true" />}
               </Button></Hint>
             </div>
-            <ul className="grid @min-[34rem]:grid-cols-[6.5rem_minmax(0,1fr)_auto_auto_0.875rem] grid-cols-[minmax(0,1fr)_auto_0.875rem] divide-y divide-border border-border border-y">
+            <ul className="grid @min-[24rem]:grid-cols-[auto_minmax(0,1fr)_auto_0.875rem] grid-cols-[minmax(0,1fr)_auto_0.875rem] divide-y divide-border border-border border-y">
+              <li aria-label={trace.free_discussion} className="col-span-full grid grid-cols-subgrid items-center gap-x-2 gap-y-1 px-1 py-2.5">
+                <span className="@min-[24rem]:col-span-1 col-span-2 whitespace-nowrap font-medium">Free Discussion</span>
+                <span className="col-span-2 @min-[24rem]:col-start-2 col-start-1 whitespace-nowrap @min-[24rem]:text-right text-muted-foreground tabular-nums">{trace.free_discussion.replace(/^Free Discussion: /, "")}</span>
+              </li>
               {trace.stages.map(({ label, first, chats, consultations, models, word_count, accepted, declined }, index) => {
                 const [retained, wordTotal] = word_count.split(" of ");
                 const words = sectionSizes[index];
@@ -81,21 +84,20 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
                 return <Collapsible.Root asChild key={label} open={openSections.includes(label)}
                   onOpenChange={(open) => setOpenSections((sections) => open ? [...sections, label] : sections.filter((section) => section !== label))}><li className="col-span-full grid grid-cols-subgrid">
                   <Collapsible.Trigger aria-labelledby={`${row}-label ${row}-chats`} aria-describedby={`${row}-words`} className="group/disclosure col-span-full grid w-full cursor-pointer grid-cols-subgrid items-center gap-x-2 gap-y-1 rounded-sm px-1 py-2.5 text-left">
-                    <span id={`${row}-label`} className="col-start-1 row-start-1 font-medium">{label}</span>
-                    <span className="@min-[34rem]:col-start-2 col-start-1 @min-[34rem]:row-start-1 row-start-2 flex min-w-0 items-center gap-1.5 whitespace-nowrap tabular-nums"><span id={`${row}-words`} role="img" aria-label={`${word_count} from accepted suggestions`}
+                    <span id={`${row}-label`} className="@min-[24rem]:col-span-1 col-span-2 col-start-1 row-start-1 whitespace-nowrap font-medium">{label}</span>
+                    <span className="@min-[24rem]:col-start-2 col-start-1 @min-[24rem]:row-start-1 row-start-2 flex min-w-0 items-center gap-1.5 whitespace-nowrap tabular-nums"><span id={`${row}-words`} role="img" aria-label={`${word_count} from accepted suggestions`}
                       className={words ? `h-1.5 shrink-0 rounded-full ${neutral}` : "sr-only"}
                       style={words ? { width: `${(100 * words) / longestSection}%` } : undefined}>
                       {share > 0 && <span className={`block h-full min-w-[3px] rounded-full ${assistant}`} style={{ width: `${share}%` }} />}
                     </span><span aria-hidden="true" className="text-muted-foreground">{count}</span></span>
-                    <span aria-hidden="true" className="invisible @min-[34rem]:col-start-3 col-start-2 @min-[34rem]:row-start-1 row-start-2 whitespace-nowrap tabular-nums">{count}</span>
-                    <span id={`${row}-chats`} className="@min-[34rem]:col-start-4 col-start-2 row-start-1 text-right text-muted-foreground tabular-nums">
-                      {chats} {chats === 1 ? "chat" : "chats"} · {consultations} {consultations === 1 ? "exchange" : "exchanges"}
-                    </span>
-                    <span className="@min-[34rem]:col-start-5 col-start-3 row-start-1">{chevron}</span>
+                    <span aria-hidden="true" className="invisible @min-[24rem]:col-start-3 col-start-2 @min-[24rem]:row-start-1 row-start-2 whitespace-nowrap tabular-nums">{count}</span>
+                    <span id={`${row}-chats`} className="sr-only">{chats} {chats === 1 ? "chat" : "chats"} · {consultations} {consultations === 1 ? "exchange" : "exchanges"}</span>
+                    <span className="@min-[24rem]:col-start-4 col-start-3 row-start-1">{chevron}</span>
                   </Collapsible.Trigger>
                   <Collapsible.Content className="col-span-full space-y-2 pb-3">
                     <div className="space-y-1 px-1 text-muted-foreground">
                       <p>First draft: {first}</p>
+                      <p aria-hidden="true">{chats} {chats === 1 ? "chat" : "chats"} · {consultations} {consultations === 1 ? "exchange" : "exchanges"}</p>
                       {models.length > 0 && <p>{models.join(", ")}</p>}
                     </div>
                     {(accepted.length > 0 || declined.length > 0) && <div className="flex flex-wrap gap-1">
