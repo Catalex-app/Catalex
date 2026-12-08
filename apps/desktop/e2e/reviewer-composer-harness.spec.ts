@@ -88,6 +88,7 @@ for (const theme of ["light", "dark"]) {
     await prompts[0].click();
     const explanation =
       "Explain what the attached passage says in plain terms. Define the terms and notation it uses. Do not evaluate it.";
+    const chatTitle = "Explain what the attached passage says i...";
     const sent = pane.locator("[data-chat-messages]").getByText(explanation);
     await expect(sent).toBeVisible();
     await expect(
@@ -105,7 +106,7 @@ for (const theme of ["light", "dark"]) {
         ),
       )
       .toMatchObject({
-        title: "Chat 1",
+        title: chatTitle,
         reviewStage: "freeDiscussion",
         messages: expect.arrayContaining([
           expect.objectContaining({ type: "user" }),
@@ -154,7 +155,7 @@ for (const theme of ["light", "dark"]) {
     await trace
       .getByRole("button", { name: "1 exchange", exact: true })
       .click();
-    const record = trace.getByText(/^Free Discussion · Chat 1/);
+    const record = trace.getByText(`Free Discussion · ${chatTitle}`);
     await expect(record).toBeVisible();
     await expect(trace.getByText(explanation)).toBeVisible();
     await expect(
@@ -636,7 +637,9 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
     page.getByRole("option", { name: /supplement.pdf/ }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
-  const chat = page.getByRole("button", { name: /^Chat 1\b/ });
+  const chat = page.getByRole("button", {
+    name: "What is this round’s evaluation question...",
+  });
   await expect(chat).toHaveCount(0);
   await stage("Free Discussion").click();
   await expect(freeDiscussionInput(page)).toHaveValue("");
@@ -718,9 +721,7 @@ for (const theme of ["light", "dark"]) {
     const free = row("Free Discussion");
     const summary = row("Summary");
     const newChat = row("New chat");
-    const firstChat = nav.getByRole("button", {
-      name: /^Chat 1\b/,
-    });
+    const untitledChat = nav.getByRole("button", { name: /^Chat 1\b/ });
     const secondChat = nav.getByRole("button", {
       name: /^Chat 2\b/,
     });
@@ -744,14 +745,14 @@ for (const theme of ["light", "dark"]) {
     await expect(disclosure).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    await expect(firstChat).toHaveCount(0);
+    await expect(untitledChat).toHaveCount(0);
     await page.keyboard.press("Space");
     await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(summary).toHaveAttribute("aria-current", "step");
     await disclosure.click();
     await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await expect(disclosure.locator(".lucide-chevron-right")).toBeVisible();
-    await expect(firstChat).toHaveCount(0);
+    await expect(untitledChat).toHaveCount(0);
     await expect(row("Strong Points")).toHaveAttribute(
       "aria-description",
       "Locked",
@@ -792,6 +793,9 @@ for (const theme of ["light", "dark"]) {
     await shot("empty-panel");
 
     const question = "How did the authors evaluate their method?";
+    const chatTitle = "How did the authors evaluate their metho...";
+    const firstChat = nav.getByRole("button", { name: chatTitle });
+    await expect(untitledChat).toBeVisible();
     await composer.fill(question);
     await composer.press("Enter");
     await expect(pane.getByText(question, { exact: true })).toBeVisible();
@@ -880,7 +884,9 @@ for (const theme of ["light", "dark"]) {
     await trace
       .getByRole("button", { name: "1 exchange", exact: true })
       .click();
-    await expect(trace.getByText(/^Free Discussion · Chat 1/)).toBeVisible();
+    await expect(
+      trace.getByText(`Free Discussion · ${chatTitle}`),
+    ).toBeVisible();
     await shot("trace");
 
     await row("Full Review").click();
@@ -1537,6 +1543,11 @@ test("Guided passes stage guidance once and sends the preset as an ordinary mess
   await drawer.getByRole("button", { name: "Check my draft" }).click();
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
   await expect(drawer.getByText(stageReply)).toBeVisible();
+  const chat = drawer.getByRole("button", {
+    name: "Check my draft against the paper and exp...",
+    exact: true,
+  });
+  await expect(chat).toBeVisible();
   await expect(stageComposer(page)).toBeEditable();
   await stageComposer(page).fill("Can you explain this in more detail?");
   await stageComposer(page).press("Enter");
@@ -1552,6 +1563,7 @@ test("Guided passes stage guidance once and sends the preset as an ordinary mess
   expect(second.reviewStage).toBe("summary");
   expect(second.prompt).not.toContain("[Reviewer]");
   expect(second.prompt).toContain("Can you explain this in more detail?");
+  await expect(chat).toBeVisible();
 });
 
 for (const theme of ["light", "dark"]) {
@@ -3015,7 +3027,7 @@ for (const theme of ["light", "dark"]) {
     page,
   }) => {
     test.setTimeout(60_000);
-    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(
       (theme) => localStorage.setItem("theme", theme),
       theme,
@@ -3032,12 +3044,31 @@ for (const theme of ["light", "dark"]) {
     const editor = page.getByRole("textbox", { name: "Review point" });
     const persisted = () =>
       page.evaluate(() => window.__reviewerRoundHarness!.savedChats());
+    const shot = async (name: string, message?: Locator) => {
+      const directory = process.env.CATALEX_485_CHAT_TITLE_ARTIFACTS;
+      if (theme !== "light" || !directory) return;
+      await message?.scrollIntoViewIfNeeded();
+      await page.mouse.move(4, 4);
+      await page.screenshot({
+        path: `${directory}/${name}.png`,
+        animations: "disabled",
+      });
+    };
 
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
     await editor.fill(summaryDraft);
     await drawer.getByRole("button", { name: "Toggle drawer" }).click();
     await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
+    await expect(
+      drawer.getByRole("button", { name: "Chat 1", exact: true }),
+    ).toBeVisible();
+    await shot("before-first-message");
     const question = "Does the Summary cover the main contribution?";
+    const summaryTitle = "Does the Summary cover the main contribu...";
+    const summaryChat = drawer.getByRole("button", {
+      name: summaryTitle,
+      exact: true,
+    });
     await input.fill(question);
     await input.press("Enter");
     await expect(messages.getByText(question, { exact: true })).toBeVisible();
@@ -3045,6 +3076,7 @@ for (const theme of ["light", "dark"]) {
     await expect.poll(persisted).toEqual([
       expect.objectContaining({
         reviewStage: "summary",
+        title: summaryTitle,
         messages: expect.arrayContaining([
           expect.objectContaining({ type: "user" }),
           expect.objectContaining({ type: "assistant" }),
@@ -3052,6 +3084,8 @@ for (const theme of ["light", "dark"]) {
       }),
     ]);
     await expect(editor).toHaveText(summaryDraft);
+    await expect(summaryChat).toBeVisible();
+    await shot("after-first-message", messages.getByText(question));
     if (theme === "light" && process.env.CATALEX_485_3C_1_SCREENSHOT) {
       await expect(
         page.getByTestId("pdf-scroll-container").locator("canvas").first(),
@@ -3078,9 +3112,14 @@ for (const theme of ["light", "dark"]) {
     await showStagePrompts(drawer);
     const wording =
       "Suggest improved wording for this point. Keep my position and my voice.";
+    const wordingTitle = "Suggest improved wording for this point....";
     await drawer.getByRole("button", { name: "Suggest wording" }).click();
     await expect(messages.getByText(wording, { exact: true })).toBeVisible();
     await expect(messages.getByText(stageReply)).toBeVisible();
+    await expect(
+      drawer.getByRole("button", { name: wordingTitle, exact: true }),
+    ).toBeVisible();
+    await shot("preset", messages.getByText(wording));
     await expect
       .poll(async () =>
         (await persisted()).map((chat) => chat.reviewStage).sort(),
@@ -3100,6 +3139,20 @@ for (const theme of ["light", "dark"]) {
     await drawer.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(input).toHaveValue("");
     await expect(messages.getByText(question, { exact: true })).toHaveCount(0);
+    const history = drawer.getByRole("button", { name: "Session history" });
+    await expect(
+      drawer.getByRole("button", { name: "Chat 2", exact: true }),
+    ).toBeVisible();
+    await history.click();
+    const savedSummary = page
+      .getByRole("menuitem")
+      .filter({ hasText: summaryTitle });
+    await expect(savedSummary).toBeVisible();
+    await expect(
+      page.getByRole("menuitem").filter({ hasText: "Chat 2" }),
+    ).toBeVisible();
+    await shot("second-chat");
+    await page.keyboard.press("Escape");
     await row("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
     await expect(
@@ -3112,10 +3165,22 @@ for (const theme of ["light", "dark"]) {
     await record
       .getByRole("button", { name: "2 exchanges", exact: true })
       .click();
-    await expect(record.getByText(/^Summary · Chat 1/)).toBeVisible();
-    await expect(record.getByText(/^Strong Points · Chat 1/)).toBeVisible();
+    const summaryHeading = record.getByText(`Summary · ${summaryTitle}`);
+    await expect(summaryHeading).toBeVisible();
+    await expect(
+      record.getByText(`Strong Points · ${wordingTitle}`),
+    ).toBeVisible();
     await expect(record.getByText(question, { exact: false })).toBeVisible();
     await expect(record.getByText(wording, { exact: false })).toBeVisible();
+    await summaryHeading.scrollIntoViewIfNeeded();
+    await shot("trace-record");
+
+    await page.reload();
+    await row("Summary").click();
+    await expect(summaryChat).toBeVisible();
+    await history.click();
+    await savedSummary.click();
+    await expect(messages.getByText(question, { exact: true })).toBeVisible();
   });
 }
 
@@ -4912,4 +4977,384 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
     localStorage.setItem("theme", "dark");
   });
   await verifyFileColors("rgb(56, 189, 248)");
+});
+
+const stageProposalDemo = (steps: string) =>
+  `/?debug=reviewer-workspace&demo=all${steps ? `&proposals=${steps}` : ""}`;
+
+function stageProposalView(page: Page) {
+  const steps = page.getByRole("navigation", { name: "Review steps" });
+  const row = (name: string) =>
+    steps.getByRole("button", { name: new RegExp(`^${name}\\b`) });
+  return {
+    row,
+    waitingRows: steps.getByRole("button", { name: /Proposal waiting$/ }),
+    title: page.locator("[data-review-stage-title]"),
+    status: page.locator("[data-review-stage-status]"),
+    navigator: page.getByRole("group", { name: "Review proposals" }),
+    openFirst: page.getByRole("button", {
+      name: "Open the first section awaiting review",
+      exact: true,
+    }),
+    editor: page.getByRole("textbox", { name: "Review point", exact: true }),
+    accept: page.getByRole("button", { name: "Accept All" }),
+    reject: page.getByRole("button", { name: "Reject All" }),
+  };
+}
+
+async function setupStageProposalPreview(page: Page, proposals: string) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(stageProposalDemo(proposals));
+  await expect(page.locator("html")).toHaveClass(/light/);
+  const view = stageProposalView(page);
+  await expect(view.title).toHaveText("Summary");
+  return view;
+}
+
+async function captureStageProposal(page: Page, name: string) {
+  const directory = process.env.CATALEX_485_3C_3A_FIX_ARTIFACTS;
+  if (!directory) return;
+  await expect(
+    page.locator("canvas[data-pdf-rendered-scale]").first(),
+  ).toBeVisible();
+  await page.mouse.move(4, 4);
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur();
+  });
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await page.screenshot({
+    path: `${directory}/${name}.png`,
+    animations: "disabled",
+  });
+}
+
+async function expectSelectedProposalTint(row: Locator, dark = false) {
+  await expect(row).not.toHaveClass(/(?:^|\s)bg-sidebar-accent(?:\s|$)/);
+  await expect(row).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const colors = await row.evaluate((row, dark) => {
+    const sample = document.createElement("span");
+    sample.hidden = true;
+    sample.style.backgroundColor = dark
+      ? "color-mix(in srgb, var(--color-emerald-600) 20%, var(--workspace-chrome-fill))"
+      : "var(--color-emerald-100)";
+    row.append(sample);
+    const expected = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return {
+      actual: getComputedStyle(row, "::before").backgroundColor,
+      expected,
+    };
+  }, dark);
+  expect(colors.actual).toBe(colors.expected);
+}
+
+async function measureSectionNavigation(title: Locator) {
+  return title.evaluate((title) => {
+    const lane = title.closest('[class*="@container/file-switcher"]')!;
+    const navigator = lane.querySelector("[data-review-file-navigation]");
+    const chip = lane.querySelector("[data-review-stage-status]");
+    const icon = title.previousElementSibling!;
+    const [previous, stageIcon, label, next] = [
+      icon.previousElementSibling!,
+      icon,
+      title,
+      title.nextElementSibling!,
+    ].map((control) => control.getBoundingClientRect());
+    return {
+      widths: [previous.width, stageIcon.width, label.width, next.width],
+      gaps: [
+        stageIcon.left - previous.right,
+        label.left - stageIcon.right,
+        next.left - label.right,
+      ],
+      navigatorGap: navigator
+        ? previous.left - navigator.getBoundingClientRect().right
+        : null,
+      chipGap: chip ? chip.getBoundingClientRect().left - next.right : null,
+    };
+  });
+}
+
+test("Duet stage proposals show a single waiting edit on the opened stage", async ({
+  page,
+}) => {
+  const view = await setupStageProposalPreview(page, "summary");
+  const summary = view.row("Summary");
+  await expect(view.waitingRows).toHaveCount(1);
+  await expect(summary).toHaveAccessibleName("Summary. Proposal waiting");
+  await expect(summary).toHaveAccessibleDescription("Done");
+  await expect(summary.getByText("Summary")).toHaveCSS(
+    "color",
+    "oklch(0.508 0.118 165.612)",
+  );
+  await expect(summary.locator("[data-sidebar-row-icon] svg")).toHaveCSS(
+    "color",
+    "oklch(0.508 0.118 165.612)",
+  );
+  const statusMark = summary.locator(
+    ":scope > :last-child svg.lucide-circle-check",
+  );
+  await expect(statusMark).toBeVisible();
+  await expect(statusMark).toHaveCSS("color", "oklch(0.627 0.194 149.214)");
+  await expectSelectedProposalTint(summary);
+  await summary.hover();
+  await expectSelectedProposalTint(summary);
+  await expect(view.navigator.getByRole("status")).toHaveText("Review1/1");
+  await expect(view.navigator.getByRole("status")).toHaveAccessibleName(
+    "1 of 1 sections awaiting review",
+  );
+  for (const direction of ["Previous", "Next"]) {
+    await expect(
+      view.navigator.getByRole("button", { name: `${direction} proposal` }),
+    ).toBeDisabled();
+  }
+  await expect(view.status).toHaveCount(0);
+  await expect(view.accept).toBeVisible();
+  await expect(view.reject).toBeVisible();
+  await expect(view.editor).not.toBeEditable();
+  await expect(page.locator(".cm-deletedChunk")).toContainText(
+    "This paper presents a method",
+  );
+  await expect(
+    view.editor
+      .locator(".cm-changedLine")
+      .filter({ hasText: "The authors evaluate" }),
+  ).toBeVisible();
+  await expect(
+    view.editor
+      .locator(".cm-changedLine")
+      .filter({ hasText: "The evaluation also reports" }),
+  ).toBeVisible();
+  await captureStageProposal(page, "one-own");
+  await view.accept.click();
+  await expect(view.title).toHaveText("Summary");
+  await expect(view.navigator).toHaveCount(0);
+  await expect(view.status.and(page.getByRole("button"))).toHaveText(
+    "In progress",
+  );
+});
+
+test("Duet stage proposals mark a single waiting edit on another stage", async ({
+  page,
+}) => {
+  const view = await setupStageProposalPreview(page, "weakPoints");
+  const weakPoints = view.row("Weak Points");
+  await expect(view.waitingRows).toHaveCount(1);
+  await expect(weakPoints).toHaveAccessibleName(
+    "Weak Points. Proposal waiting",
+  );
+  await expect(weakPoints.getByText("Weak Points")).toHaveCSS(
+    "color",
+    "oklch(0.508 0.118 165.612)",
+  );
+  await expect(weakPoints.locator("[data-sidebar-row-icon] svg")).toHaveCSS(
+    "color",
+    "oklch(0.508 0.118 165.612)",
+  );
+  await expect(weakPoints).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  expect(
+    await weakPoints.evaluate(
+      (row) => getComputedStyle(row, "::before").backgroundColor,
+    ),
+  ).toBe("rgba(0, 0, 0, 0)");
+  await expect(view.row("Summary")).toHaveClass(/\bbg-sidebar-accent\b/);
+  await expect(view.navigator.getByRole("button")).toHaveCount(1);
+  await expect(view.openFirst).toHaveText("Review1 left");
+  await expect(view.openFirst).toHaveAccessibleDescription(
+    "1 sections awaiting review",
+  );
+  await expect(view.accept).toHaveCount(0);
+  await expect(view.reject).toHaveCount(0);
+  await expect(view.editor).toBeEditable();
+  await expect(view.status).toHaveCount(0);
+  await captureStageProposal(page, "one-other");
+  await view.openFirst.press("Space");
+  await expect(view.title).toHaveText("Weak Points");
+  await expect(view.navigator.getByRole("status")).toHaveText("Review1/1");
+  await expect(
+    view.navigator.getByRole("button", { name: "Next proposal" }),
+  ).toBeDisabled();
+});
+
+test("Duet stage proposals navigate several waiting stages in sidebar order", async ({
+  page,
+}) => {
+  const proposals = "summary,weakPoints,questions";
+  const view = await setupStageProposalPreview(page, "");
+  await expect(view.status.and(page.getByRole("button"))).toHaveText("Done");
+  const plain = await measureSectionNavigation(view.title);
+  await page.goto(stageProposalDemo("questions,summary,weakPoints"));
+  const counter = view.navigator.getByRole("status");
+  const next = view.navigator.getByRole("button", { name: "Next proposal" });
+  const previous = view.navigator.getByRole("button", {
+    name: "Previous proposal",
+  });
+  await expect(view.waitingRows).toHaveCount(3);
+  await expect(view.navigator).toBeVisible();
+  await expect(counter).toHaveText("Review1/3");
+  await expect(counter).toHaveAccessibleName("1 of 3 sections awaiting review");
+  await expect(view.title).toHaveText("Summary");
+  await expect(view.status).toHaveCount(0);
+  const multi = await measureSectionNavigation(view.title);
+  expect(multi.widths).toEqual(plain.widths);
+  expect(multi.gaps).toEqual(plain.gaps);
+  expect(multi.navigatorGap).toBe(plain.chipGap);
+  await captureStageProposal(page, "multi-first");
+  await next.click();
+  await expect(view.title).toHaveText("Weak Points");
+  await expect(counter).toHaveText("Review2/3");
+  await previous.click();
+  await expect(view.title).toHaveText("Summary");
+  await previous.click();
+  await expect(view.title).toHaveText("Questions");
+  await expect(counter).toHaveText("Review3/3");
+  await next.click();
+  await expect(view.title).toHaveText("Summary");
+  await view.row("Strong Points").click();
+  await expect(view.openFirst).toHaveText("Review3 left");
+  await expect(counter).toHaveAccessibleName("3 sections awaiting review");
+  await expect(view.status).toHaveCount(0);
+  await captureStageProposal(page, "multi-on-stage-without-proposal");
+  await view.openFirst.click();
+  await expect(view.title).toHaveText("Summary");
+
+  for (const [state, steps] of [
+    ["with", "summary,strongPoints,weakPoints"],
+    ["without", proposals],
+  ]) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${stageProposalDemo(steps)}&many`);
+    await view.row("Strong Points").click();
+    const file = page.getByRole("combobox", { name: "Viewed file" });
+    await file.click();
+    await page
+      .getByRole("option")
+      .filter({ hasText: "extra_ablations_router" })
+      .first()
+      .click();
+    await expect(file).toContainText("extra_ablations_router");
+    await page.setViewportSize({ width: 800, height: 660 });
+    await expect(view.title).toHaveText("Strong Points");
+    await expect(view.title).toHaveCSS("white-space", "nowrap");
+    await expect(view.status).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^(Previous|Next) section$/ }),
+    ).toHaveCount(0);
+    await captureStageProposal(page, `multi-narrow-${state}`);
+    const geometry = await view.title.evaluate((title) => {
+      const lane = title.closest('[class*="@container/file-switcher"]')!;
+      const edge = lane.getBoundingClientRect().right;
+      const clippedBy = (control: Element | null) => {
+        if (!control) return null;
+        const { right, width } = control.getBoundingClientRect();
+        return Math.min(width, Math.max(0, right - edge));
+      };
+      return {
+        titleWidth: title.getBoundingClientRect().width,
+        titleTextWidth: title.scrollWidth,
+        navigatorClippedBy: clippedBy(
+          lane.querySelector("[data-review-file-navigation]"),
+        ),
+        previousClippedBy: clippedBy(
+          lane.querySelector('[aria-label="Previous section"]'),
+        ),
+        iconClippedBy: clippedBy(title.previousElementSibling),
+        nextClippedBy: clippedBy(
+          lane.querySelector('[aria-label="Next section"]'),
+        ),
+      };
+    });
+    console.log(`800×660 Strong Points ${state} a proposal`, geometry);
+  }
+
+  await page.evaluate(() => localStorage.setItem("theme", "dark"));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(stageProposalDemo(proposals));
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await view.row("Summary").click();
+  await expect(counter).toHaveText("Review1/3");
+  const summary = view.row("Summary");
+  await expect(summary.getByText("Summary")).toHaveCSS(
+    "color",
+    "oklch(0.765 0.177 163.223)",
+  );
+  await expect(summary.locator("[data-sidebar-row-icon] svg")).toHaveCSS(
+    "color",
+    "oklch(0.765 0.177 163.223)",
+  );
+  await expect(summary.locator(":scope > :last-child svg")).toHaveCSS(
+    "color",
+    "oklch(0.723 0.219 149.579)",
+  );
+  await expectSelectedProposalTint(summary, true);
+  await expect(view.navigator).toHaveCSS("color", "rgb(54, 173, 94)");
+  await captureStageProposal(page, "multi-dark");
+});
+
+test("Duet stage proposals accept and reject wording in place as the count drops", async ({
+  page,
+}) => {
+  const view = await setupStageProposalPreview(
+    page,
+    "summary,weakPoints,questions",
+  );
+  const readStages = () =>
+    page.evaluate(() => window.__reviewerHarness!.load().steps);
+  const initial = await readStages();
+  const proposed = await page.evaluate(
+    () => window.__reviewerHarness!.stageProposals(["summary"])[0].proposed,
+  );
+  expect(initial.find(({ id }) => id === "summary")?.done).toBe(true);
+  await view.accept.click();
+  await expect(view.title).toHaveText("Summary");
+  await expect(view.accept).toHaveCount(0);
+  await expect(view.row("Summary")).toHaveAccessibleName("Summary");
+  await expect(view.row("Summary")).toHaveAccessibleDescription("In progress");
+  await expect(view.waitingRows).toHaveCount(2);
+  await expect(view.status).toHaveCount(0);
+  await expect(view.editor.locator(".cm-line")).toHaveText(
+    proposed.split("\n"),
+  );
+  expect((await readStages()).find(({ id }) => id === "summary")).toMatchObject(
+    { text: proposed, done: false },
+  );
+  await expect(view.openFirst).toHaveText("Review2 left");
+
+  await view.openFirst.click();
+  await expect(view.title).toHaveText("Weak Points");
+  await view.navigator.getByRole("button", { name: "Next proposal" }).click();
+  await expect(view.title).toHaveText("Questions");
+  const questions = initial.find(({ id }) => id === "questions")!;
+  await view.reject.click();
+  await expect(view.title).toHaveText("Questions");
+  await expect(view.reject).toHaveCount(0);
+  await expect(view.row("Questions")).toHaveAccessibleName("Questions");
+  await expect(view.row("Weak Points")).toHaveAccessibleName(
+    "Weak Points. Proposal waiting",
+  );
+  await expect(view.waitingRows).toHaveCount(1);
+  await expect(view.openFirst).toHaveText("Review1 left");
+  await expect(view.status).toHaveCount(0);
+  await expect(view.editor.locator(".cm-line")).toHaveText(
+    questions.text.split("\n"),
+  );
+  expect((await readStages()).find(({ id }) => id === "questions")).toEqual(
+    questions,
+  );
+
+  await view.openFirst.click();
+  await expect(view.title).toHaveText("Weak Points");
+  await expect(view.navigator.getByRole("status")).toHaveText("Review1/1");
+  await view.reject.click();
+  await expect(view.title).toHaveText("Weak Points");
+  await expect(view.waitingRows).toHaveCount(0);
+  await expect(view.navigator).toHaveCount(0);
+  const statusButton = view.status.and(page.getByRole("button"));
+  await expect(statusButton).toHaveText("In progress");
+  await statusButton.click();
+  await expect(
+    page.getByRole("menuitemradio", { name: "In progress" }),
+  ).toBeChecked();
 });

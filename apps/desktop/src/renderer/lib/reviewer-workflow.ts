@@ -124,6 +124,22 @@ export type ReviewAction =
   | { type: "setAssessment"; scores: ReviewScore[] }
   | { type: "setAssessmentDone"; done: boolean };
 
+export interface ReviewStageProposal {
+  step: ReviewStep;
+  original: string;
+  proposed: string;
+}
+
+export interface ReviewStageProposalInput {
+  reviewId: string;
+  proposals: readonly ReviewStageProposal[];
+  /** Returns the updated workflow when accepting changes its text. */
+  settle: (
+    step: ReviewStep,
+    decision: "accept" | "reject",
+  ) => ReviewWorkflow | void | Promise<ReviewWorkflow | void>;
+}
+
 function unscoredDimensions(workflow: ReviewWorkflow) {
   return workflow.dimensions.filter(
     (dimension) =>

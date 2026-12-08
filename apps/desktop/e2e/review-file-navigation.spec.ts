@@ -264,10 +264,16 @@ test("review counter follows remaining files and clears when review finishes", a
     .click();
   await expect(navigation).toContainText("1/2");
   await page.getByText("manuscript.md", { exact: true }).first().click();
-  await expect(navigation).toContainText("2 left");
-  await navigation
-    .getByRole("button", { name: "Next review file", exact: true })
-    .click();
+  const openFirst = navigation.getByRole("button", {
+    name: "Open the first file awaiting review",
+    exact: true,
+  });
+  await expect(navigation.getByRole("button")).toHaveCount(1);
+  await expect(openFirst).toHaveText(/2 left$/);
+  await expect(openFirst).toHaveAccessibleDescription(
+    "2 files awaiting review",
+  );
+  await openFirst.press("Enter");
   await expect(navigation).toContainText("1/2");
   await page
     .locator("[data-agent-file-review]")
@@ -293,10 +299,14 @@ test("Git conflict navigation uses the same header group and updates after resol
     name: "Git conflict files",
     exact: true,
   });
-  await expect(navigation).toContainText("3 left");
-  await navigation
-    .getByRole("button", { name: "Next conflicted file", exact: true })
-    .click();
+  const openFirst = navigation.getByRole("button", {
+    name: "Open the first conflicted file",
+    exact: true,
+  });
+  await expect(navigation.getByRole("button")).toHaveCount(1);
+  await expect(openFirst).toHaveText(/3 left$/);
+  await expect(openFirst).toHaveAccessibleDescription("3 unresolved Git files");
+  await openFirst.click();
   await expect(navigation).toContainText("1/3");
   await expect(
     page.getByRole("region", { name: "File conflict versions", exact: true }),

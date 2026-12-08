@@ -9,12 +9,36 @@ import {
   scaleValueAt,
   scaleValueCount,
   type ReviewAction,
+  type ReviewStageProposal,
   type ReviewStep,
   type ReviewWorkflow,
   type TraceDisclosure,
 } from "@/lib/reviewer-workflow";
 
 const STORAGE_KEY = "catalex-reviewer-workflow-harness-summary-progress";
+
+const proposedWording: Partial<Record<ReviewStep, [string, string]>> = {
+  summary: [
+    "The authors evaluate a document analysis method on several datasets.",
+    "The evaluation also reports the cost of running the method.",
+  ],
+  strongPoints: [
+    "The paper describes the method clearly enough to follow each step.",
+    "The comparisons help put the reported gains in context.",
+  ],
+  weakPoints: [
+    "The evaluation covers too few datasets to establish broad applicability.",
+    "An additional dataset from a different domain would make the results more informative.",
+  ],
+  questions: [
+    "How well does the method transfer to documents from unseen domains?",
+    "Does the reported improvement hold across document lengths?",
+  ],
+  feedback: [
+    "Please explain the main limitations and describe how the evaluation was configured.",
+    "Include the dataset selection criteria so readers can assess coverage.",
+  ],
+};
 
 const stageGuidance = (id: ReviewStep) =>
   REVIEW_GUIDANCE_STAGES.find((stage) => stage.id === id)!;
@@ -472,6 +496,20 @@ export function createReviewerWorkflowFixture({
       state = source;
     },
     update,
+    stageProposals: (steps: readonly string[]): ReviewStageProposal[] =>
+      state.steps.flatMap(({ id: step, text: original }) => {
+        const wording = proposedWording[step];
+        if (!steps.includes(step) || !wording || !original.trim()) return [];
+        const [reworded, added] = wording;
+        const proposed = original.replace(
+          /^(- )?[^.!?\n]+[.!?]/,
+          (_, bullet = "") => `${bullet}${reworded}`,
+        );
+        const separator = original.startsWith("- ") ? "\n- " : "\n\n";
+        return [{ step, original, proposed: proposed + separator + added }];
+      }),
+    acceptStageProposal: ({ step, proposed }: ReviewStageProposal) =>
+      update(state.revision, { type: "setStageText", step, text: proposed }),
     demoChats,
     setMainPdf: (file: string) => {
       state.mainPdf = file;

@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  ReviewerStageProposalContext,
   useReviewerWorkflow,
   type ReviewerWorkflowController,
 } from "./use-reviewer-workflow";
@@ -80,7 +81,13 @@ beforeEach(async () => {
   );
   vi.mocked(invoke).mockResolvedValue(null);
   root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Harness />));
+  await act(async () =>
+    root.render(
+      <ReviewerStageProposalContext.Provider value={null}>
+        <Harness />
+      </ReviewerStageProposalContext.Provider>,
+    ),
+  );
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -442,4 +449,35 @@ it("opens and switches Free Discussion tabs with their own drafts", async () => 
       agentProjectRoot: original.agentProjectRoot,
     });
   }
+});
+
+it("flushes unsaved stage typing before settling an arriving proposal", async () => {
+  act(() => controller.setStageText("Reviewer typing still in progress."));
+  const settle = vi.fn(() => {
+    expect(savedStage("summary").text).toBe(
+      "Reviewer typing still in progress.",
+    );
+  });
+  await act(async () => {
+    root.render(
+      <ReviewerStageProposalContext.Provider
+        value={{
+          reviewId: "review",
+          proposals: [
+            { step: "summary", original: "", proposed: "Agent wording." },
+          ],
+          settle,
+        }}
+      >
+        <Harness />
+      </ReviewerStageProposalContext.Provider>,
+    );
+  });
+  expect(controller.stageProposals).toHaveLength(1);
+  expect(controller.draft.dirty).toBe(true);
+  await act(async () => controller.settleStageProposal("summary", "reject"));
+  expect(settle).toHaveBeenCalledExactlyOnceWith("summary", "reject");
+  expect(
+    controller.workflow?.steps.find(({ id }) => id === "summary")?.text,
+  ).toBe("Reviewer typing still in progress.");
 });

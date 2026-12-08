@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
+import { ReviewerStageProposalContext } from "@/hooks/use-reviewer-workflow";
 import { useAgentEvents } from "@/hooks/use-agent-events";
 import {
   restoreProjectChats,
@@ -26,7 +27,11 @@ import type {
   AgentMergeSegment,
   AgentWorkspaceSession,
 } from "@/lib/agent-workspace";
-import type { ReviewAction } from "@/lib/reviewer-workflow";
+import type {
+  ReviewAction,
+  ReviewStageProposal,
+  ReviewStageProposalInput,
+} from "@/lib/reviewer-workflow";
 import threeWayFixtures from "./agent-three-way-fixtures.json";
 import { createReviewerWorkflowFixture } from "./reviewer-workflow-fixture";
 import { createReviewerRoundsFixture } from "./reviewer-rounds-fixture";
@@ -113,6 +118,11 @@ function createReviewerTextConflicts() {
 /** Uses the production shell and PDF renderer with only filesystem/IPC fixtures. */
 export function ReviewerWorkspaceHarness() {
   const [ready, setReady] = useState(false);
+  const [proposalPreview, setProposalPreview] = useState<{
+    reviewId: string;
+    fixture: ReturnType<typeof createReviewerWorkflowFixture>;
+    proposals: ReviewStageProposal[];
+  }>();
   useAgentEvents();
   useEffect(() => {
     ensureDesktopBrowserMocks();
@@ -139,6 +149,13 @@ export function ReviewerWorkspaceHarness() {
         )
       : [];
     const { reviewerProjectId, reviewId } = fixture.load();
+    const proposalSteps = query.get("proposals");
+    if (demo && proposalSteps)
+      setProposalPreview({
+        reviewId,
+        fixture,
+        proposals: fixture.stageProposals(proposalSteps.split(",")),
+      });
     const initialSessionsKey = sessionsKey(roundProjectRoot(reviewId));
     if (demo && !localStorage.getItem(initialSessionsKey))
       localStorage.setItem(
@@ -731,11 +748,43 @@ export function ReviewerWorkspaceHarness() {
       harness.invoke = previousInvoke;
     };
   }, []);
+  const proposalInput: ReviewStageProposalInput | null = proposalPreview
+    ? {
+        reviewId: proposalPreview.reviewId,
+        proposals: proposalPreview.proposals,
+        settle: (step, decision) => {
+          const proposal = proposalPreview.proposals.find(
+            (item) => item.step === step,
+          );
+          if (!proposal) return;
+          const next =
+            decision === "accept"
+              ? proposalPreview.fixture.acceptStageProposal(proposal)
+              : undefined;
+          setProposalPreview(
+            (current) =>
+              current && {
+                ...current,
+                proposals: current.proposals.filter(
+                  (item) => item.step !== step,
+                ),
+              },
+          );
+          return next;
+        },
+      }
+    : null;
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
       <Toaster />
       <div className="h-screen w-screen">
-        {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}
+        <ReviewerStageProposalContext.Provider value={proposalInput}>
+          {ready ? (
+            <ReviewerProjectScreen />
+          ) : (
+            <div className="p-6">Welcome</div>
+          )}
+        </ReviewerStageProposalContext.Provider>
       </div>
     </ThemeProvider>
   );

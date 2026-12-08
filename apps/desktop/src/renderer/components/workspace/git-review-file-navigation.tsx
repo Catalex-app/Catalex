@@ -21,6 +21,7 @@ export function GitReviewFileNavigation(props: ReviewFileNavigationProps) {
         previousHint: "Previous conflicted file",
         next: "Next conflicted file",
         nextHint: "Next conflicted file",
+        openFirst: "Open the first conflicted file",
       }}
       colors={GIT_REVIEW_NAVIGATION_COLORS}
     />

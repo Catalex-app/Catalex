@@ -1,4 +1,8 @@
 import { SidebarOutline } from "./sidebar-outline";
+import {
+  PENDING_AI_REVIEW_SELECTED_CLASS,
+  PENDING_AI_REVIEW_TEXT_CLASS,
+} from "./agent-review-file-navigation";
 import { oceanKeywordColors } from "./editor/editor-appearance";
 import { useAppAction } from "@/hooks/use-app-actions";
 import "./sidebar-status-motion.css";
@@ -394,10 +398,6 @@ export function SidebarUtilityControls({
 // ─── File Tree Builder ───
 
 type TreeNode = SidebarFileTreeNode<ProjectFile>;
-
-const PENDING_AI_REVIEW_TEXT_CLASS = "text-emerald-700 dark:text-emerald-400";
-const PENDING_AI_REVIEW_SELECTED_CLASS =
-  "bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-600/20 dark:hover:bg-emerald-600/30";
 
 function isIgnoredFilePath(
   path: string,

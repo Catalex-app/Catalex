@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -27,6 +29,7 @@ import {
   type ReviewAction,
   type ReviewDimension,
   type ReviewScore,
+  type ReviewStageProposalInput,
   type ReviewStep,
   type ReviewWorkflow,
 } from "@/lib/reviewer-workflow";
@@ -54,11 +57,17 @@ const emptyDraft: StageDraft = {
   generation: 0,
 };
 
+export const ReviewerStageProposalContext =
+  createContext<ReviewStageProposalInput | null>(null);
+
 export function useReviewerWorkflow(
   reviewId: string,
   mainPdf?: string | null,
   onRevealPaper?: (file: string, page: number, y?: number) => void,
 ) {
+  const proposalInput = useContext(ReviewerStageProposalContext);
+  const roundProposalInput =
+    proposalInput?.reviewId === reviewId ? proposalInput : null;
   const [workflow, setWorkflow] = useState<ReviewWorkflow | null>(null);
   const current = useRef<ReviewWorkflow | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -367,6 +376,15 @@ export function useReviewerWorkflow(
   return {
     workflow,
     draft,
+    stageProposals: roundProposalInput?.proposals ?? [],
+    settleStageProposal: (
+      ...args: Parameters<ReviewStageProposalInput["settle"]>
+    ) =>
+      perform(async () => {
+        await flushStage();
+        const next = await roundProposalInput?.settle(...args);
+        if (next) apply(next);
+      }),
     documentKey,
     error,
     flushForSwitch,

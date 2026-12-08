@@ -17,6 +17,12 @@ import {
 } from "@/components/agent-chat/agent-chat-drawer";
 import { MarkdownEditor } from "@/components/workspace/editor/markdown-editor";
 import {
+  AGENT_REVIEW_NAVIGATION_COLORS,
+  PENDING_AI_REVIEW_SELECTED_CLASS,
+  PENDING_AI_REVIEW_TEXT_CLASS,
+} from "@/components/workspace/agent-review-file-navigation";
+import { ReviewFileNavigation } from "@/components/workspace/review-file-navigation";
+import {
   diagnosticTooltipPosition,
   type DiagnosticTooltipView,
 } from "@/components/workspace/editor/diagnostic-tooltip-position";
@@ -191,6 +197,7 @@ export function reviewerArrow(
   direction: "previous" | "next",
   label: string,
   onClick: (() => void) | undefined,
+  className?: string,
 ) {
   const Icon = direction === "previous" ? ChevronLeftIcon : ChevronRightIcon;
   return (
@@ -198,7 +205,7 @@ export function reviewerArrow(
       <Button
         variant="ghost"
         size="icon"
-        className={documentStepButtonClassName}
+        className={cn(documentStepButtonClassName, className)}
         aria-label={label}
         disabled={!onClick}
         onClick={onClick}
@@ -270,6 +277,9 @@ export function ReviewerWorkflowNavigation({
         const status = reviewStageStatus(workflow, step.id, controller.draft);
         const label = discussion ? undefined : recordStatuses[status].label;
         const StageIcon = stageIcons[step.id];
+        const waiting = controller.stageProposals.some(
+          (proposal) => proposal.step === step.id,
+        );
         return (
           <div
             key={step.id}
@@ -282,11 +292,17 @@ export function ReviewerWorkflowNavigation({
                 className={cn(
                   "py-1.5",
                   discussion && SIDEBAR_OVERLAY_ACTION_SPACE,
+                  waiting && PENDING_AI_REVIEW_TEXT_CLASS,
                   selected &&
                     !discussion &&
-                    "bg-sidebar-accent text-sidebar-accent-foreground",
+                    (waiting
+                      ? PENDING_AI_REVIEW_SELECTED_CLASS
+                      : "bg-sidebar-accent text-sidebar-accent-foreground"),
                 )}
                 aria-current={selected ? "step" : undefined}
+                aria-label={
+                  waiting ? `${step.label}. Proposal waiting` : undefined
+                }
                 aria-description={label}
                 onKeyDown={(event) => {
                   if (!discussion || event.key !== "ArrowLeft") return;
@@ -445,6 +461,24 @@ export function ReviewerWorkflowPanel({
   const documentText = draft.dirty
     ? draft.text
     : (workflow?.steps.find(({ id }) => id === step?.id)?.text ?? "");
+  const proposal = controller.stageProposals.find(
+    ({ step: id }) => id === step?.id,
+  );
+  const proposalSteps = REVIEW_PAGES.filter(({ id }) =>
+    controller.stageProposals.some(({ step }) => step === id),
+  );
+  const hasProposals = proposalSteps.length > 0;
+  const proposalIndex = proposalSteps.findIndex(({ id }) => id === step?.id);
+  const navigateProposal = (direction: -1 | 1) => {
+    const count = proposalSteps.length;
+    const index =
+      proposalIndex < 0
+        ? direction === 1
+          ? 0
+          : count - 1
+        : (proposalIndex + direction + count) % count;
+    fail(controller, () => controller.navigate(proposalSteps[index].id));
+  };
   const showDrawer = isTextStep && stage && activeChatStage === stage;
   const drawerHidden = expansion?.expanded ?? false;
   const composerContext =
@@ -461,7 +495,8 @@ export function ReviewerWorkflowPanel({
     : status === "complete"
       ? "Every section has content."
       : undefined;
-  const stageBadge = !freeDiscussion && status && recordStatuses[status];
+  const stageBadge =
+    !hasProposals && !freeDiscussion && status && recordStatuses[status];
   const chip = stageBadge && (
     <>
       <stageBadge.Icon {...stageIconProps(stageBadge.color)} />
@@ -495,13 +530,18 @@ export function ReviewerWorkflowPanel({
       return;
     return () => fail(controller, () => controller.navigate(target.id));
   };
-  const header = (
+  // Beside the Review navigator the section arrows give way before the title.
+  const sectionArrowClassName = hasProposals
+    ? "@max-[154px]/review-stage:hidden"
+    : undefined;
+  const sectionNavigation = (
     <>
       {step &&
         reviewerArrow(
           "previous",
           "Previous section",
           navigateToSection(previousSection),
+          sectionArrowClassName,
         )}
       <StageIcon className="mr-2 size-3.5 shrink-0" aria-hidden="true" />
       <span
@@ -515,7 +555,42 @@ export function ReviewerWorkflowPanel({
         {step?.label ?? "Review"}
       </span>
       {step &&
-        reviewerArrow("next", "Next section", navigateToSection(nextSection))}
+        reviewerArrow(
+          "next",
+          "Next section",
+          navigateToSection(nextSection),
+          sectionArrowClassName,
+        )}
+    </>
+  );
+  const header = (
+    <>
+      {hasProposals ? (
+        <>
+          <ReviewFileNavigation
+            currentIndex={proposalIndex}
+            totalFiles={proposalSteps.length}
+            onPrevious={() => navigateProposal(-1)}
+            onNext={() => navigateProposal(1)}
+            labels={{
+              title: "Review",
+              group: "Review proposals",
+              pending: "sections awaiting review",
+              previous: "Previous proposal",
+              previousHint: "Previous section awaiting review",
+              next: "Next proposal",
+              nextHint: "Next section awaiting review",
+              openFirst: "Open the first section awaiting review",
+            }}
+            colors={AGENT_REVIEW_NAVIGATION_COLORS}
+          />
+          <div className="@container/review-stage flex min-w-0 flex-1 items-center">
+            {sectionNavigation}
+          </div>
+        </>
+      ) : (
+        sectionNavigation
+      )}
       {chip &&
         ((status === "inProgress" || status === "done") &&
         (assessmentOnly && workflow
@@ -603,9 +678,30 @@ export function ReviewerWorkflowPanel({
         ariaLabel="Review point"
         overlayInset={showDrawer && !drawerHidden ? drawerInset : 0}
         placeholder={step?.prompt}
-        value={documentText}
+        value={
+          draft.dirty ? documentText : (proposal?.proposed ?? documentText)
+        }
         onChange={controller.setStageText}
         disabled={busy}
+        review={
+          proposal
+            ? {
+                id: `${workflow.reviewId}:${proposal.step}`,
+                filename: `${proposal.step.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}.md`,
+                original: documentText,
+                proposed: proposal.proposed,
+                disabled: busy,
+                onAccept: () =>
+                  fail(controller, () =>
+                    controller.settleStageProposal(proposal.step, "accept"),
+                  ),
+                onReject: () =>
+                  fail(controller, () =>
+                    controller.settleStageProposal(proposal.step, "reject"),
+                  ),
+              }
+            : undefined
+        }
         onSave={() => fail(controller, controller.flush)}
         onBlur={() => fail(controller, controller.flush)}
       />

@@ -673,8 +673,10 @@ try {
     );
 
     const originalSummary = "The paper introduces a document analysis method.";
+    const checkTitle = "Check my draft against the paper and exp...";
     const rewriteRequest =
       "Suggest improved wording for this point. Keep my position and my voice.";
+    const rewriteTitle = "Suggest improved wording for this point....";
     const checkReply = "The stated contribution can be made more precise.";
     await ask(originalSummary);
     await reviewer.getByText(checkReply).waitFor();
@@ -715,13 +717,13 @@ try {
       await button("Session history").click();
       await reviewer.getByRole("menuitem").filter({ hasText: title }).click();
     };
-    await chooseChat("Chat 1");
+    await chooseChat(checkTitle);
     await waitFor(
       async () =>
         (await composer().inputValue()) === "Draft for the first chat",
       "restored first draft",
     );
-    await chooseChat("Chat 2");
+    await chooseChat(rewriteTitle);
     await waitFor(
       async () =>
         (await composer().inputValue()) === "Draft for the second chat",
@@ -741,7 +743,9 @@ try {
     );
     const halfTabs = summaryDrawer.locator("[data-chat-tab-strip]");
     assert.equal(await halfTabs.locator("[data-tab-id]").count(), 2);
-    await halfTabs.getByRole("button", { name: "Chat 1", exact: true }).click();
+    await halfTabs
+      .getByRole("button", { name: checkTitle, exact: true })
+      .click();
     await reviewer.getByText(checkReply).waitFor();
     await reviewer.screenshot({
       path: path.join(output, "summary-half-sessions.png"),
@@ -885,7 +889,7 @@ try {
     assert.equal(
       await reviewer
         .getByRole("menuitem")
-        .filter({ hasText: "Chat 2" })
+        .filter({ hasText: rewriteTitle })
         .count(),
       0,
     );
@@ -1027,8 +1031,8 @@ try {
     assert.ok(
       record.includes("I still consider the dataset coverage a strength."),
     );
-    assert.ok(record.includes("Summary · Chat 1"));
-    assert.ok(record.includes("Strong Points · Chat 1"));
+    assert.ok(record.includes(`Summary · ${checkTitle}`));
+    assert.ok(record.includes(`Strong Points · ${checkTitle}`));
     assert.ok(!record.includes("UNSENT PRIVATE DRAFT"));
 
     assert.equal(

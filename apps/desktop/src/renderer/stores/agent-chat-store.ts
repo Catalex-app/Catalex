@@ -2192,10 +2192,9 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Auto-set tab title from first prompt
     const isFirstMessage =
       activeTab && activeTab.messages.length === 0 && !activeTab.history?.total;
-    const tabTitle =
-      isFirstMessage && !activeTab.reviewStage
-        ? userPrompt.slice(0, 40) + (userPrompt.length > 40 ? "..." : "")
-        : undefined;
+    const tabTitle = isFirstMessage
+      ? userPrompt.slice(0, 40) + (userPrompt.length > 40 ? "..." : "")
+      : undefined;
 
     set((s) => {
       const messages = [
