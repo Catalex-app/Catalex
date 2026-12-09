@@ -3,6 +3,7 @@ import { invoke } from "./desktop/core";
 import { getMupdfClient } from "./mupdf/mupdf-client";
 import { locatePdfCommentPassage } from "./mupdf/pdf-comment-passage";
 import { locatePdfQuote } from "./reviewer-evidence";
+import { agentProjectRoot } from "./agent-runtime-project";
 import { useDocumentStore } from "@/stores/document-store";
 
 export interface AgentPdfRequest {
@@ -72,7 +73,7 @@ export async function renderAgentPdfPage(
 
 /** Uses a private immutable document handle, without changing the visible PDF. */
 export async function readAgentPdf(request: AgentPdfRequest) {
-  if (useDocumentStore.getState().projectRoot !== request.projectRoot)
+  if (agentProjectRoot(useDocumentStore.getState()) !== request.projectRoot)
     throw new Error("stale_session: project changed");
   const source = await invoke<PdfFileSource>("desktop:pdf:open", {
     path: request.path,
@@ -134,7 +135,7 @@ export async function readAgentPdf(request: AgentPdfRequest) {
         };
       }
     }
-    if (useDocumentStore.getState().projectRoot !== request.projectRoot)
+    if (agentProjectRoot(useDocumentStore.getState()) !== request.projectRoot)
       throw new Error("stale_session: project changed");
     const identity = { fingerprint: request.fingerprint, pageCount };
     return request.targetWidth === undefined

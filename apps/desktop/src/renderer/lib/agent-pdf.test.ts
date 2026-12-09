@@ -41,6 +41,31 @@ it("does not read another project or an outdated binary and releases stale snaps
     id: "owned",
   });
 });
+it("reads for the Reviewer's agent folder, not the source folder", async () => {
+  useDocumentStore.setState({
+    projectRole: "reviewer",
+    agentProjectRoot: "/reviews/round/project",
+  });
+  try {
+    await expect(readAgentPdf(request)).rejects.toThrow("stale_session");
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(
+      readAgentPdf({
+        ...request,
+        projectRoot: "/reviews/round/project",
+        fingerprint: "b".repeat(40),
+      }),
+    ).rejects.toThrow("changed_pdf");
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:open", {
+      path: request.path,
+    });
+  } finally {
+    useDocumentStore.setState({
+      projectRole: "author",
+      agentProjectRoot: undefined,
+    });
+  }
+});
 it("releases its snapshot if the worker cannot start", async () => {
   vi.mocked(getMupdfClient).mockImplementation(() => {
     throw new Error("worker failed");
