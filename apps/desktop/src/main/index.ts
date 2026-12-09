@@ -1591,7 +1591,7 @@ async function hostCommand(
     case "print_review_output_native":
       return await new Promise<Reply>((resolve, reject) => {
         contents.print({ printBackground: true }, (success, reason) => {
-          if (success || reason === "Print job canceled") {
+          if (success || /cancel/i.test(reason ?? "")) {
             resolve({ result: null });
           } else {
             reject(new Error(reason || "Print job failed"));
