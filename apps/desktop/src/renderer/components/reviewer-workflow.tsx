@@ -6,8 +6,12 @@ import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
 import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
 import { resolveSelectionContextTarget } from "./agent-chat/chat-composer";
-import type { ChatContextBadge } from "@/lib/chat-context";
+import {
+  isSelectionRangeContextLabel,
+  type ChatContextBadge,
+} from "@/lib/chat-context";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import {
   reviewerComposerContext,
   reviewerStageSelectionContext,
@@ -425,6 +429,7 @@ export function ReviewerWorkflowPanel({
   const freeDiscussion = step?.id === "freeDiscussion";
   const hasChat = !locked && (isTextStep || freeDiscussion);
   const chatRoot = useAgentChatStore((state) => state.chatProjectRoot);
+  const activeChatId = useAgentChatStore((state) => state.activeTabId);
   const activeChatStage = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.reviewStage,
@@ -451,6 +456,27 @@ export function ReviewerWorkflowPanel({
   useLayoutEffect(() => {
     if (chatRoot && stage && !controller.acting) selectReviewerStageChat(stage);
   }, [chatRoot, stage, controller.acting]);
+  const observedChat = useRef({ root: chatRoot, id: activeChatId });
+  useEffect(() => {
+    const previous = observedChat.current;
+    observedChat.current = { root: chatRoot, id: activeChatId };
+    if (
+      chatRoot &&
+      previous.root === chatRoot &&
+      previous.id !== activeChatId &&
+      activeChatId &&
+      activeChatStage &&
+      step &&
+      activeChatStage !== step.id &&
+      !switching &&
+      !chatHidden &&
+      !setup &&
+      useAgentChatStore.getState().activeTabId === activeChatId
+    )
+      fail(controller, () =>
+        controller.navigate(activeChatStage, activeChatId),
+      );
+  });
   const sessions = useReviewerSessionNavigation(controller, stage);
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const drawerMode: "mini" | "half" =
@@ -520,14 +546,21 @@ export function ReviewerWorkflowPanel({
   const documentKey = controller.documentKey;
   const proposalSessionId = proposal?.workspaceSessionId;
   const proposedText = proposal?.proposed;
+  const proposalRevision = proposal
+    ? JSON.stringify([
+        proposalSessionId,
+        proposal.change?.proposalRevision,
+        proposal.sourceRevision,
+      ])
+    : undefined;
   const canSelectStageText =
     !proposal ||
     (drawerAvailable &&
       !!proposalSessionId &&
       proposalSessionId === activeWorkspaceSessionId);
   const selectionSurface = useMemo(
-    () => ({ documentKey, proposalSessionId, proposedText }),
-    [documentKey, proposalSessionId, proposedText],
+    () => ({ documentKey, proposalSessionId, proposedText, proposalRevision }),
+    [documentKey, proposalSessionId, proposedText, proposalRevision],
   );
   const [selection, setSelection] = useState<{
     surface: typeof selectionSurface;
@@ -542,7 +575,11 @@ export function ReviewerWorkflowPanel({
     from: number;
     to: number;
   }>();
-  const editorText = (proposedText ?? documentText).replace(/\r\n?/g, "\n");
+  const editorText = (
+    proposal?.change?.reviewedContent ??
+    proposedText ??
+    documentText
+  ).replace(/\r\n?/g, "\n");
   const stageContext = useMemo(
     () =>
       canSelectStageText &&
@@ -638,6 +675,16 @@ export function ReviewerWorkflowPanel({
         ? paper
         : {
             liveContexts,
+            prepareContexts: (contexts) =>
+              contexts.map((context) =>
+                proposal &&
+                !context.pdf &&
+                context.filePath === reviewerStageFileName(stage) &&
+                isSelectionRangeContextLabel(context.label) &&
+                !stageRange(context)
+                  ? { ...context, label: `@${step?.label}` }
+                  : context,
+              ),
             onRemoveLiveContext: (context) => {
               if (context.pdf) paper.onRemoveLiveContext();
               else selection?.range.clear?.();
@@ -873,9 +920,7 @@ export function ReviewerWorkflowPanel({
         ariaLabel="Review point"
         overlayInset={showDrawer && !drawerHidden ? drawerInset : 0}
         placeholder={step?.prompt}
-        value={
-          draft.dirty ? documentText : (proposal?.proposed ?? documentText)
-        }
+        value={documentText}
         onSelectionChange={(range) =>
           setSelection(
             range && canSelectStageText && stage
@@ -894,19 +939,37 @@ export function ReviewerWorkflowPanel({
         review={
           proposal
             ? {
-                id: `${workflow.reviewId}:${proposal.step}`,
+                id:
+                  proposal.change?.id ??
+                  `${workflow.reviewId}:${proposal.step}`,
                 filename: reviewerStageFileName(proposal.step),
+                revision: proposalRevision,
                 original: proposal.original,
                 proposed: proposal.proposed,
-                disabled: busy,
-                onAccept: () =>
-                  fail(controller, () =>
-                    controller.settleStageProposal(proposal.step, "accept"),
-                  ),
+                reviewedContent: proposal.change?.reviewedContent,
+                segments: proposal.change?.conflictContents,
+                missingVersions: proposal.change?.conflictMissingVersions,
+                settlementError: controller.stageProposalError,
+                disabled: busy || controller.stageProposalApplying,
+                onEdit: (content) => {
+                  if (proposal.change)
+                    useProposedChangesStore
+                      .getState()
+                      .setReviewedContent(proposal.change.id, content);
+                },
+                onAccept: (content, deleteFile) =>
+                  controller
+                    .settleStageProposal(
+                      proposal.step,
+                      "accept",
+                      content,
+                      deleteFile,
+                    )
+                    .catch((error) => controller.setError(String(error))),
                 onReject: () =>
-                  fail(controller, () =>
-                    controller.settleStageProposal(proposal.step, "reject"),
-                  ),
+                  controller
+                    .settleStageProposal(proposal.step, "reject")
+                    .catch((error) => controller.setError(String(error))),
               }
             : undefined
         }

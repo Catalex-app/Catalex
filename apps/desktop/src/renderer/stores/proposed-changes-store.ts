@@ -1,5 +1,6 @@
 import { agentRuntimeProject } from "@/lib/agent-runtime-project";
 import {
+  flushReviewerWorkflowWrites,
   recordStageProposalSettlements,
   reviewerStagePaths,
   reviewerStageVersions,
@@ -106,7 +107,11 @@ interface ProposedChangesState {
   addChange: (change: Omit<ProposedChange, "timestamp">) => void;
   resolveChange: (id: string) => void;
   resolveChangesForFiles: (filePaths: string[]) => void;
-  keepChange: (id: string) => Promise<void>;
+  keepChange: (
+    id: string,
+    content?: string,
+    deleteFile?: boolean,
+  ) => Promise<void>;
   undoChange: (id: string) => Promise<void>;
   settleIfReviewed: () => Promise<void>;
   keepAll: () => Promise<void>;
@@ -227,6 +232,7 @@ async function settleWorkspaceDecision(
     updater: (state: ProposedChangesState) => Partial<ProposedChangesState>,
   ) => void,
   apply = true,
+  conflict?: { deleteFile?: boolean },
 ) {
   let workspaceSessionId: string | null = null;
   set((state) => {
@@ -250,11 +256,13 @@ async function settleWorkspaceDecision(
           ...(change.proposalRevision
             ? { proposalRevision: change.proposalRevision }
             : {}),
-          ...(change.resolvedConflict
+          ...(change.resolvedConflict || conflict
             ? {
                 resolvedConflict: true,
                 proposalRevision: change.proposalRevision,
-                ...(change.deleteFile && !content ? { deleteFile: true } : {}),
+                ...((conflict?.deleteFile ?? change.deleteFile) && !content
+                  ? { deleteFile: true }
+                  : {}),
               }
             : {}),
         },
@@ -370,7 +378,9 @@ async function applyWorkspaceReview(
   if (!settlementDecisions.length) return;
   const inlineChanges = review.originalChanges.filter(
     (change) =>
-      !review.decisions[change.id] && change.reviewedContent !== undefined,
+      documentEditor &&
+      !review.decisions[change.id] &&
+      change.reviewedContent !== undefined,
   );
   let historyInitializationError: string | null = null;
   const { useAgentReviewQueueStore } = await import(
@@ -540,6 +550,11 @@ async function applyWorkspaceReview(
         });
       }
     }
+    if (!documentEditor) {
+      await flushReviewerWorkflowWrites("preview");
+      if (workspaceProjectKey(useDocumentStore.getState()) !== projectKey)
+        throw new Error("Open the draft's project before applying changes.");
+    }
     if (hasAcceptedChange) {
       const doc = useDocumentStore.getState();
       if (workspaceProjectKey(doc) !== projectKey)
@@ -633,7 +648,11 @@ async function applyWorkspaceReview(
       useAgentReviewQueueStore.setState((state) => ({
         entries: state.entries.map((entry) =>
           entry.session.sessionId === workspaceSessionId
-            ? { ...entry, phase: "question", error: String(error) }
+            ? {
+                ...entry,
+                phase: documentEditor || automatic ? "question" : "review",
+                error: String(error),
+              }
             : entry,
         ),
       }));
@@ -726,7 +745,7 @@ async function applyWorkspaceReview(
             textChanged:
               decision.accept &&
               result.changedPaths.includes(path) &&
-              original !== proposed,
+              original !== (decision.content ?? proposed),
             previouslyEmpty: !original.trim(),
           }),
         );
@@ -1211,9 +1230,20 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
         );
       },
 
-      keepChange: async (id) => {
+      keepChange: async (id, content, deleteFile) => {
         const change = get().changes.find((c) => c.id === id);
-        if (!change || (change.conflictContents && !change.resolvedConflict))
+        if (!change) return;
+        const { documentEditor } = agentRuntimeProject(
+          useDocumentStore.getState(),
+        );
+        const conflict =
+          !documentEditor &&
+          content !== undefined &&
+          (change.conflictContents ||
+            (change.workspaceChangeKind === "deleted" && content !== ""))
+            ? { deleteFile }
+            : undefined;
+        if (change.conflictContents && !change.resolvedConflict && !conflict)
           return;
 
         // The caller (editor) already set the correct content via setContent().
@@ -1223,9 +1253,6 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           .getState()
           .files.find((f) => f.relativePath === change.filePath);
         if (change.workspaceSessionId) {
-          const { documentEditor } = agentRuntimeProject(
-            useDocumentStore.getState(),
-          );
           await settleWorkspaceDecision(
             id,
             true,
@@ -1233,11 +1260,12 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
               ? change.binary
                 ? undefined
                 : file?.content
-              : change.resolvedConflict
-                ? change.newContent
-                : undefined,
+              : (content ??
+                  (change.resolvedConflict ? change.newContent : undefined)),
             get,
             set,
+            true,
+            conflict,
           );
           return;
         }

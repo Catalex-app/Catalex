@@ -71,6 +71,7 @@ export function reviewerComposerContext(
   paper: Pick<
     AgentComposerContext,
     | "liveContexts"
+    | "prepareContexts"
     | "onRemoveLiveContext"
     | "onActivateContext"
     | "onPreviewContext"

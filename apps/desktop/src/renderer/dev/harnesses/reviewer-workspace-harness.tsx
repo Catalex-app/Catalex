@@ -29,6 +29,7 @@ import {
   type AgentMergeSegment,
   type AgentWorkspaceDecision,
   type AgentWorkspaceMode,
+  type AgentWorkspacePreview,
   type AgentWorkspaceSession,
 } from "@/lib/agent-workspace";
 import {
@@ -222,7 +223,17 @@ export function ReviewerWorkspaceHarness() {
       enqueueStageDraft: async ({ mode, owner, stages = ["summary"] }) => {
         const invoke = harness.invoke;
         const projectRoot = activeRoundRoot();
-        const { reviewId, steps } = fixture.load();
+        const workflow = fixture.load();
+        const { reviewId, steps } = workflow;
+        const [scenario] = threeWayFixtures;
+        const conflict = stages.includes("summary") && query.has("conflict");
+        const chunks = stages.includes("summary") && query.has("chunks");
+        if (conflict || chunks) {
+          steps.find(({ id }) => id === "summary")!.text = conflict
+            ? scenario.current
+            : scenario.base;
+          fixture.replace(workflow);
+        }
         const firstLine = "This wording came from the agent draft.";
         const pending = new Map(
           stages.map((step) => {
@@ -233,9 +244,18 @@ export function ReviewerWorkspaceHarness() {
                 : owner
                   ? `${firstLine}\nThe evaluation cost is unclear.`
                   : firstLine;
+            if (step === "summary" && conflict) proposed = scenario.agent;
+            if (step === "summary" && chunks)
+              proposed = scenario.base
+                .replace("one clinic.", "three clinics.")
+                .replace("once per day.", "twice per day.")
+                .replace("Estimator: mean.", "Estimator: median.");
             if (proposed === original)
               proposed += "\nReport the time per document.";
-            return [reviewerStageFileName(step), { step, original, proposed }];
+            return [
+              reviewerStageFileName(step),
+              { step, original, proposed, revision: 1 },
+            ];
           }),
         );
         const chat = useAgentChatStore.getState();
@@ -255,9 +275,12 @@ export function ReviewerWorkspaceHarness() {
             .tabs.find((tab) => tab.id === id);
           chat.setActiveTab(chat.activeTabId);
         }
+        const waiting = query.has("waiting") && owner === "freeDiscussion";
         const session: AgentWorkspaceSession = {
           version: 2,
-          sessionId: "composition-stage-draft",
+          sessionId: waiting
+            ? "composition-waiting-draft"
+            : "composition-stage-draft",
           projectRoot,
           projectRole: "reviewer",
           tabId: ownerTab?.id ?? "composition-stage-chat",
@@ -266,40 +289,86 @@ export function ReviewerWorkspaceHarness() {
           status: "review",
           createdAt: 1,
           updatedAt: 1,
-          candidateRoot: `${projectRoot}/../agent-workspaces/fixture/candidate`,
+          candidateRoot: `${projectRoot}/../agent-workspaces/${waiting ? "waiting" : "fixture"}/candidate`,
           warnings: [],
         };
-        const preview = () => ({
-          session,
-          sourceRevision: "fixture-preview",
-          conflicts: [],
-          changes: Array.from(pending, ([path, { original, proposed }]) => ({
-            id: path,
-            filePath: path,
-            kind: "modified",
-            oldFilePath: path,
-            newFilePath: path,
-            oldContent: original,
-            newContent: proposed,
-            sourceAbsolutePath: `${projectRoot}/${path}`,
-            candidateAbsolutePath: `${session.candidateRoot}/${path}`,
-          })),
-          mergedContents: Object.fromEntries(
+        const summaryPath = reviewerStageFileName("summary");
+        const preview = (): AgentWorkspacePreview => {
+          const overlaps = conflict && pending.has(summaryPath);
+          const mergedContents = Object.fromEntries(
             Array.from(pending, ([path, { proposed }]) => [path, proposed]),
-          ),
-          currentContents: Object.fromEntries(
-            Array.from(pending, ([path, { original }]) => [path, original]),
-          ),
-        });
+          );
+          if (overlaps) delete mergedContents[summaryPath];
+          return {
+            session,
+            sourceRevision: "fixture-preview",
+            conflicts: overlaps
+              ? [
+                  {
+                    changeId: summaryPath,
+                    filePath: summaryPath,
+                    reason: "Overlapping edits",
+                  },
+                ]
+              : [],
+            conflictContents: overlaps
+              ? { [summaryPath]: scenario.segments as AgentMergeSegment[] }
+              : undefined,
+            changes: Array.from(
+              pending,
+              ([path, { original, proposed, revision }]) => ({
+                id: path,
+                filePath: path,
+                kind: "modified",
+                oldFilePath: path,
+                newFilePath: path,
+                oldContent:
+                  overlaps && path === summaryPath ? scenario.base : original,
+                newContent: proposed,
+                binary: false,
+                sourceChanged: overlaps && path === summaryPath,
+                proposalRevision: String(revision),
+                sourceAbsolutePath: `${projectRoot}/${path}`,
+                candidateAbsolutePath: `${session.candidateRoot}/${path}`,
+              }),
+            ),
+            mergedContents,
+            currentContents: Object.fromEntries(
+              Array.from(pending, ([path, { original }]) => [path, original]),
+            ),
+          };
+        };
         let open = true;
         let refinements = 0;
+        let failApply = query.has("applyError");
         harness.invoke = async (command, args, options) => {
           const workspaceArgs = args as
             | Partial<Pick<AgentWorkspaceSession, "projectRoot" | "sessionId">>
             | undefined;
           const sameRound = workspaceArgs?.projectRoot === projectRoot;
-          if (command === "list_agent_workspaces" && sameRound)
-            return open ? [session] : [];
+          if (command === "list_agent_workspaces" && sameRound) {
+            const earlier = waiting
+              ? ((await invoke(
+                  command,
+                  args,
+                  options,
+                )) as AgentWorkspaceSession[])
+              : [];
+            return open ? [...earlier, session] : earlier;
+          }
+          if (command === "plugin:fs|write_text_file" && open) {
+            const headers = options?.headers as { path?: string } | undefined;
+            const path = decodeURIComponent(headers?.path ?? "");
+            const name = path.slice(session.candidateRoot.length + 1);
+            const change = path.startsWith(`${session.candidateRoot}/`)
+              ? pending.get(name)
+              : undefined;
+            if (change) {
+              change.proposed = new TextDecoder().decode(args as Uint8Array);
+              change.revision++;
+              return;
+            }
+          }
           if (!open || workspaceArgs?.sessionId !== session.sessionId)
             return invoke(command, args, options);
           if (command === "preview_agent_workspace") return preview();
@@ -311,8 +380,10 @@ export function ReviewerWorkspaceHarness() {
               const change =
                 pending.get(reviewerStageFileName(owner)) ??
                 pending.values().next().value;
-              if (change)
+              if (change) {
+                change.revision++;
                 change.proposed = `${change.proposed.replace(/\nRefinement \d+: Report the time per document\.$/, "")}\nRefinement ${refinements}: Report the time per document.`;
+              }
             }
             return preview();
           }
@@ -321,16 +392,27 @@ export function ReviewerWorkspaceHarness() {
             return;
           }
           if (command === "apply_agent_workspace") {
+            if (failApply) {
+              failApply = false;
+              throw new Error("Fixture could not write the stage file.");
+            }
             const { decisions } = args as {
               decisions: AgentWorkspaceDecision[];
             };
             const updated = fixture.load();
             if (updated.reviewId !== reviewId) throw new Error("Wrong round");
             const changedPaths: string[] = [];
-            for (const { changeId, accept, content } of decisions) {
+            for (const {
+              changeId,
+              accept,
+              content,
+              resolvedConflict,
+            } of decisions) {
               const change = pending.get(changeId);
               if (!change) continue;
               if (accept) {
+                if (conflict && change.step === "summary" && !resolvedConflict)
+                  throw new Error("Expected a resolved conflict decision.");
                 updated.steps.find(({ id }) => id === change.step)!.text =
                   content ?? change.proposed;
                 changedPaths.push(changeId);
@@ -934,12 +1016,17 @@ export function ReviewerWorkspaceHarness() {
     };
   }, [demo, draftDemo, query]);
   useEffect(() => {
-    if (ready && draftDemo)
-      void window.__reviewerRoundHarness!.enqueueStageDraft({
-        ...draftDemo,
-        mode: "ask",
+    if (ready && draftDemo) {
+      const harness = window.__reviewerRoundHarness!;
+      void harness.enqueueStageDraft({ ...draftDemo, mode: "ask" }).then(() => {
+        if (query.has("waiting"))
+          return harness.enqueueStageDraft({
+            owner: "freeDiscussion",
+            mode: "ask",
+          });
       });
-  }, [ready, draftDemo]);
+    }
+  }, [ready, draftDemo, query]);
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
       <Toaster />

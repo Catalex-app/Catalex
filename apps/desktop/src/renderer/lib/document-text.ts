@@ -40,3 +40,11 @@ export function normalizeReviewText<
       : {}),
   };
 }
+
+export function proposalMergeText(segments: AgentMergeSegment[]): string {
+  return segments
+    .map((segment) =>
+      segment.kind === "resolved" ? segment.content : segment.agent,
+    )
+    .join("");
+}

@@ -441,6 +441,7 @@ function providerBadgeClasses(provider: ChatProvider): string {
 export interface AgentComposerContext extends ChatPromptLibrary {
   placeholder: string;
   liveContexts: ChatContextBadge[];
+  prepareContexts?: (contexts: ChatContextBadge[]) => ChatContextBadge[];
   onRemoveLiveContext: (context: ChatContextBadge) => void;
   onActivateContext: (context: ChatContextBadge) => void;
   onPreviewContext: (context?: ChatContextBadge) => void;
@@ -2313,9 +2314,11 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     }
 
     // Clear only once the store accepts or safely queues this prompt.
+    const contexts =
+      composerContext?.prepareContexts?.(pinnedContexts) ?? pinnedContexts;
     void sendPrompt(
       finalPrompt,
-      pinnedContexts.length ? pinnedContexts : undefined,
+      contexts.length ? contexts : undefined,
       false,
       () => {
         for (const live of composerContext?.liveContexts ?? []) {

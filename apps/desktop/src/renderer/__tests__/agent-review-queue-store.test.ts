@@ -1394,7 +1394,7 @@ describe("Reviewer stage drafts", () => {
   it.each([
     "accept",
     "reject",
-  ] as const)("can %s an overlap with the two-way stage proposal", async (decision) => {
+  ] as const)("can %s an overlap with the three-way stage proposal", async (decision) => {
     const change = { ...summary, sourceChanged: true };
     const preview = {
       ...stagePreview([change]),
@@ -1417,8 +1417,8 @@ describe("Reviewer stage drafts", () => {
         ],
       },
     };
-    const expectedText =
-      decision === "accept" ? "Agent wording" : "Reviewer wording";
+    const edited = "Reviewed wording";
+    const expectedText = decision === "accept" ? edited : "Reviewer wording";
     let source = "Reviewer wording";
     vi.mocked(invoke).mockImplementation(async (command, args) => {
       if (command === "preview_agent_workspace") return preview;
@@ -1445,7 +1445,7 @@ describe("Reviewer stage drafts", () => {
       },
     ]);
     await act(async () => {
-      await result.current!.settle("summary", decision);
+      await result.current!.settle("summary", decision, edited);
     });
     expect(source).toBe(expectedText);
     expect(invoke).toHaveBeenCalledWith(
@@ -1456,7 +1456,7 @@ describe("Reviewer stage drafts", () => {
           decision === "accept"
             ? {
                 accept: true,
-                content: change.newContent,
+                content: edited,
                 changeId: change.id,
                 proposalRevision: change.proposalRevision,
                 resolvedConflict: true,
@@ -1509,8 +1509,10 @@ describe("Reviewer stage drafts", () => {
             ],
           };
         }
-        if (command === "apply_agent_workspace")
+        if (command === "apply_agent_workspace") {
+          expect(flush.mock.calls.length).toBeGreaterThanOrEqual(2);
           return { applied: true, changedPaths: [summary.filePath] };
+        }
         if (command === "reviewer_workflow_load") return { revision: 2 };
       });
       await useAgentReviewQueueStore.getState().enqueue(draft);

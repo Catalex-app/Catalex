@@ -7,6 +7,7 @@ import { spellCheckExtension } from "@/lib/spelling/extension";
 import {
   normalizeDocumentText,
   normalizeReviewText,
+  proposalMergeText,
   encodeDocumentText,
 } from "@/lib/document-text";
 import {
@@ -14,6 +15,7 @@ import {
   chooseThreeWayVersion,
   getThreeWayRegions,
   getThreeWaySelections,
+  isThreeWayDeletion,
   type ThreeWayRegion,
 } from "./three-way-merge-extension";
 import type { AgentMergeSegment } from "@/lib/agent-workspace";
@@ -149,7 +151,6 @@ import {
   setSearchQuery as setSearchQueryEffect,
 } from "@codemirror/search";
 import {
-  unifiedMergeView,
   getChunks,
   getOriginalDoc,
   originalDocChangeEffect,
@@ -294,6 +295,13 @@ import {
   type InlineCommentsByFile,
 } from "./inline-comment-storage";
 import { useProjectComments } from "./use-project-comments";
+import {
+  createProposalControls,
+  createReviewMergeView,
+  focusReviewChunk,
+  getReviewChunkInfo,
+  getReviewRanges,
+} from "./proposal-review";
 
 const log = createLogger("merge-view");
 const GIT_STATS_REFRESH_EVENT = "catalex:git-stats-refresh";
@@ -320,24 +328,6 @@ interface GitConflictFileContent {
 interface GitCommandResult {
   success: boolean;
   message: string;
-}
-
-function getReviewRanges(
-  state: EditorState,
-): Array<{ fromB: number; toB: number }> {
-  const regions = getThreeWayRegions(state);
-  const chunks = getChunks(state)?.chunks ?? [];
-  return [
-    ...regions,
-    ...chunks.filter(
-      (chunk) =>
-        !regions.some(
-          (region) =>
-            (region.fromB < chunk.toB && region.toB > chunk.fromB) ||
-            (region.fromB === region.toB && region.fromB === chunk.fromB),
-        ),
-    ),
-  ].sort((a, b) => a.fromB - b.fromB);
 }
 
 interface EditorMergeChange extends ProposedChange {
@@ -1431,11 +1421,7 @@ export function LatexEditor({
       return change.conflictContents && !change.resolvedConflict
         ? {
             ...change,
-            newContent: change.conflictContents
-              .map((segment) =>
-                segment.kind === "resolved" ? segment.content : segment.agent,
-              )
-              .join(""),
+            newContent: proposalMergeText(change.conflictContents),
           }
         : change;
     };
@@ -1777,30 +1763,13 @@ export function LatexEditor({
     });
   };
 
-  const renderProposalControl = (
-    type: "accept" | "reject",
-    action: (event: MouseEvent) => void,
-  ) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.name = type;
-    button.textContent = type === "accept" ? "Accept" : "Reject";
-    button.onmousedown = (event) => {
-      if (useProposedChangesStore.getState().workspaceReview?.isApplying)
-        return;
-      const view = viewRef.current;
-      const widget = button.closest(".cm-deletedChunk");
-      if (!view || !widget) return;
-      const anchor = captureReviewViewport(view, view.posAtDOM(widget));
-      reviewViewportRef.current = anchor;
-      action(event);
-      const mapped = mapReviewViewport(anchor, view.state.doc.toString());
-      reviewViewportRef.current = mapped;
-      view.dispatch({ selection: { anchor: mapped.cursor } });
-      restoreReviewViewport(view, mapped);
-    };
-    return button;
-  };
+  const renderProposalControl = createProposalControls(
+    () => viewRef.current,
+    () => useProposedChangesStore.getState().workspaceReview?.isApplying,
+    (viewport) => {
+      reviewViewportRef.current = viewport;
+    },
+  );
 
   const useGitStartingFile = () => {
     const view = viewRef.current;
@@ -1835,15 +1804,11 @@ export function LatexEditor({
     change: EditorMergeChange,
   ) => {
     if (!change.conflictContents || change.source !== "proposal") return;
-    const selections = getThreeWaySelections(view.state);
-    const deleteFile =
-      view.state.doc.length === 0 &&
-      !!change.conflictMissingVersions?.some((version) =>
-        change.conflictContents!.every(
-          (segment, index) =>
-            segment.kind === "resolved" || selections[index] === version,
-        ),
-      );
+    const deleteFile = isThreeWayDeletion(
+      view.state,
+      change.conflictContents,
+      change.conflictMissingVersions,
+    );
     useProposedChangesStore
       .getState()
       .resolveConflict(change.id, view.state.doc.toString(), deleteFile);
@@ -2064,12 +2029,7 @@ export function LatexEditor({
       proposalNeedsCenterRef.current = false;
       mergeAutoCenterTokenRef.current += 1;
     }
-    const chunk = chunks[index];
-    view.dispatch({
-      selection: { anchor: chunk.fromB },
-      effects: EditorView.scrollIntoView(chunk.fromB, { y: "center" }),
-    });
-    view.focus();
+    focusReviewChunk(view, chunks[index]);
   };
 
   const centerFirstMergeChunkAfterLayout = useCallback(
@@ -2411,24 +2371,14 @@ export function LatexEditor({
         }
         const chunks = getChunks(update.state);
         if (chunks) {
-          const ranges = getReviewRanges(update.state);
-          const total = ranges.length;
-          // Track current chunk based on cursor position
-          const cursorPos = update.state.selection.main.head;
-          let current = 0;
-          for (let i = 0; i < ranges.length; i++) {
-            if (cursorPos >= ranges[i].fromB) current = i + 1;
-          }
-          setMergeChunkInfo({
-            total,
-            current: Math.min(Math.max(1, current), total),
-          });
+          const info = getReviewChunkInfo(update.state);
+          setMergeChunkInfo(info);
 
           // Auto-resolve when all chunks have been individually accepted/rejected
           // Note: acceptChunk doesn't change the main doc (only the original),
           // so we check total === 0 regardless of docChanged
           if (
-            total === 0 &&
+            info.total === 0 &&
             getThreeWayRegions(update.state).length === 0 &&
             !update.transactions.some((transaction) =>
               transaction.annotation(diskRefresh),
@@ -3555,23 +3505,17 @@ export function LatexEditor({
           effects: [
             mergeCompartmentRef.current.reconfigure([
               editorDiffExtensions,
-              unifiedMergeView({
-                original: resumeReview
+              createReviewMergeView(
+                resumeReview
                   ? savedReview.original
                   : activeMergeChange.oldContent,
-                highlightChanges: true,
-                gutter: true,
-                diffConfig:
-                  activeMergeChange.source === "proposal"
-                    ? { scanLimit: 10000 }
-                    : undefined,
-                mergeControls:
-                  activeMergeChange.source === "git-conflict"
-                    ? renderGitConflictControl
-                    : activeMergeChange.source === "proposal"
-                      ? renderProposalControl
-                      : true,
-              }),
+                activeMergeChange.source === "git-conflict"
+                  ? renderGitConflictControl
+                  : activeMergeChange.source === "proposal"
+                    ? renderProposalControl
+                    : true,
+                activeMergeChange.source === "proposal",
+              ),
               activeMergeChange.conflictContents &&
               !activeMergeChange.resolvedConflict
                 ? createThreeWayMergeExtension({
@@ -3675,21 +3619,15 @@ export function LatexEditor({
           effects: [
             mergeCompartmentRef.current.reconfigure([
               editorDiffExtensions,
-              unifiedMergeView({
-                original: activeMergeChange.oldContent,
-                highlightChanges: true,
-                gutter: true,
-                diffConfig:
-                  activeMergeChange.source === "proposal"
-                    ? { scanLimit: 10000 }
-                    : undefined,
-                mergeControls:
-                  activeMergeChange.source === "git-conflict"
-                    ? renderGitConflictControl
-                    : activeMergeChange.source === "proposal"
-                      ? renderProposalControl
-                      : true,
-              }),
+              createReviewMergeView(
+                activeMergeChange.oldContent,
+                activeMergeChange.source === "git-conflict"
+                  ? renderGitConflictControl
+                  : activeMergeChange.source === "proposal"
+                    ? renderProposalControl
+                    : true,
+                activeMergeChange.source === "proposal",
+              ),
               activeMergeChange.conflictContents &&
               !activeMergeChange.resolvedConflict
                 ? createThreeWayMergeExtension({

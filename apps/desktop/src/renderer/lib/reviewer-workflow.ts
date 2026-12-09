@@ -204,6 +204,8 @@ export interface ReviewStageProposalInput {
   settle: (
     step: ReviewStep,
     decision: "accept" | "reject",
+    content?: string,
+    deleteFile?: boolean,
   ) => void | Promise<void>;
 }
 

@@ -1,3 +1,4 @@
+import { proposalMergeText } from "@/lib/document-text";
 import {
   createContext,
   useCallback,
@@ -22,7 +23,10 @@ import {
 import { SHARED_SESSION_SAVED_EVENT } from "@/lib/workspace-events";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
-import { useProposedChangesStore } from "@/stores/proposed-changes-store";
+import {
+  useProposedChangesStore,
+  type ProposedChange,
+} from "@/stores/proposed-changes-store";
 import { workspaceProjectKey } from "@/lib/agent-workspace";
 import {
   loadReviewWorkflow,
@@ -66,7 +70,13 @@ const emptyDraft: StageDraft = {
 };
 
 type StageProposalInput = Omit<ReviewStageProposalInput, "proposals"> & {
-  proposals: readonly (ReviewStageProposal & { workspaceSessionId?: string })[];
+  proposals: readonly (ReviewStageProposal & {
+    workspaceSessionId?: string;
+    change?: ProposedChange;
+    sourceRevision?: string;
+  })[];
+  isApplying?: boolean;
+  settlementError?: string | null;
 };
 
 export const ReviewerStageProposalContext =
@@ -83,40 +93,48 @@ export function useReviewerStageProposalInput(
   const changes = useProposedChangesStore((state) =>
     key ? state.changesByProject[key] : undefined,
   );
+  const review = useProposedChangesStore((state) =>
+    state.activeProjectRoot === key ? state.workspaceReview : null,
+  );
   if (!reviewId || !key) return null;
-  const proposals = (changes ?? []).flatMap((change) => {
+  const visible = review?.isApplying ? review.originalChanges : (changes ?? []);
+  const proposals = visible.flatMap((change) => {
     const { workspaceSessionId } = change;
     return workspaceSessionId
       ? reviewerStageVersions(change).map((version) => ({
           ...version,
+          proposed: change.conflictContents
+            ? proposalMergeText(change.conflictContents)
+            : version.proposed,
           change,
           workspaceSessionId,
+          sourceRevision: review?.sourceRevision,
         }))
       : [];
   });
   return {
     reviewId,
     proposals,
-    settle: async (step, decision) => {
+    isApplying: review?.isApplying,
+    settlementError: review?.settlementError,
+    settle: async (step, decision, content, deleteFile) => {
       const change = proposals.find(
         (proposal) => proposal.step === step,
       )?.change;
       const store = useProposedChangesStore.getState();
+      const current = store.changes.find(({ id }) => id === change?.id);
       if (
         !change ||
+        !current ||
         store.activeProjectRoot !== key ||
         workspaceProjectKey(useDocumentStore.getState()) !== key ||
-        !store.changes.includes(change)
+        store.workspaceReview?.sourceRevision !== review?.sourceRevision ||
+        current.workspaceSessionId !== change.workspaceSessionId ||
+        current.proposalRevision !== change.proposalRevision
       )
         return;
       if (decision === "reject") return store.undoChange(change.id);
-      if (change.conflictContents)
-        store.resolveConflict(
-          change.id,
-          change.newContent,
-          change.workspaceChangeKind === "deleted",
-        );
-      await store.keepChange(change.id);
+      await store.keepChange(change.id, content, deleteFile);
     },
   };
 }
@@ -475,6 +493,8 @@ export function useReviewerWorkflow(
     workflow,
     draft,
     stageProposals: roundProposalInput?.proposals ?? [],
+    stageProposalApplying: roundProposalInput?.isApplying,
+    stageProposalError: roundProposalInput?.settlementError,
     settleStageProposal: (
       ...args: Parameters<ReviewStageProposalInput["settle"]>
     ) =>

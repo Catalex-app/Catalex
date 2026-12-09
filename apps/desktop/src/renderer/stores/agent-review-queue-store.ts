@@ -363,6 +363,25 @@ export const useAgentReviewQueueStore = create<{
               encodeDocumentText(file.content, file.diskContent ?? ""),
             );
           }
+          if (!documentEditor) {
+            for (const change of review.originalChanges) {
+              const content = change.reviewedContent;
+              if (content === undefined || change.binary) continue;
+              const candidate = entry.preview.changes.find(
+                ({ id }) => id === change.id,
+              );
+              if (content === candidate?.newContent) continue;
+              const path = reviewerStagePaths(change).find(
+                ({ path }) => path === change.filePath,
+              )?.path;
+              if (!path) continue;
+              assertCurrentDraft();
+              await writeTexFileContent(
+                `${entry.session.candidateRoot}/${path}`,
+                encodeDocumentText(content, candidate?.newContent ?? ""),
+              );
+            }
+          }
           const current = useDocumentStore.getState();
           if (
             !sameWorkspaceProject(current, doc) ||
@@ -386,6 +405,7 @@ export const useAgentReviewQueueStore = create<{
           // project with the inline decisions, before the agent resumes.
           const ownEdits = ownEditDecisions(fresh, entry.preview);
           const inlineDecisions = fresh.changes.flatMap((change) => {
+            if (!documentEditor) return [];
             const previous = review.originalChanges.find(
               (item) => item.filePath === change.filePath,
             );

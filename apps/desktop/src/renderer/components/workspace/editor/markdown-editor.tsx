@@ -46,8 +46,30 @@ import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useActionTarget } from "@/hooks/use-action-target";
 import { useAppActions } from "@/hooks/use-app-actions";
-import { unifiedMergeView } from "@codemirror/merge";
+import { cancelReviewViewport } from "./review-viewport";
 import { ProposedChangesPanel } from "@/components/agent-chat/proposed-changes-panel";
+import type { AgentMergeSegment } from "@/lib/agent-workspace";
+import {
+  captureEditorHistory,
+  createReviewedEditHistory,
+  retainEditorHistory,
+  reviewDecisionHistory,
+  type EditorHistorySnapshot,
+} from "./editor-history";
+import {
+  createProposalControls,
+  createReviewMergeView,
+  focusReviewChunk,
+  getReviewChunkInfo,
+  getReviewRanges,
+} from "./proposal-review";
+import {
+  chooseThreeWayVersion,
+  createThreeWayMergeExtension,
+  getThreeWaySelections,
+  isThreeWayDeletion,
+  type ThreeWayVersion,
+} from "./three-way-merge-extension";
 
 const noMinimapMarkers: never[] = [];
 const ignoreMinimapMarkers = () => {};
@@ -79,11 +101,17 @@ interface MarkdownEditorProps {
   review?: {
     id: string;
     filename: string;
+    revision?: string;
     original: string;
     proposed: string;
+    reviewedContent?: string;
+    segments?: AgentMergeSegment[];
+    missingVersions?: ThreeWayVersion[];
+    settlementError?: string | null;
     disabled?: boolean;
-    onAccept: () => void;
-    onReject: () => void;
+    onEdit?: (content: string) => void;
+    onAccept: (content: string, deleteFile: boolean) => Promise<unknown>;
+    onReject: () => Promise<unknown>;
   };
 }
 
@@ -118,6 +146,10 @@ export function MarkdownEditor({
   blurRef.current = onBlur;
   const editable = useRef(new Compartment());
   const merge = useRef(new Compartment());
+  const editorHistory = useRef(new Compartment());
+  const reviewHistory = useRef<EditorHistorySnapshot | null>(null);
+  const settling = useRef(false);
+  const [chunkInfo, setChunkInfo] = useState({ total: 0, current: 0 });
   const theme = useRef(new Compartment());
   const fontSize = useRef(new Compartment());
   const scrollMargins = useRef(new Compartment());
@@ -128,11 +160,13 @@ export function MarkdownEditor({
   const reviewRef = useRef(review);
   reviewRef.current = review;
   const [selection, setSelection] = useState("");
-  const statistics = useDocumentStatistics(value);
+  const statistics = useDocumentStatistics(
+    review?.reviewedContent ?? review?.proposed ?? value,
+  );
   const { resolvedTheme } = useTheme();
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
-  const editableText = !disabled && !review;
+  const editableText = !disabled && !review?.disabled;
   const find = useGuidedEditorSearch(
     view,
     editorState,
@@ -155,6 +189,46 @@ export function MarkdownEditor({
     searchActionTarget ? "active" : "inactive",
   );
 
+  const finishReview = (
+    view: EditorView,
+    decision: "agent" | "current" | "ancestor" | "complete",
+  ) => {
+    const pending = reviewRef.current;
+    if (!pending || pending.disabled || settling.current) return;
+    settling.current = true;
+    if (decision === "agent" || decision === "ancestor")
+      chooseThreeWayVersion(view, decision);
+    const content = view.state.doc.toString();
+    const choices = getThreeWaySelections(view.state);
+    const deleteFile = pending.segments
+      ? isThreeWayDeletion(
+          view.state,
+          pending.segments,
+          pending.missingVersions,
+        )
+      : false;
+    const accept =
+      decision !== "current" &&
+      (decision !== "complete" ||
+        content !== pending.original ||
+        Object.values(choices).includes("agent"));
+    view.focus();
+    void (
+      accept ? pending.onAccept(content, deleteFile) : pending.onReject()
+    ).finally(() => {
+      settling.current = false;
+    });
+  };
+
+  const navigateChunk = (direction: -1 | 1) => {
+    if (!view || !chunkInfo.total) return;
+    const { current, total } = chunkInfo;
+    focusReviewChunk(
+      view,
+      getReviewRanges(view.state)[(current - 1 + direction + total) % total],
+    );
+  };
+
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
@@ -165,21 +239,21 @@ export function MarkdownEditor({
     const extensions: Extension[] = [
       editorLineExtensions,
       extra.current.of(noExtraExtensions),
-      history(),
+      editorHistory.current.of(history()),
       keymap.of([
         {
           key: "Mod-y",
-          run: () => {
+          run: (view) => {
             if (!reviewRef.current) return false;
-            if (!reviewRef.current.disabled) reviewRef.current.onAccept();
+            finishReview(view, "agent");
             return true;
           },
         },
         {
           key: "Mod-n",
-          run: () => {
+          run: (view) => {
             if (!reviewRef.current) return false;
-            if (!reviewRef.current.disabled) reviewRef.current.onReject();
+            finishReview(view, "current");
             return true;
           },
         },
@@ -202,12 +276,33 @@ export function MarkdownEditor({
       editorSearchExtensions,
       searchHighlights.current.of([]),
       EditorView.updateListener.of((update) => {
-        if (
-          update.docChanged &&
-          !syncingValueRef.current &&
-          !reviewRef.current
-        ) {
-          onChangeRef.current?.(update.state.doc.toString());
+        const pending = reviewRef.current;
+        if (update.docChanged && !syncingValueRef.current) {
+          const content = update.state.doc.toString();
+          if (pending) pending.onEdit?.(content);
+          else onChangeRef.current?.(content);
+        }
+        if (pending && reviewHistory.current) {
+          const info = getReviewChunkInfo(update.state);
+          setChunkInfo(info);
+          if (
+            info.total === 0 &&
+            !syncingValueRef.current &&
+            (update.docChanged ||
+              update.transactions.some(
+                (tr) => tr.isUserEvent("accept") || tr.isUserEvent("revert"),
+              ))
+          ) {
+            const snapshot = reviewHistory.current;
+            queueMicrotask(() => {
+              if (
+                viewRef.current === update.view &&
+                reviewHistory.current === snapshot &&
+                !getReviewRanges(update.view.state).length
+              )
+                finishReview(update.view, "complete");
+            });
+          }
         }
         if (update.selectionSet || update.docChanged) {
           const { from, to, head } = update.state.selection.main;
@@ -224,8 +319,8 @@ export function MarkdownEditor({
         }
       }),
       editable.current.of([
-        EditorState.readOnly.of(disabled || !!reviewRef.current),
-        EditorView.editable.of(!disabled && !reviewRef.current),
+        EditorState.readOnly.of(!editableText),
+        EditorView.editable.of(editableText),
       ]),
       merge.current.of([]),
       EditorView.domEventHandlers({
@@ -244,7 +339,7 @@ export function MarkdownEditor({
     const view = new EditorView({
       parent: containerRef.current,
       state: EditorState.create({
-        doc: reviewRef.current?.proposed ?? value,
+        doc: value,
         extensions,
       }),
     });
@@ -253,6 +348,7 @@ export function MarkdownEditor({
     setEditorState(view.state);
 
     return () => {
+      cancelReviewViewport(view);
       view.destroy();
       viewRef.current = null;
       selectionChangeRef.current?.(null);
@@ -276,11 +372,11 @@ export function MarkdownEditor({
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: editable.current.reconfigure([
-        EditorState.readOnly.of(disabled || !!review),
-        EditorView.editable.of(!disabled && !review),
+        EditorState.readOnly.of(!editableText),
+        EditorView.editable.of(editableText),
       ]),
     });
-  }, [view, disabled, !!review]);
+  }, [view, editableText]);
 
   useEffect(() => {
     view?.dispatch({
@@ -316,32 +412,57 @@ export function MarkdownEditor({
   }, [view, overlayInset]);
 
   useEffect(() => {
-    if (!view) return;
+    if (!view || (!review && !reviewHistory.current)) return;
+    const snapshot = reviewHistory.current;
+    const content = review?.reviewedContent ?? review?.proposed ?? value;
     syncingValueRef.current = true;
+    if (review)
+      reviewHistory.current =
+        snapshot ?? captureEditorHistory(view.state, review.original);
+    else reviewHistory.current = null;
     view.dispatch({
       effects: merge.current.reconfigure(
         review
           ? [
               editorDiffExtensions,
-              unifiedMergeView({
-                original: review.original,
-                highlightChanges: true,
-                gutter: true,
-                mergeControls: false,
-                diffConfig: { scanLimit: 10000 },
-              }),
+              createReviewMergeView(
+                review.original,
+                createProposalControls(
+                  () => viewRef.current,
+                  () => reviewRef.current?.disabled || settling.current,
+                ),
+              ),
+              review.segments
+                ? createThreeWayMergeExtension({
+                    segments: review.segments,
+                    original: review.original,
+                    proposed: content,
+                    palette: "agent",
+                  })
+                : [],
+              reviewDecisionHistory,
+              EditorState.transactionFilter.of((tr) =>
+                tr.startState.readOnly && tr.isUserEvent("accept.threeWay")
+                  ? []
+                  : tr,
+              ),
             ]
           : [],
       ),
-      changes: {
-        from: 0,
-        to: view.state.doc.length,
-        insert: review?.proposed ?? value,
-      },
+      changes: { from: 0, to: view.state.doc.length, insert: content },
+      ...(review ? { selection: { anchor: 0 } } : {}),
       annotations: Transaction.addToHistory.of(false),
     });
+    view.dispatch({
+      effects: editorHistory.current.reconfigure(
+        review || !snapshot
+          ? retainEditorHistory(EditorState.create({ extensions: [history()] }))
+          : createReviewedEditHistory(view.state, snapshot, content),
+      ),
+    });
+    review?.onEdit?.(content);
     syncingValueRef.current = false;
-  }, [view, review?.id, review?.original, review?.proposed]);
+  }, [view, review?.id, review?.revision, review?.original, review?.proposed]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -378,18 +499,18 @@ export function MarkdownEditor({
         header={
           <MarkdownEditorHeader
             {...statistics}
-            actionsEnabled={!disabled && !review}
+            actionsEnabled={editableText}
             findAction={findAction.enabled ? findAction.run : undefined}
             findOpen={find.open}
             selectedWords={countMarkdownWords(selection)}
             selectedCharacters={countMarkdownCharacters(selection)}
             leadingContent={leadingContent}
             onInlineFormat={(format) => {
-              if (!disabled && !review && viewRef.current)
+              if (editableText && viewRef.current)
                 formatMarkdownInline(viewRef.current, format);
             }}
             onBlockFormat={(format) => {
-              if (!disabled && !review && viewRef.current)
+              if (editableText && viewRef.current)
                 formatMarkdownBlock(viewRef.current, format);
             }}
           />
@@ -408,10 +529,15 @@ export function MarkdownEditor({
                 workspaceSessionId: review.id,
                 workspaceChangeKind: "modified",
               }}
-              showChunkNavigation={false}
+              mergeChunkInfo={chunkInfo}
+              threeWay={!!review.segments}
+              onUseStarting={() => view && finishReview(view, "ancestor")}
+              onPreviousChunk={() => navigateChunk(-1)}
+              onNextChunk={() => navigateChunk(1)}
               disabled={review.disabled}
-              onKeep={review.onAccept}
-              onUndo={review.onReject}
+              onKeep={() => view && finishReview(view, "agent")}
+              onUndo={() => view && finishReview(view, "current")}
+              settlementError={review.settlementError}
             />
           ) : (
             infoBar

@@ -5595,8 +5595,11 @@ async function setupStageDraftDemo(page: Page, stages = "") {
   return view;
 }
 
-async function captureStageProposal(page: Page, name: string) {
-  const directory = process.env.CATALEX_485_3C_3A_FIX_ARTIFACTS;
+async function captureStageProposal(
+  page: Page,
+  name: string,
+  directory = process.env.CATALEX_485_3C_3A_FIX_ARTIFACTS,
+) {
   if (!directory) return;
   await expect(
     page.locator("canvas[data-pdf-rendered-scale]").first(),
@@ -5670,7 +5673,7 @@ test("Duet stage proposals take precedence over a visible nano bar", async ({
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "nano");
   await enqueueStageDraft(page, "ask");
   await expect(view.accept).toBeVisible();
-  await expect(view.editor).not.toBeEditable();
+  await expect(view.editor).toBeEditable();
   await expect(drawer).toHaveCount(0);
   await view.reject.click();
   await expect(view.accept).toHaveCount(0);
@@ -5713,7 +5716,7 @@ test("Duet stage proposals show a single waiting edit on the opened stage", asyn
   await expect(view.status).toHaveCount(0);
   await expect(view.accept).toBeVisible();
   await expect(view.reject).toBeVisible();
-  await expect(view.editor).not.toBeEditable();
+  await expect(view.editor).toBeEditable();
   await expect(page.locator(".cm-deletedChunk")).toContainText(
     "This paper presents a method",
   );
@@ -6272,4 +6275,220 @@ test("Duet live stage draft refreshes Summary after automatic apply", async ({
   await expect(view.waitingRows).toHaveCount(0);
   await expect(view.accept).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("automatic.png") });
+});
+
+const stageTextAndDecision = (page: Page) =>
+  page.evaluate(() => {
+    const { steps, events } = window.__reviewerHarness!.load();
+    return {
+      text: steps.find(({ id }) => id === "summary")!.text,
+      decision: events.findLast(
+        ({ kind, step }) =>
+          kind === "stageProposalSettled" && step === "summary",
+      )?.detail,
+    };
+  });
+
+const stageReviewControl = (page: Page, decision: "accept" | "reject") =>
+  page.locator(
+    `[data-review-card="editor"] .cm-deletedChunk button[name="${decision}"]`,
+  );
+
+test("Duet chunks navigate, undo, and settle a mixed decision with edited wording", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "summary&chunks");
+  const capture = (name: string) =>
+    captureStageProposal(page, name, process.env.CATALEX_485_PARITY_ARTIFACTS);
+  const nav = page.getByRole("group", { name: "Change navigation" });
+  const status = nav.getByRole("status");
+  const beforeState = await stageTextAndDecision(page);
+  const before = beforeState.text;
+  await expect(status).toHaveText("1/3");
+  await capture("chunks");
+  await nav.getByRole("button", { name: "Next change" }).click();
+  await expect(status).toHaveText("2/3");
+  await nav.getByRole("button", { name: "Previous change" }).click();
+  await expect(status).toHaveText("1/3");
+
+  await stageReviewControl(page, "accept").first().click();
+  await expect(status).toHaveText("1/2");
+  await view.editor.press("ControlOrMeta+z");
+  await expect(status).toHaveText("1/3");
+  await stageReviewControl(page, "accept").first().click();
+  await stageReviewControl(page, "reject").first().click();
+  await expect(status).toHaveText("1/1");
+
+  const editorLines = view.editor.locator(":scope > .cm-line");
+  const wording = "Estimator: bias-corrected median.";
+  const editOffset = (await editorLines.allTextContents())
+    .join("\n")
+    .indexOf("Estimator: median.");
+  expect(editOffset).toBeGreaterThan(0);
+  await selectReviewRange(
+    view.editor,
+    editOffset,
+    editOffset + "Estimator: median.".length,
+  );
+  await page.keyboard.insertText(wording);
+  await expect(editorLines).toContainText([wording]);
+  await view.editor.press("ControlOrMeta+z");
+  await expect(editorLines).toContainText(["Estimator: median."]);
+  await selectReviewRange(
+    view.editor,
+    editOffset,
+    editOffset + "Estimator: median.".length,
+  );
+  await page.keyboard.insertText(wording);
+  await capture("edited-proposal");
+  expect(await stageTextAndDecision(page)).toEqual(beforeState);
+
+  await stageReviewControl(page, "accept").first().click();
+  await expect(view.accept).toHaveCount(0);
+  const { text, decision } = await stageTextAndDecision(page);
+  expect(text).toContain("Sites: three clinics.");
+  expect(text).toContain("Calibration: once per day.");
+  expect(text).toContain(wording);
+  expect(decision).toMatchObject({
+    outcome: "accepted",
+    before,
+    proposed: expect.stringContaining("Estimator: median."),
+    after: text,
+  });
+  await view.editor.press("ControlOrMeta+z");
+  await expect
+    .poll(async () => (await stageTextAndDecision(page)).text)
+    .toBe(before);
+});
+
+test("Duet chunks settle as declined after every chunk is rejected", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "summary&chunks");
+  const before = (await stageTextAndDecision(page)).text;
+  const reject = stageReviewControl(page, "reject");
+  await expect(reject).toHaveCount(3);
+  for (const count of [3, 2, 1]) {
+    await expect(reject).toHaveCount(count);
+    await reject.first().click();
+  }
+  await expect(view.accept).toHaveCount(0);
+  expect(await stageTextAndDecision(page)).toMatchObject({
+    text: before,
+    decision: { outcome: "declined", before },
+  });
+});
+
+for (const accept of [true, false]) {
+  test(`Duet conflict ${accept ? "acceptance keeps non-overlapping typing" : "rejection keeps the current stage"}`, async ({
+    page,
+  }) => {
+    const view = await setupStageDraftDemo(page, "summary&conflict");
+    const capture = (name: string) =>
+      captureStageProposal(
+        page,
+        name,
+        process.env.CATALEX_485_PARITY_ARTIFACTS,
+      );
+    const conflict = page.locator("[data-three-way-ancestor]").first();
+    await expect(conflict).toContainText("Sample count: 10.");
+    const before = (await stageTextAndDecision(page)).text;
+    if (accept) {
+      await capture("conflict");
+      await conflict
+        .getByRole("button", { name: "Reject", exact: true })
+        .click();
+      await expect(view.editor).toContainText("Sample count: 20.");
+    }
+    await (accept ? view.accept : view.reject).click();
+    await expect(view.accept).toHaveCount(0);
+    const { text, decision } = await stageTextAndDecision(page);
+    if (!accept) {
+      expect(text).toBe(before);
+      expect(decision).toMatchObject({ outcome: "declined" });
+      return;
+    }
+    expect(text).toContain("Sample count: 20.");
+    expect(text).toContain("Estimator: median.");
+    expect(text).toContain("Sites: two clinics.");
+    expect(text).toContain("Calibration: twice per day.");
+    expect(text).toContain("Review: automated inspection.");
+    expect(decision).toMatchObject({
+      outcome: "accepted",
+      before,
+      after: text,
+    });
+    await capture("conflict-accepted");
+  });
+}
+
+test("Duet apply errors stay in the review bar and allow retry", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "summary&applyError");
+  const panel = page.locator("[data-proposed-changes-panel]");
+  const before = (await stageTextAndDecision(page)).text;
+  await view.accept.click();
+  await expect(panel.getByText("conflict — source unchanged")).toBeVisible();
+  expect((await stageTextAndDecision(page)).text).toBe(before);
+  await captureStageProposal(
+    page,
+    "apply-error",
+    process.env.CATALEX_485_PARITY_ARTIFACTS,
+  );
+  await view.accept.click();
+  await expect(panel).toHaveCount(0);
+  expect((await stageTextAndDecision(page)).text).toBe(
+    ownedSummaryProposal.join("\n"),
+  );
+});
+
+test("Duet waiting link opens the owning chat on its stage", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "summary&waiting");
+  await expect(view.accept).toBeVisible();
+  await view.row("Free Discussion").click();
+  await expect(view.title).toHaveText("Free Discussion");
+  const waiting = page.getByText("Waiting for review of", { exact: false });
+  await waiting.getByRole("button").click();
+  await expect(view.title).toHaveText("Summary");
+  await expect(stageComposer(page)).toBeVisible();
+  await expect(view.accept).toBeVisible();
+  await captureStageProposal(
+    page,
+    "waiting-link-moves",
+    process.env.CATALEX_485_PARITY_ARTIFACTS,
+  );
+});
+
+test("Duet refinement receives edited stage wording at the live selection coordinates", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "summary");
+  await expect(view.accept).toBeVisible();
+  const before = (await stageTextAndDecision(page)).text;
+  const edit = "Reviewer wording above the draft.";
+  await selectReviewRange(view.editor, 0, 0);
+  await page.keyboard.insertText(`${edit}\n`);
+  const lineStart = edit.length + 1 + ownedSummaryProposal[0].length + 1;
+  await selectReviewRange(view.editor, lineStart, lineStart + 19);
+  const badge = stageDrawer(page).getByRole("button", {
+    name: "Show selection @Summary:3:1-3:20",
+  });
+  await expect(badge).toBeVisible();
+  await stageComposer(page).fill("Refine the selected wording.");
+  await stageComposer(page).press("Enter");
+  const lines = view.editor.locator(":scope > .cm-line");
+  await expect(lines.last()).toHaveText(
+    "Refinement 1: Report the time per document.",
+  );
+  await expect(lines.first()).toHaveText(edit);
+  expect((await stageTextAndDecision(page)).text).toBe(before);
+  const [request] = await page.evaluate(() =>
+    window.__reviewerRoundHarness!.runtimeRequests(),
+  );
+  expect(request.prompt).toContain(
+    "Range: line 3, column 1 to line 3, column 20\nText:\nThe evaluation cost",
+  );
 });
