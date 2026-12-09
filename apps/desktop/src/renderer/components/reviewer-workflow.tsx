@@ -1422,7 +1422,7 @@ function ReviewerOutputs({
   const reviewGutter = useMemo(() => reviewSectionGutter(current), []);
   const [printing, setPrinting] = useState(false);
   if (!output || (kind !== "review" && kind !== "trace")) return null;
-  const printLabel = kind === "trace" ? "Print Trace" : "Print Full Review";
+  const printLabel = "Print Trace";
   const print = async () => {
     const root = document.documentElement;
     if (root.hasAttribute("data-review-output-print")) return;
@@ -1435,27 +1435,31 @@ function ReviewerOutputs({
       setPrinting(false);
     }
   };
-  const headerCommands = (
-    <div data-header-command className="flex shrink-0 items-center">
-      {exportButton}
-      <div aria-hidden="true" className={panelControlSeparatorClassName} />
-      <Hint content={printLabel}>
-        <div>
-          <Button
-            type="button"
-            size="header"
-            variant="ghost"
-            aria-label={printLabel}
-            disabled={printing || controller.saving || !!controller.acting}
-            onClick={() => fail(controller, print)}
-          >
-            <PrinterIcon className="size-3.5" />
-            <span data-header-label>Print</span>
-          </Button>
-        </div>
-      </Hint>
-    </div>
-  );
+  // Print is for the Trace only: Full Review is text for a form, which Export covers.
+  const headerCommands =
+    kind === "review" ? (
+      exportButton
+    ) : (
+      <div data-header-command className="flex shrink-0 items-center">
+        {exportButton}
+        <div aria-hidden="true" className={panelControlSeparatorClassName} />
+        <Hint content={printLabel}>
+          <div>
+            <Button
+              type="button"
+              size="header"
+              variant="ghost"
+              aria-label={printLabel}
+              disabled={printing || controller.saving || !!controller.acting}
+              onClick={() => fail(controller, print)}
+            >
+              <PrinterIcon className="size-3.5" />
+              <span data-header-label>Print</span>
+            </Button>
+          </div>
+        </Hint>
+      </div>
+    );
   if (kind === "trace")
     return (
       <ReviewerTrace
