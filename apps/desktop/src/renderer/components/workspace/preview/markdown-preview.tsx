@@ -428,6 +428,7 @@ function sourceRangeFromNode(
 }
 
 export function MarkdownPreview({
+  content,
   editorVisible = false,
   commentScope,
   markdownView,
@@ -440,6 +441,7 @@ export function MarkdownPreview({
   scrollSyncTarget = null,
   onScrollSyncToEditor,
 }: {
+  content?: string;
   editorVisible?: boolean;
   commentScope?: string | null;
   markdownView?: MarkdownView;
@@ -530,7 +532,10 @@ export function MarkdownPreview({
   const recordRecentTheme = useSettingsStore(
     (state) => state.recordRecentMarkdownTheme,
   );
-  const activeFileId = useDocumentStore((state) => state.activeFileId);
+  const standalone = content !== undefined;
+  const activeFileId = useDocumentStore((state) =>
+    standalone ? null : state.activeFileId,
+  );
   const projectRoot = useDocumentStore((state) => state.projectRoot);
   const mathEngine = useSettingsStore((state) =>
     state.getMarkdownMathEngineForFile(projectRoot, activeFileId),
@@ -661,7 +666,10 @@ export function MarkdownPreview({
   );
   const activeFile = files.find((file) => file.id === activeFileId);
   const markdownSource =
-    activeFile && isMarkdownFile(activeFile) ? (activeFile.content ?? "") : "";
+    content ??
+    (activeFile && isMarkdownFile(activeFile)
+      ? (activeFile.content ?? "")
+      : "");
   const search = usePreviewSearch(searchScope, activeFileId, {
     frameDocument,
     available: !editorVisible,
@@ -1004,7 +1012,7 @@ export function MarkdownPreview({
   const exportAction = useAppAction({
     id: "export-pdf",
     label: "Export PDF",
-    enabled: !!frameDocument && !isExportingPdf && !loadingMath,
+    enabled: !standalone && !!frameDocument && !isExportingPdf && !loadingMath,
     run: handleExportPdf,
     menu: { group: "File", section: 2, order: 1 },
   });
@@ -1217,9 +1225,10 @@ export function MarkdownPreview({
   // Keep the rendered nodes stable while search state changes, so DOM ranges
   // and the user's text selection stay attached to the document.
   const renderedMarkdown = useMemo(() => {
-    if (!activeFile || !isMarkdownFile(activeFile)) return null;
+    if (!standalone && (!activeFile || !isMarkdownFile(activeFile)))
+      return null;
     const resolveSource = (source: string | undefined) => {
-      if (!source) return source;
+      if (!source || !activeFile) return source;
       const resolved = resolveMarkdownProjectFile(source, activeFile, files);
       return resolved
         ? `${getAssetUrl(resolved.file.absolutePath)}${resolved.suffix}`
@@ -1290,10 +1299,12 @@ export function MarkdownPreview({
                 return <hr {...props} {...sourcePositionProps(node)} />;
               },
               a({ node: _node, href, children, ...props }) {
-                const resolved = href?.startsWith("#")
-                  ? { file: activeFile, suffix: href }
-                  : resolveMarkdownProjectFile(href, activeFile, files);
-                if (resolved) {
+                const resolved = !activeFile
+                  ? null
+                  : href?.startsWith("#")
+                    ? { file: activeFile, suffix: href }
+                    : resolveMarkdownProjectFile(href, activeFile, files);
+                if (activeFile && resolved) {
                   return (
                     <a
                       href={resolveSource(href)}
@@ -1399,7 +1410,7 @@ export function MarkdownPreview({
               },
             }}
           >
-            {activeFile.content ?? ""}
+            {markdownSource}
           </ReactMarkdown>,
           frameDocument.getElementById("write")!,
         )
@@ -1408,6 +1419,8 @@ export function MarkdownPreview({
     activeFile,
     files,
     frameDocument,
+    standalone,
+    markdownSource,
     lineStartOffsets,
     setActiveFile,
     openFileInBackground,
@@ -1479,7 +1492,7 @@ export function MarkdownPreview({
     return () => frameDocument.removeEventListener("scroll", clearPassedReturn);
   }, [activeFileId, frameDocument, linkNavigation, linkReturn]);
 
-  if (!activeFile || !isMarkdownFile(activeFile)) {
+  if (!standalone && (!activeFile || !isMarkdownFile(activeFile))) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
         Select a Markdown file to preview.
@@ -1502,7 +1515,9 @@ export function MarkdownPreview({
         findOpen={search.open}
         trailingContent={<div ref={setCommentToolbar} />}
         hasTrailingContent={commentToolbarVisible}
-        className={markdownView ? "@container gap-2" : undefined}
+        className={
+          standalone ? "hidden" : markdownView ? "@container gap-2" : undefined
+        }
         data-testid="markdown-preview-toolbar"
       >
         {markdownView && <MarkdownViewSwitch view={markdownView} />}
@@ -1751,7 +1766,9 @@ export function MarkdownPreview({
         <iframe
           ref={frameRef}
           data-panel-content-focus=""
-          title={`${activeFile.name} preview`}
+          title={
+            activeFile ? `${activeFile.name} preview` : "Review point preview"
+          }
           className="min-h-0 flex-1 border-0 bg-white dark:bg-[#0d1117]"
           sandbox="allow-popups allow-same-origin"
           srcDoc={FRAME_SOURCE}
@@ -1795,7 +1812,7 @@ export function MarkdownPreview({
             </Hint>
           </div>
         )}
-        {frameDocument && (
+        {frameDocument && activeFile && (
           <MarkdownComments
             key={activeFile.id}
             commentScope={commentScope}

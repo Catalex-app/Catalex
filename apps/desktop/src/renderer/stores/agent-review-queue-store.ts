@@ -12,6 +12,7 @@ import {
   flushWorkspaceState,
 } from "@/lib/workspace-state-storage";
 import { persist } from "zustand/middleware";
+import { toast } from "sonner";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
 import {
   workspaceProjectKey,
@@ -56,6 +57,7 @@ export interface ReviewQueueEntry {
   refinementRound?: number;
   projectChangePending?: boolean;
   interrupted?: boolean;
+  outsideStageNoticeShown?: boolean;
 }
 
 function previewDecisions(entry: ReviewQueueEntry) {
@@ -696,6 +698,26 @@ export const useAgentReviewQueueStore = create<{
                   (change) => reviewerStagePaths(change).length,
                 );
             const rejectOnly = !documentEditor && stageChanges.length === 0;
+            if (
+              !head.outsideStageNoticeShown &&
+              stageChanges.length < preview.changes.length
+            ) {
+              const dropped = preview.changes.filter(
+                (change) => !reviewerStagePaths(change).length,
+              );
+              const names = dropped
+                .slice(0, 3)
+                .map(({ filePath }) =>
+                  filePath.slice(filePath.lastIndexOf("/") + 1),
+                )
+                .join(", ");
+              const more =
+                dropped.length > 3 ? ` and ${dropped.length - 3} more` : "";
+              update({ outsideStageNoticeShown: true });
+              toast(
+                `Changes outside the review sections were not applied: ${names}${more}`,
+              );
+            }
             const conflicts = documentEditor
               ? preview.conflicts
               : preview.conflicts.filter((conflict) =>

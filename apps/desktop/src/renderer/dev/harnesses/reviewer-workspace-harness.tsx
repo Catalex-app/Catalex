@@ -54,6 +54,7 @@ declare global {
         mode: AgentWorkspaceMode;
         owner?: ReviewStep;
         stages?: readonly ReviewStep[];
+        outsideStageFiles?: readonly string[];
       }) => Promise<void>;
       failNextSwitch: () => void;
       setSwitchDelay: (ms: number) => void;
@@ -174,6 +175,11 @@ export function ReviewerWorkspaceHarness() {
         )
       : [];
     const workflow = fixture.load();
+    if (demo && query.has("stagePreview")) {
+      const summary = workflow.steps.find(({ id }) => id === "summary")!;
+      summary.text = `## Evaluation summary\n\n${summary.text}\n\n- **Strength:** multiple datasets\n- **Question:** cost per document`;
+      fixture.replace(workflow);
+    }
     let stageExternalChange = query.has("stageExternalChange");
     const { reviewerProjectId, reviewId } = workflow;
     if (draftDemo) {
@@ -187,8 +193,9 @@ export function ReviewerWorkspaceHarness() {
       useProposedChangesStore
         .getState()
         .clearWorkspaceReview(projectRoot, round.projectRole);
-      if (workflow.viewingStep !== "summary")
-        fixture.replace({ ...workflow, viewingStep: "summary" });
+      const viewingStep = query.has("draftChat") ? draftDemo.owner : "summary";
+      if (workflow.viewingStep !== viewingStep)
+        fixture.replace({ ...workflow, viewingStep });
     }
     const initialSessionsKey = sessionsKey(roundProjectRoot(reviewId));
     if (demo && !localStorage.getItem(initialSessionsKey))
@@ -221,7 +228,12 @@ export function ReviewerWorkspaceHarness() {
     const activeRoundRoot = () => roundProjectRoot(project.review.id);
     let gitStatusLoads = 0;
     window.__reviewerRoundHarness = {
-      enqueueStageDraft: async ({ mode, owner, stages = ["summary"] }) => {
+      enqueueStageDraft: async ({
+        mode,
+        owner,
+        stages = ["summary"],
+        outsideStageFiles = [],
+      }) => {
         const invoke = harness.invoke;
         const projectRoot = activeRoundRoot();
         const workflow = fixture.load();
@@ -236,7 +248,15 @@ export function ReviewerWorkspaceHarness() {
           fixture.replace(workflow);
         }
         const firstLine = "This wording came from the agent draft.";
-        const pending = new Map(
+        const pending = new Map<
+          string,
+          {
+            step?: ReviewStep;
+            original: string;
+            proposed: string;
+            revision: number;
+          }
+        >(
           stages.map((step) => {
             const original = steps.find(({ id }) => id === step)!.text;
             let proposed =
@@ -259,6 +279,12 @@ export function ReviewerWorkspaceHarness() {
             ];
           }),
         );
+        for (const path of outsideStageFiles)
+          pending.set(path, {
+            original: "",
+            proposed: "Outside the review.",
+            revision: 1,
+          });
         const chat = useAgentChatStore.getState();
         const preferredTab = owner && chat.reviewStageSelections[owner];
         const ownerTabs = chat.tabs.filter(
@@ -412,6 +438,8 @@ export function ReviewerWorkspaceHarness() {
               const change = pending.get(changeId);
               if (!change) continue;
               if (accept) {
+                if (!change.step)
+                  throw new Error("An off-stage change was accepted.");
                 if (conflict && change.step === "summary" && !resolvedConflict)
                   throw new Error("Expected a resolved conflict decision.");
                 updated.steps.find(({ id }) => id === change.step)!.text =
@@ -1026,13 +1054,18 @@ export function ReviewerWorkspaceHarness() {
   useEffect(() => {
     if (ready && draftDemo) {
       const harness = window.__reviewerRoundHarness!;
-      void harness.enqueueStageDraft({ ...draftDemo, mode: "ask" }).then(() => {
-        if (query.has("waiting"))
-          return harness.enqueueStageDraft({
-            owner: "freeDiscussion",
-            mode: "ask",
-          });
-      });
+      const outsideStageFiles = query.get("outsideStages")?.split(",");
+      void harness
+        .enqueueStageDraft({ ...draftDemo, mode: "ask", outsideStageFiles })
+        .then(() => {
+          if (query.has("draftChat"))
+            useAgentChatStore.getState().requestDrawerOpen();
+          if (query.has("waiting"))
+            return harness.enqueueStageDraft({
+              owner: "freeDiscussion",
+              mode: "ask",
+            });
+        });
     }
   }, [ready, draftDemo, query]);
   return (

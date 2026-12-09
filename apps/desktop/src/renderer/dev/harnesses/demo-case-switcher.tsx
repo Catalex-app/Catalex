@@ -10,6 +10,14 @@ const CASES: Array<[label: string, query: string]> = [
   ["Proposal: conflict (three-way)", "demo=all&draft=summary&conflict"],
   ["Proposal: apply fails once", "demo=all&draft=summary&applyError"],
   ["Stage save: file changed on disk", "demo=all&stageExternalChange"],
+  ["Stage Preview (click Preview)", "demo=all&stagePreview"],
+  ["Stage Preview hidden during review", "demo=all&draft=summary&stagePreview"],
+  ["Git: merge with a stage draft", "demo=all&git=conflict&draft=summary"],
+  [
+    "Draft: off-stage changes skipped",
+    "demo=all&draft=summary&outsideStages=notes.md,appendix.md,data.csv,results.txt",
+  ],
+  ["Chat: review draft link", "demo=all&draft=questions,summary&draftChat"],
   [
     "Proposal: three stages, one draft",
     "demo=all&draft=questions,summary,weakPoints",

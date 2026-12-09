@@ -50,6 +50,7 @@ import { useDocumentStore } from "@/stores/document-store";
 import {
   useProposedChangesStore,
   assertGitReviewFinished,
+  useHasGitFolderReview,
 } from "@/stores/proposed-changes-store";
 import {
   formatGitCommand,
@@ -64,8 +65,11 @@ const stashActions = [
   { value: "drop", label: "Drop stash", icon: Trash2Icon, destructive: true },
 ] as const;
 
-function runRemoteGitAction(command: string, args: Record<string, unknown>) {
-  assertGitReviewFinished();
+function runRemoteGitAction(
+  command: string,
+  args: Record<string, unknown> & { projectRoot: string },
+) {
+  assertGitReviewFinished(args.projectRoot);
   return invoke<GitCommandResult>(command, args);
 }
 
@@ -377,9 +381,7 @@ export const GitActionsControl = memo(function GitActionsControl({
   const isGitOperationRunning = useDocumentStore(
     (s) => s.isGitOperationRunning,
   );
-  const hasUnresolvedAiSuggestions = useProposedChangesStore(
-    (state) => state.changes.length > 0 || !!state.workspaceReview,
-  );
+  const hasUnresolvedAiSuggestions = useHasGitFolderReview(projectPath);
   const [status, setStatus] = useState<GitPanelStatus | null>(null);
   const [changedFiles, setChangedFiles] = useState<GitChangedFile[]>([]);
   const [lineStatsByPath, setLineStatsByPath] = useState<
@@ -1439,7 +1441,7 @@ export const GitActionsControl = memo(function GitActionsControl({
               }),
           );
         committed = true;
-        if (commitResult.message !== "Nothing to commit") {
+        if (author && commitResult.message !== "Nothing to commit") {
           useProposedChangesStore
             .getState()
             .resolveChangesForFiles(filesToCommit);

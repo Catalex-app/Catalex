@@ -302,7 +302,7 @@ export function ChatWorkspacePane({
         composerContext={composerContext}
       />
     ),
-    notice: <AgentDraftNotice />,
+    notice: <AgentDraftNotice onReviewStage={composerContext?.onReviewStage} />,
     foldedPromptToggle: promptsFolded ? (
       <PromptSuggestions promptLibrary={composerContext} />
     ) : undefined,

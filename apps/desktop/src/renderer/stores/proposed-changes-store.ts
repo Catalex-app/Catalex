@@ -1464,10 +1464,45 @@ export async function settleFileReview(id: string, accept: boolean) {
   if (next) (doc.openFileInSlot ?? doc.setActiveFile)(next.filePath);
 }
 
+function hasGitFolderReview(
+  state: ProposedChangesState,
+  gitKey: string | null,
+  activeProjectKey: string | null,
+  changesOnly = false,
+): boolean {
+  const changesKey = state.activeProjectRoot ?? activeProjectKey;
+  const review = state.workspaceReview;
+  return (
+    gitKey !== null &&
+    ((changesKey === gitKey && state.changes.length > 0) ||
+      (!changesOnly &&
+        review !== null &&
+        workspaceProjectKey(review.session) === gitKey))
+  );
+}
+
+export function useHasGitFolderReview(
+  projectRoot: string | null,
+  { changesOnly = false }: { changesOnly?: boolean } = {},
+) {
+  const projectRole = useDocumentStore((state) => state.projectRole);
+  const activeProjectKey = useDocumentStore(workspaceProjectKey);
+  const gitKey = getProposedChangesProjectKey(projectRoot, projectRole);
+  return useProposedChangesStore((state) =>
+    hasGitFolderReview(state, gitKey, activeProjectKey, changesOnly),
+  );
+}
+
 /** Recheck immediately before a Git mutation, including after async preparation. */
-export function assertGitReviewFinished(): void {
-  const review = useProposedChangesStore.getState();
-  if (review.changes.length > 0 || review.workspaceReview) {
+export function assertGitReviewFinished(projectRoot: string): void {
+  const project = useDocumentStore.getState();
+  if (
+    hasGitFolderReview(
+      useProposedChangesStore.getState(),
+      getProposedChangesProjectKey(projectRoot, project.projectRole),
+      workspaceProjectKey(project),
+    )
+  ) {
     throw new Error("Finish agent review to use Git actions.");
   }
 }

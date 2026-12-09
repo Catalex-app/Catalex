@@ -232,7 +232,9 @@ export function AgentChatDrawer(props: AgentChatDrawerProps) {
             revealHistory={props.composerTransferPhase !== "drawer_enter_prep"}
           />
         ),
-        notice: <AgentDraftNotice />,
+        notice: (
+          <AgentDraftNotice onReviewStage={composerContext?.onReviewStage} />
+        ),
         composer: ({ showMessages }) => [
           nanoMounted && composerContext && (
             <div

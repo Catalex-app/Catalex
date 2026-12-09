@@ -5,6 +5,7 @@ import {
 import { ChatPromptShelf } from "./chat-composer-input";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
+import type { ReviewStep } from "@/lib/reviewer-workflow";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import {
   type ChatPromptLibrary,
@@ -439,6 +440,7 @@ function providerBadgeClasses(provider: ChatProvider): string {
 }
 
 export interface AgentComposerContext extends ChatPromptLibrary {
+  onReviewStage?: (step: ReviewStep) => void;
   placeholder: string;
   liveContexts: ChatContextBadge[];
   prepareContexts?: (contexts: ChatContextBadge[]) => ChatContextBadge[];

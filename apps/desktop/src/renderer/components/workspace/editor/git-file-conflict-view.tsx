@@ -17,7 +17,7 @@ import {
   advanceAfterGitConflictResolution,
 } from "@/lib/git-conflicts";
 import { useDocumentStore } from "@/stores/document-store";
-import { useProposedChangesStore } from "@/stores/proposed-changes-store";
+import { useHasGitFolderReview } from "@/stores/proposed-changes-store";
 
 export function GitFileConflictView({
   projectRoot,
@@ -55,7 +55,9 @@ export function GitFileConflictView({
   } | null>(null);
   const resolving = pending?.key === conflictKey ? pending?.choice : null;
   const busy = useDocumentStore((s) => s.isGitOperationRunning);
-  const hasPendingReview = useProposedChangesStore((s) => s.changes.length > 0);
+  const hasPendingReview = useHasGitFolderReview(projectRoot, {
+    changesOnly: true,
+  });
   const disabled = !active || Boolean(pending || busy || hasPendingReview);
   const unsupported =
     file &&

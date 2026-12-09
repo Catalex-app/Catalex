@@ -9,6 +9,8 @@ import {
 } from "./editor-appearance";
 import { EditorMinimap, editorMinimapUpdateListener } from "./editor-minimap";
 import { EditorPanelContent, EditorTextHost } from "./editor-panel-content";
+import type { MarkdownView } from "./markdown-view-switch";
+import { MarkdownPreview } from "../preview/markdown-preview";
 import {
   createSelectionCaseAwareHighlights,
   editorSearchActions,
@@ -98,6 +100,7 @@ interface MarkdownEditorProps {
   onSave?: () => void;
   onBlur?: () => void;
   leadingContent?: ReactNode;
+  markdownView?: MarkdownView;
   infoBar?: ReactNode;
   placeholder?: string;
   overlayInset?: number;
@@ -133,6 +136,7 @@ export function MarkdownEditor({
   onSave,
   onBlur,
   leadingContent,
+  markdownView,
   infoBar,
   placeholder,
   overlayInset = 0,
@@ -175,7 +179,9 @@ export function MarkdownEditor({
   const { resolvedTheme } = useTheme();
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
-  const editableText = !disabled && !review?.disabled;
+  const availableMarkdownView = review ? undefined : markdownView;
+  const showPreview = !!availableMarkdownView?.preview;
+  const editableText = !showPreview && !disabled && !review?.disabled;
   const find = useGuidedEditorSearch(
     view,
     editorState,
@@ -191,8 +197,8 @@ export function MarkdownEditor({
   const [findAction] = useAppActions(
     editorSearchActions(
       find.openSearch,
-      !!view,
-      !!view,
+      !!view && !showPreview,
+      !!view && !showPreview,
       !!view && editableText,
     ),
     searchActionTarget ? "active" : "inactive",
@@ -535,10 +541,13 @@ export function MarkdownEditor({
             {...statistics}
             actionsEnabled={editableText}
             findAction={findAction.enabled ? findAction.run : undefined}
-            findOpen={find.open}
-            selectedWords={countMarkdownWords(selection)}
-            selectedCharacters={countMarkdownCharacters(selection)}
-            leadingContent={leadingContent}
+            findOpen={!showPreview && find.open}
+            selectedWords={showPreview ? 0 : countMarkdownWords(selection)}
+            selectedCharacters={
+              showPreview ? 0 : countMarkdownCharacters(selection)
+            }
+            leadingContent={showPreview ? false : leadingContent}
+            markdownView={availableMarkdownView}
             onInlineFormat={(format) => {
               if (editableText && viewRef.current)
                 formatMarkdownInline(viewRef.current, format);
@@ -578,14 +587,16 @@ export function MarkdownEditor({
           )
         }
         afterReview={
-          <ProblemsMotion kind="bar" open={find.open}>
+          <ProblemsMotion kind="bar" open={!showPreview && find.open}>
             {find.renderBar && <EditorSearchBar {...find.barProps} />}
           </ProblemsMotion>
         }
       >
         <EditorTextHost
           hostRef={containerRef}
+          hidden={showPreview}
           minimap={
+            !showPreview &&
             !hideMinimap &&
             view && (
               <div
@@ -605,6 +616,11 @@ export function MarkdownEditor({
             )
           }
         />
+        {showPreview && (
+          <div className="absolute inset-0" style={{ bottom: overlayInset }}>
+            <MarkdownPreview content={value} />
+          </div>
+        )}
       </EditorPanelContent>
     </div>
   );

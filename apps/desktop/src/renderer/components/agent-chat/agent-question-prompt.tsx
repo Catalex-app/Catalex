@@ -3,6 +3,11 @@ import {
   agentRuntimeProject,
 } from "@/lib/agent-runtime-project";
 import { workspaceProjectKey } from "@/lib/agent-workspace";
+import {
+  REVIEW_STEPS,
+  reviewerStagePaths,
+  type ReviewStep,
+} from "@/lib/reviewer-workflow";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import {
   getUnansweredQuestion,
@@ -323,7 +328,13 @@ export function AgentDraftStatus() {
   );
 }
 
-export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
+export function AgentDraftNotice({
+  compact = false,
+  onReviewStage,
+}: {
+  compact?: boolean;
+  onReviewStage?: (step: ReviewStep) => void;
+}) {
   const documentEditor = useDocumentStore(
     (state) => agentRuntimeProject(state).documentEditor,
   );
@@ -339,7 +350,7 @@ export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
     ),
   );
   const ownChanges =
-    documentEditor &&
+    (documentEditor || onReviewStage) &&
     review?.session.tabId === tabId &&
     workspaceProjectKey(review.session) === key &&
     (!entry || entry.phase === "review")
@@ -349,6 +360,14 @@ export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
       : [];
   if (!entry && !ownChanges.length) return null;
   const openReview = () => {
+    if (!documentEditor) {
+      const stages = ownChanges.flatMap(reviewerStagePaths);
+      const first = REVIEW_STEPS.find(({ id }) =>
+        stages.some(({ step }) => step === id),
+      );
+      if (first) onReviewStage?.(first.id);
+      return;
+    }
     const doc = useDocumentStore.getState();
     const first = ownChanges.find((change) =>
       doc.files.some((file) => file.relativePath === change.filePath),

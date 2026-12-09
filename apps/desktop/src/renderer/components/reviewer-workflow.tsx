@@ -526,8 +526,18 @@ export function ReviewerWorkflowPanel({
   const proposal = controller.stageProposals.find(
     ({ step: id }) => id === step?.id,
   );
+  const [previewStages, setPreviewStages] = useState<
+    Partial<Record<ReviewStep, boolean>>
+  >({});
   const externalChange =
     !proposal && draft.step === step?.id ? draft.externalChange : undefined;
+  const showStagePreview = !!(
+    step &&
+    isTextStep &&
+    !proposal &&
+    !externalChange &&
+    previewStages[step.id]
+  );
   const saveStage = externalChange
     ? undefined
     : () => fail(controller, controller.flush);
@@ -561,6 +571,7 @@ export function ReviewerWorkflowPanel({
       ])
     : undefined;
   const canSelectStageText =
+    !showStagePreview &&
     !externalChange &&
     (!proposal ||
       (drawerAvailable &&
@@ -674,7 +685,7 @@ export function ReviewerWorkflowPanel({
     drawerAvailable &&
     (!promptOnly || (nanoAvailable && nano.phase !== "hidden"));
   const drawerHidden = expansion?.expanded ?? false;
-  const composerContext =
+  const stageComposerContext =
     stage &&
     reviewerComposerContext(
       stage,
@@ -720,6 +731,11 @@ export function ReviewerWorkflowPanel({
           },
       hasText || !!proposal,
     );
+  const composerContext = stageComposerContext && {
+    ...stageComposerContext,
+    onReviewStage: (step: ReviewStep) =>
+      fail(controller, () => controller.navigate(step)),
+  };
   const drawerComposerContext =
     promptOnly && composerContext
       ? {
@@ -929,6 +945,16 @@ export function ReviewerWorkflowPanel({
         overlayInset={showDrawer && !drawerHidden ? drawerInset : 0}
         placeholder={step?.prompt}
         value={documentText}
+        markdownView={
+          step && {
+            preview: showStagePreview,
+            toggle: () =>
+              setPreviewStages((previous) => ({
+                ...previous,
+                [step.id]: !previous[step.id],
+              })),
+          }
+        }
         onSelectionChange={(range) =>
           setSelection(
             range && canSelectStageText && stage

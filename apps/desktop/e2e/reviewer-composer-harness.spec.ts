@@ -5585,10 +5585,10 @@ function stageProposalView(page: Page) {
   };
 }
 
-async function setupStageDraftDemo(page: Page, stages = "") {
+async function setupStageDraftDemo(page: Page, stages = "", query = "") {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(stageDraftDemo(stages));
+  await page.goto(`${stageDraftDemo(stages)}${query}`);
   await expect(page.locator("html")).toHaveClass(/light/);
   const view = stageProposalView(page);
   await expect(view.title).toHaveText("Summary");
@@ -6149,6 +6149,166 @@ async function pendingStageDrafts(page: Page) {
     })) as AgentWorkspaceSession[];
   });
 }
+
+test("Duet leaves Reviewer source Git unlocked while a stage draft waits", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "summary", "&git=external");
+  await expect(view.accept).toBeVisible();
+  await page.evaluate(() => window.__reviewerRoundHarness!.startGitOperation());
+  const duet = page.getByRole("tab", { name: "Duet" });
+  const abort = page.getByRole("button", { name: "Abort merge", exact: true });
+  const acceptVersion = page.getByRole("button", {
+    name: "Accept current",
+    exact: true,
+  });
+  await expect(duet).toBeDisabled();
+  await expect.poll(() => pendingStageDrafts(page)).toHaveLength(1);
+  await expect(abort).toBeEnabled();
+  await expect(acceptVersion).toBeEnabled();
+  await captureStageProposal(
+    page,
+    "git-unlocked",
+    process.env.CATALEX_485_PARITY_2_ARTIFACTS,
+  );
+  await acceptVersion.click();
+  await expect(
+    page.getByRole("group", { name: "Git conflict files" }).getByRole("status"),
+  ).toHaveAccessibleName(/of 2 unresolved Git files/);
+  page.once("dialog", (dialog) => dialog.accept());
+  await abort.click();
+  await expect(duet).toHaveAttribute("aria-selected", "true");
+  await expect(view.accept).toBeVisible();
+});
+
+test("Duet keeps each stage's Markdown view and restores Preview after a proposal", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(page, "", "&stagePreview");
+  const switcher = page.getByRole("group", { name: "Markdown view" });
+  const source = switcher.getByRole("button", { name: "Source" });
+  const preview = switcher.getByRole("button", { name: "Preview" });
+  const rendered = page.getByTestId("markdown-preview").frameLocator("iframe");
+  const heading = rendered.getByRole("heading", { name: "Evaluation summary" });
+  const badge = stageDrawer(page).getByRole("button", {
+    name: /Show selection @Summary/,
+  });
+  const words = page.getByTestId("markdown-word-count");
+  await expect(source).toHaveAttribute("aria-pressed", "true");
+  const total = await words.innerText();
+  await selectReviewRange(view.editor, 3, 13);
+  await expect(badge).toBeVisible();
+  await preview.click();
+  await expect(heading).toBeVisible();
+  await expect(view.editor).toBeHidden();
+  await expect(badge).toHaveCount(0);
+  await expect(words).toHaveText(total);
+  await expect(stageComposer(page)).toBeVisible();
+  const status = view.status.and(page.getByRole("button"));
+  await status.click();
+  await page.getByRole("menuitemradio", { name: "In progress" }).click();
+  await expect(status).toHaveText("In progress");
+  await captureStageProposal(
+    page,
+    "stage-preview",
+    process.env.CATALEX_485_PARITY_2_ARTIFACTS,
+  );
+
+  await view.row("Questions").click();
+  await expect(source).toHaveAttribute("aria-pressed", "true");
+  await view.row("Summary").click();
+  await expect(preview).toHaveAttribute("aria-pressed", "true");
+  await expect(heading).toBeVisible();
+  await enqueueStageDraft(page, "ask", "summary");
+  await expect(view.reject).toBeVisible();
+  await expect(view.editor).toBeVisible();
+  await expect(switcher).toHaveCount(0);
+  await captureStageProposal(
+    page,
+    "stage-preview-proposal",
+    process.env.CATALEX_485_PARITY_2_ARTIFACTS,
+  );
+  await view.reject.click();
+  await expect(heading).toBeVisible();
+  await expect(preview).toHaveAttribute("aria-pressed", "true");
+
+  await source.click();
+  await view.editor.fill("");
+  await preview.click();
+  await expect(rendered.locator("#write")).toBeAttached();
+  await expect(rendered.locator("#write")).toBeEmpty();
+  await expect(words).toHaveText("0 words");
+});
+
+test("Duet lists dropped files once, including when every file is dropped", async ({
+  page,
+}) => {
+  const view = await setupStageDraftDemo(
+    page,
+    "summary",
+    "&outsideStages=notes.md,appendix.md,data.csv,results.txt",
+  );
+  const toast = page.locator("[data-sonner-toast]");
+  await expect(toast).toHaveCount(1);
+  await expect(toast).toHaveText(
+    "Changes outside the review sections were not applied: notes.md, appendix.md, data.csv and 1 more",
+  );
+  await expect(view.waitingRows).toHaveCount(1);
+  await captureStageProposal(
+    page,
+    "toast",
+    process.env.CATALEX_485_PARITY_2_ARTIFACTS,
+  );
+  const drawer = stageDrawer(page);
+  await drawer.getByRole("button", { name: "Toggle drawer" }).click();
+  await expect(
+    drawer.getByRole("button", { name: "Review draft (1 change)" }),
+  ).toBeVisible();
+  await view.accept.click();
+  await expect(view.waitingRows).toHaveCount(0);
+
+  await page.goto(stageDraftDemo(""));
+  await expect(view.editor).toBeVisible();
+  await page.evaluate(() =>
+    window.__reviewerRoundHarness!.enqueueStageDraft({
+      mode: "ask",
+      stages: [],
+      outsideStageFiles: ["attachments/extra.md"],
+    }),
+  );
+  await expect(toast).toHaveCount(1);
+  await expect(toast).toHaveText(
+    "Changes outside the review sections were not applied: extra.md",
+  );
+  await expect(view.waitingRows).toHaveCount(0);
+});
+
+test("Duet chat review link counts stage changes and opens the first waiting stage", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(stageDraftDemo("questions,summary&draftChat"));
+  await expect(page.locator("html")).toHaveClass(/light/);
+  const view = stageProposalView(page);
+  await expect(view.title).toHaveText("Questions");
+  const link = stageDrawer(page).getByRole("button", {
+    name: "Review draft (2 changes)",
+    exact: true,
+  });
+  await expect(link).toBeVisible();
+  await captureStageProposal(
+    page,
+    "review-draft-line",
+    process.env.CATALEX_485_PARITY_2_ARTIFACTS,
+  );
+  await link.click();
+  await expect(view.title).toHaveText("Summary");
+  await expect(view.accept).toBeVisible();
+  await expect(view.navigator.getByRole("status")).toHaveAccessibleName(
+    "1 of 2 sections awaiting review",
+  );
+});
 
 test("Duet demo opens a chat-owned Summary draft for refinement and review", async ({
   page,

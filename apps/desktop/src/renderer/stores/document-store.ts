@@ -1898,7 +1898,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       "./proposed-changes-store"
     );
     const assertProject = () => {
-      assertGitReviewFinished();
+      assertGitReviewFinished(projectRoot);
       const state = get();
       if (
         state.projectRoot !== projectRoot ||
