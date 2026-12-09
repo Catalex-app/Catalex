@@ -4,7 +4,7 @@ test("Guided stage finds and replaces only its own document and restores focus",
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page.goto("/?debug=reviewer-workspace&demo=all&draft=weakPoints");
   const card = page.locator('[data-review-card="editor"]');
   const editor = card.getByRole("textbox", { name: "Review point" });
   const bar = card.getByTestId("editor-search-panel");
@@ -41,25 +41,30 @@ test("Guided stage finds and replaces only its own document and restores focus",
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("Outcome");
 
-  await page
+  const weakPoints = page
     .getByRole("navigation", { name: "Review steps" })
-    .getByRole("button", { name: /^Weak Points/ })
-    .click();
+    .getByRole("button", { name: /^Weak Points.*Proposal waiting$/ });
+  await weakPoints.click();
   const proposal = card.locator("[data-proposed-changes-panel]");
   await expect(proposal).toBeVisible();
   await expect(bar).toHaveCount(0);
   await editor.focus();
   await editor.press("ControlOrMeta+f");
   await expect(input).toBeFocused();
-  await input.fill("larger scales");
-  await expect(match).toHaveText("0/0");
   await input.fill("experimental scope");
+  await expect(match).toHaveText("0/0");
+  await input.fill("broad applicability");
   await expect(match).toHaveText("1/1");
-  await expect(bar.getByRole("button", { name: "Toggle Replace" })).toHaveCount(
-    0,
-  );
+  await expect(
+    bar.getByRole("button", { name: "Toggle Replace" }),
+  ).toBeEnabled();
   await input.press("ControlOrMeta+h");
-  await expect(bar.getByPlaceholder("Replace...")).toHaveCount(0);
+  await replacement.fill("generalizability");
+  await bar.getByRole("button", { name: "Replace", exact: true }).click();
+  await expect(editor).toContainText(
+    "too few datasets to establish generalizability.",
+  );
+  await expect(match).toHaveText("0/0");
   await expect(
     proposal.getByRole("button", { name: "Accept All" }),
   ).toBeEnabled();
