@@ -85,6 +85,7 @@ fn reviewer_prompt(provider: Provider) -> &'static str {
 Files: the current folder holds the papers under review and the reviewer's draft. Each PDF has a plain-text copy of its pages beside it (paper.pdf.txt, with [Page N] markers). The draft is one Markdown file per stage: summary.md, strong-points.md, weak-points.md, questions.md, feedback.md, other-comments.md.\n\
 Drafts: your edits go to a draft of this folder. The user reviews the draft in the app and accepts or rejects each change. Never assume a change was accepted.\n\
 Editing: the review is the reviewer's own work. Change a stage file only when the reviewer asks you for wording; otherwise answer in the chat. Change only the stage files, never the papers.\n\
+Give feedback on the draft in chat. Never attach comments to stage files.\n\
 Citations: {citations}\n\
 Web: you may search for published work by topic, title or author. Never put passages, results or ideas from the paper under review into a search, a web page or any outside service.\n\
 Questions: ask the user through ask_user{}.", provider.own_question_tool())
@@ -153,6 +154,7 @@ mod tests {
                 "Files: the current folder holds the papers under review and the reviewer's draft. Each PDF has a plain-text copy of its pages beside it (paper.pdf.txt, with [Page N] markers). The draft is one Markdown file per stage: summary.md, strong-points.md, weak-points.md, questions.md, feedback.md, other-comments.md.",
                 "Drafts: your edits go to a draft of this folder. The user reviews the draft in the app and accepts or rejects each change. Never assume a change was accepted.",
                 "Editing: the review is the reviewer's own work. Change a stage file only when the reviewer asks you for wording; otherwise answer in the chat. Change only the stage files, never the papers.",
+                "Give feedback on the draft in chat. Never attach comments to stage files.",
                 &format!("Citations: {citation}"),
                 "Web: you may search for published work by topic, title or author. Never put passages, results or ideas from the paper under review into a search, a web page or any outside service.",
                 question,

@@ -1146,7 +1146,6 @@ fn prepare_comments(dir: &Path, pending: &Settlement) -> Result<(), String> {
             &pending.comment_recovery_id, &pending.changed_paths,
             if pending.direction == SettlementDirection::Apply { &pending.comment_path_changes } else { &[] },
             &pending.comment_before,
-            pending.session.project_role == project_storage::ProjectRole::Reviewer,
         )?;
     }
     Ok(())
@@ -1155,10 +1154,7 @@ fn finish_comments(pending: &Settlement) -> Option<String> {
     let storage = pending.comment_storage.as_ref()?;
     let root = Path::new(&pending.session.project_root);
     crate::comments::recovery::recover(root, storage)
-        .and_then(|changes| match pending.session.project_role {
-            project_storage::ProjectRole::Author => crate::comments::recover_path_changes(root, storage),
-            project_storage::ProjectRole::Reviewer => Ok(changes),
-        })
+        .and_then(|_| crate::comments::recover_path_changes(root, storage))
         .err()
 }
 fn clear_settlement(dir: &Path) -> Result<(), String> {

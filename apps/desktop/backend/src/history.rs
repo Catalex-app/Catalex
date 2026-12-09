@@ -866,7 +866,7 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
     let storage = paths.comment_dir();
     let comments = if paths.shared_comments_dir.is_some() {
         // The round worktree cannot reconcile comments on source-folder files.
-        crate::comments::capture_shared_history(workdir, &storage)?
+        crate::comments::capture_shared_history(&storage)?
     } else {
         crate::comments::capture_reconciled_history(workdir, &storage)?
     };
@@ -7066,7 +7066,7 @@ mod tests {
         fs::rename(dir.path().join("old.tex"), dir.path().join("new.tex")).unwrap();
         crate::comments::recovery::defer(dir.path(), &storage, &paths.data_dir.join("finished-settlement"), "rename", &changed, &[crate::comments::CommentPathChange {
             old_path: "old.tex".into(), new_path: "new.tex".into(), folder: false,
-        }], &before, false).unwrap();
+        }], &before).unwrap();
         // Keep the original inode alive to ensure this is a distinct file.
         fs::rename(dir.path().join("new.tex"), paths.data_dir.join("external-original")).unwrap();
         fs::write(dir.path().join("new.tex"), "unrelated replacement").unwrap();

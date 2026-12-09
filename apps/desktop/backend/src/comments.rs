@@ -325,8 +325,7 @@ pub(crate) fn capture_history(storage: &Path) -> Result<HistoryComments, String>
     Ok(HistoryComments { version: 1, human: store::export(storage, false)?, agent: store::export(storage, true)?, path_changes })
 }
 
-pub(crate) fn capture_shared_history(round_root: &Path, storage: &Path) -> Result<HistoryComments, String> {
-    recovery::recover(round_root, storage)?;
+pub(crate) fn capture_shared_history(storage: &Path) -> Result<HistoryComments, String> {
     if storage.try_exists().map_err(|error| error.to_string())? {
         capture_history(storage)
     } else {
@@ -769,10 +768,31 @@ pub async fn update_project_comment(
     save_project_comment(window, project_root, patch, None).await
 }
 
+fn reject_reviewer_stage_comment(
+    service: &crate::host::ServiceContext,
+    root: &Path,
+    path: &str,
+) -> Result<(), String> {
+    if service.reviewer_round_dir().is_some_and(|round| {
+        root == crate::project_storage::reviewer_agent_project_path(round)
+    })
+        && crate::reviewer_workflow::is_stage_file(&path.to_ascii_lowercase())
+    {
+        return Err("invalid_comment: Duet stage files do not support comments".into());
+    }
+    Ok(())
+}
+
 fn validate_reviewer_patches(window: &WindowContext, root: &Path, patches: &[CommentPatch], source: bool) -> Result<(), String> {
-    let Some(patch) = patches.first().filter(|_| window.service.reviewer_chat_storage.is_some()) else {
+    let (Some(patch), Some((source_root, _, _))) = (patches.first(), &window.service.reviewer_chat_storage) else {
         return Ok(());
     };
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    reject_reviewer_stage_comment(&window.service, &root, &patch.file_path)?;
+    if root != *source_root {
+        // Storage rejects other roots. Only inspect documents in the registered source.
+        return Ok(());
+    }
     let path = relative_path(&patch.file_path)?;
     if crate::reviewer_pdf::relative_pdf(&patch.file_path).is_ok() {
         if source || patch.after.as_ref().is_some_and(|comment|
@@ -786,7 +806,7 @@ fn validate_reviewer_patches(window: &WindowContext, root: &Path, patches: &[Com
         {
             return Err("Reviewer text comments require text anchors without proposals".into());
         }
-        read_document(root, &path)?;
+        read_document(&root, &path)?;
     }
     Ok(())
 }
@@ -797,9 +817,9 @@ async fn save_project_comment(window: WindowContext, project_root: String, patch
         // Own the guard in the worker: cancelling its caller cannot release the
         // project while a durable write is still running.
         let _guard = guard;
+        validate_reviewer_patches(&window, Path::new(&project_root), std::slice::from_ref(&patch), source.is_some())?;
         let storage = comment_directory(&window.service, &project_root)?;
         let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-        validate_reviewer_patches(&window, &root, std::slice::from_ref(&patch), source.is_some())?;
         let first = window.service.reviewer_chat_storage.is_none() && first_comment(&root, &storage, &patch)?;
         let change = apply_patch_in_context(&root, &storage, &patch, false, source.as_deref(), window.service.reviewer_chat_storage.is_some())?;
         checkpoint_first_comment(&window, &project_root, &change.file_path, first, false);
@@ -989,9 +1009,9 @@ pub async fn update_project_comment_anchors(
     source: String,
 ) -> Result<Value, String> {
     let _guard = window.service.comments.lock_project(&project_root).await?;
+    validate_reviewer_patches(&window, Path::new(&project_root), &patches, true)?;
     let storage = comment_directory(&window.service, &project_root)?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-    validate_reviewer_patches(&window, &root, &patches, true)?;
     let result =
         tokio::task::spawn_blocking(move || { let _guard = _guard; apply_anchor_batch(&root, &storage, &patches, &source) })
             .await
@@ -1048,9 +1068,9 @@ pub async fn replay_project_comment(
     patch: CommentPatch,
 ) -> Result<CommentPatch, String> {
     let _guard = window.service.comments.lock_project(&project_root).await?;
+    validate_reviewer_patches(&window, Path::new(&project_root), std::slice::from_ref(&patch), false)?;
     let storage = comment_directory(&window.service, &project_root)?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
-    validate_reviewer_patches(&window, &root, std::slice::from_ref(&patch), false)?;
     let change = replay_patch(&root, &storage, patch)?;
     if let Err(error) = window.service.emit(
         "catalex-comments-changed",
@@ -1391,6 +1411,9 @@ pub async fn manage_agent_comment(
     let lock = crate::agent_workspace::project_apply_lock(source_root)?;
     let _project_guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let source = fs::canonicalize(source_root).map_err(|e| e.to_string())?;
+    if let Some(path) = args.get("filePath").and_then(Value::as_str) {
+        reject_reviewer_stage_comment(&window.service, &source, path)?;
+    }
     let storage = comment_directory(&window.service, source_root)?;
     // validate_comment_scope established that the draft sits inside its session.
     let session = Path::new(draft_root).parent();
@@ -1705,6 +1728,7 @@ pub async fn create_agent_comment(
         return Err("invalid_path: comment snapshots are app-managed metadata".into());
     }
     let source = fs::canonicalize(source_root).map_err(|e| e.to_string())?;
+    reject_reviewer_stage_comment(&window.service, &source, &input.file_path)?;
     let draft = fs::canonicalize(draft_root).map_err(|e| e.to_string())?;
     crate::agent_workspace::validate_comment_scope(
         &window.service,
@@ -1964,6 +1988,63 @@ mod tests {
 
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn reviewer_stage_comments_are_refused_by_every_write_entry_point() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("summary.md"), "Some passage here").unwrap();
+        let source_root = source.to_str().unwrap().to_owned();
+        let base = crate::host::ServiceState::with_storage(
+            temp.path().join("data"), temp.path().join("cache"), temp.path().join("resources"),
+        );
+        let context = crate::reviewer_project::reviewer_context(base.clone(), source_root.clone()).unwrap();
+        let stage_root = context.agent_project_root.to_str().unwrap().to_owned();
+        fs::write(context.agent_project_root.join("summary.md"), "Some passage here").unwrap();
+        let window = WindowContext { service: context.bind(&base, false), id: "reviewer".into() };
+        let session = {
+            let service = window.service.clone();
+            let stage_root = stage_root.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::agent_workspace::prepare_agent_workspace(
+                    service, stage_root, "tab".into(), None, "ask".into(), vec![],
+                ).unwrap()
+            }).await.unwrap()
+        };
+        let original = comment("note", false);
+        let new = CommentPatch {
+            file_path: "summary.md".into(),
+            id: original.id.clone(),
+            before: None,
+            after: Some(original.clone()),
+        };
+        let mut moved = original.clone();
+        moved.to += 1;
+        let anchor = CommentPatch { before: Some(original), after: Some(moved), ..new.clone() };
+        let text = "Some passage here".to_owned();
+        let draft = serde_json::to_value(session).unwrap();
+        let draft_root = draft["candidateRoot"].as_str().unwrap();
+        let origin = origin();
+        let cancelled = CancellationToken::new();
+        let choice = Mutex::new(None);
+        let denied = [
+            update_project_comment(window.clone(), stage_root.clone(), new.clone()).await.unwrap_err(),
+            update_project_comment_anchored(window.clone(), stage_root.clone(), new.clone(), text.clone()).await.unwrap_err(),
+            update_project_comment_anchors(window.clone(), stage_root.clone(), vec![anchor], text.clone()).await.unwrap_err(),
+            replay_project_comment(window.clone(), stage_root.clone(), new.clone()).await.unwrap_err(),
+            create_agent_comment(&window, &stage_root, draft_root, "tab", &origin,
+                json!({"filePath":"summary.md","passage":text,"text":"Agent note"}), &cancelled, &choice).await.unwrap_err(),
+            manage_agent_comment(&window, &stage_root, draft_root, "tab", "edit_comment",
+                json!({"filePath":"summary.md","id":"note","revision":"fixture","text":"Edited note"}), &cancelled).await.unwrap_err(),
+        ];
+        for error in denied {
+            assert_eq!(error, "invalid_comment: Duet stage files do not support comments");
+        }
+        let saved = update_project_comment(window, source_root, new).await.unwrap();
+        assert_eq!(saved.file_path, "summary.md");
+        assert!(saved.after.unwrap().anchor_revision.is_some());
+    }
 
     #[test]
     fn first_comment_counts_both_authors_and_ignores_edits_and_deletes() {

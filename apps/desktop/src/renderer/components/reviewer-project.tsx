@@ -875,21 +875,9 @@ export function ReviewerProjectScreen({
         savedView === "paper" || savedView === "review" ? savedView : "split",
       );
       activeReviewId.current = next.project.review.id;
-      const key = next.project.id;
-      const settings = useSettingsStore.getState();
-      let preferences = settings.getWorkspacePreferences(key);
-      if (!settings.workspacePreferencesByProject[key]) {
-        const legacyMode = localStorage.getItem(
-          `catalex-reviewer-workspace:${key}`,
-        );
-        if (legacyMode === "guided" || legacyMode === "freeform") {
-          preferences = {
-            ...preferences,
-            mode: legacyMode === "freeform" ? "artisan" : "duet",
-          };
-          settings.setWorkspacePreferences(key, preferences);
-        }
-      }
+      const preferences = useSettingsStore
+        .getState()
+        .getWorkspacePreferences(next.project.id);
       setContext(next);
       setWorkspaceMode(preferences.mode === "artisan" ? "freeform" : "guided");
       const saved = localStorage.getItem(

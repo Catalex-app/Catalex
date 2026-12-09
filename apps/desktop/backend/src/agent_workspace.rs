@@ -710,7 +710,6 @@ pub fn apply_agent_workspace(
     }
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
-    let comment_dir = storage.comment_dir();
     // Finish an interrupted settlement before checking its history marker.
     let previous = load_session(&session_dir)?;
     ensure_session_project(&previous, &project_root)?;
@@ -729,15 +728,10 @@ pub fn apply_agent_workspace(
     } else {
         None
     };
-    let comment_storage = if storage.shared_comments_dir.is_none()
-        || comment_dir.try_exists().map_err(|error| error.to_string())?
-    {
-        Some(comment_dir.as_path())
-    } else {
-        None
-    };
+    // Round proposals only edit stage files, which have no comments to remap.
+    let comment_storage = storage.shared_comments_dir.is_none().then(|| storage.comment_dir());
     let mut result = apply_workspace_with_role(
-        comment_storage,
+        comment_storage.as_deref(),
         &session_dir,
         &project_root,
         decisions,
@@ -2099,12 +2093,14 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn reviewer_round_acceptance_updates_shared_comments_and_history() {
+    fn reviewer_round_acceptance_preserves_shared_comments_and_history() {
         let temp = TempDir::new().unwrap();
         let source = temp.path().join("source");
         fs::create_dir(&source).unwrap();
-        fs::write(source.join("paper.pdf"), b"%PDF-1.7\nfixture").unwrap();
-        fs::write(source.join("notes.md"), "Notes.").unwrap();
+        let pdf = b"%PDF-1.7\nfixture";
+        let summary = "First line\nKeep this line.\n";
+        fs::write(source.join("paper.pdf"), pdf).unwrap();
+        fs::write(source.join("summary.md"), summary).unwrap();
         let base = crate::host::ServiceState::with_storage(
             temp.path().join("data"), temp.path().join("cache"), temp.path().join("resources"),
         );
@@ -2115,18 +2111,22 @@ mod tests {
         let app = context.bind(&base, false);
         let root = context.agent_project_root.to_str().unwrap().to_owned();
         let round = context.agent_project_root.parent().unwrap();
-        let summary = "First line\nKeep this line.\n";
         fs::write(context.agent_project_root.join("summary.md"), summary).unwrap();
         let storage = project_storage::project_comment_storage(&app, &source_root).unwrap();
         let anchor_revision = hex_digest(summary.as_bytes());
-        crate::comments::test_write(storage.join("agent.json"), serde_json::json!({
-            "version":1, "counter":1,
-            "files":{"summary.md":[{"id":"A-1","from":11,"to":25,"line":2,"text":"Keep","resolved":false,
-                "origin":{"provider":"codex","sessionId":"fixture"},"anchorRevision":anchor_revision}]},
+        crate::comments::test_write(storage.join("human.json"), serde_json::json!({
+            "version":1, "counter":2,
+            "files":{
+                "summary.md":[{"id":"H-1","from":11,"to":25,"line":2,"text":"Source note","resolved":false,
+                    "anchorRevision":anchor_revision}],
+                "paper.pdf":[{"id":"H-2","from":0,"to":0,"line":1,"text":"PDF note","resolved":false,
+                    "pdf":{"fingerprint":hex_digest(pdf),"text":"fixture","regions":[{"page":1,"x":15,"y":20,"width":45,"height":10}]}}]
+            },
             "sources":{(anchor_revision.clone()):summary}
         }).to_string()).unwrap();
-        crate::comments::refresh_revisions(&context.agent_project_root, &storage, &["summary.md".into()]).unwrap();
-        crate::comments::test_write(storage.join("human.json"), r#"{"version":1,"counter":1,"files":{"notes.md":[{"id":"H-1","from":0,"to":5,"line":1,"text":"Source notes","resolved":false}]}}"#).unwrap();
+        crate::comments::refresh_revisions(&context.project_root, &storage, &["summary.md".into(), "paper.pdf".into()]).unwrap();
+        let paths = BTreeSet::from(["summary.md".into(), "paper.pdf".into()]);
+        let before = crate::comments::stored_document_comments(&storage, &paths).unwrap();
         let session = prepare_agent_workspace(app.clone(), root.clone(), "tab".into(), None, "ask".into(), vec![]).unwrap();
         fs::write(Path::new(&session.candidate_root).join("summary.md"), format!("Opening.\n{summary}")).unwrap();
         fs::write(Path::new(&session.candidate_root).join("outside.md"), "Outside the review.").unwrap();
@@ -2144,16 +2144,18 @@ mod tests {
         assert!(applied.applied);
         assert!(waiting_review_stages(round).unwrap().is_empty());
         assert!(!round.join("comments").exists());
-        let comments = crate::comments::stored_document_comments(&storage, &BTreeSet::from(["summary.md".into(), "notes.md".into()])).unwrap();
-        let anchor = &comments["summary.md"][0];
-        assert_eq!((anchor.from, anchor.to, anchor.line), (20, 34, 3));
-        assert_eq!(comments["notes.md"][0].text, "Source notes");
+        let comments = crate::comments::stored_document_comments(&storage, &paths).unwrap();
+        assert_eq!(comments, before);
+        assert_eq!(comments["summary.md"][0].text, "Source note");
+        assert_eq!(comments["paper.pdf"][0].text, "PDF note");
         let repo = git2::Repository::open(round.join("history.git")).unwrap();
         let tree = repo.head().unwrap().peel_to_tree().unwrap();
         let entry = tree.get_path(Path::new(".catalex/comments.json")).unwrap();
         let snapshot = repo.find_blob(entry.id()).unwrap();
         let metadata: serde_json::Value = serde_json::from_slice(snapshot.content()).unwrap();
-        assert!(metadata["agent"].as_str().unwrap().contains("summary.md"));
+        let human: serde_json::Value = serde_json::from_str(metadata["human"].as_str().unwrap()).unwrap();
+        assert_eq!(human["files"]["summary.md"][0]["text"], "Source note");
+        assert_eq!(human["files"]["paper.pdf"][0]["text"], "PDF note");
     }
 
     #[test]
