@@ -80,8 +80,11 @@ export async function saveChatCheckpoint(
     const { messages = [], history, checkpointPatch, ...metadata } = input;
     let chunks: string[];
     let total: number;
-    if (history || checkpointPatch) {
-      const existing = previous?.tabs.find((item) => item.id === input.id);
+    const existing = previous?.tabs.find((item) => item.id === input.id);
+    // A patch from the first message carries the whole chat, so it can be
+    // saved even when the manifest has no entry for this chat yet.
+    const whole = !existing && !history && checkpointPatch?.start === 0;
+    if ((history || checkpointPatch) && !whole) {
       if (!existing) throw new Error("The unloaded chat has no saved history.");
       const stored = (await readJson(directory, existing.file)) as StoredTab;
       chunks = stored.chunks;

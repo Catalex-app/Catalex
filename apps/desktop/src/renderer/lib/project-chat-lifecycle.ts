@@ -128,6 +128,14 @@ async function writeProjectChats(chat: ChatState) {
       }),
     },
   });
+  // A chat left out of this save is gone from the saved manifest, so its next
+  // save must be whole, not a patch on history that no longer exists.
+  const saved = new Set(
+    snapshot.tabs.map((tab) => `${chat.chatProjectRoot}:${tab.id}`),
+  );
+  for (const key of previousMessages.keys())
+    if (key.startsWith(`${chat.chatProjectRoot}:`) && !saved.has(key))
+      previousMessages.delete(key);
   for (const tab of snapshot.tabs) {
     for (const message of tab.pendingReviewDecisions ?? []) {
       const total = await invoke<number>("desktop:chat:append-review", {
