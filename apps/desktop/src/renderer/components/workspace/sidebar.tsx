@@ -2959,7 +2959,7 @@ function FileTreeNode({
                 </SidebarRow>
                 <div
                   className={cn(
-                    "absolute top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100",
+                    "sidebar-overlay-action absolute top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover:opacity-100",
                     folderAddMenuOpen && "opacity-100",
                   )}
                   onClick={(event) => event.stopPropagation()}
@@ -2970,11 +2970,11 @@ function FileTreeNode({
                     open={folderAddMenuOpen}
                     onOpenChange={setFolderAddMenuOpen}
                   >
-                    <Hint content={`Add to ${node.name}`}>
+                    <Hint content={`Add to “${node.name}”`}>
                       <DropdownMenuTrigger asChild>
                         <SidebarSectionAction
                           icon={PlusIcon}
-                          aria-label={`Add to ${node.name}`}
+                          aria-label={`Add to “${node.name}”`}
                         />
                       </DropdownMenuTrigger>
                     </Hint>
