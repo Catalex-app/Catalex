@@ -1,5 +1,4 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fileURLToPath } from "node:url";
 
 async function editorSurface(scope: Locator, showMinimap = true) {
   const editor = scope.locator(".cm-editor");
@@ -197,7 +196,7 @@ for (const theme of ["modern", "classic"]) {
     test(`Guided and Author share the ${theme} ${appearance} editor surface`, async ({
       context,
       page,
-    }) => {
+    }, testInfo) => {
       test.setTimeout(90_000);
       await context.addInitScript(
         ({ theme, appearance }) => {
@@ -221,12 +220,7 @@ for (const theme of ["modern", "classic"]) {
       const capture = async (target: Page, name: string) => {
         await target.mouse.move(5, 5);
         await target.screenshot({
-          path: fileURLToPath(
-            new URL(
-              `../../../output/worker-reports/489/${theme}-${appearance}-${name}.png`,
-              import.meta.url,
-            ),
-          ),
+          path: testInfo.outputPath(`${name}.png`),
           animations: "disabled",
         });
       };
@@ -370,7 +364,11 @@ for (const theme of ["modern", "classic"]) {
       await openEditorFind(output, "evaluation");
       expect(await findBarMetrics(output)).toBeCloseTo(authorFindHeight, 2);
 
-      await step.getByRole("button", { name: /^Weak Points/ }).click();
+      await page.goto("/?debug=reviewer-workspace&demo=all&draft=summary");
+      await expectTheme(page);
+      await expect(page.locator("[data-review-stage-title]")).toHaveText(
+        "Summary",
+      );
       await expect(
         editorCard.getByRole("button", { name: "Accept All" }),
       ).toBeVisible();
@@ -379,21 +377,24 @@ for (const theme of ["modern", "classic"]) {
       ).toBeVisible();
       const diff = await editorSurface(editorCard, false);
       expect(await acceptanceRow(editorCard)).toEqual(authorRow);
-      await expect(formattingControl(editorCard)).toBeDisabled();
+      await expect(formattingControl(editorCard)).toBeEnabled();
       await expect(
         editorCard.getByRole("button", { name: "Mark done" }),
       ).toHaveCount(0);
-      await expect(page.locator("[data-review-stage-status]")).toHaveText(
-        "In progress",
-      );
-      await expect(diff.locator(".cm-content")).toHaveAttribute(
-        "contenteditable",
-        "false",
+      await expect(page.locator("[data-review-stage-status]")).toHaveCount(0);
+      await expect(
+        page
+          .getByRole("group", { name: "Review proposals" })
+          .getByRole("status"),
+      ).toHaveAccessibleName("1 of 1 sections awaiting review");
+      await expect(diff.locator(".cm-content")).toBeEditable();
+      await expect(diff.locator(".cm-content")).toContainText(
+        "The evaluation cost is unclear.",
       );
       await expect(diff.locator(".cm-changeGutter")).toHaveCSS("order", "-1");
       await expect(diff.locator(".cm-selectionLayer").first()).toBeAttached();
       await capture(page, "guided-diff");
-      const proposalFind = await openEditorFind(editorCard, "paper");
+      const proposalFind = await openEditorFind(editorCard, "evaluation");
       const proposalBar = editorCard.locator("[data-proposed-changes-panel]");
       expect(await findBarMetrics(editorCard, proposalBar)).toBeCloseTo(
         authorFindHeight,
@@ -401,7 +402,7 @@ for (const theme of ["modern", "classic"]) {
       );
       await expect(
         proposalFind.getByRole("button", { name: "Toggle Replace" }),
-      ).toHaveCount(0);
+      ).toBeEnabled();
 
       await page.getByRole("tab", { name: "Artisan", exact: true }).click();
       await page.locator('[data-sidebar-file-id="notes.md"]').click();

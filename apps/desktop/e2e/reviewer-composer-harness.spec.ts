@@ -4415,7 +4415,25 @@ for (const theme of ["light", "dark"]) {
     expect(await bottomGap()).toBe(narrowGap);
     const narrowMini = await card.boundingBox();
     await checkPlacement();
-    await selectDrawerSize(drawer, "Half");
+    await drawer
+      .getByRole("button", { name: "Toggle drawer" })
+      .locator("..")
+      .hover();
+    // A locator click retry can scroll the clipped editor card horizontally.
+    // Click the visible control without letting Playwright reposition it.
+    const halfPoint = await page.waitForFunction(() => {
+      const half = document.querySelector(
+        '[data-review-card="editor"] [data-chat-display="Expanded"]',
+      );
+      if (!half) return;
+      const { x, y, width, height } = half.getBoundingClientRect();
+      const point = { x: x + width / 2, y: y + height / 2 };
+      if (half.contains(document.elementFromPoint(point.x, point.y)))
+        return point;
+    });
+    const { x, y } = (await halfPoint.jsonValue())!;
+    await page.mouse.click(x, y);
+    await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
     await checkPlacement();
     expect(await card.boundingBox()).toEqual(narrowMini);
 
