@@ -2,6 +2,7 @@ import type { PdfFileSource } from "./mupdf/pdf-source";
 import { invoke } from "./desktop/core";
 import { getMupdfClient } from "./mupdf/mupdf-client";
 import { locatePdfCommentPassage } from "./mupdf/pdf-comment-passage";
+import { locatePdfQuote } from "./reviewer-evidence";
 import { useDocumentStore } from "@/stores/document-store";
 
 export interface AgentPdfRequest {
@@ -11,6 +12,7 @@ export interface AgentPdfRequest {
   fingerprint: string;
   pages: number[];
   passage?: string;
+  checkPassage?: string;
   targetWidth?: number;
 }
 
@@ -83,6 +85,9 @@ export async function readAgentPdf(request: AgentPdfRequest) {
     client = getMupdfClient();
     document = await client.openDocument(source);
     const pageCount = await client.countPages(document);
+    const quote = request.checkPassage;
+    const pageSizes =
+      quote === undefined ? undefined : await client.getAllPageSizes(document);
     const pages = [];
     const renderedPages = [];
     let anchor;
@@ -111,7 +116,16 @@ export async function readAgentPdf(request: AgentPdfRequest) {
         throw new Error(
           "page_too_large: extracted page text exceeds the tool limit",
         );
-      pages.push({ page, text });
+      const result: { page: number; text: string; passageFound?: boolean } = {
+        page,
+        text,
+      };
+      if (quote !== undefined) {
+        const size = pageSizes?.[page - 1];
+        result.passageFound =
+          size !== undefined && locatePdfQuote(data, size, quote) !== null;
+      }
+      pages.push(result);
       if (request.passage !== undefined) {
         anchor = {
           fingerprint: request.fingerprint,

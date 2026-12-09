@@ -116,10 +116,10 @@ export function locatePdfQuote(
   quote: string,
 ): ReviewRect[] | null {
   if (!(size.width > 0 && size.height > 0)) return null;
-  return (
+  const rects =
     matchPdfQuote(data, size, quote) ??
-    matchPdfQuote(data, size, quote, new Intl.Segmenter())
-  );
+    matchPdfQuote(data, size, quote, new Intl.Segmenter());
+  return rects && rects.length <= 2000 ? rects : null;
 }
 
 function matchPdfQuote(
@@ -285,7 +285,7 @@ export async function locateReviewEvidence(
     if (!size) continue;
     const data = await client.getPageText(docId, page - 1);
     const rects = locatePdfQuote(data, size, reference.quote);
-    if (!rects || rects.length > 2000) continue;
+    if (!rects) continue;
     return {
       fingerprint,
       text: reference.quote,

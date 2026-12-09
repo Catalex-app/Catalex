@@ -34,10 +34,12 @@ pub struct PdfReply {
     error: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PdfPage {
     page: usize,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passage_found: Option<bool>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +55,7 @@ struct PdfPages {
 }
 
 enum Inspection<'a> {
-    Text,
+    Text(Option<&'a str>),
     Anchor(&'a str),
     Images,
 }
@@ -155,7 +157,8 @@ async fn inspect(
     };
     let mut request = json!({"requestId":id,"projectRoot":source_root,"path":source.join(relative_path(file)?),"fingerprint":current,"pages":pages});
     match inspection {
-        Inspection::Text => {}
+        Inspection::Text(Some(passage)) => request["checkPassage"] = json!(passage),
+        Inspection::Text(None) => {}
         Inspection::Anchor(passage) => request["passage"] = json!(passage),
         Inspection::Images => request["targetWidth"] = json!(RENDER_TARGET_WIDTH),
     }
@@ -180,6 +183,7 @@ async fn inspect(
     {
         return Err("changed_pdf: PDF changed while it was being read".into());
     }
+    let checking_passage = matches!(inspection, Inspection::Text(Some(_)));
     if reply.fingerprint.as_deref() != Some(&current)
         || reply
             .page_count
@@ -187,7 +191,9 @@ async fn inspect(
         || (!matches!(inspection, Inspection::Images)
             && (reply.pages.len() != pages.len()
                 || reply.pages.iter().zip(pages).any(|(p, requested)| {
-                    p.page != *requested || p.text.len() > 80_000
+                    p.page != *requested
+                        || p.text.len() > 80_000
+                        || p.passage_found.is_some() != checking_passage
                 })))
     {
         return Err("invalid_pdf_reply: document or page identity mismatch".into());
@@ -211,19 +217,13 @@ fn take_passage(arguments: &mut Value) -> Result<Option<String>, String> {
     Ok(passage)
 }
 
-fn read_result(input: PdfPages, reply: PdfReply, passage: Option<&str>) -> Value {
-    let mut result = json!({
+fn read_result(input: PdfPages, reply: PdfReply) -> Value {
+    json!({
         "filePath":input.file_path,
         "fingerprint":reply.fingerprint,
         "pageCount":reply.page_count,
         "pages":reply.pages,
-    });
-    if let Some(passage) = passage {
-        for (index, page) in reply.pages.iter().enumerate() {
-            result["pages"][index]["passageFound"] = json!(page.text.contains(passage));
-        }
-    }
-    result
+    })
 }
 
 async fn read(mut call: crate::workspace_mcp::ToolCall) -> Result<Value, String> {
@@ -243,12 +243,12 @@ async fn read(mut call: crate::workspace_mcp::ToolCall) -> Result<Value, String>
         &call.tab_id,
         &input.file_path,
         &input.pages,
-        Inspection::Text,
+        Inspection::Text(passage.as_deref()),
         None,
         &call.scope.cancelled,
     )
     .await?;
-    Ok(read_result(input, reply, passage.as_deref()))
+    Ok(read_result(input, reply))
 }
 
 async fn view(call: crate::workspace_mcp::ToolCall) -> Result<VerificationToolResult, String> {
@@ -418,7 +418,7 @@ fn reviewer_read_pdf_input() -> Value {
     let mut input = pdf_page_input();
     input["properties"]["passage"] = json!({
         "type": "string",
-        "description": "Exact text to check. Adds passageFound to each returned page."
+        "description": "Passage to check with the viewer. Adds passageFound per page."
     });
     input
 }
@@ -468,21 +468,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reviewer_read_pdf_checks_literal_passages_in_each_page() {
-        let mut arguments = json!({"filePath":"paper.pdf","pages":[1,2],"passage":"Exact text."});
-        let passage = take_passage(&mut arguments).unwrap();
-        let input = serde_json::from_value(arguments).unwrap();
+    fn reviewer_read_pdf_passes_through_viewer_matches() {
+        let input = serde_json::from_value(json!({"filePath":"paper.pdf","pages":[1,2]})).unwrap();
+        let pages = json!([
+            {"page": 1, "text": "A wrapped\npassage.", "passageFound": true},
+            {"page": 2, "text": "Different text.", "passageFound": false}
+        ]);
         let reply = serde_json::from_value(json!({
             "fingerprint": "example",
             "pageCount": 2,
-            "pages": [
-                {"page": 1, "text": "Here is the Exact text."},
-                {"page": 2, "text": "Here is the exact text."}
-            ]
-        })).unwrap();
-        let result = read_result(input, reply, passage.as_deref());
-        assert_eq!(result["pages"][0]["passageFound"], true);
-        assert_eq!(result["pages"][1]["passageFound"], false);
-        assert_eq!(result["pages"][1]["text"], "Here is the exact text.");
+            "pages": pages
+        }))
+        .unwrap();
+        assert_eq!(read_result(input, reply)["pages"], pages);
+    }
+
+    #[test]
+    fn read_pdf_without_passage_keeps_plain_pages() {
+        let input = serde_json::from_value(json!({"filePath":"paper.pdf","pages":[1]})).unwrap();
+        let pages = json!([{"page": 1, "text": "A wrapped\npassage."}]);
+        let reply = serde_json::from_value(json!({
+            "fingerprint": "example",
+            "pageCount": 1,
+            "pages": pages
+        }))
+        .unwrap();
+        assert_eq!(read_result(input, reply)["pages"], pages);
     }
 }
