@@ -36,12 +36,59 @@ function finish(text) {
   });
 }
 
+function editStage(marker, { approvalPolicy, cwd, sandboxPolicy }) {
+  // The app-server process stays in the round project. Each turn supplies the
+  // disposable candidate as its cwd, including resumed turns.
+  const draft = fs.realpathSync(cwd);
+  const workspaces = path.join(path.dirname(process.cwd()), "agent-workspaces");
+  if (
+    approvalPolicy !== "on-request" ||
+    !sandboxPolicy.writableRoots.includes(cwd) ||
+    !/^[\da-f-]{36}\/candidate$/i.test(path.relative(workspaces, draft))
+  ) {
+    throw new Error(
+      "Fixture edits require the Reviewer candidate and on-request policy",
+    );
+  }
+  if (marker === "QUESTIONS") {
+    fs.writeFileSync(
+      path.join(draft, "questions.md"),
+      "How sensitive is the estimator to missing observations?",
+    );
+  } else {
+    const file = path.join(draft, "summary.md");
+    let text = fs.readFileSync(file, "utf8");
+    const withOutsideFile = marker === "OUTSIDE";
+    for (const [label, wording, alternate] of [
+      ["Sites", "three clinics.", "four clinics."],
+      ["Calibration", "twice per day.", "after each run."],
+      ["Estimator", "median.", "weighted median."],
+    ]) {
+      const line = new RegExp(`^${label}: .*$`, "m");
+      if (!line.test(text)) throw new Error(`Missing Summary line: ${label}`);
+      const proposed = `${label}: ${wording}`;
+      text = text.replace(line, (current) =>
+        withOutsideFile || current === proposed
+          ? `${label}: ${alternate}`
+          : proposed,
+      );
+    }
+    fs.writeFileSync(file, text);
+    if (withOutsideFile)
+      fs.writeFileSync(path.join(draft, "notes.md"), "Outside the review.");
+  }
+  finish(`Prepared the ${marker.toLowerCase()} smoke draft.`);
+}
+
 function review(params) {
   if (params.sandboxPolicy.type !== "workspaceWrite")
     throw new Error("Reviewer turn lacks the shared workspace policy");
   if (params.model === "default")
     throw new Error("Model picker placeholder reached provider");
   const prompt = params.input[0].text;
+  const marker = [
+    ...prompt.matchAll(/\bSMOKE_EDIT_(SUMMARY|OUTSIDE|QUESTIONS)\b/g),
+  ].at(-1)?.[1];
   if (/UNSENT PRIVATE DRAFT|AUTHOR-ONLY-PROMPT/.test(prompt))
     throw new Error(
       "Private draft or Author instructions reached the provider",
@@ -60,6 +107,7 @@ function review(params) {
       "Weak Points",
       "Questions",
       "Feedback",
+      ...(marker === "QUESTIONS" ? ["Free Discussion"] : []),
     ].find((label) => prompt.includes(`[${label}]`));
     if (!stage)
       throw new Error("The first Reviewer turn is missing stage guidance");
@@ -75,9 +123,14 @@ function review(params) {
       reasoningEffort: params.effort,
       serviceTier: params.serviceTierForTurn,
       cancel,
+      marker,
     })}\n`,
   );
   if (cancel) return;
+  if (marker) {
+    editStage(marker, params);
+    return;
+  }
   const rewrite = prompt.includes("Suggest improved wording for this point.");
   if (rewrite) {
     finish(
