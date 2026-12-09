@@ -1,3 +1,4 @@
+import { fitClientWidth } from "@/lib/fit-width";
 import { locateReviewEvidence } from "@/lib/reviewer-evidence";
 import type { ReviewerReferenceRequest } from "@/lib/reviewer-references";
 import { useActionTarget } from "@/hooks/use-action-target";
@@ -464,7 +465,7 @@ export function PdfPreview({
             viewport.clientWidth +
             minimapInset,
         );
-      const width = viewport.clientWidth - minimapInset;
+      const width = fitClientWidth(viewport) - minimapInset;
       const height = viewport.clientHeight;
       const update = () =>
         setContainerSize((previous) =>
@@ -1921,7 +1922,7 @@ export function PdfPreview({
     setScale(
       fittedScale(
         viewport
-          ? viewport.clientWidth -
+          ? fitClientWidth(viewport) -
               (Number.parseFloat(
                 getComputedStyle(viewport).getPropertyValue(
                   "--pdf-minimap-inset",
