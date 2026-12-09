@@ -338,11 +338,17 @@ for (const theme of ["modern", "classic"]) {
         name: "Show reference 2",
         exact: true,
       });
+      await expect(unlocated).toBeVisible();
       await unlocated.click();
       await expect(viewed).toContainText("paper.pdf");
       await expect(
         page.locator('[data-page-number="1"]').first(),
       ).toBeInViewport();
+      await expect(
+        page.getByText("Could not find this passage on page 1.", {
+          exact: true,
+        }),
+      ).toBeVisible();
       await expect(temporary).toHaveCount(0);
       expect(await commentCount()).toBe(savedCount);
     });

@@ -851,13 +851,16 @@ export function ReviewerWorkspaceHarness() {
           const repeatedReferences = query.has("repeatedReference")
             ? ` The supplement also leaves the abstract as a placeholder. <ref file="supplement.pdf" page="1">Your abstract here.</ref> The main paper still needs an abstract. ${reference}`
             : "";
+          const unlocatedReference = query.has("unlocatedSource")
+            ? ' <ref file="paper.pdf" page="1">A passage without matching glyphs.</ref>'
+            : "";
           const response =
             reviewStage === "freeDiscussion"
               ? "The paper compares the method across several datasets."
               : "The point is clear. Consider making the reasoning more specific.";
           await emit("codex-final", {
             tab_id: tabId,
-            data: `${response} ${reference}${repeatedReferences}`,
+            data: `${response} ${reference}${repeatedReferences}${unlocatedReference}`,
           });
           await emit("codex-complete", { tab_id: tabId, success: true });
         }, 100);
