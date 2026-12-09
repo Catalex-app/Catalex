@@ -38,10 +38,6 @@ export interface ReviewerProject {
   reviewFiles: ReviewFiles;
 }
 
-export function openReviewerProject(projectRoot: string) {
-  return invoke<ReviewerProject>("open_reviewer_project", { projectRoot });
-}
-
 /** Replaces the files under review; the first becomes the main paper. */
 export function setReviewFiles(
   projectRoot: string,

@@ -51,7 +51,6 @@ import type {
   ReviewerPanelSnapshot,
 } from "@/lib/panel-window-runtime";
 import {
-  useContext,
   useEffect,
   useCallback,
   useLayoutEffect,
@@ -359,7 +358,6 @@ export function ReviewerProjectScreen({
   }, [handleOutlinePosition]);
   const projectId = context?.project.id;
   const reviewId = context?.project.review.id;
-  const fixtureProposals = useContext(ReviewerStageProposalContext);
   const stageProposals = useReviewerStageProposalInput(reviewId);
   const sourceRoot = context?.projectRoot;
   const {
@@ -1842,9 +1840,7 @@ export function ReviewerProjectScreen({
         onClose={() => setFilesDialogOpen(false)}
       />
       {renderWorkspace()}
-      <ReviewerStageProposalContext.Provider
-        value={fixtureProposals ?? stageProposals}
-      >
+      <ReviewerStageProposalContext.Provider value={stageProposals}>
         <ReviewerRound
           key={reviewId}
           reviewId={reviewId ?? ""}

@@ -201,11 +201,10 @@ export function reviewerStageVersions(change: ProposedChange) {
 export interface ReviewStageProposalInput {
   reviewId: string;
   proposals: readonly ReviewStageProposal[];
-  /** Returns the updated workflow when the proposal input handles persistence. */
   settle: (
     step: ReviewStep,
     decision: "accept" | "reject",
-  ) => ReviewWorkflow | void | Promise<ReviewWorkflow | void>;
+  ) => void | Promise<void>;
 }
 
 function unscoredDimensions(workflow: ReviewWorkflow) {

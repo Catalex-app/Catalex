@@ -30,15 +30,12 @@ its badge, ownership key and opening action.
 
 Reviewer project metadata lives in `projects/<reviewer-project-id>/project.json`,
 with `currentReviewId` and ordered `reviewIds` in `reviewer.json`. Each round lives in
-`reviews/<review-id>/review.json`. Each review ID identifies one Guided attempt.
-Its `workflow.json` stores HAD progress,
-point IDs, decisions, discussion history/drafts, document references and events.
-Stage wording lives in `summary.md`, `strong-points.md`, `weak-points.md`,
-`questions.md` and `feedback.md`. Each file groups original, proposed and final
-wording by stable point UUID. `assessment.json` owns configurable dimensions,
-human scores, notes and the Assessment status. All these files live under the same
-review-ID folder. Guided exchanges store their sources there with the reply,
-including the file, page, exact quote and PDF fingerprint.
+`reviews/<review-id>/` and has its own `review.json`. Its `workflow.json` stores
+the selected stage, completion flags, assessment dimensions, scores, notes and
+events. The round's `project/` folder holds one Markdown file per text stage
+(`summary.md`, `strong-points.md`, `weak-points.md`, `questions.md`,
+`feedback.md` and `other-comments.md`). Saved stage chats live
+in the round's `sessions/` folder and carry a `reviewStage` mark.
 
 Standalone PDF notes, highlights and agent comments use the shared store at
 `projects/<reviewer-project-id>/comments/comments.polodb`. Every review in that
@@ -47,20 +44,10 @@ to the Reviewer project and the source path. The Author project has its own
 database for the same source path. Reviewer comment writes use no project history
 checkpoints. The comment store contains annotations made with the comment tools and UI.
 
-Workflow disk format 2 references exact UTF-8 byte ranges in the Markdown
-documents and verifies document checksums. Historical submitted wording remains
-in discussion records. Editable point text has a single document owner.
-The existing renderer/provider API receives the hydrated workflow model, so
-changing storage does not create a second editor save path. Files are internally
-managed: unsupported external edits or missing documents produce an error while
-preserving the saved files, rather than guessing how to remap text ranges.
-
-Multi-file saves first publish a recoverable `.workflow-write.json` transaction,
-then replace documents and finally `workflow.json`. The next read finishes an
-interrupted transaction before returning content; identity/revision conflicts
-stop recovery without overwriting another review. New reviews use the document
-layout directly; this development change adds no migration or backup mechanism
-for earlier workflow formats. The registry and author storage do not change.
+The service reads the Markdown files when it loads the workflow. A missing
+stage file opens as empty. Stage edits check the saved revision, replace the
+stage file, then save `workflow.json` and restore the previous wording if the
+metadata save fails.
 
 Reviews saved by the earlier nested layout are promoted on first reviewer open.
 The registry retains the original reviewer UUID and a temporary source-ID pointer
@@ -81,10 +68,9 @@ missing. A missing file already in the list can be kept, moved or removed, but
 not added back once removed.
 
 Reordering can change the main paper. The workflow's `mainPdf` follows the
-review on its next load without counting as an edit; written points,
-discussions and decisions are kept. Comments and citations keep the file, page
-and PDF revision they were made on. Guided assistance reads the current files
-in review order, starting with the new main paper.
+review on its next load without counting as an edit. Stage text, chats and
+decisions stay with the round. Guided paper sync uses the current files in
+review order, starting with the new main paper.
 
 Writes use the existing atomic file replacement helper. One service-wide lock
 serializes reviewer creation and selection across windows. Corrupt, missing,
@@ -259,67 +245,56 @@ local Mini and Half preferences.
 
 Full Review and Trace have separate read-only rows. Summary text unlocks all rows. Clearing Summary relocks them and preserves later work. The six stages count toward **Review rounds** progress.
 
-Trace shows how many suggestions were accepted and how many of their words remain, alongside consultation counts and model names. Each section’s track shows its word count relative to the longest section, with a violet fill for its share of words from accepted suggestions. Open a row to see pending offers, rewritten acceptances, and the recorded wording. Use **Expand all** or **Collapse all** to open or close every section. Copy the statement or export the disclosure as Markdown. Consultations count only requests that returned a reply and include the recorded request kind and assistant selection. Full record includes failed turns and earlier exchanges without those fields.
+Trace reads the round's saved stage chats and `stageProposalSettled` events.
+Consultations count exchanges with a reply and no recorded failure, alongside
+model names. **Full record** shows saved exchanges, including failed ones.
+Open a stage row to see accepted or declined wording and whether accepted
+wording was later rewritten. Each section's track shows its word count relative
+to the longest section, with a violet fill for the share from accepted
+suggestions. Use **Expand all** or **Collapse all** to open or close every
+section. Copy the statement or export the disclosure as Markdown.
 
-The wording count estimates matching words from recorded acceptances in the five text sections of Full Review. It can miss paraphrases and manually copied or external AI text, or credit matching words the reviewer retyped independently after deleting the original. When a word repeats in an accepted pair, the highlighted occurrence is estimated. Assessment scores are entered by the reviewer.
+The wording count estimates how many words added by accepted suggestions still
+match the current stage text. It can miss paraphrases and manually copied or
+external AI text, or credit matching words the reviewer retyped independently
+after deleting the original. When a word repeats in an accepted pair, the
+highlighted occurrence is estimated. The reviewer enters Assessment scores.
 
-When an older Strong Points, Weak Points or Questions stage contains multiple listed
-points, loading combines them in order as one Markdown bullet list. Each item
-uses the point's final wording when available and its current wording
-otherwise. The merged text is human-authored and counts as **Original kept**
-if every item was resolved. Otherwise it opens as a draft. Discarded and
-skipped entries and recorded events remain in the review history.
+A text stage without chat history opens in Nano if it already has text.
+On an empty stage, Nano appears after you enter text and pause. Clearing the
+text hides it. A waiting wording proposal takes precedence. Nano shows the
+enabled stage prompts and the model picker.
+Sending a preset opens Half, where the composer accepts typed messages.
+Once a stage has chat history, the shared composer uses Mini or Half.
 
-A prompted stage with no conversation history starts in Nano. Its floating drawer
-shows **Check my draft** and the assistant picker. The button is disabled
-until the stage has text. It opens Half, where the composer accepts messages
-and the prompt row offers **Check my draft** and **Suggest wording**. **New chat** in a stage with history keeps
-the current Mini or Half mode and opens with the composer ready. Mini uses the
-same single-row composer as Author mode. Proposed wording appears in the shared editor diff and Accept
-All / Reject All controls. The chat shows a short notice when a reply includes
-a revision. A failed turn shows **Failed** under the reply. Click the prompt again or resend the
-message to make a new request.
-
-Guided combines the fixed Reviewer role and citation instructions with
-editable Reviewer Global Instructions, current stage guidance and the tool-free
-JSON reply rules. Settings → Agent → Prompts → Reviewer shows the fixed
-instructions under **Guided Reviewer**. The editable stance is stored as
-`reviewerAgentPrompt` in `catalex-settings`, separately from Author's
+Guided stage chats are ordinary chats on the shared agent integration. The
+stage mark groups chats by stage, including Free Discussion, within each round.
+When a provider session starts, it receives the Reviewer Global Instructions
+and the current stage's guidance. Settings shows the fixed **App instructions**
+and the editable **Global Instructions** under Reviewer. The editable text is
+stored as `reviewerAgentPrompt` in `catalex-settings`, separately from Author's
 `globalAgentPrompt`.
 
-**Check my draft** submits the editor's wording and returns concerns and
-evidence in chat. Check replies discard any replacement wording returned by
-the provider. A `changesSuggested` verdict can record a concern without a
-proposal.
-
-**Check my draft** and **Suggest wording** reopen finished text with its saved
-final wording before sending the request. The reviewer can mark the text done
-again after the response or resolve a pending wording proposal.
-**Suggest wording** can use saved text. It
-sends a point discussion message and preserves any unsent chat draft. The
-reviewer can also request wording in a typed message. The default instructions
-ask the assistant to keep the reviewer's position and voice in the replacement
-and put its commentary in chat. A typed message on a stage with saved,
-unfinished wording saves edits and continues the discussion about that text.
-A typed message on an empty or finished stage also belongs to the stage.
-**Check my draft** and **Suggest wording** attach the stage text automatically. The open stage's text is implicit in the composer and sent
-message. Selected passages and other explicit attachments appear as badges.
+**Check my draft** asks the agent to check the stage text against the paper
+and explain any issues in chat. **Suggest wording** asks for an edit that keeps
+the reviewer's position and voice. A typed message can also ask for an edit.
+The agent reads the stage's Markdown file in its working folder. In Draft
+mode, edits to stage files appear in the shared editor diff. Accept applies
+the edit to the stage file. Reject keeps the reviewer's wording.
 
 Selecting text in the review editor adds a live range badge. Pin it to keep the
-range while making another selection. In Guided stages with chat, **Send to
-chat** on the PDF selection toolbar pins a material excerpt alongside **Add
-comment**. Both kinds of excerpt can go with a message or a preset. Composer
-attachments reset when switching stages or chats. Sent badges remain with their
-message. Click one to open the stage, select the editor range, or open the PDF
-at its page.
+range while making another selection. With the Guided editor in view, the
+embedded PDF viewer adds a live badge for a selected passage. **Send to chat**
+in the PDF pop-out pins an excerpt. Use the shared composer to send excerpts
+with a typed message or a preset. Nano sends the preset without the selection.
+Sent badges remain with their message and can lead back to the editor range
+or PDF page.
 Editing and autosaving never request assistance. Accepting or rejecting a
-suggestion saves the decision and leaves the stage **In progress**. Reopen a
-Done stage by choosing **In progress** or typing. Clearing its text returns it
-to **Not started** and keeps the cleared text in the history.
+stage proposal records the decision. Accepting a change reopens a Done stage.
+Typing also reopens it, and clearing its text returns it to **Not started**.
 
-Point, discussion and assessment edits autosave and flush through the
-existing close gate. The first point-ID assignment preserves the mounted editor
-and its focus/history. Submitted messages remain in history when a point is edited.
+Stage and assessment edits autosave and flush through the existing close gate.
+Stage chats keep their own messages and drafts.
 
 Application preferences use the same settings store and browser session in both
 roles, including providers, model defaults, Pi paths and appearance. Reviewer
@@ -334,23 +309,16 @@ filters. The native Add Comment menu item adds a reviewer note. Author Chat Find
 uses saved session history. Standalone PDF range edits
 save in the Reviewer project's comment store.
 
-Each point retains the human original, proposed wording, conversation and
-resolution. Accept adopts the proposal, Keep Original preserves the
-human text verbatim, and Discuss continues the saved conversation. The Reviewer assistant acts as a
-second reader and tests the review for omissions, misreadings, overstatements
-and unsupported claims. It leads with its strongest concern and grounds each
-factual challenge in an exact sentence from a file under review with its path
-and one-based page number. A Guided `noChanges` reply briefly explains what the
-assistant checked and leaves the point awaiting the reviewer's **Mark done** decision. Previously
-saved `autoApproved` points still count as resolved. Exact copies of earlier
-bundled reviewer prompts refresh to these instructions. Custom reviewer and
-author prompts are preserved.
+The default Reviewer instructions ask the agent to act as a second reader
+and check for omissions, misreadings, overstatements and unsupported claims.
+They ask it to lead with its strongest concern and cite the paper for factual
+challenges. Exact copies of earlier bundled reviewer prompts refresh to the
+current default. Custom reviewer and author prompts are preserved.
 
 Mutations use revision checks and atomic replacement. Stale saves preserve
-local edits for retry. Point revisions prevent an agent response from replacing
-newer wording. Human point drafts, unsent discussion drafts, notes, assessment
-and output edits flush through the normal Home/window-close gate; save errors
-keep the workspace open. Provider cancellation participates in native cleanup.
+local edits for retry. Guided flushes stage typing before settling a proposal.
+Save errors can keep the workspace open. Provider cancellation participates
+in native cleanup.
 
 Point at a scale to preview a score and click to select or clear it. Arrow keys
 move one step, Home and End jump to the endpoints, and Delete clears the score.
@@ -369,70 +337,56 @@ keep both. Assessment is **Not started** without a score or justification.
 With every score entered, mark Assessment **Done** in the title bar. Changing a
 score, note, or scale resets the status.
 
-Both records show **Partial** until every text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables Markdown export. The suggested filename combines `full-review` or `trace`, the lowercase round name, and the local export date in `YYYYMMDD` format. The round name uses hyphens between words, drops characters that are invalid in filenames, and compacts `YYYY-MM-DD` dates to `YYYYMMDD`. A round named “Round 2” exported on December 3, 2026 yields `full-review-round-2-20261203.md` or `trace-round-2-20261203.md`. Without a usable round name, the filename omits that part.
-Full Review includes the reviewer’s current wording, including drafts under discussion. A resolved point uses its final wording.
-The trace omits system instructions and paper context from older exchanges.
+Both records show **Partial** until every required text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables Markdown export. The suggested filename combines `full-review` or `trace`, the lowercase round name, and the local export date in `YYYYMMDD` format. The round name uses hyphens between words, drops characters that are invalid in filenames, and compacts `YYYY-MM-DD` dates to `YYYYMMDD`. A round named “Round 2” exported on December 3, 2026 yields `full-review-round-2-20261203.md` or `trace-round-2-20261203.md`. Without a usable round name, the filename omits that part.
+Full Review reads the current stage text and omits empty optional sections.
 **Review rounds** renders the selected earlier round from its own workflow.
 
 ## Guidance file
 
 [reviewer-guidance.json](../../apps/desktop/src/reviewer-guidance.json) bundles
 the same stage definitions for the Rust service and desktop TypeScript code.
-`version` identifies the schema. The `stages` array lists the six built-in
+`version` identifies the schema. The `stages` array lists the built-in
 stage `id` values in workflow order. Each `label` appears in the sidebar and
 stage title. Each `reviewHeading` supplies the native review and trace headings
 and stage names in agent task text.
 
-Guided requests begin with the Reviewer Global Instructions, then append the
-current stage's `instructions` when present, followed by the fixed reply format.
-The fixed format includes the critique, discussion, and citation rules.
+New Guided provider sessions receive the Reviewer Global Instructions and the
+current stage's `instructions` when present. The app's Reviewer instructions
+define the citation format.
 Each stage's `prompts` list contains the built-in prompts available there.
 A prompt's `id` identifies saved preferences, `icon` identifies it in the UI,
-and `action` selects its label, description, and behavior. For **Suggest wording**,
-`prompt` supplies the message sent to the assistant. Prompts shared by several stages use the same ID in each stage.
+and `action` identifies the preset kind. The `prompt` supplies the message sent
+to the agent. Prompts shared by several stages use the same ID in each stage.
 The saved library skips retired preset IDs on load. Prompt toggles apply to the chat row. Each text stage starts with **Check my draft**.
 
 ## PDF evidence and provider boundary
 
 MuPDF extracts page text and glyph geometry from an immutable PDF snapshot.
 The host fingerprints that same snapshot without loading a full PDF in the
-renderer. Saved PDF notes and Guided references carry a SHA-1 byte revision,
-project-relative file, one-based page and quote. Comment anchors store their
-rectangles in page units.
+renderer when checking the papers synced to the round. Saved PDF notes keep
+their anchors in page units. Guided references carry a project-relative file,
+one-based page and quote.
 Human selections use the selected glyphs. Inline references use the first matching
 passage on the page. Matching folds whitespace and accepts a word broken across
 a line with or without its line-end hyphen. The app computes rectangles from
 the open PDF when the reviewer clicks a number or chip. A reference opens the
-cited page alone when its passage cannot be located or a Guided fingerprint differs.
+cited page alone when its passage cannot be located.
 Changed or missing PDFs preserve saved comment anchors under Manage comments.
-An unresolved human comment with empty text is a highlight. The deliberation
-trace uses the sources recorded with Guided exchanges.
+An unresolved human comment with empty text is a highlight.
 
-Sending a message or selecting a predefined prompt sends text from the main paper and
-each available supporting PDF under review, in order, along with relevant saved
-deliberation to the selected installed Claude, Codex or Pi provider. The files
-share a limit of 2,000 pages and 2,000,000 UTF-8 bytes of text. Opening a review,
-reading, annotating and writing drafts do not send paper content to a provider.
-The UI uses installed-provider readiness/settings;
-this integration does not add API-key storage or a separate server.
+Before preparing a new Guided agent workspace, the app flushes stage edits and
+syncs the selected PDFs and their extracted page text into the round's
+`project/` folder. The files share a limit of 2,000 pages and 2,000,000 UTF-8
+bytes of text. The agent works with those files and the stage Markdown files
+through the shared provider integration. A follow-up can resume an existing
+agent draft. Opening a review, reading, annotating and writing drafts do not
+start a provider turn.
 
-Review turns use the existing provider transports with a reviewer capability
-policy. Claude uses the shared SDK start-turn bridge with user connection
-settings and no tools/MCP/plugins/hooks. Codex uses the shared app-server
-transport with an ephemeral read-only thread, user connection/model settings,
-and disabled execution, apps, plugins, web and inherited MCP capabilities.
-Pi uses the shared RPC transport and configured installation/account directory
-with an empty tool registry. All Guided turns, including Summary, use a fresh
-review-owned temporary directory that is removed after the turn. Guided turns
-use separate provider sessions from Author. The service validates structured
-responses, verifies every supplied PDF's revision before and after the turn,
-and checks each inline reference against its cited file and page. Guided
-copies exact passages from the supplied pages and puts the tag directly after the final punctuation
-of a complete sentence. The reply displays its number, and the passage appears
-in the reference tooltip. Quote important wording in the sentence itself.
-For example, `The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>`.
-The service removes invalid Guided references and reports the count beneath the
-saved reply. Valid references appear as inline numbers in order of first use.
+The app's Reviewer instructions ask the agent to cite an exact passage with
+its file path and one-based page number. The agent places the tag after the
+sentence, as in
+`The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>`.
+The shared chat renders these references as inline numbers in order of first use.
 Numbering starts at 1 for each answer and continues across assistant messages
 separated by tool calls. Repeated citations of the same file, page and passage
 reuse their number. After the last assistant message, the References panel shows
@@ -441,9 +395,8 @@ badge. Fold the list to show just the clickable numbers beside the References
 heading. Hover or focus an inline or folded number to see its file, page, and
 passage. Hover or focus an expanded badge to see the passage. Either action
 marks the matching controls within that answer.
-No provider result can assign human scores or
-resolve a point as accepted. Cancellation/timeout stops the provider process
-tree; partial or invalid responses do not become decisions.
+Assessment has no stage chat. The reviewer enters the scores and decides
+whether to accept proposed wording in Draft mode.
 
 ## Verification
 

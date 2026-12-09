@@ -480,8 +480,7 @@ export function useReviewerWorkflow(
     ) =>
       perform(async () => {
         await flushStage();
-        const next = await roundProposalInput?.settle(...args);
-        if (next) apply(next);
+        await roundProposalInput?.settle(...args);
       }),
     documentKey,
     error,
