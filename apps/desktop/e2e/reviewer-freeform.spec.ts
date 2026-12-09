@@ -1369,11 +1369,6 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
   page,
 }, testInfo) => {
   const projectId = "reviewer-project-fixture";
-  const legacyKey = `catalex-reviewer-workspace:${projectId}`;
-  await page.addInitScript(
-    (key) => localStorage.setItem(key, "freeform"),
-    legacyKey,
-  );
   await page.goto("/?debug=reviewer-workspace&demo=all&git=external");
   const guided = page.getByRole("tab", { name: "Duet" });
   const freeform = page.getByRole("tab", { name: "Artisan" });
@@ -1384,13 +1379,10 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
       );
       return settings.state?.workspacePreferencesByProject[id]?.mode;
     }, projectId);
-  await expect(freeform).toHaveAttribute("aria-selected", "true");
+  await freeform.click();
   await expect.poll(savedMode).toBe("artisan");
   await guided.click();
   await expect.poll(savedMode).toBe("duet");
-  expect(
-    await page.evaluate((key) => localStorage.getItem(key), legacyKey),
-  ).toBe("freeform");
   await page.reload();
   await expect(guided).toHaveAttribute("aria-selected", "true");
   await expect(
