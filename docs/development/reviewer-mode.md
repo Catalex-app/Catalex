@@ -478,5 +478,5 @@ References row and temporary PDF underlines.
 The action for attaching a note to a review point was removed. Older point and
 discussion evidence IDs are ignored on load.
 
-Guided offers Claude, Codex and Pi with its strict one-shot policy. Reviewer
-provider choices exclude Antigravity, including when it is the application default.
+Duet chats run on the shared agent integration, so they offer the same enabled
+providers as Author: Claude, Codex, Pi and Antigravity.
