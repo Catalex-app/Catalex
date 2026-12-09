@@ -845,8 +845,9 @@ export function ReviewerWorkspaceHarness() {
               thread_id: `reviewer-${tabId}`,
             }),
           });
-          const reference =
-            '<ref file="paper.pdf" page="1">Your abstract here.</ref>';
+          const reference = query.has("missingReference")
+            ? '<ref file="paper.pdf" page="4">An invented passage about five observatories.</ref>'
+            : '<ref file="paper.pdf" page="1">Your abstract here.</ref>';
           const repeatedReferences = query.has("repeatedReference")
             ? ` The supplement also leaves the abstract as a placeholder. <ref file="supplement.pdf" page="1">Your abstract here.</ref> The main paper still needs an abstract. ${reference}`
             : "";

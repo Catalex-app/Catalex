@@ -217,6 +217,38 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+test("a missing PDF reference opens its page and shows a toast", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&multipage&missingReference");
+  await page
+    .getByRole("button", { name: "Free Discussion", exact: true })
+    .click();
+  const input = freeDiscussionInput(page);
+  await input.fill("What does the paper say about the datasets?");
+  await input.press("Enter");
+
+  const pdf = page.getByTestId("pdf-scroll-container");
+  await expect(pdf.locator('[data-page-number="1"]')).toBeInViewport();
+  await freeDiscussion(page)
+    .getByRole("button", { name: "Show reference 1", exact: true })
+    .click();
+
+  await expect(
+    pdf.locator('[data-page-number="4"] canvas[data-pdf-rendered-scale]'),
+  ).toBeInViewport();
+  await expect(
+    page
+      .locator(
+        '[data-sonner-toaster][data-x-position="right"][data-y-position="bottom"]',
+      )
+      .getByText("Could not find this passage on page 4.", { exact: true }),
+  ).toBeVisible();
+  await expect(pdf.locator("[data-pdf-reference-highlight]")).toHaveCount(0);
+});
+
 async function captureLivePaperSelection(page: Page, name: string) {
   const directory = process.env.CATALEX_523B_ARTIFACTS;
   if (!directory) return;

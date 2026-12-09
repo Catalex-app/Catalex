@@ -1071,8 +1071,16 @@ export function PdfPreview({
       )
         return;
       void locateReviewEvidence(standalonePdfData, pageNavigation.reference)
+        .catch(() => null)
         .then((anchor) => {
-          if (cancelled || !anchor) return;
+          if (cancelled) return;
+          if (!anchor) {
+            toast.info(
+              `Could not find this passage on page ${pageNavigation.page}.`,
+              { id: "pdf-reference-location" },
+            );
+            return;
+          }
           setReferenceHighlight({
             anchor,
             source: standalonePdfData,
@@ -1080,8 +1088,7 @@ export function PdfPreview({
           });
           const region = anchor.regions[0];
           scrollToPageRef.current?.(region.page, region.y);
-        })
-        .catch(() => {}); // The page remains open if geometry is unavailable.
+        });
     });
     return () => {
       cancelled = true;
