@@ -1204,7 +1204,7 @@ mod reviewer_workspace {
             name.strip_prefix("mcp__catalex__").unwrap_or(name)
         }).collect();
         reported.sort_unstable();
-        assert!(reported == ["ask_user", "read_pdf"], "Codex did not report the two Reviewer app tools");
+        assert!(reported == ["ask_user", "read_pdf", "view_pdf"], "Codex did not report the three Reviewer app tools");
         let rule = reply_line("File rule:");
         assert!(rule.contains("stage") && rule.contains("paper")
             && (rule.contains("wording") || rule.contains("ask") || rule.contains("request"))
@@ -1218,7 +1218,7 @@ mod reviewer_workspace {
         let expected = format!("{SUMMARY}\n{ADDED_LINE}");
         assert!(changes[0]["newContent"].as_str().is_some_and(|text| text.trim_end() == expected));
         assert_eq!(fs::read_to_string(fixture.round.join("project/summary.md")).unwrap(), SUMMARY);
-        println!("Codex: successful turn, read_pdf returned the generated first line, reported ask_user and read_pdf, and described the stage wording and paper editing rules.");
+        println!("Codex: successful turn, read_pdf returned the generated first line, reported ask_user, read_pdf and view_pdf, and described the stage wording and paper editing rules.");
         println!("Reconcile: summary.md had the requested one-line draft edit.");
     }
 }

@@ -63,3 +63,45 @@ it("closes the private document and snapshot when page extraction fails", async 
     id: "owned",
   });
 });
+
+it("renders the requested pages in order without extracting text", async () => {
+  const png = new Uint8Array(24);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  const header = new DataView(png.buffer);
+  header.setUint32(16, 1800);
+  header.setUint32(20, 2400);
+  const renderThumbnail = vi.fn().mockResolvedValue(png.buffer);
+  const getPageText = vi.fn();
+  const closeDocument = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(getMupdfClient).mockReturnValue({
+    openDocument: vi.fn().mockResolvedValue(42),
+    countPages: vi.fn().mockResolvedValue(3),
+    renderThumbnail,
+    getPageText,
+    closeDocument,
+  } as unknown as ReturnType<typeof getMupdfClient>);
+  const result = await readAgentPdf({
+    ...request,
+    pages: [3, 1],
+    targetWidth: 900,
+  });
+  expect(result).toEqual({
+    fingerprint: request.fingerprint,
+    pageCount: 3,
+    renderedPages: [3, 1].map((page) => ({
+      page,
+      width: 1800,
+      height: 2400,
+      imageDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
+    })),
+  });
+  expect(renderThumbnail.mock.calls).toEqual([
+    [42, 2, 900],
+    [42, 0, 900],
+  ]);
+  expect(getPageText).not.toHaveBeenCalled();
+  expect(closeDocument).toHaveBeenCalledWith(42);
+  expect(invoke).toHaveBeenLastCalledWith("desktop:pdf:release", {
+    id: "owned",
+  });
+});

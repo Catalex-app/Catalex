@@ -97,7 +97,7 @@ fn tools() -> impl Iterator<Item = &'static ToolDef> {
 }
 
 pub(crate) fn tools_for_role(role: ProjectRole) -> impl Iterator<Item = &'static ToolDef> {
-    tools().filter(move |tool| role == ProjectRole::Author || matches!(tool.name, "ask_user" | "read_pdf"))
+    tools().filter(move |tool| role == ProjectRole::Author || matches!(tool.name, "ask_user" | "read_pdf" | "view_pdf"))
 }
 
 pub(crate) fn tool_names_for_role(role: ProjectRole) -> Vec<&'static str> {
@@ -428,7 +428,7 @@ pub(crate) mod tests {
         let names = tool_names();
         assert_eq!(
             names,
-            ["compile", "diagnostics", "workspace_state", "render_page", "read_pdf", "ask_user", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "create_comment"]
+            ["compile", "diagnostics", "workspace_state", "render_page", "read_pdf", "view_pdf", "ask_user", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "create_comment"]
         );
         let catalog = serde_json::to_string(&tool_catalog()).unwrap();
         // Sent with every turn. Rules for using a tool go in the session text
@@ -442,7 +442,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn reviewer_workspace_lists_and_dispatches_only_its_tools() {
-        let names = ["read_pdf", "ask_user"];
+        let names = ["read_pdf", "view_pdf", "ask_user"];
         assert_eq!(tool_names_for_role(ProjectRole::Reviewer), names);
         let connection = WorkspaceMcp::serve_for_role(Arc::new(|_, tool, _| {
             Box::pin(async move { tool_result(Ok(json!(tool))) })
@@ -496,7 +496,7 @@ pub(crate) mod tests {
                     VerificationToolResult {
                         success: tool != "unknown",
                         payload: json!({"scope":scope.project_path, "context":scope.context, "tool":tool, "arguments":arguments}),
-                        images: if tool == "render_page" {
+                        images: if matches!(tool.as_str(), "render_page" | "view_pdf") {
                             vec!["data:image/png;base64,iVBORw0KGgo=".into()]
                         } else {
                             vec![]
@@ -606,7 +606,7 @@ pub(crate) mod tests {
         );
         let listed = rpc(&connection, "tools/list", json!({})).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         let status_tool = tools.iter().find(|tool| tool["name"] == "resolve_comment").unwrap();
         assert_eq!(status_tool["inputSchema"]["properties"]["resolved"]["type"], "boolean");
         assert_eq!(status_tool["inputSchema"]["properties"]["resolved"]["default"], true);
@@ -621,6 +621,7 @@ pub(crate) mod tests {
                 "workspace_state",
                 "render_page",
                 "read_pdf",
+                "view_pdf",
                 "ask_user",
                 "list_comments",
                 "edit_comment",
@@ -650,16 +651,16 @@ pub(crate) mod tests {
         ] {
             assert!(description.as_str().unwrap().contains(guidance));
         }
-        let rendered = rpc(
-            &connection,
-            "tools/call",
-            json!({"name":"render_page","arguments":{"pages":[1]}}),
-        )
-        .await;
-        assert_eq!(rendered["result"]["isError"], false);
-        assert_eq!(rendered["result"]["content"][1]["type"], "image");
-        assert_eq!(rendered["result"]["content"][1]["mimeType"], "image/png");
-        assert_eq!(rendered["result"]["content"][1]["data"], "iVBORw0KGgo=");
+        for (name, arguments) in [
+            ("render_page", json!({"pages":[1]})),
+            ("view_pdf", json!({"filePath":"paper.pdf","pages":[1]})),
+        ] {
+            let rendered = rpc(&connection, "tools/call", json!({"name":name,"arguments":arguments})).await;
+            assert_eq!(rendered["result"]["isError"], false);
+            assert_eq!(rendered["result"]["content"][1]["type"], "image");
+            assert_eq!(rendered["result"]["content"][1]["mimeType"], "image/png");
+            assert_eq!(rendered["result"]["content"][1]["data"], "iVBORw0KGgo=");
+        }
     }
 
     #[tokio::test]
@@ -899,6 +900,7 @@ pub(crate) mod tests {
         assert_question_cancellation("ask_user").await;
         assert_question_cancellation("create_comment").await;
         assert_question_cancellation("read_pdf").await;
+        assert_question_cancellation("view_pdf").await;
     }
 
     async fn assert_question_cancellation(question_tool: &'static str) {
