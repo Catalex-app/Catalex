@@ -1609,7 +1609,17 @@ async function hostCommand(
       win.on("page-title-updated", keepWindowTitle);
       let previous: string | undefined;
       try {
-        if (name) previous = await setTitle(name);
+        if (name) {
+          previous = await setTitle(name);
+          // The print job reads the title the main process holds, which
+          // arrives a moment after the page changed it.
+          for (
+            let tries = 0;
+            tries < 50 && contents.getTitle() !== name;
+            tries++
+          )
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
         return await new Promise<Reply>((resolve, reject) => {
           contents.print({ printBackground: true }, (success, reason) => {
             if (success || /cancel/i.test(reason ?? "")) {
