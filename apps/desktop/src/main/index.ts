@@ -1589,8 +1589,8 @@ async function hostCommand(
       await openInEditor(args, await files.check(args.projectPath));
       return { result: null };
     case "print_review_output_native": {
-      // The print dialog names a saved PDF after the page title, so the page
-      // carries the Trace export's file name while the dialog is open.
+      // The print dialog names a saved PDF after the window and page title, so
+      // both carry the Trace export's file name while the dialog is open.
       let name: string | undefined;
       if (reviewer && typeof args.expectedReviewId === "string") {
         const loaded = await service.request(senderId, "reviewer_rounds", {
@@ -1601,16 +1601,16 @@ async function hostCommand(
         if (!("error" in loaded))
           name = String((loaded.result as unknown[])[0]).replace(/\.md$/, "");
       }
-      const keepWindowTitle = (event: Electron.Event) => event.preventDefault();
+      const windowTitle = win.getTitle();
       const setTitle = (title: string) =>
         contents.executeJavaScript(
           `(() => { const old = document.title; document.title = ${JSON.stringify(title)}; return old; })()`,
         ) as Promise<string>;
-      win.on("page-title-updated", keepWindowTitle);
       let previous: string | undefined;
       try {
         if (name) {
           previous = await setTitle(name);
+          win.setTitle(name);
           // The print job reads the title the main process holds, which
           // arrives a moment after the page changed it.
           for (
@@ -1631,7 +1631,7 @@ async function hostCommand(
         });
       } finally {
         if (previous !== undefined) await setTitle(previous).catch(() => {});
-        win.off("page-title-updated", keepWindowTitle);
+        if (!win.isDestroyed()) win.setTitle(windowTitle);
       }
     }
     case "export_markdown_pdf_native": {
