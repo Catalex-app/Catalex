@@ -185,7 +185,9 @@ function fixtureTrace(
   const models = new Set<string>();
   const summarize = (stage: ReviewStep) => {
     const label = stageGuidance(stage).label;
-    const chats = sessions.filter((chat) => chat.reviewStage === stage);
+    const chats = sessions.filter(
+      (chat) => chat.reviewStage === stage && chat.messages.length > 0,
+    );
     const stageModels = new Set<string>();
     let consultations = 0;
     for (const chat of chats) {

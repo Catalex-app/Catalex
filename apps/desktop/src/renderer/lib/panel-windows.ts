@@ -1,4 +1,5 @@
 import { LARGE_FILE_THRESHOLD } from "./project-files";
+import { agentProjectRoot } from "./agent-runtime-project";
 import { browserHarness, hostInvoke } from "./desktop/bridge";
 import { compileWorkspace, stopCompilation } from "./workspace-compile";
 import { getPublishedCompilation } from "./latex-compiler";
@@ -42,6 +43,9 @@ export function openPanelWindow(
 ) {
   const state = useDocumentStore.getState();
   if (!state.projectRoot) return;
+  const projectRoot =
+    kind === "chat" ? agentProjectRoot(state) : state.projectRoot;
+  if (!projectRoot) return;
   const requestedFileId = target.fileId ?? state.activeFileId;
   const requestedFile = state.files.find((file) => file.id === requestedFileId);
   // Only a LaTeX preview belongs to a compilation root.
@@ -54,10 +58,9 @@ export function openPanelWindow(
       ? (target.chatId ?? useAgentChatStore.getState().activeTabId)
       : undefined;
   if (kind === "chat") {
-    if (state.projectRole === "reviewer") return;
     const chat = useAgentChatStore.getState();
     if (
-      chat.chatProjectRoot !== state.projectRoot ||
+      chat.chatProjectRoot !== projectRoot ||
       chat.isLeavingProject ||
       !chat.tabs.some((tab) => tab.id === chatId && !tab.archived)
     )
@@ -119,7 +122,8 @@ export function openPanelWindow(
   notifyPanelSessionsChanged();
   const stop = useDocumentStore.subscribe((next) => {
     if (
-      next.projectRoot !== session.projectRoot ||
+      (kind === "chat" ? agentProjectRoot(next) : next.projectRoot) !==
+        projectRoot ||
       (kind !== "chat" &&
         !next.files.some((file) => file.id === session.fileId) &&
         !next.isAgentWorkspaceReadOnly &&

@@ -173,6 +173,7 @@ pub(crate) fn load_review_stage_sessions(round: &Path, stage: Step) -> Result<Ve
         .into_iter()
         .filter(|(_, info)| info.review_stage == Some(stage))
         .map(|(path, _)| load_shared_session_file(&path))
+        .filter(|session| session.as_ref().map_or(true, |chat| !chat.messages.is_empty()))
         .collect()
 }
 

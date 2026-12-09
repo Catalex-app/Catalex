@@ -1018,6 +1018,15 @@ mod tests {
         let sessions = round.join("sessions");
         fs::create_dir_all(&sessions).unwrap();
         fs::write(
+            sessions.join("empty-stage-chat.json"),
+            serde_json::to_vec(&json!({
+                "id": "empty-stage-chat", "title": "New Chat", "last_provider": "claude",
+                "created_at": 0, "updated_at": 0, "provider_session_ids": {},
+                "reviewStage": "otherComments", "messages": []
+            })).unwrap(),
+        ).unwrap();
+        assert!(!state.render_trace(round).unwrap().contains(heading));
+        fs::write(
             sessions.join("optional-chat.json"),
             serde_json::to_vec(&json!({
                 "id": "optional-chat", "title": "Chat 1", "last_provider": "claude",

@@ -12,6 +12,8 @@ import {
   tabFromSharedSession,
   lastCommunicationProvider,
   lastCommunicationDetails,
+  hasNewChatDraft,
+  isNewChatTab,
   type SharedSessionPayload,
   useAgentChatStore,
   type TabState,
@@ -71,7 +73,9 @@ async function writeProjectChats(chat: ChatState) {
   if (!chat.chatProjectRoot) return;
   const snapshot: ProjectChats = {
     version: 1,
-    tabs: chat.tabs,
+    tabs: chat.tabs.filter(
+      (tab) => !tab.reviewStage || !isNewChatTab(tab) || hasNewChatDraft(tab),
+    ),
     activeTabId: chat.activeTabId,
     selectedPiModel: chat.selectedPiModel,
     selectedPiReasoningEffort: chat.selectedPiReasoningEffort,

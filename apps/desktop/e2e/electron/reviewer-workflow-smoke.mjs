@@ -691,7 +691,7 @@ try {
     const callsBeforeNewChat = await fs.readFile(fixtureLog, "utf8");
     await composer().fill("Draft for the first chat");
     await summaryDrawer
-      .getByRole("button", { name: "New chat", exact: true })
+      .getByRole("button", { name: "New tab", exact: true })
       .click();
     await waitFor(
       async () => (await composer().inputValue()) === "",

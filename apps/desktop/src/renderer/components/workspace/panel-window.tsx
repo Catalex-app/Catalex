@@ -122,6 +122,7 @@ function PanelContent() {
         return;
       }
       const state = session.document.getState();
+      if (session.kind === "chat" && state.projectRole === "reviewer") return;
       if (
         state.projectRoot === session.projectRoot &&
         !state.agentWorkspaceRoot

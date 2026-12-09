@@ -24,10 +24,8 @@ import { type AgentComposerContext, ChatComposer } from "./chat-composer";
 import { ChatMiniBar, ChatTabBar } from "./chat-tab-bar";
 import { afterDrawerMotion } from "./drawer-motion";
 import { PromptSuggestions } from "./prompt-suggestions";
-import {
-  SessionSelector,
-  type SessionNavigationController,
-} from "./session-selector";
+import { SessionSelector } from "./session-selector";
+import { useChatScope } from "./chat-scope";
 
 const MIN_OPEN_HEIGHT = 150;
 const DEFAULT_HEIGHT = 360;
@@ -166,12 +164,11 @@ interface AgentChatDrawerProps {
   introRevealActive?: boolean;
   introPreparing?: boolean;
   composerContext?: AgentComposerContext;
-  sessionNavigation?: SessionNavigationController;
   onOccupiedHeightChange?: (height: number) => void;
 }
 
 export function AgentChatDrawer(props: AgentChatDrawerProps) {
-  const { composerContext, nano, sessionNavigation } = props;
+  const { composerContext, nano } = props;
   const nanoRow = useRef<HTMLDivElement>(null);
   const [nanoMounted, setNanoMounted] = useState(Boolean(nano));
   if (nano && !nanoMounted) setNanoMounted(true);
@@ -185,8 +182,8 @@ export function AgentChatDrawer(props: AgentChatDrawerProps) {
   );
   const openRequested = useAgentChatStore((s) => s.drawerOpenRequested);
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
-  const hasNewChat = useAgentChatStore((s) => s.tabs.some(isNewChatTab));
-  const requestNewChat = useAgentChatStore((s) => s.requestNewChat);
+  const { tabs, requestNewChat } = useChatScope();
+  const hasNewChat = tabs.some(isNewChatTab);
   const pendingAttachments = useAgentChatStore((s) => s.pendingAttachments);
   return (
     <ChatDrawerSurface
@@ -203,7 +200,6 @@ export function AgentChatDrawer(props: AgentChatDrawerProps) {
         contentKey: activeTabId,
         header: ({ open, sessionsInHeader }) => (
           <ChatTabBar
-            controller={sessionNavigation}
             promptLibrary={composerContext}
             compact={props.transitionMorphActive ? false : !open}
             showSessionSelector={!sessionsInHeader}
@@ -211,16 +207,16 @@ export function AgentChatDrawer(props: AgentChatDrawerProps) {
             insetDivider
           />
         ),
-        headerLeading: <SessionSelector controller={sessionNavigation} />,
+        headerLeading: <SessionSelector />,
         headerTrailing: (
           <Hint content="New chat">
             <Button
               variant="ghost"
               size="icon-sm"
               className="size-7 text-muted-foreground disabled:hover:bg-transparent disabled:hover:text-muted-foreground dark:disabled:hover:bg-transparent"
-              aria-label={sessionNavigation ? "New chat" : "New tab"}
-              disabled={sessionNavigation?.busy ?? hasNewChat}
-              onClick={sessionNavigation?.onNew ?? requestNewChat}
+              aria-label="New tab"
+              disabled={hasNewChat}
+              onClick={requestNewChat}
             >
               <PlusIcon className="size-3.5" />
             </Button>

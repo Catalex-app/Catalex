@@ -27,6 +27,7 @@ export function agentRuntimeProject(state: AgentProjectIdentity) {
   return {
     projectRoot: agentProjectRoot(state),
     documentEditor,
+    canArchiveChats: documentEditor,
     ready: documentEditor || Boolean(state.agentProjectRoot),
     syncPapers: documentEditor ? undefined : syncPapers,
     initialInstructions: (

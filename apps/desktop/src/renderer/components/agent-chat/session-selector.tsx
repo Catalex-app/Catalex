@@ -5,6 +5,8 @@ import {
   ContextMenuItem,
   ContextMenuConfirmItem,
 } from "@/components/ui/context-menu";
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
+import { useChatScope } from "./chat-scope";
 import { openPanelWindow } from "@/lib/panel-windows";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { toast } from "sonner";
@@ -55,7 +57,10 @@ const CURRENT_SESSION_CLASS_NAME =
 const SESSION_HOVER_CLASS_NAME =
   "focus:bg-foreground/4 dark:focus:bg-muted/50 menu-open:bg-foreground/4 dark:menu-open:bg-muted/50";
 
+import type { ReviewStep } from "../../../reviewer-guidance";
+
 export interface SharedSessionInfo {
+  reviewStage?: ReviewStep;
   shared_session_id: string;
   title: string;
   last_modified: number;
@@ -134,31 +139,18 @@ function providerLabel(provider: ChatProvider): {
   };
 }
 
-/** Alternate session source; rendering remains shared with Author. */
-export interface SessionNavigationController {
-  sessions: SharedSessionInfo[];
-  selectedId: string | null;
-  busy: boolean;
-  onSelect: (id: string) => void;
-  onNew: () => void;
-}
-
 export function SessionSelector({
   triggerMode = "icon",
   titleLabel,
   className,
-  controller,
 }: {
   triggerMode?: "icon" | "title";
   titleLabel?: string;
   className?: string;
-  controller?: SessionNavigationController;
 }) {
-  const [authorSessions, setSessions] = useState<SharedSessionInfo[]>([]);
+  const [history, setSessions] = useState<SharedSessionInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [authorResolvingSession, setIsResolvingSession] = useState(false);
-  const sessions = controller?.sessions ?? authorSessions;
-  const isResolvingSession = controller?.busy ?? authorResolvingSession;
+  const [isResolvingSession, setIsResolvingSession] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [archiveChoice, setArchiveChoice] = useState<ArchiveChoiceState | null>(
     null,
@@ -169,7 +161,7 @@ export function SessionSelector({
   const selectedClaudeModel = useAgentChatStore((s) => s.selectedClaudeModel);
   const selectedCodexModel = useAgentChatStore((s) => s.selectedCodexModel);
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
-  const tabs = useAgentChatStore((s) => s.tabs);
+  const { stage, tabs, canArchive, sessions } = useChatScope(history);
   const getStatus = useSessionStatus();
   const createTab = useAgentChatStore((s) => s.createTab);
   const setActiveTab = useAgentChatStore((s) => s.setActiveTab);
@@ -177,13 +169,12 @@ export function SessionSelector({
     (s) => s.setPendingResumeChoice,
   );
   const resumeSession = useAgentChatStore((s) => s.resumeSession);
-  const projectRoot = useDocumentStore((s) => s.projectRoot);
-  const activeSharedSessionId = controller
-    ? controller.selectedId
-    : (tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null);
+  const projectRoot = useDocumentStore(agentProjectRoot);
+  const activeSharedSessionId =
+    tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null;
 
   const loadSessions = useCallback(async () => {
-    if (controller || !projectRoot) return;
+    if (!projectRoot) return;
     setIsLoading(true);
     log.debug(`loading shared sessions for projectRoot: ${projectRoot}`);
     try {
@@ -198,9 +189,9 @@ export function SessionSelector({
     } finally {
       setIsLoading(false);
     }
-  }, [projectRoot, controller]);
+  }, [projectRoot]);
 
-  useSessionHistoryRefresh(controller ? null : projectRoot, loadSessions);
+  useSessionHistoryRefresh(projectRoot, loadSessions);
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
@@ -239,21 +230,17 @@ export function SessionSelector({
         setActiveTab(existingTab.id);
         return existingTab.id;
       }
-      const newTabId = createTab();
+      const newTabId = createTab(stage);
       await resumeSession(sharedSessionId, options);
       setActiveTab(newTabId, true);
       return newTabId;
     },
-    [createTab, resumeSession, setActiveTab, projectRoot],
+    [createTab, resumeSession, setActiveTab, projectRoot, stage],
   );
 
   const handleSelectSession = useCallback(
     async (session: SharedSessionInfo, popOut = false) => {
       if (isResolvingSession) return;
-      if (controller) {
-        controller.onSelect(session.shared_session_id);
-        return;
-      }
       if (!popOut && session.shared_session_id === activeSharedSessionId)
         return;
       if (popOut && session.archived) return;
@@ -334,7 +321,6 @@ export function SessionSelector({
     },
     [
       activeSharedSessionId,
-      controller,
       isResolvingSession,
       resumeSessionInNewTab,
       selectedClaudeModel,
@@ -349,7 +335,7 @@ export function SessionSelector({
 
   const handleArchiveToggle = useCallback(
     async (session: SharedSessionInfo) => {
-      if (controller || !projectRoot) return;
+      if (!canArchive || !projectRoot) return;
       const nextArchived = !session.archived;
       try {
         const chat = useAgentChatStore.getState();
@@ -400,7 +386,7 @@ export function SessionSelector({
         toast.error(`Could not update archive: ${String(err)}`);
       }
     },
-    [projectRoot, controller],
+    [projectRoot, canArchive],
   );
 
   const confirmArchiveToggle = useCallback(async () => {
@@ -480,14 +466,7 @@ export function SessionSelector({
                   session.shared_session_id === activeSharedSessionId;
                 return (
                   <ContextMenu key={session.shared_session_id}>
-                    <ContextMenuTrigger
-                      asChild
-                      onContextMenu={
-                        controller
-                          ? (event) => event.preventDefault()
-                          : undefined
-                      }
-                    >
+                    <ContextMenuTrigger asChild>
                       <DropdownMenuItem
                         onSelect={() => handleSelectSession(session)}
                         disabled={isResolvingSession}
@@ -505,15 +484,10 @@ export function SessionSelector({
                               {session.title}
                             </span>
                             <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                              <span
-                                hidden={!!controller}
-                                className={providerMeta.className}
-                              >
+                              <span className={providerMeta.className}>
                                 {providerMeta.label}
                               </span>
-                              <span hidden={!!controller} aria-hidden="true">
-                                ·
-                              </span>
+                              <span aria-hidden="true">·</span>
                               <span>
                                 {formatRelativeTime(session.last_modified)}
                               </span>
@@ -542,13 +516,15 @@ export function SessionSelector({
                         <AppWindowIcon className="mr-2 size-4" />
                         Open in pop-out
                       </ContextMenuItem>
-                      <ContextMenuConfirmItem
-                        label="Archive chat"
-                        icon={ArchiveIcon}
-                        tone="neutral"
-                        disabled={isResolvingSession}
-                        onConfirm={() => void handleArchiveToggle(session)}
-                      />
+                      {canArchive && (
+                        <ContextMenuConfirmItem
+                          label="Archive chat"
+                          icon={ArchiveIcon}
+                          tone="neutral"
+                          disabled={isResolvingSession}
+                          onConfirm={() => void handleArchiveToggle(session)}
+                        />
+                      )}
                     </ContextMenuContent>
                   </ContextMenu>
                 );
@@ -614,18 +590,10 @@ export function SessionSelector({
                                   {session.title}
                                 </span>
                                 <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                                  <span
-                                    hidden={!!controller}
-                                    className={providerMeta.className}
-                                  >
+                                  <span className={providerMeta.className}>
                                     {providerMeta.label}
                                   </span>
-                                  <span
-                                    hidden={!!controller}
-                                    aria-hidden="true"
-                                  >
-                                    ·
-                                  </span>
+                                  <span aria-hidden="true">·</span>
                                   <span>
                                     {formatRelativeTime(session.last_modified)}
                                   </span>

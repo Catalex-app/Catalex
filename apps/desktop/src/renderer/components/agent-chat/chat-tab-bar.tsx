@@ -58,15 +58,13 @@ import {
   isNewChatTab,
   type TabState,
 } from "@/stores/agent-chat-store";
-import {
-  SessionSelector,
-  type SessionNavigationController,
-} from "./session-selector";
+import { SessionSelector } from "./session-selector";
+import { useChatScope } from "./chat-scope";
+import type { AgentComposerContext } from "./chat-composer";
 
 import { collapsedStatus } from "./collapsed-status";
 
 export function ChatTabBar({
-  controller,
   promptLibrary,
   compact = false,
   chrome = "panel",
@@ -74,8 +72,8 @@ export function ChatTabBar({
   showNewChatButton = true,
   insetDivider = false,
 }: {
-  controller?: SessionNavigationController;
-  promptLibrary?: ChatPromptLibrary;
+  promptLibrary?: ChatPromptLibrary &
+    Pick<AgentComposerContext, "onReviewStage">;
   compact?: boolean;
   chrome?: "panel" | "header" | "handoff";
   showSessionSelector?: boolean;
@@ -83,23 +81,21 @@ export function ChatTabBar({
   insetDivider?: boolean;
 }) {
   const isDrawerPanel = chrome === "panel" && insetDivider;
-  const allTabs = useAgentChatStore((s) => s.tabs);
-  const tabs = useMemo(() => allTabs.filter((tab) => !tab.archived), [allTabs]);
-  const authorActiveTabId = useAgentChatStore((s) => s.activeTabId);
-  const activeTabId = controller ? controller.selectedId : authorActiveTabId;
-  const newChat = controller
-    ? undefined
-    : (tabs.find((tab) => tab.id === activeTabId && isNewChatTab(tab)) ??
-      tabs.find(isNewChatTab));
-  const conversationTabs = tabs.filter((tab) => !isNewChatTab(tab));
+  const { stage, tabs, requestNewChat, canArchive } = useChatScope();
+  const activeTabId = useAgentChatStore((s) => s.activeTabId);
+  const newChat =
+    tabs.find((tab) => tab.id === activeTabId && isNewChatTab(tab)) ??
+    tabs.find(isNewChatTab);
+  const conversationTabs = tabs.filter(
+    (tab) => !tab.archived && !isNewChatTab(tab),
+  );
   const setActiveTab = useAgentChatStore((s) => s.setActiveTab);
-  const requestNewChat = useAgentChatStore((s) => s.requestNewChat);
   const archiveTab = useAgentChatStore((s) => s.archiveTab);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showLeftFade, setShowLeftFade] = useState(false);
   const [showRightFade, setShowRightFade] = useState(false);
   const activeTab = useMemo(
-    () => tabs.find((tab) => tab.id === activeTabId),
+    () => tabs.find((tab) => tab.id === activeTabId && !tab.archived),
     [tabs, activeTabId],
   );
   const statusMeta = useMemo(() => collapsedStatus(activeTab), [activeTab]);
@@ -142,8 +138,7 @@ export function ChatTabBar({
     activeTab,
     keepMiniPromptsOpen,
   );
-  const conversationCount =
-    controller?.sessions.length ?? conversationTabs.length;
+  const conversationCount = conversationTabs.length;
   const scrollActiveTabIntoView = useCallback(
     (behavior: ScrollBehavior = "smooth") => {
       if (compact) return;
@@ -201,12 +196,13 @@ export function ChatTabBar({
 
   // Keyboard shortcuts: Ctrl+Tab / Ctrl+Shift+Tab to switch tabs, Ctrl+T new, Ctrl+W close
   useEffect(() => {
-    if (controller) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const isMac = navigator.platform.startsWith("Mac");
       const state = useAgentChatStore.getState();
       const { activeTabId: currentActive } = state;
-      const currentTabs = state.tabs.filter((tab) => !tab.archived);
+      const currentTabs = state.tabs.filter(
+        (tab) => !tab.archived && (!stage || tab.reviewStage === stage),
+      );
       if (currentTabs.length === 0) return;
 
       // Ctrl+Tab / Ctrl+Shift+Tab — tab switching (all platforms)
@@ -227,12 +223,12 @@ export function ChatTabBar({
       const modKey = isMac ? e.metaKey : e.ctrlKey;
       if (modKey && e.key === "t" && !e.shiftKey) {
         e.preventDefault();
-        state.requestNewChat();
+        state.requestNewChat(stage);
         return;
       }
 
       // Cmd+W / Ctrl+W — close tab
-      if (modKey && e.key === "w" && !e.shiftKey) {
+      if (canArchive && modKey && e.key === "w" && !e.shiftKey) {
         e.preventDefault();
         void state
           .archiveTab(currentActive)
@@ -242,12 +238,7 @@ export function ChatTabBar({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [controller]);
-
-  const handleCreate = useCallback(() => {
-    if (controller) controller.onNew();
-    else requestNewChat();
-  }, [controller, requestNewChat]);
+  }, [stage, canArchive]);
 
   const handleClose = useCallback(
     (tabId: string) => {
@@ -260,8 +251,8 @@ export function ChatTabBar({
     return (
       <ChatMiniBar
         title={activeTab?.title}
-        controller={controller}
-        onNew={handleCreate}
+        onReviewStage={promptLibrary?.onReviewStage}
+        onNew={requestNewChat}
         showNew={showNewChatButton && !isNewChatActive}
         statusMeta={isNewChatActive ? undefined : statusMeta}
         activeTab={activeTab}
@@ -278,7 +269,7 @@ export function ChatTabBar({
           compactExpanded={showPromptSuggestions}
           promptLibrary={promptLibrary}
           onCompactExpandedChange={(expanded) =>
-            setMiniPromptsExpanded(authorActiveTabId, expanded)
+            setMiniPromptsExpanded(activeTabId, expanded)
           }
         />
       </ChatMiniBar>
@@ -304,7 +295,7 @@ export function ChatTabBar({
     >
       {showSessionSelector ? (
         <div className="mr-1 shrink-0">
-          <SessionSelector controller={controller} />
+          <SessionSelector />
         </div>
       ) : null}
       <ButtonGroup
@@ -339,40 +330,16 @@ export function ChatTabBar({
                 chrome !== "panel" && "px-1",
               )}
             >
-              {controller
-                ? controller.sessions.map((session) => (
-                    <TabButton
-                      key={session.shared_session_id}
-                      tab={{
-                        id: session.shared_session_id,
-                        title: session.title,
-                        reviewer: true,
-                      }}
-                      isActive={session.shared_session_id === activeTabId}
-                      isStreaming={tabs.some(
-                        (tab) =>
-                          tab.id === session.shared_session_id &&
-                          tab.isStreaming,
-                      )}
-                      disabled={controller.busy}
-                      chrome={chrome}
-                      onClick={() =>
-                        controller.onSelect(session.shared_session_id)
-                      }
-                      onClose={() => {}}
-                    />
-                  ))
-                : conversationTabs.map((tab) => (
-                    <TabButton
-                      key={tab.id}
-                      tab={tab}
-                      isActive={tab.id === activeTabId}
-                      isStreaming={tab.isStreaming}
-                      chrome={chrome}
-                      onClick={() => setActiveTab(tab.id)}
-                      onClose={() => handleClose(tab.id)}
-                    />
-                  ))}
+              {conversationTabs.map((tab) => (
+                <TabButton
+                  key={tab.id}
+                  tab={tab}
+                  isActive={tab.id === activeTabId}
+                  chrome={chrome}
+                  onClick={() => setActiveTab(tab.id)}
+                  onClose={canArchive ? () => handleClose(tab.id) : undefined}
+                />
+              ))}
             </div>
           </div>
           {showLeftFade ? (
@@ -387,23 +354,19 @@ export function ChatTabBar({
             <TabButton
               tab={newChat}
               isActive={newChat.id === activeTabId}
-              isStreaming={false}
               chrome={chrome}
               onClick={() => setActiveTab(newChat.id)}
-              onClose={() => {}}
             />
           </div>
         ) : showNewChatButton && chrome !== "handoff" ? (
           <button
             type="button"
-            onClick={handleCreate}
-            disabled={controller?.busy}
+            onClick={requestNewChat}
             className={cn(
               "rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
               "flex size-7 shrink-0 items-center justify-center",
             )}
-            // Reviewer conversations are chats, not author tabs.
-            aria-label={controller ? "New chat" : "New tab"}
+            aria-label="New tab"
           >
             <PlusIcon className="size-3.5" />
           </button>
@@ -416,7 +379,7 @@ export function ChatTabBar({
 /** The compact drawer row shared by Author and Reviewer. */
 export function ChatMiniBar({
   title,
-  controller,
+  onReviewStage,
   onNew,
   showNew = true,
   hideSessions = false,
@@ -429,7 +392,7 @@ export function ChatMiniBar({
   trailing,
 }: {
   title?: string;
-  controller?: SessionNavigationController;
+  onReviewStage?: AgentComposerContext["onReviewStage"];
   onNew: () => void;
   showNew?: boolean;
   hideSessions?: boolean;
@@ -476,7 +439,6 @@ export function ChatMiniBar({
     >
       <div hidden={hideSessions} className="flex shrink-0 items-center gap-1">
         <SessionSelector
-          controller={controller}
           triggerMode="title"
           titleLabel={title}
           className="max-w-[min(190px,32cqw)]"
@@ -487,7 +449,6 @@ export function ChatMiniBar({
               <button
                 type="button"
                 onClick={onNew}
-                disabled={controller?.busy}
                 className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                 aria-label="New chat"
               >
@@ -553,8 +514,8 @@ export function ChatMiniBar({
               >
                 {activeStatus === "review" ||
                 activeStatus === "queued" ||
-                (!controller && holdsReview) ? (
-                  <AgentDraftNotice compact />
+                holdsReview ? (
+                  <AgentDraftNotice compact onReviewStage={onReviewStage} />
                 ) : (
                   <span
                     data-testid="collapsed-chat-status"
@@ -586,52 +547,40 @@ export function ChatMiniBar({
 function TabButton({
   tab,
   isActive,
-  isStreaming,
   chrome,
   onClick,
   onClose,
-  disabled,
 }: {
-  disabled?: boolean;
-  tab: TabState | { id: string; title: string; reviewer: true };
+  tab: TabState;
   isActive: boolean;
-  isStreaming: boolean;
   chrome: "panel" | "header" | "handoff";
   onClick: () => void;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const getStatus = useSessionStatus();
-  const authorTab = "reviewer" in tab ? undefined : tab;
-  const status = authorTab
-    ? getStatus(authorTab)
-    : isStreaming
-      ? "working"
-      : null;
+  const status = getStatus(tab);
   const reviewPhase = useAgentReviewQueueStore(
     (state) =>
       state.entries.find((entry) => entry.session.tabId === tab.id)?.phase,
   );
   const canClose =
-    !!authorTab &&
-    isChatArchiveEligible(
-      { ...authorTab, isStreaming },
-      {
-        isNewChat: isNewChatTab(authorTab),
-        reviewPhases: reviewPhase ? [reviewPhase] : [],
-      },
-    ) &&
-    (!status || authorTab.pauseState === "paused");
+    !!onClose &&
+    isChatArchiveEligible(tab, {
+      isNewChat: isNewChatTab(tab),
+      reviewPhases: reviewPhase ? [reviewPhase] : [],
+    }) &&
+    (!status || tab.pauseState === "paused");
   const tabIcon = status ? (
     <SessionStatusIndicator status={status} />
   ) : (
     <MessagesSquareIcon
       className={cn(
         "size-3.5 shrink-0",
-        authorTab?.provider === "pi"
+        tab.provider === "pi"
           ? "text-emerald-500"
-          : authorTab?.provider === "codex"
+          : tab.provider === "codex"
             ? "text-blue-500"
-            : authorTab?.provider === "claude"
+            : tab.provider === "claude"
               ? "text-amber-500"
               : "text-muted-foreground",
       )}
@@ -654,7 +603,6 @@ function TabButton({
             type="button"
             data-tab-id={tab.id}
             onClick={onClick}
-            disabled={disabled}
             className="flex min-w-0 flex-1 items-center gap-1 truncate text-sm"
             aria-label={tab.title}
           >
@@ -685,10 +633,7 @@ function TabButton({
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger
-        asChild
-        disabled={!authorTab || isNewChatTab(authorTab)}
-      >
+      <ContextMenuTrigger asChild disabled={isNewChatTab(tab)}>
         <div
           data-chat-tab={tab.id}
           data-button-group-item=""
@@ -714,7 +659,6 @@ function TabButton({
             type="button"
             data-tab-id={tab.id}
             onClick={onClick}
-            disabled={disabled}
             className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left transition-transform duration-200 motion-reduce:transition-none"
           >
             <SessionStatusIndicator status={status} />
@@ -732,13 +676,15 @@ function TabButton({
           <AppWindowIcon className="mr-2 size-4" />
           Open in pop-out
         </ContextMenuItem>
-        <ContextMenuConfirmItem
-          label="Archive chat"
-          icon={ArchiveIcon}
-          tone="neutral"
-          disabled={!canClose}
-          onConfirm={onClose}
-        />
+        {onClose && (
+          <ContextMenuConfirmItem
+            label="Archive chat"
+            icon={ArchiveIcon}
+            tone="neutral"
+            disabled={!canClose}
+            onConfirm={onClose}
+          />
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

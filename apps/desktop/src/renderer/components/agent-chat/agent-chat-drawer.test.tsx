@@ -1,6 +1,7 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { ChatScope } from "./chat-scope";
 import { AgentChatDrawer, ChatDisplayControl } from "./agent-chat-drawer";
 
 vi.mock("@/stores/agent-chat-store", () => ({
@@ -41,24 +42,19 @@ it("keeps a Reviewer stage chat's shared composer mounted while switching Mini a
   function Reviewer() {
     const [open, setOpen] = useState(false);
     return (
-      <AgentChatDrawer
-        open={open}
-        onOpenChange={setOpen}
-        displayControl={
-          <ChatDisplayControl
-            mode={open ? "half" : "mini"}
-            modes={["mini", "half"]}
-            onChange={(mode) => setOpen(mode === "half")}
-          />
-        }
-        sessionNavigation={{
-          sessions: [],
-          selectedId: "summary-chat",
-          busy: false,
-          onNew: vi.fn(),
-          onSelect: vi.fn(),
-        }}
-      />
+      <ChatScope value="summary">
+        <AgentChatDrawer
+          open={open}
+          onOpenChange={setOpen}
+          displayControl={
+            <ChatDisplayControl
+              mode={open ? "half" : "mini"}
+              modes={["mini", "half"]}
+              onChange={(mode) => setOpen(mode === "half")}
+            />
+          }
+        />
+      </ChatScope>
     );
   }
   try {
@@ -82,7 +78,7 @@ it("keeps a Reviewer stage chat's shared composer mounted while switching Mini a
     expect(container.textContent).toContain("Point discussion");
     expect(container.textContent).toContain("Session history");
     expect(
-      container.querySelector('button[aria-label="New chat"]'),
+      container.querySelector('button[aria-label="New tab"]'),
     ).not.toBeNull();
     expect(container.querySelector("textarea")).toBe(composer);
     expect(

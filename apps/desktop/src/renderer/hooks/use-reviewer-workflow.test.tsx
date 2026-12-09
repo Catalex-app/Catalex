@@ -497,6 +497,13 @@ it("keeps stage chat drafts separate without replacing the editor for the same s
       pinnedContexts: [],
     });
     await act(async () => controller.navigate("summary", null));
+    expect(getState().activeTabId).toBe(summary);
+    useAgentChatStore.setState(({ tabs }) => ({
+      tabs: tabs.map((tab) =>
+        tab.id === summary ? { ...tab, sharedSessionId: "summary-saved" } : tab,
+      ),
+    }));
+    await act(async () => controller.navigate("summary", null));
     const secondSummary = getState().activeTabId;
     expect(secondSummary).not.toBe(summary);
     expect(controller.documentKey).toBe(documentKey);
@@ -556,6 +563,15 @@ it("opens and switches Free Discussion tabs with their own drafts", async () => 
       input: "First chat draft",
       pinnedContexts: [],
     });
+    await act(async () => controller.navigate("freeDiscussion", null));
+    expect(getState().activeTabId).toBe(first);
+    useAgentChatStore.setState(({ tabs }) => ({
+      tabs: tabs.map((tab) =>
+        tab.id === first
+          ? { ...tab, sharedSessionId: "discussion-saved" }
+          : tab,
+      ),
+    }));
     await act(async () => controller.navigate("freeDiscussion", null));
     const second = getState().activeTabId;
     expect(second).not.toBe(first);

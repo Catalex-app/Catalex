@@ -1,4 +1,4 @@
-import { type SessionNavigationController } from "./agent-chat/session-selector";
+import { ChatScope } from "./agent-chat/chat-scope";
 import { SessionListPanel } from "./agent-chat/session-list-panel";
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { consumeKey, isComposingKey } from "@/lib/keyboard-events";
@@ -237,38 +237,6 @@ export function reviewerArrow(
   );
 }
 
-function useReviewerSessionNavigation(
-  review: ReviewerWorkflowController,
-  stage: ReviewStep | undefined,
-): SessionNavigationController {
-  const tabs = useAgentChatStore((state) => state.tabs);
-  const activeTabId = useAgentChatStore((state) => state.activeTabId);
-  const sessions = tabs.filter(
-    (tab) => tab.reviewStage === stage && !tab.archived,
-  );
-  return {
-    sessions: sessions.map((tab) => ({
-      shared_session_id: tab.id,
-      title: tab.title,
-      last_modified: tab.lastActivityAt ?? 0,
-      archived: false,
-      last_provider: tab.provider,
-    })),
-    selectedId:
-      review.workflow?.viewingStep === stage &&
-      sessions.some((tab) => tab.id === activeTabId)
-        ? activeTabId
-        : null,
-    busy: review.acting,
-    onSelect: (id) => {
-      if (stage) fail(review, () => review.navigate(stage, id));
-    },
-    onNew: () => {
-      if (stage) fail(review, () => review.navigate(stage, null));
-    },
-  };
-}
-
 export function ReviewerWorkflowNavigation({
   controller,
   switching,
@@ -278,8 +246,14 @@ export function ReviewerWorkflowNavigation({
 }) {
   const { workflow } = controller;
   const [expanded, setExpanded] = useState(true);
-  const sessions = useReviewerSessionNavigation(controller, "freeDiscussion");
-  const hasSessions = sessions.sessions.length > 0;
+  const hasSessions = useAgentChatStore((state) =>
+    state.tabs.some(
+      (tab) =>
+        tab.reviewStage === "freeDiscussion" &&
+        !tab.archived &&
+        !!tab.sharedSessionId,
+    ),
+  );
   const sessionsExpanded = hasSessions && expanded;
   const Chevron = sessionsExpanded ? ChevronDownIcon : ChevronRightIcon;
   if (!workflow || switching)
@@ -366,19 +340,23 @@ export function ReviewerWorkflowNavigation({
                 </button>
                 <SidebarSectionAction
                   icon={PlusIcon}
-                  aria-label="New chat"
+                  aria-label="New tab"
                   className="sidebar-overlay-action absolute top-1.5"
                   onClick={() => {
                     // Keep the action enabled and drop clicks while busy.
-                    if (sessions.busy) return;
+                    if (controller.acting) return;
                     setExpanded(true);
-                    sessions.onNew();
+                    fail(controller, () =>
+                      controller.navigate("freeDiscussion", null),
+                    );
                   }}
                 />
               </>
             )}
             {showSessions && (
-              <SessionListPanel controller={sessions} showHeader={false} />
+              <ChatScope value="freeDiscussion">
+                <SessionListPanel variant="indented" showHeader={false} />
+              </ChatScope>
             )}
           </div>
         );
@@ -470,7 +448,6 @@ export function ReviewerWorkflowPanel({
       step &&
       activeChatStage !== step.id &&
       !switching &&
-      !chatHidden &&
       !setup &&
       useAgentChatStore.getState().activeTabId === activeChatId
     )
@@ -478,7 +455,6 @@ export function ReviewerWorkflowPanel({
         controller.navigate(activeChatStage, activeChatId),
       );
   });
-  const sessions = useReviewerSessionNavigation(controller, stage);
   const [localDrawerMode, setDrawerMode] = useState<"mini" | "half">("mini");
   const drawerMode: "mini" | "half" =
     (chatDisplay?.mode ?? localDrawerMode) === "mini" ? "mini" : "half";
@@ -1057,7 +1033,6 @@ export function ReviewerWorkflowPanel({
             }
             onOccupiedHeightChange={setDrawerInset}
             composerContext={drawerComposerContext}
-            sessionNavigation={sessions}
           />
         </div>
       )}
@@ -1105,9 +1080,10 @@ export function ReviewerWorkflowPanel({
       {switching ? stageCards : (setup ?? stageCards)}
     </div>
   );
+  const scopedCards = <ChatScope value={stage}>{cards}</ChatScope>;
   return renderWorkspace
-    ? renderWorkspace(cards, switching ? null : header)
-    : cards;
+    ? renderWorkspace(scopedCards, switching ? null : header)
+    : scopedCards;
 }
 
 function ReviewerAssessment({

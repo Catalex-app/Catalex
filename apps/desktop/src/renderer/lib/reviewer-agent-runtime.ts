@@ -28,13 +28,6 @@ export function selectReviewerStageChat(
   const active = chat.tabs.find(
     (tab) => tab.id === chat.activeTabId && !tab.archived,
   );
-  if (active?.reviewStage && active.reviewStage !== stage)
-    useAgentChatStore.setState({
-      reviewStageSelections: {
-        ...chat.reviewStageSelections,
-        [active.reviewStage]: active.id,
-      },
-    });
   const tabs = chat.tabs.filter(
     (tab) => tab.reviewStage === stage && !tab.archived,
   );
@@ -47,7 +40,7 @@ export function selectReviewerStageChat(
       ? (tabs.find((tab) => tab.id === preferredId) ?? tabs[0])
       : tabs.find((tab) => tab.id === chatId);
   if (selected) chat.setActiveTab(selected.id);
-  else if (chatId == null) chat.createTab(stage);
+  else if (chatId == null) chat.requestNewChat(stage);
 }
 
 export function reviewerStageSelectionContext(

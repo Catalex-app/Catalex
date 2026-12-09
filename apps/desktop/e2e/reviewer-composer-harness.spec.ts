@@ -756,7 +756,7 @@ for (const theme of ["light", "dark"]) {
       nav.getByRole("button", { name, exact: true });
     const free = row("Free Discussion");
     const summary = row("Summary");
-    const newChat = row("New chat");
+    const newChat = row("New tab");
     const untitledChat = nav.getByRole("button", { name: /^New Chat\b/ });
     const shot = async (name: string) => {
       if (!process.env.CATALEX_519C_ARTIFACTS) return;
@@ -810,7 +810,7 @@ for (const theme of ["light", "dark"]) {
     const pane = freeDiscussion(page);
     const composer = freeDiscussionInput(page);
     await expect(composer).toBeEditable();
-    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await expect(newChat).toBeVisible();
     await expect(pane.getByRole("button", { name: "New chat" })).toHaveCount(0);
     await expect(pane.getByText("Check my draft", { exact: true })).toHaveCount(
@@ -826,7 +826,7 @@ for (const theme of ["light", "dark"]) {
     const question = "How did the authors evaluate their method?";
     const chatTitle = "How did the authors evaluate their metho...";
     const firstChat = nav.getByRole("button", { name: chatTitle });
-    await expect(untitledChat).toBeVisible();
+    await expect(untitledChat).toHaveCount(0);
     await composer.fill(question);
     await composer.press("Enter");
     await expect(pane.getByText(question, { exact: true })).toBeVisible();
@@ -852,7 +852,7 @@ for (const theme of ["light", "dark"]) {
           const inset = leading.getBoundingClientRect().left - bounds.left;
           const trailing = [
             section.querySelector('[aria-label="New review round"] svg'),
-            section.querySelector('nav [aria-label="New chat"] svg'),
+            section.querySelector('nav [aria-label="New tab"] svg'),
             section.querySelector(
               'nav [aria-current="true"] > span:last-child',
             ),
@@ -878,7 +878,7 @@ for (const theme of ["light", "dark"]) {
     await expect(summary).toHaveAttribute("aria-current", "step");
     await newChat.click();
     await expect(free).toHaveAttribute("aria-current", "step");
-    await expect(untitledChat).toHaveAttribute("aria-current", "true");
+    await expect(untitledChat).toHaveCount(0);
     await expect(disclosure.locator(".lucide-chevron-down")).toBeVisible();
     if (theme === "light")
       await captureChatPolish(page, "free-discussion-with-chats");
@@ -890,12 +890,10 @@ for (const theme of ["light", "dark"]) {
     await expect(disclosure).toHaveAttribute("aria-expanded", "false");
     await free.click();
     await expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    await expect(untitledChat).toHaveAttribute("aria-current", "true");
+    await expect(untitledChat).toHaveCount(0);
     await newChat.focus();
     await page.keyboard.press("Tab");
     await expect(firstChat).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(untitledChat).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(summary).toBeFocused();
     await page.keyboard.press("Enter");
@@ -909,11 +907,11 @@ for (const theme of ["light", "dark"]) {
       .fill("The paper evaluates a document analysis method.");
     await row("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
-    // Free Discussion is the first row of the section list.
+    // Only the chat that received a message appears in the Trace.
     await expect(
       trace
         .getByRole("region", { name: "By section" })
-        .getByLabel("Free Discussion: 2 chats · 1 exchange", { exact: true }),
+        .getByLabel("Free Discussion: 1 chat · 1 exchange", { exact: true }),
     ).toBeVisible();
     await trace
       .getByRole("button", { name: "1 exchange", exact: true })
@@ -1316,15 +1314,14 @@ for (const theme of ["light", "dark"]) {
       "Full Review",
       "Trace",
     ];
-    await row("New chat").click();
+    await row("New tab").click();
     await expect(row("Free Discussion")).toHaveAttribute(
       "aria-current",
       "step",
     );
-    await row("New chat").click();
+    await row("New tab").click();
     const untitled = nav.getByRole("button", { name: /^New Chat\b/ });
-    await expect(untitled).toHaveCount(2);
-    await expect(untitled.nth(1)).toHaveAttribute("aria-current", "true");
+    await expect(untitled).toHaveCount(0);
     await expect(previousSection).toBeDisabled();
     await nextSection.click();
     await expect(title).toHaveText("Summary");
@@ -1348,7 +1345,7 @@ for (const theme of ["light", "dark"]) {
       await expect(title).toHaveText(stage);
     }
     await expect(previousSection).toBeDisabled();
-    await expect(untitled.nth(1)).toHaveAttribute("aria-current", "true");
+    await expect(untitled).toHaveCount(0);
 
     const mode = (name: string) => page.getByRole("tab", { name, exact: true });
     await mode("Artisan").click();
@@ -2026,9 +2023,7 @@ for (const theme of ["light", "dark"]) {
     await expect(
       drawer.getByRole("button", { name: "Session history" }),
     ).toBeVisible();
-    await expect(
-      drawer.getByRole("button", { name: "New chat" }),
-    ).toBeVisible();
+    await expect(drawer.getByRole("button", { name: "New tab" })).toBeVisible();
     await showStagePrompts(drawer);
     await expect(
       drawer.getByRole("button", { name: "Check my draft", exact: true }),
@@ -2317,13 +2312,20 @@ test("Guided keeps its prompt shelf preference through a new chat and reload", a
   await showStagePrompts(drawer);
   await button("All prompts").click();
   await page.getByRole("menuitemcheckbox", { name: "Pin prompt bar" }).click();
-  await button("New chat").click();
+  const newTab = button("New tab");
+  const emptyTab = drawer.locator("[data-new-chat-tab]");
+  await expect(emptyTab).toHaveCount(0);
+  await expect(newTab).toBeEnabled();
+  await newTab.click();
+  await expect(emptyTab).toHaveText("New Chat");
+  await expect(newTab).toBeDisabled();
   await expect(input).toBeEditable();
   await input.fill("What could the authors clarify?");
   await input.press("Enter");
   await expect(
     drawer.getByText("What could the authors clarify?", { exact: true }),
   ).toBeVisible();
+  await expect(newTab).toBeEnabled();
   await expect(button("Unpin and collapse")).toBeVisible();
   await page.reload();
   await expect(button("Unpin and collapse")).toBeVisible();
@@ -3718,7 +3720,7 @@ for (const theme of ["light", "dark"]) {
     await expect(input).toHaveValue(unsent);
     await expect(messages.getByText(question, { exact: true })).toBeVisible();
     await expect(messages.getByText(wording, { exact: true })).toHaveCount(0);
-    await drawer.getByRole("button", { name: "New chat", exact: true }).click();
+    await drawer.getByRole("button", { name: "New tab", exact: true }).click();
     await expect(input).toHaveValue("");
     await expect(messages.getByText(question, { exact: true })).toHaveCount(0);
     const history = drawer.getByRole("button", { name: "Session history" });
@@ -3734,14 +3736,14 @@ for (const theme of ["light", "dark"]) {
     await expect(savedSummary).toBeVisible();
     await expect(
       page.getByRole("menuitem").filter({ hasText: "New Chat" }),
-    ).toHaveCount(1);
-    await expect(page.getByRole("menuitem")).toHaveCount(2);
+    ).toHaveCount(0);
+    await expect(page.getByRole("menuitem")).toHaveCount(1);
     await shot("second-chat");
     await page.keyboard.press("Escape");
     await row("Trace").click();
     const trace = page.getByRole("article", { name: "Trace disclosure" });
     await expect(
-      trace.getByRole("button", { name: "Summary 2 chats · 1 exchange" }),
+      trace.getByRole("button", { name: "Summary 1 chat · 1 exchange" }),
     ).toBeVisible();
     await expect(
       trace.getByRole("button", { name: "Strong Points 1 chat · 1 exchange" }),
@@ -4348,9 +4350,7 @@ for (const theme of ["light", "dark"]) {
     await expect(
       drawer.getByRole("button", { name: "Session history" }),
     ).toBeVisible();
-    await expect(
-      drawer.getByRole("button", { name: "New chat" }),
-    ).toBeVisible();
+    await expect(drawer.getByRole("button", { name: "New tab" })).toBeVisible();
     await expect(drawer.locator("[data-chat-composer-surface]")).toHaveCSS(
       "border-top-width",
       "1px",
@@ -6719,4 +6719,175 @@ test("Duet refinement receives edited stage wording at the live selection coordi
   expect(request.prompt).toContain(
     "Range: line 3, column 1 to line 3, column 20\nText:\nThe evaluation cost",
   );
+});
+
+test("Reviewer scopes new tabs, shortcuts, saved history, and status by stage", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const navigation = page.getByRole("navigation", { name: "Review steps" });
+  const drawer = stageDrawer(page);
+  const freeNewTab = navigation.getByRole("button", {
+    name: "New tab",
+    exact: true,
+  });
+  const savedChats = () =>
+    page.evaluate(() => window.__reviewerRoundHarness!.savedChats());
+  const activeTab = () =>
+    page.evaluate(async () => {
+      const modulePath = "/src/renderer/stores/agent-chat-store.ts";
+      const { useAgentChatStore } = (await import(
+        modulePath
+      )) as typeof import("../src/renderer/stores/agent-chat-store");
+      const { activeTabId, tabs } = useAgentChatStore.getState();
+      return tabs.find(({ id }) => id === activeTabId);
+    });
+
+  await freeNewTab.click();
+  await expect(freeDiscussionInput(page)).toBeEditable();
+  const discussion = (await activeTab())!.id;
+  const initialChats = await savedChats();
+  await freeNewTab.click();
+  await expect.poll(async () => (await activeTab())?.id).toBe(discussion);
+  expect(await savedChats()).toEqual(initialChats);
+
+  await page.evaluate(() => window.__reviewerRoundHarness!.holdNextReply());
+  await freeDiscussionInput(page).fill("Can you compare their methods?");
+  await freeDiscussionInput(page).press("Enter");
+  const discussionRow = navigation.getByRole("button", {
+    name: /Can you compare their methods/,
+  });
+  await expect(
+    discussionRow.getByRole("img", { name: "Agent working" }),
+  ).toBeVisible();
+
+  await navigation
+    .getByRole("button", { name: "Summary", exact: true })
+    .click();
+  await selectDrawerSize(drawer, "Half");
+  const newTab = drawer.getByRole("button", { name: "New tab", exact: true });
+  await newTab.click();
+  await expect(newTab).toBeDisabled();
+  await page.evaluate(() => window.__reviewerRoundHarness!.holdNextReply());
+  await stageComposer(page).fill("How clear is the summary?");
+  await stageComposer(page).press("Enter");
+  const summary = drawer.getByRole("button", {
+    name: /How clear is the summary/,
+  });
+  await expect(
+    summary.getByRole("img", { name: "Agent working" }),
+  ).toBeVisible();
+
+  const history = drawer.getByRole("button", { name: "Session history" });
+  await history.click();
+  const row = page
+    .getByRole("menuitem")
+    .filter({ hasText: "How clear is the summary?" });
+  await expect(row.getByRole("img", { name: "Agent working" })).toBeVisible();
+  await expect(row).toContainText("Codex");
+  await expect(
+    page.getByRole("menuitem").filter({ hasText: "Can you compare" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Archived/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await summary.click({ button: "right" });
+  await expect(
+    page.getByRole("menuitem", { name: "Open in pop-out" }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("menuitem", { name: "Archive chat" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await newTab.click();
+  const pinned = drawer.locator("[data-new-chat-tab]");
+  const strip = drawer.locator("[data-chat-tab-strip]");
+  await expect(
+    pinned.getByRole("button", { name: "New Chat", exact: true }),
+  ).toBeVisible();
+  expect((await pinned.boundingBox())!.x).toBeGreaterThan(
+    (await strip.boundingBox())!.x,
+  );
+  await expect(newTab).toBeDisabled();
+  const empty = (await activeTab())!.id;
+  const newTabShortcut = await page.evaluate(() =>
+    navigator.platform.startsWith("Mac") ? "Meta+t" : "Control+t",
+  );
+  await page.keyboard.press(newTabShortcut);
+  await expect.poll(async () => (await activeTab())?.id).toBe(empty);
+  await page.keyboard.press("Control+Shift+Tab");
+  await expect
+    .poll(async () => (await activeTab())?.title)
+    .toBe("How clear is the summary?");
+  await expect
+    .poll(async () => (await savedChats()).length)
+    .toBe(initialChats.length + 2);
+
+  await newTab.click();
+  const beforeReload = (await activeTab())!.id;
+  await page.reload();
+  await expect(summary).toBeVisible();
+  await expect.poll(async () => (await activeTab())?.id).not.toBe(beforeReload);
+  await expect
+    .poll(async () => (await savedChats()).length)
+    .toBe(initialChats.length + 2);
+});
+
+test("Reviewer chat pop-out sends on the same chat and stage", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const drawer = stageDrawer(page);
+  await selectDrawerSize(drawer, "Half");
+  const chat = drawer.locator("[data-chat-tab-strip]").getByRole("button", {
+    name: "Check my summary against the paper.",
+  });
+  await chat.click({ button: "right" });
+  const opened = page.waitForEvent("popup");
+  await page.getByRole("menuitem", { name: "Open in pop-out" }).click();
+  const popup = await opened;
+  await expect(popup.locator("[data-panel-window-title]")).toHaveText(
+    "Check my summary against the paper.",
+  );
+
+  const nav = page.getByRole("navigation", { name: "Review steps" });
+  await nav.getByRole("button", { name: "Strong Points", exact: true }).click();
+  const composer = popup.locator("[data-chat-composer-input]");
+  const request = "Please clarify the Summary wording from this window.";
+  await composer.fill(request);
+  await composer.press("Enter");
+  await expect(popup.getByText(stageReply)).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__reviewerRoundHarness!.runtimeRequests().at(-1),
+      ),
+    )
+    .toMatchObject({
+      projectPath: expect.stringContaining("/reviews/"),
+      reviewStage: "summary",
+    });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window
+            .__reviewerRoundHarness!.savedChats()
+            .find((chat) => chat.shared_session_id === "demo-chat-summary")
+            ?.messages,
+      ),
+    )
+    .toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: { content: [{ type: "text", text: request }] },
+        }),
+      ]),
+    );
+  await enqueueStageDraft(page, "ask", "summary");
+  await expect(
+    nav.getByRole("button", { name: "Summary. Proposal waiting" }),
+  ).toBeVisible();
+  await popup.close();
 });

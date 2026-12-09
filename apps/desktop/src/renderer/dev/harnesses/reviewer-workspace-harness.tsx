@@ -919,10 +919,7 @@ export function ReviewerWorkspaceHarness() {
         };
         const sessions = roundChats(projectPath);
         return command === "list_shared_sessions"
-          ? sessions.map(({ shared_session_id }) => ({
-              shared_session_id,
-              archived: false,
-            }))
+          ? sessions.map(({ messages: _, ...session }) => session)
           : sessions.find((chat) => chat.shared_session_id === sharedSessionId);
       }
       if (command === "desktop:reviewer:export") {
