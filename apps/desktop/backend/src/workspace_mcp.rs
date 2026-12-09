@@ -97,7 +97,11 @@ fn tools() -> impl Iterator<Item = &'static ToolDef> {
 }
 
 pub(crate) fn tools_for_role(role: ProjectRole) -> impl Iterator<Item = &'static ToolDef> {
-    tools().filter(move |tool| role == ProjectRole::Author || matches!(tool.name, "ask_user" | "read_pdf" | "view_pdf"))
+    tools().filter_map(move |tool| match (role, tool.name) {
+        (ProjectRole::Author, _) | (ProjectRole::Reviewer, "ask_user" | "view_pdf") => Some(tool),
+        (ProjectRole::Reviewer, "read_pdf") => Some(&crate::comments::pdf::REVIEWER_READ_PDF),
+        _ => None,
+    })
 }
 
 pub(crate) fn tool_names_for_role(role: ProjectRole) -> Vec<&'static str> {
@@ -156,7 +160,7 @@ impl WorkspaceMcp {
     ) -> Result<Arc<Self>, String> {
         let role = window.service.agent_project_role();
         let execute: Executor = Arc::new(move |scope, tool, arguments| {
-            let Some(def) = tools().find(|def| def.name == tool) else {
+            let Some(def) = tools_for_role(role).find(|def| def.name == tool) else {
                 return Box::pin(async move {
                     tool_result(Err(format!("unknown_tool: {PRODUCT_NAME} Workspace does not provide `{tool}`")))
                 });
@@ -452,6 +456,11 @@ pub(crate) mod tests {
         let offered: Vec<_> = listed["result"]["tools"].as_array().unwrap().iter()
             .map(|tool| tool["name"].as_str().unwrap()).collect();
         assert_eq!(offered, names);
+        let schema = &listed["result"]["tools"][0]["inputSchema"];
+        assert_eq!(schema["properties"]["passage"]["type"], "string");
+        assert_eq!(schema["required"], json!(["filePath", "pages"]));
+        let author_read = tools_for_role(ProjectRole::Author).find(|tool| tool.name == "read_pdf").unwrap();
+        assert!((author_read.input)()["properties"].get("passage").is_none());
         for name in names {
             let reply = rpc(&connection, "tools/call", json!({"name":name})).await;
             assert_eq!(reply["result"]["isError"], false);

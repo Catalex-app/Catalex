@@ -195,31 +195,60 @@ async fn inspect(
     Ok(reply)
 }
 
-pub async fn read(
-    window: &WindowContext,
-    source_root: &str,
-    draft_root: &str,
-    tab_id: &str,
-    args: Value,
-    cancelled: &CancellationToken,
-) -> Result<Value, String> {
-    let input: PdfPages =
-        serde_json::from_value(args).map_err(|e| format!("invalid_arguments: {e}"))?;
+fn take_passage(arguments: &mut Value) -> Result<Option<String>, String> {
+    let passage = arguments
+        .as_object_mut()
+        .and_then(|object| object.remove("passage"))
+        .map(serde_json::from_value::<String>)
+        .transpose()
+        .map_err(|e| format!("invalid_arguments: {e}"))?;
+    if passage
+        .as_ref()
+        .is_some_and(|text| text.trim().is_empty() || text.len() > 20_000)
+    {
+        return Err("invalid_arguments: passage must contain between 1 and 20000 bytes".into());
+    }
+    Ok(passage)
+}
+
+fn read_result(input: PdfPages, reply: PdfReply, passage: Option<&str>) -> Value {
+    let mut result = json!({
+        "filePath":input.file_path,
+        "fingerprint":reply.fingerprint,
+        "pageCount":reply.page_count,
+        "pages":reply.pages,
+    });
+    if let Some(passage) = passage {
+        for (index, page) in reply.pages.iter().enumerate() {
+            result["pages"][index]["passageFound"] = json!(page.text.contains(passage));
+        }
+    }
+    result
+}
+
+async fn read(mut call: crate::workspace_mcp::ToolCall) -> Result<Value, String> {
+    use crate::project_storage::ProjectRole;
+
+    let passage = if call.window.service.agent_project_role() == ProjectRole::Reviewer {
+        take_passage(&mut call.arguments)?
+    } else {
+        None
+    };
+    let input: PdfPages = serde_json::from_value(call.arguments)
+        .map_err(|e| format!("invalid_arguments: {e}"))?;
     let reply = inspect(
-        window,
-        source_root,
-        draft_root,
-        tab_id,
+        &call.window,
+        &call.source_root,
+        &call.scope.project_path,
+        &call.tab_id,
         &input.file_path,
         &input.pages,
         Inspection::Text,
         None,
-        cancelled,
+        &call.scope.cancelled,
     )
     .await?;
-    Ok(
-        json!({"filePath":input.file_path,"fingerprint":reply.fingerprint,"pageCount":reply.page_count,"pages":reply.pages}),
-    )
+    Ok(read_result(input, reply, passage.as_deref()))
 }
 
 async fn view(call: crate::workspace_mcp::ToolCall) -> Result<VerificationToolResult, String> {
@@ -385,6 +414,15 @@ fn pdf_page_input() -> Value {
         })
 }
 
+fn reviewer_read_pdf_input() -> Value {
+    let mut input = pdf_page_input();
+    input["properties"]["passage"] = json!({
+        "type": "string",
+        "description": "Exact text to check. Adds passageFound to each returned page."
+    });
+    input
+}
+
 fn run_view_pdf(call: crate::workspace_mcp::ToolCall) -> crate::workspace_mcp::ToolFuture {
     Box::pin(async move {
         match view(call).await {
@@ -396,21 +434,26 @@ fn run_view_pdf(call: crate::workspace_mcp::ToolCall) -> crate::workspace_mcp::T
 
 fn run_read_pdf(call: crate::workspace_mcp::ToolCall) -> crate::workspace_mcp::ToolFuture {
     Box::pin(async move {
-        crate::workspace_mcp::tool_result(
-            read(&call.window, &call.source_root, &call.scope.project_path, &call.tab_id, call.arguments, &call.scope.cancelled).await,
-        )
+        crate::workspace_mcp::tool_result(read(call).await)
     })
 }
 
+const READ_PDF: crate::workspace_mcp::ToolDef = crate::workspace_mcp::ToolDef {
+    name: "read_pdf",
+    description: "Read selectable page text to quote from a standalone project PDF, with its page count and fingerprint.",
+    input: pdf_page_input,
+    waits_on_app: true,
+    run: run_read_pdf,
+};
+
+pub(crate) const REVIEWER_READ_PDF: crate::workspace_mcp::ToolDef = crate::workspace_mcp::ToolDef {
+    input: reviewer_read_pdf_input,
+    ..READ_PDF
+};
+
 /// Reading and viewing standalone PDFs in the project.
 pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
-    crate::workspace_mcp::ToolDef {
-        name: "read_pdf",
-        description: "Read selectable page text to quote from a standalone project PDF, with its page count and fingerprint.",
-        input: pdf_page_input,
-        waits_on_app: true,
-        run: run_read_pdf,
-    },
+    READ_PDF,
     crate::workspace_mcp::ToolDef {
         name: "view_pdf",
         description: "View project PDF page images for figures, tables and layout.",
@@ -419,3 +462,27 @@ pub(crate) const TOOLS: &[crate::workspace_mcp::ToolDef] = &[
         run: run_view_pdf,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewer_read_pdf_checks_literal_passages_in_each_page() {
+        let mut arguments = json!({"filePath":"paper.pdf","pages":[1,2],"passage":"Exact text."});
+        let passage = take_passage(&mut arguments).unwrap();
+        let input = serde_json::from_value(arguments).unwrap();
+        let reply = serde_json::from_value(json!({
+            "fingerprint": "example",
+            "pageCount": 2,
+            "pages": [
+                {"page": 1, "text": "Here is the Exact text."},
+                {"page": 2, "text": "Here is the exact text."}
+            ]
+        })).unwrap();
+        let result = read_result(input, reply, passage.as_deref());
+        assert_eq!(result["pages"][0]["passageFound"], true);
+        assert_eq!(result["pages"][1]["passageFound"], false);
+        assert_eq!(result["pages"][1]["text"], "Here is the exact text.");
+    }
+}
