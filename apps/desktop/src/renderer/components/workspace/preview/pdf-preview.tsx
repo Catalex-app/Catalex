@@ -1,4 +1,4 @@
-import { fitClientWidth } from "@/lib/fit-width";
+import { fitClientHeight, fitClientWidth } from "@/lib/fit-size";
 import { locateReviewEvidence } from "@/lib/reviewer-evidence";
 import type { ReviewerReferenceRequest } from "@/lib/reviewer-references";
 import { useActionTarget } from "@/hooks/use-action-target";
@@ -466,7 +466,7 @@ export function PdfPreview({
             minimapInset,
         );
       const width = fitClientWidth(viewport) - minimapInset;
-      const height = viewport.clientHeight;
+      const height = fitClientHeight(viewport);
       const update = () =>
         setContainerSize((previous) =>
           previous?.width === width && previous.height === height
@@ -1933,7 +1933,7 @@ export function PdfPreview({
                 ),
               ) || 0)
           : containerSize.width,
-        viewport?.clientHeight ?? containerSize.height,
+        viewport ? fitClientHeight(viewport) : containerSize.height,
       ),
     );
   }, [fitMode, containerSize, firstPageSize, layoutAnimating, fittedScale]);
