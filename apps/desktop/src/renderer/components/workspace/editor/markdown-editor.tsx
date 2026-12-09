@@ -70,6 +70,11 @@ import {
   isThreeWayDeletion,
   type ThreeWayVersion,
 } from "./three-way-merge-extension";
+import type { ExternalFileBuffer } from "@/lib/external-file-changes";
+import {
+  ExternalFileReviewBar,
+  externalReviewEdited,
+} from "./external-file-review";
 
 const noMinimapMarkers: never[] = [];
 const ignoreMinimapMarkers = () => {};
@@ -110,8 +115,12 @@ interface MarkdownEditorProps {
     settlementError?: string | null;
     disabled?: boolean;
     onEdit?: (content: string) => void;
-    onAccept: (content: string, deleteFile: boolean) => Promise<unknown>;
-    onReject: () => Promise<unknown>;
+    onAccept?: (content: string, deleteFile: boolean) => Promise<unknown>;
+    onReject?: () => Promise<unknown>;
+    external?: {
+      change: NonNullable<ExternalFileBuffer["externalChange"]>;
+      onSettle: (text: string | null) => Promise<void>;
+    };
   };
 }
 
@@ -194,7 +203,13 @@ export function MarkdownEditor({
     decision: "agent" | "current" | "ancestor" | "complete",
   ) => {
     const pending = reviewRef.current;
-    if (!pending || pending.disabled || settling.current) return;
+    if (
+      !pending?.onAccept ||
+      !pending.onReject ||
+      pending.disabled ||
+      settling.current
+    )
+      return;
     settling.current = true;
     if (decision === "agent" || decision === "ancestor")
       chooseThreeWayVersion(view, decision);
@@ -277,7 +292,10 @@ export function MarkdownEditor({
       searchHighlights.current.of([]),
       EditorView.updateListener.of((update) => {
         const pending = reviewRef.current;
-        if (update.docChanged && !syncingValueRef.current) {
+        if (
+          !syncingValueRef.current &&
+          (pending?.external ? externalReviewEdited(update) : update.docChanged)
+        ) {
           const content = update.state.doc.toString();
           if (pending) pending.onEdit?.(content);
           else onChangeRef.current?.(content);
@@ -287,6 +305,7 @@ export function MarkdownEditor({
           setChunkInfo(info);
           if (
             info.total === 0 &&
+            !pending.external &&
             !syncingValueRef.current &&
             (update.docChanged ||
               update.transactions.some(
@@ -427,10 +446,13 @@ export function MarkdownEditor({
               editorDiffExtensions,
               createReviewMergeView(
                 review.original,
-                createProposalControls(
-                  () => viewRef.current,
-                  () => reviewRef.current?.disabled || settling.current,
-                ),
+                review.external
+                  ? true
+                  : createProposalControls(
+                      () => viewRef.current,
+                      () => reviewRef.current?.disabled || settling.current,
+                    ),
+                !review.external,
               ),
               review.segments
                 ? createThreeWayMergeExtension({
@@ -460,7 +482,7 @@ export function MarkdownEditor({
           : createReviewedEditHistory(view.state, snapshot, content),
       ),
     });
-    review?.onEdit?.(content);
+    if (!review?.external) review?.onEdit?.(content);
     syncingValueRef.current = false;
   }, [view, review?.id, review?.revision, review?.original, review?.proposed]);
 
@@ -496,6 +518,18 @@ export function MarkdownEditor({
       className={cn("flex h-full min-h-0 flex-col", className)}
     >
       <EditorPanelContent
+        beforeHeader={
+          review?.external && (
+            <ExternalFileReviewBar
+              change={review.external.change}
+              content={review.original}
+              disabled={disabled}
+              error={review.settlementError ?? null}
+              onSettle={review.external.onSettle}
+              getReviewedContent={() => viewRef.current?.state.doc.toString()}
+            />
+          )
+        }
         header={
           <MarkdownEditorHeader
             {...statistics}
@@ -516,7 +550,7 @@ export function MarkdownEditor({
           />
         }
         review={
-          review ? (
+          review && !review.external ? (
             <ProposedChangesPanel
               change={{
                 id: review.id,

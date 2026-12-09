@@ -12,6 +12,7 @@ mod trace;
 
 const VERSION: u32 = 1;
 const MAX_TEXT: usize = 200_000;
+const STAGE_TEXT_CHANGED: &str = "reviewer_stage_text_changed";
 static WORKFLOW_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -156,6 +157,7 @@ pub(crate) enum Action {
     SetStageText {
         step: Step,
         text: String,
+        expected: String,
     },
     SetStageDone {
         step: Step,
@@ -347,10 +349,29 @@ pub(crate) fn update(
     expected_revision: u64,
     action: Action,
 ) -> Result<Workflow, String> {
+    // Hold the same lock as draft application through the stage read and write.
+    let project_lock = if matches!(&action, Action::SetStageText { .. }) {
+        let round = app.data_dir.parent().ok_or("Missing review directory")?;
+        Some(crate::agent_workspace::project_apply_lock(
+            &reviewer_agent_project_path(round).to_string_lossy(),
+        )?)
+    } else {
+        None
+    };
+    let _project_guard = project_lock
+        .as_ref()
+        .map(|lock| lock.lock())
+        .transpose()
+        .map_err(|_| "Project lock unavailable")?;
     let _guard = WORKFLOW_LOCK
         .lock()
         .map_err(|_| "HAD workflow lock is poisoned")?;
     let (path, mut workflow) = load_saved(app)?;
+    if let Action::SetStageText { step, expected, .. } = &action {
+        if workflow.step(*step)?.text != *expected {
+            return Err(STAGE_TEXT_CHANGED.into());
+        }
+    }
     if workflow.revision != expected_revision {
         return Err("The review changed; reload it before saving your changes".into());
     }
@@ -551,7 +572,7 @@ impl Workflow {
     fn apply(&mut self, action: Action) -> Result<Option<(Step, String)>, String> {
         match action {
             Action::View { step } => self.viewing_step = step,
-            Action::SetStageText { step, text: value } => {
+            Action::SetStageText { step, text: value, .. } => {
                 self.reachable(step)?;
                 text(&value, true)?;
                 let stage = self.step_mut(step)?;
@@ -767,7 +788,8 @@ mod tests {
     }
 
     fn set_text(app: &ServiceContext, state: &mut Workflow, step: Step, value: &str) {
-        apply(app, state, Action::SetStageText { step, text: value.into() });
+        let expected = state.step(step).unwrap().text.clone();
+        apply(app, state, Action::SetStageText { step, text: value.into(), expected });
     }
 
     fn assessment_stage(app: &ServiceContext) -> Workflow {
@@ -920,6 +942,7 @@ mod tests {
         assert!(update(&app, state.revision, Action::SetStageText {
             step: Step::StrongPoints,
             text: "Should not save".into(),
+            expected: "A useful result.".into(),
         }).is_err());
         set_text(&app, &mut state, Step::Summary, "A replacement.");
         assert_eq!(state.step(Step::StrongPoints).unwrap().text, "A useful result.");
@@ -1086,7 +1109,7 @@ mod tests {
         set_text(&app, &mut state, Step::Summary, "After.");
         let expected = fs::read(storage(&app).unwrap().0).unwrap();
         for action in [
-            Action::SetStageText { step: Step::Summary, text: "Stale text.".into() },
+            Action::SetStageText { step: Step::Summary, text: "Stale text.".into(), expected: "After.".into() },
             Action::SetStageDone { step: Step::Summary, done: true },
         ] {
             assert!(update(&app, stale_revision, action).unwrap_err().contains("reload"));
@@ -1095,6 +1118,27 @@ mod tests {
         let loaded = load(&app).unwrap();
         assert_eq!(loaded.step(Step::Summary).unwrap().text, "After.");
         assert!(!loaded.step(Step::Summary).unwrap().done);
+    }
+
+    #[test]
+    fn stale_stage_text_cannot_replace_an_applied_change_at_the_same_revision() {
+        let (_temp, app) = fixture();
+        let mut state = load(&app).unwrap();
+        set_text(&app, &mut state, Step::Summary, "Before.");
+        apply(&app, &mut state, Action::SetStageDone { step: Step::Summary, done: true });
+        let stage = reviewer_agent_project_path(app.data_dir.parent().unwrap()).join("summary.md");
+        fs::write(&stage, "Applied wording.").unwrap();
+        let workflow_path = storage(&app).unwrap().0;
+        let metadata = fs::read(&workflow_path).unwrap();
+
+        let error = update(&app, state.revision, Action::SetStageText {
+            step: Step::Summary,
+            expected: "Before.".into(),
+            text: "Reviewer typing.".into(),
+        }).unwrap_err();
+        assert_eq!(error, STAGE_TEXT_CHANGED);
+        assert_eq!(fs::read_to_string(&stage).unwrap(), "Applied wording.");
+        assert_eq!(fs::read(&workflow_path).unwrap(), metadata);
     }
 
     #[test]
@@ -1257,7 +1301,8 @@ mod tests {
                 0,
                 Action::SetStageText {
                     step: Step::Summary,
-                    text: "replacement".into()
+                    text: "replacement".into(),
+                    expected: "".into(),
                 }
             )
             .is_err());
@@ -1328,6 +1373,7 @@ mod tests {
                         Action::SetStageText {
                             step: Step::Summary,
                             text: value.into(),
+                            expected: "".into(),
                         },
                     )
                 })

@@ -1,4 +1,8 @@
-import { proposalMergeText } from "@/lib/document-text";
+import {
+  encodeDocumentText,
+  normalizeDocumentText,
+  proposalMergeText,
+} from "@/lib/document-text";
 import {
   createContext,
   useCallback,
@@ -15,6 +19,11 @@ import {
   pdfSelectionLabel,
   type ChatContextBadge,
 } from "@/lib/chat-context";
+import {
+  reconcileFile,
+  type ExternalFileBuffer,
+  settleExternalFile,
+} from "@/lib/external-file-changes";
 import { invoke } from "@/lib/desktop/core";
 import {
   attachReviewerPaper,
@@ -30,6 +39,7 @@ import {
 import { workspaceProjectKey } from "@/lib/agent-workspace";
 import {
   loadReviewWorkflow,
+  STAGE_TEXT_CHANGED,
   updateReviewWorkflow,
   registerReviewerWorkflowFlush,
   registerStageProposalWriter,
@@ -56,18 +66,20 @@ interface PaperContext {
   paper: PaperSelectionSource;
 }
 
-interface StageDraft {
+interface StageDraft extends ExternalFileBuffer {
   step: ReviewStep;
-  text: string;
-  dirty: boolean;
+  content: string;
+  diskContent: string;
   generation: number;
 }
 const emptyDraft: StageDraft = {
   step: "summary",
-  text: "",
-  dirty: false,
+  content: "",
+  diskContent: "",
+  isDirty: false,
   generation: 0,
 };
+const stageConflictMessage = "Resolve the changes on disk before saving.";
 
 type StageProposalInput = Omit<ReviewStageProposalInput, "proposals"> & {
   proposals: readonly (ReviewStageProposal & {
@@ -176,17 +188,21 @@ export function useReviewerWorkflow(
     setDraftState(next);
   }, []);
   const apply = useCallback(
-    (next: ReviewWorkflow) => {
+    (next: ReviewWorkflow, savedStep?: ReviewStep) => {
       if (!mounted.current || next.reviewId !== reviewId) return;
       if (current.current && current.current.revision > next.revision) return;
       current.current = next;
+      const draft = draftRef.current;
+      const observed = next.steps.find(({ id }) => id === draft.step)?.text;
+      if (draft.step !== savedStep && observed !== undefined)
+        setDraft(reconcileFile(draft, observed));
       const { dirty, value } = scoresRef.current;
       if (!dirty) scoresRef.current.value = next.assessment;
       setWorkflow(
         dirty ? { ...next, assessment: value, assessmentDone: false } : next,
       );
     },
-    [reviewId],
+    [reviewId, setDraft],
   );
   useEffect(() => {
     if (workflow?.viewingStep !== "trace") return;
@@ -208,8 +224,9 @@ export function useReviewerWorkflow(
       setDocumentKey(crypto.randomUUID());
       setDraft({
         step: next.viewingStep,
-        text: stage?.text ?? "",
-        dirty: false,
+        content: normalizeDocumentText(stage?.text ?? ""),
+        diskContent: stage?.text ?? "",
+        isDirty: false,
         generation: draftRef.current.generation + 1,
       });
     },
@@ -226,7 +243,7 @@ export function useReviewerWorkflow(
       if (!mounted.current || next.reviewId !== reviewId)
         throw new Error("The active review round has changed.");
       apply(next);
-      if (!draftRef.current.dirty) selectDraft(next);
+      if (!draftRef.current.isDirty) selectDraft(next);
       return next;
     } catch (error) {
       if (mounted.current) setError(String(error));
@@ -275,7 +292,10 @@ export function useReviewerWorkflow(
             });
             if (!mounted.current || next.reviewId !== reviewId)
               throw new Error("The active review round has changed.");
-            apply(next);
+            apply(
+              next,
+              action.type === "setStageText" ? action.step : undefined,
+            );
             setError(null);
             return next;
           } catch (error) {
@@ -284,7 +304,7 @@ export function useReviewerWorkflow(
             await loadReviewWorkflow(reviewId)
               .then(apply)
               .catch(() => {});
-            setError(String(error));
+            if (error !== STAGE_TEXT_CHANGED) setError(String(error));
             throw error;
           }
         })
@@ -299,15 +319,44 @@ export function useReviewerWorkflow(
     if (reviewId) return registerStageProposalWriter(reviewId, mutate);
   }, [mutate, reviewId]);
 
+  const writeStage = useCallback(
+    async (
+      snapshot: StageDraft,
+      text = snapshot.content,
+      expected = snapshot.diskContent,
+    ) => {
+      const content = encodeDocumentText(text, expected);
+      await mutate({
+        type: "setStageText",
+        step: snapshot.step,
+        text: content,
+        expected,
+      });
+      const latest = draftRef.current;
+      const isDirty = latest.generation !== snapshot.generation;
+      setDraft({
+        ...latest,
+        content: isDirty ? latest.content : normalizeDocumentText(text),
+        diskContent: content,
+        isDirty,
+        externalChange: undefined,
+      });
+    },
+    [mutate, setDraft],
+  );
+
   const flushStage = useCallback(async () => {
     if (stageSave.current) return stageSave.current;
     const save = async () => {
-      while (draftRef.current.dirty) {
-        const { step, text, generation } = draftRef.current;
-        await mutate({ type: "setStageText", step, text });
-        const latest = draftRef.current;
-        if (latest.generation === generation)
-          setDraft({ ...latest, dirty: false });
+      while (draftRef.current.isDirty) {
+        const snapshot = draftRef.current;
+        if (snapshot.externalChange) throw new Error(stageConflictMessage);
+        try {
+          await writeStage(snapshot);
+        } catch (error) {
+          if (error !== STAGE_TEXT_CHANGED) throw error;
+          if (draftRef.current.isDirty) throw new Error(stageConflictMessage);
+        }
       }
     };
     const work = save();
@@ -317,7 +366,7 @@ export function useReviewerWorkflow(
     } finally {
       if (stageSave.current === work) stageSave.current = null;
     }
-  }, [mutate, setDraft]);
+  }, [writeStage]);
 
   const flushAssessment = useCallback(async () => {
     if (scoresRef.current.dirty) {
@@ -341,7 +390,8 @@ export function useReviewerWorkflow(
     () =>
       registerReviewerWorkflowFlush(async (reason) => {
         // Finishing a decision can advance the next draft before that action resolves.
-        if (reason === "preview") return flush();
+        if (reason === "preview" && draftRef.current.externalChange) return;
+        if (reason) return flush();
         try {
           await flushForSwitch();
         } finally {
@@ -355,16 +405,17 @@ export function useReviewerWorkflow(
   const [saveRetry, setSaveRetry] = useState(0);
   const saveRetries = useRef({ generation: -1, count: 0 });
   useEffect(() => {
-    if (!draft.dirty) return;
+    if (!draft.isDirty || draft.externalChange) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(
       () =>
         void flushStage().catch((error) => {
+          if (!mounted.current || draftRef.current.externalChange) return;
           setError(String(error));
           const { generation } = draftRef.current;
           if (saveRetries.current.generation !== generation)
             saveRetries.current = { generation, count: 0 };
-          if (mounted.current && saveRetries.current.count++ < 3)
+          if (saveRetries.current.count++ < 3)
             retry = setTimeout(() => setSaveRetry((value) => value + 1), 2000);
         }),
       600,
@@ -499,11 +550,38 @@ export function useReviewerWorkflow(
       ...args: Parameters<ReviewStageProposalInput["settle"]>
     ) =>
       perform(async () => {
-        await flushStage();
+        if (args[1] !== "reject" || !draftRef.current.externalChange)
+          await flushStage();
         await roundProposalInput?.settle(...args);
       }),
     documentKey,
     error,
+    editExternalStage: (id: string, reviewContent: string) => {
+      const latest = draftRef.current;
+      if (latest.externalChange?.id === id)
+        setDraft({
+          ...latest,
+          externalChange: { ...latest.externalChange, reviewContent },
+        });
+    },
+    settleExternalStage: (id: string, text: string | null) =>
+      settleExternalFile(
+        () =>
+          perform(async () => {
+            const snapshot = draftRef.current;
+            const change = snapshot.externalChange;
+            if (change?.id !== id || change.disk === null || text === null)
+              throw new Error(
+                "The file changed again. Review its latest version.",
+              );
+            await writeStage(snapshot, text, change.disk).catch((error) => {
+              throw error === STAGE_TEXT_CHANGED
+                ? new Error(stageConflictMessage)
+                : error;
+            });
+          }),
+        setError,
+      ),
     flushForSwitch,
     resumeAfterFailedSwitch: async () => {
       if (mainPdf) await reload().catch(() => {});
@@ -545,13 +623,19 @@ export function useReviewerWorkflow(
       perform(() => exportOutput(...args)),
     configure: (...args: Parameters<typeof configure>) =>
       perform(() => configure(...args)),
-    setStageText: (text: string) =>
+    setStageText: (content: string) => {
+      const latest = draftRef.current;
+      if (latest.externalChange) return;
       setDraft({
-        ...draftRef.current,
-        text,
-        dirty: true,
-        generation: draftRef.current.generation + 1,
-      }),
+        ...latest,
+        content,
+        diskContent: latest.isDirty
+          ? latest.diskContent
+          : (workflow?.steps.find(({ id }) => id === latest.step)?.text ?? ""),
+        isDirty: true,
+        generation: latest.generation + 1,
+      });
+    },
     setScore: (
       dimensionId: string,
       change: Partial<Omit<ReviewScore, "dimensionId">>,

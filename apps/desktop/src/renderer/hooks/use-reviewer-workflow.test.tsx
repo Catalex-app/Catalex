@@ -8,6 +8,8 @@ import {
 } from "./use-reviewer-workflow";
 import {
   REVIEW_STEPS,
+  STAGE_TEXT_CHANGED,
+  flushReviewerWorkflowWrites,
   isTextStage,
   loadReviewWorkflow,
   reviewRecordGaps,
@@ -38,8 +40,12 @@ const savedStage = (step: ReviewStep) =>
 
 function applyStageAction(action: ReviewAction) {
   if (action.type === "view") saved.viewingStep = action.step;
-  if (action.type === "setStageText")
-    Object.assign(savedStage(action.step), { text: action.text, done: false });
+  if (action.type === "setStageText") {
+    const stage = savedStage(action.step);
+    if (action.expected !== stage.text) throw STAGE_TEXT_CHANGED;
+    if (action.text !== stage.text)
+      Object.assign(stage, { text: action.text, done: false });
+  }
   if (action.type === "setStageDone")
     savedStage(action.step).done = action.done;
   saved.revision++;
@@ -122,7 +128,7 @@ it("saves typing that continues during the first write into the same stage", asy
   expect(savedStage("summary").text).toBe(
     "First words, completed while saving.",
   );
-  expect(controller.draft.dirty).toBe(false);
+  expect(controller.draft.isDirty).toBe(false);
   expect(controller.documentKey).toBe(documentKey);
   expect(updateReviewWorkflow).toHaveBeenCalledTimes(2);
 });
@@ -159,7 +165,7 @@ it("derives record status from text and scores without requiring Done", () => {
   expect(
     laterStages.every((id) => reviewStageStatus(saved, id) === "locked"),
   ).toBe(true);
-  const draft = { step: "summary", dirty: true, text: "A" } as const;
+  const draft = { step: "summary", isDirty: true, content: "A" } as const;
   expect(reviewStageStatus(saved, "review", draft)).toBe("partial");
   savedStage("summary").text = "A draft.";
   saved.emptyTextSteps = saved.emptyTextSteps.filter((id) => id !== "summary");
@@ -192,7 +198,7 @@ it("derives record status from text and scores without requiring Done", () => {
   saved.emptyTextSteps = [];
   expect(statuses()).toEqual(["complete", "complete"]);
   expect(reviewRecordGaps(saved)).toEqual([]);
-  expect(reviewStageStatus(saved, "trace", { ...draft, text: "" })).toBe(
+  expect(reviewStageStatus(saved, "trace", { ...draft, content: "" })).toBe(
     "locked",
   );
   savedStage("summary").text = "";
@@ -271,8 +277,8 @@ it("preserves unsaved text when a stale write refreshes the authoritative workfl
     await expect(controller.flush()).rejects.toThrow("review changed");
   });
   expect(controller.workflow?.revision).toBe(4);
-  expect(controller.draft.text).toBe("My pending summary");
-  expect(controller.draft.dirty).toBe(true);
+  expect(controller.draft.content).toBe("My pending summary");
+  expect(controller.draft.isDirty).toBe(true);
 });
 
 it("retries a failed stage save without waiting for another keystroke", async () => {
@@ -285,7 +291,7 @@ it("retries a failed stage save without waiting for another keystroke", async ()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(700);
     });
-    expect(controller.draft.dirty).toBe(true);
+    expect(controller.draft.isDirty).toBe(true);
     expect(controller.error).toContain("review changed");
     // The retry is scheduled by a render, so the two waits are separate.
     await act(async () => {
@@ -294,7 +300,7 @@ it("retries a failed stage save without waiting for another keystroke", async ()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(700);
     });
-    expect(controller.draft.dirty).toBe(false);
+    expect(controller.draft.isDirty).toBe(false);
     expect(controller.error).toBeNull();
     expect(saved.steps.find(({ id }) => id === "summary")?.text).toBe(
       "Typed once",
@@ -303,6 +309,103 @@ it("retries a failed stage save without waiting for another keystroke", async ()
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ["Keep my version", "Reviewer wording."],
+  ["Use disk version", "Applied wording."],
+  ["Save reviewed version", "Reviewed wording."],
+])("preserves pending edits after apply until choosing %s", async (choice, expected) => {
+  vi.useFakeTimers();
+  try {
+    savedStage("summary").text = "Original wording.";
+    await act(() => controller.reload());
+    act(() => controller.setStageText("Reviewer wording."));
+    savedStage("summary").text = "Applied wording.";
+
+    await act(() => vi.advanceTimersByTimeAsync(700));
+    expect(controller.draft).toMatchObject({
+      content: "Reviewer wording.",
+      isDirty: true,
+      externalChange: { base: "Original wording.", disk: "Applied wording." },
+    });
+    expect(controller.error).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(updateReviewWorkflow).toHaveBeenCalledTimes(1);
+    expect(savedStage("summary").text).toBe("Applied wording.");
+
+    const change = controller.draft.externalChange!;
+    act(() => controller.editExternalStage(change.id, "Reviewed wording."));
+    const chosen =
+      choice === "Keep my version"
+        ? controller.draft.content
+        : choice === "Use disk version"
+          ? change.disk
+          : controller.draft.externalChange!.reviewContent!;
+    await act(() => controller.settleExternalStage(change.id, chosen));
+
+    expect(savedStage("summary").text).toBe(expected);
+    expect(controller.draft).toMatchObject({
+      content: expected,
+      isDirty: false,
+    });
+    expect(controller.draft.externalChange).toBeUndefined();
+    expect(updateReviewWorkflow).toHaveBeenLastCalledWith(
+      0,
+      {
+        type: "setStageText",
+        step: "summary",
+        expected: "Applied wording.",
+        text: expected,
+      },
+      "review",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reconciles a disk change observed on reload while typing is pending", async () => {
+  await act(() => controller.reload());
+  act(() => controller.setStageText("My pending draft."));
+  savedStage("summary").text = "Applied wording.";
+  await act(() => controller.reload());
+  expect(controller.draft).toMatchObject({
+    content: "My pending draft.",
+    externalChange: { base: "", disk: "Applied wording." },
+  });
+  expect(updateReviewWorkflow).not.toHaveBeenCalled();
+});
+
+it("can inspect or decline a proposal while external changes pause writes", async () => {
+  const settle = vi.fn();
+  await act(async () => {
+    root.render(
+      <ReviewerStageProposalContext.Provider
+        value={{
+          reviewId: "review",
+          proposals: [{ step: "summary", original: "", proposed: "Proposal." }],
+          settle,
+        }}
+      >
+        <Harness />
+      </ReviewerStageProposalContext.Provider>,
+    );
+  });
+  act(() => controller.setStageText("My pending draft."));
+  savedStage("summary").text = "Applied wording.";
+  await act(() => controller.reload());
+  await act(async () => {
+    await flushReviewerWorkflowWrites("preview");
+    await expect(flushReviewerWorkflowWrites("apply")).rejects.toThrow(
+      "Resolve",
+    );
+    await controller.settleStageProposal("summary", "reject");
+  });
+  expect(settle).toHaveBeenCalledExactlyOnceWith("summary", "reject");
+  expect(controller.draft.content).toBe("My pending draft.");
+  expect(controller.draft.externalChange).toBeDefined();
+  expect(updateReviewWorkflow).not.toHaveBeenCalled();
 });
 
 it("reloads workflow progress after a failed round switch", async () => {
@@ -504,7 +607,7 @@ it("flushes unsaved stage typing before settling an arriving proposal", async ()
     );
   });
   expect(controller.stageProposals).toHaveLength(1);
-  expect(controller.draft.dirty).toBe(true);
+  expect(controller.draft.isDirty).toBe(true);
   await act(async () => controller.settleStageProposal("summary", "reject"));
   expect(settle).toHaveBeenCalledExactlyOnceWith("summary", "reject");
   expect(

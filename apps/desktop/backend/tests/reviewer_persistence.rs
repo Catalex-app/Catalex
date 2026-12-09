@@ -266,7 +266,7 @@ fn reviewer_workflow_and_isolated_pdf_comments_survive_restart() {
         .contains("registered reviewer"));
     let loaded = service.request(4, "reviewer", "reviewer_workflow_load", json!({"expectedReviewId":review_id}));
     assert_eq!(loaded["result"]["revision"], 0, "{loaded}");
-    let added = service.request(5, "reviewer", "reviewer_workflow_update", json!({"expectedReviewId":review_id,"expectedRevision":0,"action":{"type":"setStageText","step":"summary","text":"My human summary."}}));
+    let added = service.request(5, "reviewer", "reviewer_workflow_update", json!({"expectedReviewId":review_id,"expectedRevision":0,"action":{"type":"setStageText","step":"summary","text":"My human summary.","expected":""}}));
     assert_eq!(added["result"]["revision"], 1, "{added}");
     let comment = |text: &str| json!({"filePath":"paper.pdf","id":"same-id","before":null,"after":{
         "id":"same-id","text":text,"from":0,"to":0,"line":1,"color":"blue",
@@ -439,7 +439,7 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
         reply["result"].clone()
     };
     for step in ["summary", "strongPoints", "weakPoints", "questions", "feedback"] {
-        update(&mut service, json!({"type":"setStageText","step":step,"text":format!("First round {step}")}));
+        update(&mut service, json!({"type":"setStageText","step":step,"text":format!("First round {step}"),"expected":""}));
     }
     let dimensions = json!([{"id":"overall","label":"Custom scale","min":1.0,"max":3.0,"step":0.5}]);
     update(&mut service, json!({"type":"configureAssessment","dimensions":dimensions}));
@@ -687,7 +687,7 @@ mod reviewer_workspace {
             assert_eq!(selected["paths"], json!(["paper.pdf"]));
             fixture.call("reviewer_workflow_update", json!({
                 "expectedReviewId": fixture.review_id, "expectedRevision": 0,
-                "action": {"type": "setStageText", "step": "summary", "text": SUMMARY},
+                "action": {"type": "setStageText", "step": "summary", "text": SUMMARY, "expected": ""},
             }));
             fixture
         }
@@ -929,7 +929,7 @@ mod reviewer_workspace {
         }));
         let next = fixture.call("reviewer_workflow_update", json!({
             "expectedReviewId": fixture.review_id, "expectedRevision": settled["revision"],
-            "action": {"type": "setStageText", "step": "summary", "text": "Later typing"},
+            "action": {"type": "setStageText", "step": "summary", "text": "Later typing", "expected": edited},
         }));
         assert_eq!(stage(&next, "summary")["text"], "Later typing");
         fixture.discard(&draft);
@@ -962,9 +962,10 @@ mod reviewer_workspace {
             let draft = fixture.prepare("overlap");
             let reviewer = if accept { "Second reviewer wording.\n" } else { "Reviewer wording.\n" };
             let agent = "Agent wording.\n";
+            let expected = fs::read_to_string(project.join("summary.md")).unwrap();
             let edited = fixture.call("reviewer_workflow_update", json!({
                 "expectedReviewId": fixture.review_id, "expectedRevision": revision,
-                "action": {"type": "setStageText", "step": "summary", "text": reviewer},
+                "action": {"type": "setStageText", "step": "summary", "text": reviewer, "expected": expected},
             }));
             revision = edited["revision"].clone();
             fs::write(candidate(&draft).join("summary.md"), agent).unwrap();

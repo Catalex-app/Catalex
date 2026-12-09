@@ -9,7 +9,17 @@ export async function renderDebugWindow(
     const { ReviewerWorkspaceHarness } = await import(
       "./harnesses/reviewer-workspace-harness"
     );
-    root.render(<ReviewerWorkspaceHarness />);
+    if (!new URLSearchParams(window.location.search).has("cases")) {
+      root.render(<ReviewerWorkspaceHarness />);
+      return;
+    }
+    const { DemoCaseSwitcher } = await import("./harnesses/demo-case-switcher");
+    root.render(
+      <>
+        <ReviewerWorkspaceHarness />
+        <DemoCaseSwitcher />
+      </>,
+    );
     return;
   }
   if (debugMode === "project-navigation") {

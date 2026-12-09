@@ -6,6 +6,7 @@ import { reviewerNoteClass } from "./reviewer-note-style";
 import { ReviewerTrace } from "./reviewer-trace";
 import { ChatWorkspacePane } from "./agent-chat/chat-workspace-pane";
 import { resolveSelectionContextTarget } from "./agent-chat/chat-composer";
+import { normalizeDocumentText } from "@/lib/document-text";
 import {
   isSelectionRangeContextLabel,
   type ChatContextBadge,
@@ -518,12 +519,18 @@ export function ReviewerWorkflowPanel({
       localStorage.setItem(preferenceKey, JSON.stringify({ mode, height }));
   };
   const busy = controller.acting;
-  const documentText = draft.dirty
-    ? draft.text
-    : (workflow?.steps.find(({ id }) => id === step?.id)?.text ?? "");
+  const documentText =
+    draft.isDirty && draft.step === step?.id
+      ? draft.content
+      : (workflow?.steps.find(({ id }) => id === step?.id)?.text ?? "");
   const proposal = controller.stageProposals.find(
     ({ step: id }) => id === step?.id,
   );
+  const externalChange =
+    !proposal && draft.step === step?.id ? draft.externalChange : undefined;
+  const saveStage = externalChange
+    ? undefined
+    : () => fail(controller, controller.flush);
   const proposalSteps = REVIEW_PAGES.filter(({ id }) =>
     controller.stageProposals.some(({ step }) => step === id),
   );
@@ -554,10 +561,11 @@ export function ReviewerWorkflowPanel({
       ])
     : undefined;
   const canSelectStageText =
-    !proposal ||
-    (drawerAvailable &&
-      !!proposalSessionId &&
-      proposalSessionId === activeWorkspaceSessionId);
+    !externalChange &&
+    (!proposal ||
+      (drawerAvailable &&
+        !!proposalSessionId &&
+        proposalSessionId === activeWorkspaceSessionId));
   const selectionSurface = useMemo(
     () => ({ documentKey, proposalSessionId, proposedText, proposalRevision }),
     [documentKey, proposalSessionId, proposedText, proposalRevision],
@@ -971,10 +979,26 @@ export function ReviewerWorkflowPanel({
                     .settleStageProposal(proposal.step, "reject")
                     .catch((error) => controller.setError(String(error))),
               }
-            : undefined
+            : externalChange
+              ? {
+                  id: externalChange.id,
+                  original: draft.content,
+                  proposed: normalizeDocumentText(externalChange.disk ?? ""),
+                  reviewedContent: externalChange.reviewContent,
+                  settlementError: error,
+                  filename: reviewerStageFileName(draft.step),
+                  onEdit: (text) =>
+                    controller.editExternalStage(externalChange.id, text),
+                  external: {
+                    change: externalChange,
+                    onSettle: (text) =>
+                      controller.settleExternalStage(externalChange.id, text),
+                  },
+                }
+              : undefined
         }
-        onSave={() => fail(controller, controller.flush)}
-        onBlur={() => fail(controller, controller.flush)}
+        onSave={saveStage}
+        onBlur={saveStage}
       />
       {showDrawer && (
         <div
@@ -1036,7 +1060,7 @@ export function ReviewerWorkflowPanel({
         showDrawer ? (promptOnly ? "nano" : drawerMode) : undefined
       }
     >
-      {error && !switching && (
+      {error && !switching && !externalChange && (
         <WorkspacePanel
           role="alert"
           className="flex shrink-0 items-start gap-2 p-3 text-destructive text-xs"

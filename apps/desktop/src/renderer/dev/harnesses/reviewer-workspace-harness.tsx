@@ -174,6 +174,7 @@ export function ReviewerWorkspaceHarness() {
         )
       : [];
     const workflow = fixture.load();
+    let stageExternalChange = query.has("stageExternalChange");
     const { reviewerProjectId, reviewId } = workflow;
     if (draftDemo) {
       const projectRoot = roundProjectRoot(reviewId);
@@ -719,6 +720,13 @@ export function ReviewerWorkspaceHarness() {
           expectedRevision: number;
           action: ReviewAction;
         };
+        if (stageExternalChange && action.type === "setStageText") {
+          stageExternalChange = false;
+          const current = fixture.load();
+          current.steps.find(({ id }) => id === action.step)!.text =
+            "This wording was saved on disk.";
+          fixture.replace(current);
+        }
         return fixture.update(expectedRevision, action);
       }
       if (command === "reviewer_agent_sync_papers") return;

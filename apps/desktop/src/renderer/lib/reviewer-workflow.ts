@@ -170,7 +170,7 @@ export interface StageProposalSettlement {
 
 export type ReviewAction =
   | { type: "view"; step: ReviewStep }
-  | { type: "setStageText"; step: ReviewStep; text: string }
+  | { type: "setStageText"; step: ReviewStep; text: string; expected: string }
   | { type: "setStageDone"; step: ReviewStep; done: boolean }
   | StageProposalSettlement
   | { type: "configureAssessment"; dimensions: ReviewDimension[] }
@@ -232,8 +232,8 @@ export function reviewRecordGaps(
       ({ id, kind, optional }) =>
         kind === "single" &&
         !optional &&
-        (draft?.dirty && draft.step === id
-          ? !draft.text.trim()
+        (draft?.isDirty && draft.step === id
+          ? !draft.content.trim()
           : workflow.emptyTextSteps.includes(id)),
     ).map(({ label }) => label),
     ...unscoredDimensions(workflow).map(({ label }) => `${label} score`),
@@ -243,7 +243,7 @@ export function reviewRecordGaps(
 export function reviewStageStatus(
   workflow: ReviewWorkflow,
   step: ReviewStep,
-  draft?: { step: ReviewStep; dirty: boolean; text: string },
+  draft?: { step: ReviewStep; isDirty: boolean; content: string },
 ): "locked" | "empty" | "inProgress" | "done" | "partial" | "complete" {
   if (step === "freeDiscussion") return "empty";
   if (
@@ -261,8 +261,8 @@ export function reviewStageStatus(
       ? "inProgress"
       : "empty";
   }
-  if (draft?.step === step && draft.dirty)
-    return draft.text.trim() ? "inProgress" : "empty";
+  if (draft?.step === step && draft.isDirty)
+    return draft.content.trim() ? "inProgress" : "empty";
   const stage = workflow.steps.find((data) => data.id === step);
   if (!stage?.text.trim()) return "empty";
   return stage.done ? "done" : "inProgress";
@@ -270,6 +270,7 @@ export function reviewStageStatus(
 
 export const loadReviewWorkflow = (expectedReviewId: string) =>
   invoke<ReviewWorkflow>("reviewer_workflow_load", { expectedReviewId });
+export const STAGE_TEXT_CHANGED = "reviewer_stage_text_changed";
 export const updateReviewWorkflow = (
   expectedRevision: number,
   action: ReviewAction,
@@ -316,9 +317,10 @@ export async function recordStageProposalSettlements(
 
 // The normal project exit gate waits for the mounted review controller too.
 // A failed save rejects exit, keeping the review and its local edits on screen.
-const exitHandlers = new Set<(reason?: "preview") => Promise<void>>();
+type ReviewerFlushReason = "preview" | "apply";
+const exitHandlers = new Set<(reason?: ReviewerFlushReason) => Promise<void>>();
 export function registerReviewerWorkflowFlush(
-  flush: (reason?: "preview") => Promise<void>,
+  flush: (reason?: ReviewerFlushReason) => Promise<void>,
 ) {
   exitHandlers.add(flush);
   return () => {
@@ -326,7 +328,7 @@ export function registerReviewerWorkflowFlush(
   };
 }
 export async function flushReviewerWorkflowWrites(
-  ...args: [reason?: "preview"]
+  ...args: [reason?: ReviewerFlushReason]
 ) {
   for (const flush of exitHandlers) await flush(...args);
 }

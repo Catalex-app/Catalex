@@ -168,6 +168,11 @@ import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useHistoryStore, type FileDiff } from "@/stores/history-store";
 import { type CompileDiagnostic } from "@/lib/latex-compiler";
 import { useSettingsStore } from "@/stores/settings-store";
+import { settleExternalFile } from "@/lib/external-file-changes";
+import {
+  ExternalFileReviewBar,
+  externalReviewEdited,
+} from "./external-file-review";
 import { EditorToolbar } from "./editor-toolbar";
 import {
   MarkdownEditorHeader,
@@ -1451,21 +1456,18 @@ export function LatexEditor({
 
   const settleExternal = async (content: string | null) => {
     if (!activeFile?.externalChange) return;
-    setIsResolvingGitConflict(true);
-    setGitConflictError(null);
-    try {
-      await useDocumentStore
-        .getState()
-        .resolveExternalFile(
-          activeFile.id,
-          activeFile.externalChange.id,
-          content,
-        );
-    } catch (error) {
-      setGitConflictError(String(error));
-    } finally {
-      setIsResolvingGitConflict(false);
-    }
+    await settleExternalFile(
+      () =>
+        useDocumentStore
+          .getState()
+          .resolveExternalFile(
+            activeFile.id,
+            activeFile.externalChange!.id,
+            content,
+          ),
+      setGitConflictError,
+      setIsResolvingGitConflict,
+    );
   };
 
   resolveGitConflictRef.current = (
@@ -2245,18 +2247,7 @@ export function LatexEditor({
       if (isMergeActiveRef.current) {
         if (pendingChangeRef.current?.source === "external") {
           const change = pendingChangeRef.current;
-          if (
-            update.transactions.some(
-              (transaction) =>
-                transaction.annotation(Transaction.addToHistory) !== false,
-            ) &&
-            (update.docChanged ||
-              update.transactions.some(
-                (transaction) =>
-                  transaction.isUserEvent("accept") ||
-                  transaction.isUserEvent("revert"),
-              ))
-          ) {
+          if (externalReviewEdited(update)) {
             const reviewContent = update.state.doc.toString();
             useDocumentStore.setState((state) => ({
               files: state.files.map((file) =>
@@ -5153,65 +5144,14 @@ export function LatexEditor({
             activeFile?.externalChange &&
             !activeFileChange &&
             !activeGitConflict && (
-              <div
-                data-external-file-review="true"
-                className="flex flex-wrap items-center gap-2 border-border border-b bg-muted/50 px-3 py-2 text-sm"
-              >
-                <span className="mr-auto font-medium">
-                  {activeFile.externalChange.disk === null
-                    ? "File deleted on disk"
-                    : "File changed on disk"}
-                </span>
-                <span className="text-muted-foreground text-xs">
-                  Your text is preserved. Autosave is paused.
-                </span>
-                <button
-                  type="button"
-                  disabled={isResolvingGitConflict}
-                  className="rounded border px-2 py-1 hover:bg-background"
-                  onClick={() => void settleExternal(activeFile.content ?? "")}
-                >
-                  {activeFile.externalChange.disk === null
-                    ? "Restore my file"
-                    : "Keep my version"}
-                </button>
-                <button
-                  type="button"
-                  disabled={isResolvingGitConflict}
-                  className="rounded border px-2 py-1 hover:bg-background"
-                  onClick={() =>
-                    void settleExternal(activeFile.externalChange!.disk)
-                  }
-                >
-                  {activeFile.externalChange.disk === null
-                    ? "Close deleted file"
-                    : "Use disk version"}
-                </button>
-                {activeFile.externalChange.disk !== null && (
-                  <button
-                    type="button"
-                    disabled={isResolvingGitConflict}
-                    className="rounded bg-primary px-2 py-1 text-primary-foreground"
-                    onClick={() =>
-                      void settleExternal(
-                        viewRef.current?.state.doc.toString() ??
-                          activeFile.content ??
-                          "",
-                      )
-                    }
-                  >
-                    Save reviewed version
-                  </button>
-                )}
-                {gitConflictError && (
-                  <span
-                    role="alert"
-                    className="w-full text-destructive text-xs"
-                  >
-                    {gitConflictError}
-                  </span>
-                )}
-              </div>
+              <ExternalFileReviewBar
+                change={activeFile.externalChange}
+                content={activeFile.content ?? ""}
+                disabled={isResolvingGitConflict}
+                error={gitConflictError}
+                onSettle={settleExternal}
+                getReviewedContent={() => viewRef.current?.state.doc.toString()}
+              />
             )
           }
           header={

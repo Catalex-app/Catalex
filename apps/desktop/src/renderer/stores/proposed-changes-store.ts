@@ -551,7 +551,9 @@ async function applyWorkspaceReview(
       }
     }
     if (!documentEditor) {
-      await flushReviewerWorkflowWrites("preview");
+      await flushReviewerWorkflowWrites(
+        hasAcceptedChange ? "apply" : "preview",
+      );
       if (workspaceProjectKey(useDocumentStore.getState()) !== projectKey)
         throw new Error("Open the draft's project before applying changes.");
     }

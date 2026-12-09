@@ -3,6 +3,7 @@ import type { SharedSessionPayload } from "@/stores/agent-chat-store";
 import {
   REVIEW_EXPORT_HINT,
   REVIEW_STEPS,
+  STAGE_TEXT_CHANGED,
   assessmentHasScores,
   isTextStage,
   reviewStageStatus,
@@ -582,6 +583,11 @@ export function createReviewerWorkflowFixture({
     return stage;
   };
   const update = (expectedRevision: number, action: ReviewAction) => {
+    if (
+      action.type === "setStageText" &&
+      action.expected !== findStage(action.step).text
+    )
+      throw STAGE_TEXT_CHANGED;
     if (state.revision !== expectedRevision)
       throw new Error(
         "The review changed; reload it before saving your changes",

@@ -6277,6 +6277,74 @@ test("Duet live stage draft refreshes Summary after automatic apply", async ({
   await page.screenshot({ path: testInfo.outputPath("automatic.png") });
 });
 
+test("Duet stage saves use Author's external change review", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(
+    "/?debug=reviewer-workspace&demo=all&stageExternalChange&cases",
+  );
+  await expect(page.getByRole("combobox", { name: "Demo case" })).toHaveValue(
+    (await page
+      .getByRole("option", { name: /Stage save: file changed on disk/ })
+      .getAttribute("value")) ?? "",
+  );
+  const view = stageProposalView(page);
+  const bar = page.locator("[data-external-file-review]");
+  await view.editor.fill("Reviewer wording.");
+  await expect(bar.getByText("File changed on disk")).toBeVisible();
+  await expect(page.locator(".cm-deletedChunk").first()).toContainText(
+    "Reviewer wording.",
+  );
+  await expect(view.editor.locator(".cm-line")).toHaveText(
+    "This wording was saved on disk.",
+  );
+  await expect(
+    bar.getByRole("button", { name: "Keep my version" }),
+  ).toBeVisible();
+  await expect(
+    bar.getByRole("button", { name: "Use disk version" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("stage-external-change.png"),
+  });
+
+  await view.editor.fill("Reviewer wording.");
+  await expect(bar).toBeVisible();
+  await view.editor.fill("Reviewed wording.");
+  expect((await stageTextAndDecision(page)).text).toBe(
+    "This wording was saved on disk.",
+  );
+  await bar.getByRole("button", { name: "Save reviewed version" }).click();
+  await expect(bar).toHaveCount(0);
+  await expect(view.editor).toHaveText("Reviewed wording.");
+  expect((await stageTextAndDecision(page)).text).toBe("Reviewed wording.");
+
+  await page.goto("/?debug=external-files");
+  const authorEditor = page.locator(".cm-content");
+  await authorEditor.fill("Reviewer wording.");
+  await page.evaluate(() =>
+    window.__externalFilesHarness!.write(
+      "main.tex",
+      "This wording was saved on disk.",
+    ),
+  );
+  await expect(bar.getByText("File changed on disk")).toBeVisible();
+  await expect(page.locator(".cm-deletedChunk").first()).toContainText(
+    "Reviewer wording.",
+  );
+  await expect(authorEditor.locator(".cm-line")).toHaveText(
+    "This wording was saved on disk.",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("author-external-change.png"),
+  });
+  await bar.getByRole("button", { name: "Keep my version" }).click();
+  await expect(bar).toHaveCount(0);
+  await expect(authorEditor).toHaveText("Reviewer wording.");
+});
+
 const stageTextAndDecision = (page: Page) =>
   page.evaluate(() => {
     const { steps, events } = window.__reviewerHarness!.load();

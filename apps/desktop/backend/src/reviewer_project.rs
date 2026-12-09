@@ -638,7 +638,7 @@ mod tests {
             state = workflow::update(&app, state.revision, action).unwrap();
             state.clone()
         };
-        update(Action::SetStageText { step: Step::Summary, text: "Earlier round summary.".into() });
+        update(Action::SetStageText { step: Step::Summary, text: "Earlier round summary.".into(), expected: "".into() });
         update(Action::SetStageDone { step: Step::Summary, done: true });
         update(Action::ConfigureAssessment { dimensions: vec![Dimension {
             id: "overall".into(), label: "Overall".into(), min: 1.0, max: 5.0, step: 1.0,
@@ -648,7 +648,7 @@ mod tests {
             assert_eq!(export(trace).unwrap_err(), "Available when every section has content.");
         }
         for step in [Step::StrongPoints, Step::WeakPoints, Step::Questions, Step::Feedback] {
-            update(Action::SetStageText { step, text: "Draft.".into() });
+            update(Action::SetStageText { step, text: "Draft.".into(), expected: "".into() });
         }
         update(Action::SetAssessment { scores: vec![Score {
             dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),

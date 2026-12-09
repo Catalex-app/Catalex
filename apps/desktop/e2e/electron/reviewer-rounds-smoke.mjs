@@ -155,6 +155,7 @@ try {
     type: "setStageText",
     step: "summary",
     text: "The original round's summary.",
+    expected: "",
   });
   await update({ type: "setStageDone", step: "summary", done: true });
   await update({ type: "view", step: "assessment" });
@@ -174,7 +175,12 @@ try {
   });
   await update({ type: "setAssessmentDone", done: true });
   for (const step of ["strongPoints", "weakPoints", "questions", "feedback"]) {
-    await update({ type: "setStageText", step, text: "Draft wording." });
+    await update({
+      type: "setStageText",
+      step,
+      text: "Draft wording.",
+      expected: "",
+    });
   }
   const original = await update({ type: "view", step: "review" });
   await saveSharedData();
