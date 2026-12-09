@@ -81,13 +81,15 @@ function fixtureWording(state: ReviewWorkflow, step: ReviewStep, text: string) {
     const detail = event.detail as Partial<
       StageProposalSettlement & { after: string }
     >;
-    const { before, proposed, after, outcome } = detail;
+    const { before, proposed, after, outcome, fromFreeDiscussion } = detail;
+    const origin = fromFreeDiscussion ? { from_free_discussion: true } : {};
     if (before === undefined || proposed === undefined) continue;
     if (outcome === "declined")
       declined.push({
         before: proposed,
         after: [[before, false]],
         rewritten: false,
+        ...origin,
       });
     if (outcome !== "accepted" || after === undefined) continue;
     const prior = words(before);
@@ -115,7 +117,7 @@ function fixtureWording(state: ReviewWorkflow, step: ReviewStep, text: string) {
     }
     const rewritten =
       added.size > 0 && [...added.keys()].every((word) => !current.has(word));
-    accepted.push({ before, after: parts, rewritten });
+    accepted.push({ before, after: parts, rewritten, ...origin });
   }
   let total = 0;
   let retained = 0;
@@ -142,6 +144,7 @@ export const fixtureMissing = (state: ReviewWorkflow) =>
 function renderFixtureOutputs(
   state: ReviewWorkflow,
   chats: SharedSessionPayload[],
+  pendingStages: ReviewStep[],
 ) {
   const allScores = [
     ...state.assessment,
@@ -173,13 +176,14 @@ function renderFixtureOutputs(
     }),
     assessment,
   ].join("\n\n");
-  return { review, trace: fixtureTrace(state, chats) };
+  return { review, trace: fixtureTrace(state, chats, pendingStages) };
 }
 
 // Browser-only IPC substitute. Native tests verify the production projection and export.
 function fixtureTrace(
   state: ReviewWorkflow,
   sessions: SharedSessionPayload[],
+  pendingStages: ReviewStep[],
 ): TraceDisclosure {
   const record: string[][] = [];
   const models = new Set<string>();
@@ -250,7 +254,14 @@ function fixtureTrace(
     const text = stage.text.trim() ? stage.text : "";
     const wording = fixtureWording(state, stage.id, text);
     const settled = wording.accepted.length + wording.declined.length;
-    if (stageGuidance(stage.id).optional && !text && !use.chats && !settled)
+    const pending = pendingStages.includes(stage.id);
+    if (
+      stageGuidance(stage.id).optional &&
+      !text &&
+      !use.chats &&
+      !settled &&
+      !pending
+    )
       return [];
     total += wording.total;
     retained += wording.retained;
@@ -262,6 +273,7 @@ function fixtureTrace(
     return [
       {
         ...use,
+        pending,
         accepted: wording.accepted,
         declined: wording.declined,
         wording: `${wording.accepted.length} of ${settled}`,
@@ -342,22 +354,27 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
         `- From accepted suggestions: ${row.word_count}`,
         `- Suggestions accepted: ${row.wording}`,
       ].join("\n"),
-      ...row.accepted.flatMap(({ before, after, rewritten }) => [
-        `### Suggest wording · accepted${rewritten ? ", later rewritten" : ""}`,
-        "Reviewer's wording",
-        quote(before),
-        rewritten
-          ? "Accepted wording no longer in the text"
-          : "Accepted wording",
-        quote(after.map(([part]) => part).join("") || "No wording kept."),
-      ]),
-      ...row.declined.flatMap(({ before, after }) => [
-        "### Suggest wording · declined",
+      ...row.accepted.flatMap(
+        ({ before, after, rewritten, from_free_discussion }) => [
+          `### Suggest wording · accepted${rewritten ? ", later rewritten" : ""}${from_free_discussion ? " · Free Discussion" : ""}`,
+          "Reviewer's wording",
+          quote(before),
+          rewritten
+            ? "Accepted wording no longer in the text"
+            : "Accepted wording",
+          quote(after.map(([part]) => part).join("") || "No wording kept."),
+        ],
+      ),
+      ...row.declined.flatMap(({ before, after, from_free_discussion }) => [
+        `### Suggest wording · declined${from_free_discussion ? " · Free Discussion" : ""}`,
         "Reviewer kept",
         quote(after.map(([part]) => part).join("") || "No wording kept."),
         "Assistant offered",
         quote(before),
       ]),
+      ...(row.pending
+        ? ["### Suggest wording · pending", "No decision recorded."]
+        : []),
     ]),
     "## Scores",
     trace.scores,
@@ -374,9 +391,11 @@ function fixtureTraceMarkdown(trace: TraceDisclosure) {
 export function createReviewerWorkflowFixture({
   demo = false,
   savedChats = () => [],
+  pendingStages = () => [],
 }: {
   demo?: boolean;
   savedChats?: (roundId: string) => SharedSessionPayload[];
+  pendingStages?: (roundId: string) => ReviewStep[];
 } = {}) {
   const storageKey = demo ? `${STORAGE_KEY}-demo-all-v6` : STORAGE_KEY;
   const initial: ReviewWorkflow = {
@@ -552,6 +571,7 @@ export function createReviewerWorkflowFixture({
       workflow.outputs = renderFixtureOutputs(
         workflow,
         savedChats(workflow.reviewId),
+        pendingStages(workflow.reviewId),
       );
     return workflow;
   };
@@ -640,6 +660,7 @@ export function createReviewerWorkflowFixture({
             outcome: action.outcome,
             before: action.before,
             proposed: action.proposed,
+            fromFreeDiscussion: action.fromFreeDiscussion,
             ...(action.outcome === "accepted" ? { after: stage.text } : {}),
           },
           stage.id,
@@ -708,6 +729,7 @@ export function createReviewerWorkflowFixture({
       const output = renderFixtureOutputs(
         workflow,
         savedChats(workflow.reviewId),
+        pendingStages(workflow.reviewId),
       );
       const missing = fixtureMissing(workflow);
       if (missing) throw new Error(missing);

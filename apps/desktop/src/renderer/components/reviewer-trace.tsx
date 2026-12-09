@@ -75,7 +75,7 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
                 <span className="@min-[24rem]:col-span-1 col-span-2 whitespace-nowrap font-medium">Free Discussion</span>
                 <span className="col-span-2 @min-[24rem]:col-start-2 col-start-1 whitespace-nowrap @min-[24rem]:text-right text-muted-foreground tabular-nums">{trace.free_discussion.replace(/^Free Discussion: /, "")}</span>
               </li>
-              {trace.stages.map(({ label, first, chats, consultations, models, word_count, accepted, declined }, index) => {
+              {trace.stages.map(({ label, first, chats, consultations, models, word_count, pending, accepted, declined }, index) => {
                 const [retained, wordTotal] = word_count.split(" of ");
                 const words = sectionSizes[index];
                 const share = words ? (100 * Number(retained)) / words : 0;
@@ -105,16 +105,17 @@ export function ReviewerTrace({ trace, exportButton }: { trace: TraceDisclosure;
                       {accepted.some(({ rewritten }) => rewritten) && <Badge variant="secondary">Suggest wording · accepted, later rewritten</Badge>}
                       {declined.length > 0 && <Badge variant="secondary">Suggest wording · declined</Badge>}
                     </div>}
-                    {[...accepted, ...declined].map(({ before, after, rewritten }, index) => {
+                    {[...accepted, ...declined].map(({ before, after, rewritten, from_free_discussion }, index) => {
                       const kept = after.some(([text]) => text) ? after : [["No wording kept.", false] as const];
                       const prior = [[before || "No prior wording.", false] as const];
                       const pair = index < accepted.length
                         ? [["Reviewer's wording", prior], [rewritten ? "Accepted wording no longer in the text" : "Accepted wording", kept]] as const
                         : [["Reviewer kept", kept], ["Assistant offered", prior]] as const;
                       return <div key={index} data-trace-pair className="grid @min-[30rem]:grid-cols-2 @min-[30rem]:divide-x divide-y @min-[30rem]:divide-y-0 divide-border rounded-lg border border-border bg-muted/40">
-                        {pair.map(([title, parts]) => <blockquote key={title} className="min-w-0 p-2"><div className="text-muted-foreground text-xs">{title}</div><p className="whitespace-pre-wrap">{parts.map(([text, marked], i) => marked ? <mark key={i} className={`${assistantTint} rounded-xs font-medium`}>{text}</mark> : text)}</p></blockquote>)}
+                        {pair.map(([title, parts], side) => <blockquote key={title} className="min-w-0 p-2"><div className="text-muted-foreground text-xs">{title}{side === 1 && from_free_discussion ? " · Free Discussion" : ""}</div><p className="whitespace-pre-wrap">{parts.map(([text, marked], i) => marked ? <mark key={i} className={`${assistantTint} rounded-xs font-medium`}>{text}</mark> : text)}</p></blockquote>)}
                       </div>;
                     })}
+                    {pending && <div className="space-y-1 px-1"><Badge variant="secondary">Suggest wording · pending</Badge><p className="text-muted-foreground">No decision recorded.</p></div>}
                   </Collapsible.Content>
                 </li></Collapsible.Root>;
               })}

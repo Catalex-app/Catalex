@@ -440,6 +440,10 @@ pub(super) fn reconcile_snapshots(
 
 pub(super) fn reconcile_known_snapshots(root: &Path, sides: &mut [AuthorSnapshot], owned: &BTreeSet<String>) -> Result<(), String> {
     let known = sides.iter().flat_map(|s| s.files.keys().cloned()).collect();
+    reconcile_recovery_paths(root, sides, known, owned)
+}
+
+pub(super) fn reconcile_recovery_paths(root: &Path, sides: &mut [AuthorSnapshot], known: BTreeSet<String>, owned: &BTreeSet<String>) -> Result<(), String> {
     reconcile_selected(root, sides, known, owned)?;
     Ok(())
 }

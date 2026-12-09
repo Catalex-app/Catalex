@@ -9,6 +9,8 @@ pub(crate) type FileRevisions = BTreeMap<String, Option<Vec<FileRevision>>>;
 struct Recovery {
     order: u128,
     settlement: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    round_root: Option<PathBuf>,
     changes: Vec<CommentPathChange>,
     #[serde(default)]
     before: FileRevisions,
@@ -27,6 +29,7 @@ pub(crate) fn defer(
     paths: &[String],
     changes: &[CommentPathChange],
     before: &FileRevisions,
+    reviewer: bool,
 ) -> Result<(), String> {
     let dir = directory(storage);
     let path = dir.join(format!("{id}.json"));
@@ -40,6 +43,7 @@ pub(crate) fn defer(
             .map_err(|e| e.to_string())?
             .as_nanos(),
         settlement: settlement.to_path_buf(),
+        round_root: reviewer.then(|| root.to_path_buf()),
         changes: changes.to_vec(),
         before: before.clone(),
         files,
@@ -138,6 +142,9 @@ pub(crate) fn recover(root: &Path, storage: &Path) -> Result<Vec<CommentPathChan
         }
         let job: Recovery = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+        if job.round_root.as_deref().is_some_and(|owner| owner != root) {
+            continue;
+        }
         if job.settlement.try_exists().map_err(|e| e.to_string())? {
             return Err(
                 "Comment recovery is waiting for interrupted file acceptance to finish".into(),
@@ -219,7 +226,12 @@ pub(crate) fn recover(root: &Path, storage: &Path) -> Result<Vec<CommentPathChan
             if touched.contains(path) && !external.contains(path) && identity::file_revision(&root.join(path)).is_some_and(|r| revisions.contains(&r)) { owned.insert(path.clone()); }
         }
     }
-    identity::reconcile_known_snapshots(root, &mut sides, &owned)?;
+    if jobs.iter().all(|(_, job)| job.round_root.is_some()) {
+        // A round only owns the files it changed in the shared comment store.
+        identity::reconcile_recovery_paths(root, &mut sides, touched, &owned)?;
+    } else {
+        identity::reconcile_known_snapshots(root, &mut sides, &owned)?;
+    }
     for side in &mut sides {
         identity::prune_sources(side);
     }
@@ -266,6 +278,7 @@ mod tests {
                 folder: false,
             }],
             &before,
+            false,
         )
         .unwrap();
     }

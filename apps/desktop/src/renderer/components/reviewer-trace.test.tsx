@@ -53,6 +53,7 @@ it("renders retained wording, stage chat counts and the saved exchange record", 
               ["calibration.", true],
             ],
             rewritten: true,
+            from_free_discussion: true,
           },
         ],
         declined: [],
@@ -65,6 +66,7 @@ it("renders retained wording, stage chat counts and the saved exchange record", 
         models: [],
         wording: "0 of 1",
         word_count: "0 of 2 words",
+        pending: true,
         accepted: [],
         declined: [
           {
@@ -131,9 +133,11 @@ it("renders retained wording, stage chat counts and the saved exchange record", 
       "Suggest wording · accepted, later rewritten",
     );
     expect(rows[1].textContent).toContain(
-      "Accepted wording no longer in the text",
+      "Accepted wording no longer in the text · Free Discussion",
     );
     await act(async () => rows[2].querySelector("button")!.click());
+    expect(rows[2].textContent).toContain("Suggest wording · pending");
+    expect(rows[2].textContent).toContain("No decision recorded.");
     expect(
       [...rows[2].querySelectorAll("blockquote")].map(
         (quote) => quote.textContent,

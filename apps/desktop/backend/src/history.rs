@@ -863,8 +863,13 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
     metadata
         .insert("history-format", marker, 0o100644)
         .map_err(|error| error.to_string())?;
-    let storage = paths.data_dir.join("comments");
-    let comments = crate::comments::capture_reconciled_history(workdir, &storage)?;
+    let storage = paths.comment_dir();
+    let comments = if paths.shared_comments_dir.is_some() {
+        // The round worktree cannot reconcile comments on source-folder files.
+        crate::comments::capture_shared_history(workdir, &storage)?
+    } else {
+        crate::comments::capture_reconciled_history(workdir, &storage)?
+    };
     let bytes = serde_json::to_vec(&comments).map_err(|error| error.to_string())?;
     let blob = repo.blob(&bytes).map_err(|error| error.to_string())?;
     metadata.insert("comments.json", blob, 0o100644).map_err(|error| error.to_string())?;
@@ -5035,6 +5040,7 @@ mod tests {
             history_dir: data_dir.join("history.git"),
             history_exclude_file: data_dir.join("history-exclude"),
             history_settings_file: data_dir.join("history-settings.json"),
+            shared_comments_dir: None,
             sessions_dir: data_dir.join("sessions"),
             agent_workspaces_dir: data_dir.join("agent-workspaces"),
             latex_build_dir: data_dir.join("latex-build"),
@@ -7060,7 +7066,7 @@ mod tests {
         fs::rename(dir.path().join("old.tex"), dir.path().join("new.tex")).unwrap();
         crate::comments::recovery::defer(dir.path(), &storage, &paths.data_dir.join("finished-settlement"), "rename", &changed, &[crate::comments::CommentPathChange {
             old_path: "old.tex".into(), new_path: "new.tex".into(), folder: false,
-        }], &before).unwrap();
+        }], &before, false).unwrap();
         // Keep the original inode alive to ensure this is a distinct file.
         fs::rename(dir.path().join("new.tex"), paths.data_dir.join("external-original")).unwrap();
         fs::write(dir.path().join("new.tex"), "unrelated replacement").unwrap();

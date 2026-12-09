@@ -325,6 +325,15 @@ pub(crate) fn capture_history(storage: &Path) -> Result<HistoryComments, String>
     Ok(HistoryComments { version: 1, human: store::export(storage, false)?, agent: store::export(storage, true)?, path_changes })
 }
 
+pub(crate) fn capture_shared_history(round_root: &Path, storage: &Path) -> Result<HistoryComments, String> {
+    recovery::recover(round_root, storage)?;
+    if storage.try_exists().map_err(|error| error.to_string())? {
+        capture_history(storage)
+    } else {
+        Ok(HistoryComments { version: 1, human: None, agent: None, path_changes: None })
+    }
+}
+
 pub(crate) fn validate_history(storage: &Path, snapshot: &HistoryComments) -> Result<(), String> {
     store::validate(storage)?;
     if snapshot.version != 1 { return Err("Unsupported comment history version".into()); }

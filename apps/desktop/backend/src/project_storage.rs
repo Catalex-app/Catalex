@@ -34,6 +34,7 @@ pub struct ProjectStoragePaths {
     pub history_dir: PathBuf,
     pub history_exclude_file: PathBuf,
     pub history_settings_file: PathBuf,
+    pub(crate) shared_comments_dir: Option<PathBuf>,
     pub sessions_dir: PathBuf,
     pub agent_workspaces_dir: PathBuf,
     pub latex_build_dir: PathBuf,
@@ -46,12 +47,17 @@ impl ProjectStoragePaths {
             history_dir: data_dir.join("history.git"),
             history_exclude_file: data_dir.join("history-exclude"),
             history_settings_file: data_dir.join("history-settings.json"),
+            shared_comments_dir: None,
             sessions_dir: data_dir.join("sessions"),
             agent_workspaces_dir: data_dir.join("agent-workspaces"),
             latex_build_dir: cache_dir.join("latex-build"),
             data_dir,
             cache_dir,
         }
+    }
+
+    pub(crate) fn comment_dir(&self) -> PathBuf {
+        self.shared_comments_dir.clone().unwrap_or_else(|| self.data_dir.join("comments"))
     }
 }
 
@@ -121,7 +127,7 @@ pub(crate) fn resolve_agent_storage(
     app: &ServiceContext,
     project_root: &str,
 ) -> Result<ProjectStoragePaths, String> {
-    let Some((_, registered, _)) = &app.bound_project_storage else {
+    let Some((source, registered, _)) = &app.bound_project_storage else {
         return resolve_project_storage(app, project_root);
     };
     let root = reviewer_agent_project_root(app)?;
@@ -132,7 +138,9 @@ pub(crate) fn resolve_agent_storage(
         return Err("Draft storage requires the registered review project".into());
     }
     let round = root.parent().ok_or("Missing review directory")?;
-    Ok(ProjectStoragePaths::new(registered.project_id.clone(), round.into(), app.data_dir.clone()))
+    let mut paths = ProjectStoragePaths::new(registered.project_id.clone(), round.into(), app.data_dir.clone());
+    paths.shared_comments_dir = Some(project_comment_storage(app, &source.to_string_lossy())?);
+    Ok(paths)
 }
 
 pub(crate) fn project_session_storage(
@@ -174,7 +182,7 @@ pub(crate) fn project_comment_storage(
         }
         return Ok(comments);
     }
-    Ok(resolve_project_storage(app, project_root)?.data_dir.join("comments"))
+    Ok(resolve_project_storage(app, project_root)?.comment_dir())
 }
 
 pub fn resolve_project_storage_for_role(

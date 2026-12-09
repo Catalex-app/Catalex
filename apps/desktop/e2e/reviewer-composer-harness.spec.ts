@@ -3058,6 +3058,43 @@ test("Guided Trace counts demo decisions after accepting or rejecting", async ({
   );
 });
 
+test("Trace shows a waiting stage proposal and its Free Discussion origin after acceptance", async ({
+  page,
+}, testInfo) => {
+  const view = await setupStageDraftDemo(page, "freeDiscussion");
+  await expect(view.accept).toBeVisible();
+  const trace = page.getByRole("article", { name: "Trace disclosure" });
+  const summary = trace.getByRole("button", { name: /^Summary .*exchange/ });
+  const exportTrace = async () => {
+    await page.getByRole("button", { name: "Export Trace" }).click();
+    return page.evaluate(
+      () => window.__reviewerHarness!.inspect().exports.at(-1)?.content,
+    );
+  };
+  await view.row("Trace").click();
+  await summary.click();
+  await expect(trace.getByText("Suggest wording · pending")).toBeVisible();
+  await expect(trace.getByText("No decision recorded.")).toBeVisible();
+  expect(await exportTrace()).toContain(
+    "### Suggest wording · pending\n\nNo decision recorded.",
+  );
+  await trace.screenshot({ path: testInfo.outputPath("trace-waiting.png") });
+
+  await view.row("Summary").click();
+  await view.accept.click();
+  await expect(view.accept).toHaveCount(0);
+  await view.row("Trace").click();
+  await summary.click();
+  await expect(
+    trace.getByText("Accepted wording · Free Discussion"),
+  ).toBeVisible();
+  await expect(trace.getByText("Suggest wording · pending")).toHaveCount(0);
+  expect(await exportTrace()).toContain(
+    "### Suggest wording · accepted · Free Discussion",
+  );
+  await trace.screenshot({ path: testInfo.outputPath("trace-accepted.png") });
+});
+
 for (const theme of ["light", "dark"]) {
   test(`Guided stage chat sends pinned paper selections in ${theme}`, async ({
     page,

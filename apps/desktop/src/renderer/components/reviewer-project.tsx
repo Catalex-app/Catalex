@@ -89,6 +89,7 @@ import {
   ReviewFilesForm,
 } from "@/components/review-files-dialog";
 import { useDocumentStore } from "@/stores/document-store";
+import { useSettingsStore } from "@/stores/settings-store";
 import { createFileListSelector } from "@/lib/file-selectors";
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
@@ -874,14 +875,23 @@ export function ReviewerProjectScreen({
         savedView === "paper" || savedView === "review" ? savedView : "split",
       );
       activeReviewId.current = next.project.review.id;
+      const key = next.project.id;
+      const settings = useSettingsStore.getState();
+      let preferences = settings.getWorkspacePreferences(key);
+      if (!settings.workspacePreferencesByProject[key]) {
+        const legacyMode = localStorage.getItem(
+          `catalex-reviewer-workspace:${key}`,
+        );
+        if (legacyMode === "guided" || legacyMode === "freeform") {
+          preferences = {
+            ...preferences,
+            mode: legacyMode === "freeform" ? "artisan" : "duet",
+          };
+          settings.setWorkspacePreferences(key, preferences);
+        }
+      }
       setContext(next);
-      setWorkspaceMode(
-        localStorage.getItem(
-          `catalex-reviewer-workspace:${next.project.id}`,
-        ) === "freeform"
-          ? "freeform"
-          : "guided",
-      );
+      setWorkspaceMode(preferences.mode === "artisan" ? "freeform" : "guided");
       const saved = localStorage.getItem(
         `catalex-reviewer-chat-layout:${next.project.id}`,
       );
@@ -924,11 +934,7 @@ export function ReviewerProjectScreen({
       `catalex-reviewer-content-view:${projectId}`,
       contentView,
     );
-    localStorage.setItem(
-      `catalex-reviewer-workspace:${projectId}`,
-      preferredMode,
-    );
-  }, [projectId, viewing, contentView, preferredMode]);
+  }, [projectId, viewing, contentView]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1154,6 +1160,13 @@ export function ReviewerProjectScreen({
         documents.setCommentSelectionContext(null);
       }
       setWorkspaceMode(mode);
+      if (projectId) {
+        const settings = useSettingsStore.getState();
+        settings.setWorkspacePreferences(projectId, {
+          ...settings.getWorkspacePreferences(projectId),
+          mode: mode === "freeform" ? "artisan" : "duet",
+        });
+      }
       onCommit?.();
     };
     if (!animate) {

@@ -1367,10 +1367,31 @@ for (const outcome of [
 
 test("A merge started outside Reviewer switches Guided to Freeform and can be aborted", async ({
   page,
-}) => {
+}, testInfo) => {
+  const projectId = "reviewer-project-fixture";
+  const legacyKey = `catalex-reviewer-workspace:${projectId}`;
+  await page.addInitScript(
+    (key) => localStorage.setItem(key, "freeform"),
+    legacyKey,
+  );
   await page.goto("/?debug=reviewer-workspace&demo=all&git=external");
   const guided = page.getByRole("tab", { name: "Duet" });
   const freeform = page.getByRole("tab", { name: "Artisan" });
+  const savedMode = () =>
+    page.evaluate((id) => {
+      const settings = JSON.parse(
+        localStorage.getItem("catalex-settings") ?? "{}",
+      );
+      return settings.state?.workspacePreferencesByProject[id]?.mode;
+    }, projectId);
+  await expect(freeform).toHaveAttribute("aria-selected", "true");
+  await expect.poll(savedMode).toBe("artisan");
+  await guided.click();
+  await expect.poll(savedMode).toBe("duet");
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key), legacyKey),
+  ).toBe("freeform");
+  await page.reload();
   await expect(guided).toHaveAttribute("aria-selected", "true");
   await expect(
     page.getByText("Summary", { exact: true }).first(),
@@ -1378,15 +1399,12 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
   await page.evaluate(() => window.__reviewerRoundHarness!.startGitOperation());
   await expect(freeform).toHaveAttribute("aria-selected", "true");
   await expect(guided).toBeDisabled();
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        localStorage.getItem(
-          "catalex-reviewer-workspace:reviewer-project-fixture",
-        ),
-      ),
-    )
-    .toBe("guided");
+  await expect.poll(savedMode).toBe("duet");
+  await page
+    .getByRole("tablist", { name: "Workspace assistant mode" })
+    .screenshot({
+      path: testInfo.outputPath("forced-artisan.png"),
+    });
   const calls = await page.evaluateHandle(async () => {
     const path = "/src/renderer/lib/desktop/bridge.ts";
     const { browserHarness } = await import(path);

@@ -92,6 +92,10 @@ impl ServiceState {
         }
     }
 
+    pub(crate) fn agent_comment_root<'a>(&'a self, project_root: &'a str) -> &'a Path {
+        self.bound_project_storage.as_ref().map_or(Path::new(project_root), |(source, _, _)| source.as_path())
+    }
+
     /// Events without a window ID are broadcast by Electron to all windows.
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
         let storage = self.bound_project_storage.as_ref()

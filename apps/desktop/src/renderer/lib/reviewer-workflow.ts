@@ -118,6 +118,7 @@ export interface TraceDisclosure {
     models: string[];
     wording: string;
     word_count: string;
+    pending?: boolean;
     accepted: TraceChange[];
     declined: TraceChange[];
   }[];
@@ -130,6 +131,7 @@ export interface TraceChange {
   before: string;
   after: [string, boolean][];
   rewritten: boolean;
+  from_free_discussion?: boolean;
 }
 
 export interface ReviewWorkflow {
@@ -166,6 +168,7 @@ export interface StageProposalSettlement {
   proposed: string;
   textChanged: boolean;
   previouslyEmpty: boolean;
+  fromFreeDiscussion?: boolean;
 }
 
 export type ReviewAction =

@@ -26,6 +26,7 @@ import type {
 import type { ConflictFile } from "@/lib/git-conflicts";
 import {
   sameWorkspaceProject,
+  workspaceProjectKey,
   type AgentMergeSegment,
   type AgentWorkspaceDecision,
   type AgentWorkspaceMode,
@@ -35,6 +36,7 @@ import {
 import {
   isTextStage,
   reviewerStageFileName,
+  reviewerStagePaths,
   REVIEW_STEPS,
   type ReviewAction,
   type ReviewStep,
@@ -164,6 +166,17 @@ export function ReviewerWorkspaceHarness() {
     const fixture = createReviewerWorkflowFixture({
       demo,
       savedChats: (roundId) => roundChats(roundProjectRoot(roundId)),
+      pendingStages: (roundId) => {
+        const key = workspaceProjectKey({
+          projectRoot: roundProjectRoot(roundId),
+          projectRole: "reviewer",
+        })!;
+        return (
+          useProposedChangesStore.getState().changesByProject[key] ?? []
+        ).flatMap((change) =>
+          reviewerStagePaths(change).map(({ step }) => step),
+        );
+      },
     });
     window.__reviewerHarness = fixture;
     // `?many` reviews thirty long-named files, to check lists that overflow.

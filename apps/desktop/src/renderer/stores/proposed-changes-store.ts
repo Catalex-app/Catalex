@@ -733,6 +733,13 @@ async function applyWorkspaceReview(
 
   const postApplyErrors: string[] = [];
   if (!documentEditor) {
+    const { tabId, sharedSessionId } = review.session;
+    const tabs = archiveChatStore.getState().tabs;
+    const owner =
+      tabs.find((tab) => tab.id === tabId) ??
+      tabs.find(
+        (tab) => sharedSessionId && tab.sharedSessionId === sharedSessionId,
+      );
     const outcomes = review.originalChanges.flatMap(
       (change): StageProposalSettlement[] => {
         const decision = review.decisions[change.id];
@@ -749,6 +756,9 @@ async function applyWorkspaceReview(
               result.changedPaths.includes(path) &&
               original !== (decision.content ?? proposed),
             previouslyEmpty: !original.trim(),
+            ...(owner?.reviewStage === "freeDiscussion" && {
+              fromFreeDiscussion: true,
+            }),
           }),
         );
       },

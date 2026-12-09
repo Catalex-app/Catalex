@@ -452,8 +452,22 @@ pub(super) fn changes(dir: &Path) -> Result<Vec<ChangeRecord>, String> {
     let after = repo
         .find_tree(inventory_tree(&repo, &dir.join(CANDIDATE_DIR_NAME))?)
         .map_err(|e| e.to_string())?;
+    diff_changes(&repo, &before, &after, false)
+}
+
+pub(super) fn checkpointed_review_stage_changes(dir: &Path, session: &AgentWorkspaceSession) -> Result<Vec<ChangeRecord>, String> {
+    let repo = repository(dir)?;
+    let baseline = Oid::from_str(&session.baseline_commit).map_err(|e| e.to_string())?;
+    let before = repo.find_commit(baseline)
+        .and_then(|commit| commit.tree()).map_err(|e| e.to_string())?;
+    let after = repo.find_reference(&format!("refs/heads/catalex-agent-{}", session.session_id))
+        .and_then(|reference| reference.peel_to_tree()).map_err(|e| e.to_string())?;
+    diff_changes(&repo, &before, &after, true)
+}
+
+fn diff_changes(repo: &Repository, before: &git2::Tree<'_>, after: &git2::Tree<'_>, stage_files_only: bool) -> Result<Vec<ChangeRecord>, String> {
     let mut diff = repo
-        .diff_tree_to_tree(Some(&before), Some(&after), None)
+        .diff_tree_to_tree(Some(before), Some(after), None)
         .map_err(|e| e.to_string())?;
     diff.find_similar(Some(DiffFindOptions::new().renames(true)))
         .map_err(|e| e.to_string())?;
@@ -476,12 +490,15 @@ pub(super) fn changes(dir: &Path) -> Result<Vec<ChangeRecord>, String> {
         };
         let old = old.map(|p| p.to_string_lossy().into_owned());
         let new = new.map(|p| p.to_string_lossy().into_owned());
+        if stage_files_only && old.iter().chain(&new).any(|path| !crate::reviewer_workflow::is_stage_file(path)) {
+            continue;
+        }
         if matches!(kind, ChangeKind::Modified) && delta.old_file().id() == delta.new_file().id() {
             continue;
         }
         let baseline = if old.is_some() {
             Some(tree_file(
-                &repo,
+                repo,
                 delta.old_file().id(),
                 delta.old_file().mode().into(),
             )?)
@@ -490,7 +507,7 @@ pub(super) fn changes(dir: &Path) -> Result<Vec<ChangeRecord>, String> {
         };
         let candidate = if new.is_some() {
             Some(tree_file(
-                &repo,
+                repo,
                 delta.new_file().id(),
                 delta.new_file().mode().into(),
             )?)
@@ -1129,6 +1146,7 @@ fn prepare_comments(dir: &Path, pending: &Settlement) -> Result<(), String> {
             &pending.comment_recovery_id, &pending.changed_paths,
             if pending.direction == SettlementDirection::Apply { &pending.comment_path_changes } else { &[] },
             &pending.comment_before,
+            pending.session.project_role == project_storage::ProjectRole::Reviewer,
         )?;
     }
     Ok(())
@@ -1137,7 +1155,10 @@ fn finish_comments(pending: &Settlement) -> Option<String> {
     let storage = pending.comment_storage.as_ref()?;
     let root = Path::new(&pending.session.project_root);
     crate::comments::recovery::recover(root, storage)
-        .and_then(|_| crate::comments::recover_path_changes(root, storage))
+        .and_then(|changes| match pending.session.project_role {
+            project_storage::ProjectRole::Author => crate::comments::recover_path_changes(root, storage),
+            project_storage::ProjectRole::Reviewer => Ok(changes),
+        })
         .err()
 }
 fn clear_settlement(dir: &Path) -> Result<(), String> {
@@ -1411,6 +1432,7 @@ mod tests {
             history_dir: d.join("history.git"),
             history_exclude_file: d.join("history-exclude"),
             history_settings_file: d.join("history-settings.json"),
+            shared_comments_dir: None,
             sessions_dir: d.join("sessions"),
             agent_workspaces_dir: d.join("agent-workspaces"),
             latex_build_dir: d.join("latex-build"),
@@ -1671,6 +1693,7 @@ mod tests {
             history_dir: d.join("history.git"),
             history_exclude_file: d.join("history-exclude"),
             history_settings_file: d.join("history-settings.json"),
+            shared_comments_dir: None,
             sessions_dir: d.join("sessions"),
             agent_workspaces_dir: d.join("agent-workspaces"),
             latex_build_dir: d.join("latex-build"),

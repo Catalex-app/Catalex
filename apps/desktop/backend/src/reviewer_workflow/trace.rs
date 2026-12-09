@@ -27,6 +27,8 @@ struct StageRow {
     models: Vec<String>,
     wording: String,
     word_count: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pending: bool,
     accepted: Vec<Change>,
     declined: Vec<Change>,
 }
@@ -36,6 +38,8 @@ struct Change {
     before: String,
     after: MarkedText,
     rewritten: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    from_free_discussion: bool,
 }
 
 fn words(text: &str) -> Words {
@@ -147,6 +151,7 @@ impl Workflow {
         let mut models = Vec::new();
         let mut record = Vec::new();
         let discussion_chats = load_review_stage_sessions(round, Step::FreeDiscussion)?;
+        let waiting = crate::agent_workspace::waiting_review_stages(round)?;
         let discussion = append_stage_chats("Free Discussion", &discussion_chats, &mut record, &mut models);
         let free_discussion = format!("Free Discussion: {}", chat_counts(discussion_chats.len(), discussion));
         let mut consultations = discussion;
@@ -156,12 +161,14 @@ impl Workflow {
             let guidance = guidance::stage(stage.id);
             let chats = load_review_stage_sessions(round, stage.id)?;
             let has_text = stage.has_text();
+            let pending = stage.id.file().is_some_and(|path| waiting.contains(path));
             let current_words = words(&stage.text);
             let (mut accepted, mut declined, mut credit) = (Vec::new(), Vec::new(), Words::new());
             for event in self.events.iter().filter(|event| {
                 event.step == Some(stage.id) && event.kind == "stageProposalSettled"
             }) {
                 let detail = &event.detail;
+                let from_free_discussion = detail["fromFreeDiscussion"] == true;
                 let (Some(before), Some(proposed)) = (detail["before"].as_str(), detail["proposed"].as_str()) else { continue };
                 match (detail["outcome"].as_str(), detail["after"].as_str()) {
                     (Some("accepted"), Some(after)) => {
@@ -176,15 +183,15 @@ impl Workflow {
                             }
                         }
                         let rewritten = !added.is_empty() && added.keys().all(|word| !current_words.contains_key(word));
-                        accepted.push(Change { before: before.into(), after: mark_added(after, &added), rewritten });
+                        accepted.push(Change { before: before.into(), after: mark_added(after, &added), rewritten, from_free_discussion });
                     }
                     (Some("declined"), _) => declined.push(Change {
-                        before: proposed.into(), after: vec![(before.into(), false)], rewritten: false,
+                        before: proposed.into(), after: vec![(before.into(), false)], rewritten: false, from_free_discussion,
                     }),
                     _ => (),
                 }
             }
-            if guidance.optional && !has_text && chats.is_empty() && accepted.is_empty() && declined.is_empty() {
+            if guidance.optional && !has_text && !pending && chats.is_empty() && accepted.is_empty() && declined.is_empty() {
                 continue;
             }
             let first = match self.events.iter().find(|event| {
@@ -223,6 +230,7 @@ impl Workflow {
                 models: stage_models,
                 wording: format!("{} of {stage_offered}", accepted.len()),
                 word_count: format!("{stage_credit} of {stage_words} words"),
+                pending,
                 accepted,
                 declined,
             });
@@ -266,13 +274,15 @@ impl Workflow {
             ] {
                 for change in changes {
                     let title = if change.rewritten { "Suggest wording · accepted, later rewritten" } else { title };
+                    let origin = if change.from_free_discussion { " · Free Discussion" } else { "" };
                     let accepted_heading = if change.rewritten { "Accepted wording no longer in the text" } else { "Accepted wording" };
                     let text: String = change.after.into_iter().map(|(text, _)| text).collect();
                     let kept = if text.is_empty() { "No wording kept." } else { &text };
                     let (first, second) = if accepted { (("Reviewer's wording", change.before.as_str()), (accepted_heading, kept)) } else { (("Reviewer kept", kept), ("Assistant offered", change.before.as_str())) };
-                    let _ = writeln!(out, "\n### {title}\n\n{}\n\n{}\n\n{}\n\n{}", first.0, quote(first.1), second.0, quote(second.1));
+                    let _ = writeln!(out, "\n### {title}{origin}\n\n{}\n\n{}\n\n{}\n\n{}", first.0, quote(first.1), second.0, quote(second.1));
                 }
             }
+            if row.pending { let _ = writeln!(out, "\n### Suggest wording · pending\n\nNo decision recorded."); }
         }
         let _ = writeln!(out, "\n## Scores\n\n{}\n\n## Full record\n", trace.scores);
         if trace.record.is_empty() { out.push_str("No exchanges recorded.\n"); }
