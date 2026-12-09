@@ -1030,8 +1030,11 @@ for (const theme of ["light", "dark"]) {
     await expect(manager.getByText(/5 of 6 done/)).toBeVisible();
     await manager.getByRole("checkbox", { name: "Initial review" }).check();
     await expect(renderedPage).toBeVisible();
-    await button("Export").click();
-    await expect(button("Export")).toHaveAttribute("aria-pressed", "true");
+    const exportReview = manager.getByRole("button", {
+      name: "Export Full Review",
+    });
+    await exportReview.click();
+    await expect(exportReview).toHaveAttribute("aria-pressed", "true");
     await page.mouse.move(0, 0);
     await shot("manage");
     await button("Continue").click();
@@ -3602,6 +3605,11 @@ for (const theme of ["light", "dark"]) {
     await expect(page.getByRole("tooltip")).toHaveText("Locked");
     const workspace = page.locator("[data-reviewer-editor-workspace]");
     const lockedPanel = workspace.locator('[data-review-card="locked"]');
+    const reviewExport = workspace.getByRole("button", {
+      name: "Export Full Review",
+    });
+    const traceExport = workspace.getByRole("button", { name: "Export Trace" });
+    const print = workspace.getByRole("button", { name: /^Print/ });
     const lockedStages = [
       [
         "Weak Points",
@@ -3638,9 +3646,16 @@ for (const theme of ["light", "dark"]) {
         workspace.locator(".cm-editor, [data-chat-drawer-panel]"),
       ).toHaveCount(0);
       await expect(toolbar).toHaveCount(0);
-      await expect(
-        workspace.getByRole("button", { name: /^Export/ }),
-      ).toHaveCount(0);
+      if (slug === "full-review") {
+        await expect(reviewExport).toBeDisabled();
+      } else if (slug === "trace") {
+        await expect(traceExport).toBeEnabled();
+      } else {
+        await expect(
+          workspace.getByRole("button", { name: /^Export/ }),
+        ).toHaveCount(0);
+      }
+      await expect(print).toHaveCount(0);
       await page.mouse.move(5, 5);
       if (slug === "weak-points") await reportScreenshot("locked");
       await page.screenshot({
@@ -3672,10 +3687,14 @@ for (const theme of ["light", "dark"]) {
     await expect(
       workspace.getByRole("article", { name: "Trace disclosure" }),
     ).toBeVisible();
+    await expect(traceExport).toBeEnabled();
+    await expect(print).toHaveAccessibleName("Print Trace");
     await row("Full Review").click();
     await expect(
       workspace.getByRole("textbox", { name: "Full Review output" }),
     ).toBeVisible();
+    await expect(reviewExport).toBeEnabled();
+    await expect(print).toHaveCount(0);
     await chip.focus();
     await expect(page.getByRole("tooltip")).toHaveText(
       "Still empty: Strong Points, Weak Points, Questions, Feedback, +2 more.",
