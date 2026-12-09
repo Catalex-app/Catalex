@@ -398,7 +398,8 @@ export function WorkspacePanel({
   );
 }
 
-const panelControlSeparatorClassName = "mx-2 h-4 w-px shrink-0 bg-border";
+export const panelControlSeparatorClassName =
+  "mx-2 h-4 w-px shrink-0 bg-border";
 
 /** Shared header action, using the same placement in every live panel. */
 export function WorkspacePanelExpandControl({

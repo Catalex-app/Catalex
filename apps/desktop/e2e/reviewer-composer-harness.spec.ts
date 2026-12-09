@@ -2532,6 +2532,59 @@ test("Full Review omits empty Other Comments and includes the draft when written
   await expect(review).toContainText(comment);
 });
 
+test("Trace prints the output with folded details expanded", async ({
+  page,
+}) => {
+  let printCalls = 0;
+  let finishPrint = () => {};
+  await page.exposeFunction("mockPrint", () => {
+    printCalls += 1;
+    return new Promise<void>((resolve) => {
+      finishPrint = resolve;
+    });
+  });
+  await page.addInitScript(() => {
+    window.print = () =>
+      (window as Window & { mockPrint: () => void }).mockPrint();
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+
+  const sidebar = page.locator('aside[aria-label="Review sidebar"]');
+  await sidebar.getByRole("button", { name: "Trace", exact: true }).click();
+  const exportButton = page.getByRole("button", { name: "Export Trace" });
+  const printButton = page.getByRole("button", { name: "Print Trace" });
+  const header = page.locator(
+    '[data-review-card="output"] [data-workspace-panel-header]',
+  );
+  const summary = page
+    .getByRole("article", { name: "Trace disclosure" })
+    .getByRole("button", { name: /^Summary .*exchange/ });
+  const details = summary.locator("..").getByText("First draft: Reviewer");
+  await expect(header).toBeVisible();
+  await expect(printButton).toBeVisible();
+  const exportBounds = await exportButton.boundingBox();
+  const printBounds = await printButton.boundingBox();
+  expect(printBounds!.x).toBeGreaterThan(exportBounds!.x + exportBounds!.width);
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await expect(details).toBeHidden();
+
+  await printButton.click();
+  await expect.poll(() => printCalls).toBe(1);
+  try {
+    await page.emulateMedia({ media: "print" });
+    await expect(sidebar).toBeHidden();
+    await expect(header).toBeHidden();
+    await expect(details).toBeVisible();
+  } finally {
+    finishPrint();
+    await page.emulateMedia({ media: "screen" });
+  }
+  await expect(summary).toHaveAttribute("aria-expanded", "false");
+  await expect(details).toBeHidden();
+  await expect(printButton).toBeEnabled();
+});
+
 test("Empty review rounds export Trace and enable Full Review when text exists", async ({
   page,
 }) => {

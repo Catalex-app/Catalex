@@ -208,6 +208,7 @@ export function ensureDesktopBrowserMocks() {
     cmd: string,
     args: Record<string, unknown> = {},
   ): Promise<unknown> => {
+    if (cmd === "print_review_output_native") return window.print();
     const params = new URLSearchParams(window.location.search);
     const latexDemo =
       params.get("debug") === "comment-workspace"

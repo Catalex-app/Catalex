@@ -1588,6 +1588,16 @@ async function hostCommand(
     case "open_in_editor":
       await openInEditor(args, await files.check(args.projectPath));
       return { result: null };
+    case "print_review_output_native":
+      return await new Promise<Reply>((resolve, reject) => {
+        contents.print({ printBackground: true }, (success, reason) => {
+          if (success || reason === "Print job canceled") {
+            resolve({ result: null });
+          } else {
+            reject(new Error(reason || "Print job failed"));
+          }
+        });
+      });
     case "export_markdown_pdf_native": {
       const destination = await files.check(args.filePath);
       const bytes = await contents.printToPDF({

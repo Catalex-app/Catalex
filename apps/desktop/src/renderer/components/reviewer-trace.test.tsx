@@ -89,7 +89,7 @@ it("renders retained wording, stage chat counts and the saved exchange record", 
   document.body.append(host);
   try {
     await act(async () =>
-      root.render(<ReviewerTrace trace={trace} exportButton={null} />),
+      root.render(<ReviewerTrace trace={trace} headerCommands={null} />),
     );
     const facts = host.querySelector("dl")!;
     expect(

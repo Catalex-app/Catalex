@@ -61,23 +61,29 @@
   --sidebar-action-overhang: 4px;
   --segmented-control-outline: color-mix(in oklab, var(--border) 70%, transparent);
   --radius: 0.625rem;
+  --light-background: #ffffff;
+  --light-foreground: oklch(0.145 0 0);
+  --light-secondary: oklch(0.97 0 0);
+  --light-secondary-foreground: oklch(0.205 0 0);
+  --light-muted-foreground: oklch(0.556 0 0);
+  --light-border: oklch(0.922 0 0);
   /* Electron also uses this token for the native window background. */
-  --background: #ffffff;
-  --foreground: oklch(0.145 0 0);
+  --background: var(--light-background);
+  --foreground: var(--light-foreground);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
   --primary: oklch(0.205 0 0);
   --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --secondary: var(--light-secondary);
+  --secondary-foreground: var(--light-secondary-foreground);
+  --muted: var(--light-secondary);
+  --muted-foreground: var(--light-muted-foreground);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
+  --border: var(--light-border);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
   --chart-1: oklch(0.646 0.222 41.116);
@@ -141,6 +147,63 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+}
+
+@media print {
+  @page reviewer-output {
+    margin: 14mm;
+  }
+
+  html[data-review-output-print],
+  html[data-review-output-print] body {
+    --background: var(--light-background);
+    --foreground: var(--light-foreground);
+    --secondary: var(--light-secondary);
+    --secondary-foreground: var(--light-secondary-foreground);
+    --muted: var(--light-secondary);
+    --muted-foreground: var(--light-muted-foreground);
+    --border: var(--light-border);
+    background: var(--background) !important;
+    color: var(--foreground);
+    color-scheme: light !important;
+    height: auto;
+    overflow: visible;
+  }
+
+  html[data-review-output-print] body {
+    margin: 0;
+    page: reviewer-output;
+
+    &::after {
+      display: none;
+    }
+
+    /* Drop the workspace layout boxes along the path to the output. */
+    & :has([data-review-print-content]) {
+      display: contents !important;
+    }
+
+    & :not([data-review-print-content], [data-review-print-content] *, :has([data-review-print-content])),
+    & [data-review-print-hide] {
+      display: none !important;
+    }
+
+    & [data-review-print-content] {
+      display: block !important;
+      overflow: visible;
+      padding: 0;
+      print-color-adjust: exact;
+    }
+
+    & [data-review-print-content="review"] {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    & [data-review-print-content="trace"] li {
+      break-inside: avoid;
+    }
   }
 }
 

@@ -13,6 +13,7 @@ import {
 } from "@/lib/chat-context";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
+import { invoke } from "@/lib/desktop/core";
 import {
   reviewerComposerContext,
   reviewerStageSelectionContext,
@@ -55,6 +56,7 @@ import {
   type EditorView,
   type Tooltip,
 } from "@codemirror/view";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
 import {
@@ -98,6 +100,7 @@ import {
   MessageSquareTextIcon,
   CircleEllipsisIcon,
   DownloadIcon,
+  PrinterIcon,
   PlusIcon,
   PencilIcon,
   Trash2Icon,
@@ -133,6 +136,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  panelControlSeparatorClassName,
   WorkspacePanel,
   WorkspacePanelHeader,
   WORKSPACE_TITLE_CLASS_NAME,
@@ -1388,7 +1392,7 @@ function reviewExportButton(
   const disabled = kind === "review" && !hasText;
   return (
     <Hint content={reviewExportHint(kind, { ...workflow, hasText })}>
-      <div data-header-command tabIndex={disabled ? 0 : undefined}>
+      <div tabIndex={disabled ? 0 : undefined}>
         <Button
           size="header"
           variant="ghost"
@@ -1416,20 +1420,65 @@ function ReviewerOutputs({
   const current = useRef(controller);
   current.current = controller;
   const reviewGutter = useMemo(() => reviewSectionGutter(current), []);
+  const [printing, setPrinting] = useState(false);
   if (!output || (kind !== "review" && kind !== "trace")) return null;
+  const printLabel = kind === "trace" ? "Print Trace" : "Print Full Review";
+  const print = async () => {
+    const root = document.documentElement;
+    if (root.hasAttribute("data-review-output-print")) return;
+    root.setAttribute("data-review-output-print", "");
+    try {
+      flushSync(() => setPrinting(true));
+      await invoke("print_review_output_native");
+    } finally {
+      root.removeAttribute("data-review-output-print");
+      setPrinting(false);
+    }
+  };
+  const headerCommands = (
+    <div data-header-command className="flex shrink-0 items-center">
+      {exportButton}
+      <div aria-hidden="true" className={panelControlSeparatorClassName} />
+      <Hint content={printLabel}>
+        <div>
+          <Button
+            type="button"
+            size="header"
+            variant="ghost"
+            aria-label={printLabel}
+            disabled={printing || controller.saving || !!controller.acting}
+            onClick={() => fail(controller, print)}
+          >
+            <PrinterIcon className="size-3.5" />
+            <span data-header-label>Print</span>
+          </Button>
+        </div>
+      </Hint>
+    </div>
+  );
   if (kind === "trace")
-    return <ReviewerTrace trace={output.trace} exportButton={exportButton} />;
+    return (
+      <ReviewerTrace
+        trace={output.trace}
+        headerCommands={headerCommands}
+        printing={printing}
+      />
+    );
   return (
     <div className="flex h-full min-h-0 flex-col">
       <MarkdownEditor
         key={kind}
         disabled
         hideMinimap
-        leadingContent={exportButton}
+        leadingContent={headerCommands}
         ariaLabel="Full Review output"
         value={output.review}
         extraExtensions={reviewGutter}
       />
+      {/* CodeMirror only renders the lines near the viewport. */}
+      <pre data-review-print-content="review" className="hidden">
+        {output.review}
+      </pre>
     </div>
   );
 }
