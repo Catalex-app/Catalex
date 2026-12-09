@@ -1588,16 +1588,42 @@ async function hostCommand(
     case "open_in_editor":
       await openInEditor(args, await files.check(args.projectPath));
       return { result: null };
-    case "print_review_output_native":
-      return await new Promise<Reply>((resolve, reject) => {
-        contents.print({ printBackground: true }, (success, reason) => {
-          if (success || /cancel/i.test(reason ?? "")) {
-            resolve({ result: null });
-          } else {
-            reject(new Error(reason || "Print job failed"));
-          }
+    case "print_review_output_native": {
+      // The print dialog names a saved PDF after the page title, so the page
+      // carries the Trace export's file name while the dialog is open.
+      let name: string | undefined;
+      if (reviewer && typeof args.expectedReviewId === "string") {
+        const loaded = await service.request(senderId, "reviewer_rounds", {
+          projectRoot: reviewer.projectRoot,
+          expectedReviewId: args.expectedReviewId,
+          action: { type: "export", id: args.expectedReviewId, trace: true },
         });
-      });
+        if (!("error" in loaded))
+          name = String((loaded.result as unknown[])[0]).replace(/\.md$/, "");
+      }
+      const keepWindowTitle = (event: Electron.Event) => event.preventDefault();
+      const setTitle = (title: string) =>
+        contents.executeJavaScript(
+          `(() => { const old = document.title; document.title = ${JSON.stringify(title)}; return old; })()`,
+        ) as Promise<string>;
+      win.on("page-title-updated", keepWindowTitle);
+      let previous: string | undefined;
+      try {
+        if (name) previous = await setTitle(name);
+        return await new Promise<Reply>((resolve, reject) => {
+          contents.print({ printBackground: true }, (success, reason) => {
+            if (success || /cancel/i.test(reason ?? "")) {
+              resolve({ result: null });
+            } else {
+              reject(new Error(reason || "Print job failed"));
+            }
+          });
+        });
+      } finally {
+        if (previous !== undefined) await setTitle(previous).catch(() => {});
+        win.off("page-title-updated", keepWindowTitle);
+      }
+    }
     case "export_markdown_pdf_native": {
       const destination = await files.check(args.filePath);
       const bytes = await contents.printToPDF({

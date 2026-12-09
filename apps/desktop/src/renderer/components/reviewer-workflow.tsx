@@ -1429,7 +1429,9 @@ function ReviewerOutputs({
     root.setAttribute("data-review-output-print", "");
     try {
       flushSync(() => setPrinting(true));
-      await invoke("print_review_output_native");
+      await invoke("print_review_output_native", {
+        expectedReviewId: controller.workflow?.reviewId,
+      });
     } finally {
       root.removeAttribute("data-review-output-print");
       setPrinting(false);
