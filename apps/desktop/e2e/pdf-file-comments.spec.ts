@@ -344,13 +344,24 @@ for (const theme of ["modern", "classic"]) {
       await expect(
         page.locator('[data-page-number="1"]').first(),
       ).toBeInViewport();
-      await expect(
-        page.getByText("Could not find this passage on page 1.", {
-          exact: true,
-        }),
-      ).toBeVisible();
+      const toast = page.locator("[data-sonner-toast]").filter({
+        hasText: "Could not find this passage on page 1.",
+      });
+      await expect(toast).toBeVisible();
       await expect(temporary).toHaveCount(0);
       expect(await commentCount()).toBe(savedCount);
+
+      if (theme === "modern" && appearance === "light") {
+        await expect(toast).toHaveCSS("opacity", "1");
+        await page
+          .getByRole("complementary", { name: "Review sidebar" })
+          .getByRole("button", { name: "Manage", exact: true })
+          .click();
+        await expect(
+          page.getByRole("dialog", { name: "Manage comments" }),
+        ).toBeVisible();
+        await expect(toast).toHaveCSS("opacity", "1");
+      }
     });
   }
 }

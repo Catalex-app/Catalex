@@ -1078,7 +1078,11 @@ export function PdfPreview({
           if (!anchor) {
             toast.info(
               `Could not find this passage on page ${pageNavigation.page}.`,
-              { id: "pdf-reference-location" },
+              {
+                id: "pdf-reference-location",
+                className: "pointer-events-none",
+                classNames: { closeButton: "pointer-events-auto" },
+              },
             );
             return;
           }
