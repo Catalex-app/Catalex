@@ -2532,6 +2532,66 @@ test("Full Review omits empty Other Comments and includes the draft when written
   await expect(review).toContainText(comment);
 });
 
+test("Empty review rounds export Trace and enable Full Review when text exists", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  await page.waitForFunction(() => !!window.__reviewerHarness);
+  await page.evaluate(() => {
+    const harness = window.__reviewerHarness!;
+    const workflow = harness.load();
+    for (const step of workflow.steps) step.text = "";
+    harness.replace(workflow);
+  });
+  const nav = page.getByRole("navigation", { name: "Review steps" });
+  const row = (name: string) => nav.getByRole("button", { name, exact: true });
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const emptyHint = "Write something in a review section to export.";
+  const reviewExport = button("Export Full Review");
+  const traceExport = button("Export Trace");
+  const toasts = page.locator("[data-sonner-toast]");
+
+  await row("Full Review").click();
+  await expect(reviewExport).toBeDisabled();
+  await reviewExport.locator("..").focus();
+  await expect(page.getByRole("tooltip")).toHaveText(emptyHint);
+  await expect(row("Full Review")).toHaveAccessibleDescription("Locked");
+  await row("Trace").click();
+  await expect(row("Trace")).toHaveAccessibleDescription("Locked");
+  await traceExport.click();
+  await expect(traceExport).toBeEnabled();
+  await expect(toasts).toHaveCount(0);
+
+  await row("Summary").click();
+  await page.getByRole("textbox", { name: "Review point" }).fill(summaryDraft);
+  await button("Review rounds").click();
+  await page.getByRole("checkbox", { name: "Earlier round" }).check();
+  await expect(reviewExport).toBeDisabled();
+  await expect(reviewExport).toHaveAttribute("title", emptyHint);
+  await traceExport.click();
+  await button("Continue").click();
+  await expect(traceExport).toBeEnabled();
+  await expect(toasts).toHaveCount(0);
+
+  await page.getByRole("checkbox", { name: "Earlier round" }).uncheck();
+  await page.getByRole("checkbox", { name: "Initial review" }).check();
+  await expect(reviewExport).toBeEnabled();
+  await expect(reviewExport).toHaveAttribute(
+    "title",
+    /^Export Full Review\. Still empty: /,
+  );
+  await reviewExport.click();
+  await button("Continue").click();
+  await expect(toasts).toHaveText(/^Still empty: /);
+  const exports = await page.evaluate(
+    () => window.__reviewerHarness!.inspect().exports,
+  );
+  expect(exports.map(({ kind }) => kind)).toEqual(["trace", "trace", "review"]);
+  expect(exports[2].content).toContain(summaryDraft);
+});
+
 for (const theme of ["light", "dark"]) {
   test(`Guided Full Review and Trace stay live in ${theme}`, async ({
     page,
@@ -2585,7 +2645,7 @@ for (const theme of ["light", "dark"]) {
       "The paper would benefit from an analysis of runtime and memory usage",
     );
     await expect(output.getByRole("status")).toHaveCount(0);
-    await expect(button("Export Full Review")).toBeDisabled();
+    await expect(button("Export Full Review")).toBeEnabled();
     await expect(chip).toHaveText("Partial");
     await expect(chip.locator(".lucide-contrast")).toHaveClass(
       /text-yellow-500/,
@@ -2638,10 +2698,37 @@ for (const theme of ["light", "dark"]) {
     await selectReviewRange(review, 0, 0);
     await review.blur();
     await page.mouse.move(0, 0);
-    await button("Export Full Review").locator("..").focus();
-    await expect(tooltip).toHaveText(
-      "Available when every section has content.",
-    );
+    await button("Export Full Review").focus();
+    const gaps = "Still empty: Questions, Confidence score";
+    await expect(tooltip).toHaveText(`Export Full Review. ${gaps}`);
+    await shot("partial-export-hint");
+    await page.evaluate(() => {
+      const harness = (
+        window as Window & { __TAURI_INTERNALS__: BrowserHarness }
+      ).__TAURI_INTERNALS__;
+      const invoke = harness.invoke;
+      harness.invoke = async (command, args, options) => {
+        if (command !== "desktop:reviewer:export")
+          return invoke(command, args, options);
+        harness.invoke = invoke;
+        return false;
+      };
+    });
+    await button("Export Full Review").click();
+    await expect(button("Export Full Review")).toBeEnabled();
+    const exportToast = page.locator("[data-sonner-toast]");
+    await expect(exportToast).toHaveCount(0);
+    await button("Export Full Review").click();
+    await expect(exportToast).toHaveText(gaps);
+    await shot("partial-export-toast");
+    expect(
+      await page.evaluate(() => window.__reviewerHarness!.inspect().exports[0]),
+    ).toEqual({
+      kind: "review",
+      content: await page.evaluate(
+        () => window.__reviewerHarness!.load().outputs!.review,
+      ),
+    });
 
     await row("Weak Points").click();
     await page.getByRole("textbox", { name: "Review point" }).fill(edited);
@@ -2656,7 +2743,10 @@ for (const theme of ["light", "dark"]) {
     await expect(trace.getByRole("textbox")).toHaveCount(0);
     await expect(chip).toHaveText("Partial");
     await expect(output.getByRole("status")).toHaveCount(0);
-    await expect(button("Export Trace")).toBeDisabled();
+    await expect(button("Export Trace")).toBeEnabled();
+    await button("Export Trace").focus();
+    await expect(tooltip).toHaveText("Export Trace");
+    await button("Export Trace").click();
 
     await row("Questions").click();
     await page
@@ -2700,7 +2790,7 @@ for (const theme of ["light", "dark"]) {
           window.__reviewerHarness!.inspect().exports.map(({ kind }) => kind),
         ),
       )
-      .toEqual(["review", "trace"]);
+      .toEqual(["review", "trace", "review", "trace"]);
   });
 }
 

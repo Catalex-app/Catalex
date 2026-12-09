@@ -923,7 +923,11 @@ async function hostCommand(
         },
       });
       if ("error" in loaded) return loaded;
-      const [filename, markdown] = loaded.result as [string, string];
+      const [filename, markdown, progress] = loaded.result as [
+        string,
+        string,
+        unknown,
+      ];
       const selected = await dialog.showSaveDialog(win, {
         title: args.kind === "review" ? "Export Full Review" : "Export Trace",
         defaultPath: path.join(reviewer.projectRoot, filename),
@@ -942,7 +946,7 @@ async function hostCommand(
       } finally {
         await fs.rm(temporary, { force: true });
       }
-      return { result: true };
+      return { result: progress ?? true };
     }
     case "desktop:pdf:fingerprint":
       return { result: await pdfSnapshots.fingerprint(senderId, args.id) };

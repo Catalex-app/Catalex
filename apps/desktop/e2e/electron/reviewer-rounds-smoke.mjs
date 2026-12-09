@@ -218,7 +218,7 @@ try {
       filePath: options.defaultPath,
     });
   });
-  await button("Export").click();
+  await button("Export Full Review").click();
   const roundSlug = first.name
     .replaceAll("-", "")
     .replace(":", "")

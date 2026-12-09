@@ -1,11 +1,12 @@
 import { invoke } from "@/lib/desktop/core";
+import type { ReviewRecordProgress } from "@/lib/reviewer-workflow";
 
 export interface ReviewRound {
   id: string;
   name: string;
   createdAt: string;
   done: number;
-  missing: string | null;
+  progress: ReviewRecordProgress;
   current: boolean;
 }
 

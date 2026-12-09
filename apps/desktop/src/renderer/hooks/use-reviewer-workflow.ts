@@ -24,7 +24,6 @@ import {
   type ExternalFileBuffer,
   settleExternalFile,
 } from "@/lib/external-file-changes";
-import { invoke } from "@/lib/desktop/core";
 import {
   attachReviewerPaper,
   selectReviewerStageChat,
@@ -38,6 +37,7 @@ import {
 } from "@/stores/proposed-changes-store";
 import { workspaceProjectKey } from "@/lib/agent-workspace";
 import {
+  exportReviewRecord,
   loadReviewWorkflow,
   STAGE_TEXT_CHANGED,
   updateReviewWorkflow,
@@ -463,10 +463,7 @@ export function useReviewerWorkflow(
 
   const exportOutput = async (kind: "review" | "trace") => {
     await flush();
-    await invoke("desktop:reviewer:export", {
-      kind,
-      expectedReviewId: reviewId,
-    });
+    await exportReviewRecord(kind, reviewId);
   };
   const configure = async (dimensions: ReviewDimension[]) => {
     await flush();

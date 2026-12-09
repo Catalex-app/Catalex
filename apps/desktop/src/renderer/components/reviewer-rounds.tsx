@@ -33,6 +33,11 @@ import type {
   ReviewRoundAction,
   ReviewRoundSwitch,
 } from "@/lib/reviewer-project";
+import {
+  exportReviewRecord,
+  flushReviewerWorkflowWrites,
+  reviewExportHint,
+} from "@/lib/reviewer-workflow";
 import { REVIEW_GUIDANCE_STAGES } from "../../reviewer-guidance";
 
 // Optional stages (Free Discussion, Other Comments) do not count toward progress.
@@ -45,7 +50,12 @@ const titles = {
   list: "Manage review rounds",
   delete: "Delete review rounds",
 };
-type RoundAction = "Open" | "Rename" | "Export" | "Delete";
+type RoundAction =
+  | "Open"
+  | "Rename"
+  | "Export Full Review"
+  | "Export Trace"
+  | "Delete";
 const headerLabels = { list: "Review rounds", create: titles.create };
 const dateLabel = (date: Date) => format(date, "yyyy-MM-dd HH:mm");
 const managerLayout =
@@ -123,27 +133,26 @@ export function ReviewerRounds({
     setRoundAction(null);
     if (kind === "list") {
       setSelected([]);
-      void run(load);
+      void run(async () => {
+        await flushReviewerWorkflowWrites();
+        await load();
+      });
     } else {
       setName("");
       setSuggestedName(dateLabel(new Date()));
       setCarryScales(true);
     }
   };
-  const exportReview = () =>
-    run(() =>
-      invoke("desktop:reviewer:export", {
-        kind: "review",
-        roundId: one?.id,
-        expectedReviewId: reviewId,
-      }),
-    );
   const inactive = one && !one.current;
-  const canExport = inactive && !one.missing;
   const actions = [
     { value: "Open", icon: FolderOpenIcon, disabled: pending || !inactive },
     { value: "Rename", icon: PencilIcon, disabled: pending || !one },
-    { value: "Export", icon: DownloadIcon, disabled: pending || !canExport },
+    {
+      value: "Export Full Review",
+      icon: DownloadIcon,
+      disabled: pending || !one?.progress.hasText,
+    },
+    { value: "Export Trace", icon: DownloadIcon, disabled: pending || !one },
     {
       value: "Delete",
       icon: Trash2Icon,
@@ -165,7 +174,18 @@ export function ReviewerRounds({
       if (!canContinue) return;
       if (roundAction === "Open" && one)
         return switchTo({ type: "open", id: one.id });
-      if (roundAction === "Export") return exportReview();
+      if (
+        one &&
+        (roundAction === "Export Full Review" || roundAction === "Export Trace")
+      )
+        return run(async () => {
+          if (one.current) await flushReviewerWorkflowWrites();
+          await exportReviewRecord(
+            roundAction === "Export Trace" ? "trace" : "review",
+            reviewId,
+            one.id,
+          );
+        });
       if (roundAction === "Delete") return setMode("delete");
     }
     if (mode === "create")
@@ -293,7 +313,14 @@ export function ReviewerRounds({
                   <DialogSectionTitle>Actions</DialogSectionTitle>
                   <DialogActions
                     actions={actions}
-                    titles={{ Export: inactive ? one.missing : null }}
+                    titles={
+                      one && {
+                        "Export Full Review": reviewExportHint(
+                          "review",
+                          one.progress,
+                        ),
+                      }
+                    }
                     selected={roundAction}
                     onSelect={chooseAction}
                     announceSelection

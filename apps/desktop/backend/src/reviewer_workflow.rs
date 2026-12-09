@@ -204,7 +204,11 @@ fn storage(app: &ServiceContext) -> Result<(PathBuf, Binding), String> {
         return Err("Reviewer workflow requires a registered reviewer context".into());
     }
     let root = app.data_dir.parent().ok_or("Missing review storage")?;
-    storage_at(root)
+    let (path, binding) = storage_at(root)?;
+    if binding.files.is_empty() {
+        return Err("Choose the files to review before starting the review".into());
+    }
+    Ok((path, binding))
 }
 
 fn storage_at(root: &std::path::Path) -> Result<(PathBuf, Binding), String> {
@@ -224,8 +228,7 @@ fn storage_at(root: &std::path::Path) -> Result<(PathBuf, Binding), String> {
     let project = root.parent().and_then(std::path::Path::parent)
         .ok_or("Missing reviewer project storage")?;
     binding.files = crate::reviewer_project::project_review_files(project, &binding.reviewer_project_id)?;
-    binding.main_pdf = binding.files.first().cloned()
-        .ok_or("Choose the files to review before starting the review")?;
+    binding.main_pdf = binding.files.first().cloned().unwrap_or_default();
     Ok((root.join("workflow.json"), binding))
 }
 
@@ -553,9 +556,17 @@ impl Workflow {
             .map(|step| step.id)
     }
 
-    pub(crate) fn missing(&self) -> Option<String> {
-        (!self.assessment_has_scores() || self.empty_text_steps().next().is_some())
-            .then(|| "Available when every section has content.".into())
+    pub(crate) fn has_review_text(&self) -> bool {
+        self.steps.iter().any(StepData::has_text)
+    }
+
+    pub(crate) fn record_progress(&self) -> Value {
+        json!({
+            "hasText": self.has_review_text(),
+            "emptyTextSteps": self.empty_text_steps().collect::<Vec<_>>(),
+            "dimensions": self.dimensions,
+            "assessment": self.assessment,
+        })
     }
 
     pub(crate) fn view(&self, round: &Path) -> Result<Value, String> {
@@ -953,18 +964,25 @@ mod tests {
     }
 
     #[test]
-    fn export_requires_every_required_text_section_and_score_without_requiring_done() {
+    fn review_text_counts_unfinished_and_optional_sections() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();
+        assert!(!state.has_review_text());
+        set_text(&app, &mut state, Step::Summary, "  ");
+        assert!(!state.has_review_text());
+        set_text(&app, &mut state, Step::Summary, "Summary draft.");
+        assert!(state.has_review_text());
+        set_text(&app, &mut state, Step::OtherComments, "A comment for the form.");
+        set_text(&app, &mut state, Step::Summary, "  ");
+        assert!(state.has_review_text());
+        set_text(&app, &mut state, Step::Summary, "Summary draft.");
+        set_text(&app, &mut state, Step::OtherComments, "");
         let sections = Step::ALL.into_iter().filter(|step| {
             step.is_text() && *step != Step::Summary && !guidance::stage(*step).optional
         });
-        set_text(&app, &mut state, Step::Summary, "Summary draft.");
-        assert!(state.missing().is_some());
         for step in sections {
             set_text(&app, &mut state, step, "Unresolved draft.");
         }
-        assert!(state.missing().is_some());
         let scores = state.dimensions.iter().map(|dimension| Score {
             dimension_id: dimension.id.clone(),
             value: Some(dimension.min),
@@ -972,7 +990,6 @@ mod tests {
         }).collect();
         apply(&app, &mut state, Action::SetAssessment { scores });
         assert_eq!(state.done_count(), 0);
-        assert!(state.missing().is_none());
         assert_eq!(state.view(app.data_dir.parent().unwrap()).unwrap()["emptyTextSteps"], json!([]));
         let review = state.render_review().unwrap();
         assert!(!review.contains("## Other Comments"));
@@ -982,8 +999,6 @@ mod tests {
             "## Additional Feedback\n\nUnresolved draft.\n\n",
             "## Other Comments\n\nA comment for the form.\n\n## Assessment"
         )));
-        set_text(&app, &mut state, Step::Summary, "  ");
-        assert!(state.missing().is_some());
     }
 
     #[test]
@@ -1229,7 +1244,6 @@ mod tests {
         assert_eq!(restored.assessment[0].rationale, rationale);
         assert_eq!(restored.dimensions[0].max, 7.0);
         assert!(!restored.assessment_has_scores());
-        assert!(restored.missing().is_some());
     }
 
     #[test]

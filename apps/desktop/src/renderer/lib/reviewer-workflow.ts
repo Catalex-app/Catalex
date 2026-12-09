@@ -1,5 +1,6 @@
 import { invoke } from "@/lib/desktop/core";
 import type { ProposedChange } from "@/stores/proposed-changes-store";
+import { toast } from "sonner";
 import {
   REVIEW_GUIDANCE_STAGES,
   type ReviewStep,
@@ -212,7 +213,20 @@ export interface ReviewStageProposalInput {
   ) => void | Promise<void>;
 }
 
-function unscoredDimensions(workflow: ReviewWorkflow) {
+type ReviewRecordKind = "review" | "trace";
+
+export type ReviewRecordProgress = Pick<
+  ReviewWorkflow,
+  "emptyTextSteps" | "dimensions" | "assessment"
+> & { hasText: boolean };
+
+export function hasReviewText(workflow: ReviewWorkflow) {
+  return workflow.steps.some(({ text }) => text.trim());
+}
+
+function unscoredDimensions(
+  workflow: Pick<ReviewWorkflow, "dimensions" | "assessment">,
+) {
   return workflow.dimensions.filter(
     (dimension) =>
       !workflow.assessment.some(
@@ -224,10 +238,11 @@ function unscoredDimensions(workflow: ReviewWorkflow) {
 export const assessmentHasScores = (workflow: ReviewWorkflow) =>
   unscoredDimensions(workflow).length === 0;
 
-export const REVIEW_EXPORT_HINT = "Available when every section has content.";
+export const EMPTY_REVIEW_EXPORT_HINT =
+  "Write something in a review section to export.";
 
 export function reviewRecordGaps(
-  workflow: ReviewWorkflow,
+  workflow: Omit<ReviewRecordProgress, "hasText">,
   draft?: Parameters<typeof reviewStageStatus>[2],
 ) {
   return [
@@ -241,6 +256,36 @@ export function reviewRecordGaps(
     ).map(({ label }) => label),
     ...unscoredDimensions(workflow).map(({ label }) => `${label} score`),
   ];
+}
+
+function reviewExportGaps(progress: Omit<ReviewRecordProgress, "hasText">) {
+  const gaps = reviewRecordGaps(progress);
+  return gaps.length ? `Still empty: ${gaps.join(", ")}` : "";
+}
+
+export function reviewExportHint(
+  kind: ReviewRecordKind,
+  progress: ReviewRecordProgress,
+) {
+  if (kind === "trace") return "Export Trace";
+  if (!progress.hasText) return EMPTY_REVIEW_EXPORT_HINT;
+  const gaps = reviewExportGaps(progress);
+  return gaps ? `Export Full Review. ${gaps}` : "Export Full Review";
+}
+
+export async function exportReviewRecord(
+  kind: ReviewRecordKind,
+  expectedReviewId: string,
+  roundId?: string,
+) {
+  const result = await invoke<boolean | ReviewRecordProgress>(
+    "desktop:reviewer:export",
+    { kind, expectedReviewId, roundId },
+  );
+  if (kind === "review" && result && typeof result === "object") {
+    const gaps = reviewExportGaps(result);
+    if (gaps) toast.info(gaps);
+  }
 }
 
 export function reviewStageStatus(

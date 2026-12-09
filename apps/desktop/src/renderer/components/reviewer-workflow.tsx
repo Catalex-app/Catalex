@@ -106,8 +106,9 @@ import {
 } from "lucide-react";
 import type { ReviewerWorkflowController } from "@/hooks/use-reviewer-workflow";
 import {
-  REVIEW_EXPORT_HINT,
   REVIEW_PAGES,
+  hasReviewText,
+  reviewExportHint,
   reviewRecordGaps,
   assessmentHasScores,
   isTextStage,
@@ -404,6 +405,11 @@ export function ReviewerWorkflowPanel({
   const status =
     step && workflow ? reviewStageStatus(workflow, step.id, draft) : null;
   const locked = status === "locked";
+  const record = workflow?.viewingStep;
+  const exportButton =
+    workflow &&
+    (record === "review" || record === "trace") &&
+    reviewExportButton(controller, record, workflow);
   const isTextStep = !!step && isTextStage(step.id);
   const freeDiscussion = step?.id === "freeDiscussion";
   const hasChat = !locked && (isTextStep || freeDiscussion);
@@ -905,6 +911,7 @@ export function ReviewerWorkflowPanel({
         <p className="font-medium">{step.label}</p>
         <p>{step.description ?? step.prompt}</p>
         <p>Write your summary to unlock this section.</p>
+        {exportButton}
       </div>
     </WorkspacePanel>
   ) : isTextStep ? (
@@ -1049,7 +1056,7 @@ export function ReviewerWorkflowPanel({
       className={card}
       data-review-card="output"
     >
-      <ReviewerOutputs controller={controller} />
+      <ReviewerOutputs controller={controller} exportButton={exportButton} />
     </WorkspacePanel>
   );
   const cards = (
@@ -1371,28 +1378,22 @@ function ReviewerScale({
   );
 }
 
-function ReviewerOutputs({
-  controller,
-}: {
-  controller: ReviewerWorkflowController;
-}) {
-  const kind = controller.workflow?.viewingStep;
-  const output = controller.workflow?.outputs;
-  const current = useRef(controller);
-  current.current = controller;
-  const reviewGutter = useMemo(() => reviewSectionGutter(current), []);
-  if (!output || (kind !== "review" && kind !== "trace")) return null;
+function reviewExportButton(
+  controller: ReviewerWorkflowController,
+  kind: "review" | "trace",
+  workflow: NonNullable<ReviewerWorkflowController["workflow"]>,
+) {
   const label = kind === "trace" ? "Trace" : "Full Review";
-  const complete = reviewStageStatus(controller.workflow!, kind) === "complete";
-  const busy = controller.saving || controller.acting;
-  const exportButton = (
-    <Hint content={complete ? `Export ${label}` : REVIEW_EXPORT_HINT}>
-      <div data-header-command tabIndex={complete ? undefined : 0}>
+  const hasText = hasReviewText(workflow);
+  const disabled = kind === "review" && !hasText;
+  return (
+    <Hint content={reviewExportHint(kind, { ...workflow, hasText })}>
+      <div data-header-command tabIndex={disabled ? 0 : undefined}>
         <Button
           size="header"
           variant="ghost"
           aria-label={`Export ${label}`}
-          disabled={!complete || !!busy}
+          disabled={disabled || controller.saving || !!controller.acting}
           onClick={() => fail(controller, () => controller.exportOutput(kind))}
         >
           <DownloadIcon className="size-3.5" />
@@ -1401,6 +1402,21 @@ function ReviewerOutputs({
       </div>
     </Hint>
   );
+}
+
+function ReviewerOutputs({
+  controller,
+  exportButton,
+}: {
+  controller: ReviewerWorkflowController;
+  exportButton: ReactNode;
+}) {
+  const kind = controller.workflow?.viewingStep;
+  const output = controller.workflow?.outputs;
+  const current = useRef(controller);
+  current.current = controller;
+  const reviewGutter = useMemo(() => reviewSectionGutter(current), []);
+  if (!output || (kind !== "review" && kind !== "trace")) return null;
   if (kind === "trace")
     return <ReviewerTrace trace={output.trace} exportButton={exportButton} />;
   return (
@@ -1410,7 +1426,7 @@ function ReviewerOutputs({
         disabled
         hideMinimap
         leadingContent={exportButton}
-        ariaLabel={`${label} output`}
+        ariaLabel="Full Review output"
         value={output.review}
         extraExtensions={reviewGutter}
       />

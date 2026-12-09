@@ -1,10 +1,11 @@
 import { REVIEW_GUIDANCE_STAGES } from "../../../reviewer-guidance";
 import type { SharedSessionPayload } from "@/stores/agent-chat-store";
 import {
-  REVIEW_EXPORT_HINT,
+  EMPTY_REVIEW_EXPORT_HINT,
   REVIEW_STEPS,
   STAGE_TEXT_CHANGED,
   assessmentHasScores,
+  hasReviewText,
   isTextStage,
   reviewStageStatus,
   scaleValueAt,
@@ -133,13 +134,12 @@ const emptyTextSteps = (state: ReviewWorkflow) =>
     .filter((stage) => !stageGuidance(stage.id).optional && !stage.text.trim())
     .map(({ id }) => id);
 
-export const fixtureMissing = (state: ReviewWorkflow) =>
-  reviewStageStatus(
-    { ...state, emptyTextSteps: emptyTextSteps(state) },
-    "review",
-  ) === "complete"
-    ? null
-    : REVIEW_EXPORT_HINT;
+export const fixtureRecordProgress = (state: ReviewWorkflow) => ({
+  hasText: hasReviewText(state),
+  emptyTextSteps: emptyTextSteps(state),
+  dimensions: state.dimensions,
+  assessment: state.assessment,
+});
 
 function renderFixtureOutputs(
   state: ReviewWorkflow,
@@ -726,18 +726,20 @@ export function createReviewerWorkflowFixture({
       state.mainPdf = file;
     },
     export: (kind: "review" | "trace", workflow = state) => {
+      const progress = fixtureRecordProgress(workflow);
+      if (kind === "review" && !progress.hasText)
+        throw new Error(EMPTY_REVIEW_EXPORT_HINT);
       const output = renderFixtureOutputs(
         workflow,
         savedChats(workflow.reviewId),
         pendingStages(workflow.reviewId),
       );
-      const missing = fixtureMissing(workflow);
-      if (missing) throw new Error(missing);
       exports.push({
         kind,
         content:
           kind === "trace" ? fixtureTraceMarkdown(output.trace) : output.review,
       });
+      return kind === "trace" ? true : structuredClone(progress);
     },
     inspect: () => ({
       workflow: clone(),

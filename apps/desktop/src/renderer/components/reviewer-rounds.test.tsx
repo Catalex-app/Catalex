@@ -9,14 +9,27 @@ vi.mock("@/lib/desktop/core", () => ({ invoke: vi.fn() }));
 const call = vi.mocked(invoke);
 const switchRound = vi.fn(async () => {});
 const createdAt = "2026-12-02T02:30:00Z";
+const complete = {
+  hasText: true,
+  emptyTextSteps: [],
+  dimensions: [],
+  assessment: [],
+};
 const rows = [
-  { id: "a", name: "First", createdAt, done: 5, missing: null, current: false },
+  {
+    id: "a",
+    name: "First",
+    createdAt,
+    done: 5,
+    progress: complete,
+    current: false,
+  },
   {
     id: "b",
     name: "Current round",
     createdAt,
     done: 0,
-    missing: "Available when every section has content.",
+    progress: { ...complete, hasText: false },
     current: true,
   },
   {
@@ -24,7 +37,7 @@ const rows = [
     name: "Third",
     createdAt,
     done: 1,
-    missing: "Available when every section has content.",
+    progress: { ...complete, emptyTextSteps: ["weakPoints"] },
     current: false,
   },
 ];
@@ -102,7 +115,8 @@ it("confirms deletion of two inactive rounds and excludes the current round", as
   expect(button("Delete").disabled).toBe(true);
   await choose("a");
   expect(button("Open").disabled).toBe(true);
-  expect(button("Export").disabled).toBe(true);
+  expect(button("Export Full Review").disabled).toBe(true);
+  expect(button("Export Trace").disabled).toBe(false);
   expect(button("Rename").disabled).toBe(false);
   await choose("a");
   await choose("b");
@@ -118,4 +132,21 @@ it("confirms deletion of two inactive rounds and excludes the current round", as
   expect(call).toHaveBeenCalledTimes(1);
   await click("Delete rounds");
   action({ type: "delete", ids: ["a", "c"] });
+});
+
+it("offers a partial Full Review and shows the selected round's gaps", async () => {
+  await render();
+  await click("Review rounds");
+  await choose("c");
+  expect(button("Export Full Review").disabled).toBe(false);
+  expect(button("Export Full Review").title).toBe(
+    "Export Full Review. Still empty: Weak Points",
+  );
+  await click("Export Full Review");
+  await click("Continue");
+  expect(call).toHaveBeenCalledWith("desktop:reviewer:export", {
+    kind: "review",
+    roundId: "c",
+    expectedReviewId: "b",
+  });
 });

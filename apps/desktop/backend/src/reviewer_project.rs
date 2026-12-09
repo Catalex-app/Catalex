@@ -262,24 +262,27 @@ impl ReviewerStorage {
             RoundAction::List => {
                 let rows = manifest.review_ids.iter().map(|id| {
                     let round = self.member(&manifest, id)?;
-                    let saved = self.read_workflow(&manifest, &round)?;
+                    let saved = workflow::read_round(&self.paths.data_dir.join("reviews").join(&round.id))?;
                     Ok(json!({"id":id,"name":round.name,"createdAt":round.created_at,
                         "current":*id == manifest.current_review_id,
-                        "missing":saved.as_ref().map_or_else(|| Some("Missing: main paper".into()), workflow::Workflow::missing),
-                        "done":saved.as_ref().map_or(0, workflow::Workflow::done_count)}))
+                        "progress":saved.record_progress(),
+                        "done":saved.done_count()}))
                 }).collect::<Result<Vec<_>, String>>()?;
                 return Ok(json!(rows));
             }
             RoundAction::Export { id, trace } => {
                 let round = self.member(&manifest, &id)?;
-                let saved = self.read_workflow(&manifest, &round)?.ok_or("Missing: main paper")?;
-                saved.missing().map_or(Ok(()), Err)?;
-                let markdown = if trace {
-                    saved.render_trace(&self.paths.data_dir.join("reviews").join(&round.id))?
+                let dir = self.paths.data_dir.join("reviews").join(&round.id);
+                let saved = workflow::read_round(&dir)?;
+                let (markdown, progress) = if trace {
+                    (saved.render_trace(&dir)?, None)
                 } else {
-                    saved.render_review()?
+                    if !saved.has_review_text() {
+                        return Err("Write something in a review section to export.".into());
+                    }
+                    (saved.render_review()?, Some(saved.record_progress()))
                 };
-                return Ok(json!([export_filename(if trace { "trace" } else { "full-review" }, Some(&round.name), chrono::Local::now().date_naive()), markdown]));
+                return Ok(json!([export_filename(if trace { "trace" } else { "full-review" }, Some(&round.name), chrono::Local::now().date_naive()), markdown, progress]));
             }
             RoundAction::Rename { id, name } => {
                 let mut round = self.member(&manifest, &id)?;
@@ -626,10 +629,13 @@ mod tests {
 
     #[test]
     fn inactive_round_exports_its_live_workflow() {
-        use workflow::{Action, Dimension, Score, Step};
+        use workflow::{Action, Dimension, Step};
         let (_temp, context, root) = fixture();
         let storage = ReviewerStorage::resolve(&context, &root).unwrap();
         let first = storage.open().unwrap().review;
+        let export = |trace| storage.rounds(RoundAction::Export { id: first.id.clone(), trace });
+        assert_eq!(export(false).unwrap_err(), "Write something in a review section to export.");
+        assert!(export(true).unwrap()[1].as_str().unwrap().starts_with("# Trace\n"));
         storage.set_files(&first.reviewer_project_id, 0, &["paper.pdf".into()]).unwrap();
         let registered = reviewer_context(context.clone(), root).unwrap();
         let app = registered.bind(&context, false);
@@ -643,28 +649,34 @@ mod tests {
         update(Action::ConfigureAssessment { dimensions: vec![Dimension {
             id: "overall".into(), label: "Overall".into(), min: 1.0, max: 5.0, step: 1.0,
         }] });
-        let export = |trace| storage.rounds(RoundAction::Export { id: first.id.clone(), trace });
-        for trace in [false, true] {
-            assert_eq!(export(trace).unwrap_err(), "Available when every section has content.");
-        }
-        for step in [Step::StrongPoints, Step::WeakPoints, Step::Questions, Step::Feedback] {
-            update(Action::SetStageText { step, text: "Draft.".into(), expected: "".into() });
-        }
-        update(Action::SetAssessment { scores: vec![Score {
-            dimension_id: "overall".into(), value: Some(4.0), rationale: "Round-specific rationale.".into(),
-        }] });
+        let saved = update(Action::View { step: Step::Review });
         storage.rounds(RoundAction::Rename { id: first.id.clone(), name: "Round 2".into() }).unwrap();
         switch_round(&app, RoundSwitch::Create { name: "Another round".into(), carry_scales: false }).unwrap();
         assert_ne!(storage.open().unwrap().review.id, first.id);
         let dir = registered.data_dir.parent().unwrap();
-        for (trace, expected) in [(false, "Earlier round summary."), (true, "I wrote the first draft of every section.")] {
+        let view = saved.view(dir).unwrap();
+        let rows = storage.rounds(RoundAction::List).unwrap();
+        assert_eq!(rows[0]["progress"], saved.record_progress());
+        assert_eq!(rows[1]["progress"]["hasText"], false);
+        for trace in [false, true] {
             let exported = export(trace).unwrap();
             let kind = if trace { "trace" } else { "full-review" };
             let filename = exported[0].as_str().unwrap();
             let date = filename.strip_prefix(&format!("{kind}-round-2-")).unwrap().strip_suffix(".md").unwrap();
             assert_eq!(date.len(), 8);
             assert!(date.bytes().all(|byte| byte.is_ascii_digit()));
-            assert!(exported[1].as_str().unwrap().contains(expected));
+            let markdown = exported[1].as_str().unwrap();
+            if trace {
+                assert_eq!(markdown, saved.render_trace(dir).unwrap());
+                assert!(exported[2].is_null());
+            } else {
+                assert_eq!(exported[1], view["outputs"]["review"]);
+                assert!(markdown.contains("Earlier round summary."));
+                assert!(markdown.contains("None provided."));
+                assert!(markdown.contains("Overall: Not scored"));
+                assert!(!markdown.contains("## Other Comments"));
+                assert_eq!(exported[2], rows[0]["progress"]);
+            }
             assert!(!dir.join(filename).exists());
         }
     }
