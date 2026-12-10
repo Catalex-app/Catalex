@@ -411,9 +411,9 @@ describe("release prompt library", () => {
     const [explain, background, find, feedback, rewrite] =
       DEFAULT_REVIEWER_PROMPTS;
     expect(DEFAULT_REVIEWER_PROMPTS.map(({ id }) => id)).toEqual([
-      "explain-passage",
-      "background",
-      "find-in-paper",
+      "reviewer.explain-passage",
+      "reviewer.background",
+      "reviewer.find-in-paper",
       "reviewer.feedback",
       "reviewer.rewrite",
     ]);
