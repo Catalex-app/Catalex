@@ -1481,10 +1481,6 @@ function ReviewerOutputs({
         value={output.review}
         extraExtensions={reviewGutter}
       />
-      {/* CodeMirror only renders the lines near the viewport. */}
-      <pre data-review-print-content="review" className="hidden">
-        {output.review}
-      </pre>
     </div>
   );
 }

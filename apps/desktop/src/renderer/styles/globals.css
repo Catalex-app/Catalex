@@ -196,11 +196,6 @@
       print-color-adjust: exact;
     }
 
-    & [data-review-print-content="review"] {
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-
     & [data-review-print-content="trace"] li {
       break-inside: avoid;
     }

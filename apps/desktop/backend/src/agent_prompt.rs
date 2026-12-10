@@ -43,7 +43,7 @@ impl Provider {
 const DRAFT_RULES: &str = "Drafts: your edits go to a draft of the project in the current working directory. The user reviews the draft in the app and accepts or rejects each change. Do not write to the original project, and never assume a change was accepted. A later turn may get a new draft folder: paths to earlier drafts in this conversation are out of date, so always work in the current working directory.";
 
 fn tool_rules(provider: Provider) -> String {
-    format!("Tools: {PRODUCT_NAME}'s MCP tools compile the draft, render pages, read standalone PDFs, manage comments, and ask the user a question. Ask through ask_user{}.", provider.own_question_tool())
+    format!("Tools: {PRODUCT_NAME}'s MCP tools compile the draft, render pages, read standalone PDFs, manage comments, and ask the user a question. Ask through ask_user{}. read_pdf and view_pdf take standalone PDFs, not the compiled paper (use render_page); scanned pages have no text, as there is no OCR.", provider.own_question_tool())
 }
 
 /// Rules for the comment tools. They apply in every turn, so they live in the
@@ -129,12 +129,13 @@ mod tests {
     fn author_session_text_matches_the_original_for_each_provider() {
         use sha1::{Digest, Sha1};
 
-        // Digests of the existing text with the two branding substitutions normalized.
+        // Digests of the reviewed text with the two branding substitutions normalized.
+        // Update them only for a deliberate change to the Author's session text.
         for (provider, digest) in [
-            (Provider::Claude, "3e763995cc2c08e7a7d692d6d50fdbe41fb202bd"),
-            (Provider::Codex, "3b7e54bc8b21f2fd9e8555dd25af35a70ee03aff"),
-            (Provider::Pi, "4e21cec8f3635e4e3d3cb4e5b9dd3581f9a5f0dc"),
-            (Provider::Antigravity, "40ef32c626469c6954d7bf0d130868be6e8a5ec4"),
+            (Provider::Claude, "bc4b39fa4200faaebe5143ed224b3d4c3d2aa502"),
+            (Provider::Codex, "614c0999ce94631e22bed492c88b7a446fc07560"),
+            (Provider::Pi, "6960e552e7bb7f06f0435ebce1df1627659d0865"),
+            (Provider::Antigravity, "0781f8f8101debcb7e71e0bd75b329f8091e185c"),
         ] {
             let prompt = super::system_prompt(provider, ProjectRole::Author)
                 .replace(PRODUCT_NAME, "{product}")
