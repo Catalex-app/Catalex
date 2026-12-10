@@ -313,10 +313,13 @@ try {
     role: "reviewer",
   });
   assert.match(appInstructions, /Reviewer project/);
-  assert.match(appInstructions, /Read the cited page with read_pdf/);
+  assert.match(
+    appInstructions,
+    /Copy each reference passage character for character from read_pdf\./,
+  );
   assert.ok(
     appInstructions.includes(
-      "Write a complete sentence and put the tag directly after its final punctuation as a paper citation.",
+      "To cite the paper, finish the sentence and put the tag after its final punctuation:",
     ),
   );
   assert.ok(
@@ -325,17 +328,28 @@ try {
     ),
   );
   assert.match(appInstructions, /Drafts:/);
-  assert.match(appInstructions, /create_comment/);
+  assert.match(
+    appInstructions,
+    /Give feedback on the draft in chat\. Never attach comments to stage files\./,
+  );
   assert.doesNotMatch(appInstructions, /You have read-only access/);
-  // A new review opens the Files to Review popup.
-  const reviewFiles = reviewer.getByRole("dialog", { name: "Files to Review" });
+  // A new review starts on the Files to Review page.
+  const reviewFiles = reviewer.getByRole("heading", {
+    name: "Files to Review",
+  });
   await reviewFiles.waitFor({ state: "visible" });
   await reviewer.screenshot({
     path: path.join(output, "choose-review-files.png"),
   });
-  await reviewFiles.getByRole("combobox", { name: "Add file" }).click();
-  await reviewer.getByRole("option", { name: /paper\.pdf/ }).click();
-  await reviewFiles.getByRole("button", { name: "Save", exact: true }).click();
+  await reviewer
+    .getByRole("combobox", { name: "Add file", exact: true })
+    .click();
+  await reviewer
+    .getByRole("option", { name: "paper.pdf", exact: true })
+    .click();
+  await reviewer
+    .getByRole("button", { name: "Start Review", exact: true })
+    .click();
   await reviewFiles.waitFor({ state: "hidden" });
   await paperVisible(reviewer);
   await expect(reviewer.locator("[data-git-actions-control]")).toHaveCount(0);
@@ -804,7 +818,7 @@ try {
   await rpc(main, "save_shared_session", save("Author discussion"));
   await assert.rejects(
     rpc(reviewer, "save_shared_session", save("Review discussion")),
-    /unavailable in Reviewer mode/i,
+    /^Error: Chat storage requires the registered review round$/,
   );
   const gitStatus = await rpc(reviewer, "git_panel_status", {
     projectRoot: source,
@@ -822,12 +836,20 @@ try {
     "git_clone",
     "git_overleaf_clone",
     "git_overleaf_token_detect",
-    "git_panel_resolve_conflict_side",
   ])
     await assert.rejects(
       rpc(reviewer, command),
       /unavailable in reviewer mode/i,
     );
+  await assert.rejects(
+    rpc(reviewer, "git_panel_resolve_conflict_side", {
+      projectRoot: profile,
+      filePath: "paper.pdf",
+      choice: "incoming",
+      expectedVersion: "outside-review",
+    }),
+    /registered reviewer project/i,
+  );
   for (const page of [main, reviewer])
     await page.evaluate(() => {
       window.__reviewerCommentEvents = [];
@@ -914,11 +936,20 @@ try {
     snapshot: checkpoint("author"),
   });
   // Session directories also own the host's transcript checkpoints.
+  const { agentProjectRoot } = await rpc(reviewer, "desktop:project:context");
+  assert.ok(agentProjectRoot);
+  await assert.rejects(
+    rpc(reviewer, "project_session_storage", { projectRoot: source }),
+    /^Error: Chat storage requires the registered review round$/,
+  );
   assert.notEqual(
     (await rpc(main, "project_session_storage", { projectRoot: source }))
       .sessionsDir,
-    (await rpc(reviewer, "project_session_storage", { projectRoot: source }))
-      .sessionsDir,
+    (
+      await rpc(reviewer, "project_session_storage", {
+        projectRoot: agentProjectRoot,
+      })
+    ).sessionsDir,
   );
   assert.equal(
     (await rpc(main, "list_shared_sessions", { projectPath: source }))[0].title,
@@ -1148,10 +1179,10 @@ try {
   await reviewer.locator('[data-reviewer-workspace="discussion"]').waitFor();
   await assert.rejects(
     rpc(reviewer, "list_shared_sessions", { projectPath: source }),
-    /unavailable in Reviewer mode/i,
+    /^Error: Chat storage requires the registered review round$/,
   );
-  // Guided lists only the files under review; supporting files open from
-  // the sidebar without joining the review.
+  // Duet lists only the files under review. Supporting files open from the
+  // Artisan sidebar without joining the review.
   await reviewer
     .getByRole("combobox", { name: "Viewed file", exact: true })
     .click();
@@ -1165,6 +1196,8 @@ try {
     0,
   );
   await reviewer.keyboard.press("Escape");
+  await expect(treeItem(reviewer, "file", "supplement.pdf")).toBeHidden();
+  await reviewer.getByRole("tab", { name: "Artisan", exact: true }).click();
   await reviewer
     .getByRole("complementary", { name: "Review sidebar" })
     .getByRole("button", { name: "supplement.pdf", exact: true })
@@ -1261,7 +1294,7 @@ try {
   );
   await assert.rejects(
     rpc(reviewer, "list_shared_sessions", { projectPath: source }),
-    /unavailable in Reviewer mode/i,
+    /^Error: Chat storage requires the registered review round$/,
   );
   assert.equal(
     (await rpc(main, "list_shared_sessions", { projectPath: source }))[0].title,
