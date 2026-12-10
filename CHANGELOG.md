@@ -13,7 +13,7 @@ Catalex now has a Reviewer mode! It builds on the method and principles of [*Sus
 - **Trace** records how you used the assistant, so you can export it in one click for a conference's AI use disclosure. **Full Review** collects your sections for the review form.
 - One **New Project** popup, and a **Projects** list that keeps every project.
 
-This is a big one, and one step closer to closing the loop of academic writing. More polish is on the way, so stay tuned!
+**This is a big and exciting update, bringing us one step closer to closing the loop of academic writing. More polish is on the way, so stay tuned!**
 
 ### Full Changelog
 
@@ -40,8 +40,8 @@ This is a big one, and one step closer to closing the loop of academic writing. 
 
 **Projects and Author**
 
-- New Project: One popup for **Folder**, **Overleaf**, **Git** or **Blank**, where you also choose the role. The template library is removed.
-- Projects: The **Projects** list on Welcome keeps every project, with its role, until you remove it.
+- New Project: Redesigned popup for selecting the project source (**Folder**, **Overleaf**, **Git** or **Blank**) and choosing the role. The template library is removed.
+- Projects: The **Projects** list on Welcome no longer has a 10-entry limit.
 - Configure project: Rename a project or point it to a moved folder. History, chats, comments and reviews stay with it.
 - PDF pages as images: Agents can view PDF pages with the new `view_pdf` tool, for figures, tables and layout.
 - Git conflicts: Whole-file conflicts show each version in its own panel, with real pages for PDFs.
