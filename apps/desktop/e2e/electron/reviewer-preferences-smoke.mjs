@@ -182,7 +182,7 @@ try {
   );
   await assert.rejects(
     rpc(reviewer, "save_shared_session", save("Reviewer discussion")),
-    /unavailable in Reviewer mode/i,
+    /^Error: Chat storage requires the registered review round$/,
   );
   await reviewer.evaluate(async (source) => {
     const useSettingsStore = window.__agentPreferencesTestStore;
@@ -246,7 +246,7 @@ try {
   );
   await assert.rejects(
     rpc(reviewer, "list_shared_sessions", { projectPath: source }),
-    /unavailable in Reviewer mode/i,
+    /^Error: Chat storage requires the registered review round$/,
   );
   await app.close();
   app = undefined;
@@ -263,7 +263,7 @@ try {
   );
   await assert.rejects(
     rpc(reviewer, "list_shared_sessions", { projectPath: source }),
-    /unavailable in Reviewer mode/i,
+    /^Error: Chat storage requires the registered review round$/,
   );
   assert.deepEqual(errors, []);
   console.log(
