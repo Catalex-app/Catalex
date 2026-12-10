@@ -40,6 +40,12 @@ try {
     () => window.catalex && document.querySelector("#root")?.children.length,
   );
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
+  await page.evaluate(async () => {
+    const { useOnboardingStore } = await import(
+      "/src/renderer/stores/onboarding-store.ts"
+    );
+    useOnboardingStore.getState().finish();
+  });
   await (await app.browserWindow(page)).evaluate((win) => {
     win.unmaximize();
     win.setSize(1200, 800);
