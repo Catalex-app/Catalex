@@ -6,14 +6,12 @@
 
 On the flip side of writing a paper is… reviewing!
 
-Catalex now has a Reviewer mode! It builds on the method and principles of [this paper](https://openreview.net/forum?id=6gp5uCR2S5), a great work by my labmate Sihang Zhao.
+Catalex now has a Reviewer mode! It builds on the method and principles of [*Sustaining Peer Review in AI-Native Academia* (NeurIPS 2026)](https://openreview.net/forum?id=6gp5uCR2S5), a great work by my labmate Sihang Zhao.
 
-- New **Reviewer** role: open the paper you are reviewing next to your own review, write it section by section, and score it on scales you define.
-- In Reviewer's **Duet** mode, an assistant reads the paper with you. It checks your draft against the paper, suggests wording you can accept or reject change by change, and links each claim to the passage it cites.
-- **Trace** records how much of your review came from the assistant's suggestions. Export it as Markdown or print it. **Full Review** collects your sections for pasting into a review form.
-- One **New Project** popup for every source, including cloning from any Git host, and a **Projects** list that keeps every project with its role.
-- Rename a project or point it at a moved folder from **Configure project**. History, chats, comments and reviews stay with it.
-- Agents can now view PDF pages as images, for figures, tables and layout.
+- New **Reviewer** role: read the paper next to your review, write it section by section, and score it on your own scales.
+- In **Duet**, an assistant checks your draft against the paper, suggests wording you accept or reject change by change, and cites the passages it relies on.
+- **Trace** records how you used the assistant, so you can export it in one click for a conference's AI use disclosure. **Full Review** collects your sections for the review form.
+- One **New Project** popup, and a **Projects** list that keeps every project.
 
 This is a big one, and one step closer to closing the loop of academic writing. More polish is on the way, so stay tuned!
 
@@ -21,55 +19,40 @@ This is a big one, and one step closer to closing the loop of academic writing. 
 
 **Reviewer**
 
-- Reviewer projects: Choose **Author** or **Reviewer** when you create or open a project. The two roles keep separate chats, comments and data, even for the same folder. Projects created before this release open as Author.
-- One folder, one role: A folder can be open in only one role at a time. When it is open in the other role, Projects shows **Currently open as Author** or **Currently open as Reviewer**, and **Go to window** brings that window forward.
-- Files to Review: A review can cover several PDFs, such as the paper, its appendix and its supplementary material. Choose them in **Files to Review**: add files from the searchable **Add file** box and drag them into order. The first file is the main paper and carries a **Main** tag. A project with no files chosen opens on this page, with **Add PDF** and drag and drop for a project without PDFs. Change the files later from **Configure files** in the file switch.
-- Workspace: The paper is on the left and your writing is on the right. **Paper**, **Split** and **Review** choose what is shown, and the choice is remembered per project. Double-click the divider to restore equal widths. The sidebar is on the right and shows an Outline built from the PDF's bookmarks. **Open In** opens the file you are working on in another app.
-- Duet and Artisan: Like Author, Reviewer has two modes. **Duet** is for writing the review with the assistant. **Artisan** is for working on your own project files without it. Each mode uses its own accent colour and theme, as in Author.
-- Review sections: Duet guides you through **Summary**, **Strong Points**, **Weak Points**, **Questions**, **Feedback**, an optional **Other** section for anything else your review form asks for, and **Assessment**. Writing a Summary unlocks the other sections; clearing it locks them again and keeps their text. Each section shows **Not started**, **In progress** or **Done** in its title bar and in the sidebar, and arrows step to the previous or next section.
-- Assessment: Score the paper on scales shown as cards. The fill runs from red through amber to green, and each scale has a justification you edit in place. Use **Edit scales** to rename, reorder, add or delete scales and to change their range and step, then **Save** or **Cancel**. Changing a range or step clears that scale's score and keeps its justification. Mark Assessment **Done** once every scale has a score.
-- Full Review: A read-only page that collects your sections as you wrote them, leaving out an empty **Other** section. A marker beside each heading opens that section for editing. It shows **Partial** until every section has text and every scale has a score, and the hint lists what is still empty.
-- Trace: A record of how the assistant was used: the share of your current text that came from accepted suggestions, how many suggestions you accepted, a row per section, and each accepted or declined suggestion next to your wording. Suggestions you have not decided on are listed as waiting. Open every section with **Expand all**, copy the statement, or see the full record of your chats at the end.
-- Export and print: Export Full Review or Trace as Markdown, by default into the project folder. Trace can be exported at any time. Full Review can be exported once any section has text; the hint and a notice list what is still missing. Use **Print** on the Trace to print it or save it as PDF. Suggested file names include the round name and the export date, such as `trace-round-2-20261203.md`.
-- Review rounds: Start a new round from the **Review** section, optionally keeping your scales. **Review rounds** lets you open, rename, export or delete earlier rounds. Comments and the files under review belong to the project and are shared by all rounds.
-- Comments on the paper: Highlight and comment on PDFs with the same six colours and comment cards as Author. In Artisan, text files accept inline comments as in Author. Comments are shared by all rounds of a review and kept apart from the Author project on the same folder. Duet section texts do not take comments.
-- Artisan: Read and edit your project files with the same Files sidebar and file viewers as Author. Create, rename, move and trash files; the PDFs under review and their folders are protected. Markdown files have the writing tools and a **Source** / **Preview** switch. Artisan also has Author's Git control, including conflict resolution. While a merge or rebase is in progress, Duet is unavailable.
+- Roles: Open a project as **Author** or **Reviewer**. Each role keeps its own chats, comments and data, and a folder can be open in only one role at a time. Existing projects open as Author.
+- Files to Review: Review one or more PDFs, such as the paper, its appendix and supplementary material.
+- Workspace: The paper and your review sit side by side, with **Paper**, **Split** and **Review** views and an outline from the PDF's bookmarks.
+- Modes: **Duet** is for writing the review with the assistant. **Artisan** is for editing project files without it, with the same file tools and Git control as Author.
+- Sections: Write **Summary**, **Strong Points**, **Weak Points**, **Questions**, **Feedback**, an optional **Other**, and **Assessment**, each marked Not started, In progress or Done.
+- Assessment: Score the paper on scales you can rename, reorder, add or remove, each with a justification.
+- Full Review and Trace: **Full Review** shows the whole review on one page. **Trace** lists the suggestions you accepted or declined and how much of your text came from them. Export either as Markdown, or print the Trace.
+- Rounds: Start a new review round, optionally keeping your scales, and reopen earlier rounds.
+- Comments: Highlight and comment on the paper as in Author. Comments are shared by all rounds.
 
 **Reviewer assistant**
 
-- Duet chat: Each section has its own chats in the same chat drawer as Author, with **Mini** and **Half** sizes, the chat selector, and pop-out. Archiving is not available for Reviewer chats. Duet offers the same agents as Author: Claude Code, Codex, Pi and Antigravity.
-- Prompts: Once you have written something in a section, a compact bar offers **Check my draft**, which checks your text against the paper and explains any issues in chat. Using it opens the chat. **Suggest wording** asks for a rewrite that keeps your position and voice; you can also ask for changes in your own words.
-- Reviewing suggestions: Suggested changes to a section appear in its editor, as an agent's draft does in Author. Accept or reject each change, edit the proposed text, or use **Accept All** and **Reject All**. If you kept typing while the assistant worked, a three-way view keeps your other edits. The section editor has a **Source** / **Preview** switch.
-- Scope: The assistant works on its own copy of the papers' text and your review sections, not on your project folder. A section's chat changes only that section unless you ask about another. Changes to anything else are dropped, and a notice names the files.
-- Free Discussion: Ask about the paper in a chat that is not tied to a section, from the first row of the Review list. Three prompts work on a passage selected in the paper: **Explain passage**, **Background** and **Find in paper**. Here the assistant declines to summarise or judge the paper, write review text, or suggest questions for the authors.
-- Paper selections: Text you select in the paper, or in a section, appears as a badge in the chat by itself. **Send to chat** remains where a selection cannot reach the chat directly, such as a popped-out paper.
-- References: The assistant cites the paper with small numbered references and a **References** list under its reply. Click one to open the cited page and underline the passage for a moment. If the passage cannot be found, the page opens and a notice says so.
-- Instructions: Reviewer has its own **Global Instructions**, which by default ask the assistant to act as a second reader who looks for omissions, misreadings, overstatements and unsupported claims. In **Settings → Agent**, the **Prompts** section has **Author** and **Reviewer** tabs that switch the app instructions, Global Instructions and prompt library together.
+- Duet chat: Each section has its own chats, with Claude Code, Codex, Pi or Antigravity.
+- Prompts: **Check my draft** checks your text against the paper. **Suggest wording** rewrites it in your voice.
+- Suggestions: Accept or reject proposed changes in the section editor, as with agent drafts in Author. The assistant edits only your review, never your project files.
+- References: Replies cite the paper with numbered references that open and underline the cited passage.
+- Free Discussion: Ask about the paper outside any section, with prompts to explain a passage, give background or find something in the paper. Here the assistant does not judge the paper or write review text.
+- Instructions: Reviewer has its own Global Instructions and prompt library, under **Settings → Agent → Prompts**.
 
 **Projects and Author**
 
-- New Project: One popup replaces the New Project menu. Name the project, choose **Folder**, **Overleaf**, **Git** or **Blank**, and choose Author or Reviewer before it opens. A folder dropped on Welcome opens the popup with that folder selected. **File → New Project…** and **File → Open Project…** open the same popup.
-- Git cloning: Clone a repository from any Git host with the **Git** source. It uses the access Git already has on your computer and asks for a username and token only when an HTTPS host rejects it.
-- Templates removed: The template library, its previews and the AI project brief are gone. New projects start from a folder, Overleaf, a Git repository or a blank document.
-- Projects: **Recent Projects** on Welcome is now **Projects** and keeps every project until you remove it. Each row shows the project's role first, with a light grey **Author** or black **Reviewer** badge. **File → Open Recent Projects** still lists the ten opened most recently.
-- Configure project: From a project's **Actions**, change its name or its folder, and see its role and stored data, with a link to **Settings → Storage**. The name is only how Catalex shows the project; the folder is not renamed. The window title and **Settings → Storage** use the same name. Changing the folder keeps the project's history, chats, comments and reviews.
-- Moved folders: A project whose folder was renamed, moved or deleted outside Catalex shows **Folder not found**. Selecting it opens **Configure project** so you can choose the new location. Catalex asks before using a folder that contains none of the project's files, and Rewind records each folder change.
-- Agent tools: Agents can view pages of a project's PDFs as images with the new `view_pdf` tool, for figures, tables and layout. `read_pdf` still reads their text.
-- Review bar: When the open file is not one waiting for review, the navigator reads **Review N left** and the whole pill opens the first item. This applies to agent drafts and Git conflicts.
-- Git conflicts: Conflicts between whole files show each version in its own workspace panel, three when there is a starting version and two otherwise, each of which can be expanded. PDF versions show their real pages. The grey box that repeated the starting version below the text conflict bar is removed.
-- Narrow panels: File and image panel headers stay on one row; as the panel narrows, the shortcut hint, file details, fit buttons and finally zoom move into the panel menu.
-- File switch: The file switch in the title bar is no wider than its list, so long paths are cut short, and its dividers are inset like those of other menus.
-- Sidebar: Section actions, status icons and badges line up on the right edge. Nested rows step further in and are highlighted from their indentation, not across the whole width.
-- Minimap: The minimap's window uses the look of a selected sidebar row instead of a grey block.
-- Chat drawer: Switching from Artisan to Duet, the chat drawer rises and fades in, and the suggested prompts appear with it.
+- New Project: One popup for **Folder**, **Overleaf**, **Git** or **Blank**, where you also choose the role. The template library is removed.
+- Projects: The **Projects** list on Welcome keeps every project, with its role, until you remove it.
+- Configure project: Rename a project or point it to a moved folder. History, chats, comments and reviews stay with it.
+- PDF pages as images: Agents can view PDF pages with the new `view_pdf` tool, for figures, tables and layout.
+- Git conflicts: Whole-file conflicts show each version in its own panel, with real pages for PDFs.
+- Polish: Narrow panel headers stay on one row, and the file switch, sidebar, minimap, review bar and chat drawer are refined.
 
 **Fixes**
 
-- Fixed a comment coming back after being deleted right after typing next to it.
-- Fixed a stray scrollbar after fitting a PDF or image to the panel's width or height.
-- Fixed the per-change buttons in a two-way merge being hidden under the review bar when the change was on line 1.
-- Fixed the PDF preview briefly rescaling while switching between Artisan and Duet.
-- Fixed Reviewer projects being opened as Author, or a new empty Reviewer project being created, after an earlier Catalex version had rewritten the project list without roles.
+- Fixed a deleted comment coming back after typing next to it.
+- Fixed a stray scrollbar after fitting a PDF or image to the panel.
+- Fixed two-way merge buttons hidden under the review bar for changes on line 1.
+- Fixed the PDF preview rescaling when switching between Artisan and Duet.
 
 ## [0.4.0]
 
