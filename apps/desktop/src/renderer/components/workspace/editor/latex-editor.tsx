@@ -1,3 +1,7 @@
+import {
+  markdownLiveSource,
+  type MarkdownSourceEditor,
+} from "../preview/markdown-live-sync";
 import type { SearchScope } from "@/lib/preview-search";
 import { useAppAction, useAppActions } from "@/hooks/use-app-actions";
 import { saveFile } from "@/lib/save-file";
@@ -1193,6 +1197,7 @@ interface LatexEditorProps {
   scrollSyncTarget?: { id: number; position: number } | null;
   onScrollPositionChange?: (position: number) => void;
   onLocateInPreview?: () => void;
+  onMarkdownSourceViewChange?: (source: MarkdownSourceEditor | null) => void;
 }
 
 function sendDiagnosticToChat(view: EditorView, issues: DiagnosticChatIssue[]) {
@@ -1275,6 +1280,7 @@ export function LatexEditor({
   scrollSyncTarget = null,
   onScrollPositionChange,
   onLocateInPreview,
+  onMarkdownSourceViewChange,
 }: LatexEditorProps = {}) {
   const selectionAiEnabled =
     requestedSelectionAiEnabled && !isReferencePanelWindow();
@@ -3464,7 +3470,7 @@ export function LatexEditor({
       doc: currentContent,
       extensions: [
         compileKeymap,
-        isMarkdownDocument ? markdownFileDrop : [],
+        isMarkdownDocument ? [markdownFileDrop, markdownLiveSource] : [],
         lineNumbers(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
@@ -5856,6 +5862,66 @@ export function LatexEditor({
 
   const isWholeFileReview =
     !!activeFileChange && (activeFileChange.binary || !isTextFile);
+  const markdownSourceAvailable =
+    isMarkdownDocument &&
+    isTextEditorEditable &&
+    !isReviewDisplay &&
+    !isLargeFileNotLoaded &&
+    !reviewingSnapshot &&
+    !activeFile?.externalChange &&
+    !agentWorkspaceRoot &&
+    !isEditorReadOnly &&
+    !isReviewApplying;
+  useEffect(() => {
+    if (
+      !onMarkdownSourceViewChange ||
+      !markdownSourceAvailable ||
+      !activeFileId
+    )
+      return;
+    const view = viewRef.current;
+    if (!view?.dom.isConnected) return;
+    onMarkdownSourceViewChange({
+      view,
+      fileId: activeFileId,
+      projectRoot,
+      canEdit: () => {
+        const state = useDocumentStore.getState();
+        const file = state.files.find((item) => item.id === activeFileId);
+        const proposals = useProposedChangesStore.getState();
+        return (
+          viewRef.current === view &&
+          view.dom.isConnected &&
+          !view.state.readOnly &&
+          view.state.facet(EditorView.editable) &&
+          !isMergeActiveRef.current &&
+          state.activeFileId === activeFileId &&
+          state.projectRoot === projectRoot &&
+          file?.content !== undefined &&
+          !file.externalChange &&
+          !proposals.workspaceReview?.isApplying &&
+          !proposals.changes.some(
+            (change) =>
+              change.filePath === file.relativePath &&
+              (!change.workspaceSessionId ||
+                change.workspaceSessionId === state.agentWorkspaceSessionId),
+          ) &&
+          !state.agentWorkspaceRoot &&
+          !state.isApplyingAgentDraft &&
+          !state.isAgentWorkspaceReadOnly &&
+          !state.isGitOperationRunning
+        );
+      },
+    });
+    return () => onMarkdownSourceViewChange(null);
+  }, [
+    onMarkdownSourceViewChange,
+    markdownSourceAvailable,
+    activeFileId,
+    projectRoot,
+    // The same file can get a new view when a review closes or its buffer loads.
+    editorReadyRevision,
+  ]);
   const isPdf = activeFile?.type === "pdf";
   const isImage = activeFile?.type === "image";
   const isFilePreview = !isTextFile && !isPdf && !!activeFile;

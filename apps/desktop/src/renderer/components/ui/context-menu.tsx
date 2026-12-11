@@ -6,6 +6,11 @@ import { getContextMenuCoordinator } from "@/lib/context-menu-coordinator";
 
 const ContextMenuOpenContext = React.createContext(false);
 
+export const contextMenuContentClassName =
+  "app-scrollbar popup-glass popup-motion z-50 max-h-(--radix-context-menu-content-available-height) min-w-[8rem] overflow-y-auto overflow-x-hidden rounded-md border border-[color:var(--popup-surface-border,var(--border))] bg-[var(--popup-surface-background,var(--popover))] p-1 text-popover-foreground shadow-[0_0_0_transparent,var(--popup-surface-shadow,var(--shadow-md))]";
+export const contextMenuItemClassName =
+  "data-[variant=destructive]:*:[svg]:!text-destructive relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[disabled]:opacity-50 data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0";
+
 function ContextMenu({
   onOpenChange,
   ...props
@@ -68,10 +73,7 @@ function ContextMenuContent({
         ref={setContent}
         data-slot="context-menu-content"
         collisionPadding={14}
-        className={cn(
-          "app-scrollbar popup-glass popup-motion z-50 max-h-(--radix-context-menu-content-available-height) min-w-[8rem] overflow-y-auto overflow-x-hidden rounded-md border border-[color:var(--popup-surface-border,var(--border))] bg-[var(--popup-surface-background,var(--popover))] p-1 text-popover-foreground shadow-[0_0_0_transparent,var(--popup-surface-shadow,var(--shadow-md))]",
-          className,
-        )}
+        className={cn(contextMenuContentClassName, className)}
         {...props}
         onEscapeKeyDown={(event) => {
           // Restore background focusability before the caller restores focus.
@@ -105,10 +107,7 @@ function ContextMenuItem({
       data-slot="context-menu-item"
       data-inset={inset}
       data-variant={variant}
-      className={cn(
-        "data-[variant=destructive]:*:[svg]:!text-destructive relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[disabled]:opacity-50 data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0",
-        className,
-      )}
+      className={cn(contextMenuItemClassName, className)}
       {...props}
     />
   );

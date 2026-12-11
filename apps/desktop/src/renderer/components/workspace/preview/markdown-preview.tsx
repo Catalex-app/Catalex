@@ -1,3 +1,12 @@
+import { ButtonGroup } from "@/components/ui/button-group";
+import { freezeMarkdownReveal } from "./markdown-live-decorations";
+import { useMarkdownLiveEditor } from "./markdown-live-editor";
+import { applyMarkdownLiveTheme } from "./markdown-live-theme";
+import { markdownPreviewRendering } from "./markdown-preview-rendering";
+import {
+  availableMarkdownSource,
+  type MarkdownSourceEditor,
+} from "./markdown-live-sync";
 import {
   restoreMarkdownPosition,
   sourceElementForPosition,
@@ -8,13 +17,21 @@ import {
 
 export { sourcePositionAtPreviewCenter } from "../reading-position";
 import { useAppAction } from "@/hooks/use-app-actions";
+import { documentBarFindControlWidth } from "../document-navigation-styles";
 import {
+  observePanelHeaderSize,
+  panelControlSeparatorClassName,
   WorkspacePanelHeader,
   useWorkspacePanelExpansion,
 } from "../workspace-panel";
 import { usePreviewSearch, PreviewSearchPanel } from "./preview-search-panel";
 import { useMarkdownSearch } from "./markdown-search";
 import { installContextMenus } from "@/lib/context-menu";
+import {
+  CHAT_DRAWER_DISPLAY_CONTROL_HEIGHT,
+  CHAT_DRAWER_RESUME_HEIGHT_RATIO,
+  markdownDrawerHeightLimit,
+} from "@/lib/chat-layout";
 import { installMouseBoundary } from "@/lib/mouse-events";
 import { canHandleEscape } from "@/lib/keyboard-events";
 import { Hint } from "@/components/ui/tooltip";
@@ -24,7 +41,6 @@ import {
   GITHUB_LIGHT_MARKDOWN_THEME_COLORS,
   GITHUB_DARK_MARKDOWN_THEME_COLORS,
 } from "@/lib/markdown-theme-colors";
-import { markdownCommentSource } from "./markdown-comment-source";
 import {
   cancelNavigationScroll,
   highlightNavigationTarget,
@@ -35,28 +51,22 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
 import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 import ReactMarkdown from "react-markdown";
-import { markdownCodeHighlighting } from "@/lib/markdown-code-highlighting";
 import { invoke } from "@/lib/desktop/core";
 import { isDesktop } from "@/lib/desktop/bridge";
-import rehypeKatex from "rehype-katex";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize from "rehype-sanitize";
 import {
   markdownAnchorId,
-  markdownFormatting,
   markdownFragment,
-  markdownHtmlSchema,
   markdownLinkPosition,
 } from "@/lib/markdown-rendering";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -64,13 +74,16 @@ import {
   ChevronRightIcon,
   DownloadIcon,
   LoaderIcon,
+  LockIcon,
   MoonIcon,
   PaletteIcon,
+  PencilIcon,
   SunIcon,
   XIcon,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { save } from "@/lib/desktop/dialog";
+import { open as openExternal } from "@/lib/desktop/shell";
 import { writeFile } from "@/lib/desktop/fs";
 import { toast } from "sonner";
 import katexThemeCss from "katex/dist/katex.min.css?inline";
@@ -112,12 +125,27 @@ import {
 const PROJECT_MARKDOWN_THEME_PREFIX = "__catalex_project_theme__:";
 const FRAME_SOURCE =
   '<!doctype html><html><head><meta charset="utf-8"></head><body><main id="write"></main></body></html>';
+const PREVIEW_FRAME_SOURCE = FRAME_SOURCE.replace(
+  "</body>",
+  '<div id="markdown-scroll-room" aria-hidden="true" style="flex:none"></div></body>',
+);
 const PDF_MARGIN_POINTS = 36;
 const MAX_PDF_CANVAS_PIXELS = 32_000_000;
 const MAX_PDF_CANVAS_SIDE = 32_000;
 const NATIVE_PDF_ROOT_ATTRIBUTE = "data-catalex-markdown-pdf-root";
 const NATIVE_PDF_THEME_STYLE_ID = "catalex-markdown-pdf-theme";
 const NATIVE_PDF_LAYOUT_STYLE_ID = "catalex-markdown-pdf-layout";
+const previewModeOptions = [
+  { label: "Read-only", isEditable: false, Icon: LockIcon },
+  { label: "Editable", isEditable: true, Icon: PencilIcon },
+];
+const previewModeGroupClassName =
+  "flex shrink-0 gap-0.5 p-0.5 [-webkit-app-region:no-drag]";
+const labelledModeButtonClassName =
+  "flex h-6 items-center justify-center gap-1 whitespace-nowrap px-2 text-xs";
+const previewThemeButtonClassName =
+  "h-7 w-auto min-w-0 max-w-64 shrink gap-2 bg-background px-3 font-normal text-xs";
+const previewLeftControlsClassName = "flex min-w-0 items-center gap-1";
 
 function projectMarkdownThemeId(fileId: string) {
   return `${PROJECT_MARKDOWN_THEME_PREFIX}${fileId}`;
@@ -222,7 +250,15 @@ async function exportMarkdownPdfNative(
   document.head.append(themeStyle, layoutStyle);
   document.body.append(printRoot);
 
+  const previousTabIndex = document.body.getAttribute("tabindex");
+  const focusedFrame = document.activeElement instanceof HTMLIFrameElement;
   try {
+    if (focusedFrame) {
+      // Chromium prints the focused frame. The print document is in the main
+      // frame, so temporarily transfer focus without scrolling the editor.
+      document.body.tabIndex = -1;
+      document.body.focus({ preventScroll: true });
+    }
     await Promise.all([
       document.fonts.ready,
       ...Array.from(printRoot.querySelectorAll("img"), (image) =>
@@ -234,6 +270,10 @@ async function exportMarkdownPdfNative(
     ]);
     return await invoke<boolean>("export_markdown_pdf_native", { filePath });
   } finally {
+    if (focusedFrame) {
+      if (previousTabIndex === null) document.body.removeAttribute("tabindex");
+      else document.body.setAttribute("tabindex", previousTabIndex);
+    }
     printRoot.remove();
     themeStyle.remove();
     layoutStyle.remove();
@@ -287,19 +327,111 @@ async function createMarkdownPdf(frameDocument: Document) {
     MAX_PDF_CANVAS_SIDE / sourceHeight,
     Math.sqrt(MAX_PDF_CANVAS_PIXELS / (sourceWidth * sourceHeight)),
   );
-  const backgroundColor =
-    frameWindow.getComputedStyle(frameDocument.body).backgroundColor ||
-    "#ffffff";
-  const canvas = await html2canvas(writeElement, {
-    backgroundColor,
-    height: sourceHeight,
-    logging: false,
-    scale,
-    useCORS: true,
-    width: sourceWidth,
-    windowHeight: sourceHeight,
-    windowWidth: sourceWidth,
+  const colorCanvas = frameDocument.createElement("canvas");
+  colorCanvas.width = 1;
+  colorCanvas.height = 1;
+  const colorContext = colorCanvas.getContext("2d", {
+    willReadFrequently: true,
   });
+  const colors = new Map<string, Uint8ClampedArray>();
+  const colorComponents = (color: string) => {
+    const cached = colors.get(color);
+    if (cached) return cached;
+    if (!colorContext) return new Uint8ClampedArray([255, 255, 255, 255]);
+    colorContext.clearRect(0, 0, 1, 1);
+    colorContext.fillStyle = color;
+    colorContext.fillRect(0, 0, 1, 1);
+    const rgba = colorContext.getImageData(0, 0, 1, 1).data;
+    colors.set(color, rgba);
+    return rgba;
+  };
+  const canvasColor = (color: string) => {
+    if (!/^(?:color|hwb|lab|lch|oklab|oklch)\(/.test(color)) return color;
+    const [r, g, b, a] = colorComponents(color);
+    return `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+  };
+  const backgroundColor = canvasColor(
+    frameWindow.getComputedStyle(frameDocument.body).backgroundColor ||
+      "#ffffff",
+  );
+  // The canvas belongs to the themed frame so its context can resolve that
+  // document's fonts, including KaTeX fonts loaded only for the preview.
+  const canvas = frameDocument.createElement("canvas");
+  canvas.width = Math.floor(sourceWidth * scale);
+  canvas.height = Math.floor(sourceHeight * scale);
+  const metricsStyle = document.createElement("style");
+  const theme = frameDocument.querySelector<HTMLStyleElement>(
+    "#catalex-markdown-preview-style",
+  );
+  // html2canvas measures text baselines in the calling document. Give those
+  // measurements the same KaTeX fonts as the export canvas.
+  metricsStyle.textContent = Array.from(theme?.sheet?.cssRules ?? [])
+    .filter(
+      (rule): rule is CSSFontFaceRule =>
+        rule.type === CSSRule.FONT_FACE_RULE &&
+        (rule as CSSFontFaceRule).style.fontFamily.startsWith("KaTeX_"),
+    )
+    .map((rule) => rule.cssText)
+    .join("\n");
+  document.head.append(metricsStyle);
+  try {
+    await Promise.all(
+      Array.from(frameDocument.fonts, (font) =>
+        font.family.startsWith("KaTeX_") && font.status === "loaded"
+          ? document.fonts.load(
+              `${font.style} ${font.weight} 16px ${font.family}`,
+            )
+          : undefined,
+      ),
+    );
+    await html2canvas(writeElement, {
+      canvas,
+      backgroundColor,
+      height: sourceHeight,
+      logging: false,
+      onclone: async (clone, root) => {
+        root.getBoundingClientRect();
+        await clone.fonts.ready;
+        // html2canvas only understands legacy CSS color syntax. Convert the
+        // browser's resolved theme colors on the export copy.
+        for (const node of [
+          clone.documentElement,
+          clone.body,
+          root,
+          ...root.querySelectorAll("*"),
+        ]) {
+          if (!("style" in node)) continue;
+          const style = clone.defaultView!.getComputedStyle(node);
+          for (const property of [
+            "color",
+            "background-color",
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+            "text-decoration-color",
+            "-webkit-text-stroke-color",
+          ]) {
+            const value = style.getPropertyValue(property);
+            const converted = canvasColor(value);
+            if (converted !== value)
+              (node as HTMLElement).style.setProperty(
+                property,
+                converted,
+                "important",
+              );
+          }
+        }
+      },
+      scale,
+      useCORS: true,
+      width: sourceWidth,
+      windowHeight: sourceHeight,
+      windowWidth: sourceWidth,
+    });
+  } finally {
+    metricsStyle.remove();
+  }
 
   const pdf = new jsPDF({
     compress: true,
@@ -316,17 +448,7 @@ async function createMarkdownPdf(frameDocument: Document) {
     Math.floor((canvas.width * contentHeight) / contentWidth),
   );
 
-  const colorCanvas = frameDocument.createElement("canvas");
-  colorCanvas.width = 1;
-  colorCanvas.height = 1;
-  const colorContext = colorCanvas.getContext("2d");
-  if (colorContext) {
-    colorContext.fillStyle = backgroundColor;
-    colorContext.fillRect(0, 0, 1, 1);
-  }
-  const [red, green, blue] = colorContext
-    ? colorContext.getImageData(0, 0, 1, 1).data
-    : [255, 255, 255];
+  const [red, green, blue] = colorComponents(backgroundColor);
 
   for (
     let sourceY = 0, pageIndex = 0;
@@ -424,6 +546,7 @@ function sourceRangeFromNode(
 
 export function MarkdownPreview({
   editorVisible = false,
+  sourceEditor = null,
   layoutAnimating = false,
   syncNavigationRequest = null,
   onSyncNavigationHandled,
@@ -434,6 +557,7 @@ export function MarkdownPreview({
   onScrollSyncToEditor,
 }: {
   editorVisible?: boolean;
+  sourceEditor?: MarkdownSourceEditor | null;
   layoutAnimating?: boolean;
   syncNavigationRequest?: {
     id: number;
@@ -448,6 +572,9 @@ export function MarkdownPreview({
 } = {}) {
   const searchScope = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const labelFitProbeRef = useRef<HTMLDivElement>(null);
+  const [showModeLabels, setShowModeLabels] = useState(false);
   const linkRequestRef = useRef(0);
   const [linkNavigation, setLinkNavigation] = useState<{
     fileId: string;
@@ -476,7 +603,25 @@ export function MarkdownPreview({
   const ignorePreviewScrollUntilRef = useRef(0);
   const lastPreviewScrollPositionRef = useRef<number | null>(null);
   const lastPreviewScrollTopRef = useRef(0);
-  const [frameDocument, setFrameDocument] = useState<Document | null>(null);
+  const activeFileId = useDocumentStore((state) => state.activeFileId);
+  const projectRoot = useDocumentStore((state) => state.projectRoot);
+  const measuredCommentWidth = useRef({ activeFileId, projectRoot, width: 0 });
+  const preferEditable = useSettingsStore(
+    (state) => state.markdownPreviewEditable,
+  );
+  const setPreferEditable = useSettingsStore(
+    (state) => state.setMarkdownPreviewEditable,
+  );
+  const availableSource =
+    getPanelWindowSession()?.kind === "preview"
+      ? null
+      : availableMarkdownSource(sourceEditor, activeFileId, projectRoot);
+  const editable = preferEditable && !!availableSource;
+  const [loadedFrameDocument, setFrameDocument] = useState<Document | null>(
+    null,
+  );
+  const frameDocument = editable ? null : loadedFrameDocument;
+
   const expansion = useWorkspacePanelExpansion();
   useEffect(() => {
     if (!frameDocument || !expansion?.expanded) return;
@@ -504,15 +649,16 @@ export function MarkdownPreview({
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [showAllTyporaThemes, setShowAllTyporaThemes] = useState(false);
   useEffect(() => {
-    if (!themeMenuOpen || !frameDocument) return;
+    if (!themeMenuOpen || !loadedFrameDocument) return;
     // Pointer events inside the preview iframe do not reach Radix's outside listener.
     const dismiss = () => {
       setThemeMenuOpen(false);
       setShowAllTyporaThemes(false);
     };
-    frameDocument.addEventListener("pointerdown", dismiss);
-    return () => frameDocument.removeEventListener("pointerdown", dismiss);
-  }, [themeMenuOpen, frameDocument]);
+    loadedFrameDocument.addEventListener("pointerdown", dismiss);
+    return () =>
+      loadedFrameDocument.removeEventListener("pointerdown", dismiss);
+  }, [themeMenuOpen, loadedFrameDocument]);
   const themeListRef = useRef<HTMLDivElement>(null);
   const allThemesButtonRef = useRef<HTMLDivElement>(null);
   const recentThemePaths = useSettingsStore(
@@ -521,8 +667,6 @@ export function MarkdownPreview({
   const recordRecentTheme = useSettingsStore(
     (state) => state.recordRecentMarkdownTheme,
   );
-  const activeFileId = useDocumentStore((state) => state.activeFileId);
-  const projectRoot = useDocumentStore((state) => state.projectRoot);
   const mathEngine = useSettingsStore((state) =>
     state.getMarkdownMathEngineForFile(projectRoot, activeFileId),
   );
@@ -655,7 +799,7 @@ export function MarkdownPreview({
     activeFile && isMarkdownFile(activeFile) ? (activeFile.content ?? "") : "";
   const search = usePreviewSearch(searchScope, activeFileId, {
     frameDocument,
-    available: !editorVisible,
+    available: !editorVisible && !editable,
     infoBarProjectKey: JSON.stringify(projectRoot),
   });
   const beforeSearchScroll = useCallback((scrollTop: number) => {
@@ -669,13 +813,6 @@ export function MarkdownPreview({
     markdownSource,
     beforeSearchScroll,
   );
-  const lineStartOffsets = useMemo(() => {
-    const offsets = [0];
-    for (let index = 0; index < markdownSource.length; index += 1) {
-      if (markdownSource[index] === "\n") offsets.push(index + 1);
-    }
-    return offsets;
-  }, [markdownSource]);
   const themeFiles = useMemo(
     () =>
       files
@@ -845,8 +982,8 @@ export function MarkdownPreview({
     }
   }, [configuredThemeId, selectedThemeId, themeFiles]);
 
-  useEffect(() => {
-    if (!frameDocument) return;
+  useLayoutEffect(() => {
+    if (!loadedFrameDocument) return;
     const previewColorScheme =
       selectedThemeId === GITHUB_DARK_MARKDOWN_THEME_ID
         ? "dark"
@@ -855,44 +992,106 @@ export function MarkdownPreview({
           : resolvedTheme === "dark"
             ? "dark"
             : "light";
-    frameDocument.body.dataset.previewTheme = isBuiltInMarkdownTheme(
+    loadedFrameDocument.body.dataset.previewTheme = isBuiltInMarkdownTheme(
       selectedThemeId,
     )
       ? "github"
       : "typora";
     if (isBuiltInMarkdownTheme(selectedThemeId)) {
-      frameDocument.body.dataset.colorScheme = previewColorScheme;
-      frameDocument.documentElement.dataset.colorScheme = previewColorScheme;
+      loadedFrameDocument.body.dataset.colorScheme = previewColorScheme;
+      loadedFrameDocument.documentElement.dataset.colorScheme =
+        previewColorScheme;
     } else {
-      delete frameDocument.body.dataset.colorScheme;
-      delete frameDocument.documentElement.dataset.colorScheme;
+      delete loadedFrameDocument.body.dataset.colorScheme;
+      delete loadedFrameDocument.documentElement.dataset.colorScheme;
     }
 
-    let style = frameDocument.head.querySelector<HTMLStyleElement>(
+    let style = loadedFrameDocument.head.querySelector<HTMLStyleElement>(
       "#catalex-markdown-preview-style",
     );
     if (!style) {
-      style = frameDocument.createElement("style");
+      style = loadedFrameDocument.createElement("style");
       style.id = "catalex-markdown-preview-style";
-      frameDocument.head.appendChild(style);
+      loadedFrameDocument.head.appendChild(style);
     }
     style.textContent = `${markdownPreviewThemeCss}\n${katexThemeCss}\n${customThemeCss}`;
 
+    const frameWindow = loadedFrameDocument.defaultView;
+    let themeFrame = 0;
+    const remeasure = () => {
+      if (!editable || !frameWindow) return;
+      frameWindow.cancelAnimationFrame(themeFrame);
+      themeFrame = frameWindow.requestAnimationFrame(() =>
+        applyMarkdownLiveTheme(loadedFrameDocument),
+      );
+    };
+    const appThemeObserver = editable ? new MutationObserver(remeasure) : null;
+    const transparencyPreference = editable
+      ? window.matchMedia("(prefers-reduced-transparency: reduce)")
+      : null;
+    if (editable) {
+      applyMarkdownLiveTheme(loadedFrameDocument);
+      frameWindow?.addEventListener("resize", remeasure);
+      loadedFrameDocument.fonts.addEventListener("loadingdone", remeasure);
+      appThemeObserver?.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["class", "data-ui-theme"],
+      });
+      transparencyPreference?.addEventListener("change", remeasure);
+    }
+    const write = loadedFrameDocument.getElementById("write");
+    const scrollRoom = loadedFrameDocument.getElementById(
+      "markdown-scroll-room",
+    );
+    const iframe = frameRef.current;
+    const pane =
+      iframe?.closest<HTMLElement>('[data-workspace-column="preview"]') ??
+      iframe?.closest<HTMLElement>("[data-preview-pane]");
+    const resizeScrollRoom = () => {
+      if (!pane || !iframe || !write || !scrollRoom || !frameWindow) return;
+      // In preview-only mode the drawer uses the whole workspace column.
+      const inset = parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      const maxDrawer = Math.min(
+        pane.offsetHeight * CHAT_DRAWER_RESUME_HEIGHT_RATIO +
+          CHAT_DRAWER_DISPLAY_CONTROL_HEIGHT,
+        markdownDrawerHeightLimit(iframe.clientHeight, inset),
+      );
+      const maxCoverage = maxDrawer + inset;
+      const themePadding = parseFloat(
+        frameWindow.getComputedStyle(write).paddingBottom,
+      );
+      scrollRoom.style.height = `${Math.max(0, Math.ceil(maxCoverage - themePadding))}px`;
+    };
+    resizeScrollRoom();
+    const roomObserver = new ResizeObserver(resizeScrollRoom);
+    if (pane) roomObserver.observe(pane);
+    if (iframe) roomObserver.observe(iframe);
     const frameId = requestAnimationFrame(() => {
-      const frameWindow = frameDocument.defaultView;
+      const frameWindow = loadedFrameDocument.defaultView;
       if (!frameWindow) return;
       const computedBodyStyle = frameWindow.getComputedStyle(
-        frameDocument.body,
+        loadedFrameDocument.body,
       );
       setPreviewThemeSurface({
         background: computedBodyStyle.backgroundColor,
         color: computedBodyStyle.color,
       });
     });
-    return () => cancelAnimationFrame(frameId);
+    return () => {
+      roomObserver.disconnect();
+      appThemeObserver?.disconnect();
+      transparencyPreference?.removeEventListener("change", remeasure);
+      cancelAnimationFrame(frameId);
+      frameWindow?.cancelAnimationFrame(themeFrame);
+      frameWindow?.removeEventListener("resize", remeasure);
+      loadedFrameDocument.fonts.removeEventListener("loadingdone", remeasure);
+    };
   }, [
     customThemeCss,
-    frameDocument,
+    editable,
+    loadedFrameDocument,
     resolvedTheme,
     selectedExternalThemePath,
     selectedThemeId,
@@ -957,48 +1156,6 @@ export function MarkdownPreview({
       setMarkdownPreviewTheme,
     ],
   );
-
-  const handleExportPdf = useCallback(async () => {
-    if (!frameDocument || !activeFile || isExportingPdf) return;
-    setIsExportingPdf(true);
-    try {
-      const defaultName = activeFile.name.replace(
-        /\.(?:md|markdown|mdown|mkd|mkdn)$/i,
-        ".pdf",
-      );
-      const filePath = await save({
-        title: "Export Markdown as PDF",
-        defaultPath: defaultName,
-        filters: [{ name: "PDF", extensions: ["pdf"] }],
-      });
-      if (!filePath) return;
-
-      const exportedNatively = await exportMarkdownPdfNative(
-        frameDocument,
-        activeFile.name,
-        filePath,
-      );
-      if (!exportedNatively) {
-        const pdfBytes = await createMarkdownPdf(frameDocument);
-        await writeFile(filePath, pdfBytes);
-      }
-      toast.success("Markdown exported as PDF");
-    } catch (error) {
-      toast.error("Could not export Markdown as PDF", {
-        description:
-          error instanceof Error ? error.message : "An unknown error occurred.",
-      });
-    } finally {
-      setIsExportingPdf(false);
-    }
-  }, [activeFile, frameDocument, isExportingPdf]);
-  const exportAction = useAppAction({
-    id: "export-pdf",
-    label: "Export PDF",
-    enabled: !!frameDocument && !isExportingPdf && !loadingMath,
-    run: handleExportPdf,
-    menu: { group: "File", section: 2, order: 1 },
-  });
 
   const navigateEditorToPreview = useCallback(() => {
     if (!frameDocument) return;
@@ -1116,18 +1273,16 @@ export function MarkdownPreview({
       const targetScrollTop =
         scrollSyncTarget.position <= 0
           ? 0
-          : scrollSyncTarget.position >= markdownSource.length
-            ? maxScrollTop
-            : Math.max(
-                0,
-                Math.min(
-                  maxScrollTop,
-                  scrollingElement.scrollTop +
-                    rect.top +
-                    rect.height / 2 -
-                    viewportHeight / 2,
-                ),
-              );
+          : Math.max(
+              0,
+              Math.min(
+                maxScrollTop,
+                scrollingElement.scrollTop +
+                  rect.top +
+                  rect.height / 2 -
+                  viewportHeight / 2,
+              ),
+            );
       lastPreviewScrollPositionRef.current =
         sourceRangeFromElement(element)?.start ?? scrollSyncTarget.position;
       ignorePreviewScrollUntilRef.current = performance.now() + 120;
@@ -1135,13 +1290,7 @@ export function MarkdownPreview({
     });
 
     return () => cancelAnimationFrame(frame);
-  }, [
-    frameDocument,
-    markdownSource.length,
-    scrollSyncEnabled,
-    scrollSyncTarget,
-    scrollSyncPaused,
-  ]);
+  }, [frameDocument, scrollSyncEnabled, scrollSyncTarget, scrollSyncPaused]);
 
   useEffect(() => {
     if (!frameDocument) return;
@@ -1205,214 +1354,353 @@ export function MarkdownPreview({
     syncNavigationRequest,
   ]);
 
-  // Keep the rendered nodes stable while search state changes, so DOM ranges
-  // and the user's text selection stay attached to the document.
-  const renderedMarkdown = useMemo(() => {
-    if (!activeFile || !isMarkdownFile(activeFile)) return null;
-    const resolveSource = (source: string | undefined) => {
-      if (!source) return source;
+  const followProjectLink = useCallback(
+    (resolved: NonNullable<ReturnType<typeof resolveMarkdownProjectFile>>) => {
+      if (!activeFile) return;
+      const request = ++linkRequestRef.current;
+      const fragment = markdownFragment(resolved.suffix);
+      if (fragment === null) {
+        setActiveFile(resolved.file.id);
+        return;
+      }
+      void (async () => {
+        const before = useDocumentStore.getState();
+        const scroll = frameDocument?.scrollingElement;
+        const origin =
+          scroll && frameDocument
+            ? {
+                fileId: activeFile.id,
+                name: activeFile.name,
+                content: activeFile.content,
+                top: scroll.scrollTop,
+                left: scroll.scrollLeft,
+                position: sourcePositionAtPreviewCenter(frameDocument) ?? 0,
+                projectRoot: before.projectRoot,
+                sessionId: before.agentWorkspaceSessionId,
+              }
+            : null;
+        if (
+          resolved.file.content === undefined &&
+          !resolved.file.isBinary &&
+          resolved.file.type !== "image" &&
+          resolved.file.type !== "pdf"
+        )
+          await before.loadFileContent(resolved.file.id);
+        const state = useDocumentStore.getState();
+        if (
+          request !== linkRequestRef.current ||
+          state.projectRoot !== before.projectRoot ||
+          state.agentWorkspaceSessionId !== before.agentWorkspaceSessionId ||
+          state.fileSelectionRevision !== before.fileSelectionRevision
+        )
+          return;
+        const target = state.files.find((file) => file.id === resolved.file.id);
+        if (!target) return;
+        const position =
+          target.content === undefined
+            ? null
+            : markdownLinkPosition(target.content, fragment);
+        setActiveFile(target.id);
+        if (position !== null) {
+          if (origin)
+            setLinkReturn({
+              ...origin,
+              selectionRevision:
+                useDocumentStore.getState().fileSelectionRevision,
+            });
+          state.requestJumpToPosition(position);
+          setLinkNavigation({
+            fileId: target.id,
+            position,
+            fragment,
+          });
+        }
+      })().catch(() => toast.error("Could not open linked location"));
+    },
+    [activeFile, frameDocument, setActiveFile],
+  );
+
+  const resolveSource = useCallback(
+    (source: string | undefined) => {
+      if (!source || !activeFile) return source;
       const resolved = resolveMarkdownProjectFile(source, activeFile, files);
       return resolved
         ? `${getAssetUrl(resolved.file.absolutePath)}${resolved.suffix}`
         : source;
-    };
+    },
+    [activeFile, files],
+  );
+  const assetPaths = editable
+    ? JSON.stringify(
+        files.map(({ relativePath, absolutePath }) => [
+          relativePath,
+          absolutePath,
+        ]),
+      )
+    : "";
+  const mathPlugin =
+    mathEngine === "mathjax" ? (mathjax ?? undefined) : undefined;
+  const liveEditor = useMarkdownLiveEditor(
+    editable ? availableSource : null,
+    loadedFrameDocument,
+    mathPlugin,
+    assetPaths,
+    resolveSource,
+    (url) => {
+      if (!activeFile) return;
+      const resolved = url.startsWith("#")
+        ? { file: activeFile, suffix: url }
+        : resolveMarkdownProjectFile(url, activeFile, files);
+      if (resolved) {
+        followProjectLink(resolved);
+      } else if (/^(?:https?:|mailto:)/i.test(url)) {
+        if (isDesktop()) {
+          void openExternal(url).catch(() =>
+            toast.error("Could not open link"),
+          );
+        } else {
+          window.open(url, "_blank", "noreferrer");
+        }
+      }
+    },
+  );
 
+  // Keep rendered nodes stable while search state changes to preserve DOM ranges.
+  const renderedMarkdown = useMemo(() => {
+    if (!activeFile || !isMarkdownFile(activeFile)) return null;
+    let offsets: number[] | undefined;
     const sourcePositionProps = (node: unknown) => {
-      const range = sourceRangeFromNode(node, lineStartOffsets);
+      if (!offsets) {
+        offsets = [0];
+        for (let index = 0; index < markdownSource.length; index += 1) {
+          if (markdownSource[index] === "\n") offsets.push(index + 1);
+        }
+      }
+      const range = sourceRangeFromNode(node, offsets);
       return {
         "data-markdown-source-start": range?.start,
         "data-markdown-source-end": range?.end,
       };
     };
 
-    return frameDocument?.getElementById("write")
-      ? createPortal(
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkMath]}
-            rehypePlugins={[
-              rehypeRaw,
-              [rehypeSanitize, markdownHtmlSchema],
-              markdownFormatting,
-              markdownCommentSource,
-              mathEngine === "mathjax" && mathjax ? mathjax : rehypeKatex,
-              markdownCodeHighlighting,
-            ]}
-            components={{
-              h1({ node, ...props }) {
-                return <h1 {...props} {...sourcePositionProps(node)} />;
-              },
-              h2({ node, ...props }) {
-                return <h2 {...props} {...sourcePositionProps(node)} />;
-              },
-              h3({ node, ...props }) {
-                return <h3 {...props} {...sourcePositionProps(node)} />;
-              },
-              h4({ node, ...props }) {
-                return <h4 {...props} {...sourcePositionProps(node)} />;
-              },
-              h5({ node, ...props }) {
-                return <h5 {...props} {...sourcePositionProps(node)} />;
-              },
-              h6({ node, ...props }) {
-                return <h6 {...props} {...sourcePositionProps(node)} />;
-              },
-              p({ node, ...props }) {
-                return <p {...props} {...sourcePositionProps(node)} />;
-              },
-              blockquote({ node, ...props }) {
-                return <blockquote {...props} {...sourcePositionProps(node)} />;
-              },
-              pre({ node, ...props }) {
-                return <pre {...props} {...sourcePositionProps(node)} />;
-              },
-              ul({ node, ...props }) {
-                return <ul {...props} {...sourcePositionProps(node)} />;
-              },
-              ol({ node, ...props }) {
-                return <ol {...props} {...sourcePositionProps(node)} />;
-              },
-              li({ node, ...props }) {
-                return <li {...props} {...sourcePositionProps(node)} />;
-              },
-              table({ node, ...props }) {
-                return <table {...props} {...sourcePositionProps(node)} />;
-              },
-              hr({ node, ...props }) {
-                return <hr {...props} {...sourcePositionProps(node)} />;
-              },
-              a({ node: _node, href, children, ...props }) {
-                const resolved = href?.startsWith("#")
-                  ? { file: activeFile, suffix: href }
-                  : resolveMarkdownProjectFile(href, activeFile, files);
-                if (resolved) {
-                  return (
-                    <a
-                      href={resolveSource(href)}
-                      {...props}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        const request = ++linkRequestRef.current;
-                        const fragment = markdownFragment(resolved.suffix);
-                        if (fragment === null) {
-                          setActiveFile(resolved.file.id);
-                          return;
-                        }
-                        void (async () => {
-                          const before = useDocumentStore.getState();
-                          const scroll = frameDocument?.scrollingElement;
-                          const origin =
-                            scroll && frameDocument
-                              ? {
-                                  fileId: activeFile.id,
-                                  name: activeFile.name,
-                                  content: activeFile.content,
-                                  top: scroll.scrollTop,
-                                  left: scroll.scrollLeft,
-                                  position:
-                                    sourcePositionAtPreviewCenter(
-                                      frameDocument,
-                                    ) ?? 0,
-                                  projectRoot: before.projectRoot,
-                                  sessionId: before.agentWorkspaceSessionId,
-                                }
-                              : null;
-                          if (
-                            resolved.file.content === undefined &&
-                            !resolved.file.isBinary &&
-                            resolved.file.type !== "image" &&
-                            resolved.file.type !== "pdf"
-                          )
-                            await before.loadFileContent(resolved.file.id);
-                          const state = useDocumentStore.getState();
-                          if (
-                            request !== linkRequestRef.current ||
-                            state.projectRoot !== before.projectRoot ||
-                            state.agentWorkspaceSessionId !==
-                              before.agentWorkspaceSessionId ||
-                            state.fileSelectionRevision !==
-                              before.fileSelectionRevision
-                          )
-                            return;
-                          const target = state.files.find(
-                            (file) => file.id === resolved.file.id,
-                          );
-                          if (!target) return;
-                          const position =
-                            target.content === undefined
-                              ? null
-                              : markdownLinkPosition(target.content, fragment);
-                          setActiveFile(target.id);
-                          if (position !== null) {
-                            if (origin)
-                              setLinkReturn({
-                                ...origin,
-                                selectionRevision:
-                                  useDocumentStore.getState()
-                                    .fileSelectionRevision,
-                              });
-                            state.requestJumpToPosition(position);
-                            setLinkNavigation({
-                              fileId: target.id,
-                              position,
-                              fragment,
-                            });
-                          }
-                        })().catch(() =>
-                          toast.error("Could not open linked location"),
-                        );
-                      }}
-                      onAuxClick={(event) => {
-                        if (event.button !== 1) return;
-                        event.preventDefault();
-                        openFileInBackground(resolved.file.id);
-                      }}
-                    >
-                      {children}
-                    </a>
-                  );
-                }
-                const isExternal = /^(?:https?:|mailto:)/i.test(href ?? "");
-                return (
-                  <a
-                    href={href}
-                    {...props}
-                    target={isExternal ? "_blank" : undefined}
-                    rel={isExternal ? "noreferrer" : undefined}
-                  >
-                    {children}
-                  </a>
-                );
-              },
-              img({ node: _node, src, alt, ...props }) {
-                return (
-                  <img src={resolveSource(src)} alt={alt ?? ""} {...props} />
-                );
-              },
-            }}
-          >
-            {activeFile.content ?? ""}
-          </ReactMarkdown>,
-          frameDocument.getElementById("write")!,
-        )
-      : null;
+    return (
+      <ReactMarkdown
+        {...markdownPreviewRendering(mathPlugin, "comments")}
+        components={{
+          h1({ node, ...props }) {
+            return <h1 {...props} {...sourcePositionProps(node)} />;
+          },
+          h2({ node, ...props }) {
+            return <h2 {...props} {...sourcePositionProps(node)} />;
+          },
+          h3({ node, ...props }) {
+            return <h3 {...props} {...sourcePositionProps(node)} />;
+          },
+          h4({ node, ...props }) {
+            return <h4 {...props} {...sourcePositionProps(node)} />;
+          },
+          h5({ node, ...props }) {
+            return <h5 {...props} {...sourcePositionProps(node)} />;
+          },
+          h6({ node, ...props }) {
+            return <h6 {...props} {...sourcePositionProps(node)} />;
+          },
+          p({ node, ...props }) {
+            return <p {...props} {...sourcePositionProps(node)} />;
+          },
+          blockquote({ node, ...props }) {
+            return <blockquote {...props} {...sourcePositionProps(node)} />;
+          },
+          pre({ node, ...props }) {
+            return <pre {...props} {...sourcePositionProps(node)} />;
+          },
+          ul({ node, ...props }) {
+            return <ul {...props} {...sourcePositionProps(node)} />;
+          },
+          ol({ node, ...props }) {
+            return <ol {...props} {...sourcePositionProps(node)} />;
+          },
+          li({ node, ...props }) {
+            return <li {...props} {...sourcePositionProps(node)} />;
+          },
+          table({ node, ...props }) {
+            return <table {...props} {...sourcePositionProps(node)} />;
+          },
+          hr({ node, ...props }) {
+            return <hr {...props} {...sourcePositionProps(node)} />;
+          },
+          a({ node: _node, href, children, ...props }) {
+            const resolved = href?.startsWith("#")
+              ? { file: activeFile, suffix: href }
+              : resolveMarkdownProjectFile(href, activeFile, files);
+            if (resolved) {
+              return (
+                <a
+                  href={resolveSource(href)}
+                  {...props}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    followProjectLink(resolved);
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button !== 1) return;
+                    event.preventDefault();
+                    openFileInBackground(resolved.file.id);
+                  }}
+                >
+                  {children}
+                </a>
+              );
+            }
+            const isExternal = /^(?:https?:|mailto:)/i.test(href ?? "");
+            return (
+              <a
+                href={href}
+                {...props}
+                target={isExternal ? "_blank" : undefined}
+                rel={isExternal ? "noreferrer" : undefined}
+              >
+                {children}
+              </a>
+            );
+          },
+          img({ node: _node, src, alt, ...props }) {
+            return <img src={resolveSource(src)} alt={alt ?? ""} {...props} />;
+          },
+        }}
+      >
+        {activeFile.content ?? ""}
+      </ReactMarkdown>
+    );
   }, [
     activeFile,
     files,
-    frameDocument,
-    lineStartOffsets,
-    setActiveFile,
+    markdownSource,
+    followProjectLink,
     openFileInBackground,
-    mathEngine,
-    mathjax,
+    mathPlugin,
+    resolveSource,
   ]);
 
-  useEffect(() => {
+  const handleExportPdf = useCallback(async () => {
     if (
-      !linkNavigation ||
-      !frameDocument ||
-      activeFile?.id !== linkNavigation.fileId
+      !loadedFrameDocument ||
+      !activeFile ||
+      !renderedMarkdown ||
+      isExportingPdf
     )
       return;
+    let exportFrame: HTMLIFrameElement | undefined;
+    let exportRoot: Root | undefined;
+    const live = liveEditor.current;
+    const restoreFocus = live?.hasFocus;
+    live?.dispatch({
+      effects: freezeMarkdownReveal.of({ for: "export", frozen: true }),
+    });
+    setIsExportingPdf(true);
+    try {
+      const defaultName = activeFile.name.replace(
+        /\.(?:md|markdown|mdown|mkd|mkdn)$/i,
+        ".pdf",
+      );
+      const filePath = await save({
+        title: "Export Markdown as PDF",
+        defaultPath: defaultName,
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+      });
+      if (!filePath) return;
+
+      exportFrame = document.createElement("iframe");
+      exportFrame.setAttribute("aria-hidden", "true");
+      exportFrame.tabIndex = -1;
+      exportFrame.inert = true;
+      const { innerWidth, innerHeight } = loadedFrameDocument.defaultView!;
+      exportFrame.style.cssText = `position:fixed;left:-100000px;top:0;border:0;width:${innerWidth}px;height:${innerHeight}px`;
+      document.body.append(exportFrame);
+      const printDocument = exportFrame.contentDocument!;
+      printDocument.open();
+      printDocument.write(FRAME_SOURCE);
+      printDocument.close();
+      for (const name of ["data-preview-theme", "data-color-scheme"]) {
+        const value = loadedFrameDocument.body.getAttribute(name);
+        if (value !== null) printDocument.body.setAttribute(name, value);
+      }
+      const colorScheme =
+        loadedFrameDocument.documentElement.dataset.colorScheme;
+      if (colorScheme)
+        printDocument.documentElement.dataset.colorScheme = colorScheme;
+      const style = loadedFrameDocument.getElementById(
+        "catalex-markdown-preview-style",
+      );
+      if (style)
+        printDocument.head.append(printDocument.importNode(style, true));
+      const root = printDocument.getElementById("write")!;
+      exportRoot = createRoot(root);
+      flushSync(() => exportRoot?.render(renderedMarkdown));
+      // Layout starts loading the fonts requested by the themed document.
+      root.getBoundingClientRect();
+      await Promise.all([
+        printDocument.fonts.ready,
+        ...Array.from(root.querySelectorAll("img"), (image) =>
+          image.decode().catch(() => undefined),
+        ),
+      ]);
+      const exportedNatively = await exportMarkdownPdfNative(
+        printDocument,
+        activeFile.name,
+        filePath,
+      );
+      if (!exportedNatively) {
+        const pdfBytes = await createMarkdownPdf(printDocument);
+        await writeFile(filePath, pdfBytes);
+      }
+      toast.success("Markdown exported as PDF");
+    } catch (error) {
+      toast.error("Could not export Markdown as PDF", {
+        description:
+          error instanceof Error ? error.message : "An unknown error occurred.",
+      });
+    } finally {
+      exportRoot?.unmount();
+      exportFrame?.remove();
+      if (live && liveEditor.current === live) {
+        if (restoreFocus) live.focus();
+        live.dispatch({
+          effects: freezeMarkdownReveal.of({ for: "export", frozen: false }),
+        });
+      }
+      setIsExportingPdf(false);
+    }
+  }, [
+    activeFile,
+    isExportingPdf,
+    liveEditor,
+    loadedFrameDocument,
+    renderedMarkdown,
+  ]);
+  const exportAction = useAppAction({
+    id: "export-pdf",
+    label: "Export PDF",
+    enabled:
+      !!loadedFrameDocument &&
+      !!renderedMarkdown &&
+      !isExportingPdf &&
+      !loadingMath,
+    run: handleExportPdf,
+    menu: { group: "File", section: 2, order: 1 },
+  });
+
+  useEffect(() => {
+    if (!linkNavigation || activeFile?.id !== linkNavigation.fileId) return;
+    const live = liveEditor.current;
+    if (editable && live) {
+      const position = Math.min(linkNavigation.position, live.state.doc.length);
+      live.dispatch({ selection: { anchor: position }, scrollIntoView: true });
+      live.focus();
+      setLinkNavigation(null);
+      return;
+    }
+    if (!frameDocument) return;
     const frame = requestAnimationFrame(() => {
       const scroll = frameDocument.scrollingElement as HTMLElement | null;
       if (scroll) {
@@ -1436,7 +1724,14 @@ export function MarkdownPreview({
       setLinkNavigation(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [activeFile?.id, frameDocument, linkNavigation, renderedMarkdown]);
+  }, [
+    activeFile?.id,
+    editable,
+    frameDocument,
+    linkNavigation,
+    liveEditor,
+    renderedMarkdown,
+  ]);
 
   useEffect(() => {
     if (
@@ -1470,6 +1765,70 @@ export function MarkdownPreview({
     return () => frameDocument.removeEventListener("scroll", clearPassedReturn);
   }, [activeFileId, frameDocument, linkNavigation, linkReturn]);
 
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const probe = labelFitProbeRef.current;
+    if (!header || !probe) return;
+    const gestureSpace = header.querySelector<HTMLElement>(
+      "[data-panel-header-space]",
+    );
+    const panelActions = header.querySelector<HTMLElement>(
+      ".workspace-panel-control-motion",
+    );
+    const measure = () => {
+      const { paddingLeft, paddingRight } = getComputedStyle(header);
+      const summary = commentToolbar?.querySelector<HTMLElement>(
+        "[data-markdown-comments-summary]",
+      );
+      const previous = measuredCommentWidth.current;
+      const commentWidth =
+        summary?.offsetWidth ??
+        (previous.activeFileId === activeFileId &&
+        previous.projectRoot === projectRoot
+          ? previous.width
+          : 0);
+      measuredCommentWidth.current = {
+        activeFileId,
+        projectRoot,
+        width: commentWidth,
+      };
+      // The summary unmounts while editing, but its width still belongs in the budget.
+      const previewOnlyControlsWidth = editorVisible
+        ? 0
+        : documentBarFindControlWidth + commentWidth;
+      const required =
+        probe.offsetWidth +
+        previewOnlyControlsWidth +
+        (gestureSpace?.offsetWidth ?? 0) +
+        (panelActions?.offsetWidth ?? 0) +
+        parseFloat(paddingLeft) +
+        parseFloat(paddingRight);
+      const width = header.clientWidth;
+      setShowModeLabels((visible) => width >= required + (visible ? 0 : 16));
+    };
+    measure();
+    let frame = 0;
+    // Refit on size changes, so opening Find or switching modes keeps the same labels.
+    const disconnect = observePanelHeaderSize(
+      () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(measure);
+      },
+      header,
+      probe,
+    );
+    return () => {
+      disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [
+    activeFileId,
+    commentToolbar,
+    editorVisible,
+    loadedFrameDocument,
+    projectRoot,
+  ]);
+
   if (!activeFile || !isMarkdownFile(activeFile)) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
@@ -1489,14 +1848,41 @@ export function MarkdownPreview({
       style={previewPanelStyle}
     >
       <WorkspacePanelHeader
-        findAction={editorVisible ? undefined : search.show}
+        ref={headerRef}
+        findAction={editorVisible || editable ? undefined : search.show}
         findOpen={search.open}
         trailingContent={<div ref={setCommentToolbar} />}
         hasTrailingContent={commentToolbarVisible}
-        className="flex h-12 shrink-0 items-center border-border border-b bg-background px-2"
+        afterFindContent={
+          <ButtonGroup
+            aria-label="Markdown preview mode"
+            className={previewModeGroupClassName}
+          >
+            {previewModeOptions.map(({ label, isEditable, Icon }) => (
+              <Hint key={label} content={label}>
+                <button
+                  type="button"
+                  aria-label={label}
+                  aria-pressed={editable === isEditable}
+                  disabled={!availableSource}
+                  className={`${showModeLabels ? labelledModeButtonClassName : "flex size-6 items-center justify-center"} rounded-md text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-background/70 enabled:hover:text-foreground disabled:opacity-50 aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm`}
+                  onClick={() => {
+                    if (isEditable === preferEditable) return;
+                    setThemeMenuOpen(false);
+                    setPreferEditable(isEditable);
+                    broadcastSettingsChanged();
+                  }}
+                >
+                  <Icon className="size-3.5" aria-hidden="true" />
+                  {showModeLabels && <span aria-hidden="true">{label}</span>}
+                </button>
+              </Hint>
+            ))}
+          </ButtonGroup>
+        }
         data-testid="markdown-preview-toolbar"
       >
-        <div className="flex min-w-0 items-center gap-1">
+        <div className={previewLeftControlsClassName}>
           <DropdownMenu
             modal={false}
             open={themeMenuOpen}
@@ -1510,7 +1896,7 @@ export function MarkdownPreview({
                 aria-label="Markdown preview settings"
                 variant="outline"
                 size="sm"
-                className="h-7 w-auto min-w-28 max-w-64 gap-2 bg-background px-3 font-normal text-xs"
+                className={previewThemeButtonClassName}
               >
                 <ThemeModeIcon
                   aria-hidden="true"
@@ -1722,6 +2108,10 @@ export function MarkdownPreview({
               size="icon"
               className="size-7"
               aria-label="Export Markdown as PDF"
+              onMouseDown={(event) => {
+                if (editable && liveEditor.current?.hasFocus)
+                  event.preventDefault();
+              }}
               onClick={exportAction.run}
               disabled={!exportAction.enabled}
             >
@@ -1733,10 +2123,44 @@ export function MarkdownPreview({
             </Button>
           </Hint>
         </div>
-        <div data-window-drag-region className="flex-1 self-stretch" />
+        <div
+          data-window-drag-region
+          className="flex-1 self-stretch [-webkit-app-region:drag]!"
+        />
+        <div
+          ref={labelFitProbeRef}
+          aria-hidden="true"
+          inert
+          className="pointer-events-none invisible fixed top-0 left-0 flex w-max items-center"
+        >
+          <div className={previewLeftControlsClassName}>
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className={previewThemeButtonClassName}
+            >
+              <span>
+                <SunIcon className="size-3.5" />
+                <span className="truncate">{selectedThemeLabel}</span>
+                <ChevronDownIcon className="size-3.5" />
+              </span>
+            </Button>
+            <span className="size-7 shrink-0" />
+          </div>
+          {!editorVisible && <div className={panelControlSeparatorClassName} />}
+          <ButtonGroup className={previewModeGroupClassName}>
+            {previewModeOptions.map(({ label, Icon }) => (
+              <span key={label} className={labelledModeButtonClassName}>
+                <Icon className="size-3.5" />
+                {label}
+              </span>
+            ))}
+          </ButtonGroup>
+        </div>
       </WorkspacePanelHeader>
       <div ref={setCommentPanel} className="shrink-0" />
-      <PreviewSearchPanel search={search} {...markdownSearch} />
+      {!editable && <PreviewSearchPanel search={search} {...markdownSearch} />}
       <div className="relative flex min-h-0 flex-1">
         <iframe
           ref={frameRef}
@@ -1744,12 +2168,12 @@ export function MarkdownPreview({
           title={`${activeFile.name} preview`}
           className="min-h-0 flex-1 border-0 bg-white dark:bg-[#0d1117]"
           sandbox="allow-popups allow-same-origin"
-          srcDoc={FRAME_SOURCE}
+          srcDoc={PREVIEW_FRAME_SOURCE}
           onLoad={() =>
             setFrameDocument(frameRef.current?.contentDocument ?? null)
           }
         />
-        {linkReturn && (
+        {!editable && linkReturn && (
           <div className="absolute top-3 right-3 z-10 inline-flex items-center rounded-lg border border-border bg-background/95 text-xs shadow-sm">
             <button
               type="button"
@@ -1800,7 +2224,9 @@ export function MarkdownPreview({
           />
         )}
       </div>
-      {renderedMarkdown}
+      {renderedMarkdown &&
+        frameDocument?.getElementById("write") &&
+        createPortal(renderedMarkdown, frameDocument.getElementById("write")!)}
     </div>
   );
 }

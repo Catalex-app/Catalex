@@ -1516,16 +1516,19 @@ test("renders Markdown live and applies project Typora themes", async ({
   await editorScroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
+  const finalParagraph = preview.getByText(
+    "The editor-to-preview button should center this final section in the rendered preview.",
+    { exact: true },
+  );
   await expect
     .poll(() =>
-      preview.locator("html").evaluate(() => {
-        const scrollingElement = document.scrollingElement;
-        if (!scrollingElement) return Number.POSITIVE_INFINITY;
-        const maxScrollTop = Math.max(
-          0,
-          scrollingElement.scrollHeight - scrollingElement.clientHeight,
+      finalParagraph.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return Math.abs(
+          rect.top +
+            rect.height / 2 -
+            element.ownerDocument.documentElement.clientHeight / 2,
         );
-        return maxScrollTop - scrollingElement.scrollTop;
       }),
     )
     .toBeLessThan(1);

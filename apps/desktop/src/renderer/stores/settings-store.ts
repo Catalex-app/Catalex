@@ -263,6 +263,8 @@ export interface SettingsState {
   recordRecentMarkdownTheme: (path: string) => void;
   markdownThemeDirectory: string | null;
   markdownSeparateLightDarkThemes: boolean;
+  markdownPreviewEditable: boolean;
+  setMarkdownPreviewEditable: (editable: boolean) => void;
   markdownPreviewTheme: string;
   markdownPreviewLightTheme: string;
   markdownPreviewDarkTheme: string;
@@ -664,6 +666,7 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
         markdownThemeDirectory?: string | null;
         markdownPreviewThemePath?: string | null;
         markdownSeparateLightDarkThemes?: boolean;
+        markdownPreviewEditable?: unknown;
         markdownPreviewTheme?: string;
         markdownPreviewLightTheme?: string;
         markdownPreviewDarkTheme?: string;
@@ -828,6 +831,10 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
     markdownSeparateLightDarkThemes: normalizeBoolean(
       persisted?.markdownSeparateLightDarkThemes,
       true,
+    ),
+    markdownPreviewEditable: normalizeBoolean(
+      persisted?.markdownPreviewEditable,
+      false,
     ),
     markdownPreviewTheme: normalizeMarkdownTheme(
       persisted?.markdownPreviewTheme ?? legacyMarkdownTheme,
@@ -1064,6 +1071,9 @@ export const useSettingsStore = create<SettingsState>()(
       },
       markdownThemeDirectory: null,
       markdownSeparateLightDarkThemes: true,
+      markdownPreviewEditable: false,
+      setMarkdownPreviewEditable: (markdownPreviewEditable) =>
+        set({ markdownPreviewEditable }),
       markdownPreviewTheme: GITHUB_LIGHT_MARKDOWN_THEME_ID,
       markdownPreviewLightTheme: GITHUB_LIGHT_MARKDOWN_THEME_ID,
       markdownPreviewDarkTheme: GITHUB_DARK_MARKDOWN_THEME_ID,
@@ -1360,6 +1370,10 @@ export const useSettingsStore = create<SettingsState>()(
         return {
           ...current,
           ...saved,
+          markdownPreviewEditable: normalizeBoolean(
+            saved?.markdownPreviewEditable,
+            false,
+          ),
           lastCommentColor: normalizeCommentColor(saved?.lastCommentColor),
           recentMarkdownThemePaths: normalizeRecentMarkdownThemes(
             saved?.recentMarkdownThemePaths,

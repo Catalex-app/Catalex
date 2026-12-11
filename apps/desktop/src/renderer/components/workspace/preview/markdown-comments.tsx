@@ -12,6 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { CommentsPanel, CommentsSummaryButton } from "../editor/comments-panel";
 import { ProblemsMotion } from "../editor/problems-motion";
+import { panelControlSeparatorClassName } from "../workspace-panel";
 import {
   useCallback,
   useEffect,
@@ -593,12 +594,12 @@ export function MarkdownComments({
         createPortal(
           <ProblemsMotion kind="button" open={toolbarVisible}>
             <div
-              data-pdf-comments-summary
+              data-markdown-comments-summary
               className="flex shrink-0 items-center"
             >
               <div
                 aria-hidden="true"
-                className="mx-2 h-4 w-px shrink-0 bg-border"
+                className={panelControlSeparatorClassName}
               />
               <CommentsSummaryButton
                 comments={activeComments}

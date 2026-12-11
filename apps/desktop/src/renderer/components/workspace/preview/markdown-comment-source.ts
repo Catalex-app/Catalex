@@ -1,4 +1,4 @@
-interface SourceNode {
+export interface SourceNode {
   type: string;
   value?: string;
   tagName?: string;
@@ -7,22 +7,30 @@ interface SourceNode {
   children?: SourceNode[];
 }
 
+export function markdownSourceText(node: SourceNode): SourceNode {
+  return {
+    type: "element",
+    tagName: "span",
+    properties: {
+      "data-comment-start": node.position?.start.offset,
+      "data-comment-end": node.position?.end.offset,
+    },
+    children: [node],
+  };
+}
+
 /** Preserve exact text positions before KaTeX replaces math with generated DOM. */
-export function markdownCommentSource() {
+export function markdownCommentSource(options?: { skipWhitespace?: boolean }) {
   return (tree: SourceNode) => {
     const visit = (parent: SourceNode) => {
       parent.children = parent.children?.map((node) => {
-        if (node.type === "text" && node.position && node.value) {
-          return {
-            type: "element",
-            tagName: "span",
-            properties: {
-              "data-comment-start": node.position.start.offset,
-              "data-comment-end": node.position.end.offset,
-            },
-            children: [node],
-          };
-        }
+        if (
+          node.type === "text" &&
+          node.position &&
+          node.value &&
+          (!options?.skipWhitespace || node.value.trim())
+        )
+          return markdownSourceText(node);
         if (node.children) visit(node);
         return node;
       });

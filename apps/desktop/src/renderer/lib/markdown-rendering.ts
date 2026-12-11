@@ -34,7 +34,7 @@ export const markdownHtmlSchema: typeof defaultSchema = {
     ],
     font: ["color"],
   },
-  tagNames: [...(defaultSchema.tagNames ?? []), "font"],
+  tagNames: [...(defaultSchema.tagNames ?? []), "font", "mark", "u"],
 };
 
 // Keep text formatting, without CSS URLs, positioning, or document-wide styles.

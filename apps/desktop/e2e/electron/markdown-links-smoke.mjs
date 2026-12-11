@@ -144,13 +144,58 @@ try {
     mupdf.ColorSpace.DeviceRGB,
     false,
   );
+  const lockedImage = pixmap.asPNG();
   await fs.writeFile(
     path.join(artifacts, "markdown-mathjax-export.png"),
-    pixmap.asPNG(),
+    lockedImage,
   );
   pixmap.destroy();
   pdfPage.destroy();
   pdf.destroy();
+
+  await page.getByRole("button", { name: "Editable", exact: true }).click();
+  const liveFrame = page.frameLocator('iframe[title="note.md preview"]');
+  const liveHeading = liveFrame.locator(".md-live-h1");
+  await liveHeading.getByText("Note", { exact: true }).dblclick();
+  const selectedText = () =>
+    liveHeading.evaluate((element) =>
+      element.ownerDocument.getSelection()?.toString(),
+    );
+  await expect.poll(selectedText).toBe("Note");
+  const editablePdfPath = path.join(profile, "editable-markdown.pdf");
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+  }, editablePdfPath);
+  await page.getByRole("button", { name: "Export Markdown as PDF" }).click();
+  await expect
+    .poll(() =>
+      fs
+        .stat(editablePdfPath)
+        .then((stat) => stat.size)
+        .catch(() => 0),
+    )
+    .toBeGreaterThan(1000);
+  await expect(page.locator("[data-catalex-markdown-pdf-root]")).toHaveCount(0);
+  await expect.poll(selectedText).toBe("Note");
+  const editablePdf = mupdf.Document.openDocument(
+    await fs.readFile(editablePdfPath),
+    "application/pdf",
+  );
+  assert.equal(editablePdf.countPages(), 1);
+  const editablePage = editablePdf.loadPage(0);
+  const editableImage = editablePage.toPixmap(
+    mupdf.Matrix.identity,
+    mupdf.ColorSpace.DeviceRGB,
+    false,
+  );
+  assert.ok(
+    Buffer.from(editableImage.asPNG()).equals(Buffer.from(lockedImage)),
+    "The rendered PDF must be the same in both modes",
+  );
+  editableImage.destroy();
+  editablePage.destroy();
+  editablePdf.destroy();
+  await page.getByRole("button", { name: "Read-only", exact: true }).click();
   await page.getByRole("button", { name: "Markdown preview settings" }).click();
   await page
     .getByRole("menuitem", { name: "All Typora themes", exact: true })
@@ -428,7 +473,7 @@ try {
   assert.equal(pinned[0].selectionPinned, true);
   assert.deepEqual(errors, []);
   console.log(
-    "MathJax PDF export, recent themes, per-file math engines, Markdown selection badges and pinned chat context across windows and restart, native file drop, cross-file heading navigation, and saving passed with an isolated Electron profile.",
+    "Locked and editable MathJax PDF export, recent themes, per-file math engines, Markdown selection badges and pinned chat context across windows and restart, native file drop, cross-file heading navigation, and saving passed with an isolated Electron profile.",
   );
 } finally {
   await app?.close();

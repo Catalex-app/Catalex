@@ -1,4 +1,9 @@
-import { CHAT_DRAWER_MAX_WIDTH as DRAWER_MAX_WIDTH } from "@/lib/chat-layout";
+import {
+  CHAT_DRAWER_DISPLAY_CONTROL_HEIGHT as DISPLAY_CONTROL_EXTRA_HEIGHT,
+  CHAT_DRAWER_HEIGHT_RATIO,
+  CHAT_DRAWER_MAX_WIDTH as DRAWER_MAX_WIDTH,
+  CHAT_DRAWER_RESUME_HEIGHT_RATIO,
+} from "@/lib/chat-layout";
 import {
   type ReactNode,
   useRef,
@@ -24,14 +29,12 @@ import { SessionSelector } from "./session-selector";
 
 const MIN_OPEN_HEIGHT = 150;
 const DEFAULT_HEIGHT = 360;
-const DRAWER_HEIGHT_RATIO = 0.6;
 const COLLAPSE_OPEN_TRANSITION_MS = 160;
 const OPEN_DRAG_THRESHOLD = 22;
 const COLLAPSE_SNAP_DISTANCE = 16;
 const MESSAGE_FADE_DISTANCE = 64;
 const MORPH_TRANSITION_MS = 220;
 const DRAWER_INTRO_REVEAL_MS = 240;
-const DISPLAY_CONTROL_EXTRA_HEIGHT = 24;
 const HANDLE_HOVER_SHOW_MS = 50;
 const HANDLE_HOVER_HIDE_MS = 150;
 const DRAWER_CORNER_RADIUS = 16;
@@ -42,6 +45,7 @@ export function AgentChatDrawer({
   preferredHeight,
   onHeightChange,
   availableHeight,
+  maxPanelHeight,
   displayControl,
   isExiting = false,
   transitionMorphActive = false,
@@ -54,6 +58,7 @@ export function AgentChatDrawer({
   preferredHeight?: number;
   onHeightChange?: (height: number) => void;
   availableHeight?: number;
+  maxPanelHeight?: number;
   displayControl?: ReactNode;
   isExiting?: boolean;
   transitionMorphActive?: boolean;
@@ -66,7 +71,9 @@ export function AgentChatDrawer({
   introRevealActive?: boolean;
 }) {
   const { resume } = useActiveAgentQuestion();
-  const heightRatio = resume ? 0.85 : DRAWER_HEIGHT_RATIO;
+  const heightRatio = resume
+    ? CHAT_DRAWER_RESUME_HEIGHT_RATIO
+    : CHAT_DRAWER_HEIGHT_RATIO;
   const drawerCollapseRequestNonce = useAgentChatStore(
     (s) => s.drawerCollapseRequestNonce,
   );
@@ -115,8 +122,15 @@ export function AgentChatDrawer({
 
   const pendingAttachments = useAgentChatStore((s) => s.pendingAttachments);
   const hostHeight = availableHeight ?? parentHeight;
-  const maxOpenHeight =
-    hostHeight === undefined ? 400 : hostHeight * heightRatio;
+  const maxOpenHeight = Math.min(
+    hostHeight === undefined ? 400 : hostHeight * heightRatio,
+    maxPanelHeight === undefined
+      ? Number.POSITIVE_INFINITY
+      : Math.max(
+          0,
+          maxPanelHeight - (displayControl ? DISPLAY_CONTROL_EXTRA_HEIGHT : 0),
+        ),
+  );
   const minOpenHeight = Math.min(MIN_OPEN_HEIGHT, maxOpenHeight);
   const restingHeight = Math.min(
     Math.max(chosenHeight, minOpenHeight),
@@ -295,7 +309,10 @@ export function AgentChatDrawer({
       // Let flex layout shrink the options, not a measured height feeding back
       // into itself whenever the composer is constrained.
       return {
-        maxHeight: `calc(${heightRatio * 100}% + ${displayControlExtraHeight}px)`,
+        maxHeight:
+          maxPanelHeight === undefined
+            ? `calc(${heightRatio * 100}% + ${displayControlExtraHeight}px)`
+            : maxOpenHeight + displayControlExtraHeight,
         maxWidth: DRAWER_MAX_WIDTH,
         borderRadius: DRAWER_CORNER_RADIUS,
       };

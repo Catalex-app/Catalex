@@ -12,18 +12,25 @@ async function expectBalancedSeparator(
   previous: Locator,
   beforeFind = false,
 ) {
+  const divider = toolbar.locator(
+    beforeFind
+      ? "[data-panel-find-separator]"
+      : "[data-panel-control-separator]",
+  );
+  const next = beforeFind
+    ? toolbar.getByRole("button", { name: "Find", exact: true })
+    : toolbar.getByRole("group", { name: /view actions/ });
+  await expectSeparatorSpacing(previous, divider, next);
+}
+
+async function expectSeparatorSpacing(
+  previous: Locator,
+  separator: Locator,
+  next: Locator,
+) {
   await expect(async () => {
     const before = (await previous.boundingBox())!;
-    const divider = (await toolbar
-      .locator(
-        beforeFind
-          ? "[data-panel-find-separator]"
-          : "[data-panel-control-separator]",
-      )
-      .boundingBox())!;
-    const next = beforeFind
-      ? toolbar.getByRole("button", { name: "Find", exact: true })
-      : toolbar.getByRole("group", { name: /view actions/ });
+    const divider = (await separator.boundingBox())!;
     const controls = (await next.boundingBox())!;
     expect(divider.x - (before.x + before.width)).toBeCloseTo(8, 1);
     expect(controls.x - (divider.x + divider.width)).toBeCloseTo(8, 1);
@@ -101,7 +108,9 @@ test("window-control separators follow visible right-aligned header content", as
       exact: true,
     }),
   ).toBeVisible();
-  await expect(separator).not.toBeVisible();
+  await expect(separator).toBeVisible();
+  const modeSeparator = toolbar.locator("[data-panel-after-find-separator]");
+  await expect(modeSeparator).not.toBeVisible();
   await expect(
     page
       .getByTestId("markdown-editor-toolbar")
@@ -117,22 +126,123 @@ test("window-control separators follow visible right-aligned header content", as
   });
   if (await hideComments.isVisible()) await hideComments.click();
   const summary = toolbar.getByRole("button", { name: /Show comments:/ });
+  const previewMode = toolbar.getByRole("group", {
+    name: "Markdown preview mode",
+  });
+  const readOnly = previewMode.getByRole("button", { name: "Read-only" });
   const previewFind = toolbar.getByRole("button", {
     name: "Find",
     exact: true,
   });
+  await expect(readOnly).toHaveAttribute("aria-pressed", "true");
   await expect(summary).toBeVisible();
   await expectBalancedSeparator(toolbar, summary, true);
-  await expectBalancedSeparator(toolbar, previewFind);
-  await expect(separator).toBeVisible();
+  await expectSeparatorSpacing(previewFind, modeSeparator, previewMode);
+  await expectBalancedSeparator(toolbar, previewMode);
   await toolbar.screenshot({
     path: test.info().outputPath("preview-comment-separator.png"),
   });
-  await summary.click();
+  const toggleWithoutMovingModeControls = async (toggle: Locator) => {
+    const shifted = await toggle.evaluate(async (button) => {
+      const header = document.querySelector(
+        '[data-testid="markdown-preview-toolbar"]',
+      )!;
+      const controls = header.querySelectorAll(
+        '[aria-label="Markdown preview mode"], [data-panel-expand-control]',
+      );
+      const edges = () =>
+        Array.from(controls, (control) => {
+          const { left, right } = control.getBoundingClientRect();
+          return [left, right];
+        });
+      const baseline = JSON.stringify(edges());
+      (button as HTMLButtonElement).click();
+      const shifted = [];
+      const until = performance.now() + 250;
+      do {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+        const sample = edges();
+        if (JSON.stringify(sample) !== baseline) shifted.push(sample);
+      } while (performance.now() < until);
+      return shifted;
+    });
+    expect(shifted).toEqual([]);
+  };
+
+  const search = preview.getByRole("textbox", { name: "Search", exact: true });
+  const closeFind = preview.getByRole("button", { name: "Close", exact: true });
+  await toggleWithoutMovingModeControls(previewFind);
+  await expect(search).toBeFocused();
+  await expect(previewFind).toHaveCount(0);
+  await expectSeparatorSpacing(summary, modeSeparator, previewMode);
+  await toggleWithoutMovingModeControls(closeFind);
+  await expect(previewFind).toBeVisible();
+
+  await toggleWithoutMovingModeControls(summary);
   await expect(hideComments).toBeVisible();
-  await expectBalancedSeparator(toolbar, previewFind);
-  await hideComments.click();
+  await expect(
+    toolbar.locator("[data-panel-find-separator]"),
+  ).not.toBeVisible();
+  await expectSeparatorSpacing(previewFind, modeSeparator, previewMode);
+  await toggleWithoutMovingModeControls(hideComments);
   await expect(separator).toBeVisible();
+
+  const editable = previewMode.getByRole("button", { name: "Editable" });
+  await expect(editable).toBeEnabled();
+  await toggleWithoutMovingModeControls(editable);
+  await expect(editable).toHaveAttribute("aria-pressed", "true");
+  await expect(previewFind).toHaveCount(0);
+  await expect(summary).toHaveCount(0);
+  await expect(modeSeparator).not.toBeVisible();
+  await toggleWithoutMovingModeControls(readOnly);
+  await expect(previewFind).toBeVisible();
+  await expect(summary).toBeVisible();
+
+  // At this width Find and the summary fit with icon-only mode buttons.
+  await toolbar.evaluate((element) => {
+    element.style.width = "560px";
+  });
+  await expect(previewMode.locator("button > span")).toHaveCount(0);
+  await toggleWithoutMovingModeControls(editable);
+  await expect(editable).toHaveAttribute("aria-pressed", "true");
+  await expect(previewMode.locator("button > span")).toHaveCount(0);
+  await toggleWithoutMovingModeControls(readOnly);
+  await expect(previewMode.locator("button > span")).toHaveCount(0);
+  await expect(previewFind).toBeVisible();
+
+  await toolbar.evaluate((element) => {
+    element.style.width = "410px";
+  });
+  await expect(previewMode.locator("button > span")).toHaveCount(0);
+  const themeLabel = toolbar
+    .getByRole("button", { name: "Markdown preview settings" })
+    .locator("span.truncate");
+  await expect
+    .poll(() =>
+      themeLabel.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    )
+    .toBeGreaterThan(0);
+  await expect(previewFind).toBeVisible();
+
+  await toolbar.evaluate((element) => {
+    element.style.width = "340px";
+  });
+  await expect(previewFind).toHaveCount(0);
+  const actions = toolbar.getByRole("button", {
+    name: "More Preview view actions",
+  });
+  await actions.click();
+  await page.getByRole("menuitem", { name: "Find…" }).click();
+  await expect(search).toBeFocused();
+  await closeFind.click();
+  await expect(search).toHaveCount(0);
+  await preview.frameLocator("iframe").locator("h1").click();
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(search).toBeFocused();
 });
 
 test("panel actions stay visible while expanded and restore through the same menu", async ({

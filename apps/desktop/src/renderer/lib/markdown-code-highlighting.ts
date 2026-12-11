@@ -1,11 +1,14 @@
 import latex from "highlight.js/lib/languages/latex";
-import { common } from "lowlight";
+import { common, createLowlight } from "lowlight";
 import rehypeHighlight from "rehype-highlight";
 
 /** Highlight explicit code languages; unknown and unlabeled fences stay plain. */
+const languages = { ...common, latex };
+const lowlight = createLowlight(languages);
+
 export function markdownCodeHighlighting() {
   const highlight = rehypeHighlight({
-    languages: { ...common, latex },
+    languages,
     detect: false,
   });
   return (...[tree, file]: Parameters<typeof highlight>) => {
@@ -30,4 +33,25 @@ export function markdownCodeHighlighting() {
     };
     visit(tree);
   };
+}
+
+/** Offsets into the original code, using the same grammars as rehype-highlight. */
+export function markdownCodeTokens(code: string, language: string) {
+  if (!language || !lowlight.registered(language)) return [];
+  const root = lowlight.highlight(language, code);
+  const tokens: { from: number; to: number; classes: string }[] = [];
+  let offset = 0;
+  const visit = (node: (typeof root.children)[number]) => {
+    if (node.type === "text") {
+      offset += node.value.length;
+    } else if (node.type === "element") {
+      const from = offset;
+      node.children.forEach(visit);
+      const classes = node.properties.className;
+      if (offset > from && Array.isArray(classes) && classes.length)
+        tokens.push({ from, to: offset, classes: classes.join(" ") });
+    }
+  };
+  root.children.forEach(visit);
+  return tokens;
 }

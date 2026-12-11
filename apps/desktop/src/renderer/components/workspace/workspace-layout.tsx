@@ -1,3 +1,7 @@
+import {
+  availableMarkdownSource,
+  type MarkdownSourceEditor,
+} from "./preview/markdown-live-sync";
 import { useAppActions } from "@/hooks/use-app-actions";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
@@ -96,6 +100,7 @@ import { ExternalAppSelector } from "./external-app-selector";
 import { GitActionsControl } from "./git-actions-control";
 import { SyncNavigationControl } from "./sync-navigation-control";
 import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
+import { markdownDrawerHeightLimit } from "@/lib/chat-layout";
 import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
 import { Button } from "@/components/ui/button";
 import {
@@ -230,6 +235,7 @@ type DrawerHostAnchor = {
   shellHeight: number;
   clipTop: number;
   clipHeight: number;
+  maxPanelHeight?: number;
 };
 
 function interpolateDrawerAnchor(
@@ -309,7 +315,8 @@ function anchorsEqual(left: DrawerHostAnchor, right: DrawerHostAnchor) {
     Math.abs(left.shellWidth - right.shellWidth) < 0.5 &&
     Math.abs(left.shellHeight - right.shellHeight) < 0.5 &&
     Math.abs(left.clipTop - right.clipTop) < 0.5 &&
-    Math.abs(left.clipHeight - right.clipHeight) < 0.5
+    Math.abs(left.clipHeight - right.clipHeight) < 0.5 &&
+    left.maxPanelHeight === right.maxPanelHeight
   );
 }
 
@@ -645,6 +652,8 @@ function ProjectWorkspaceLayout() {
   const modeAreaRef = useRef<HTMLDivElement | null>(null);
   const collapsedHeaderControlsRef = useRef<HTMLDivElement | null>(null);
   const contentAreaRef = useRef<HTMLDivElement | null>(null);
+  const [markdownSourceView, setMarkdownSourceView] =
+    useState<MarkdownSourceEditor | null>(null);
   const editorPanelRef = useRef<HTMLDivElement | null>(null);
   const pdfPanelRef = useRef<HTMLDivElement | null>(null);
   const inlinePdfAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
@@ -789,6 +798,19 @@ function ProjectWorkspaceLayout() {
 
   const isRenderableLatex = activeFileType === "tex";
   const isMarkdownDocument = isMarkdownPath(activeFileRelativePath);
+  const preferMarkdownLive = useSettingsStore(
+    (state) => state.markdownPreviewEditable,
+  );
+  const isMarkdownLive =
+    isMarkdownDocument &&
+    preferMarkdownLive &&
+    !!availableMarkdownSource(markdownSourceView, activeFileId, projectRoot);
+  useEffect(() => {
+    if (!isMarkdownLive) return;
+    setSyncNavigationRequest(null);
+    setMarkdownPreviewScrollTarget(null);
+    setEditorScrollSyncTarget(null);
+  }, [isMarkdownLive]);
   const isCsvDocument = activeFileType === "csv";
   const isPreviewableFile =
     isRenderableLatex || isMarkdownDocument || isCsvDocument;
@@ -1211,6 +1233,10 @@ function ProjectWorkspaceLayout() {
       );
     }
 
+    const markdownFrame =
+      effectiveViewMode === "pdf" && isMarkdownDocument
+        ? pdfPanelRef.current?.querySelector("iframe")
+        : null;
     return {
       shellTop: nextShellTop,
       shellLeft: nextShellLeft,
@@ -1218,8 +1244,19 @@ function ProjectWorkspaceLayout() {
       shellHeight: nextShellHeight,
       clipTop: nextClipTop,
       clipHeight: nextClipHeight,
+      maxPanelHeight: markdownFrame?.clientHeight
+        ? markdownDrawerHeightLimit(
+            markdownFrame.clientHeight,
+            parseFloat(getComputedStyle(document.documentElement).fontSize),
+          )
+        : undefined,
     };
-  }, [drawerTracksEditorHalf, effectiveViewMode, isSplitFromPdfTransition]);
+  }, [
+    drawerTracksEditorHalf,
+    effectiveViewMode,
+    isMarkdownDocument,
+    isSplitFromPdfTransition,
+  ]);
 
   const getVisibleDrawerPanelAnchor =
     useCallback((): DrawerHostAnchor | null => {
@@ -1334,20 +1371,7 @@ function ProjectWorkspaceLayout() {
     const next = getDrawerAnchorSnapshot();
     if (!next) return;
 
-    setDrawerAnchor((prev) => {
-      if (
-        prev &&
-        Math.abs(prev.shellTop - next.shellTop) < 0.5 &&
-        Math.abs(prev.shellLeft - next.shellLeft) < 0.5 &&
-        Math.abs(prev.shellWidth - next.shellWidth) < 0.5 &&
-        Math.abs(prev.shellHeight - next.shellHeight) < 0.5 &&
-        Math.abs(prev.clipTop - next.clipTop) < 0.5 &&
-        Math.abs(prev.clipHeight - next.clipHeight) < 0.5
-      ) {
-        return prev;
-      }
-      return next;
-    });
+    setDrawerAnchor((prev) => (prev && anchorsEqual(prev, next) ? prev : next));
   }, [getDrawerAnchorSnapshot]);
 
   const beginSidebarTransition = useCallback(() => {
@@ -2754,9 +2778,12 @@ function ProjectWorkspaceLayout() {
     if (editorDrawerShell) observer.observe(editorDrawerShell);
     if (editorDrawerHost) observer.observe(editorDrawerHost);
     if (pdfPanelRef.current) observer.observe(pdfPanelRef.current);
+    const markdownFrame =
+      isMarkdownDocument && pdfPanelRef.current?.querySelector("iframe");
+    if (markdownFrame) observer.observe(markdownFrame);
 
     return () => observer.disconnect();
-  }, [showGlobalChatDrawer, updateDrawerAnchor]);
+  }, [isMarkdownDocument, showGlobalChatDrawer, updateDrawerAnchor]);
 
   useEffect(() => {
     if (!isSidebarCollapsed) {
@@ -3278,6 +3305,9 @@ function ProjectWorkspaceLayout() {
                                 className="h-full min-h-0"
                               >
                                 <LatexEditor
+                                  onMarkdownSourceViewChange={
+                                    setMarkdownSourceView
+                                  }
                                   pdfAnchorRef={inlinePdfAnchorRef}
                                   searchAvailable={editorPaneVisible}
                                   layoutAnimating={isColumnLayoutAnimating}
@@ -3304,7 +3334,7 @@ function ProjectWorkspaceLayout() {
                                   }
                                   scrollSyncEnabled={
                                     isMarkdownDocument
-                                      ? isScrollSyncLocked
+                                      ? isScrollSyncLocked && !isMarkdownLive
                                       : isRenderableLatex &&
                                         isLatexScrollSyncEnabled
                                   }
@@ -3321,6 +3351,7 @@ function ProjectWorkspaceLayout() {
                                     openPairKey === "editor|pdf" &&
                                     !expandedPanel &&
                                     !isColumnLayoutAnimating &&
+                                    !isMarkdownLive &&
                                     (isMarkdownDocument || isRenderableLatex)
                                       ? navigateToPreview
                                       : undefined
@@ -3334,7 +3365,8 @@ function ProjectWorkspaceLayout() {
                                     if (fullChatReading.muted()) return;
                                     setEditorScrollSyncTarget(null);
                                     if (isMarkdownDocument) {
-                                      if (!isScrollSyncLocked) return;
+                                      if (!isScrollSyncLocked || isMarkdownLive)
+                                        return;
                                       markdownPreviewScrollRequestIdRef.current += 1;
                                       setMarkdownPreviewScrollTarget({
                                         id: markdownPreviewScrollRequestIdRef.current,
@@ -3396,7 +3428,8 @@ function ProjectWorkspaceLayout() {
                                 {showEditorPdfHandle &&
                                 !hasWholeFileComparison &&
                                 isPreviewableFile &&
-                                !isCsvDocument ? (
+                                !isCsvDocument &&
+                                !isMarkdownLive ? (
                                   <SyncNavigationControl
                                     ref={syncNavigationControlRef}
                                     previewLabel={
@@ -3509,6 +3542,7 @@ function ProjectWorkspaceLayout() {
                                       <CsvTable />
                                     ) : isMarkdownDocument ? (
                                       <MarkdownPreview
+                                        sourceEditor={markdownSourceView}
                                         editorVisible={editorPaneVisible}
                                         layoutAnimating={
                                           isColumnLayoutAnimating
@@ -3732,6 +3766,7 @@ function ProjectWorkspaceLayout() {
                             preferredHeight={chatDrawerHeight}
                             onHeightChange={setChatDrawerHeight}
                             availableHeight={drawerAnchor?.clipHeight}
+                            maxPanelHeight={drawerAnchor?.maxPanelHeight}
                             isExiting={drawerPresence === "exiting"}
                             transitionMorphActive={
                               drawerPresence === "transfer"

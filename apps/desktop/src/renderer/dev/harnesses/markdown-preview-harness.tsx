@@ -1,3 +1,8 @@
+import { EditorView } from "@codemirror/view";
+import {
+  availableMarkdownSource,
+  type MarkdownSourceEditor,
+} from "@/components/workspace/preview/markdown-live-sync";
 import { Hint } from "@/components/ui/tooltip";
 import { useAgentEvents } from "@/hooks/use-agent-events";
 import { useEffect, useRef, useState } from "react";
@@ -70,7 +75,8 @@ The editor-to-preview button should center this final section in the rendered pr
 const TYPORA_THEME = `
 body { background: #f8f2e8; color: #2f2923; }
 #write { max-width: 760px; font-family: Georgia, serif; }
-#write h1 { color: rgb(126, 58, 47); border-bottom: 2px solid currentColor; }
+#write h1 { color: rgb(126, 58, 47); border-bottom: 2px solid currentColor; font-size: 54px; line-height: 1.46; }
+#write .katex-display { font-size: 1.65em; margin: 1.6em 0; }
 `;
 
 function initializeMarkdownHarnessState() {
@@ -123,6 +129,38 @@ function initializeMarkdownHarnessState() {
   });
 }
 
+function markdownHarnessLiveView() {
+  const iframe = document.querySelector<HTMLIFrameElement>(
+    'iframe[title$=" preview"]',
+  );
+  const editor = iframe?.contentDocument?.querySelector<HTMLElement>(
+    ".markdown-live-editor .cm-editor",
+  );
+  return editor ? EditorView.findFromDOM(editor) : undefined;
+}
+
+export function markdownHarnessLiveSelection() {
+  return markdownHarnessLiveView()?.state.selection.main.toJSON();
+}
+
+export function markdownHarnessScrollTo(position: number) {
+  markdownHarnessLiveView()?.dispatch({
+    effects: EditorView.scrollIntoView(position, { y: "center" }),
+  });
+}
+
+export function markdownHarnessDocuments() {
+  const editor = document.querySelector<HTMLElement>(
+    '[data-testid="markdown-source-fixture"] .cm-editor',
+  );
+  return {
+    source: editor
+      ? EditorView.findFromDOM(editor)?.state.doc.toString()
+      : undefined,
+    live: markdownHarnessLiveView()?.state.doc.toString(),
+  };
+}
+
 export function MarkdownPreviewHarness() {
   useAgentEvents();
   ensureDesktopBrowserMocks();
@@ -134,6 +172,8 @@ export function MarkdownPreviewHarness() {
 }
 
 function MarkdownPreviewHarnessContent() {
+  const [markdownSourceView, setMarkdownSourceView] =
+    useState<MarkdownSourceEditor | null>(null);
   const [editorVisible, setEditorVisible] = useState(true);
   const { resolvedTheme, setTheme } = useTheme();
   const [syncNavigationRequest, setSyncNavigationRequest] = useState<{
@@ -152,6 +192,20 @@ function MarkdownPreviewHarnessContent() {
   const previewScrollRequestIdRef = useRef(0);
   const editorScrollRequestIdRef = useRef(0);
   const cursorPosition = useDocumentStore((state) => state.cursorPosition);
+  const activeFileId = useDocumentStore((state) => state.activeFileId);
+  const projectRoot = useDocumentStore((state) => state.projectRoot);
+  const preferMarkdownLive = useSettingsStore(
+    (state) => state.markdownPreviewEditable,
+  );
+  const isMarkdownLive =
+    preferMarkdownLive &&
+    !!availableMarkdownSource(markdownSourceView, activeFileId, projectRoot);
+  useEffect(() => {
+    if (!isMarkdownLive) return;
+    setSyncNavigationRequest(null);
+    setPreviewScrollTarget(null);
+    setEditorScrollTarget(null);
+  }, [isMarkdownLive]);
   const separateMarkdownThemes = useSettingsStore(
     (state) => state.markdownSeparateLightDarkThemes,
   );
@@ -260,12 +314,13 @@ function MarkdownPreviewHarnessContent() {
           data-testid="markdown-source-fixture"
         >
           <LatexEditor
+            onMarkdownSourceViewChange={setMarkdownSourceView}
             assistantMode="artisan"
             suppressToolbar
-            scrollSyncEnabled={scrollSyncLocked}
+            scrollSyncEnabled={scrollSyncLocked && !isMarkdownLive}
             scrollSyncTarget={editorScrollTarget}
             onScrollPositionChange={(position) => {
-              if (!scrollSyncLocked) return;
+              if (!scrollSyncLocked || isMarkdownLive) return;
               previewScrollRequestIdRef.current += 1;
               setPreviewScrollTarget({
                 id: previewScrollRequestIdRef.current,
@@ -275,43 +330,46 @@ function MarkdownPreviewHarnessContent() {
           />
         </div>
         <div className="relative w-2 shrink-0 bg-transparent">
-          <SyncNavigationControl
-            previewLabel="preview"
-            onScrollSyncEnabledChange={(enabled) => {
-              setScrollSyncLocked(enabled);
-              setPreviewScrollTarget(null);
-              setEditorScrollTarget(null);
-              if (!enabled) return;
-              previewScrollRequestIdRef.current += 1;
-              setPreviewScrollTarget({
-                id: previewScrollRequestIdRef.current,
-                position:
-                  useDocumentStore.getState().selectionRange?.start ??
-                  useDocumentStore.getState().cursorPosition,
-              });
-            }}
-            scrollSyncLocked={scrollSyncLocked}
-            onNavigateToPreview={() => {
-              useDocumentStore
-                .getState()
-                .setCursorPosition(
-                  SAMPLE_MARKDOWN.indexOf("### Sync destination"),
-                );
-              setSyncNavigationRequest({
-                id: Date.now(),
-                direction: "to-preview",
-              });
-            }}
-            onNavigateToEditor={() => {
-              setSyncNavigationRequest({
-                id: Date.now() + 1,
-                direction: "to-editor",
-              });
-            }}
-          />
+          {!isMarkdownLive && (
+            <SyncNavigationControl
+              previewLabel="preview"
+              onScrollSyncEnabledChange={(enabled) => {
+                setScrollSyncLocked(enabled);
+                setPreviewScrollTarget(null);
+                setEditorScrollTarget(null);
+                if (!enabled) return;
+                previewScrollRequestIdRef.current += 1;
+                setPreviewScrollTarget({
+                  id: previewScrollRequestIdRef.current,
+                  position:
+                    useDocumentStore.getState().selectionRange?.start ??
+                    useDocumentStore.getState().cursorPosition,
+                });
+              }}
+              scrollSyncLocked={scrollSyncLocked}
+              onNavigateToPreview={() => {
+                useDocumentStore
+                  .getState()
+                  .setCursorPosition(
+                    SAMPLE_MARKDOWN.indexOf("### Sync destination"),
+                  );
+                setSyncNavigationRequest({
+                  id: Date.now(),
+                  direction: "to-preview",
+                });
+              }}
+              onNavigateToEditor={() => {
+                setSyncNavigationRequest({
+                  id: Date.now() + 1,
+                  direction: "to-editor",
+                });
+              }}
+            />
+          )}
         </div>
         <div className="min-h-0 flex-1 overflow-hidden rounded-panel border border-border/70 bg-card">
           <MarkdownPreview
+            sourceEditor={markdownSourceView}
             editorVisible={editorVisible}
             syncNavigationRequest={syncNavigationRequest}
             onSyncNavigationHandled={(id) => {

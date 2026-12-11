@@ -136,8 +136,9 @@ function sourceElementAtPreviewCenter(frameDocument: Document) {
   const targetSource = target?.closest<HTMLElement>(SOURCE_ELEMENT_SELECTOR);
   if (targetSource) return targetSource;
 
+  const elements = sourceElements(frameDocument);
   let closest: { element: HTMLElement; distance: number } | null = null;
-  for (const element of sourceElements(frameDocument)) {
+  for (const element of elements) {
     const rect = element.getBoundingClientRect();
     if (rect.bottom < 0 || rect.top > viewport.clientHeight) continue;
     const distance = Math.abs(rect.top + rect.height / 2 - centerY);
@@ -145,6 +146,11 @@ function sourceElementAtPreviewCenter(frameDocument: Document) {
       closest = { element, distance };
     }
   }
+  const room = frameDocument.getElementById("markdown-scroll-room");
+  if (!closest && room && room.getBoundingClientRect().top <= centerY)
+    return elements
+      .reverse()
+      .find((element) => element.getClientRects().length > 0);
   return closest?.element ?? null;
 }
 

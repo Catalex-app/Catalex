@@ -215,62 +215,62 @@ body[data-color-scheme="dark"] {
   --code-deletion: color-mix(in srgb, currentColor 55%, #d64b62);
 }
 
-:where(#write pre code) .hljs-keyword,
-:where(#write pre code) .hljs-selector-tag,
-:where(#write pre code) .hljs-doctag {
+:where(#write pre code, #write .md-live-code) .hljs-keyword,
+:where(#write pre code, #write .md-live-code) .hljs-selector-tag,
+:where(#write pre code, #write .md-live-code) .hljs-doctag {
   color: var(--code-keyword);
 }
 
-:where(#write pre code) .hljs-string,
-:where(#write pre code) .hljs-regexp,
-:where(#write pre code) .hljs-meta .hljs-string {
+:where(#write pre code, #write .md-live-code) .hljs-string,
+:where(#write pre code, #write .md-live-code) .hljs-regexp,
+:where(#write pre code, #write .md-live-code) .hljs-meta .hljs-string {
   color: var(--code-string);
 }
 
-:where(#write pre code) .hljs-number,
-:where(#write pre code) .hljs-literal,
-:where(#write pre code) .hljs-built_in,
-:where(#write pre code) .hljs-type,
-:where(#write pre code) .hljs-attr,
-:where(#write pre code) .hljs-attribute,
-:where(#write pre code) .hljs-variable,
-:where(#write pre code) .hljs-symbol,
-:where(#write pre code) .hljs-bullet,
-:where(#write pre code) .hljs-meta {
+:where(#write pre code, #write .md-live-code) .hljs-number,
+:where(#write pre code, #write .md-live-code) .hljs-literal,
+:where(#write pre code, #write .md-live-code) .hljs-built_in,
+:where(#write pre code, #write .md-live-code) .hljs-type,
+:where(#write pre code, #write .md-live-code) .hljs-attr,
+:where(#write pre code, #write .md-live-code) .hljs-attribute,
+:where(#write pre code, #write .md-live-code) .hljs-variable,
+:where(#write pre code, #write .md-live-code) .hljs-symbol,
+:where(#write pre code, #write .md-live-code) .hljs-bullet,
+:where(#write pre code, #write .md-live-code) .hljs-meta {
   color: var(--code-literal);
 }
 
-:where(#write pre code) .hljs-title,
-:where(#write pre code) .hljs-section,
-:where(#write pre code) .hljs-selector-class,
-:where(#write pre code) .hljs-selector-id {
+:where(#write pre code, #write .md-live-code) .hljs-title,
+:where(#write pre code, #write .md-live-code) .hljs-section,
+:where(#write pre code, #write .md-live-code) .hljs-selector-class,
+:where(#write pre code, #write .md-live-code) .hljs-selector-id {
   color: var(--code-title);
 }
 
-:where(#write pre code) .hljs-comment,
-:where(#write pre code) .hljs-quote {
+:where(#write pre code, #write .md-live-code) .hljs-comment,
+:where(#write pre code, #write .md-live-code) .hljs-quote {
   color: var(--code-comment);
 }
 
-:where(#write pre code) .hljs-name,
-:where(#write pre code) .hljs-selector-pseudo,
-:where(#write pre code) .hljs-selector-attr {
+:where(#write pre code, #write .md-live-code) .hljs-name,
+:where(#write pre code, #write .md-live-code) .hljs-selector-pseudo,
+:where(#write pre code, #write .md-live-code) .hljs-selector-attr {
   color: var(--code-tag);
 }
 
-:where(#write pre code) .hljs-addition {
+:where(#write pre code, #write .md-live-code) .hljs-addition {
   color: var(--code-addition);
 }
 
-:where(#write pre code) .hljs-deletion {
+:where(#write pre code, #write .md-live-code) .hljs-deletion {
   color: var(--code-deletion);
 }
 
-:where(#write pre code) .hljs-emphasis {
+:where(#write pre code, #write .md-live-code) .hljs-emphasis {
   font-style: italic;
 }
 
-:where(#write pre code) .hljs-strong {
+:where(#write pre code, #write .md-live-code) .hljs-strong {
   font-weight: bold;
 }
 

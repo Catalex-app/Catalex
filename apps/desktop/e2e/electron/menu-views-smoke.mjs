@@ -319,7 +319,7 @@ try {
         exact: true,
       }),
     });
-    await header.dblclick({ position: { x: 450, y: 24 } });
+    await header.locator("[data-panel-header-space]").dblclick();
     const expanded = page.getByRole("dialog", {
       name: `${label} expanded`,
       exact: true,

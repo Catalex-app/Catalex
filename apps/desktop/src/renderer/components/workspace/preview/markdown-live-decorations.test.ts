@@ -1,0 +1,295 @@
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { describe, expect, it } from "vitest";
+import {
+  freezeMarkdownReveal,
+  liveMarkdownLanguage,
+  markdownLiveDecorations,
+  markdownWidgetRenderer,
+} from "./markdown-live-decorations";
+import {
+  MarkdownRenderedWidget,
+  MarkdownWidgetRenderer,
+} from "./markdown-live-widgets";
+
+const source =
+  "# Heading\n\nA **bold** and _italic_ [link](notes.md).\n\n+ item";
+
+function editor(doc = source) {
+  return EditorState.create({
+    doc,
+    extensions: [liveMarkdownLanguage, markdownLiveDecorations],
+  });
+}
+
+function select(state: EditorState, anchor: number, head = anchor) {
+  const focus = state.facet(EditorView.focusChangeEffect)[0](state, true);
+  return state.update({
+    selection: EditorSelection.single(anchor, head),
+    effects: focus ? [focus] : [],
+  }).state;
+}
+
+function ranges(state: EditorState, className?: string) {
+  const matches: string[] = [];
+  const { decorations } = state.field(markdownLiveDecorations);
+  decorations.between(0, state.doc.length, (from, to, value) => {
+    if (
+      (className
+        ? value.spec.class?.split(" ").includes(className)
+        : !value.spec.class) &&
+      from < to
+    )
+      matches.push(state.sliceDoc(from, to));
+  });
+  return matches;
+}
+
+describe("live Markdown markers", () => {
+  it("hides markers outside the active construct and reveals both inline delimiters", () => {
+    const state = editor();
+    expect(ranges(state)).toEqual([
+      "# ",
+      "**",
+      "**",
+      "_",
+      "_",
+      "[",
+      "](notes.md)",
+      "+ ",
+    ]);
+    const bold = select(state, source.indexOf("bold") + 2);
+    expect(ranges(bold, "md-live-syntax")).toEqual(["**", "**"]);
+    expect(ranges(bold)).toEqual(["# ", "_", "_", "[", "](notes.md)", "+ "]);
+    const boundary = select(bold, source.indexOf("**"));
+    expect(ranges(boundary, "md-live-syntax")).toEqual(["**", "**"]);
+  });
+
+  it("keeps the displayed markers until the pointer and export have both released", () => {
+    const initial = editor();
+    const frozen = initial.update({
+      effects: [
+        freezeMarkdownReveal.of({ for: "pointer", frozen: true }),
+        freezeMarkdownReveal.of({ for: "export", frozen: true }),
+      ],
+    }).state;
+    const clicked = select(frozen, source.indexOf("bold") + 2);
+    expect(clicked.field(markdownLiveDecorations).decorations).toBe(
+      initial.field(markdownLiveDecorations).decorations,
+    );
+    const released = clicked.update({
+      effects: freezeMarkdownReveal.of({ for: "pointer", frozen: false }),
+    }).state;
+    expect(ranges(released, "md-live-syntax")).toEqual([]);
+    const exported = released.update({
+      effects: freezeMarkdownReveal.of({ for: "export", frozen: false }),
+    }).state;
+    expect(ranges(exported, "md-live-syntax")).toEqual(["**", "**"]);
+  });
+
+  it("reveals every construct intersected by a backward selection", () => {
+    const state = select(
+      editor(),
+      source.indexOf("link") + 2,
+      source.indexOf("bold"),
+    );
+    expect(ranges(state, "md-live-syntax")).toEqual([
+      "**",
+      "**",
+      "_",
+      "_",
+      "[",
+      "](notes.md)",
+    ]);
+  });
+
+  it("reveals block markers on the line and keeps unsupported syntax readable", () => {
+    const doc =
+      "---\ntitle: **raw**\n---\n\n# Heading\n\n> Text\n\n![a](b) $x_1$ [^note]\n\n$$\nx+y\n$$";
+    const state = select(editor(doc), doc.indexOf("Heading") + 5);
+    expect(ranges(state, "md-live-syntax")).toEqual(["# "]);
+    expect(ranges(state, "md-live-raw")).toEqual([
+      "---\ntitle: **raw**\n---",
+      "![a](b)",
+      "$x_1$",
+      "[^note]",
+      "$$\nx+y\n$$",
+    ]);
+    expect(
+      ranges(select(state, doc.indexOf("Text") + 2), "md-live-syntax"),
+    ).toEqual(["> "]);
+  });
+
+  it("reveals Setext underlines and marker ranges with surrounding spaces", () => {
+    const doc = "# Title ###\n\nSubtitle\n---\n\n***\n";
+    const state = editor(doc);
+    expect(ranges(state)).toEqual(["# ", " ###", "---", "***"]);
+    expect(
+      ranges(select(state, doc.indexOf("Title")), "md-live-syntax"),
+    ).toEqual(["# ", " ###"]);
+    expect(
+      ranges(select(state, doc.indexOf("Subtitle")), "md-live-syntax"),
+    ).toEqual(["---"]);
+  });
+});
+
+function richEditor(doc: string) {
+  return EditorState.create({
+    doc,
+    extensions: [
+      liveMarkdownLanguage,
+      markdownLiveDecorations,
+      markdownWidgetRenderer.of(
+        new MarkdownWidgetRenderer(undefined, (url) => url),
+      ),
+    ],
+  });
+}
+
+function widgets(state: EditorState) {
+  const found: { kind: string; source: string }[] = [];
+  state
+    .field(markdownLiveDecorations)
+    .decorations.between(0, state.doc.length, (from, to, decoration) => {
+      if (decoration.spec.widget instanceof MarkdownRenderedWidget)
+        found.push({
+          kind: decoration.spec.widget.kind,
+          source: state.sliceDoc(from, to),
+        });
+    });
+  return found;
+}
+
+describe("rendered widgets use source ranges", () => {
+  it("reveals inline math and keeps the image beside the revealed source", () => {
+    const doc = "A $ x + y $ and ![picture](asset.svg).";
+    const state = richEditor(doc);
+    expect(widgets(state)).toEqual([
+      { kind: "inline-math", source: "$ x + y $" },
+      { kind: "image", source: "![picture](asset.svg)" },
+    ]);
+    const selected = select(state, doc.indexOf("x"), doc.indexOf("picture"));
+    expect(widgets(selected)).toEqual([{ kind: "image", source: "" }]);
+    expect(ranges(selected, "md-live-edit-inline-math")).toEqual(["$ x + y $"]);
+    expect(widgets(select(selected, 0))).toEqual(widgets(state));
+    expect(selected.doc.toString()).toBe(doc);
+  });
+
+  it("replaces a display result with source when selected", () => {
+    const doc = "Above\n\n$$\nx^2\n$$\n\nBelow";
+    const state = richEditor(doc);
+    expect(widgets(state)).toEqual([
+      { kind: "display-math", source: "$$\nx^2\n$$" },
+    ]);
+    const open = select(state, doc.indexOf("x^2"));
+    expect(widgets(open)).toEqual([]);
+    expect(open.field(markdownLiveDecorations).plan.formulas).toEqual([
+      {
+        from: doc.indexOf("$$"),
+        to: doc.lastIndexOf("$$") + 2,
+        block: true,
+        source: "$$\nx^2\n$$",
+      },
+    ]);
+  });
+
+  it.each([
+    ["$$\nx^2\n$$", "display-math", "x^2"],
+    ["Text\n$$\nx^2\n$$", "display-math", "x^2"],
+    ["- Text\n  $$\n  x^2\n  $$", "display-math", "x^2"],
+    ["- Text\n    $$\n    x^2\n    $$", "display-math", "x^2"],
+    ["10. Text\n      $$\n      x^2\n      $$", "display-math", "x^2"],
+    ["> Text\n> $$\n> x^2\n> $$", "display-math", "x^2"],
+    ["- $$\n  x^2\n- Next item", "display-math", "x^2"],
+    ["> $$\n> x^2\nOutside the quote", "display-math", "x^2"],
+    ["$$ label\nx^2\n$$", "display-math", "x^2"],
+    ["$$x^2$$", "inline-math", "x^2"],
+    ["Text with $$x^2$$ in it", "inline-math", "x^2"],
+    ["- Text\n\n      $$\n      x^2\n      $$", "code", null],
+    ["~~~md\n$$\nx^2\n$$\n~~~", "code", null],
+  ])("matches the locked math classification for %j", (doc, kind, tex) => {
+    const state = richEditor(doc);
+    const renderer = state.facet(markdownWidgetRenderer)!;
+    const { plan } = state.field(markdownLiveDecorations);
+    expect(widgets(state).map((widget) => widget.kind)).toEqual([kind]);
+    const locked = renderer.render(doc);
+    expect(locked.includes("katex-display")).toBe(kind === "display-math");
+    if (tex) {
+      const [formula] = plan.formulas;
+      expect(formula.block).toBe(kind === "display-math");
+      const rendered = renderer.render(
+        formula.source ?? doc.slice(formula.from, formula.to),
+        formula.block ? "display-math" : "inline-math",
+      );
+      expect(rendered).toContain(`application/x-tex">${tex}`);
+      expect(rendered.includes("katex-display")).toBe(formula.block);
+    } else {
+      expect(plan.formulas).toHaveLength(0);
+    }
+  });
+
+  it("renders multiline math as inline when its opening dollars follow prose", () => {
+    const doc = "Text $$\nx^2\n$$ and $$y$$";
+    const state = richEditor(doc);
+    const renderer = state.facet(markdownWidgetRenderer)!;
+    expect(widgets(state)).toEqual([
+      { kind: "inline-math", source: "$$\nx^2\n$$" },
+      { kind: "inline-math", source: "$$y$$" },
+    ]);
+    const math = renderer.render("$$\nx^2\n$$", "inline-math");
+    expect(math).toContain('application/x-tex">x^2');
+    expect(math).not.toContain("katex-display");
+    expect(renderer.render(doc)).not.toContain("katex-display");
+  });
+
+  it("swaps a complete HTML block across Markdown paragraphs and keeps stripped blocks reachable", () => {
+    const details =
+      "<details>\n<summary>Title</summary>\n\n**Bold**\n\n</details>";
+    const comment = "<!-- kept in the source -->";
+    const script = "<script>/* benign fixture */</script>";
+    const doc = [details, comment, script, "After."].join("\n\n");
+    const state = richEditor(doc);
+    expect(widgets(state)).toEqual([{ kind: "html", source: details }]);
+    const open = select(state, doc.indexOf("Bold"));
+    expect(widgets(open)).toEqual([]);
+    expect(ranges(open, "md-live-raw")).toEqual([details, comment, script]);
+    expect(open.field(markdownLiveDecorations).plan.formulas).toEqual([]);
+  });
+
+  it("reveals only the inline pair at the caret and keeps unknown and unpaired tags as source", () => {
+    const doc =
+      'Press <kbd onclick="void 0">Tab</kbd> for y<sub>2</sub>, then <unknown>word</unknown> and <u>extra.';
+    const state = richEditor(doc);
+    const open = select(state, doc.indexOf("Tab") + 1);
+    expect(ranges(open, "md-live-syntax")).toEqual([
+      '<kbd onclick="void 0">',
+      "</kbd>",
+    ]);
+    expect(ranges(open, "md-live-raw")).toEqual([
+      "<unknown>",
+      "</unknown>",
+      "<u>",
+    ]);
+  });
+
+  it("keeps HTML that depends on a Markdown container or spans an inline line break as source", () => {
+    const doc = "> <div>Quoted</div>\n\nA <kbd>two-line\nkey</kbd> example.";
+    const state = richEditor(doc);
+    expect(widgets(state)).toEqual([]);
+    expect(ranges(state, "md-live-raw")).toEqual([
+      "<div>Quoted</div>",
+      "<kbd>",
+      "</kbd>",
+    ]);
+  });
+
+  it("renders real table and code fragments and keeps tokens on the editable source", () => {
+    const doc =
+      "| Key | Value |\n| --- | --- |\n| A | B |\n\n~~~js\nconst value = 1;\n~~~";
+    const state = richEditor(doc);
+    expect(widgets(state).map(({ kind }) => kind)).toEqual(["table", "code"]);
+    const selected = select(state, doc.indexOf("value", doc.indexOf("~~~")));
+    expect(widgets(selected).map(({ kind }) => kind)).toEqual(["table"]);
+    expect(ranges(selected, "hljs-keyword")).toEqual(["const"]);
+  });
+});
