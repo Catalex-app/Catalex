@@ -13,7 +13,7 @@
 .editor-minimap-settings[data-filtered="true"] { color: var(--foreground); opacity: 1; }
 .editor-minimap-track { position: absolute; inset: 36px 3px 8px; }
 .editor-minimap-scrubber { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; border-radius: 4px; touch-action: none; }
-.editor-minimap-viewport { position: absolute; inset-inline: 0; border: 1px solid var(--border); border-radius: 5px; background: var(--workspace-glass-highlight, var(--sidebar-accent)); pointer-events: none; }
+.editor-minimap-viewport { position: absolute; inset-inline: 0; inset-block-start: 0; border: 1px solid var(--border); border-radius: 5px; background: var(--workspace-glass-highlight, var(--sidebar-accent)); pointer-events: none; will-change: transform; }
 .editor-minimap:is(:hover, :has(.editor-minimap-scrubber:active)) .editor-minimap-viewport { border-color: color-mix(in oklab, var(--border), var(--muted-foreground) 25%); }
 .editor-minimap-mark { position: absolute; left: 50%; width: 24px; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; min-height: 10px; border-radius: 3px; cursor: pointer; z-index: 1; }
 .editor-minimap-colors { display: flex; flex-direction: row; width: 20px; height: 3px; gap: 1px; pointer-events: none; }

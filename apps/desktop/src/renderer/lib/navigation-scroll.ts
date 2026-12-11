@@ -2,9 +2,22 @@ export const NAVIGATION_SCROLL_DURATION_MS = 180;
 export const NAVIGATION_SCROLL_END = "catalex:navigation-scroll-end";
 
 type Position = { top: number; left?: number };
+type ScrollTop = number | (() => number);
 const active = new WeakMap<HTMLElement, () => void>();
+const following = new WeakMap<
+  HTMLElement,
+  { destination: ScrollTop; cancel: () => void }
+>();
 const highlights = new WeakMap<HTMLElement, () => void>();
 const HIGHLIGHT_DURATION_MS = 1100;
+const SYNC_SCROLL_TIME_CONSTANT_MS = 48;
+const SYNC_SCROLL_VIEWPORT_MS = 110;
+const interruptEvents = [
+  "wheel",
+  "touchstart",
+  "pointerdown",
+  "keydown",
+] as const;
 
 export function isNavigationScrolling(element: HTMLElement) {
   return active.has(element);
@@ -12,7 +25,110 @@ export function isNavigationScrolling(element: HTMLElement) {
 
 export function cancelNavigationScroll(element: HTMLElement) {
   active.get(element)?.();
+  cancelScrollFollowing(element);
   highlights.get(element)?.();
+}
+
+export function isScrollFollowing(element: HTMLElement) {
+  return following.has(element);
+}
+
+export function cancelScrollFollowing(element: HTMLElement) {
+  following.get(element)?.cancel();
+}
+
+export type ScrollViewportRange<T = number> = {
+  start: T;
+  end: T;
+  interiorStart: T;
+  interiorEnd: T;
+};
+
+/** Leave room to connect the scroll limits to the first and last content matches. */
+export function readScrollViewportRange<T>(
+  element: HTMLElement,
+  pointAt: (scrollTop: number) => T,
+): ScrollViewportRange<T> | null {
+  const { clientHeight, scrollHeight } = element;
+  const end = scrollHeight - clientHeight;
+  if (clientHeight <= 1 || end <= 1) return null;
+  const inset = Math.min(clientHeight / 3, end / 4);
+  return {
+    start: pointAt(0),
+    end: pointAt(end),
+    interiorStart: pointAt(inset),
+    interiorEnd: pointAt(end - inset),
+  };
+}
+
+function boundedOffset(offset: number, maximum: number) {
+  return Math.max(0, Math.min(offset, maximum));
+}
+
+/** Retarget one follower loop as source coordinates arrive. */
+export function followScroll(element: HTMLElement, destination: ScrollTop) {
+  const existing = following.get(element);
+  if (existing) {
+    existing.destination = destination;
+    return;
+  }
+  cancelNavigationScroll(element);
+  const win = element.ownerDocument.defaultView ?? window;
+  const readTarget = (value: ScrollTop) =>
+    boundedOffset(
+      typeof value === "function" ? value() : value,
+      element.scrollHeight - element.clientHeight,
+    );
+  if (
+    win.matchMedia?.("(prefers-reduced-motion: reduce)").matches ||
+    element.clientWidth <= 1 ||
+    element.clientHeight <= 1
+  ) {
+    element.scrollTo({ top: readTarget(destination), behavior: "instant" });
+    return;
+  }
+
+  let frame = 0;
+  let previous = win.performance.now();
+  const cancel = () => {
+    win.cancelAnimationFrame(frame);
+    for (const event of interruptEvents)
+      element.removeEventListener(event, cancel);
+    following.delete(element);
+  };
+  const motion = { destination, cancel };
+  const step = (now: number) => {
+    if (!element.isConnected) return cancel();
+    const requested = motion.destination;
+    const top = readTarget(requested);
+    const current = element.scrollTop;
+    const delta = top - current;
+    const distance = Math.abs(delta);
+    const elapsed = Math.min(32, Math.max(0, now - previous));
+    previous = now;
+    const fraction = 1 - Math.exp(-elapsed / SYNC_SCROLL_TIME_CONSTANT_MS);
+    // Spread sparse SyncTeX corrections across frames. Allow a faster catch-up
+    // for long scrollbar drags while limiting each frame's displacement.
+    const speed =
+      Math.max(element.clientHeight, distance / 3) / SYNC_SCROLL_VIEWPORT_MS;
+    const advance = Math.max(1, Math.min(distance * fraction, speed * elapsed));
+    element.scrollTo({
+      top: distance <= 1 ? top : current + Math.sign(delta) * advance,
+      behavior: "instant",
+    });
+    frame =
+      distance <= 1
+        ? win.requestAnimationFrame((time) => {
+            // Keep the follower marked until its final scroll event has run.
+            if (requested === motion.destination) cancel();
+            else step(time);
+          })
+        : win.requestAnimationFrame(step);
+  };
+  following.set(element, motion);
+  for (const event of interruptEvents)
+    element.addEventListener(event, cancel, { passive: true });
+  frame = win.requestAnimationFrame(step);
 }
 
 /** Mark the actual destination once the scroller and its content have settled. */
@@ -107,7 +223,7 @@ export function highlightNavigationTarget(
   highlights.set(scroller, clear);
 }
 
-/** Short, interruptible motion for explicit navigation, never live scroll sync. */
+/** Short, interruptible motion for explicit navigation. */
 export function scrollForNavigation(
   element: HTMLElement,
   destination: Position | (() => Position),
@@ -120,16 +236,13 @@ export function scrollForNavigation(
     const target =
       typeof destination === "function" ? destination() : destination;
     return {
-      top: Math.max(
-        0,
-        Math.min(element.scrollHeight - element.clientHeight, target.top),
+      top: boundedOffset(
+        target.top,
+        element.scrollHeight - element.clientHeight,
       ),
-      left: Math.max(
-        0,
-        Math.min(
-          element.scrollWidth - element.clientWidth,
-          target.left ?? startLeft,
-        ),
+      left: boundedOffset(
+        target.left ?? startLeft,
+        element.scrollWidth - element.clientWidth,
       ),
     };
   };
@@ -151,12 +264,6 @@ export function scrollForNavigation(
   }
   let frame = 0;
   const began = win.performance.now();
-  const interruptEvents = [
-    "wheel",
-    "touchstart",
-    "pointerdown",
-    "keydown",
-  ] as const;
   const cancel = () => {
     win.cancelAnimationFrame(frame);
     for (const event of interruptEvents)

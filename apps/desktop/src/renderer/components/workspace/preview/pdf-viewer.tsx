@@ -3,7 +3,7 @@ import { PdfMinimap } from "./pdf-minimap";
 import { useSettingsStore } from "@/stores/settings-store";
 import { pdfOpenArgument, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { findPdfPageAtY, PDF_PAGE_GAP } from "./pdf-reading-anchor";
-import { clampPdfScale, MIN_PDF_SCALE } from "./pdf-zoom";
+import { clampPdfScale, MAX_PDF_SCALE, MIN_PDF_SCALE } from "./pdf-zoom";
 import { canHandleEscape, consumeKey } from "@/lib/keyboard-events";
 import { usePreviewSearch, PreviewSearchPanel } from "./preview-search-panel";
 import { usePdfSearch } from "./pdf-search";
@@ -28,12 +28,14 @@ import {
   useEffect,
   useLayoutEffect,
   useState,
+  type CSSProperties,
 } from "react";
 import { LoaderIcon, ChevronLeftIcon } from "lucide-react";
 import { open as shellOpen } from "@/lib/desktop/shell";
 import { ask } from "@/lib/desktop/dialog";
 import {
   isNavigationScrolling,
+  isScrollFollowing,
   NAVIGATION_SCROLL_END,
 } from "@/lib/navigation-scroll";
 import {
@@ -88,8 +90,8 @@ interface PdfViewerProps {
   dataSource: PdfViewerDataSource;
   scale: number;
   disableZoomTransition?: boolean;
-  /** Resize existing pixels during panel motion; render only the settled scale. */
-  displayScale?: number;
+  fitDuringLayout?: "fit-width" | "fit-height" | null;
+  minimumFitScale?: number;
   layoutAnimating?: boolean;
   /** Root file ID for scroll position caching across file switches. */
   rootFileId?: string;
@@ -138,7 +140,8 @@ export function PdfViewer({
   dataSource,
   scale,
   disableZoomTransition = false,
-  displayScale = scale,
+  fitDuringLayout = null,
+  minimumFitScale = MIN_PDF_SCALE,
   layoutAnimating = false,
   rootFileId,
   isActive = true,
@@ -246,7 +249,7 @@ export function PdfViewer({
   const readingAnchor = usePdfLayoutAnchor(
     containerRef,
     layoutAnimating,
-    displayScale,
+    scale,
     pageSizes,
     dataSource.kind === "compiled"
       ? `${dataSource.rootFileId}:${dataSource.revision}`
@@ -254,6 +257,25 @@ export function PdfViewer({
         ? dataSource.data
         : dataSource.data.id,
   );
+  const handleScrollIntent = useCallback(() => {
+    readingAnchor.releaseForScroll();
+    onScrollIntent?.();
+  }, [readingAnchor, onScrollIntent]);
+  const [layoutFitReady, setLayoutFitReady] = useState(false);
+  // Capture the reading position against the resting paper before fitting
+  // against the animated viewport.
+  useLayoutEffect(() => {
+    if (layoutAnimating) {
+      setLayoutFitReady(true);
+      return;
+    }
+    // Hand the transformed canvas back to its final pixel size before restoring
+    // the separate transition used by the zoom controls.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setLayoutFitReady(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [layoutAnimating]);
 
   useEffect(() => {
     const session = getPanelWindowSession();
@@ -271,7 +293,7 @@ export function PdfViewer({
       restorePdfPosition(readingAnchor, position);
     });
     return () => cancelAnimationFrame(frame);
-  }, [displayScale, isActive, pageSizes, readingAnchor, rootFileId]);
+  }, [scale, isActive, pageSizes, readingAnchor, rootFileId]);
 
   // Scroll preservation across recompile
   const isFirstLoad = useRef(true);
@@ -371,10 +393,10 @@ export function PdfViewer({
     (page: number, y: number) => {
       const container = containerRef.current;
       if (!container || !ownsFocus()) return;
-      onScrollIntent?.();
+      handleScrollIntent();
       scrollToPage(container, page, y);
     },
-    [onScrollIntent, ownsFocus],
+    [handleScrollIntent, ownsFocus],
   );
   const pdfSearch = usePdfSearch(
     search,
@@ -603,7 +625,18 @@ export function PdfViewer({
     isActive,
   );
   const pageTransitionDisabled =
-    disableZoomTransition || pinching || layoutAnimating;
+    disableZoomTransition || pinching || layoutAnimating || layoutFitReady;
+  const firstPage = pageSizes[0];
+  // Keep paper geometry on the same layout pass as the viewport. Existing
+  // canvases supply pixels while the browser resolves the live page dimensions.
+  const pageUnit =
+    firstPage && !pinching && layoutFitReady && fitDuringLayout
+      ? `clamp(${minimumFitScale}px, calc(${
+          fitDuringLayout === "fit-width"
+            ? `(100cqw - 32px - var(--pdf-minimap-inset, 0px)) / ${firstPage.width}`
+            : `(100cqh - 32px) / ${firstPage.height}`
+        }), ${MAX_PDF_SCALE}px)`
+      : undefined;
   const [settledScale, setSettledScale] = useState(scale);
   const renderPaused =
     !isActive || pinching || layoutAnimating || settledScale !== scale;
@@ -694,7 +727,7 @@ export function PdfViewer({
     onContainerResize(container.clientWidth, container.clientHeight, container);
     const ro = new ResizeObserver((entries) => {
       // Apply a hidden panel's pending anchor before its first visible paint.
-      readingAnchor.restore();
+      if (!readingAnchor.preserving()) readingAnchor.restore();
       const { width, height } = entries[0].contentRect;
       onContainerResize(width, height, container);
     });
@@ -1022,13 +1055,20 @@ export function PdfViewer({
 
     let rafId = 0;
     const handleScroll = () => {
+      const following = isScrollFollowing(container);
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         if (isNavigationScrolling(container)) return;
         const cb = currentPageChangeRef.current;
         if (cb) cb(getVisiblePage());
+        if (
+          following ||
+          isScrollFollowing(container) ||
+          readingAnchor.preserving()
+        )
+          return;
         const scrollPosition = getScrollPosition();
-        if (scrollPosition && !readingAnchor.preserving()) {
+        if (scrollPosition) {
           scrollPositionChangeRef.current?.(scrollPosition);
         }
       });
@@ -1176,12 +1216,15 @@ export function PdfViewer({
           ref={containerRef}
           data-testid="pdf-scroll-container"
           data-panel-content-focus=""
-          style={{ overflowAnchor: "none" }}
+          style={{
+            overflowAnchor: "none",
+            containerType: pageUnit ? "size" : undefined,
+          }}
           tabIndex={-1}
           {...{ [LOCAL_ZOOM_SHORTCUTS_ATTR]: "true" }}
           className={`app-scrollbar isolate min-h-0 flex-1 overflow-auto outline-none ${showMinimap ? "pdf-with-minimap" : ""}`}
-          onWheelCapture={onScrollIntent}
-          onTouchStartCapture={onScrollIntent}
+          onWheelCapture={handleScrollIntent}
+          onTouchStartCapture={handleScrollIntent}
           onKeyDownCapture={(event) => {
             if (
               [
@@ -1194,10 +1237,10 @@ export function PdfViewer({
                 " ",
               ].includes(event.key)
             )
-              onScrollIntent?.();
+              handleScrollIntent();
           }}
           onPointerDownCapture={(event) => {
-            if (event.target === event.currentTarget) onScrollIntent?.();
+            if (event.target === event.currentTarget) handleScrollIntent();
           }}
           onMouseDownCapture={(event) => {
             if (event.button === 0 && !event.ctrlKey)
@@ -1208,12 +1251,17 @@ export function PdfViewer({
             ref={contentRef}
             data-pdf-scroll-content="true"
             className="relative flex min-w-fit flex-col items-center p-4 pb-8"
-            style={{
-              gap: PDF_PAGE_GAP * displayScale,
-              transition: pageTransitionDisabled
-                ? "none"
-                : "gap 180ms ease-out",
-            }}
+            style={
+              {
+                "--pdf-layout-unit": pageUnit,
+                gap: pageUnit
+                  ? `calc(var(--pdf-layout-unit) * ${PDF_PAGE_GAP})`
+                  : PDF_PAGE_GAP * scale,
+                transition: pageTransitionDisabled
+                  ? "none"
+                  : "gap 180ms ease-out",
+              } as CSSProperties
+            }
             onClick={handleTextLayerClick}
           >
             {loading && numPages === 0 && (
@@ -1231,8 +1279,8 @@ export function PdfViewer({
                 renderPaused={renderPaused}
                 docId={docIdRef.current}
                 pageIndex={i}
-                scale={displayScale}
-                renderScale={scale}
+                scale={scale}
+                fitForLayout={Boolean(pageUnit)}
                 disableZoomTransition={pageTransitionDisabled}
                 pageWidth={size.width}
                 pageHeight={size.height}
@@ -1256,7 +1304,7 @@ export function PdfViewer({
             viewportRef={containerRef}
             contentRef={contentRef}
             pageSizes={pageSizes}
-            onScrollIntent={onScrollIntent}
+            onScrollIntent={handleScrollIntent}
           />
         )}
         <PdfSelectionHighlight

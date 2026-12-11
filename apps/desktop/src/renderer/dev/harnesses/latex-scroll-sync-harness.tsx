@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LatexEditor } from "@/components/workspace/editor/latex-editor";
 import { PdfPreview } from "@/components/workspace/preview/pdf-preview";
 import { SyncNavigationControl } from "@/components/workspace/sync-navigation-control";
+import { readEditorViewportRange } from "@/components/workspace/reading-position";
 import { useDocumentStore } from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { shouldMuteLatexScrollSync } from "@/lib/latex-project";
+import type { LatexScrollTarget } from "@/lib/source-line-index";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 
 const LINES_PER_PDF_PAGE = 50;
@@ -26,15 +28,19 @@ const CHAPTER_TEX = Array.from(
 
 function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
   ensureDesktopBrowserMocks();
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  const readEditorScrollViewport = useCallback(
+    () => readEditorViewportRange(editorPanelRef.current),
+    [],
+  );
   const [ready, setReady] = useState(false);
-  const [pdfScrollTarget, setPdfScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>({ id: 1, position: 0 });
-  const [editorScrollTarget, setEditorScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>(null);
+  const [pdfScrollTarget, setPdfScrollTarget] =
+    useState<LatexScrollTarget | null>({
+      id: 1,
+      position: 0,
+    });
+  const [editorScrollTarget, setEditorScrollTarget] =
+    useState<LatexScrollTarget | null>(null);
   const [syncNavigationRequest, setSyncNavigationRequest] = useState<{
     id: number;
     direction: "to-editor" | "to-pdf";
@@ -90,19 +96,31 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
       win.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
         if (cmd === "get_synctex_source_map") {
           setMapCalls((count) => count + 1);
-          if (!params.has("cached-map")) return null;
+          const floatMap = params.has("float-map");
+          if (!params.has("cached-map") && !floatMap) return null;
+          const leadingGap = params.has("leading-gap");
           return {
             inputs: { 1: "main.tex" },
-            boxes: SOURCE_LINES.map((_, i) => ({
-              page: Math.floor(i / LINES_PER_PDF_PAGE) + 1,
-              x: 200,
-              y:
-                ((i % LINES_PER_PDF_PAGE) * PDF_PAGE_HEIGHT) /
-                LINES_PER_PDF_PAGE,
-              width: 200,
-              height: 8,
-              sources: [{ tag: 1, line: i + 1 }],
-            })),
+            boxes: SOURCE_LINES.flatMap((_, i) => {
+              if (leadingGap && i < 31) return [];
+              // These few lines move with a figure to page three, while the
+              // surrounding prose stays in order across pages one and two.
+              const moved = floatMap && i >= 46 && i < 54;
+              if (floatMap && i >= 54 && i < 58) return [];
+              return [
+                {
+                  page: moved ? 3 : Math.floor(i / LINES_PER_PDF_PAGE) + 1,
+                  x: 200,
+                  y: moved
+                    ? 500
+                    : ((i % LINES_PER_PDF_PAGE) * PDF_PAGE_HEIGHT) /
+                      LINES_PER_PDF_PAGE,
+                  width: 200,
+                  height: moved ? 120 : 8,
+                  sources: [{ tag: 1, line: i + 1 }],
+                },
+              ];
+            }),
           };
         }
         if (cmd === "synctex_view") {
@@ -276,16 +294,23 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
         </button>
       </div>
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 w-1/2 overflow-hidden rounded-panel border border-border/70 bg-card">
+        <div
+          ref={editorPanelRef}
+          className="min-h-0 w-1/2 overflow-hidden rounded-panel border border-border/70 bg-card"
+        >
           <LatexEditor
             assistantMode="artisan"
             suppressToolbar
             scrollSyncEnabled={scrollSyncEnabled}
             scrollSyncTarget={editorScrollTarget}
-            onScrollPositionChange={(position) => {
+            onScrollPositionChange={(position, lineCoordinate) => {
               if (!scrollSyncEnabled) return;
               targetIdRef.current += 1;
-              setPdfScrollTarget({ id: targetIdRef.current, position });
+              setPdfScrollTarget({
+                id: targetIdRef.current,
+                position,
+                lineCoordinate,
+              });
             }}
           />
         </div>
@@ -321,6 +346,7 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
         </div>
         <div className="min-h-0 w-1/2 overflow-hidden rounded-panel border border-border/70 bg-card">
           <PdfPreview
+            readEditorScrollViewport={readEditorScrollViewport}
             syncNavigationRequest={syncNavigationRequest}
             onSyncNavigationHandled={(id) => {
               setSyncNavigationRequest((request) =>
@@ -329,11 +355,12 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
             }}
             scrollSyncEnabled={scrollSyncEnabled}
             scrollSyncSourceTarget={pdfScrollTarget}
-            onScrollSyncToEditor={(position) => {
+            onScrollSyncToEditor={(position, lineCoordinate) => {
               editorTargetIdRef.current += 1;
               setEditorScrollTarget({
                 id: editorTargetIdRef.current,
                 position,
+                lineCoordinate,
               });
             }}
           />

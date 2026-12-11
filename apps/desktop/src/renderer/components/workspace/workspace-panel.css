@@ -1,4 +1,8 @@
 /* Preserve mounted editors and previews, and the split layout beneath them. */
+[data-workspace-animating-pane] {
+  flex-grow: var(--workspace-panel-grow) !important;
+}
+
 [data-panel-floating-controls] > .problems-motion {
   /* Fade/slide the complete labels together, without revealing their width. */
   grid-template-columns: 1fr;

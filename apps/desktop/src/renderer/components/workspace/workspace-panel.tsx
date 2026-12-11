@@ -4,6 +4,7 @@ import {
   createContext,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentPropsWithRef,
@@ -62,9 +63,9 @@ const ExpansionContext = createContext<
   | undefined
 >(undefined);
 
-const MotionContext = createContext<PanelExpansionMotion | undefined>(
-  undefined,
-);
+const MotionContext = createContext<
+  Pick<PanelExpansionMotion, "animating" | "floating"> | undefined
+>(undefined);
 
 function canKeepFocus(element: Element | null): element is HTMLElement {
   return (
@@ -77,8 +78,8 @@ function canKeepFocus(element: Element | null): element is HTMLElement {
   );
 }
 
-export function useWorkspacePanelMotion() {
-  return useContext(MotionContext);
+export function useWorkspacePanelAnimating() {
+  return useContext(MotionContext)?.animating ?? false;
 }
 
 export function useWorkspacePanelExpansion() {
@@ -102,31 +103,51 @@ export function WorkspacePanel({
   onExpandedChangeRef.current = expansion?.onExpandedChange;
   const expanded = expansion?.expanded ?? false;
   const motion = usePanelExpansionMotion(panelRef, expanded);
-  const floating = motion.floating;
+  const { animating, floating } = motion;
+  const managesExpansion = expansion !== undefined;
+  const motionContext = useMemo(
+    () => (managesExpansion ? { animating, floating } : inheritedMotion),
+    [animating, floating, inheritedMotion, managesExpansion],
+  );
   const actionTarget = useActionTarget(
     () => panelRef.current,
     expansion?.label,
     undefined,
     true,
   );
-  const [toggleAction, popOutAction] = useAppActions([
-    {
-      id: "panel:expand",
-      label: expanded ? "Restore Focused Panel" : "Expand Focused Panel",
-      enabled: !expansion?.disabled,
-      visible: !!expansion?.onExpandedChange,
-      run: () => expansion?.onExpandedChange?.(!expanded),
-      menu: actionTarget ? { group: "View", section: 1, order: 0 } : undefined,
-    },
-    {
-      id: "panel:pop-out",
-      label: "Pop Out Focused Panel",
-      enabled: !expansion?.disabled,
-      visible: !!expansion?.onPopOut,
-      run: () => expansion?.onPopOut?.(),
-      menu: actionTarget ? { group: "View", section: 1, order: 1 } : undefined,
-    },
-  ]);
+  const actions = useMemo(
+    (): [AppAction, AppAction] => [
+      {
+        id: "panel:expand",
+        label: expanded ? "Restore Focused Panel" : "Expand Focused Panel",
+        enabled: !expansion?.disabled,
+        visible: !!expansion?.onExpandedChange,
+        run: () => expansion?.onExpandedChange?.(!expanded),
+        menu: actionTarget
+          ? { group: "View", section: 1, order: 0 }
+          : undefined,
+      },
+      {
+        id: "panel:pop-out",
+        label: "Pop Out Focused Panel",
+        enabled: !expansion?.disabled,
+        visible: !!expansion?.onPopOut,
+        run: () => expansion?.onPopOut?.(),
+        menu: actionTarget
+          ? { group: "View", section: 1, order: 1 }
+          : undefined,
+      },
+    ],
+    [actionTarget, expanded, expansion],
+  );
+  const [toggleAction, popOutAction] = useAppActions(actions);
+  const expansionContext = useMemo(
+    () =>
+      expansion
+        ? { ...expansion, toggleAction, popOutAction }
+        : inheritedExpansion,
+    [expansion, inheritedExpansion, toggleAction, popOutAction],
+  );
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -304,14 +325,8 @@ export function WorkspacePanel({
   }, [floating, motion]);
 
   return (
-    <ExpansionContext.Provider
-      value={
-        expansion
-          ? { ...expansion, toggleAction, popOutAction }
-          : inheritedExpansion
-      }
-    >
-      <MotionContext.Provider value={expansion ? motion : inheritedMotion}>
+    <ExpansionContext.Provider value={expansionContext}>
+      <MotionContext.Provider value={motionContext}>
         {floating &&
           createPortal(
             <div
