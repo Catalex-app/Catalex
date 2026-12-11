@@ -12,7 +12,7 @@ import {
 } from "react";
 import {
   WorkspacePanelHeader,
-  useWorkspacePanelMotion,
+  useWorkspacePanelAnimating,
 } from "../workspace-panel";
 import {
   toolbarProbesClassName,
@@ -118,7 +118,7 @@ export function FilePanelHeader({
   const fileHeaderRef = useRef<HTMLElement>(null);
   const [{ level }, setLayout] = useState({ level: 0, extraInOverflow: false });
   const [fileActionsOpen, setFileActionsOpen] = useState(false);
-  const animating = useWorkspacePanelMotion()?.animating ?? false;
+  const animating = useWorkspacePanelAnimating();
   const controlCount = controls.length;
   const lastLevel = 2 + controlCount;
   const readWidths = useCallback(

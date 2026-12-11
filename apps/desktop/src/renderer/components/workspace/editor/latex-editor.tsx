@@ -75,9 +75,15 @@ import { SELECTION_OWNER_EVENT } from "@/lib/workspace-events";
 import { PDF_COMMENT_NAVIGATE_EVENT } from "@/lib/workspace-events";
 import {
   cancelNavigationScroll,
+  cancelScrollFollowing,
   isNavigationScrolling,
+  isScrollFollowing,
 } from "@/lib/navigation-scroll";
-import { scrollToEditorPosition } from "./editor-navigation";
+import type { LatexScrollTarget } from "@/lib/source-line-index";
+import {
+  readLatexScrollPosition,
+  scrollToEditorPosition,
+} from "./editor-navigation";
 import {
   captureEditorScroll,
   editorViewportCenter,
@@ -271,6 +277,7 @@ import {
   editorLineExtensions,
   editorTextSurfaceExtensions,
   editorDiffExtensions,
+  latexEditorTextSurfaceExtensions,
   type EditorResolvedTheme,
 } from "./editor-appearance";
 import { MERGE_PREVIEW_REFRESH_EVENT } from "@/lib/workspace-events";
@@ -698,8 +705,8 @@ interface LatexEditorProps {
   scrollSyncEnabled?: boolean;
   scrollSyncPaused?: boolean;
   outlineTrackingEnabled?: boolean;
-  scrollSyncTarget?: { id: number; position: number } | null;
-  onScrollPositionChange?: (position: number) => void;
+  scrollSyncTarget?: LatexScrollTarget | null;
+  onScrollPositionChange?: (position: number, lineCoordinate?: number) => void;
   onLocateInPreview?: () => void;
 }
 
@@ -803,7 +810,7 @@ export function LatexEditor({
   const onLocateInPreviewRef = useRef(onLocateInPreview);
   const scrollSyncFrameRef = useRef<number | null>(null);
   const ignoreScrollSyncUntilRef = useRef(0);
-  const lastScrollSyncPositionRef = useRef<number | null>(null);
+  const lastScrollSyncSampleRef = useRef<number | null>(null);
 
   scrollSyncEnabledRef.current = scrollSyncEnabled && !scrollSyncPaused;
   onScrollPositionChangeRef.current = onScrollPositionChange;
@@ -814,7 +821,7 @@ export function LatexEditor({
       if (scrollSyncEnabledRef.current) {
         // Re-selecting a match may not emit a new scroll event.
         ignoreScrollSyncUntilRef.current = performance.now() + 250;
-        lastScrollSyncPositionRef.current = match.from;
+        lastScrollSyncSampleRef.current = null;
         onScrollPositionChangeRef.current?.(match.from);
       }
       selectSearchMatch(view, match);
@@ -2839,7 +2846,9 @@ export function LatexEditor({
         ),
         updateListener,
         editorMinimapUpdateListener,
-        editorTextSurfaceExtensions,
+        isLatexDocument
+          ? latexEditorTextSurfaceExtensions
+          : editorTextSurfaceExtensions,
       ],
     });
 
@@ -2949,7 +2958,9 @@ export function LatexEditor({
     };
     view.contentDOM.addEventListener("dblclick", handleLocateDoubleClick);
     const resumeOutlineScroll = () => {
+      cancelScrollFollowing(view.scrollDOM);
       ignoreScrollSyncUntilRef.current = 0;
+      lastScrollSyncSampleRef.current = null;
       outlineClickOwnsHighlight = false;
     };
     const handleOutlineWheel = (event: WheelEvent) => {
@@ -2970,6 +2981,7 @@ export function LatexEditor({
       if (
         !scrollSyncEnabledRef.current ||
         isNavigationScrolling(view.scrollDOM) ||
+        isScrollFollowing(view.scrollDOM) ||
         performance.now() < ignoreScrollSyncUntilRef.current ||
         scrollSyncFrameRef.current !== null
       ) {
@@ -2980,6 +2992,7 @@ export function LatexEditor({
         if (
           !scrollSyncEnabledRef.current ||
           isNavigationScrolling(view.scrollDOM) ||
+          isScrollFollowing(view.scrollDOM) ||
           performance.now() < ignoreScrollSyncUntilRef.current
         ) {
           return;
@@ -2987,7 +3000,10 @@ export function LatexEditor({
         const { scrollTop, scrollHeight, clientHeight } = view.scrollDOM;
         const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
         let position = 0;
-        if (scrollTop > 1) {
+        let lineCoordinate: number | undefined;
+        if (isLatexDocument) {
+          ({ position, lineCoordinate } = readLatexScrollPosition(view));
+        } else if (scrollTop > 1) {
           if (maxScrollTop - scrollTop <= 1) {
             position = view.state.doc.length;
           } else {
@@ -3013,9 +3029,10 @@ export function LatexEditor({
             );
           }
         }
-        if (lastScrollSyncPositionRef.current === position) return;
-        lastScrollSyncPositionRef.current = position;
-        onScrollPositionChangeRef.current?.(position);
+        const sample = lineCoordinate ?? position;
+        if (lastScrollSyncSampleRef.current === sample) return;
+        lastScrollSyncSampleRef.current = sample;
+        onScrollPositionChangeRef.current?.(position, lineCoordinate);
       });
     };
     view.scrollDOM.addEventListener("scroll", handleScrollSync, {
@@ -3166,6 +3183,7 @@ export function LatexEditor({
     activeFileId,
     editorCacheKey,
     isTextFile,
+    isLatexDocument,
     reviewerSource,
     activeGitFileConflict,
     isLargeFileNotLoaded,
@@ -3785,7 +3803,7 @@ export function LatexEditor({
       mergeAutoCenterTokenRef.current += 1;
     }
     if (scrollSyncEnabled) {
-      lastScrollSyncPositionRef.current = jumpToPosition;
+      lastScrollSyncSampleRef.current = null;
       ignoreScrollSyncUntilRef.current = performance.now() + 250;
     }
     view.dispatch({
@@ -3824,16 +3842,20 @@ export function LatexEditor({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !scrollSyncEnabled || scrollSyncPaused || !scrollSyncTarget)
+    if (!view) return;
+    if (!scrollSyncEnabled || scrollSyncPaused || !scrollSyncTarget) {
+      cancelScrollFollowing(view.scrollDOM);
       return;
+    }
     const position = Math.max(
       0,
       Math.min(scrollSyncTarget.position, view.state.doc.length),
     );
-    lastScrollSyncPositionRef.current = position;
+    lastScrollSyncSampleRef.current = null;
     ignoreScrollSyncUntilRef.current = performance.now() + 250;
-    view.dispatch({
-      effects: EditorView.scrollIntoView(position, { y: "center" }),
+    scrollToEditorPosition(view, position, {
+      follow: true,
+      lineCoordinate: scrollSyncTarget.lineCoordinate,
     });
   }, [scrollSyncEnabled, scrollSyncPaused, scrollSyncTarget]);
 

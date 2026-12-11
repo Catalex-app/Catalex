@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { highlightNavigationTarget } from "@/lib/navigation-scroll";
+import { readLatexViewportRange } from "./editor/editor-navigation";
 import type {
   PdfReadingAnchor,
   PdfReadingAnchorControl,
@@ -14,6 +15,11 @@ export interface EditorScrollPosition {
 export function editorViewInPanel(panel: HTMLElement | null) {
   const editor = panel?.querySelector<HTMLElement>(".cm-editor");
   return editor ? EditorView.findFromDOM(editor) : null;
+}
+
+export function readEditorViewportRange(panel: HTMLElement | null) {
+  const view = editorViewInPanel(panel);
+  return view ? readLatexViewportRange(view) : null;
 }
 
 export function captureEditorScroll(view: EditorView): EditorScrollPosition {

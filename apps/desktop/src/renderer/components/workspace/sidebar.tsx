@@ -816,7 +816,7 @@ interface SidebarProps {
   showHeaderActions?: boolean;
   onToggleSidebar?: () => void;
   onCloseProject?: () => void;
-  trafficLightInset?: number;
+  trafficLightInset?: CSSProperties["width"];
   assistantMode?: WorkspaceAssistantMode;
   onAssistantModeChange?: (mode: WorkspaceAssistantMode) => void;
   contentMode?: "files" | "sessions";

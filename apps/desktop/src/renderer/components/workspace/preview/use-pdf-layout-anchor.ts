@@ -3,9 +3,10 @@ import type { PageSize } from "@/lib/mupdf/types";
 import { cancelNavigationScroll } from "@/lib/navigation-scroll";
 import {
   alignPdfReadingAnchor,
-  createPdfAnchorInterpolator,
+  createPdfAnchorGeometry,
   highlightPdfPosition,
   readPdfReadingAnchor,
+  readPdfViewportRange,
   type PdfReadingAnchor,
   type PdfReadingAnchorControl,
 } from "./pdf-reading-anchor";
@@ -18,17 +19,22 @@ export function usePdfLayoutAnchor(
   sizes: PageSize[],
   documentIdentity: string | Uint8Array,
 ): PdfReadingAnchorControl {
-  const interpolate = useMemo(
-    () => createPdfAnchorInterpolator(sizes),
-    [sizes],
-  );
-  const interpolateRef = useRef(interpolate);
-  interpolateRef.current = interpolate;
+  const geometry = useMemo(() => createPdfAnchorGeometry(sizes), [sizes]);
+  const geometryRef = useRef(geometry);
+  geometryRef.current = geometry;
   const anchor = useRef<PdfReadingAnchor | null>(null);
   const preserving = useRef(false);
   const pending = useRef(false);
   const sizesRef = useRef(sizes);
   sizesRef.current = sizes;
+  const layoutAnimatingRef = useRef(layoutAnimating);
+  layoutAnimatingRef.current = layoutAnimating;
+  const releaseForScroll = () => {
+    if (layoutAnimatingRef.current) return;
+    // A new scroll takes over as soon as the layout finishes moving.
+    preserving.current = false;
+    pending.current = false;
+  };
   const control = useRef<PdfReadingAnchorControl>({
     read: () => {
       const container = containerRef.current;
@@ -38,15 +44,24 @@ export function usePdfLayoutAnchor(
       }
       return anchor.current;
     },
-    align: (point, animate = false) => {
+    readViewportRange: () => {
+      const container = containerRef.current;
+      return container
+        ? readPdfViewportRange(container, sizesRef.current)
+        : null;
+    },
+    align: (point, motion = false) => {
+      if (motion) releaseForScroll();
       anchor.current = point;
       const container = containerRef.current;
       pending.current =
         !container ||
-        !alignPdfReadingAnchor(container, sizesRef.current, point, animate);
+        !alignPdfReadingAnchor(container, sizesRef.current, point, motion);
     },
+    releaseForScroll,
+    verticalOffset: (point) => geometryRef.current.verticalOffset(point),
     interpolate: (from, to, fraction) =>
-      interpolateRef.current(from, to, fraction),
+      geometryRef.current.interpolate(from, to, fraction),
     highlight: (point) => {
       const container = containerRef.current;
       if (container) highlightPdfPosition(container, sizesRef.current, point);
@@ -102,6 +117,7 @@ export function usePdfLayoutAnchor(
     let previousGeometry = "";
     let stableFrames = 0;
     const restore = () => {
+      if (!preserving.current) return;
       const rect = anchor.current
         ? alignPdfReadingAnchor(container, sizes, anchor.current)
         : null;

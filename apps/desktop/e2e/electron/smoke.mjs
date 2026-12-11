@@ -68,6 +68,7 @@ try {
     () =>
       !!window.catalex && document.querySelector("#root")?.children.length > 0,
   );
+  await page.waitForLoadState("load");
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
   await expect.poll(readNativeThemeSource).toBe("light");
   // This suite exercises workspace I/O; the setup wizard has its own coverage.

@@ -257,9 +257,8 @@ export function ReviewerProjectScreen({
   );
   const {
     targets: pdfLayoutTargets,
-    measureWidth: panelWidth,
     start: startPdfMotion,
-    frame: updatePdfMotion,
+    clear: clearPdfMotion,
   } = useWorkspacePdfLayoutTargets({
     pdf: { index: 0, ref: fileSurface },
     editor: { index: 1, ref: editorSurface },
@@ -273,13 +272,6 @@ export function ReviewerProjectScreen({
     homeEnd: 0,
     tracks: [] as HeaderTrack[],
   });
-  const onAnimationFrame = useCallback(
-    (layout: number[]) => {
-      const width = panelWidth();
-      updatePdfMotion(layout, width);
-    },
-    [panelWidth, updatePdfMotion],
-  );
   const trafficLightInset = useTrafficLightInset();
   const sidebarStack = useSidebarStackHeight();
   const [resizing, setResizing] = useState(false);
@@ -383,7 +375,7 @@ export function ReviewerProjectScreen({
     groupRef: panels,
     panels: animatedPanels,
     onStart: startPdfMotion,
-    onFrame: onAnimationFrame,
+    onStop: clearPdfMotion,
     onComplete: finishLayoutMotion,
   });
   const { pendingReviewFiles, reviewFileIndex, navigateReviewFile } =
@@ -1354,7 +1346,6 @@ export function ReviewerProjectScreen({
         data-reviewer-mode-transition={modeMotion}
       >
         <WorkspaceTitlebar
-          workspaceChat={false}
           dragRegion
           data-reviewer-layout-controls
           data-git-actions-compact-root

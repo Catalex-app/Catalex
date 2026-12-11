@@ -6,7 +6,12 @@ import {
   type RefObject,
 } from "react";
 import type { PdfLayoutTarget } from "./preview/pdf-preview";
-import type { ImperativePanelGroupHandle } from "react-resizable-panels";
+import {
+  getPanelElementsForGroup,
+  type ImperativePanelGroupHandle,
+} from "react-resizable-panels";
+import { flushSync } from "react-dom";
+import { workspaceMotionEnabled } from "@/components/agent-chat/drawer-motion";
 
 // Shared with composer handoff, which waits for panel expansion to finish.
 export const WORKSPACE_PANEL_EXPAND_ANIMATION_MS = 220;
@@ -23,13 +28,31 @@ type AnimatedPanel = {
   ref: RefObject<HTMLElement | null>;
 };
 
+type LiveLayout = {
+  group: ImperativePanelGroupHandle;
+  panes: HTMLElement[];
+  layout: number[];
+};
+
+function writeLiveLayout(panes: HTMLElement[], layout: number[]) {
+  for (const [index, pane] of panes.entries())
+    pane.style.setProperty("--workspace-panel-grow", String(layout[index]));
+}
+
+function releaseLiveLayout(panes: HTMLElement[]) {
+  for (const pane of panes) {
+    pane.removeAttribute("data-workspace-animating-pane");
+    pane.style.removeProperty("--workspace-panel-grow");
+  }
+}
+
 const pdfPaneWidth = (total: number, percent: number) =>
   Math.max(0, (total * percent) / 100 - 2);
 
-/** Fit standalone and compiled PDFs in panes that are changing size. */
+/** Opening PDF panes reveal the destination zoom while their slot grows. */
 export function useWorkspacePdfLayoutTargets({
   pdf,
-  editor: { index: editorIndex, ref: editor } = pdf,
+  editor: { index: editorIndex } = pdf,
 }: {
   editor?: AnimatedPanel;
   pdf: AnimatedPanel;
@@ -46,48 +69,24 @@ export function useWorkspacePdfLayoutTargets({
   const start = useCallback(
     (from: number[], to: number[]) => {
       const width = measureWidth();
-      const target = (
-        index: number,
-        element: HTMLElement | null,
-      ): PdfLayoutTarget | undefined =>
+      const target = (index: number): PdfLayoutTarget | undefined =>
         from[index] === to[index]
           ? undefined
           : {
               from: from[index],
               to: to[index],
               width: pdfPaneWidth(width, to[index]),
-              currentWidth: element?.clientWidth ?? 0,
             };
       const next = {
-        editor: target(editorIndex, editor.current),
-        pdf: target(pdfIndex, preview.current),
+        editor: target(editorIndex),
+        pdf: target(pdfIndex),
       };
       setTargets(next.editor || next.pdf ? next : undefined);
     },
-    [editor, editorIndex, measureWidth, pdfIndex, preview],
-  );
-  const frame = useCallback(
-    (layout: number[], width = measureWidth()) => {
-      setTargets((current) => {
-        if (!current) return current;
-        const target = (
-          previous: PdfLayoutTarget | undefined,
-          index: number,
-        ): PdfLayoutTarget | undefined =>
-          previous && {
-            ...previous,
-            width: pdfPaneWidth(width, previous.to),
-            currentWidth: pdfPaneWidth(width, layout[index]),
-          };
-        return {
-          editor: target(current.editor, editorIndex),
-          pdf: target(current.pdf, pdfIndex),
-        };
-      });
-    },
     [editorIndex, measureWidth, pdfIndex],
   );
-  return { targets, measureWidth, start, frame };
+  const clear = useCallback(() => setTargets(undefined), []);
+  return { targets, start, clear };
 }
 
 /** Shared panel motion; layout selection and pane-specific effects stay with the caller. */
@@ -108,6 +107,7 @@ export function useWorkspaceLayoutAnimation({
 }) {
   const targetRef = useRef<number[] | null>(null);
   const frameRef = useRef<number | null>(null);
+  const liveLayoutRef = useRef<LiveLayout | null>(null);
   const isAnimatingRef = useRef(false);
   const [isAnimating, setIsAnimating] = useState(false);
 
@@ -116,11 +116,17 @@ export function useWorkspaceLayoutAnimation({
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     }
+    const live = liveLayoutRef.current;
+    if (live) {
+      if (groupRef.current === live.group) live.group.setLayout(live.layout);
+      releaseLiveLayout(live.panes);
+      liveLayoutRef.current = null;
+    }
     targetRef.current = null;
     isAnimatingRef.current = false;
     setIsAnimating(false);
     onStop?.();
-  }, [onStop]);
+  }, [groupRef, onStop]);
 
   const applyOpacity = useCallback(
     (layout: number[]) => {
@@ -146,10 +152,11 @@ export function useWorkspaceLayoutAnimation({
         areWorkspaceLayoutsClose(targetRef.current, to)
       )
         return;
+      const initial = liveLayoutRef.current?.layout ?? from;
       stop();
       const group = groupRef.current;
       if (!group) return;
-      if (areWorkspaceLayoutsClose(from, to)) {
+      if (areWorkspaceLayoutsClose(initial, to) || !workspaceMotionEnabled()) {
         group.setLayout(to);
         applyOpacity(to);
         onComplete(to);
@@ -157,13 +164,24 @@ export function useWorkspaceLayoutAnimation({
       }
 
       targetRef.current = [...to];
-      onStart(from, to);
+      onStart(initial, to);
       isAnimatingRef.current = true;
       setIsAnimating(true);
+      const panes = getPanelElementsForGroup(group.getId());
+      const live =
+        panes.length === initial.length
+          ? { group, panes, layout: initial }
+          : null;
+      if (live) {
+        liveLayoutRef.current = live;
+        writeLiveLayout(panes, initial);
+        for (const pane of panes)
+          pane.setAttribute("data-workspace-animating-pane", "");
+      }
       // Reveal opening content immediately; closing content remains until completion.
       for (const { index, ref } of panels) {
         if (!ref.current) continue;
-        if (from[index] <= 0.5 && to[index] > 0.5)
+        if (initial[index] <= 0.5 && to[index] > 0.5)
           ref.current.style.opacity = "1";
       }
 
@@ -176,16 +194,27 @@ export function useWorkspaceLayoutAnimation({
         previousFrame = now;
         const progress = Math.min(1, elapsed / duration);
         const eased = 1 - (1 - progress) ** 3;
-        const layout = from.map(
+        const layout = initial.map(
           (value, index) => value + (to[index] - value) * eased,
         );
-        group.setLayout(layout);
-        onFrame?.(layout, progress);
         if (progress < 1) {
+          if (live) {
+            // Intermediate widths are visual only. PanelGroup publishes the
+            // final split once, keeping React and resize listeners off this path.
+            live.layout = layout;
+            writeLiveLayout(live.panes, layout);
+          } else group.setLayout(layout);
+          onFrame?.(layout, progress);
           frameRef.current = requestAnimationFrame(tick);
           return;
         }
-        group.setLayout(to);
+        if (live) {
+          writeLiveLayout(live.panes, to);
+          flushSync(() => group.setLayout(to));
+          releaseLiveLayout(live.panes);
+          liveLayoutRef.current = null;
+        } else group.setLayout(to);
+        onFrame?.(to, 1);
         applyOpacity(to);
         targetRef.current = null;
         onStop?.();

@@ -22,7 +22,6 @@ export const editorMinimapUpdateListener = EditorView.updateListener.of(
     if (
       update.docChanged ||
       update.geometryChanged ||
-      update.viewportChanged ||
       getChunks(update.startState)?.chunks !==
         getChunks(update.state)?.chunks ||
       update.startState.field(threeWayMergeField, false)?.regions !==
@@ -74,7 +73,8 @@ export function EditorMinimap({
     scrollTop: 0,
     scrollHeight: 1,
     clientHeight: 1,
-    width: 1,
+    documentOffset: 0,
+    layoutRevision: 0,
     background: "var(--background)",
   });
   const layers = useSettingsStore((state) => state.editorMinimapLayers);
@@ -82,26 +82,33 @@ export function EditorMinimap({
   useEffect(() => {
     let disposed = false;
     let frame = 0;
+    let layoutChanged = false;
     const measure = () => {
       if (disposed || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         if (disposed || !view.dom.isConnected) return;
-        const next = readSnapshot(view);
-        setSnapshot((current) =>
-          current.doc === next.doc &&
-          current.chunks === next.chunks &&
-          current.original === next.original &&
-          current.regions === next.regions
-            ? current
-            : next,
-        );
+        const changed = layoutChanged;
+        layoutChanged = false;
+        if (changed) {
+          const next = readSnapshot(view);
+          setSnapshot((current) =>
+            current.doc === next.doc &&
+            current.chunks === next.chunks &&
+            current.original === next.original &&
+            current.regions === next.regions
+              ? current
+              : next,
+          );
+        }
         view.requestMeasure({
           key: trackRef,
           read: () => {
             const rect = view.scrollDOM.getBoundingClientRect();
-            const top = Math.max(0, rect.top - view.documentTop);
-            const bottom = Math.max(top, rect.bottom - view.documentTop);
+            const documentTop = view.documentTop;
+            const scrollTop = view.scrollDOM.scrollTop;
+            const top = Math.max(0, rect.top - documentTop);
+            const bottom = Math.max(top, rect.bottom - documentTop);
             const first = view.state.doc.lineAt(
               view.lineBlockAtHeight(top).from,
             ).number;
@@ -112,30 +119,40 @@ export function EditorMinimap({
               height: trackRef.current?.clientHeight ?? 1,
               first,
               last,
-              scrollTop: view.scrollDOM.scrollTop,
+              scrollTop,
               scrollHeight: view.scrollDOM.scrollHeight,
               clientHeight: view.scrollDOM.clientHeight,
-              width: rect.width,
+              // CodeMirror block positions are relative to the document,
+              // while the scrollbar includes the editor's padding.
+              documentOffset: documentTop - rect.top + scrollTop,
               background: getComputedStyle(view.dom).backgroundColor,
             };
           },
           write: (nextGeometry) => {
             if (disposed) return;
             setGeometry((current) =>
+              !changed &&
               current.height === nextGeometry.height &&
               current.first === nextGeometry.first &&
               current.last === nextGeometry.last &&
               current.scrollTop === nextGeometry.scrollTop &&
               current.scrollHeight === nextGeometry.scrollHeight &&
               current.clientHeight === nextGeometry.clientHeight &&
-              current.width === nextGeometry.width &&
+              current.documentOffset === nextGeometry.documentOffset &&
               current.background === nextGeometry.background
                 ? current
-                : nextGeometry,
+                : {
+                    ...nextGeometry,
+                    layoutRevision: current.layoutRevision + Number(changed),
+                  },
             );
           },
         });
       });
+    };
+    const measureLayout = () => {
+      layoutChanged = true;
+      measure();
     };
     const resize = new ResizeObserver(measure);
     if (trackRef.current) resize.observe(trackRef.current);
@@ -150,15 +167,15 @@ export function EditorMinimap({
       attributes: true,
       attributeFilter: ["class"],
     });
-    view.dom.addEventListener(UPDATE_EVENT, measure);
+    view.dom.addEventListener(UPDATE_EVENT, measureLayout);
     view.scrollDOM.addEventListener("scroll", measure, { passive: true });
-    measure();
+    measureLayout();
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
       resize.disconnect();
       themeObserver.disconnect();
-      view.dom.removeEventListener(UPDATE_EVENT, measure);
+      view.dom.removeEventListener(UPDATE_EVENT, measureLayout);
       view.scrollDOM.removeEventListener("scroll", measure);
     };
   }, [view]);
@@ -197,34 +214,23 @@ export function EditorMinimap({
     [snapshot, gitChanges, comments, diagnostics, isConflict, isReview],
   );
   const [clusters, setClusters] = useState<MinimapCluster[]>([]);
+  const { height, clientHeight, scrollHeight, documentOffset, layoutRevision } =
+    geometry;
   useEffect(() => {
     let disposed = false;
     view.requestMeasure({
       read: () => {
-        const scroller = view.scrollDOM;
-        const height = trackRef.current?.clientHeight ?? 1;
         const handleHeight = Math.min(
           height,
-          Math.max(
-            12,
-            (height * scroller.clientHeight) /
-              Math.max(1, scroller.scrollHeight),
-          ),
+          Math.max(12, (height * clientHeight) / Math.max(1, scrollHeight)),
         );
-        const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+        const maxScroll = scrollHeight - clientHeight;
         const scale =
           maxScroll > 0
             ? (height - handleHeight) / maxScroll
-            : height / Math.max(1, scroller.scrollHeight);
+            : height / Math.max(1, scrollHeight);
         const inset =
-          maxScroll > 0
-            ? (handleHeight - scroller.clientHeight * scale) / 2
-            : 0;
-        // CodeMirror blocks use document coordinates; scrollTop also includes padding.
-        const documentOffset =
-          view.documentTop -
-          scroller.getBoundingClientRect().top +
-          scroller.scrollTop;
+          maxScroll > 0 ? (handleHeight - clientHeight * scale) / 2 : 0;
         const positions = new Map<string, { top: number; bottom: number }>();
         for (const marker of markers) {
           const from = Math.min(marker.from, view.state.doc.length);
@@ -255,7 +261,16 @@ export function EditorMinimap({
     return () => {
       disposed = true;
     };
-  }, [view, markers, layers, geometry]);
+  }, [
+    view,
+    markers,
+    layers,
+    height,
+    clientHeight,
+    scrollHeight,
+    documentOffset,
+    layoutRevision, // CodeMirror can refine line heights without changing the total height.
+  ]);
   const lineCount = snapshot.doc.lines;
   const navigate = (items: MinimapMarker[]) => {
     const ordered = [...items].sort(

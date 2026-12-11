@@ -87,6 +87,38 @@ test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core
   await expect(page.getByTestId("latex-character-count")).toContainText("4/");
 });
 
+test("keeps the last TeX line near the middle at the scroll limit", async ({
+  page,
+}) => {
+  await page.goto("/?debug=latex-scroll-sync");
+  await expect(
+    page.getByTestId("latex-scroll-sync-harness-shell"),
+  ).toHaveAttribute("data-ready", "true");
+  await page
+    .getByRole("button", { name: "Disable synchronized scrolling" })
+    .click();
+
+  const scroller = page.locator(".cm-scroller");
+  for (const height of [640, 960]) {
+    await page.setViewportSize({ width: 1440, height });
+    await expect
+      .poll(() =>
+        scroller.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          const lastTextLine = [...element.querySelectorAll(".cm-line")].find(
+            (line) => line.textContent === "\\end{document}",
+          );
+          if (!lastTextLine) return Infinity;
+          const line = lastTextLine.getBoundingClientRect();
+          const midpoint =
+            element.getBoundingClientRect().top + element.clientHeight / 2;
+          return Math.abs(line.top + line.height / 2 - midpoint);
+        }),
+      )
+      .toBeLessThan(32);
+  }
+});
+
 test("makes the PDF follow the editor after recompilation without reverse feedback", async ({
   page,
 }) => {
@@ -163,7 +195,15 @@ test("keeps the PDF-led reading position after recompilation without moving the 
   await expect
     .poll(() => editor.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(500);
-  await page.waitForTimeout(300);
+  await expect
+    .poll(() =>
+      editor.evaluate(async (element) => {
+        const current = element.scrollTop;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return Math.abs(element.scrollTop - current);
+      }),
+    )
+    .toBeLessThanOrEqual(1);
   const editorBefore = await editor.evaluate((element) => element.scrollTop);
   const viewCalls = Number(
     await page.getByTestId("synctex-view-calls").textContent(),

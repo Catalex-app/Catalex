@@ -2,7 +2,7 @@ import { Hint } from "@/components/ui/tooltip";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDownIcon, TypeIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useWorkspacePanelMotion } from "../workspace-panel";
+import { useWorkspacePanelAnimating } from "../workspace-panel";
 import {
   Popover,
   PopoverContent,
@@ -23,7 +23,7 @@ export function ResponsiveFormattingTools({
   const toolsRef = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [open, setOpen] = useState(false);
-  const animating = useWorkspacePanelMotion()?.animating ?? false;
+  const animating = useWorkspacePanelAnimating();
 
   useLayoutEffect(() => {
     const available = availableRef.current;

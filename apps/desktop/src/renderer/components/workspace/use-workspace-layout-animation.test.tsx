@@ -125,3 +125,32 @@ it("keeps the active transition when a mode layout effect repeats its destinatio
   expect(layout).toEqual(target);
   expect(onComplete).toHaveBeenCalledExactlyOnceWith(target);
 });
+
+it("keeps intermediate widths in the rendered panes and commits the final split", () => {
+  for (const pane of panes) {
+    pane.setAttribute("data-panel", "");
+    pane.setAttribute("data-panel-group-id", "test");
+    document.body.append(pane);
+  }
+  const initial = [...layout];
+  const target = [0, 0, 0, 0, 100];
+  act(() => motion.animate(initial, target));
+  frame(0);
+  frame(16);
+  const grown = Number(
+    panes[4].style.getPropertyValue("--workspace-panel-grow"),
+  );
+  expect(grown).toBeGreaterThan(0);
+  expect(layout).toEqual(initial);
+
+  // A reversal starts at the visible width even though PanelGroup still has
+  // the old split.
+  act(() => motion.animate(layout, initial));
+  expect(
+    Number(panes[4].style.getPropertyValue("--workspace-panel-grow")),
+  ).toBe(grown);
+  for (let time = 32; time <= 288; time += 32) frame(time);
+  expect(layout).toEqual(initial);
+  expect(panes[4].hasAttribute("data-workspace-animating-pane")).toBe(false);
+  expect(onComplete).toHaveBeenCalledExactlyOnceWith(initial);
+});

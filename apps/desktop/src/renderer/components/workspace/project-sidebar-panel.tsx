@@ -62,7 +62,9 @@ export function ProjectSidebarPanel({
         aria-valuenow={Math.round(width)}
         tabIndex={collapsed ? -1 : 0}
         className={cn(
-          "relative shrink-0 touch-none select-none bg-transparent transition-[width,margin] duration-[320ms] ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "relative shrink-0 touch-none select-none bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          transitioning &&
+            "transition-[width,margin] duration-[320ms] ease-out motion-reduce:transition-none",
           collapsed
             ? "pointer-events-none mx-0 w-0"
             : "mx-1 w-1 cursor-col-resize",
@@ -134,13 +136,18 @@ export function ProjectSidebarPanel({
         data-project-sidebar
         data-sidebar-side={side}
         className={cn(
-          "h-full shrink-0 overflow-hidden",
-          transitioning && "transition-[width] duration-[320ms] ease-out",
+          "flex h-full shrink-0 overflow-hidden",
+          side === "right" && "justify-end",
+          transitioning &&
+            "transition-[width] duration-[320ms] ease-out motion-reduce:transition-none",
         )}
         style={{ width: collapsed ? 0 : width }}
         inert={collapsed}
       >
-        {children}
+        {/* Clip the sidebar during toggles and reflow its contents on manual resize. */}
+        <div className="h-full shrink-0" style={{ width }}>
+          {children}
+        </div>
       </div>
       {side === "left" ? handle : null}
     </>

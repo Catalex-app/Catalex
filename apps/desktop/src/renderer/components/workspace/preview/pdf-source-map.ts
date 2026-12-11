@@ -3,9 +3,16 @@ import {
   type PublishedCompilation,
   type SynctexSourceMap,
 } from "@/lib/latex-compiler";
+import type { ScrollViewportRange } from "@/lib/navigation-scroll";
 import type { PdfReadingAnchor } from "./pdf-reading-anchor";
 
 type Sample = { source: number; pdf: PdfReadingAnchor };
+type VerticalOffset = (point: PdfReadingAnchor) => number | null;
+export type PdfScrollViewport = {
+  source: ScrollViewportRange;
+  pdf: ScrollViewportRange<PdfReadingAnchor>;
+  verticalOffset: VerticalOffset;
+};
 export type PdfMapSpan = {
   from: PdfReadingAnchor;
   to: PdfReadingAnchor;
@@ -15,23 +22,102 @@ const normalize = (file: string) =>
   file.replace(/\\/g, "/").replace(/^\.\//, "");
 const pdfOrder = (a: PdfReadingAnchor, b: PdfReadingAnchor) =>
   a.page - b.page || a.pdfY - b.pdfY;
+const PDF_ROW_TOLERANCE = 2;
 
-function upperBound<T>(items: T[], value: number, key: (item: T) => number) {
+function firstAfter<T>(items: T[], isBefore: (item: T) => boolean) {
   let low = 0;
   let high = items.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (key(items[mid]) <= value) low = mid + 1;
+    if (isBefore(items[mid])) low = mid + 1;
     else high = mid;
   }
   return low;
+}
+
+function findSpan(
+  points: Sample[],
+  isBefore: (sample: Sample) => boolean,
+  viewport?: PdfScrollViewport,
+): [Sample, Sample] {
+  const at = firstAfter(points, isBefore);
+  if (viewport) {
+    const { source, pdf, verticalOffset } = viewport;
+    const firstY = verticalOffset(pdf.interiorStart);
+    const lastY = verticalOffset(pdf.interiorEnd);
+    if (source.start < source.end && firstY != null && lastY != null) {
+      const start = { source: source.start, pdf: pdf.start };
+      const end = { source: source.end, pdf: pdf.end };
+      if (!isBefore(start)) return [start, start];
+      if (isBefore(end)) return [end, end];
+
+      // A center match near either edge can put the follower outside its scroll range.
+      const first = firstAfter(
+        points,
+        (sample) =>
+          sample.source < source.interiorStart ||
+          (verticalOffset(sample.pdf) ?? Infinity) < firstY,
+      );
+      const last = firstAfter(
+        points,
+        (sample) =>
+          sample.source <= source.interiorEnd &&
+          (verticalOffset(sample.pdf) ?? Infinity) <= lastY,
+      );
+      if (first >= last) return [start, end];
+      return [
+        at > first ? points[Math.min(at, last) - 1] : start,
+        at < last ? points[Math.max(at, first)] : end,
+      ];
+    }
+  }
+  return [points[Math.max(0, at - 1)], points[Math.min(points.length - 1, at)]];
+}
+
+/** Keep the longest sequence that advances through both source and paper. */
+function documentOrder(samples: Sample[]) {
+  // Several nested SyncTeX boxes can describe the same printed row.
+  samples.sort((a, b) => pdfOrder(a.pdf, b.pdf));
+  let row: PdfReadingAnchor | undefined;
+  for (const sample of samples) {
+    const pdf = sample.pdf;
+    if (
+      row &&
+      row.page === pdf.page &&
+      pdf.pdfY - row.pdfY <= PDF_ROW_TOLERANCE
+    )
+      sample.pdf = { ...pdf, pdfY: row.pdfY };
+    else row = pdf;
+  }
+  samples.sort((a, b) => a.source - b.source);
+
+  const tails: number[] = [];
+  const previous = new Int32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const pdf = samples[i].pdf;
+    const slot = firstAfter(
+      tails,
+      (last) => pdfOrder(samples[last].pdf, pdf) < 0,
+    );
+    const tail = tails[slot];
+    if (tail !== undefined && pdfOrder(samples[tail].pdf, pdf) === 0) continue;
+    previous[i] = tails[slot - 1] ?? -1;
+    tails[slot] = i;
+  }
+  const ordered: Sample[] = [];
+  for (let i = tails[tails.length - 1] ?? -1; i >= 0; i = previous[i])
+    ordered.push(samples[i]);
+  return ordered.reverse();
 }
 
 export async function indexPdfSourceMap(map: SynctexSourceMap) {
   const rows = new Map<string, Map<number, PdfReadingAnchor[]>>();
   for (let i = 0; i < map.boxes.length; i++) {
     const box = map.boxes[i];
-    if (!(box.page > 0 && Number.isFinite(box.y))) continue;
+    const pdfX = box.x + box.width / 2;
+    const pdfY = box.y + box.height / 2;
+    if (!(box.page > 0 && Number.isFinite(pdfX) && Number.isFinite(pdfY)))
+      continue;
     for (const source of box.sources) {
       const file = map.inputs[source.tag];
       if (!file || source.line < 1) continue;
@@ -42,86 +128,84 @@ export async function indexPdfSourceMap(map: SynctexSourceMap) {
       if (!points) lines.set(source.line, (points = []));
       points.push({
         page: box.page,
-        pdfX: box.x + box.width / 2,
-        pdfY: box.y + box.height / 2,
+        pdfX,
+        pdfY,
       });
     }
     // Large maps are indexed once without monopolizing the renderer event loop.
     if (i > 0 && i % 4096 === 0)
       await new Promise((resolve) => setTimeout(resolve, 0));
   }
-  const files = new Map<
-    string,
-    { source: Sample[]; pages: Map<number, Sample[]> }
-  >();
+  const files = new Map<string, Sample[]>();
   for (const [file, lines] of rows) {
-    const source: Sample[] = [];
-    const pages = new Map<number, Sample[]>();
+    const samples: Sample[] = [];
     for (const [line, points] of lines) {
       points.sort(pdfOrder);
-      const unique = points.filter(
-        (point, i) =>
-          i === 0 ||
-          point.page !== points[i - 1].page ||
-          Math.abs(point.pdfY - points[i - 1].pdfY) > 0.5,
-      );
+      const unique: PdfReadingAnchor[] = [];
+      for (const point of points) {
+        const previous = unique[unique.length - 1];
+        if (
+          !previous ||
+          point.page !== previous.page ||
+          point.pdfY - previous.pdfY > PDF_ROW_TOLERANCE
+        )
+          unique.push(point);
+      }
       for (let i = 0; i < unique.length; i++) {
-        const sample = {
+        samples.push({
           source: line + (i + 0.5) / unique.length,
           pdf: unique[i],
-        };
-        source.push(sample);
-        const page = pages.get(sample.pdf.page) ?? [];
-        page.push(sample);
-        pages.set(sample.pdf.page, page);
+        });
       }
     }
-    source.sort((a, b) => a.source - b.source);
-    for (const page of pages.values())
-      page.sort((a, b) => a.pdf.pdfY - b.pdf.pdfY || a.pdf.pdfX - b.pdf.pdfX);
-    files.set(file, { source, pages });
+    const ordered = documentOrder(samples);
+    if (ordered.length > 1) files.set(file, ordered);
   }
   return {
-    forward(file: string, coordinate: number): PdfMapSpan | null {
-      const points = files.get(normalize(file))?.source;
-      if (!points?.length) return null;
-      const at = upperBound(points, coordinate, (sample) => sample.source);
-      const from = points[Math.max(0, at - 1)];
-      const to = points[Math.min(points.length - 1, at)];
-      if (
-        coordinate < from.source - 1 ||
-        coordinate > to.source + 1 ||
-        to.source - from.source > 200 ||
-        pdfOrder(from.pdf, to.pdf) > 0
-      )
-        return null;
+    forward(
+      file: string,
+      coordinate: number,
+      viewport?: PdfScrollViewport,
+    ): PdfMapSpan | null {
+      const points = files.get(normalize(file));
+      if (!points) return null;
+      const [from, to] = findSpan(
+        points,
+        (sample) => sample.source <= coordinate,
+        viewport,
+      );
       return {
         from: from.pdf,
         to: to.pdf,
         fraction:
-          to.source === from.source
+          to === from
             ? 0
-            : Math.max(
-                0,
-                Math.min(
-                  1,
-                  (coordinate - from.source) / (to.source - from.source),
-                ),
-              ),
+            : (coordinate - from.source) / (to.source - from.source),
       };
     },
-    inverse(file: string, point: PdfReadingAnchor): number | null {
-      const points = files.get(normalize(file))?.pages.get(point.page);
-      if (!points?.length) return null;
-      const at = upperBound(points, point.pdfY, (sample) => sample.pdf.pdfY);
-      const from = points[Math.max(0, at - 1)];
-      const to = points[Math.min(points.length - 1, at)];
-      if (to.source < from.source || to.source - from.source > 200) return null;
-      const distance = to.pdf.pdfY - from.pdf.pdfY;
-      const fraction =
-        distance <= 0
-          ? 0
-          : Math.max(0, Math.min(1, (point.pdfY - from.pdf.pdfY) / distance));
+    inverse(
+      file: string,
+      point: PdfReadingAnchor,
+      verticalOffset: VerticalOffset,
+      viewport?: PdfScrollViewport,
+    ): number | null {
+      const points = files.get(normalize(file));
+      if (!points) return null;
+      const current = verticalOffset(point);
+      if (current == null) return null;
+      const [from, to] = findSpan(
+        points,
+        (sample) => {
+          const y = verticalOffset(sample.pdf);
+          return y != null && y <= current;
+        },
+        viewport,
+      );
+      if (from === to) return from.source;
+      const start = verticalOffset(from.pdf);
+      const end = verticalOffset(to.pdf);
+      if (start == null || end == null || end <= start) return null;
+      const fraction = (current - start) / (end - start);
       return from.source + (to.source - from.source) * fraction;
     },
   };

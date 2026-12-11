@@ -1,8 +1,11 @@
 import type { PageSize } from "@/lib/mupdf/types";
 import {
   cancelNavigationScroll,
+  followScroll,
   highlightNavigationTarget,
+  readScrollViewportRange,
   scrollForNavigation,
+  type ScrollViewportRange,
 } from "@/lib/navigation-scroll";
 
 /** A document point held at the viewport center, independent of zoom. */
@@ -10,14 +13,22 @@ export interface PdfReadingAnchor {
   page: number;
   pdfX: number;
   pdfY: number;
+  /** The viewport center can fall in the gap outside the nearest page. */
+  viewportCenterPdfY?: number;
   viewportX?: number;
   viewportY?: number;
   atTop?: boolean;
+  atBottom?: boolean;
 }
+
+export type PdfReadingMotion = boolean | "sync";
 
 export interface PdfReadingAnchorControl {
   read: () => PdfReadingAnchor | null;
-  align: (anchor: PdfReadingAnchor, animate?: boolean) => void;
+  readViewportRange: () => ScrollViewportRange<PdfReadingAnchor> | null;
+  align: (anchor: PdfReadingAnchor, motion?: PdfReadingMotion) => void;
+  releaseForScroll: () => void;
+  verticalOffset: (anchor: PdfReadingAnchor) => number | null;
   interpolate: (
     from: PdfReadingAnchor,
     to: PdfReadingAnchor,
@@ -26,6 +37,27 @@ export interface PdfReadingAnchorControl {
   highlight: (anchor: PdfReadingAnchor) => void;
   restore: () => void;
   preserving: () => boolean;
+}
+
+export function readPdfViewportRange(
+  container: HTMLElement,
+  sizes: PageSize[],
+) {
+  const size = sizes[0];
+  const firstPage = pdfPageElement(container, 1)?.getBoundingClientRect();
+  if (!size || !firstPage?.height || container.clientWidth <= 1) return null;
+  const unit = size.height / firstPage.height;
+  const start =
+    container.getBoundingClientRect().top +
+    container.clientHeight / 2 -
+    firstPage.top -
+    container.scrollTop;
+  return readScrollViewportRange(container, (top) => ({
+    page: 1,
+    pdfX: size.width / 2,
+    // Use the first page's origin for distances through the entire document.
+    pdfY: (start + top) * unit,
+  }));
 }
 
 export function readPdfReadingAnchor(
@@ -57,10 +89,15 @@ export function readPdfReadingAnchor(
     page,
     pdfX: (x / rect.width) * size.width,
     pdfY: (y / rect.height) * size.height,
+    viewportCenterPdfY: ((centerY - rect.top) / rect.height) * size.height,
     // In page gaps, preserve the nearest edge at its actual viewport position.
     viewportX: (rect.left + x - viewport.left) / container.clientWidth,
     viewportY: (rect.top + y - viewport.top) / container.clientHeight,
     atTop: container.scrollTop <= 1,
+    atBottom:
+      container.scrollTop > 1 &&
+      container.scrollHeight - container.clientHeight - container.scrollTop <=
+        1,
   };
 }
 
@@ -68,7 +105,7 @@ export function alignPdfReadingAnchor(
   container: HTMLElement,
   sizes: PageSize[],
   anchor: PdfReadingAnchor,
-  animate = false,
+  motion: PdfReadingMotion = false,
 ): DOMRect | null {
   // A collapsed pane still has laid-out pages. Position them before reopening
   // so its first visible frame already shows the intended reading location.
@@ -85,21 +122,29 @@ export function alignPdfReadingAnchor(
     (anchor.pdfX / size.width) * rect.width -
     viewport.left -
     container.clientWidth * (anchor.viewportX ?? 0.5);
+  const readingTop =
+    container.scrollTop +
+    rect.top +
+    (anchor.pdfY / size.height) * rect.height -
+    viewport.top -
+    container.clientHeight * (anchor.viewportY ?? 0.5);
   const top = anchor.atTop
     ? 0
-    : container.scrollTop +
-      rect.top +
-      (anchor.pdfY / size.height) * rect.height -
-      viewport.top -
-      container.clientHeight * (anchor.viewportY ?? 0.5);
-  if (animate) {
+    : anchor.atBottom
+      ? container.scrollHeight - container.clientHeight
+      : readingTop;
+  if (motion === "sync") {
+    // Keep the user's horizontal pan while following a vertical scroll.
+    followScroll(container, top);
+  } else if (motion) {
     scrollForNavigation(container, { top, left }, () =>
       highlightPdfPosition(container, sizes, anchor),
     );
   } else {
     cancelNavigationScroll(container);
-    container.scrollTop = top;
-    container.scrollLeft = left;
+    if (Math.abs(container.scrollTop - top) >= 0.5) container.scrollTop = top;
+    if (Math.abs(container.scrollLeft - left) >= 0.5)
+      container.scrollLeft = left;
   }
   return rect;
 }
@@ -183,21 +228,28 @@ export function findPdfPageAtY(
   return low;
 }
 
-export function createPdfAnchorInterpolator(sizes: PageSize[]) {
+export function createPdfAnchorGeometry(sizes: PageSize[]) {
   const starts = [0];
   for (const size of sizes)
     starts.push(starts[starts.length - 1] + size.height + PDF_PAGE_GAP);
-  return (
+  const verticalOffset = ({
+    page,
+    pdfY,
+    viewportCenterPdfY,
+  }: PdfReadingAnchor) =>
+    page > 0 && page <= sizes.length
+      ? starts[page - 1] + (viewportCenterPdfY ?? pdfY)
+      : null;
+  const interpolate = (
     from: PdfReadingAnchor,
     to: PdfReadingAnchor,
     fraction: number,
   ): PdfReadingAnchor => {
-    const start = starts[from.page - 1];
-    const end = starts[to.page - 1];
-    if (start === undefined || end === undefined || sizes.length === 0)
-      return from;
+    const start = verticalOffset(from);
+    const end = verticalOffset(to);
+    if (start == null || end == null) return from;
     const f = Math.max(0, Math.min(1, fraction));
-    const y = start + from.pdfY + (end + to.pdfY - start - from.pdfY) * f;
+    const y = start + (end - start) * f;
     let low = 0;
     let high = sizes.length;
     while (low + 1 < high) {
@@ -211,4 +263,5 @@ export function createPdfAnchorInterpolator(sizes: PageSize[]) {
       pdfY: y - starts[low],
     };
   };
+  return { verticalOffset, interpolate };
 }

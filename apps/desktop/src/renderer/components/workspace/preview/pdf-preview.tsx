@@ -13,8 +13,15 @@ import { exportPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { retainPdfDocument } from "@/lib/mupdf/pdf-doc-cache";
 import { pdfSelectionKey, pdfSelectionLabel } from "@/lib/chat-context";
 import { CoalescedScrollTask } from "@/lib/coalesced-scroll-task";
-import { createSourceLineIndex } from "@/lib/source-line-index";
-import { createCompiledPdfMap } from "./pdf-source-map";
+import {
+  cancelScrollFollowing,
+  type ScrollViewportRange,
+} from "@/lib/navigation-scroll";
+import {
+  createSourceLineIndex,
+  type LatexScrollTarget,
+} from "@/lib/source-line-index";
+import { createCompiledPdfMap, type PdfScrollViewport } from "./pdf-source-map";
 import { clampPdfScale, MIN_PDF_SCALE, MAX_PDF_SCALE } from "./pdf-zoom";
 import {
   captureCompileContext,
@@ -56,7 +63,7 @@ import { isReferencePanelWindow } from "@/lib/panel-window-runtime";
 import { Hint } from "@/components/ui/tooltip";
 import {
   WorkspacePanelHeader,
-  useWorkspacePanelMotion,
+  useWorkspacePanelAnimating,
 } from "../workspace-panel";
 import { CommentsPanel, CommentsSummaryButton } from "../editor/comments-panel";
 import { ProblemsMotion } from "../editor/problems-motion";
@@ -148,6 +155,7 @@ import {
 import type {
   PdfReadingAnchor,
   PdfReadingAnchorControl,
+  PdfReadingMotion,
 } from "./pdf-reading-anchor";
 import {
   DEFAULT_LATEX_PROJECT_OPTIONS,
@@ -215,7 +223,6 @@ export interface PdfLayoutTarget {
   from: number;
   to: number;
   width: number;
-  currentWidth: number;
 }
 
 export { synctexEdit as lookupPdfSource };
@@ -279,6 +286,7 @@ export type PdfPageNavigation = {
 export function PdfPreview({
   aiEnabled: requestedAiEnabled = false,
   editorVisible = false,
+  readEditorScrollViewport,
   layoutAnimating: columnLayoutAnimating = false,
   layoutTarget,
   standalonePdfData = null,
@@ -308,6 +316,7 @@ export function PdfPreview({
   reviewer?: ReviewerPdfControls;
   onRevealSource?: () => void;
   editorVisible?: boolean;
+  readEditorScrollViewport?: () => ScrollViewportRange | null;
   layoutAnimating?: boolean;
   layoutTarget?: PdfLayoutTarget;
   standalonePdfData?: PdfSource | null;
@@ -333,11 +342,11 @@ export function PdfPreview({
   scrollSyncEnabled?: boolean;
   scrollSyncPaused?: boolean;
   outlineTrackingEnabled?: boolean;
-  scrollSyncSourceTarget?: { id: number; position: number } | null;
-  onScrollSyncToEditor?: (position: number) => void;
+  scrollSyncSourceTarget?: LatexScrollTarget | null;
+  onScrollSyncToEditor?: (position: number, lineCoordinate?: number) => void;
 }) {
-  const panelMotion = useWorkspacePanelMotion();
-  const layoutAnimating = columnLayoutAnimating || !!panelMotion?.animating;
+  const panelAnimating = useWorkspacePanelAnimating();
+  const layoutAnimating = columnLayoutAnimating || panelAnimating;
   const sourceSyncDisabled = isolatedSnapshot || !!reviewer;
   const guided = reviewer?.guided ?? false;
   const scopedSelection = !!reviewer;
@@ -397,6 +406,14 @@ export function PdfPreview({
   }, [isEditingPage]);
   const localReadingAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
   const readingAnchorRef = panelReadingAnchorRef ?? localReadingAnchorRef;
+  const readSyncViewport = useCallback((): PdfScrollViewport | undefined => {
+    const source = readEditorScrollViewport?.();
+    if (!source) return;
+    const anchor = readingAnchorRef.current;
+    const pdf = anchor?.readViewportRange();
+    if (anchor && pdf)
+      return { source, pdf, verticalOffset: anchor.verticalOffset };
+  }, [readEditorScrollViewport, readingAnchorRef]);
   const linkedReadingAnchorRef = useRef<{
     source: { fileId: string; content: string; position: number };
     pdf: PdfReadingAnchor;
@@ -446,6 +463,8 @@ export function PdfPreview({
   const [actionsOpen, setActionsOpen] = useState(false);
   const [fitMode, setFitMode] = useState<FitMode>(DEFAULT_FIT_MODE);
   const fitViewportRef = useRef<HTMLDivElement | null>(null);
+  const layoutAnimatingRef = useRef(layoutAnimating);
+  layoutAnimatingRef.current = layoutAnimating;
   const viewportWidthInset = useRef(0);
   const [containerSize, setContainerSize] = useState<{
     width: number;
@@ -454,6 +473,7 @@ export function PdfPreview({
   const handleContainerResize = useCallback(
     (_width: number, _height: number, viewport: HTMLDivElement) => {
       fitViewportRef.current = viewport;
+      if (layoutAnimatingRef.current) return;
       const minimapInset =
         Number.parseFloat(
           getComputedStyle(viewport).getPropertyValue("--pdf-minimap-inset"),
@@ -467,21 +487,19 @@ export function PdfPreview({
         );
       const width = fitClientWidth(viewport) - minimapInset;
       const height = fitClientHeight(viewport);
-      const update = () =>
-        setContainerSize((previous) =>
-          previous?.width === width && previous.height === height
-            ? previous
-            : { width, height },
-        );
-      update();
+      setContainerSize((previous) =>
+        previous?.width === width && previous.height === height
+          ? previous
+          : { width, height },
+      );
     },
     [],
   );
-  // Read this frame's viewport before paint so PDF geometry shares the panel's clock.
+  // Flush the final viewport once, even if its last resize arrived during motion.
   useLayoutEffect(() => {
     const viewport = fitViewportRef.current;
-    if (viewport && panelMotion) handleContainerResize(0, 0, viewport);
-  }, [panelMotion, handleContainerResize]);
+    if (viewport && !layoutAnimating) handleContainerResize(0, 0, viewport);
+  }, [layoutAnimating, handleContainerResize]);
   const [firstPageSize, setFirstPageSize] = useState<{
     width: number;
     height: number;
@@ -1903,20 +1921,15 @@ export function PdfPreview({
     layoutTarget.to > 0.5;
   const closingPdf =
     columnLayoutAnimating && layoutTarget && layoutTarget.to <= 0.5;
-  const motionScale =
-    fitMode &&
-    containerSize &&
-    (openingPdf || containerSize.width > 1) &&
-    !closingPdf
+  const fitDuringLayout =
+    layoutAnimating && !openingPdf && !closingPdf ? fitMode : null;
+  const renderScale =
+    openingPdf && containerSize
       ? fittedScale(
-          columnLayoutAnimating && layoutTarget
-            ? (openingPdf ? layoutTarget.width : layoutTarget.currentWidth) -
-                viewportWidthInset.current
-            : containerSize.width,
+          layoutTarget.width - viewportWidthInset.current,
           containerSize.height,
         )
       : scale;
-  const renderScale = openingPdf ? motionScale : scale;
 
   // Panel motion changes only CSS geometry. Commit the sharp raster at the end.
   useLayoutEffect(() => {
@@ -2028,7 +2041,11 @@ export function PdfPreview({
   ]);
 
   const navigateSourcePositionToPdf = useCallback(
-    async (position: number, animate: boolean, expectedRequestId?: number) => {
+    async (
+      position: number,
+      motion: PdfReadingMotion,
+      expectedRequestId?: number,
+    ) => {
       if (
         sourceSyncDisabled ||
         !projectRoot ||
@@ -2051,7 +2068,7 @@ export function PdfPreview({
         linked.source.position === clampedPosition
       ) {
         ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
-        readingAnchorRef.current?.align(linked.pdf, animate);
+        readingAnchorRef.current?.align(linked.pdf, motion);
         return;
       }
       const pdf = await lookupSourceInPdf(
@@ -2083,7 +2100,7 @@ export function PdfPreview({
         revision: state.pdfRevision,
         sourceRequestId,
       };
-      readingAnchorRef.current?.align(pdf, animate);
+      readingAnchorRef.current?.align(pdf, motion);
     },
     [sourceSyncDisabled, projectRoot],
   );
@@ -2122,6 +2139,8 @@ export function PdfPreview({
   useEffect(() => {
     if (
       !scrollSyncEnabled ||
+      scrollSyncPaused ||
+      layoutAnimating ||
       isCompiling ||
       !Number.isFinite(ignorePdfScrollSyncUntilRef.current) ||
       !scrollSyncSourceTarget ||
@@ -2136,11 +2155,14 @@ export function PdfPreview({
     }
     scrollSyncRequestIdRef.current += 1;
     const position = scrollSyncSourceTarget.position;
+    const coordinate =
+      scrollSyncSourceTarget.lineCoordinate ?? sourceLines.coordinate(position);
     const mapped =
       compiledGeneration === contentGeneration && activeFile
         ? compiledMap?.index?.forward(
             activeFile.relativePath,
-            sourceLines.coordinate(position),
+            coordinate,
+            readSyncViewport(),
           )
         : null;
     const anchor = readingAnchorRef.current;
@@ -2149,7 +2171,11 @@ export function PdfPreview({
       // A valid compiled mapping owns this position through idle as well.
       // Switching to a native box origin after release causes a visible jump.
       sourceScrollSyncRequestIdRef.current += 1;
-      const pdf = anchor.interpolate(mapped.from, mapped.to, mapped.fraction);
+      const pdf = {
+        ...anchor.interpolate(mapped.from, mapped.to, mapped.fraction),
+        atTop: coordinate <= 1,
+        atBottom: coordinate >= sourceLines.endCoordinate,
+      };
       ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
       linkedReadingAnchorRef.current = {
         source: {
@@ -2161,7 +2187,7 @@ export function PdfPreview({
         revision: pdfRevision,
         sourceRequestId: scrollSyncSourceTarget.id,
       };
-      anchor.align(pdf);
+      anchor.align(pdf, "sync");
     } else
       sourceFallback.push({
         position,
@@ -2171,6 +2197,8 @@ export function PdfPreview({
     hasCurrentPdfData,
     sourceFallback,
     scrollSyncEnabled,
+    scrollSyncPaused,
+    layoutAnimating,
     scrollSyncSourceTarget,
     isCompiling,
     compiledGeneration,
@@ -2179,6 +2207,7 @@ export function PdfPreview({
     activeFile,
     sourceLines,
     pdfRevision,
+    readSyncViewport,
   ]);
 
   useEffect(
@@ -2192,7 +2221,12 @@ export function PdfPreview({
   useLayoutEffect(() => {
     // Ignore reflow-generated editor/PDF scroll events in both directions.
     ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
-  }, [layoutAnimating]);
+    if (layoutAnimating) {
+      sourceScrollSyncRequestIdRef.current += 1;
+      scrollSyncRequestIdRef.current += 1;
+      nativeScrollTask.clear();
+    }
+  }, [layoutAnimating, nativeScrollTask]);
 
   const inverseNavigationRef = useRef(navigateSynctexResultToSource);
   inverseNavigationRef.current = navigateSynctexResultToSource;
@@ -2210,7 +2244,7 @@ export function PdfPreview({
     if (request.kind === "source")
       return navigateSourcePositionToPdf(
         request.position,
-        false,
+        "sync",
         request.epoch,
       );
     const { position, epoch } = request;
@@ -2241,9 +2275,10 @@ export function PdfPreview({
   );
 
   const handlePdfScrollIntent = useCallback(() => {
+    if (fitViewportRef.current) cancelScrollFollowing(fitViewportRef.current);
     ignorePdfScrollSyncUntilRef.current = 0;
     sourceScrollSyncRequestIdRef.current += 1;
-    sourceFallback.clear();
+    if (syncDriverRef.current !== "pdf") sourceFallback.clear();
   }, [sourceFallback]);
 
   const handlePdfScrollPositionChange = useCallback(
@@ -2263,25 +2298,45 @@ export function PdfPreview({
         linked &&
         linked.revision === pdfRevision &&
         linked.pdf.page === position.page &&
-        Math.abs(linked.pdf.pdfX - position.pdfX) < 1 &&
-        Math.abs(linked.pdf.pdfY - position.pdfY) < 1
+        Boolean(linked.pdf.atTop) === Boolean(position.atTop) &&
+        Boolean(linked.pdf.atBottom) === Boolean(position.atBottom) &&
+        Math.abs(linked.pdf.pdfX - position.pdfX) < 0.1 &&
+        Math.abs(
+          (linked.pdf.viewportCenterPdfY ?? linked.pdf.pdfY) -
+            (position.viewportCenterPdfY ?? position.pdfY),
+        ) < 0.1
       )
         return;
       if (syncDriverRef.current !== "pdf") {
         syncDriverRef.current = "pdf";
         scrollSyncRequestIdRef.current += 1;
+        sourceFallback.clear();
       }
       sourceScrollSyncRequestIdRef.current += 1;
-      sourceFallback.clear();
+      const anchor = readingAnchorRef.current;
       const coordinate =
-        compiledGeneration === contentGeneration && activeFile
-          ? compiledMap?.index?.inverse(activeFile.relativePath, position)
+        compiledGeneration === contentGeneration && activeFile && anchor
+          ? compiledMap?.index?.inverse(
+              activeFile.relativePath,
+              position,
+              anchor.verticalOffset,
+              readSyncViewport(),
+            )
           : null;
       if (coordinate != null && activeFile) {
         pdfFallback.clear();
         scrollSyncRequestIdRef.current += 1;
-        const offset = sourceLines.offset(coordinate);
-        onScrollSyncToEditorRef.current?.(offset);
+        const atBottom = scrollSyncEnabled && position.atBottom;
+        const lineCoordinate =
+          scrollSyncEnabled && position.atTop
+            ? 1
+            : atBottom
+              ? sourceLines.endCoordinate
+              : coordinate;
+        const offset = atBottom
+          ? (activeFile.content?.length ?? 0)
+          : sourceLines.offset(lineCoordinate);
+        onScrollSyncToEditorRef.current?.(offset, lineCoordinate);
         linkedReadingAnchorRef.current = {
           source: {
             fileId: activeFile.id,
@@ -2310,10 +2365,13 @@ export function PdfPreview({
       compiledMap,
       sourceLines,
       pdfRevision,
+      readingAnchorRef,
+      readSyncViewport,
     ],
   );
 
   useLayoutEffect(() => {
+    if (fitViewportRef.current) cancelScrollFollowing(fitViewportRef.current);
     syncDriverRef.current = null;
     sourceScrollSyncRequestIdRef.current += 1;
     scrollSyncRequestIdRef.current += 1;
@@ -2953,8 +3011,13 @@ export function PdfPreview({
                   <PdfViewer
                     dataSource={dataSource}
                     scale={renderScale}
-                    displayScale={motionScale}
                     layoutAnimating={layoutAnimating}
+                    fitDuringLayout={isActive ? fitDuringLayout : null}
+                    minimumFitScale={
+                      isVersionPanel && fitDuringLayout === "fit-width"
+                        ? 0.05
+                        : undefined
+                    }
                     rootFileId={rootId}
                     isolatedSelection={isolatedSnapshot}
                     scopedSelection={scopedSelection}

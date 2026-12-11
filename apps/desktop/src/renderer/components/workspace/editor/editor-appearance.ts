@@ -627,11 +627,23 @@ export const editorLineExtensions = [
   highlightActiveLineGutter(),
 ];
 
-export const editorTextSurfaceExtensions = [
+const textSurfaceExtensions = [
   createEditorSurfaceExtensions(),
-  scrollPastEnd(),
   editorInteractionTheme,
   editorSelectionTheme,
+];
+
+export const editorTextSurfaceExtensions = [
+  ...textSurfaceExtensions,
+  scrollPastEnd(),
+];
+
+export const latexEditorTextSurfaceExtensions = [
+  ...textSurfaceExtensions,
+  EditorView.theme({
+    ".cm-scroller": { containerType: "size" },
+    ".cm-content": { paddingBottom: "max(0px, calc(50cqh - 0.5lh))" },
+  }),
 ];
 
 export const editorMinimapHostClass = "editor-with-minimap absolute inset-0";
