@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
-import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { PdfSnapshots } from "./pdf-snapshots";
+import { createHash } from "node:crypto";
 
 let root: string;
 let snapshots: PdfSnapshots;
@@ -23,6 +23,10 @@ describe("PDF disk snapshots", () => {
     await fs.writeFile(source, "%PDF-first version");
     const pdf = await snapshots.copy("window", source);
     await fs.writeFile(source, "%PDF-other version");
+    expect(await snapshots.fingerprint("window", pdf.id)).toBe(
+      createHash("sha1").update("%PDF-first version").digest("hex"),
+    );
+    await expect(snapshots.fingerprint("wrong", pdf.id)).rejects.toThrow();
     expect(pdf.fingerprint).toBe(
       createHash("sha1").update("%PDF-first version").digest("hex"),
     );

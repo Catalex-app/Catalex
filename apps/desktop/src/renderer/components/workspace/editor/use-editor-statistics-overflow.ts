@@ -7,6 +7,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
   const headerRef = useRef<HTMLDivElement>(null);
   const statisticsRef = useRef<HTMLDivElement>(null);
   const otherControlsRef = useRef<HTMLDivElement>(null);
+  const leadingRef = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   const [findInOverflow, setFindInOverflow] = useState(false);
   const [otherControlsVisible, setOtherControlsVisible] = useState(false);
@@ -17,6 +18,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
     const header = headerRef.current;
     const statistics = statisticsRef.current;
     const other = otherControlsRef.current;
+    const leading = leadingRef.current;
     if (!header || !statistics || !other) return;
     const typeLabel = header.querySelector<HTMLElement>(
       "[data-editor-type-label] > span",
@@ -28,7 +30,8 @@ export function useEditorStatisticsOverflow(showFind = false) {
       );
       const minimumFormattingWidth = formatting
         ? Number.parseFloat(getComputedStyle(formatting).minWidth)
-        : Math.min(120, typeLabel?.offsetWidth ?? 44);
+        : (header.querySelector<HTMLElement>("[data-header-command]")
+            ?.offsetWidth ?? Math.min(120, typeLabel?.offsetWidth ?? 44));
       const gestureWidth =
         header.querySelector<HTMLElement>("[data-panel-header-space]")
           ?.offsetWidth ?? 56;
@@ -38,6 +41,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
         minimumFormattingWidth +
         gestureWidth +
         other.offsetWidth +
+        (leading?.offsetWidth ?? 0) +
         (showFind ? documentBarFindControlWidth : 0) +
         41 +
         Number.parseFloat(style.paddingLeft) +
@@ -63,7 +67,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(measure);
     });
-    for (const element of [header, statistics, other, typeLabel])
+    for (const element of [header, statistics, other, typeLabel, leading])
       if (element) observer.observe(element);
     return () => {
       observer.disconnect();
@@ -75,6 +79,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
     headerRef,
     statisticsRef,
     otherControlsRef,
+    leadingRef,
     overflow,
     findInOverflow,
     otherControlsVisible,

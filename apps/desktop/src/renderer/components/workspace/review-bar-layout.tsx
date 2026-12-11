@@ -11,6 +11,13 @@ import {
 } from "./document-navigation-styles";
 import "./review-bar-layout.css";
 
+export const reviewActions = {
+  reject:
+    "flex h-7 items-center gap-1 rounded-md bg-[#ef4444] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#dc3e3e]",
+  accept:
+    "flex h-7 items-center gap-1 rounded-md bg-[#36ad5e] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#2f9852]",
+};
+
 interface ReviewBarLayoutProps extends ComponentPropsWithoutRef<"div"> {
   heading: ReactNode;
   navigation?: ReactNode;

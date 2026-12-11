@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_REVIEWER_PROMPTS,
+  resolvePromptCatalog,
+} from "../../prompt-library";
+import {
+  areLibraryPromptsExpanded,
   DEFAULT_PROMPT_LIBRARY,
   visiblePromptLibrary,
   normalizePromptLibrary,
@@ -16,6 +21,16 @@ const selection = {
 const file = { relativePath: "main.tex", content: "Hello world", type: "tex" };
 
 describe("prompt library", () => {
+  it("prefers the saved pin, then the manual choice, then the empty chat default", () => {
+    expect(areLibraryPromptsExpanded(true, true, false)).toBe(true);
+    expect(areLibraryPromptsExpanded(true, false, true)).toBe(true);
+    expect(areLibraryPromptsExpanded(false, false, false)).toBe(false);
+    expect(areLibraryPromptsExpanded(false, false)).toBe(true);
+    expect(areLibraryPromptsExpanded(true, false)).toBe(false);
+    expect(areLibraryPromptsExpanded(false, false, undefined, false)).toBe(
+      false,
+    );
+  });
   it("preserves icon choices and opt-out while accepting older prompts", () => {
     const { icon: _icon, ...older } = DEFAULT_PROMPT_LIBRARY[0];
     const custom = { ...older, id: "custom" };
@@ -390,5 +405,60 @@ describe("release prompt library", () => {
     ]);
     expect(saved).toEqual(before);
     expect(visiblePromptLibrary([])).toEqual(DEFAULT_PROMPT_LIBRARY);
+  });
+
+  it("keeps the Guided prompt order, stage membership, and saved preferences", () => {
+    const [explain, background, find, feedback, rewrite] =
+      DEFAULT_REVIEWER_PROMPTS;
+    expect(DEFAULT_REVIEWER_PROMPTS.map(({ id }) => id)).toEqual([
+      "reviewer.explain-passage",
+      "reviewer.background",
+      "reviewer.find-in-paper",
+      "reviewer.feedback",
+      "reviewer.rewrite",
+    ]);
+    const promptsFor = (stage: NonNullable<typeof feedback.stages>[number]) =>
+      DEFAULT_REVIEWER_PROMPTS.filter(({ stages }) =>
+        stages?.includes(stage),
+      ).map(({ title }) => title);
+    expect(feedback.description).toBe("Checks your text against the paper.");
+    expect(rewrite.description).toBe(
+      "Proposes wording that keeps your position and voice.",
+    );
+    expect(promptsFor("freeDiscussion")).toEqual([
+      "Explain passage",
+      "Background",
+      "Find in paper",
+    ]);
+    for (const prompt of [explain, background, find])
+      expect(prompt).toMatchObject({
+        action: "ask",
+        availability: "selection",
+      });
+    const checkAndRewrite = ["Check my draft", "Suggest wording"];
+    for (const stage of [
+      "summary",
+      "strongPoints",
+      "weakPoints",
+      "questions",
+      "feedback",
+      "otherComments",
+    ] as const)
+      expect(promptsFor(stage)).toEqual(checkAndRewrite);
+    for (const stage of ["assessment", "review"] as const)
+      expect(promptsFor(stage)).toEqual([]);
+    expect(
+      resolvePromptCatalog("reviewer", [
+        { id: "reviewer.retry", enabled: true },
+        { id: "reviewer.summary.check", enabled: false },
+        { id: rewrite.id, enabled: false },
+      ]),
+    ).toEqual([
+      { ...rewrite, enabled: false },
+      explain,
+      background,
+      find,
+      feedback,
+    ]);
   });
 });

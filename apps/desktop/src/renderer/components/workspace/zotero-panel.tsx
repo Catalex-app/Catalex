@@ -326,7 +326,7 @@ function CollectionRow({
             </p>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+        <div className="sidebar-action sidebar-zotero-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
           {isSynced ? (
             <>
               <Hint content="Sync">

@@ -51,7 +51,7 @@ export function ContextMenuHarness() {
       >
         Toggle theme
       </button>
-      <div className="rounded-md border p-4">
+      <div className="h-32 rounded-md border p-4">
         <MarkdownEditor value={text} onChange={setText} ariaLabel="Document" />
       </div>
       <label className="block">

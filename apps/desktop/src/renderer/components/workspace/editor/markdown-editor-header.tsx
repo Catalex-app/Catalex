@@ -1,5 +1,6 @@
 import { useAppActions } from "@/hooks/use-app-actions";
 import { useEditorStatisticsOverflow } from "./use-editor-statistics-overflow";
+import { MarkdownViewSwitch, type MarkdownView } from "./markdown-view-switch";
 import { WorkspacePanelHeader } from "../workspace-panel";
 import { Hint } from "@/components/ui/tooltip";
 import { memo, type ReactNode } from "react";
@@ -51,6 +52,8 @@ interface MarkdownEditorHeaderProps {
   selectedCharacters: number;
   wordCount: number;
   characterCount: number;
+  leadingContent?: ReactNode;
+  markdownView?: MarkdownView;
   trailingContent?: ReactNode;
   findAction?: () => void;
   findOpen?: boolean;
@@ -109,6 +112,8 @@ export function MarkdownEditorHeader({
   selectedCharacters,
   wordCount,
   characterCount,
+  leadingContent,
+  markdownView,
   trailingContent,
   findAction,
   findOpen,
@@ -125,6 +130,7 @@ export function MarkdownEditorHeader({
     findInOverflow,
     otherControlsVisible,
     setActionsOpen,
+    leadingRef,
   } = useEditorStatisticsOverflow(!!findAction && !findOpen);
   const words = `${selectedCharacters > 0 ? `${selectedWords.toLocaleString()}/` : ""}${wordCount.toLocaleString()}`;
   const characters = `${selectedCharacters > 0 ? `${selectedCharacters.toLocaleString()}/` : ""}${characterCount.toLocaleString()}`;
@@ -191,13 +197,18 @@ export function MarkdownEditorHeader({
       data-testid="markdown-editor-toolbar"
       className="@container/editor-header flex h-12 shrink-0 items-center gap-2 border-border border-b bg-background px-2"
     >
-      <FormattingControls
-        statisticsOverflow={overflow}
-        actionTarget={actionTarget}
-        actionsEnabled={actionsEnabled}
-        onInlineFormat={onInlineFormat}
-        onBlockFormat={onBlockFormat}
-      />
+      {markdownView && (
+        <MarkdownViewSwitch ref={leadingRef} view={markdownView} />
+      )}
+      {leadingContent ?? (
+        <FormattingControls
+          statisticsOverflow={overflow}
+          actionTarget={actionTarget}
+          actionsEnabled={actionsEnabled}
+          onInlineFormat={onInlineFormat}
+          onBlockFormat={onBlockFormat}
+        />
+      )}
     </WorkspacePanelHeader>
   );
 }

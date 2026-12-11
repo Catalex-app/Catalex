@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "stages": [
+    {
+      "id": "freeDiscussion",
+      "label": "Free Discussion",
+      "reviewHeading": "Free Discussion",
+      "kind": "discussion",
+      "placeholder": "",
+      "optional": true,
+      "instructions": "Answer the reviewer's questions using the files under review, attached passages, and this conversation. Cite the paper where relevant. Do not suggest wording for the review. If asked to summarize the paper, judge its strengths, weaknesses, quality or significance, write review text, or suggest questions for the authors, decline in one sentence and say that conference rules reserve these for the reviewer; offer to explain or locate a specific passage instead.",
+      "prompts": [
+        {
+          "id": "reviewer.explain-passage",
+          "title": "Explain passage",
+          "description": "Explains the selected passage without judging it.",
+          "prompt": "Explain what the attached passage says in plain terms. Define the terms and notation it uses. Do not evaluate it.",
+          "action": "ask",
+          "availability": "selection",
+          "icon": "lightbulb"
+        },
+        {
+          "id": "reviewer.background",
+          "title": "Background",
+          "description": "Explains concepts needed to follow the selected passage.",
+          "prompt": "Explain the background concepts I need to follow the attached passage. Say clearly which parts come from general knowledge and not from the paper.",
+          "action": "ask",
+          "availability": "selection",
+          "icon": "book-open"
+        },
+        {
+          "id": "reviewer.find-in-paper",
+          "title": "Find in paper",
+          "description": "Shows where else the paper covers the selected passage.",
+          "prompt": "Show where else the paper addresses what the attached passage is about. Quote the lines and give page numbers. Do not say whether they agree.",
+          "action": "ask",
+          "availability": "selection",
+          "icon": "search"
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "label": "Summary",
+      "reviewHeading": "Summary",
+      "kind": "single",
+      "placeholder": "Summarize the paper in your own words.",
+      "optional": false,
+      "instructions": "Read the stage text in summary.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Change only this stage's file unless the reviewer asks about another stage. Summary stage. The summary should state what the paper claims and does, without judging its quality. Check it for contributions the reviewer left out, claims the paper does not actually make, and results described more strongly or more broadly than the paper reports.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Check my draft against the paper and explain any issues.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "strongPoints",
+      "label": "Strong Points",
+      "reviewHeading": "Strong Points",
+      "kind": "single",
+      "placeholder": "What does this paper do well? One point per line or paragraph.",
+      "optional": false,
+      "instructions": "Read the stage text in strong-points.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Change only this stage's file unless the reviewer asks about another stage. Strong Points stage. Test whether each strength is really supported: does the paper show it, under what conditions, and does the paper contain a caveat or limitation the reviewer should acknowledge?",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Check my draft against the paper and explain any issues.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "weakPoints",
+      "label": "Weak Points",
+      "reviewHeading": "Weak Points",
+      "kind": "single",
+      "placeholder": "What should be improved or clarified? One point per line or paragraph.",
+      "optional": false,
+      "instructions": "Read the stage text in weak-points.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Change only this stage's file unless the reviewer asks about another stage. Weak Points stage. Test whether each weakness is factually right and whether it matters: does the paper already address it somewhere, is the criticism aimed at something the paper does not claim, and what is its consequence for the conclusions?",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Check my draft against the paper and explain any issues.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "questions",
+      "label": "Questions",
+      "reviewHeading": "Questions for Authors",
+      "kind": "single",
+      "placeholder": "What would you ask the authors? One question per line or paragraph.",
+      "optional": false,
+      "instructions": "Read the stage text in questions.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Change only this stage's file unless the reviewer asks about another stage. Questions stage. For each question, check whether the paper already answers it; if it does, say where and cite it. If the paper does not answer a reasonable question, say briefly that the paper leaves it open. Flag a factual misunderstanding behind a question with evidence; never fabricate an answer. Flag unclear wording and explain what needs clarification.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Check my draft against the paper and explain any issues.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "feedback",
+      "label": "Feedback",
+      "reviewHeading": "Additional Feedback",
+      "kind": "single",
+      "placeholder": "Add any further feedback for the authors.",
+      "optional": false,
+      "instructions": "Read the stage text in feedback.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Change only this stage's file unless the reviewer asks about another stage. Feedback stage. Check that the feedback is clear, specific enough for the authors to act on, consistent with the points already made, and constructive in tone.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Check my draft against the paper and explain any issues.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "otherComments",
+      "label": "Other (Optional)",
+      "reviewHeading": "Other Comments",
+      "kind": "single",
+      "placeholder": "Add anything else your review form asks for.",
+      "optional": true,
+      "instructions": "Read the stage text in other-comments.md in the working folder, change it only when the reviewer asks for wording, and never write the review for them. Change only this stage's file unless the reviewer asks about another stage. Other Comments stage. Free writing for anything the review form asks for that the other stages do not cover. Check that it is clear and consistent with the points already made.",
+      "prompts": [
+        {
+          "id": "reviewer.feedback",
+          "prompt": "Check my draft against the paper and explain any issues.",
+          "action": "feedback",
+          "icon": "message-circle"
+        },
+        {
+          "id": "reviewer.rewrite",
+          "prompt": "Suggest improved wording for this point. Keep my position and my voice.",
+          "action": "rewrite",
+          "icon": "pencil"
+        }
+      ]
+    },
+    {
+      "id": "assessment",
+      "label": "Assessment",
+      "reviewHeading": "Assessment",
+      "kind": "assessment",
+      "placeholder": "Enter your assessment and confidence.",
+      "description": "Your scores and overall recommendation.",
+      "optional": false,
+      "instructions": "",
+      "prompts": []
+    }
+  ]
+}

@@ -2,18 +2,21 @@ import type { ReactNode } from "react";
 import { CheckIcon, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** Shared action rows for workspace dialogs, including Git commit. */
+/** Shared choice rows for dialogs, including Git commit and the project role. */
 export function ActionSelector<T extends string>({
   value,
   onChange,
   options,
   disabled = false,
+  label = "Action",
 }: {
   value: T;
   onChange: (value: T) => void;
   options: {
     value: T;
     label: string;
+    /** A few words after the label saying what the choice is for. */
+    description?: string;
     icon: LucideIcon;
     destructive?: boolean;
     disabled?: boolean;
@@ -21,11 +24,14 @@ export function ActionSelector<T extends string>({
     accessoryPosition?: "inline" | "below";
   }[];
   disabled?: boolean;
+  /** Accessible name of the group. */
+  label?: string;
 }) {
+  const aligned = options.some((option) => option.description);
   return (
     <div
       role="group"
-      aria-label="Action"
+      aria-label={label}
       className="overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted"
     >
       {options.map((option, index) => (
@@ -55,7 +61,31 @@ export function ActionSelector<T extends string>({
                   !option.destructive && "text-muted-foreground",
                 )}
               />
-              <span>{option.label}</span>
+              {aligned ? (
+                // Label and description sit on one text baseline. Every label
+                // shares one cell, so the descriptions line up.
+                <span className="inline-flex items-baseline gap-2">
+                  <span className="inline-grid">
+                    {options.map((other) => (
+                      <span
+                        key={other.value}
+                        aria-hidden={other !== option || undefined}
+                        className={cn(
+                          "col-start-1 row-start-1",
+                          other !== option && "invisible",
+                        )}
+                      >
+                        {other.label}
+                      </span>
+                    ))}
+                  </span>
+                  <span className="text-muted-foreground text-xs">
+                    {option.description}
+                  </span>
+                </span>
+              ) : (
+                <span>{option.label}</span>
+              )}
             </span>
             {value === option.value &&
             (!option.accessory || option.accessoryPosition === "below") ? (

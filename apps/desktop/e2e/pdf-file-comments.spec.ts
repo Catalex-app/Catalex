@@ -1,4 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 
 async function openStandalonePdf(page: Page) {
   await page.goto("/?debug=comment-workspace&pdf");
@@ -34,7 +35,7 @@ async function openStandalonePdf(page: Page) {
 }
 
 async function selectPdfText(
-  page: Page,
+  page: Page | Locator,
   passage: string,
   selectedText?: string,
 ) {
@@ -65,6 +66,440 @@ async function addComment(page: Page, text: string) {
   await selectPdfText(page, "Your abstract here.");
   return saveSelectedPdfComment(page, text);
 }
+
+for (const theme of ["modern", "classic"]) {
+  for (const appearance of ["light", "dark"]) {
+    test(`Reviewer PDF highlights and notes share the palette in ${theme} ${appearance}`, async ({
+      page,
+    }) => {
+      test.setTimeout(60_000);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.addInitScript(
+        ({ theme, appearance }) => {
+          localStorage.setItem("theme", appearance);
+          localStorage.setItem("catalex-comment-demo-theme", appearance);
+          localStorage.setItem(
+            "catalex-settings",
+            JSON.stringify({
+              state: { modeThemes: { duet: theme, artisan: theme } },
+              version: 0,
+            }),
+          );
+        },
+        { theme, appearance },
+      );
+      const capture = async (state: string) => {
+        if (!process.env.CATALEX_REVIEWER_COMMENT_SCREENSHOTS) return;
+        await page.screenshot({
+          path: fileURLToPath(
+            new URL(
+              `../../../output/playwright/486/${theme}-${appearance}-${state}.png`,
+              import.meta.url,
+            ),
+          ),
+          animations: "disabled",
+        });
+      };
+
+      await page.goto("/?debug=reviewer-workspace&unlocatedSource");
+      await page.getByRole("combobox", { name: "Viewed file" }).click();
+      await page.getByRole("option", { name: "Configure files" }).click();
+      const files = page.getByRole("dialog", { name: "Files to Review" });
+      await files.getByRole("combobox", { name: "Add file" }).click();
+      await page.getByRole("option", { name: "supplement.pdf" }).click();
+      await files.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(files).toBeHidden();
+      const html = page.locator("html");
+      await expect(html).toHaveAttribute("data-ui-theme", theme);
+      await expect(html).toHaveClass(new RegExp(appearance));
+      const passage = "Your abstract here.";
+      await selectPdfText(page, passage, passage);
+      const toolbar = page.locator("[data-selection-toolbar]");
+      const action = (name: string) =>
+        toolbar.getByRole("button", { name, exact: true });
+      const swatch = (color: string) => action(`Set color to ${color}`);
+      const choose = async (color: string) => {
+        await toolbar.hover();
+        await swatch(color).press("Space");
+        await expect(swatch(color)).toHaveAttribute("aria-pressed", "true");
+      };
+      const card = page.getByRole("dialog", {
+        name: "PDF comment",
+        exact: true,
+      });
+      const input = card.getByRole("textbox", { name: "Comment text" });
+      const highlight = page.getByRole("button", {
+        name: /^Show highlight H-/,
+      });
+
+      await choose("Yellow");
+      // The selection is already a live badge in the chat beside the paper.
+      await expect(action("Send to chat")).toHaveCount(0);
+      for (const color of [
+        "Yellow",
+        "Orange",
+        "Green",
+        "Blue",
+        "Pink",
+        "Graphite",
+      ])
+        await expect(swatch(color)).toBeVisible();
+      await page.mouse.move(5, 5);
+      await capture("reviewer-selection-toolbar");
+      await action("Highlight").press("Enter");
+      await expect(highlight).toBeVisible();
+      await expect(toolbar).toBeHidden();
+      await expect(card).toHaveCount(0);
+      await expect(highlight).toHaveClass(/border-amber-500\/70/);
+      await capture("reviewer-note-less-highlight");
+
+      await page
+        .getByRole("button", { name: "Show comments: 1 human, 0 agent" })
+        .click();
+      const bar = page.locator("[data-comments-panel]");
+      await expect(
+        bar.getByRole("button", { name: "Go to comment H-1" }),
+      ).toContainText("Highlight");
+      await capture("reviewer-comments-bar");
+      await bar.getByRole("button", { name: "Go to comment H-1" }).click();
+      await choose("Green");
+      await expect(highlight).toHaveCSS("--highlight-stroke", "#32aa7a");
+      await action("Add comment").click();
+      await input.fill("Check the validation split.");
+      await card.getByRole("button", { name: "Save comment" }).click();
+      await expect(card).toContainText("Check the validation split.");
+      await expect(
+        page.getByRole("button", {
+          name: "Show human comment: Check the validation split.",
+        }),
+      ).toHaveCSS("--highlight-stroke", "#32aa7a");
+
+      if (theme === "modern" && appearance === "light") {
+        await page.evaluate(async () => {
+          const storePath = "/src/renderer/stores/settings-store.ts";
+          const { useSettingsStore } = await import(storePath);
+          useSettingsStore.getState().setShowPdfComments(false);
+        });
+        const sidebar = page.getByRole("complementary", {
+          name: "Review sidebar",
+        });
+        await sidebar
+          .getByRole("button", { name: "Comments", exact: true })
+          .click();
+        const toggle = sidebar.getByRole("switch", { name: "Enable comments" });
+        const note = page.getByRole("button", {
+          name: "Show human comment: Check the validation split.",
+        });
+        await expect(note).toBeVisible();
+        await toggle.click();
+        await expect(note).toHaveCount(0);
+        await toggle.click();
+        await expect(note).toBeVisible();
+        await sidebar
+          .getByRole("button", { name: "Manage", exact: true })
+          .click();
+        const manager = page.getByRole("dialog", { name: "Manage comments" });
+        await manager
+          .getByRole("button", { name: "Expand comments in paper.pdf" })
+          .click();
+        await expect(
+          manager.getByText("Check the validation split."),
+        ).toBeVisible();
+        await manager
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+      }
+
+      await page.getByRole("tab", { name: "Artisan", exact: true }).click();
+      await page.locator('[data-sidebar-file-id="notes.md"]').click();
+      const writing = page.locator('[data-reviewer-workspace="writing"]');
+      await expect(writing.locator(".cm-content")).toContainText(
+        "Supporting notes",
+      );
+      await page.locator('[data-sidebar-file-id="supplement.pdf"]').click();
+      await expect(card).toHaveCount(0);
+      await selectPdfText(page, passage, passage);
+      await expect(action("Send to chat")).toHaveCount(0);
+      await choose("Pink");
+      await action("Highlight").press("Enter");
+      await highlight.focus();
+      await highlight.press("Enter");
+      await action("Remove highlight").click();
+      await action("Confirm delete highlight").click();
+      await expect(highlight).toHaveCount(0);
+
+      await selectPdfText(page, passage, passage);
+      await choose("Blue");
+      await action("Comment").press("Enter");
+      await input.fill("Check this result against the supplement.");
+      await card.getByRole("button", { name: "Save comment" }).click();
+      await expect(card).toContainText(
+        "Check this result against the supplement.",
+      );
+      await expect(writing.locator(".cm-content")).toContainText(
+        "Supporting notes",
+      );
+      await expect(card.locator(".cm-inlineCommentCard")).toHaveCSS(
+        "background-color",
+        "rgb(45, 112, 170)",
+      );
+      await page.mouse.move(5, 5);
+      await capture("reviewer-coloured-note");
+      const note = page.getByRole("button", {
+        name: "Show human comment: Check this result against the supplement.",
+      });
+      await note.focus();
+      await note.press("Enter");
+      const end = page.getByRole("button", { name: "Resize comment end" });
+      await expect(end).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Resize comment start" }),
+      ).toBeVisible();
+      await capture("reviewer-note-resize");
+      const handle = (await end.boundingBox())!;
+      const destination = await page
+        .locator(".mupdf-text-layer text")
+        .filter({ hasText: passage })
+        .first()
+        .evaluate((text) => {
+          const svg = text as SVGTextElement;
+          const glyph = svg.getExtentOfChar(
+            svg.textContent!.indexOf("Your") + 10,
+          );
+          const point = new DOMPoint(
+            glyph.x + glyph.width / 2,
+            glyph.y + glyph.height / 2,
+          ).matrixTransform(svg.getScreenCTM()!);
+          return { x: point.x, y: point.y };
+        });
+      await page.mouse.move(
+        handle.x + handle.width / 2,
+        handle.y + handle.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(destination.x, destination.y, { steps: 8 });
+      await page.mouse.up();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const saved = JSON.parse(
+              localStorage.getItem(
+                "catalex-harness-comments:/tmp/reviewer-workspace-harness",
+              ) ?? "{}",
+            );
+            return saved["supplement.pdf"]?.[0]?.pdf.text.length;
+          }),
+        )
+        .toBeLessThan(passage.length);
+      await note.focus();
+      await note.press("Enter");
+      await choose("Yellow");
+      await expect(card.locator(".cm-inlineCommentCard")).toHaveCSS(
+        "background-color",
+        "rgb(234, 179, 8)",
+      );
+
+      await page.getByRole("tab", { name: "Duet", exact: true }).click();
+      await page
+        .getByRole("textbox", { name: "Review point", exact: true })
+        .fill("The paper presents and evaluates a document analysis method.");
+      await page
+        .getByRole("button", { name: "Check my draft", exact: true })
+        .click();
+      const messages = page.locator("[data-chat-messages]");
+      const source = messages.getByRole("button", {
+        name: "Show reference 1",
+        exact: true,
+      });
+      const viewed = page.getByRole("combobox", { name: "Viewed file" });
+      const temporary = page.locator("[data-pdf-reference-highlight]");
+      const commentCount = () =>
+        page.evaluate(() => {
+          const saved = JSON.parse(
+            localStorage.getItem(
+              "catalex-harness-comments:/tmp/reviewer-workspace-harness",
+            ) ?? "{}",
+          ) as Record<string, unknown[]>;
+          return Object.values(saved).flat().length;
+        });
+      const savedCount = await commentCount();
+      await source.click();
+      await expect(viewed).toContainText("paper.pdf");
+      await expect(temporary).toBeInViewport();
+      expect(await commentCount()).toBe(savedCount);
+      await expect(card).toHaveCount(0);
+      await page.mouse.move(5, 5);
+      await capture("reviewer-assistant-source");
+
+      await viewed.click();
+      await page.getByRole("option", { name: /supplement\.pdf/ }).click();
+      await expect(temporary).toHaveCount(0);
+      const unlocated = messages.getByRole("button", {
+        name: "Show reference 2",
+        exact: true,
+      });
+      await expect(unlocated).toBeVisible();
+      await unlocated.click();
+      await expect(viewed).toContainText("paper.pdf");
+      await expect(
+        page.locator('[data-page-number="1"]').first(),
+      ).toBeInViewport();
+      const toast = page.locator("[data-sonner-toast]").filter({
+        hasText: "Could not find this passage on page 1.",
+      });
+      await expect(toast).toBeVisible();
+      await expect(temporary).toHaveCount(0);
+      expect(await commentCount()).toBe(savedCount);
+
+      if (theme === "modern" && appearance === "light") {
+        await expect(toast).toHaveCSS("opacity", "1");
+        await page
+          .getByRole("complementary", { name: "Review sidebar" })
+          .getByRole("button", { name: "Manage", exact: true })
+          .click();
+        await expect(
+          page.getByRole("dialog", { name: "Manage comments" }),
+        ).toBeVisible();
+        await expect(toast).toHaveCSS("opacity", "1");
+      }
+    });
+  }
+}
+
+test("Reviewer keeps both PDFs live and scopes selections and comments to each file", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace");
+  const read = page.locator('[data-panel-id="reviewer-file"]');
+  const write = page.locator('[data-panel-id="reviewer-editor"]');
+  const passage = "Your abstract here.";
+  const layer = (pane: Locator) =>
+    pane.locator(".mupdf-text-layer text").filter({ hasText: passage }).first();
+  await expect(layer(read)).toBeVisible();
+  const original = await page.evaluate(async () => {
+    const docPath = "/src/renderer/stores/document-store.ts";
+    const cachePath = "/src/renderer/lib/mupdf/pdf-doc-cache.ts";
+    const { useDocumentStore } = await import(docPath);
+    const { getCachedDocument } = await import(cachePath);
+    const state = useDocumentStore.getState();
+    const paper = state.files.find((file: any) => file.id === "paper.pdf");
+    const bytes = new Uint8Array(
+      await (await fetch("/examples/paper-standard/main.pdf")).arrayBuffer(),
+    );
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke.bind(host);
+    const pdfs = Array.from(
+      { length: 7 },
+      (_, index) => `working-${index + 1}.pdf`,
+    );
+    host.invoke = (command: string, args: any, ...rest: any[]) => {
+      const index = pdfs.indexOf(args?.path?.split("/").at(-1));
+      if (command === "plugin:fs|read_file" && index !== -1) {
+        const distinct = new Uint8Array(bytes.length + index + 1);
+        distinct.set(bytes);
+        distinct.fill(32, bytes.length);
+        return Promise.resolve(distinct);
+      }
+      return invoke(command, args, ...rest);
+    };
+    const files = pdfs.map((name) => ({
+      ...paper,
+      id: name,
+      name,
+      relativePath: name,
+      absolutePath: `${state.projectRoot}/${name}`,
+    }));
+    const image = {
+      ...files[0],
+      id: "figure.svg",
+      name: "figure.svg",
+      relativePath: "figure.svg",
+      type: "image",
+      dataUrl:
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='40'%3E%3Crect width='60' height='40' fill='navy'/%3E%3C/svg%3E",
+    };
+    useDocumentStore.setState({ files: [...state.files, ...files, image] });
+    const inspect = {
+      paperId: () => getCachedDocument(bytes)?.docId,
+      rightId: (index: number) => {
+        const data = new Uint8Array(bytes.length + index);
+        data.set(bytes);
+        data.fill(32, bytes.length);
+        return getCachedDocument(data)?.docId;
+      },
+    };
+    (window as any).dualPdf = inspect;
+    return inspect.paperId();
+  });
+  expect(original).toBeDefined();
+  await page.getByRole("tab", { name: "Artisan", exact: true }).click();
+  const switcher = page.getByRole("combobox", { name: "Writing file" });
+  const open = async (name: string) => {
+    await switcher.click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  await open("figure.svg");
+  const image = write.getByRole("img", { name: "figure.svg" });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate((element) => (element as HTMLImageElement).naturalWidth),
+    )
+    .toBe(60);
+  for (let index = 1; index <= 7; index++) {
+    await open(`working-${index}.pdf`);
+    await expect(layer(write)).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (index) => !!(window as any).dualPdf.rightId(index),
+          index,
+        ),
+      )
+      .toBe(true);
+  }
+  expect(await page.evaluate(() => (window as any).dualPdf.paperId())).toBe(
+    original,
+  );
+  await expect(layer(read)).toBeVisible();
+  await expect(layer(write)).toBeVisible();
+
+  const selection = () =>
+    page.evaluate(async () => {
+      const path = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(path);
+      const state = useDocumentStore.getState();
+      return {
+        pdf: state.pdfSelectionContext?.pdf?.documentPath,
+        comment: state.commentSelectionContext?.filePath,
+      };
+    });
+  for (const [pane, other, path, note] of [
+    [read, write, "paper.pdf", "Left note"],
+    [write, read, "working-7.pdf", "Right note"],
+  ] as const) {
+    await selectPdfText(pane, passage);
+    await expect.poll(async () => (await selection()).pdf).toBe(path);
+    await saveSelectedPdfComment(page, note);
+    await expect(
+      pane.getByTestId("pdf-scroll-container").getByText(note, { exact: true }),
+    ).toBeVisible();
+    await expect(other.getByText(note, { exact: true })).toHaveCount(0);
+    const highlight = pane.locator("[data-pdf-comment-highlight]").first();
+    await highlight.evaluate((element) => (element as HTMLElement).click());
+    await expect.poll(async () => (await selection()).comment).toBeUndefined();
+    await expect(
+      page
+        .getByRole("dialog", { name: "PDF comment", exact: true })
+        .getByRole("button", { name: /attach/i }),
+    ).toHaveCount(0);
+  }
+  await selectPdfText(read, passage);
+  await expect.poll(async () => (await selection()).pdf).toBe("paper.pdf");
+  await expect.poll(async () => (await selection()).comment).toBeUndefined();
+});
 
 test("a standalone PDF highlight can be resized and retains color when its note is removed", async ({
   page,

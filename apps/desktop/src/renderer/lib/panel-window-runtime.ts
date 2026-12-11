@@ -4,8 +4,29 @@ import type { PdfSource } from "./mupdf/pdf-source";
 import type { WorkspaceMode } from "./ui-theme";
 
 export type PanelWindowKind = "editor" | "preview" | "chat";
+export type ReviewerPanelKind = "reviewer-paper" | "reviewer-review";
+
+export interface ReviewerPanelSnapshot {
+  flush: () => Promise<void>;
+  commentDrafts: Pick<
+    typeof import("@/components/workspace/editor/comment-draft-history"),
+    "getCommentDraft" | "setCommentDraft"
+  >;
+  paper: {
+    source: PdfSource;
+    filePath: string;
+    controls: import("@/components/workspace/preview/pdf-preview").ReviewerPdfControls;
+    navigation?: import("@/components/workspace/preview/pdf-preview").PdfPageNavigation;
+  } | null;
+  workflow: import("@/hooks/use-reviewer-workflow").ReviewerWorkflowController;
+}
+
 export interface PanelWindowSession {
-  kind: PanelWindowKind;
+  kind: PanelWindowKind | ReviewerPanelKind;
+  reviewer?: Pick<
+    StoreApi<ReviewerPanelSnapshot | null>,
+    "getState" | "subscribe"
+  >;
   mode: WorkspaceMode;
   fileId: string;
   chatId?: string;

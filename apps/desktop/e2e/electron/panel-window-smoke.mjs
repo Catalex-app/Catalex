@@ -134,7 +134,13 @@ try {
       ),
     true,
   );
-  const chatTitleSpace = main.locator("[data-chat-panel-title]");
+  const chatTitleSpace = main
+    .locator("[data-workspace-panel-header]")
+    .filter({ has: main.locator("[data-chat-panel-title]") })
+    .locator("[data-panel-header-space]");
+  await expect(
+    main.getByRole("button", { name: "More Chat view actions", exact: true }),
+  ).toBeEnabled();
   await chatTitleSpace.dblclick();
   await expect(
     main.getByRole("dialog", { name: "Chat expanded", exact: true }),

@@ -105,10 +105,12 @@ function EditorAppIcon({
 
 interface ExternalAppSelectorProps {
   size?: "regular" | "compact";
+  filePath?: string;
 }
 
 export function ExternalAppSelector({
   size = "compact",
+  filePath,
 }: ExternalAppSelectorProps) {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const [editors, setEditors] = useState<EditorInfo[]>([]);
@@ -162,9 +164,10 @@ export function ExternalAppSelector({
       invoke("open_in_editor", {
         editorId,
         projectPath: projectRoot,
+        ...(filePath === undefined ? {} : { filePath }),
       }).catch((err) => console.error("open_in_editor failed:", err));
     },
-    [projectRoot],
+    [filePath, projectRoot],
   );
 
   const preferredEditor =

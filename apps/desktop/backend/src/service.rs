@@ -85,6 +85,15 @@ async fn dispatch(
     } else { None };
     let mut outcome = match command {
         "__ping" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
+        "__relocate_project" => tokio::task::block_in_place(|| {
+            result(crate::project_storage::relocate_project(
+                &service,
+                &argument::<String>(&args, "from")?,
+                &argument::<String>(&args, "to")?,
+                argument(&args, "role")?,
+                argument(&args, "force")?,
+            ))
+        }),
         "__close_window" => {
             service.close_window(window.label()).await;
             Ok(Value::Null)
@@ -112,6 +121,7 @@ async fn dispatch(
         }
         "agent_app_instructions" => result(agent_prompt::app_instructions(
             &argument::<String>(&args, "provider")?,
+            args.get("role").and_then(|role| role.as_str()),
         )),
         "list_claude_models" => result(claude::list_claude_models(window).await),
         "read_claude_subscription_usage" => {
@@ -388,10 +398,11 @@ async fn dispatch(
             ))
         }),
         "list_agent_workspaces" => tokio::task::block_in_place(|| {
-            result(agent_workspace::list_agent_workspaces(
-                service.clone(),
-                argument(&args, "projectRoot")?,
-            ))
+            let project_root: String = argument(&args, "projectRoot")?;
+            if service.bound_round_id().is_some() && !std::path::Path::new(&project_root).is_dir() {
+                return Ok(json!([]));
+            }
+            result(agent_workspace::list_agent_workspaces(service.clone(), project_root))
         }),
         "zotero_start_oauth" => result(zotero::zotero_start_oauth(&service.zotero).await),
         "zotero_complete_oauth" => result(zotero::zotero_complete_oauth(&service.zotero).await),
@@ -426,6 +437,7 @@ async fn dispatch(
                 argument(&args, "messages")?,
                 argument(&args, "pendingQuestion")?,
                 argument(&args, "lastActivityAt")?,
+                argument(&args, "reviewStage")?,
             )
             .await,
         ),
@@ -514,6 +526,13 @@ async fn dispatch(
                 argument(&args, "id")?,
                 argument(&args, "username")?,
                 argument(&args, "token")?,
+            ))
+        }),
+        "git_clone" => git_task(&window, || {
+            result(history::git_clone(
+                argument(&args, "repository")?,
+                argument(&args, "localName")?,
+                argument(&args, "localPath")?,
             ))
         }),
         "git_overleaf_token_detect" => {
@@ -877,6 +896,14 @@ async fn dispatch(
                 "projectRoot",
             )?))
         }),
+        "git_panel_conflict_file_bytes" => tokio::task::block_in_place(|| {
+            result(git_conflicts::git_panel_conflict_file_bytes(
+                argument(&args, "projectRoot")?,
+                argument(&args, "filePath")?,
+                argument(&args, "choice")?,
+                argument(&args, "expectedVersion")?,
+            ))
+        }),
         "git_panel_resolve_conflict_side" => tokio::task::block_in_place(|| {
             result(git_conflicts::git_panel_resolve_conflict_side(
                 argument(&args, "projectRoot")?,
@@ -961,6 +988,51 @@ async fn dispatch(
         "list_agent_questions" => {
             tokio::task::block_in_place(|| value(agent_questions::list_agent_questions(window)))
         }
+        "project_session_storage" => tokio::task::block_in_place(|| {
+            result(project_storage::project_session_storage(&service, &argument::<String>(&args, "projectRoot")?)
+                .map(|(id, sessions)| json!({"projectId": id, "sessionsDir": sessions})))
+        }),
+        "reviewer_agent_sync_papers" => tokio::task::block_in_place(|| {
+            let source: std::path::PathBuf = argument(&args, "projectRoot")?;
+            let papers: Vec<reviewer_agent::PaperFile> = argument(&args, "paperFiles")?;
+            result(reviewer_agent::sync_project_papers(&service, &source, &papers))
+        }),
+        "reviewer_workflow_load" => tokio::task::block_in_place(|| {
+            result(reviewer_workflow::load(&service).and_then(|workflow| {
+                workflow.view(service.reviewer_round_dir().ok_or("Missing review storage")?)
+            }))
+        }),
+        "reviewer_rounds" => tokio::task::block_in_place(|| {
+            result(reviewer_project::review_rounds(
+                &service,
+                argument(&args, "projectRoot")?,
+                argument(&args, "action")?,
+            ))
+        }),
+        "reviewer_workflow_update" => tokio::task::block_in_place(|| {
+            result(reviewer_workflow::update(
+                &service,
+                argument(&args, "expectedRevision")?,
+                argument(&args, "action")?,
+            ).and_then(|workflow| {
+                workflow.view(service.reviewer_round_dir().ok_or("Missing review storage")?)
+            }))
+        }),
+        "open_reviewer_project" => tokio::task::block_in_place(|| {
+            result(reviewer_project::open_reviewer_project(
+                service.clone(),
+                argument(&args, "projectRoot")?,
+            ))
+        }),
+        "set_review_files" => tokio::task::block_in_place(|| {
+            result(reviewer_project::set_review_files(
+                service.clone(),
+                argument(&args, "projectRoot")?,
+                argument(&args, "projectId")?,
+                argument(&args, "expectedRevision")?,
+                argument(&args, "files")?,
+            ))
+        }),
         "prepare_project_storage" => tokio::task::block_in_place(|| {
             result(project_storage::prepare_project_storage(
                 service.clone(),
@@ -987,36 +1059,236 @@ struct ChannelId {
 pub async fn run() -> Result<(), String> {
     let _ = dotenvy::dotenv();
     let service = ServiceState::from_environment()?;
+    // Only Electron's internal registration commands can establish a window's
+    // context. Ordinary command arguments never select data/cache roots.
+    let mut reviewer_services: HashMap<String, ServiceContext> = HashMap::new();
+    let mut reviewer_sources: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut windows: HashMap<String, tokio::task::JoinSet<()>> = HashMap::new();
+    let mut round_requests: HashMap<String, tokio::task::JoinSet<()>> = HashMap::new();
     while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
         if line.trim().is_empty() {
             continue;
         }
-        let request: Request = match serde_json::from_str(&line) {
+        let mut request: Request = match serde_json::from_str(&line) {
             Ok(request) => request,
             Err(error) => {
                 eprintln!("Invalid service request: {error}");
                 continue;
             }
         };
-        if request.command == "__close_window" {
+        if request.command == "__register_reviewer_context" {
+            let registered = if reviewer_services.contains_key(&request.window_id) {
+                Err("Reviewer window is already registered".to_string())
+            } else {
+                match serde_json::from_value::<String>(request.args["projectRoot"].clone()) {
+                    Ok(root) => reviewer_project::reviewer_context(service.clone(), root),
+                    Err(error) => Err(error.to_string()),
+                }.map(|scope| {
+                    reviewer_sources.insert(request.window_id.clone(), scope.project_root.clone());
+                    reviewer_services.insert(request.window_id.clone(), scope.bind(&service, false));
+                    scope
+                })
+            };
+            let message = match registered {
+                Ok(scope) => json!({"id": request.id, "result": scope}),
+                Err(error) => json!({"id": request.id, "error": error}),
+            };
+            write_message(&message)?;
+            continue;
+        }
+        if request.command == "__switch_reviewer_round" {
+            let switched = async {
+                let old = reviewer_services.get(&request.window_id)
+                    .ok_or("Round switching requires a registered Reviewer project")?;
+                if old.bound_round_id() != request.args["expectedReviewId"].as_str() {
+                    return Err("The active review round has changed".into());
+                }
+                let action = serde_json::from_value(request.args["action"].clone())
+                    .map_err(|error| error.to_string())?;
+                reviewer_project::validate_round_switch(old, &action)?;
+                // The request loop pauses during the drain. Existing project tasks
+                // and the watcher are outside this round's request set.
+                if let Some(mut requests) = round_requests.remove(&request.window_id) {
+                    let drain = async { while requests.join_next().await.is_some() {} };
+                    if tokio::time::timeout(std::time::Duration::from_secs(5), drain).await.is_err() {
+                        requests.abort_all();
+                        return Err("Timed out stopping the outgoing review round".into());
+                    }
+                }
+                match reviewer_project::switch_round(old, action) {
+                    Ok((scope, next)) => {
+                        old.close_agent_processes(&request.window_id).await;
+                        reviewer_services.insert(request.window_id, next);
+                        Ok(scope)
+                    }
+                    Err(error) => Err(error),
+                }
+            }.await;
+            let message = match switched {
+                Ok(scope) => json!({"id": request.id, "result": scope}),
+                Err(error) => json!({"id": request.id, "error": error}),
+            };
+            write_message(&message)?;
+            continue;
+        }
+        if request.command == "__close_window" || request.command == "__release_reviewer_context" {
             // Abort asynchronous work first so it cannot start another agent
             // after this window's processes have been cleaned up.
             if let Some(mut requests) = windows.remove(&request.window_id) {
                 requests.shutdown().await;
             }
+            if let Some(mut requests) = round_requests.remove(&request.window_id) {
+                requests.shutdown().await;
+            }
             service.close_window(&request.window_id).await;
+            if let Some(context) = reviewer_services.get(&request.window_id) {
+                context.close_window(&request.window_id).await;
+            }
+            if request.command == "__release_reviewer_context" {
+                reviewer_services.remove(&request.window_id);
+                reviewer_sources.remove(&request.window_id);
+            }
             write_message(&json!({"id": request.id, "result": null}))?;
             continue;
         }
-        let requests = windows.entry(request.window_id.clone()).or_default();
+        if request.command.starts_with("reviewer_") && !reviewer_services.contains_key(&request.window_id) {
+            write_message(&json!({"id": request.id, "error": "HAD workflow requires a registered reviewer context"}))?;
+            continue;
+        }
+        let mut round_command = request.command.starts_with("reviewer_");
+        if round_command {
+            let expected = request.args.as_object_mut()
+                .and_then(|args| args.remove("expectedReviewId"));
+            if expected.as_ref().and_then(Value::as_str) != reviewer_services[&request.window_id].bound_round_id() {
+                write_message(&json!({"id": request.id, "error": "The active review round has changed"}))?;
+                continue;
+            }
+        }
+        if let Some(context) = reviewer_services.get(&request.window_id) {
+            let command = request.command.as_str();
+            let checked = (|| -> Result<(), String> {
+                if command.starts_with("git_overleaf_") || command == "git_clone"
+                {
+                    return Err("This Git action is unavailable in Reviewer mode".into());
+                }
+                if command.starts_with("git_")
+                    && !matches!(command, "git_remote_inspect" | "git_credential_respond")
+                {
+                    let root = request.args["projectRoot"].as_str().ok_or("Missing project root")?;
+                    project_storage::resolve_project_storage(context, root)?;
+                    // Git discovers repositories above the supplied path. Keep
+                    // whole-worktree commands within the registered folder.
+                    match git2::Repository::discover(root) {
+                        Ok(repo) => {
+                            let worktree = repo.workdir().and_then(|path| path.canonicalize().ok());
+                            if worktree.as_ref() != reviewer_sources.get(&request.window_id) {
+                                return Err("Git worktree must match the registered reviewer project".into());
+                            }
+                        }
+                        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                let provider_turn = matches!(
+                    command,
+                    "execute_claude_code"
+                        | "resume_claude_code"
+                        | "continue_claude_code"
+                        | "execute_codex_code"
+                        | "resume_codex_code"
+                        | "reconnect_codex_session"
+                        | "execute_pi_code"
+                        | "resume_pi_code"
+                        | "execute_antigravity_code"
+                        | "resume_antigravity_code"
+                );
+                let compaction = matches!(
+                    command,
+                    "compact_claude_session" | "compact_codex_session" | "compact_pi_session"
+                );
+                let agent_workspace = matches!(
+                    command,
+                    "prepare_agent_workspace"
+                        | "resume_agent_workspace"
+                        | "preview_agent_workspace"
+                        | "apply_agent_workspace"
+                        | "reconcile_agent_workspace"
+                        | "discard_agent_workspace"
+                        | "inspect_paused_workspace"
+                        | "set_agent_workspace_backup"
+                        | "agent_workspace_source_changed"
+                        | "list_agent_workspaces"
+                        | "review_project_state"
+                );
+                let session_storage = matches!(
+                    command,
+                    "project_session_storage"
+                        | "list_shared_sessions"
+                        | "shared_session_metadata"
+                        | "load_shared_session"
+                        | "save_shared_session"
+                        | "set_shared_session_archived"
+                );
+                if compaction || command.starts_with("history_") {
+                    return Err("This action is unavailable in Reviewer mode".into());
+                }
+                let claude_history = matches!(command, "list_claude_sessions" | "load_session_history");
+                if claude_history {
+                    let root = project_storage::reviewer_agent_project_root(context)?;
+                    if request.args["projectPath"].as_str() != root.to_str() {
+                        return Err("Session history requires the registered review round".into());
+                    }
+                }
+                if agent_workspace || (provider_turn && command != "reconnect_codex_session") {
+                    let root = project_storage::reviewer_agent_project_root(context)?;
+                    let args = request.args.as_object_mut().ok_or("Reviewer command arguments must be an object")?;
+                    if agent_workspace {
+                        args.insert("projectRoot".into(), json!(root));
+                    } else {
+                        let draft = args.get("projectPath").and_then(Value::as_str).ok_or("Missing draft path")?;
+                        let tab = args.get("tabId").and_then(Value::as_str).ok_or("Missing tab ID")?;
+                        let draft = std::fs::canonicalize(draft).map_err(|e| e.to_string())?;
+                        agent_workspace::validate_comment_scope(context, &root.to_string_lossy(), &draft.to_string_lossy(), tab)?;
+                        args.insert("projectPath".into(), json!(draft));
+                        args.insert("sourceProjectPath".into(), json!(root));
+                    }
+                }
+                round_command |= provider_turn || agent_workspace || session_storage || claude_history;
+                Ok(())
+            })();
+            if let Err(error) = checked {
+                write_message(&json!({"id": request.id, "error": error}))?;
+                continue;
+            }
+        }
+        if request.command == "reviewer_agent_sync_papers" {
+            let Some(root) = reviewer_sources.get(&request.window_id) else {
+                write_message(&json!({"id": request.id, "error": "Missing host-registered reviewer source"}))?;
+                continue;
+            };
+            let Some(args) = request.args.as_object_mut() else {
+                write_message(&json!({"id": request.id, "error": "Reviewer command arguments must be an object"}))?;
+                continue;
+            };
+            args.insert("projectRoot".into(), json!(root));
+        }
+        let project_requests = windows.entry(request.window_id.clone()).or_default();
+        let requests = if round_command {
+            round_requests.entry(request.window_id.clone()).or_default()
+        } else {
+            project_requests
+        };
         while let Some(completed) = requests.try_join_next() {
             if let Err(error) = completed {
                 eprintln!("Service task failed: {error}");
             }
         }
-        let service = service.clone();
+        let service = if matches!(request.command.as_str(), "open_reviewer_project" | "set_review_files") {
+            service.clone()
+        } else {
+            reviewer_services.get(&request.window_id).unwrap_or(&service).clone()
+        };
         requests.spawn(async move {
             if request.binary_response && request.command == "compile_latex" {
                 let response = compile_pdf(
@@ -1053,9 +1325,15 @@ pub async fn run() -> Result<(), String> {
     for requests in windows.values_mut() {
         requests.abort_all();
     }
+    for (_, mut requests) in round_requests {
+        requests.shutdown().await;
+    }
     let mut cleanup = tokio::task::JoinSet::new();
     for (window, mut requests) in windows {
         requests.shutdown().await;
+        if let Some(context) = reviewer_services.get(&window) {
+            context.close_window(&window).await;
+        }
         let service = service.clone();
         cleanup.spawn(async move {
             service.close_window(&window).await;
@@ -1064,6 +1342,10 @@ pub async fn run() -> Result<(), String> {
     while cleanup.join_next().await.is_some() {}
     crate::claude::kill_all_processes(&service.claude).await;
     crate::latex::cleanup_all_builds(&service.latex).await;
+    for context in reviewer_services.values() {
+        crate::claude::kill_all_processes(&context.claude).await;
+        crate::latex::cleanup_all_builds(&context.latex).await;
+    }
     Ok(())
 }
 

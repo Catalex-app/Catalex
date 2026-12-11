@@ -1,3 +1,4 @@
+import { readPdfOutline } from "./pdf-outline";
 import { ASSET_PROTOCOL } from "../../../branding";
 import type { PdfFileSource } from "./pdf-source";
 import { PdfRangeReader } from "./pdf-range-stream";
@@ -99,6 +100,8 @@ methods.countPages = (docId: number): number => {
   const doc = documentMap.get(docId)!;
   return doc.countPages();
 };
+
+methods.getOutline = (docId: number) => readPdfOutline(documentMap.get(docId)!);
 
 methods.getPageSize = (
   docId: number,

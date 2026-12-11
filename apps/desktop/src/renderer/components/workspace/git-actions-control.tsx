@@ -23,6 +23,10 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
+  DialogActions,
+  DialogSectionTitle,
+} from "@/components/ui/dialog-actions";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -46,6 +50,7 @@ import { useDocumentStore } from "@/stores/document-store";
 import {
   useProposedChangesStore,
   assertGitReviewFinished,
+  useHasGitFolderReview,
 } from "@/stores/proposed-changes-store";
 import {
   formatGitCommand,
@@ -54,8 +59,17 @@ import {
 import { GitSetupDialog } from "./git-setup-dialog";
 import { GitHistoryDialog } from "./git-history-dialog";
 
-function runRemoteGitAction(command: string, args: Record<string, unknown>) {
-  assertGitReviewFinished();
+const stashActions = [
+  { value: "apply", label: "Apply stash", icon: ClipboardCheckIcon },
+  { value: "pop", label: "Pop stash", icon: Undo2Icon },
+  { value: "drop", label: "Drop stash", icon: Trash2Icon, destructive: true },
+] as const;
+
+function runRemoteGitAction(
+  command: string,
+  args: Record<string, unknown> & { projectRoot: string },
+) {
+  assertGitReviewFinished(args.projectRoot);
   return invoke<GitCommandResult>(command, args);
 }
 
@@ -64,11 +78,12 @@ function runWorkingTreeGitAction(
   args: Record<string, unknown> & { projectRoot: string },
   label: string,
 ) {
+  const author = useDocumentStore.getState().projectRole === "author";
   return useDocumentStore
     .getState()
     .runGitOperation(
       args.projectRoot,
-      { history: { label, before: true } },
+      author ? { history: { label, before: true } } : {},
       () => invoke<GitCommandResult>(command, args),
     );
 }
@@ -349,18 +364,24 @@ function formatGraphCommitTime(timestamp: number, full = false) {
 
 export const GitActionsControl = memo(function GitActionsControl({
   projectPath,
+  compact,
+  operationOnly = false,
+  onManagedOperationChange,
+  announceOperationSuccess,
 }: {
   projectPath: string | null;
+  compact?: "measured";
+  operationOnly?: boolean;
+  onManagedOperationChange?: (operation: "merge" | "rebase" | null) => void;
+  announceOperationSuccess?: () => boolean;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rebaseGraphScrollRef = useRef<HTMLDivElement | null>(null);
-  const files = useDocumentStore((s) => s.files);
+  const files = useDocumentStore((s) => (operationOnly ? null : s.files));
   const isGitOperationRunning = useDocumentStore(
     (s) => s.isGitOperationRunning,
   );
-  const hasUnresolvedAiSuggestions = useProposedChangesStore(
-    (state) => state.changes.length > 0 || !!state.workspaceReview,
-  );
+  const hasUnresolvedAiSuggestions = useHasGitFolderReview(projectPath);
   const [status, setStatus] = useState<GitPanelStatus | null>(null);
   const [changedFiles, setChangedFiles] = useState<GitChangedFile[]>([]);
   const [lineStatsByPath, setLineStatsByPath] = useState<
@@ -429,7 +450,8 @@ export const GitActionsControl = memo(function GitActionsControl({
   const [canPullAvailable, setCanPullAvailable] = useState(false);
   const [pullBehindCount, setPullBehindCount] = useState(0);
   const [pullBehindCommits, setPullBehindCommits] = useState<string[]>([]);
-  const [isCompact, setIsCompact] = useState(false);
+  const [isAutoCompact, setIsAutoCompact] = useState(false);
+  const isCompact = !compact && isAutoCompact;
   const pullCheckRequestIdRef = useRef(0);
   const actionAvailabilityRequestIdRef = useRef(0);
 
@@ -441,19 +463,19 @@ export const GitActionsControl = memo(function GitActionsControl({
   const gitStatsRefreshKey = useMemo(
     () =>
       files
-        .map((file) => `${file.relativePath}:${file.isDirty ? 1 : 0}`)
+        ?.map((file) => `${file.relativePath}:${file.isDirty ? 1 : 0}`)
         .join("|"),
     [files],
   );
 
   useEffect(() => {
-    if (!projectPath || !status?.conflicted) return;
+    if (operationOnly || !projectPath || !status?.conflicted) return;
     let cancelled = false;
     void ensureConflictFiles(projectPath, () => !cancelled).catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [projectPath, status?.conflicted, gitStatsRefreshKey]);
+  }, [operationOnly, projectPath, status?.conflicted, gitStatsRefreshKey]);
 
   const refreshActionAvailability = useCallback(async () => {
     const requestId = ++actionAvailabilityRequestIdRef.current;
@@ -474,15 +496,18 @@ export const GitActionsControl = memo(function GitActionsControl({
         invoke<GitPanelStatus>("git_panel_status", {
           projectRoot: projectPath,
         }),
-        invoke<GitChangedFile[]>("git_panel_changed_files", {
-          projectRoot: projectPath,
-        }),
+        operationOnly
+          ? []
+          : invoke<GitChangedFile[]>("git_panel_changed_files", {
+              projectRoot: projectPath,
+            }),
       ]);
+      if (requestId !== actionAvailabilityRequestIdRef.current) return;
+      setStatus(nextStatus);
+      if (operationOnly) return;
       const safeChangedFiles = Array.isArray(nextChangedFiles)
         ? nextChangedFiles
         : [];
-      if (requestId !== actionAvailabilityRequestIdRef.current) return;
-      setStatus(nextStatus);
       setChangedFiles(safeChangedFiles);
       const available = new Set(safeChangedFiles.map((file) => file.path));
       setSelectedFiles((prev) => prev.filter((path) => available.has(path)));
@@ -492,7 +517,7 @@ export const GitActionsControl = memo(function GitActionsControl({
     } catch {
       // Keep this silent; this runs as passive sync tied to file-panel updates.
     }
-  }, [projectPath]);
+  }, [operationOnly, projectPath]);
 
   const refreshStatus = useCallback(
     async (options: RefreshStatusOptions = {}) => {
@@ -648,7 +673,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       "[data-git-actions-compact-root]",
     );
     if (!compactRoot) {
-      setIsCompact(false);
+      setIsAutoCompact(false);
       return;
     }
     const containerWidth = compactRoot.clientWidth;
@@ -668,12 +693,13 @@ export const GitActionsControl = memo(function GitActionsControl({
     const anchorCrowded = overlapAnchor
       ? overlapAnchor.scrollWidth > overlapAnchor.clientWidth + 1
       : false;
-    setIsCompact(
+    setIsAutoCompact(
       containerWidth <= widthThreshold || isOverflowing || anchorCrowded,
     );
   }, []);
 
   useEffect(() => {
+    if (compact !== undefined) return;
     recomputeCompactMode();
     const rootEl = rootRef.current;
     if (!rootEl) return;
@@ -706,7 +732,7 @@ export const GitActionsControl = memo(function GitActionsControl({
         window.removeEventListener("resize", recomputeCompactMode);
       }
     };
-  }, [recomputeCompactMode, gitStatsRefreshKey, projectPath]);
+  }, [compact, recomputeCompactMode, gitStatsRefreshKey, projectPath]);
 
   const trackedChangedFiles = useMemo(
     () => changedFiles.filter((file) => !file.untracked),
@@ -771,9 +797,13 @@ export const GitActionsControl = memo(function GitActionsControl({
     (status?.unstaged ?? 0) +
     (status?.untracked ?? 0) +
     (status?.conflicted ?? 0);
-  const isMergeOperation = status?.operation === "merge";
-  const isRebaseOperation = status?.operation === "rebase";
+  const operation = status?.operation;
+  const isMergeOperation = operation === "merge";
+  const isRebaseOperation = operation === "rebase";
   const isManagedOperation = isMergeOperation || isRebaseOperation;
+  useEffect(() => {
+    onManagedOperationChange?.(isManagedOperation ? operation : null);
+  }, [isManagedOperation, onManagedOperationChange, operation]);
   const canOpenCommit =
     hasRepo &&
     (totalChanges > 0 || isMergeOperation) &&
@@ -1178,11 +1208,9 @@ export const GitActionsControl = memo(function GitActionsControl({
         { projectRoot: projectPath },
         "continue rebase",
       );
-      if (result.success) {
+      if (!result.success) toast.error(result.message, { duration: 10_000 });
+      else if (announceOperationSuccess?.() !== false)
         toast.success(result.message);
-      } else {
-        toast.error(result.message, { duration: 10_000 });
-      }
       await refreshRepositoryView();
     } catch (error) {
       toast.error(formatError(error));
@@ -1191,6 +1219,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       setIsRebasing(false);
     }
   }, [
+    announceOperationSuccess,
     hasConflicts,
     isBusy,
     isRebaseOperation,
@@ -1397,11 +1426,13 @@ export const GitActionsControl = memo(function GitActionsControl({
       setIsCommitting(true);
       let committed = false;
       try {
+        const author = useDocumentStore.getState().projectRole === "author";
+        const history = author ? { history: { label: "commit" } } : {};
         const commitResult = await useDocumentStore
           .getState()
           .runGitOperation(
             projectPath,
-            { saveFiles: filesToCommit, history: { label: "commit" } },
+            { saveFiles: filesToCommit, ...history },
             () =>
               invoke<GitCommandResult>("git_panel_commit_selected", {
                 projectRoot: projectPath,
@@ -1410,7 +1441,7 @@ export const GitActionsControl = memo(function GitActionsControl({
               }),
           );
         committed = true;
-        if (commitResult.message !== "Nothing to commit") {
+        if (author && commitResult.message !== "Nothing to commit") {
           useProposedChangesStore
             .getState()
             .resolveChangesForFiles(filesToCommit);
@@ -1418,12 +1449,15 @@ export const GitActionsControl = memo(function GitActionsControl({
         // The local commit is complete even if the following push fails.
         setCommitMessage("");
         setIsCommitDialogOpen(false);
+        const announce =
+          !isMergeOperation || announceOperationSuccess?.() !== false;
         if (pushAfterCommit) {
           const pushResult = await runRemoteGitAction("git_panel_push", {
             projectRoot: projectPath,
           });
-          toast.success(`${commitResult.message}. ${pushResult.message}`);
-        } else {
+          if (announce)
+            toast.success(`${commitResult.message}. ${pushResult.message}`);
+        } else if (announce) {
           toast.success(commitResult.message);
         }
         await refreshRepositoryView(false);
@@ -1444,6 +1478,7 @@ export const GitActionsControl = memo(function GitActionsControl({
       }
     },
     [
+      announceOperationSuccess,
       changedFiles,
       commitMessage,
       generatedCommitMessage,
@@ -1511,12 +1546,15 @@ export const GitActionsControl = memo(function GitActionsControl({
       .map((file) => file.path);
     setIsResetting(true);
     try {
+      const author = useDocumentStore.getState().projectRole === "author";
       const result = await useDocumentStore.getState().runGitOperation(
         projectPath,
         {
-          saveFiles: [],
+          ...(author && {
+            saveFiles: [],
+            history: { label: "reset", before: true },
+          }),
           discardFiles: resetSelectedFiles,
-          history: { label: "reset", before: true },
         },
         () =>
           invoke<GitCommandResult>("git_panel_reset_selected", {
@@ -1600,7 +1638,7 @@ export const GitActionsControl = memo(function GitActionsControl({
         { projectRoot: projectPath },
         "abort Git operation",
       );
-      toast.success(result.message);
+      if (announceOperationSuccess?.() !== false) toast.success(result.message);
       await refreshRepositoryView();
     } catch (error) {
       toast.error(formatError(error));
@@ -1608,14 +1646,21 @@ export const GitActionsControl = memo(function GitActionsControl({
     } finally {
       setIsAbortingOperation(false);
     }
-  }, [isBusy, projectPath, refreshRepositoryView, status?.operation]);
+  }, [
+    announceOperationSuccess,
+    isBusy,
+    projectPath,
+    refreshRepositoryView,
+    status?.operation,
+  ]);
 
+  if (operationOnly) return null;
   return (
     <>
       <div
         ref={rootRef}
         data-git-actions-control
-        data-git-actions-compact={isCompact ? "true" : "false"}
+        data-git-actions-compact={compact ? undefined : String(isCompact)}
         data-git-actions-standard={
           !isManagedOperation || isAbortMergeAction ? "true" : undefined
         }
@@ -1624,7 +1669,7 @@ export const GitActionsControl = memo(function GitActionsControl({
         data-rebase-actions={isRebaseOperation ? "true" : undefined}
         data-ai-review-blocked={hasUnresolvedAiSuggestions ? "true" : undefined}
         className={cn(
-          "git-actions-control flex h-8 shrink-0 items-center rounded-lg transition-opacity",
+          "git-actions-control group/git flex h-8 shrink-0 items-center rounded-lg transition-opacity",
           isManagedOperation
             ? isAbortManagedOperationAction
               ? abortOperationSurfaceClass
@@ -1669,6 +1714,11 @@ export const GitActionsControl = memo(function GitActionsControl({
               isCompact && !isManagedOperation
                 ? "w-8 gap-0 px-0 text-xs has-[>svg]:px-0"
                 : "gap-1 px-2 text-xs",
+              compact &&
+                "transition-colors group-data-[git-actions-compact=true]/git:[&_svg]:size-4",
+              compact &&
+                !isManagedOperation &&
+                "group-data-[git-actions-compact=true]/git:w-8 group-data-[git-actions-compact=true]/git:gap-0 group-data-[git-actions-compact=true]/git:has-[>svg]:px-0 group-data-[git-actions-compact=true]/git:[&_.git-actions-label]:hidden",
               isAbortManagedOperationAction
                 ? abortOperationButtonClass
                 : isManagedOperation &&
@@ -3030,9 +3080,7 @@ export const GitActionsControl = memo(function GitActionsControl({
           <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <div className="font-semibold text-foreground text-sm">
-                  Stashes
-                </div>
+                <DialogSectionTitle>Stashes</DialogSectionTitle>
                 <button
                   type="button"
                   className="text-muted-foreground text-xs hover:text-foreground"
@@ -3084,7 +3132,7 @@ export const GitActionsControl = memo(function GitActionsControl({
             </div>
 
             <div className="space-y-1.5">
-              <div className="font-semibold text-foreground text-sm">Files</div>
+              <DialogSectionTitle>Files</DialogSectionTitle>
               <div className="app-scrollbar max-h-28 overflow-y-auto">
                 {isStashFilesLoading ? (
                   <div className="py-1.5 text-muted-foreground text-xs">
@@ -3112,62 +3160,12 @@ export const GitActionsControl = memo(function GitActionsControl({
             </div>
 
             <div className="space-y-1.5">
-              <div className="font-semibold text-foreground text-sm">
-                Action
-              </div>
-              <div className="overflow-hidden rounded-xl border border-border/70 bg-background dark:bg-muted">
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between border-sidebar-border border-b py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35"
-                  onClick={() => setStashStep("apply")}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <ClipboardCheckIcon className="size-3.5 text-muted-foreground" />
-                    <span>Apply stash</span>
-                  </span>
-                  {stashStep === "apply" ? (
-                    <CheckIcon className="size-4 text-foreground" />
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between border-sidebar-border border-b py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35"
-                  onClick={() => setStashStep("pop")}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Undo2Icon className="size-3.5 text-muted-foreground" />
-                    <span>Pop stash</span>
-                  </span>
-                  {stashStep === "pop" ? (
-                    <CheckIcon className="size-4 text-foreground" />
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  className={cn(
-                    "flex w-full items-center justify-between py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35",
-                    stashStep === "drop"
-                      ? "text-destructive focus:text-destructive"
-                      : "text-foreground",
-                  )}
-                  onClick={() => setStashStep("drop")}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Trash2Icon
-                      className={cn(
-                        "size-3.5",
-                        stashStep === "drop"
-                          ? "text-destructive"
-                          : "text-muted-foreground",
-                      )}
-                    />
-                    <span>Drop stash</span>
-                  </span>
-                  {stashStep === "drop" ? (
-                    <CheckIcon className="size-4 text-foreground" />
-                  ) : null}
-                </button>
-              </div>
+              <DialogSectionTitle>Action</DialogSectionTitle>
+              <DialogActions
+                actions={stashActions}
+                selected={stashStep}
+                onSelect={setStashStep}
+              />
               <GitCommandDisclosure
                 commands={stashCommands}
                 expanded={showGitCommand}

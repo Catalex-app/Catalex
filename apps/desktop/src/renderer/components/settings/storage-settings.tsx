@@ -119,7 +119,29 @@ export function StorageSettings() {
     activeCategory && activeCategory !== part.label
       ? "color-mix(in oklab, var(--muted-foreground) 40%, var(--background))"
       : part.color;
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("project"),
+  );
+  // A project opened from elsewhere is shown expanded and scrolled into view.
+  const [focusProject, setFocusProject] = useState(expanded);
+  useEffect(() => {
+    const stop = listen<string>("settings-storage-project", ({ payload }) => {
+      setFilter("All");
+      setQuery("");
+      setExpanded(payload);
+      setFocusProject(payload);
+    });
+    return () => void stop.then((unlisten) => unlisten());
+  }, []);
+  useEffect(() => {
+    if (!focusProject || !inventory) return;
+    document
+      .querySelector(
+        `[data-testid="stored-project-${CSS.escape(focusProject)}"]`,
+      )
+      ?.scrollIntoView({ block: "nearest" });
+    setFocusProject(null);
+  }, [focusProject, inventory]);
   const [confirmation, setConfirmation] = useState<{
     project?: StoredProject;
     action: StorageAction | "browser";
@@ -175,19 +197,29 @@ export function StorageSettings() {
     }
   }
   const projects =
-    inventory?.projects.filter((project) => {
-      const category = !project.sourceAvailable
-        ? "Unavailable"
-        : project.isRecent
-          ? "Active"
-          : "Inactive";
-      return (
-        (filter === "All" || filter === category) &&
-        `${project.name} ${project.paths.join(" ")}`
-          .toLowerCase()
-          .includes(query.toLowerCase())
-      );
-    }) ?? [];
+    inventory?.projects
+      // Show each project under the name it has on Welcome.
+      .map((project) => {
+        const listed = recentProjects.find(
+          (recent) =>
+            (recent.role ?? "author") === project.role &&
+            project.paths.includes(recent.path),
+        );
+        return listed ? { ...project, name: listed.name } : project;
+      })
+      .filter((project) => {
+        const category = !project.sourceAvailable
+          ? "Unavailable"
+          : project.isRecent
+            ? "Active"
+            : "Inactive";
+        return (
+          (filter === "All" || filter === category) &&
+          `${project.name} ${project.paths.join(" ")}`
+            .toLowerCase()
+            .includes(query.toLowerCase())
+        );
+      }) ?? [];
   const composition = inventory
     ? [
         {
@@ -462,10 +494,17 @@ export function StorageSettings() {
                 <div className="min-w-0 flex-1 px-1 py-1">
                   <div className="flex flex-wrap items-center gap-2 text-sm">
                     <span className="truncate font-medium">{project.name}</span>
+                    <Badge variant="outline">
+                      {project.role === "reviewer" ? "Reviewer" : "Author"}
+                    </Badge>
                     {project.isOpen ? (
                       <Badge variant="secondary">Open</Badge>
                     ) : !project.sourceAvailable ? (
                       <Badge variant="outline">Folder unavailable</Badge>
+                    ) : project.duplicate ? (
+                      <Hint content="An earlier project for this folder and role is the one that opens.">
+                        <Badge variant="outline">Duplicate</Badge>
+                      </Hint>
                     ) : null}
                   </div>
                   <Hint content={project.paths[0]}>
@@ -688,9 +727,16 @@ export function StorageSettings() {
               <div>
                 {confirmation && (
                   <>
-                    <span className="block font-medium text-foreground">
+                    <span className="flex flex-wrap items-center gap-2 font-medium text-foreground">
                       {confirmation.project?.name ??
                         "All " + PRODUCT_NAME + " windows"}
+                      {confirmation.project && (
+                        <Badge variant="outline">
+                          {confirmation.project.role === "reviewer"
+                            ? "Reviewer"
+                            : "Author"}
+                        </Badge>
+                      )}
                     </span>
                     <span className="mt-2 block">
                       {ACTIONS[confirmation.action].explanation}
@@ -705,9 +751,22 @@ export function StorageSettings() {
                     </span>
                     {confirmation.action === "all" && (
                       <ul className="mt-2 list-disc space-y-1 pl-5">
-                        <li>Human and agent comments</li>
-                        <li>Automatic history</li>
-                        <li>Saved sessions and draft workspaces</li>
+                        {confirmation.project?.role === "reviewer" ? (
+                          <>
+                            <li>All reviews in this reviewer project</li>
+                            <li>Stage documents, final reviews and traces</li>
+                            <li>
+                              Discussions, decisions, scores and PDF comments
+                            </li>
+                            <li>Agent draft worktrees</li>
+                          </>
+                        ) : (
+                          <>
+                            <li>Human and agent comments</li>
+                            <li>Automatic history</li>
+                            <li>Saved sessions and draft workspaces</li>
+                          </>
+                        )}
                         <li>Cache</li>
                       </ul>
                     )}
@@ -717,7 +776,18 @@ export function StorageSettings() {
                         <ul className="mt-2 list-disc space-y-1 pl-5">
                           <li>Source files</li>
                           <li>Project Git repository</li>
+                          {confirmation.project?.role === "reviewer" && (
+                            <>
+                              <li>Author-mode data</li>
+                              <li>Application settings</li>
+                            </>
+                          )}
                         </ul>
+                        {confirmation.project?.role === "reviewer" && (
+                          <span className="mt-2 block">
+                            Reopening creates a fresh review.
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="mt-2 block">

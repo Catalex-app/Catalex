@@ -45,7 +45,14 @@ async function launch() {
   };
   delete env.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({ args: [desktopRoot], env });
-  return ready(await app.firstWindow());
+  const page = await ready(await app.firstWindow());
+  await page.evaluate(async () => {
+    const { useOnboardingStore } = await import(
+      "/src/renderer/stores/onboarding-store.ts"
+    );
+    useOnboardingStore.getState().finish();
+  });
+  return page;
 }
 async function newWindow(page) {
   const opened = app.waitForEvent("window");
@@ -138,7 +145,7 @@ try {
     win.unmaximize();
     win.setSize(1200, 800);
   });
-  await expect(row(second, project).locator("td").nth(1)).toHaveText(
+  await expect(row(second, project).locator("td").nth(2)).toHaveText(
     "Currently open",
   );
   await expect(
@@ -224,7 +231,7 @@ try {
       .finally(() => useDocumentStore.setState({ saveAllFiles: original }));
   });
   assert.match(await openProject(second, project), /open in another window/);
-  await expect(row(second, project).locator("td").nth(1)).toHaveText(
+  await expect(row(second, project).locator("td").nth(2)).toHaveText(
     "Currently open",
   );
   await first.evaluate(async () => {
@@ -278,7 +285,7 @@ try {
       diskValue: null,
     },
   );
-  await expect(row(observer, project).locator("td").nth(1)).toHaveText(
+  await expect(row(observer, project).locator("td").nth(2)).toHaveText(
     "Currently open",
   );
   await (await app.browserWindow(loser)).evaluate((win) =>

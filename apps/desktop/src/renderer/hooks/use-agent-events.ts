@@ -1,6 +1,11 @@
 import { useSettingsStore } from "@/stores/settings-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
-import { readAgentPdf, type AgentPdfRequest } from "@/lib/agent-pdf";
+import {
+  MAX_PDF_IMAGE_DATA_URL_BYTES,
+  readAgentPdf,
+  renderAgentPdfPage,
+  type AgentPdfRequest,
+} from "@/lib/agent-pdf";
 import { PRODUCT_NAME } from "../../branding";
 import { retireAgentDraft } from "@/lib/retire-agent-draft";
 import { HARNESSES } from "@/lib/agent-harness";
@@ -169,7 +174,6 @@ function getCodexThreadId(message: unknown): string | null {
 const IMAGE_FILE_URL_PATTERN =
   /file:\/\/(?:localhost)?(\/[^\s<>"')]+?\.(?:png|jpe?g|gif|webp|bmp|svg))/gi;
 
-const MAX_VERIFICATION_RENDER_IMAGE_DATA_URL_BYTES = 8 * 1024 * 1024;
 const MAX_VERIFICATION_RENDER_ERROR_CHARS = 1_000;
 
 function boundedRenderError(error: unknown): string {
@@ -177,46 +181,6 @@ function boundedRenderError(error: unknown): string {
   return Array.from(message)
     .slice(0, MAX_VERIFICATION_RENDER_ERROR_CHARS)
     .join("");
-}
-
-function pngDimensions(pngBytes: Uint8Array): {
-  width: number;
-  height: number;
-} {
-  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-  if (
-    pngBytes.byteLength < 24 ||
-    signature.some((byte, index) => pngBytes[index] !== byte)
-  ) {
-    throw new Error("MuPDF returned an invalid PNG image");
-  }
-  const view = new DataView(
-    pngBytes.buffer,
-    pngBytes.byteOffset,
-    pngBytes.byteLength,
-  );
-  const width = view.getUint32(16, false);
-  const height = view.getUint32(20, false);
-  if (width === 0 || height === 0) {
-    throw new Error("MuPDF returned an empty PNG image");
-  }
-  return { width, height };
-}
-
-function pngDataUrl(pngBytes: Uint8Array): string {
-  const chunks: string[] = [];
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < pngBytes.byteLength; offset += chunkSize) {
-    chunks.push(
-      String.fromCharCode(
-        ...pngBytes.subarray(
-          offset,
-          Math.min(offset + chunkSize, pngBytes.length),
-        ),
-      ),
-    );
-  }
-  return `data:image/png;base64,${btoa(chunks.join(""))}`;
 }
 
 function fileUrlToPath(fileUrl: string): string | null {
@@ -464,17 +428,13 @@ export function useAgentEvents() {
         const client = getMupdfClient();
         const renderedPages: VerificationRenderedPageReply[] = [];
         for (const page of payload.pages) {
-          const pngBuffer = await client.renderThumbnail(
+          const rendered = await renderAgentPdfPage(
+            client,
             docId,
-            page - 1,
+            page,
             payload.target_width,
           );
-          const pngBytes = new Uint8Array(pngBuffer);
-          const { width, height } = pngDimensions(pngBytes);
-          const imageDataUrl = pngDataUrl(pngBytes);
-          if (
-            imageDataUrl.length > MAX_VERIFICATION_RENDER_IMAGE_DATA_URL_BYTES
-          ) {
+          if (rendered.imageDataUrl.length > MAX_PDF_IMAGE_DATA_URL_BYTES) {
             await sendVerificationRenderReply(payload.request_id, {
               status: "error",
               code: "image_too_large",
@@ -483,7 +443,7 @@ export function useAgentEvents() {
             });
             return;
           }
-          renderedPages.push({ page, width, height, imageDataUrl });
+          renderedPages.push(rendered);
         }
 
         await sendVerificationRenderReply(payload.request_id, {

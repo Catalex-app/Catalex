@@ -350,7 +350,11 @@ test("sidebar animation harness passes overlap and motion checks", async ({
     waitUntil: "domcontentloaded",
   });
 
-  await page.waitForTimeout(1500);
+  await page
+    .waitForFunction(
+      () => typeof window.__runSidebarAnimationHarness === "function",
+    )
+    .catch(() => {});
   const hasHarnessFn = await page.evaluate(
     () => typeof window.__runSidebarAnimationHarness === "function",
   );
@@ -440,7 +444,9 @@ test("sidebar sections align their rows and keep header actions separate", async
   ).toBeVisible();
   await expect(filesToggle).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await filesToggle.focus();
+  await expect(filesToggle).toBeFocused();
   await page.keyboard.press("Space");
   await expect(filesToggle).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Enter");
@@ -462,13 +468,17 @@ test("sidebar sections align their rows and keep header actions separate", async
   const fileIcon = await nestedFile
     .locator("[data-sidebar-row-icon]")
     .boundingBox();
-  expect(fileIcon!.x - folderIcon!.x).toBe(16);
+  expect(fileIcon!.x - folderIcon!.x).toBe(22);
   const folderGuide = sidebar.locator("[data-folder-guide]");
   await expect(folderGuide).toHaveCount(1);
   const guideBounds = (await folderGuide.boundingBox())!;
   expect(guideBounds.x + guideBounds.width / 2).toBe(
     folderIcon!.x + folderIcon!.width / 2,
   );
+  await nestedFile.hover();
+  const highlight = (await nestedFile.boundingBox())!;
+  // The highlight starts 6px clear of the guide.
+  expect(highlight.x).toBe(guideBounds.x + guideBounds.width / 2 + 6);
   await sidebar.screenshot({ path: "test-results/sidebar-folder-guides.png" });
   await folder.click();
   await expect(nestedFile).toHaveCount(0);

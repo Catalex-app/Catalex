@@ -1,8 +1,26 @@
-import { type ReactNode, useRef, useState } from "react";
-import { FileIcon, Trash2Icon } from "lucide-react";
-import { FilePanelHeader } from "./file-panel-header";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  FileIcon,
+  FileTextIcon,
+  LoaderCircleIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { invoke } from "@/lib/desktop/core";
+import { readFile } from "@/lib/desktop/fs";
+import { getFileType } from "@/lib/project-files";
+import { PdfPreview } from "../preview/pdf-preview";
+import { FilePanelHeader, formatSize } from "./file-panel-header";
 import { ImagePanelHeader } from "./image-panel-header";
 import { useImageZoom } from "./use-image-zoom";
+
+type PdfVersionSource =
+  | { absolutePath: string }
+  | {
+      projectRoot: string;
+      choice: "ancestor" | "current" | "incoming";
+      expectedVersion: string;
+    };
 
 /** Shared whole-file pane for Git conflicts and agent draft decisions. */
 export function FileVersionPane({
@@ -12,6 +30,8 @@ export function FileVersionPane({
   size,
   text = null,
   deleted = false,
+  pdfSource,
+  active = true,
   actions,
   children,
   emptyDescription = "Accept keeps the complete file.",
@@ -22,17 +42,32 @@ export function FileVersionPane({
   size?: number;
   text?: string | null;
   deleted?: boolean;
+  pdfSource?: PdfVersionSource;
+  active?: boolean;
   actions: ReactNode;
   children?: ReactNode;
   emptyDescription?: string;
 }) {
+  const pdfKey = JSON.stringify([path, pdfSource]);
   return (
     <section
       aria-label={label}
       data-workspace-review-surface=""
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-card"
     >
-      {previewUrl ? (
+      {!deleted && pdfSource && getFileType(path) === "pdf" ? (
+        <PdfVersionPreview
+          key={pdfKey}
+          sourceKey={pdfKey}
+          path={path}
+          source={pdfSource}
+          active={active}
+          size={size}
+          actions={actions}
+        >
+          {children}
+        </PdfVersionPreview>
+      ) : previewUrl ? (
         <ConflictImagePreview
           key={previewUrl}
           src={previewUrl}
@@ -69,6 +104,110 @@ export function FileVersionPane({
         </>
       )}
     </section>
+  );
+}
+
+function PdfVersionPreview({
+  sourceKey,
+  path,
+  source,
+  active,
+  size,
+  actions,
+  children,
+}: {
+  sourceKey: string;
+  path: string;
+  source: PdfVersionSource;
+  active: boolean;
+  size?: number;
+  actions: ReactNode;
+  children?: ReactNode;
+}) {
+  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  const [failed, setFailed] = useState(false);
+  const absolutePath = "absolutePath" in source ? source.absolutePath : null;
+  const projectRoot = "projectRoot" in source ? source.projectRoot : null;
+  const choice = "choice" in source ? source.choice : null;
+  const expectedVersion =
+    "expectedVersion" in source ? source.expectedVersion : null;
+  useEffect(() => {
+    if (!active || bytes || failed) return;
+    let canceled = false;
+    const read = absolutePath
+      ? readFile(absolutePath)
+      : invoke<string>("git_panel_conflict_file_bytes", {
+          projectRoot,
+          filePath: path,
+          choice,
+          expectedVersion,
+        }).then((base64) =>
+          Uint8Array.from(atob(base64), (character) => character.charCodeAt(0)),
+        );
+    void read
+      .then((data) => {
+        if (!canceled) setBytes(data);
+      })
+      .catch(() => {
+        if (!canceled) setFailed(true);
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [
+    absolutePath,
+    projectRoot,
+    path,
+    choice,
+    expectedVersion,
+    active,
+    bytes,
+    failed,
+  ]);
+  return (
+    <PdfPreview
+      standalonePdfData={bytes}
+      standaloneRootFileId={`file-version:${sourceKey}`}
+      isolatedSnapshot
+      aiEnabled={false}
+      editorVisible={false}
+      versionPanel={{
+        actions,
+        details: `PDF file · ${size === undefined ? "Size unavailable" : formatSize(size)}`,
+        beforePages: children,
+        renderStatus: (openFailed) => {
+          const error = failed || openFailed;
+          return (
+            <div
+              className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto bg-muted/30 p-4 text-center text-muted-foreground"
+              role={error ? "alert" : "status"}
+            >
+              {error ? (
+                <>
+                  <FileTextIcon className="size-6" />
+                  <p className="text-sm">Could not load this PDF</p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setBytes(null);
+                      setFailed(false);
+                    }}
+                  >
+                    Retry PDF
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <LoaderCircleIcon className="size-5 animate-spin motion-reduce:animate-none" />
+                  <p className="text-sm">Loading PDF…</p>
+                </>
+              )}
+            </div>
+          );
+        },
+      }}
+    />
   );
 }
 

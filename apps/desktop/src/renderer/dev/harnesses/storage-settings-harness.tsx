@@ -17,11 +17,13 @@ function fixture(
 ): StoredProject {
   return {
     id,
+    role: "author",
     name,
     paths: [`/Users/researcher/Papers/${name}`],
     sourceAvailable: true,
     isOpen: false,
     isRecent: false,
+    duplicate: false,
     historyBytes: 180 * MB,
     agentBytes: 24 * MB,
     cacheBytes: 32 * MB,
@@ -66,6 +68,25 @@ export function StorageSettingsHarness() {
             paths: ["/Volumes/Research/Papers/Archived study"],
           }),
         ];
+    if (params.has("reviewerStorage"))
+      projects.push(
+        fixture("reviewer", "Research paper", {
+          role: "reviewer",
+          historyBytes: 0,
+          agentBytes: 0,
+          otherBytes: 80 * MB,
+          totalBytes: 112 * MB,
+        }),
+        // A second Reviewer project stored for the same folder.
+        fixture("reviewer-extra", "Research paper", {
+          role: "reviewer",
+          duplicate: true,
+          historyBytes: 0,
+          agentBytes: 0,
+          otherBytes: 4 * MB,
+          totalBytes: 4 * MB,
+        }),
+      );
     harness.invoke = async (command, args) => {
       const values = (args ?? {}) as Record<string, unknown>;
       if (command === "desktop:storage:list") {

@@ -24,6 +24,8 @@ const buttonVariants = cva(
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
         xs: "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
+        header:
+          "h-7 justify-start gap-1 px-2 text-xs transition-colors duration-150 ease-out data-[compact=true]:justify-center data-[compact=true]:px-0 motion-reduce:transition-none data-[compact=true]:[&>[data-header-label]]:hidden",
         lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
         icon: "size-9",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",

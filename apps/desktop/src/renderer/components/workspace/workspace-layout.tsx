@@ -2,9 +2,26 @@ import {
   availableMarkdownSource,
   type MarkdownSourceEditor,
 } from "./preview/markdown-live-sync";
+import {
+  getWorkspaceViewOptions,
+  WorkspaceChatTitle,
+  WorkspaceContentSwitch,
+  WorkspaceFileSwitcher,
+  useWorkspaceFileGroups,
+  WorkspaceHeaderColumns,
+  WorkspacePanelGroup,
+  WorkspaceComparisonColumn,
+  WorkspaceTitlebar,
+} from "./workspace-shell";
+import {
+  runWorkspaceChatTransfer,
+  type ComposerTransferPhase,
+  COMPOSER_TRANSFER_TARGET_ENTER_MS,
+} from "./workspace-chat-transfer";
 import { useAppActions } from "@/hooks/use-app-actions";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
+import { ProjectHomeButton } from "@/components/window-titlebar";
 import { AgentFileReview } from "./editor/agent-file-review";
 import {
   AGENT_REVIEW_NAVIGATION_COLORS,
@@ -26,27 +43,25 @@ import {
   areWorkspaceLayoutsClose as areLayoutsClose,
   WORKSPACE_PANEL_EXPAND_ANIMATION_MS,
   useWorkspaceLayoutAnimation,
+  useWorkspacePdfLayoutTargets,
 } from "./use-workspace-layout-animation";
 import {
   PROJECT_SIDEBAR_HANDLE_WIDTH,
   ProjectSidebarPanel,
+  SIDEBAR_TOGGLE_ANIMATION_MS,
 } from "./project-sidebar-panel";
 import {
   MAX_PROJECT_SIDEBAR_WIDTH,
   MIN_PROJECT_SIDEBAR_WIDTH,
-  useProjectStore,
 } from "@/stores/project-store";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
-import { PdfFileIcon } from "@/components/ui/pdf-file-icon";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { WorkspaceHistoryControl } from "./workspace-history-control";
 import { preparePdfCommentLayout } from "@/lib/workspace-events";
 import { invoke } from "@/lib/desktop/core";
 import {
-  type ConflictFile,
-  type ConflictOverview,
-  isTextEditorConflict,
-} from "@/lib/git-conflicts";
+  useReviewFileNavigation,
+  useWorkspaceGitConflicts,
+} from "./use-workspace-git-conflicts";
 import { GitFileConflictView } from "./editor/git-file-conflict-view";
 import {
   type CSSProperties,
@@ -63,25 +78,13 @@ import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
 import {
   customizeGlobalCursorStyles,
   Panel,
-  PanelGroup,
   PanelResizeHandle,
   type ImperativePanelGroupHandle,
 } from "react-resizable-panels";
-import {
-  CodeXmlIcon,
-  FileCodeIcon,
-  FileIcon,
-  FileSpreadsheetIcon,
-  FileTextIcon,
-  HomeIcon,
-  ImageIcon,
-  MessagesSquareIcon,
-  SidebarIcon,
-  SplitSquareHorizontalIcon,
-} from "lucide-react";
+import { SidebarIcon } from "lucide-react";
 import { Sidebar } from "./sidebar";
 import { LatexEditor } from "./editor/latex-editor";
-import { PdfPreview, type PdfLayoutTarget } from "./preview/pdf-preview";
+import { PdfPreview } from "./preview/pdf-preview";
 import { MarkdownPreview } from "./preview/markdown-preview";
 import {
   markdownFrame,
@@ -99,21 +102,16 @@ import { CsvTable } from "./preview/csv-table";
 import { ExternalAppSelector } from "./external-app-selector";
 import { GitActionsControl } from "./git-actions-control";
 import { SyncNavigationControl } from "./sync-navigation-control";
-import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
+import {
+  AgentChatDrawer,
+  ChatDisplayControl,
+} from "@/components/agent-chat/agent-chat-drawer";
+import { afterDrawerMotion } from "@/components/agent-chat/drawer-motion";
 import { markdownDrawerHeightLimit } from "@/lib/chat-layout";
 import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { APP_VISIBILITY_RESTORED } from "@/lib/debug/log-store";
-import { isMarkdownFile, isMarkdownPath } from "@/lib/markdown";
+import { isMarkdownPath } from "@/lib/markdown";
 import { openPanelWindow } from "@/lib/panel-windows";
 import type { PanelWindowSession } from "@/lib/panel-window-runtime";
 import { shouldMuteLatexScrollSync } from "@/lib/latex-project";
@@ -129,6 +127,13 @@ import type {
   ProjectWorkspacePreferences,
 } from "@/lib/workspace-mode";
 import {
+  layoutWorkspaceColumns,
+  getSplitMinSize,
+  WORKSPACE_PANEL_MIN_WIDTH,
+  WORKSPACE_EVEN_SPLIT,
+  WORKSPACE_SPLIT_HANDLE_WIDTH,
+  resolveFileWorkspacePanes,
+  resolveWorkspacePanes,
   shouldShowEditorForProposedChange,
   type WorkspaceContentMode,
   type ModeTransitionPhase,
@@ -137,15 +142,6 @@ import {
 
 type SyncNavigationDirection = "to-editor" | "to-pdf" | "to-preview";
 type WorkspaceColumnId = "chat" | "editor" | "incoming" | "pdf";
-type ComposerTransferPhase =
-  | "idle"
-  | "drawer_exit"
-  | "panel_exit"
-  | "panel_tv_exit"
-  | "panel_enter_prep"
-  | "panel_enter"
-  | "drawer_enter_prep"
-  | "drawer_enter";
 const DEFAULT_HANDOFF_LAYOUT: [number, number] = [50, 50];
 const SIDECAR_MODE_LAYOUT: [number, number] = [0, 100];
 const WORKSPACE_COLUMN_ORDER: WorkspaceColumnId[] = [
@@ -154,9 +150,7 @@ const WORKSPACE_COLUMN_ORDER: WorkspaceColumnId[] = [
   "incoming",
   "pdf",
 ];
-const WORKSPACE_SPLIT_HANDLE_WIDTH = 8;
 const SYNC_NAVIGATION_RESIZE_PADDING = 12;
-const WORKSPACE_PANEL_MIN_WIDTH = 280;
 const WORKSPACE_MIN_WIDTH =
   2 * WORKSPACE_PANEL_MIN_WIDTH + WORKSPACE_SPLIT_HANDLE_WIDTH;
 
@@ -168,47 +162,6 @@ customizeGlobalCursorStyles(
   },
 );
 
-function getSplitMinSize(availableWidth: number) {
-  // Share the available space equally if the viewport temporarily falls
-  // below the space required by the two panes.
-  return (
-    (WORKSPACE_PANEL_MIN_WIDTH /
-      Math.max(availableWidth, 2 * WORKSPACE_PANEL_MIN_WIDTH)) *
-    100
-  );
-}
-
-function getWorkspaceViewOptions({
-  isMarkdownDocument,
-  isCsvDocument,
-}: {
-  isMarkdownDocument: boolean;
-  isCsvDocument: boolean;
-}): Array<{
-  value: WorkspaceViewMode;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> {
-  return [
-    {
-      value: "editor",
-      label: isCsvDocument ? "Raw" : "Editor",
-      icon: CodeXmlIcon,
-    },
-    { value: "split", label: "Split", icon: SplitSquareHorizontalIcon },
-    {
-      value: "pdf",
-      label: isCsvDocument ? "Table" : isMarkdownDocument ? "Preview" : "PDF",
-      icon: isCsvDocument
-        ? FileSpreadsheetIcon
-        : isMarkdownDocument
-          ? FileTextIcon
-          : PdfFileIcon,
-    },
-  ];
-}
-
-const SIDEBAR_TOGGLE_ANIMATION_MS = 320;
 const FRONT_MORPH_DURATION_MS = 220;
 const FRONT_MORPH_GEOMETRY_DELAY_MS = 90;
 const BACK_MORPH_DURATION_MS = 230;
@@ -216,11 +169,7 @@ const BACK_MORPH_DELAY_MS = 20;
 const FRONT_MORPH_EASE = "cubic-bezier(0.2, 0.9, 0.25, 1)";
 const BACK_MORPH_EASE = "cubic-bezier(0.2, 0.9, 0.25, 1)";
 const DRAWER_EXIT_DURATION_MS = 180;
-const DRAWER_REVEAL_MS = 240;
 const PANEL_TV_EXIT_MS = 220;
-const COMPOSER_TRANSFER_SOURCE_EXIT_MS = 180;
-const COMPOSER_TRANSFER_REVERSE_SOURCE_EXIT_MS = 180;
-const COMPOSER_TRANSFER_TARGET_ENTER_MS = 210;
 const DRAWER_ANCHOR_STABILIZE_FRAMES = 2;
 const DRAWER_ANCHOR_STABILIZE_FRAME_CAP = 6;
 const DRAWER_ANCHOR_STABILIZE_TIMEOUT_MS = 120;
@@ -320,24 +269,6 @@ function anchorsEqual(left: DrawerHostAnchor, right: DrawerHostAnchor) {
   );
 }
 
-function getWorkspaceChatFileIcon(file: FileListEntry) {
-  if (file.type === "image") return <ImageIcon className="size-4 shrink-0" />;
-  if (file.type === "csv")
-    return <FileSpreadsheetIcon className="size-4 shrink-0" />;
-  if (file.type === "pdf")
-    return <FileSpreadsheetIcon className="size-4 shrink-0" />;
-  if (file.type === "style")
-    return <FileCodeIcon className="size-4 shrink-0" />;
-  if (isMarkdownFile(file)) return <FileTextIcon className="size-4 shrink-0" />;
-  if (file.type === "other") return <FileIcon className="size-4 shrink-0" />;
-  return <FileTextIcon className="size-4 shrink-0" />;
-}
-
-function formatWorkspaceChatTitle(title: string) {
-  if (!title) return title;
-  return title.charAt(0).toUpperCase() + title.slice(1);
-}
-
 export function WorkspaceLayout() {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   return <ProjectWorkspaceLayout key={projectRoot} />;
@@ -358,49 +289,18 @@ function ProjectWorkspaceLayout() {
   const activeFileRelativePath = useDocumentStore(
     (s) => s.files.find((f) => f.id === s.activeFileId)?.relativePath ?? null,
   );
-  const recentFiles = useProjectStore((s) =>
-    projectRoot ? s.recentFilesByProject[projectRoot] : undefined,
+  const workspaceChatFileGroups = useWorkspaceFileGroups(
+    workspaceChatFileOptions,
   );
-  const workspaceChatFileGroups = useMemo(() => {
-    const byId = new Map(
-      workspaceChatFileOptions.map((file) => [file.id, file]),
-    );
-    const recent = (recentFiles?.order ?? []).flatMap((id) => {
-      const file = byId.get(id);
-      return file ? [file] : [];
-    });
-    const recentIds = new Set(recent.map((file) => file.id));
-    const remaining = workspaceChatFileOptions
-      .filter((file) => !recentIds.has(file.id))
-      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-    return [
-      { label: "Recent files", files: recent },
-      { label: "Other files", files: remaining },
-    ].filter((group) => group.files.length > 0);
-  }, [workspaceChatFileOptions, recentFiles]);
-  const [fileConflictState, setFileConflictState] = useState<{
-    root: string;
-    files: ConflictFile[];
-    rebasing: boolean;
-  } | null>(null);
-  const [conflictRefresh, setConflictRefresh] = useState(0);
-  // The overview already includes every file. Resolve tab layout synchronously
-  // from it instead of briefly opening a normal image layout while fetching again.
-  const fileConflict = useMemo(() => {
-    if (fileConflictState?.root !== projectRoot) return null;
-    const file = fileConflictState?.files.find(
-      (entry) =>
-        entry.document_path === activeFileRelativePath &&
-        !isTextEditorConflict(entry),
-    );
-    return file && fileConflictState
-      ? {
-          root: fileConflictState.root,
-          file,
-          rebasing: fileConflictState.rebasing,
-        }
-      : null;
-  }, [fileConflictState, projectRoot, activeFileRelativePath]);
+  const {
+    conflictPaths,
+    fileConflict,
+    conflictSplit,
+    conflictEditorStyle,
+    conflictView,
+    showIncoming,
+    closeIncoming,
+  } = useWorkspaceGitConflicts(projectRoot, activeFileRelativePath);
   const agentReviewFile = useDocumentStore(
     (state) =>
       state.files.find((file) => file.id === state.activeFileId) ?? null,
@@ -427,79 +327,25 @@ function ProjectWorkspaceLayout() {
           agentFileChange.workspaceChangeKind ?? "modified",
         ),
     );
-  // Keep the outgoing image available until its own column has finished closing.
-  const [retainedConflict, setRetainedConflict] = useState(fileConflict);
-  useLayoutEffect(() => {
-    if (fileConflict) setRetainedConflict(fileConflict);
-  }, [fileConflict]);
-  const displayedConflict =
-    fileConflict ??
-    (retainedConflict?.root === projectRoot ? retainedConflict : null);
-  const refreshConflict = useCallback(() => {
-    window.dispatchEvent(new CustomEvent("catalex:git-stats-refresh"));
-  }, []);
-  useEffect(() => {
-    const refresh = () => setConflictRefresh((value) => value + 1);
-    window.addEventListener("catalex:git-stats-refresh", refresh);
-    return () =>
-      window.removeEventListener("catalex:git-stats-refresh", refresh);
-  }, []);
-  useEffect(() => {
-    if (!projectRoot) return;
-    let cancelled = false;
-    void invoke<ConflictOverview>("git_panel_conflicts", { projectRoot })
-      .then((overview) => {
-        if (cancelled) return;
-        setFileConflictState({
-          root: projectRoot,
-          files: overview.files,
-          rebasing: overview.rebasing,
-        });
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [projectRoot, activeFileRelativePath, conflictRefresh]);
   const proposedChanges = useProposedChangesStore((s) => s.changes);
   const isReviewNavigation = proposedChanges.length > 0;
-  const pendingReviewFiles = useMemo(() => {
-    const paths = isReviewNavigation
+  const reviewPaths = useMemo(() => {
+    return isReviewNavigation
       ? proposedChanges.map((change) => change.filePath)
-      : fileConflictState?.root === projectRoot && !workspaceSessionId
-        ? fileConflictState.files.map((file) => file.document_path ?? file.path)
-        : [];
-    const byPath = new Map(
-      workspaceChatFileOptions.map((file) => [file.relativePath, file]),
+      : workspaceSessionId
+        ? []
+        : conflictPaths;
+  }, [isReviewNavigation, proposedChanges, conflictPaths, workspaceSessionId]);
+  const { pendingReviewFiles, reviewFileIndex, navigateReviewFile } =
+    useReviewFileNavigation(
+      reviewPaths,
+      workspaceChatFileOptions,
+      activeFileId,
+      setActiveFile,
     );
-    return [...new Set(paths)]
-      .map((path) => byPath.get(path))
-      .filter((file): file is FileListEntry => Boolean(file));
-  }, [
-    isReviewNavigation,
-    proposedChanges,
-    fileConflictState,
-    projectRoot,
-    workspaceSessionId,
-    workspaceChatFileOptions,
-  ]);
-  const reviewFileIndex = pendingReviewFiles.findIndex(
-    (file) => file.id === activeFileId,
-  );
   const reviewNavigationColors = isReviewNavigation
     ? AGENT_REVIEW_NAVIGATION_COLORS
     : GIT_REVIEW_NAVIGATION_COLORS;
-  const navigateReviewFile = (direction: -1 | 1) => {
-    if (!pendingReviewFiles.length) return;
-    const index =
-      reviewFileIndex < 0
-        ? direction === 1
-          ? 0
-          : pendingReviewFiles.length - 1
-        : (reviewFileIndex + direction + pendingReviewFiles.length) %
-          pendingReviewFiles.length;
-    setActiveFile(pendingReviewFiles[index].id);
-  };
   const activeChatTitle = useAgentChatStore((s) => {
     const activeTab = s.tabs.find((tab) => tab.id === s.activeTabId);
     return activeTab?.title ?? "New Chat";
@@ -713,40 +559,20 @@ function ProjectWorkspaceLayout() {
     from: DrawerHostAnchor;
     progress: number;
   } | null>(null);
-  const [pdfLayoutTargets, setPdfLayoutTargets] =
-    useState<Record<"editor" | "pdf", PdfLayoutTarget>>();
+  const {
+    targets: pdfLayoutTargets,
+    start: startPdfMotion,
+    frame: updatePdfMotion,
+  } = useWorkspacePdfLayoutTargets({
+    editor: { index: getColumnIndex("editor"), ref: editorPanelRef },
+    pdf: { index: getColumnIndex("pdf"), ref: pdfPanelRef },
+  });
   const handlePanelAnimationStart = useCallback(
     (from: number[], to: number[]) => {
-      const group = pdfPanelRef.current?.closest("[data-panel-group]");
-      const panels = group?.querySelectorAll(":scope > [data-panel]");
-      const availableWidth = Array.from(panels ?? []).reduce(
-        (sum, panel) => sum + panel.getBoundingClientRect().width,
-        0,
-      );
-      // Standalone PDFs live in the editor column; both viewers consume the
-      // same frame policy, using the dimensions of their own column.
-      const target = (
-        column: "editor" | "pdf",
-        element: HTMLElement | null,
-      ) => ({
-        currentWidth: element?.clientWidth ?? 0,
-        from: from[getColumnIndex(column)],
-        to: to[getColumnIndex(column)],
-        width: Math.max(
-          0,
-          (availableWidth * to[getColumnIndex(column)]) / 100 - 2,
-        ),
-      });
-      setPdfLayoutTargets({
-        editor: target("editor", editorPanelRef.current),
-        pdf: target("pdf", pdfPanelRef.current),
-      });
-      // A replacement conflict can mount into an already-open Incoming column.
-      if (to[getColumnIndex("incoming")] > 0.5 && incomingPanelRef.current) {
-        incomingPanelRef.current.style.opacity = "1";
-      }
+      startPdfMotion(from, to);
+      showIncoming(to[getColumnIndex("incoming")], incomingPanelRef.current);
     },
-    [],
+    [startPdfMotion, showIncoming],
   );
   const handlePanelAnimationFrame = useCallback(
     (layout: number[], progress: number) => {
@@ -755,33 +581,17 @@ function ProjectWorkspaceLayout() {
           ? { ...current, progress: progress * progress * (3 - 2 * progress) }
           : current,
       );
-      const group = pdfPanelRef.current?.closest("[data-panel-group]");
-      const panels = group?.querySelectorAll(":scope > [data-panel]");
-      // Handle visibility commits with the new mode; measure its available space
-      // before deriving both the current and opening PDF sizes for this frame.
-      const availableWidth = Array.from(panels ?? []).reduce(
-        (sum, panel) => sum + panel.getBoundingClientRect().width,
-        0,
-      );
-      setPdfLayoutTargets((current) => {
-        if (!current) return current;
-        const frame = (column: "editor" | "pdf") => ({
-          ...current[column],
-          currentWidth: Math.max(
-            0,
-            (availableWidth * layout[getColumnIndex(column)]) / 100 - 2,
-          ),
-          width: Math.max(0, (availableWidth * current[column].to) / 100 - 2),
-        });
-        return { editor: frame("editor"), pdf: frame("pdf") };
-      });
+      updatePdfMotion(layout);
     },
-    [],
+    [updatePdfMotion],
   );
-  const handlePanelAnimationComplete = useCallback((layout: number[]) => {
-    setDrawerViewMotion(null);
-    if (layout[getColumnIndex("incoming")] <= 0.5) setRetainedConflict(null);
-  }, []);
+  const handlePanelAnimationComplete = useCallback(
+    (layout: number[]) => {
+      setDrawerViewMotion(null);
+      closeIncoming(layout[getColumnIndex("incoming")]);
+    },
+    [closeIncoming],
+  );
   const {
     animate: animateWorkspaceLayout,
     stop: stopRunningAnimation,
@@ -864,13 +674,22 @@ function ProjectWorkspaceLayout() {
     isPreviewableFile && activeFileId
       ? (workspaceChatRenderableFileModes[activeFileId] ?? "pdf")
       : "editor";
-  const [expandedPanel, setExpandedPanel] = useState<WorkspaceColumnId | null>(
-    null,
-  );
+  const [expandedPanel, setExpandedPanel] = useState<
+    WorkspaceColumnId | "starting" | null
+  >(null);
+  const conflictVersion = fileConflict?.file.version;
   useEffect(() => {
     setExpandedPanel(null);
-  }, [workspacePreferences, projectRoot, hasWholeFileComparison]);
-  const panelExpansion = (column: WorkspaceColumnId, label: string) => ({
+  }, [
+    workspacePreferences,
+    projectRoot,
+    hasWholeFileComparison,
+    conflictVersion,
+  ]);
+  const panelExpansion = (
+    column: NonNullable<typeof expandedPanel>,
+    label: string,
+  ) => ({
     label,
     expanded: expandedPanel === column,
     onExpandedChange: (expanded: boolean) =>
@@ -879,6 +698,7 @@ function ProjectWorkspaceLayout() {
     onPopOut:
       (window.catalex || (import.meta.env.DEV && browserHarness())) &&
       column !== "incoming" &&
+      column !== "starting" &&
       !hasWholeFileComparison
         ? () => {
             let initialScroll: PanelWindowSession["initialScroll"];
@@ -1003,7 +823,6 @@ function ProjectWorkspaceLayout() {
   const editorPaneVisible = isEditorVisible && expandedPanel !== "pdf";
   const isPdfVisible = openColumns.includes("pdf");
   const isPreviewOnly = isPdfVisible && !isEditorVisible;
-  const isIncomingVisible = openColumns.includes("incoming");
   const [{ rowWidth, workspaceWidth }, setWorkspaceWidths] = useState({
     rowWidth: 0,
     workspaceWidth: 0,
@@ -1041,16 +860,24 @@ function ProjectWorkspaceLayout() {
       )
     : MAX_PROJECT_SIDEBAR_WIDTH;
   const splitMinSize =
-    !isColumnLayoutAnimating && visibleColumnCount === 2 && workspaceWidth
+    !fileConflict &&
+    !isColumnLayoutAnimating &&
+    visibleColumnCount === 2 &&
+    workspaceWidth
       ? getSplitMinSize(workspaceWidth - splitWidth)
       : 0;
   const panelMinSize = (column: WorkspaceColumnId) =>
     openColumns.includes(column) ? splitMinSize : 0;
 
   useEffect(() => {
-    if (expandedPanel && !openColumns.includes(expandedPanel))
+    if (
+      expandedPanel &&
+      (expandedPanel === "starting"
+        ? fileConflict?.file.ancestor == null
+        : !openColumns.includes(expandedPanel))
+    )
       setExpandedPanel(null);
-  }, [expandedPanel, openColumns]);
+  }, [expandedPanel, openColumns, fileConflict]);
   const showChatEditorHandle =
     openPairKey === "chat|editor" || openPairKey === "chat|pdf";
   const showEditorPdfHandle =
@@ -1079,45 +906,45 @@ function ProjectWorkspaceLayout() {
   const computeLayoutFromOpenColumns = useCallback(
     (columns: WorkspaceColumnId[]) => {
       const normalized = normalizeOpenColumns(columns, "editor");
-      const layout = WORKSPACE_COLUMN_ORDER.map(() => 0);
-      if (normalized.length === 1) {
-        const idx = getColumnIndex(normalized[0]);
-        layout[idx] = 100;
-        return layout;
-      }
-      const [left, right] = normalized as [
-        WorkspaceColumnId,
-        WorkspaceColumnId,
-      ];
-      // Current is the editor: exchanging Incoming and preview must preserve its width.
+      const [left, right] = normalized;
+      const fixedSplit = right === "incoming" ? conflictSplit : undefined;
+      // Agent comparisons and preview share the editor split preference.
       const ratioKey =
-        right === "incoming" ? "editor|pdf" : getOrderedPairKey(left, right);
-      const storedRatio = pairRatioByKeyRef.current[ratioKey] ?? 50;
-      const minSize = getSplitMinSize(
-        (modeAreaRef.current?.clientWidth ?? 0) - WORKSPACE_SPLIT_HANDLE_WIDTH,
+        right === "incoming"
+          ? "editor|pdf"
+          : right
+            ? getOrderedPairKey(left, right)
+            : undefined;
+      return layoutWorkspaceColumns(
+        WORKSPACE_COLUMN_ORDER.map((column) => normalized.includes(column)),
+        fixedSplit ?? ((ratioKey && pairRatioByKeyRef.current[ratioKey]) || 50),
+        fixedSplit
+          ? 0
+          : getSplitMinSize(
+              (modeAreaRef.current?.clientWidth ?? 0) -
+                WORKSPACE_SPLIT_HANDLE_WIDTH,
+            ),
       );
-      const leftWidth = Math.max(minSize, Math.min(100 - minSize, storedRatio));
-      layout[getColumnIndex(left)] = leftWidth;
-      layout[getColumnIndex(right)] = 100 - leftWidth;
-      return layout;
     },
-    [],
+    [conflictSplit],
   );
 
   const resolveAssistOpenColumns = useCallback((): WorkspaceColumnId[] => {
     if (hasWholeFileComparison) return ["editor", "incoming"];
-    if (!isPreviewableFile) {
-      return ["editor"];
-    }
-    if (viewMode === "editor") return ["editor"];
-    if (viewMode === "pdf") return ["pdf"];
-    return ["editor", "pdf"];
+    return resolveFileWorkspacePanes({
+      view: viewMode,
+      editorSide: "left",
+      singlePane: isPreviewableFile ? undefined : "editor",
+    });
   }, [hasWholeFileComparison, isPreviewableFile, viewMode]);
 
   const resolveDirectOpenColumns = useCallback((): WorkspaceColumnId[] => {
     if (hasWholeFileComparison) return ["editor", "incoming"];
     const content = isPreviewableFile ? workspaceChatRightPanelMode : "editor";
-    return ["chat", content];
+    return resolveWorkspacePanes<WorkspaceColumnId>({
+      content,
+      chat: { pane: "chat", side: "left" },
+    });
   }, [hasWholeFileComparison, workspaceChatRightPanelMode, isPreviewableFile]);
 
   const getWorkspaceChatDrawerAnchor =
@@ -1401,7 +1228,7 @@ function ProjectWorkspaceLayout() {
     }
     group.setLayout(
       WORKSPACE_COLUMN_ORDER.map((column) =>
-        columns.includes(column) ? 50 : 0,
+        columns.includes(column) ? WORKSPACE_EVEN_SPLIT : 0,
       ),
     );
   }, []);
@@ -1490,138 +1317,54 @@ function ProjectWorkspaceLayout() {
     [clearDrawerEnterPreflight, getDrawerAnchorSnapshot],
   );
 
-  const runDrawerComposerEnterTransition = useCallback(
-    (
-      token: number,
-      options?: {
-        resyncAnchorOnComplete?: boolean;
-        unlockDrawerAnchorOnComplete?: boolean;
-      },
-    ) => {
-      setComposerTransferPhase("drawer_enter");
-      const resyncAnchorOnComplete = options?.resyncAnchorOnComplete ?? true;
-      const unlockDrawerAnchorOnComplete =
-        options?.unlockDrawerAnchorOnComplete ?? false;
-      const completeEnter = () => {
-        if (composerTransferTokenRef.current !== token) return;
-        setComposerTransferPhase("idle");
-        setForceHidePanelComposer(false);
-        if (resyncAnchorOnComplete) {
-          window.requestAnimationFrame(() => {
-            updateDrawerAnchor();
-          });
-        }
-        if (unlockDrawerAnchorOnComplete) {
-          const unlockTimer = setTimeout(() => {
-            if (composerTransferTokenRef.current !== token) return;
-            drawerAnchorLockRef.current = false;
-          }, DRAWER_ANCHOR_UNLOCK_DELAY_MS);
-          composerTransferTimersRef.current.push(unlockTimer);
-        }
-      };
-
-      const composerShell = modeAreaRef.current?.querySelector(
-        "[data-chat-drawer-panel='true'] [data-chat-composer-shell='true']",
-      ) as HTMLElement | null;
-
-      const onDrawerComposerEnterEnd = (event: TransitionEvent) => {
-        if (event.target !== composerShell) return;
-        if (event.propertyName !== "transform") return;
-        composerShell?.removeEventListener(
-          "transitionend",
-          onDrawerComposerEnterEnd,
-        );
-        completeEnter();
-      };
-
-      composerShell?.addEventListener(
-        "transitionend",
-        onDrawerComposerEnterEnd,
-      );
-
-      const targetEnterTimer = setTimeout(() => {
-        composerShell?.removeEventListener(
-          "transitionend",
-          onDrawerComposerEnterEnd,
-        );
-        completeEnter();
-      }, COMPOSER_TRANSFER_TARGET_ENTER_MS + 140);
-      composerTransferTimersRef.current.push(targetEnterTimer);
-    },
-    [updateDrawerAnchor],
-  );
-
-  const runDrawerToWorkspaceComposerTransfer = useCallback(
-    (onModeSwitch: () => void) => {
-      const token = composerTransferTokenRef.current + 1;
-      composerTransferTokenRef.current = token;
-      clearComposerTransferTimers();
+  useLayoutEffect(() => {
+    if (composerTransferPhase !== "drawer_enter") return;
+    const token = composerTransferTokenRef.current;
+    const composer = drawerTransitionShellRef.current?.querySelector(
+      "[data-chat-composer-shell]",
+    );
+    return afterDrawerMotion(composer, () => {
+      if (composerTransferTokenRef.current !== token) return;
+      setComposerTransferPhase("idle");
       setForceHidePanelComposer(false);
-      setComposerTransferPhase("drawer_exit");
-
-      const sourceExitTimer = setTimeout(() => {
+      const unlockTimer = setTimeout(() => {
         if (composerTransferTokenRef.current !== token) return;
-        onModeSwitch();
-        setComposerTransferPhase("panel_enter_prep");
+        drawerAnchorLockRef.current = false;
+      }, DRAWER_ANCHOR_UNLOCK_DELAY_MS);
+      composerTransferTimersRef.current.push(unlockTimer);
+    });
+  }, [composerTransferPhase]);
 
-        const panelPrepTimer = setTimeout(() => {
-          window.requestAnimationFrame(() => {
-            if (composerTransferTokenRef.current !== token) return;
-            setComposerTransferPhase("panel_enter");
-            const targetEnterTimer = setTimeout(() => {
-              if (composerTransferTokenRef.current !== token) return;
-              setComposerTransferPhase("idle");
-              setForceHidePanelComposer(false);
-            }, COMPOSER_TRANSFER_TARGET_ENTER_MS);
-            composerTransferTimersRef.current.push(targetEnterTimer);
-          });
-        }, WORKSPACE_PANEL_EXPAND_ANIMATION_MS);
-        composerTransferTimersRef.current.push(panelPrepTimer);
-      }, COMPOSER_TRANSFER_SOURCE_EXIT_MS);
-      composerTransferTimersRef.current.push(sourceExitTimer);
-    },
-    [clearComposerTransferTimers],
-  );
-
-  const runWorkspaceToDrawerComposerTransfer = useCallback(
-    (onModeSwitch: () => void) => {
-      const token = composerTransferTokenRef.current + 1;
-      composerTransferTokenRef.current = token;
+  const runChatComposerTransfer = useCallback(
+    (toWorkspace: boolean, onModeSwitch: () => void) => {
+      const token = ++composerTransferTokenRef.current;
       clearComposerTransferTimers();
-      setForceHidePanelComposer(false);
-      setComposerTransferPhase("panel_exit");
-
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          if (composerTransferTokenRef.current !== token) return;
-          const sourceExitTimer = setTimeout(() => {
-            if (composerTransferTokenRef.current !== token) return;
-            setForceHidePanelComposer(true);
-            onModeSwitch();
-            setComposerTransferPhase("drawer_enter_prep");
-
-            const drawerPrepTimer = setTimeout(() => {
-              window.requestAnimationFrame(() => {
-                if (composerTransferTokenRef.current !== token) return;
-                runDrawerEnterWithStabilizedAnchor(token, () => {
-                  runDrawerComposerEnterTransition(token, {
-                    resyncAnchorOnComplete: false,
-                    unlockDrawerAnchorOnComplete: true,
-                  });
-                });
-              });
-            }, WORKSPACE_PANEL_EXPAND_ANIMATION_MS);
-            composerTransferTimersRef.current.push(drawerPrepTimer);
-          }, COMPOSER_TRANSFER_REVERSE_SOURCE_EXIT_MS);
-          composerTransferTimersRef.current.push(sourceExitTimer);
-        });
+      runWorkspaceChatTransfer({
+        toWorkspace,
+        current: () => composerTransferTokenRef.current === token,
+        delay: (callback, milliseconds) => {
+          composerTransferTimersRef.current.push(
+            setTimeout(callback, milliseconds),
+          );
+        },
+        phase: setComposerTransferPhase,
+        hidePanel: setForceHidePanelComposer,
+        commit: onModeSwitch,
+        enterDrawer: () =>
+          runDrawerEnterWithStabilizedAnchor(token, () => {
+            setComposerTransferPhase("drawer_enter");
+          }),
       });
     },
-    [
-      clearComposerTransferTimers,
-      runDrawerComposerEnterTransition,
-      runDrawerEnterWithStabilizedAnchor,
-    ],
+    [clearComposerTransferTimers, runDrawerEnterWithStabilizedAnchor],
+  );
+  const runDrawerToWorkspaceComposerTransfer = useCallback(
+    (onModeSwitch: () => void) => runChatComposerTransfer(true, onModeSwitch),
+    [runChatComposerTransfer],
+  );
+  const runWorkspaceToDrawerComposerTransfer = useCallback(
+    (onModeSwitch: () => void) => runChatComposerTransfer(false, onModeSwitch),
+    [runChatComposerTransfer],
   );
 
   const runWorkspaceToArtisanComposerTransfer = useCallback(
@@ -2038,16 +1781,6 @@ function ProjectWorkspaceLayout() {
     setDrawerIntroPhase("preparing");
     runDrawerEnterWithStabilizedAnchor(token, () => {
       setDrawerIntroPhase("revealing");
-      const revealTimer = setTimeout(() => {
-        if (composerTransferTokenRef.current !== token) return;
-        setDrawerIntroPhase("idle");
-        runDrawerComposerEnterTransition(token, {
-          resyncAnchorOnComplete: false,
-          unlockDrawerAnchorOnComplete: true,
-        });
-        setArtisanToDuetFadeActive(false);
-      }, DRAWER_REVEAL_MS);
-      composerTransferTimersRef.current.push(revealTimer);
     });
     setWorkspaceDrawerAnchor(null);
     setFrontMorphToPanel(false);
@@ -2058,8 +1791,23 @@ function ProjectWorkspaceLayout() {
     clearComposerTransferTimers,
     getProjectedDrawerAnchor,
     runDrawerEnterWithStabilizedAnchor,
-    runDrawerComposerEnterTransition,
   ]);
+
+  const isDrawerRevealActive =
+    drawerIntroPhase === "revealing" && modeTransitionPhase === "idle";
+  useLayoutEffect(() => {
+    if (!isDrawerRevealActive) return;
+    const token = composerTransferTokenRef.current;
+    const drawer = drawerTransitionShellRef.current?.querySelector(
+      "[data-chat-drawer-panel]",
+    );
+    return afterDrawerMotion(drawer, () => {
+      if (composerTransferTokenRef.current !== token) return;
+      setDrawerIntroPhase("idle");
+      setComposerTransferPhase("drawer_enter");
+      setArtisanToDuetFadeActive(false);
+    });
+  }, [isDrawerRevealActive]);
 
   const hideDuetDrawer = useCallback(
     (anchor?: DrawerHostAnchor | null) => {
@@ -2247,75 +1995,27 @@ function ProjectWorkspaceLayout() {
   ]);
 
   const chatDisplayControl = (
-    <ButtonGroup
-      aria-label="Chat display"
-      className="flex w-max items-center gap-1"
-    >
-      {(["Collapsed", "Expanded", "Workspace"] as const).map((label) => {
-        const selected = label === chatDisplay;
-        const fillTop =
-          label === "Collapsed" ? 16 : label === "Expanded" ? 11 : 5.5;
-        return (
-          <Button
-            key={label}
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-pressed={selected}
-            data-chat-display={label}
-            disabled={
-              modeTransitionPhase !== "idle" || composerTransferPhase !== "idle"
-            }
-            className={cn(
-              selected
-                ? "bg-background text-foreground shadow-sm"
-                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-            )}
-            onMouseDown={(event) => {
-              if (event.button === 0 && focusedChatInput())
-                event.preventDefault();
-            }}
-            onClick={() => {
-              if (!selected) preserveChatFocus(label);
-              if (label === "Workspace")
-                requestWorkspacePreferences({
-                  mode: "duet",
-                  chatLayout: "workspace",
-                });
-              else {
-                setChatDrawerOpen(label === "Expanded");
-                requestWorkspacePreferences({
-                  mode: "duet",
-                  chatLayout: "drawer",
-                });
-              }
-            }}
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect x="3" y="3" width="18" height="18" rx="3" />
-              <rect
-                x="5.5"
-                y={fillTop}
-                width="13"
-                height={18.5 - fillTop}
-                rx="1"
-                fill="currentColor"
-                stroke="none"
-              />
-            </svg>
-            {{ Collapsed: "Mini", Expanded: "Half", Workspace: "Full" }[label]}
-          </Button>
-        );
-      })}
-    </ButtonGroup>
+    <ChatDisplayControl
+      mode={isWorkspaceChat ? "full" : chatDrawerOpen ? "half" : "mini"}
+      disabled={
+        modeTransitionPhase !== "idle" || composerTransferPhase !== "idle"
+      }
+      onChange={(mode) => {
+        const label = (
+          { mini: "Collapsed", half: "Expanded", full: "Workspace" } as const
+        )[mode];
+        if (label !== chatDisplay) preserveChatFocus(label);
+        if (mode === "full")
+          requestWorkspacePreferences({
+            mode: "duet",
+            chatLayout: "workspace",
+          });
+        else {
+          setChatDrawerOpen(mode === "half");
+          requestWorkspacePreferences({ mode: "duet", chatLayout: "drawer" });
+        }
+      }}
+    />
   );
 
   useEffect(() => {
@@ -2398,7 +2098,7 @@ function ProjectWorkspaceLayout() {
         setOpenColumns(visibleColumns);
       }
 
-      if (visibleColumns.length === 2) {
+      if (!fileConflict && visibleColumns.length === 2) {
         const [left, right] = visibleColumns as [
           WorkspaceColumnId,
           WorkspaceColumnId,
@@ -2406,7 +2106,7 @@ function ProjectWorkspaceLayout() {
         const leftValue = normalizedLayout[getColumnIndex(left)];
         const rightValue = normalizedLayout[getColumnIndex(right)];
         const total = leftValue + rightValue;
-        if (total > 0.01) {
+        if (total > 0.01 && (right !== "incoming" || hasWholeFileComparison)) {
           const ratio = (leftValue / total) * 100;
           const key =
             right === "incoming"
@@ -2444,6 +2144,7 @@ function ProjectWorkspaceLayout() {
     [
       workspacePreferences,
       hasWholeFileComparison,
+      fileConflict,
       drawerTracksEditorHalf,
       openPairKey,
       showGlobalChatDrawer,
@@ -2732,6 +2433,11 @@ function ProjectWorkspaceLayout() {
         },
       })),
   );
+  const visibleWorkspaceActions = workspaceActions.filter(
+    (action) => action.visible,
+  );
+  const runWorkspaceAction = (value: string) =>
+    workspaceActions.find((action) => action.value === value)?.run();
 
   const frontMorphGeometryDelayMs =
     drawerPresence === "transfer" && frontMorphToPanel
@@ -2747,8 +2453,6 @@ function ProjectWorkspaceLayout() {
     composerTransferPhase === "drawer_enter";
   const shouldForceFullDrawerClip =
     isDrawerComposerEntering && effectiveViewMode === "pdf";
-  const isDrawerRevealActive =
-    drawerIntroPhase === "revealing" && modeTransitionPhase === "idle";
 
   useLayoutEffect(() => {
     if (!isWorkspaceChat) return;
@@ -2898,16 +2602,12 @@ function ProjectWorkspaceLayout() {
         </ProjectSidebarPanel>
         <div className="min-w-0 flex-1 pb-2">
           <div className="flex h-full min-h-0 flex-col">
-            <div
+            <WorkspaceTitlebar
               ref={headerRowRef}
-              data-workspace-titlebar=""
-              // Chat workspace hides the file-tab toolbar that normally supplies
-              // the drag region. Its replacement row needs the same native behavior.
-              data-window-drag-region={isWorkspaceChat ? "" : undefined}
-              className={cn(
-                "relative flex h-10 shrink-0 items-center gap-2 overflow-hidden",
-                isSidebarCollapsed && !isWorkspaceChat && "pl-2",
-              )}
+              workspaceChat={isWorkspaceChat}
+              className={
+                isSidebarCollapsed && !isWorkspaceChat ? "pl-2" : undefined
+              }
             >
               {isSidebarCollapsed ? (
                 <div
@@ -2925,17 +2625,7 @@ function ProjectWorkspaceLayout() {
                     aria-hidden="true"
                   />
                   <div className="relative -ml-1 flex shrink-0 items-center gap-0.5">
-                    <Hint content="Close project">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        onClick={closeProject}
-                        aria-label="Close project"
-                      >
-                        <HomeIcon className="size-3.5" />
-                      </Button>
-                    </Hint>
+                    <ProjectHomeButton onClick={closeProject} />
                     <Hint content="Show sidebar">
                       <Button
                         variant="ghost"
@@ -2951,236 +2641,111 @@ function ProjectWorkspaceLayout() {
                   </div>
                 </div>
               ) : null}
-              <div
-                data-workspace-header="true"
-                className="grid h-full min-w-0 flex-1 items-center overflow-hidden"
-                style={{
-                  gridTemplateColumns: isWorkspaceChat
-                    ? `${workspaceChatHeaderLayout[0]}fr ${workspaceChatHeaderLayout[1]}fr`
-                    : "0fr 1fr",
-                  columnGap: isWorkspaceChat ? 8 : 0,
-                }}
-              >
-                <div
-                  className="flex h-full min-w-0 items-center overflow-hidden"
-                  inert={!isWorkspaceChat}
-                  style={{
-                    paddingLeft:
-                      isWorkspaceChat &&
-                      isSidebarCollapsed &&
-                      collapsedHeaderControlsWidth > 0
-                        ? Math.round(collapsedHeaderControlsWidth + 8)
-                        : 0,
-                  }}
-                >
-                  {isWorkspaceChat && (
-                    <span
-                      data-workspace-chat-title=""
-                      className="flex min-w-0 items-center gap-2 px-2 font-medium text-sm"
+              <WorkspaceHeaderColumns
+                chatSide="left"
+                chatWidth={
+                  isWorkspaceChat ? workspaceChatHeaderLayout[0] : undefined
+                }
+                documentWidth={workspaceChatHeaderLayout[1]}
+                chatInset={
+                  isWorkspaceChat &&
+                  isSidebarCollapsed &&
+                  collapsedHeaderControlsWidth > 0
+                    ? Math.round(collapsedHeaderControlsWidth + 8)
+                    : undefined
+                }
+                chat={
+                  isWorkspaceChat && (
+                    <WorkspaceChatTitle
                       title={activeChatTitle}
-                    >
-                      <MessagesSquareIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3.5 shrink-0",
-                          lastChatProvider === "codex"
-                            ? "text-blue-500"
-                            : lastChatProvider === "claude"
-                              ? "text-amber-500"
-                              : lastChatProvider === "pi"
-                                ? "text-emerald-500"
-                                : "text-muted-foreground",
-                        )}
-                      />
-                      <span className="truncate">
-                        {formatWorkspaceChatTitle(activeChatTitle)}
-                      </span>
-                    </span>
-                  )}
-                </div>
-                <div
-                  data-git-actions-compact-root
-                  data-git-actions-compact-threshold={
-                    isWorkspaceChat ? "760" : "620"
-                  }
-                  className="flex h-full min-w-0 items-center gap-2"
-                >
-                  {pendingReviewFiles.length > 0 &&
-                    (isReviewNavigation ? (
-                      <AgentReviewFileNavigation
-                        currentIndex={reviewFileIndex}
-                        totalFiles={pendingReviewFiles.length}
-                        onPrevious={() => navigateReviewFile(-1)}
-                        onNext={() => navigateReviewFile(1)}
-                      />
-                    ) : (
-                      <GitReviewFileNavigation
-                        currentIndex={reviewFileIndex}
-                        totalFiles={pendingReviewFiles.length}
-                        onPrevious={() => navigateReviewFile(-1)}
-                        onNext={() => navigateReviewFile(1)}
-                      />
-                    ))}
+                      provider={lastChatProvider}
+                    />
+                  )
+                }
+                document={
                   <div
-                    ref={setGlobalHeaderHost}
-                    className={cn(
-                      "h-full min-w-0 flex-1 overflow-hidden",
-                      isWorkspaceChat && "hidden",
-                      reviewFileIndex >= 0 &&
-                        "[--review-tab-marker:var(--review-tab-marker-light)] dark:[--review-tab-marker:var(--review-tab-marker-dark)]",
-                    )}
-                    style={
-                      reviewFileIndex >= 0
-                        ? ({
-                            "--review-tab-marker-light":
-                              reviewNavigationColors.light,
-                            "--review-tab-marker-dark":
-                              reviewNavigationColors.dark,
-                          } as CSSProperties)
-                        : undefined
+                    data-git-actions-compact-root
+                    data-git-actions-compact-threshold={
+                      isWorkspaceChat ? "760" : "620"
                     }
-                  />
-                  {isWorkspaceChat && (
-                    <div
-                      data-git-actions-overlap-anchor
-                      className="@container/file-switcher w-[280px] min-w-0 shrink overflow-hidden"
-                    >
-                      <Select
-                        value={activeFileId || undefined}
-                        onValueChange={setActiveFile}
-                      >
-                        <Hint content={activeFileRelativePath}>
-                          {/* 106px leaves 40px for text beside both icons and their spacing. */}
-                          <SelectTrigger
-                            aria-label="Choose file"
-                            size="sm"
-                            className="h-8 min-w-0 max-w-full @max-[106px]/file-switcher:gap-1 gap-2 overflow-hidden rounded-md @max-[106px]/file-switcher:px-1.5 px-2 py-0 font-normal text-sm leading-none shadow-none *:data-[slot=select-value]:min-w-0 @max-[106px]/file-switcher:[&_[data-slot=select-value]_svg]:hidden"
-                          >
-                            <SelectValue placeholder="Choose file" />
-                          </SelectTrigger>
-                        </Hint>
-                        <SelectContent
-                          position="popper"
-                          align="start"
-                          sideOffset={1}
-                        >
-                          {workspaceChatFileGroups.map((group, index) => (
-                            <SelectGroup
-                              key={group.label}
-                              aria-label={group.label}
-                            >
-                              {index > 0 && <SelectSeparator />}
-                              {group.files.map((file) => (
-                                <SelectItem key={file.id} value={file.id}>
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    {getWorkspaceChatFileIcon(file)}
-                                    <span className="truncate">
-                                      {file.relativePath}
-                                    </span>
-                                  </div>
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-                  <div
-                    data-workspace-header-git
-                    className="ml-auto flex shrink-0 items-center gap-2"
+                    className="flex h-full min-w-0 items-center gap-2"
                   >
-                    <GitActionsControl projectPath={projectRoot} />
-                  </div>
-                  <WorkspaceHistoryControl />
-                  {isWorkspaceChat ? (
-                    <ButtonGroup
-                      aria-label="Chat workspace content"
-                      data-comment-layout-control
-                      className="flex h-8 shrink-0 items-center p-0"
+                    {pendingReviewFiles.length > 0 &&
+                      (isReviewNavigation ? (
+                        <AgentReviewFileNavigation
+                          currentIndex={reviewFileIndex}
+                          totalFiles={pendingReviewFiles.length}
+                          onPrevious={() => navigateReviewFile(-1)}
+                          onNext={() => navigateReviewFile(1)}
+                        />
+                      ) : (
+                        <GitReviewFileNavigation
+                          currentIndex={reviewFileIndex}
+                          totalFiles={pendingReviewFiles.length}
+                          onPrevious={() => navigateReviewFile(-1)}
+                          onNext={() => navigateReviewFile(1)}
+                        />
+                      ))}
+                    <div
+                      ref={setGlobalHeaderHost}
+                      className={cn(
+                        "h-full min-w-0 flex-1 overflow-hidden",
+                        isWorkspaceChat && "hidden",
+                        reviewFileIndex >= 0 &&
+                          "[--review-tab-marker:var(--review-tab-marker-light)] dark:[--review-tab-marker:var(--review-tab-marker-dark)]",
+                      )}
+                      style={
+                        reviewFileIndex >= 0
+                          ? ({
+                              "--review-tab-marker-light":
+                                reviewNavigationColors.light,
+                              "--review-tab-marker-dark":
+                                reviewNavigationColors.dark,
+                            } as CSSProperties)
+                          : undefined
+                      }
+                    />
+                    {isWorkspaceChat && (
+                      <div
+                        data-git-actions-overlap-anchor
+                        className="min-w-0 shrink overflow-hidden"
+                      >
+                        <WorkspaceFileSwitcher
+                          fileId={activeFileId}
+                          files={workspaceChatFileOptions}
+                          groups={workspaceChatFileGroups}
+                          onSelect={setActiveFile}
+                        />
+                      </div>
+                    )}
+                    <div
+                      data-workspace-header-git
+                      className="ml-auto flex shrink-0 items-center gap-2"
                     >
-                      {isPreviewableFile ? (
-                        <div
-                          role="tablist"
-                          aria-label="Chat workspace content"
-                          className="flex items-center p-1"
-                        >
-                          {workspaceActions
-                            .filter((action) => action.visible)
-                            .map((action) => {
-                              const Icon = action.icon;
-                              return (
-                                <Hint content={action.label} key={action.id}>
-                                  <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={action.checked}
-                                    aria-label={action.label}
-                                    className={cn(
-                                      "flex h-6 w-7 items-center justify-center rounded-md transition-colors",
-                                      action.checked
-                                        ? "bg-background text-foreground shadow-sm"
-                                        : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                                    )}
-                                    onClick={action.run}
-                                  >
-                                    <Icon className="size-4" />
-                                    <span className="sr-only">
-                                      {action.label}
-                                    </span>
-                                  </button>
-                                </Hint>
-                              );
-                            })}
-                        </div>
-                      ) : null}
-                    </ButtonGroup>
-                  ) : (
-                    <>
-                      {isPreviewableFile ? (
-                        <ButtonGroup
-                          role="tablist"
-                          aria-label="Workspace view mode"
-                          data-comment-layout-control
-                          data-assistant-mode={workspaceMode}
-                          data-chat-layout={chatLayout}
-                          className="workspace-view-mode-switch flex h-8 shrink-0 items-center"
-                        >
-                          {workspaceActions
-                            .filter((action) => action.visible)
-                            .map((option) => {
-                              const isActive = option.checked;
-                              const Icon = option.icon;
-                              return (
-                                <Hint content={option.label} key={option.value}>
-                                  <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={isActive}
-                                    aria-label={option.label}
-                                    onClick={option.run}
-                                    className={cn(
-                                      "workspace-view-mode-tab flex h-6 w-7 items-center justify-center rounded-md transition-colors",
-                                      isActive
-                                        ? "bg-background text-foreground shadow-sm"
-                                        : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                                    )}
-                                  >
-                                    <Icon className="size-4" />
-                                    <span className="sr-only">
-                                      {option.label}
-                                    </span>
-                                  </button>
-                                </Hint>
-                              );
-                            })}
-                        </ButtonGroup>
-                      ) : null}{" "}
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
+                      <GitActionsControl projectPath={projectRoot} />
+                    </div>
+                    <WorkspaceHistoryControl />
+                    {isWorkspaceChat ? (
+                      <WorkspaceContentSwitch
+                        options={visibleWorkspaceActions}
+                        selected={workspaceChatRightPanelMode}
+                        onChange={runWorkspaceAction}
+                      />
+                    ) : isPreviewableFile ? (
+                      <WorkspaceContentSwitch
+                        options={visibleWorkspaceActions}
+                        selected={viewMode}
+                        onChange={runWorkspaceAction}
+                        workspaceView={{
+                          assistantMode: workspaceMode,
+                          chatLayout,
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                }
+              />
+            </WorkspaceTitlebar>
 
             <div className="mt-0 min-h-0 flex-1">
               <div
@@ -3199,26 +2764,9 @@ function ProjectWorkspaceLayout() {
                   )}
                 >
                   <GitFileConflictView
-                    projectRoot={projectRoot}
-                    file={displayedConflict?.file ?? null}
-                    active={Boolean(fileConflict)}
-                    rebasing={displayedConflict?.rebasing ?? false}
-                    onRefresh={refreshConflict}
-                    onResolved={(resolvedFile) => {
-                      setFileConflictState((current) =>
-                        current?.root === projectRoot
-                          ? {
-                              ...current,
-                              files: current.files.filter(
-                                (file) =>
-                                  file.path !== resolvedFile.path ||
-                                  file.version !== resolvedFile.version,
-                              ),
-                            }
-                          : current,
-                      );
-                      refreshConflict();
-                    }}
+                    {...conflictView}
+                    startingExpansion={panelExpansion("starting", "Starting")}
+                    currentExpansion={panelExpansion("editor", "Current")}
                   >
                     {({
                       current: currentConflictPane,
@@ -3232,15 +2780,12 @@ function ProjectWorkspaceLayout() {
                           current: currentAgentPane,
                           incoming: incomingAgentPane,
                         }) => (
-                          <PanelGroup
+                          <WorkspacePanelGroup
                             ref={contentGroupRef}
                             data-agent-file-review={
                               agentFileChange ? "true" : undefined
                             }
-                            data-workspace-layout-animating={String(
-                              isColumnLayoutAnimating,
-                            )}
-                            direction="horizontal"
+                            animating={isColumnLayoutAnimating}
                             className="relative h-full min-h-0"
                             onLayout={handleWorkspacePanelsLayout}
                           >
@@ -3299,6 +2844,7 @@ function ProjectWorkspaceLayout() {
                             <Panel
                               defaultSize={initialColumnSize("editor")}
                               minSize={panelMinSize("editor")}
+                              style={conflictEditorStyle}
                             >
                               <div
                                 ref={editorPanelRef}
@@ -3390,129 +2936,104 @@ function ProjectWorkspaceLayout() {
                               </div>
                             </Panel>
 
-                            <div
-                              ref={workspaceResizeSeamRef}
-                              className={
-                                showEditorPdfHandle
-                                  ? "relative w-2 shrink-0"
-                                  : "w-0 shrink-0"
-                              }
-                            >
-                              <PanelResizeHandle
-                                aria-label={
-                                  hasWholeFileComparison
-                                    ? "Resize conflict panes"
-                                    : "Resize workspace panes"
-                                }
-                                data-workspace-resize-seam="true"
-                                onDragging={(dragging) => {
+                            <WorkspaceComparisonColumn
+                              showSeam={showEditorPdfHandle}
+                              fixedGap={!!fileConflict}
+                              seamRef={workspaceResizeSeamRef}
+                              resize={{
+                                onDragging: (dragging) => {
                                   isWorkspaceSeamDraggingRef.current = dragging;
-                                }}
-                                onDoubleClick={
+                                },
+                                onDoubleClick: resetWorkspaceSplit,
+                                disabled: isSyncResizeAreaHovered,
+                                "aria-label": hasWholeFileComparison
+                                  ? "Resize conflict panes"
+                                  : "Resize workspace panes",
+                                children:
                                   showEditorPdfHandle &&
-                                  !isSyncResizeAreaHovered
-                                    ? resetWorkspaceSplit
-                                    : undefined
-                                }
-                                disabled={
-                                  !showEditorPdfHandle ||
-                                  isSyncResizeAreaHovered
-                                }
-                                tabIndex={showEditorPdfHandle ? 0 : -1}
-                                className={
-                                  showEditorPdfHandle
-                                    ? `relative h-full w-2 bg-transparent ${isSyncResizeAreaHovered ? "cursor-default" : ""}`
-                                    : "pointer-events-none mx-0 w-0 bg-transparent"
-                                }
-                              >
-                                {showEditorPdfHandle &&
-                                !hasWholeFileComparison &&
-                                isPreviewableFile &&
-                                !isCsvDocument &&
-                                !isMarkdownLive ? (
-                                  <SyncNavigationControl
-                                    ref={syncNavigationControlRef}
-                                    previewLabel={
-                                      isMarkdownDocument ? "preview" : "PDF"
-                                    }
-                                    scrollSyncMuted={
-                                      !isMarkdownDocument &&
-                                      isLatexScrollSyncMuted
-                                    }
-                                    onScrollSyncEnabledChange={(enabled) => {
-                                      if (!projectRoot) return;
-                                      useSettingsStore
-                                        .getState()
-                                        .setFileScrollSync(
-                                          projectRoot,
-                                          activeFileId,
-                                          enabled,
-                                        );
-                                      if (isMarkdownDocument) {
-                                        setMarkdownPreviewScrollTarget(null);
-                                        setEditorScrollSyncTarget(null);
-                                        if (!enabled) return;
-                                        const documentState =
-                                          useDocumentStore.getState();
-                                        markdownPreviewScrollRequestIdRef.current += 1;
-                                        setMarkdownPreviewScrollTarget({
-                                          id: markdownPreviewScrollRequestIdRef.current,
-                                          position:
-                                            documentState.selectionRange
-                                              ?.start ??
-                                            documentState.cursorPosition,
-                                        });
-                                      } else {
-                                        setLatexPdfScrollTarget(null);
-                                        setEditorScrollSyncTarget(null);
-                                        if (!enabled) return;
-                                        const documentState =
-                                          useDocumentStore.getState();
-                                        latexPdfScrollRequestIdRef.current += 1;
-                                        setLatexPdfScrollTarget({
-                                          id: latexPdfScrollRequestIdRef.current,
-                                          position:
-                                            documentState.selectionRange
-                                              ?.start ??
-                                            documentState.cursorPosition,
-                                        });
+                                  !hasWholeFileComparison &&
+                                  isPreviewableFile &&
+                                  !isCsvDocument &&
+                                  !isMarkdownLive ? (
+                                    <SyncNavigationControl
+                                      ref={syncNavigationControlRef}
+                                      previewLabel={
+                                        isMarkdownDocument ? "preview" : "PDF"
                                       }
-                                    }}
-                                    scrollSyncLocked={
-                                      isMarkdownDocument
-                                        ? isScrollSyncLocked
-                                        : isLatexScrollSyncEnabled
-                                    }
-                                    onNavigateToPreview={navigateToPreview}
-                                    onNavigateToEditor={() => {
-                                      setSyncNavigationRequest({
-                                        id: Date.now() + 1,
-                                        direction: "to-editor",
-                                      });
-                                    }}
-                                  />
-                                ) : null}
-                              </PanelResizeHandle>
-                            </div>
-
-                            <Panel
-                              defaultSize={initialColumnSize("incoming")}
-                              minSize={panelMinSize("incoming")}
-                            >
-                              <WorkspacePanel
-                                ref={incomingPanelRef}
-                                expansion={panelExpansion(
+                                      scrollSyncMuted={
+                                        !isMarkdownDocument &&
+                                        isLatexScrollSyncMuted
+                                      }
+                                      onScrollSyncEnabledChange={(enabled) => {
+                                        if (!projectRoot) return;
+                                        useSettingsStore
+                                          .getState()
+                                          .setFileScrollSync(
+                                            projectRoot,
+                                            activeFileId,
+                                            enabled,
+                                          );
+                                        if (isMarkdownDocument) {
+                                          setMarkdownPreviewScrollTarget(null);
+                                          setEditorScrollSyncTarget(null);
+                                          if (!enabled) return;
+                                          const documentState =
+                                            useDocumentStore.getState();
+                                          markdownPreviewScrollRequestIdRef.current += 1;
+                                          setMarkdownPreviewScrollTarget({
+                                            id: markdownPreviewScrollRequestIdRef.current,
+                                            position:
+                                              documentState.selectionRange
+                                                ?.start ??
+                                              documentState.cursorPosition,
+                                          });
+                                        } else {
+                                          setLatexPdfScrollTarget(null);
+                                          setEditorScrollSyncTarget(null);
+                                          if (!enabled) return;
+                                          const documentState =
+                                            useDocumentStore.getState();
+                                          latexPdfScrollRequestIdRef.current += 1;
+                                          setLatexPdfScrollTarget({
+                                            id: latexPdfScrollRequestIdRef.current,
+                                            position:
+                                              documentState.selectionRange
+                                                ?.start ??
+                                              documentState.cursorPosition,
+                                          });
+                                        }
+                                      }}
+                                      scrollSyncLocked={
+                                        isMarkdownDocument
+                                          ? isScrollSyncLocked
+                                          : isLatexScrollSyncEnabled
+                                      }
+                                      onNavigateToPreview={navigateToPreview}
+                                      onNavigateToEditor={() => {
+                                        setSyncNavigationRequest({
+                                          id: Date.now() + 1,
+                                          direction: "to-editor",
+                                        });
+                                      }}
+                                    />
+                                  ) : null,
+                              }}
+                              panel={{
+                                defaultSize: initialColumnSize("incoming"),
+                                minSize: panelMinSize("incoming"),
+                              }}
+                              surface={{
+                                ref: incomingPanelRef,
+                                expansion: panelExpansion(
                                   "incoming",
                                   "Incoming",
-                                )}
-                                data-workspace-column="incoming"
-                                className="h-full"
-                              >
-                                {fileConflict
-                                  ? incomingConflictPane
-                                  : (incomingAgentPane ?? incomingConflictPane)}
-                              </WorkspacePanel>
-                            </Panel>
+                                ),
+                              }}
+                            >
+                              {fileConflict
+                                ? incomingConflictPane
+                                : (incomingAgentPane ?? incomingConflictPane)}
+                            </WorkspaceComparisonColumn>
                             <PanelResizeHandle
                               disabled
                               tabIndex={-1}
@@ -3668,7 +3189,7 @@ function ProjectWorkspaceLayout() {
                                 </div>
                               </WorkspacePanel>
                             </Panel>
-                          </PanelGroup>
+                          </WorkspacePanelGroup>
                         )}
                       </AgentFileReview>
                     )}
@@ -3710,10 +3231,6 @@ function ProjectWorkspaceLayout() {
                             ? "translate3d(0, 0, 0) scale(1, 1)"
                             : "translate3d(0, calc(100% + 24px), 0) scale(1, 1)",
                         opacity: drawerPresence === "hidden" ? 0 : 1,
-                        visibility:
-                          drawerIntroPhase === "preparing"
-                            ? "hidden"
-                            : undefined,
                         borderRadius:
                           drawerPresence === "transfer" ? "16px" : "16px",
                         boxShadow:
@@ -3773,6 +3290,7 @@ function ProjectWorkspaceLayout() {
                             }
                             morphToPanel={frontMorphToPanel}
                             composerTransferPhase={drawerComposerTransferPhase}
+                            introPreparing={drawerIntroPhase === "preparing"}
                             introRevealActive={isDrawerRevealActive}
                           />
                         </div>

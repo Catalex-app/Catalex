@@ -59,12 +59,13 @@ export function useAppZoomShortcuts() {
   }, [keyboardShortcutOverrides]);
 }
 
-export function useKeyboardShortcuts() {
+export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
   useAppZoomShortcuts();
   const keyboardShortcutOverrides = useSettingsStore(
     (state) => state.keyboardShortcutOverrides,
   );
   useEffect(() => {
+    if (!enableWorkspaceShortcuts) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const action = getKeyboardShortcutActionForEvent(
         e,
@@ -100,5 +101,5 @@ export function useKeyboardShortcuts() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [keyboardShortcutOverrides]);
+  }, [enableWorkspaceShortcuts, keyboardShortcutOverrides]);
 }

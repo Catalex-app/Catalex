@@ -1,11 +1,16 @@
 import type { ProjectFile } from "@/stores/document-store";
 import { normalizeDocumentText } from "./document-text";
 
+export type ExternalFileBuffer = Pick<
+  ProjectFile,
+  "content" | "diskContent" | "isDirty" | "externalChange"
+>;
+
 /** A disk observation never replaces unsaved text. */
-export function reconcileFile(
-  file: ProjectFile,
+export function reconcileFile<T extends ExternalFileBuffer>(
+  file: T,
   disk: string | null,
-): ProjectFile {
+): T {
   const content = disk === null ? null : normalizeDocumentText(disk);
   if (disk !== null && content === file.content) {
     if (!file.isDirty && !file.externalChange && file.diskContent === disk)
@@ -45,4 +50,20 @@ export function reconcileFile(
       disk,
     },
   };
+}
+
+export async function settleExternalFile(
+  save: () => Promise<void>,
+  setError: (error: string | null) => void,
+  setResolving?: (resolving: boolean) => void,
+) {
+  setResolving?.(true);
+  setError(null);
+  try {
+    await save();
+  } catch (error) {
+    setError(String(error));
+  } finally {
+    setResolving?.(false);
+  }
 }

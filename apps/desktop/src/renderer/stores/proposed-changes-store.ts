@@ -1,3 +1,12 @@
+import { agentRuntimeProject } from "@/lib/agent-runtime-project";
+import {
+  flushReviewerWorkflowWrites,
+  recordStageProposalSettlements,
+  reviewerStagePaths,
+  reviewerStageVersions,
+  type StageProposalSettlement,
+} from "@/lib/reviewer-workflow";
+import type { ProjectRole } from "../../project-role";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { PRODUCT_NAME } from "../../branding";
 import {
@@ -24,6 +33,8 @@ import {
   type AgentMergeSegment,
   type AgentWorkspaceSession,
   applyAgentWorkspace,
+  workspaceProjectKey,
+  sameWorkspaceProject,
   ownEditDecisions,
   previewAgentWorkspace,
   reviewedProjectChanged,
@@ -66,6 +77,15 @@ interface WorkspaceReview {
   isApplying?: boolean;
 }
 
+function visibleWorkspaceChanges(
+  session: AgentWorkspaceSession,
+  changes: ProposedChange[],
+) {
+  return agentRuntimeProject(session).documentEditor
+    ? changes
+    : changes.filter((change) => reviewerStagePaths(change).length);
+}
+
 interface ProposedChangesState {
   changes: ProposedChange[];
   activeProjectRoot: string | null;
@@ -74,7 +94,7 @@ interface ProposedChangesState {
   workspaceReview: WorkspaceReview | null;
 
   // Actions
-  activateProject: (projectRoot: string | null) => void;
+  activateProject: (projectRoot: string | null, role?: ProjectRole) => void;
   startWorkspaceReview: (
     session: AgentWorkspaceSession,
     changes: AgentWorkspaceChange[],
@@ -83,11 +103,15 @@ interface ProposedChangesState {
   ) => void;
   resolveConflict: (id: string, content: string, deleteFile?: boolean) => void;
   setReviewedContent: (id: string, content: string) => void;
-  clearWorkspaceReview: (projectRoot: string) => void;
+  clearWorkspaceReview: (projectRoot: string, role?: ProjectRole) => void;
   addChange: (change: Omit<ProposedChange, "timestamp">) => void;
   resolveChange: (id: string) => void;
   resolveChangesForFiles: (filePaths: string[]) => void;
-  keepChange: (id: string) => Promise<void>;
+  keepChange: (
+    id: string,
+    content?: string,
+    deleteFile?: boolean,
+  ) => Promise<void>;
   undoChange: (id: string) => Promise<void>;
   settleIfReviewed: () => Promise<void>;
   keepAll: () => Promise<void>;
@@ -99,10 +123,9 @@ export const PROPOSED_CHANGES_STORAGE_KEY = "catalex-proposed-changes";
 
 export function getProposedChangesProjectKey(
   projectRoot: string | null,
-): string | null {
-  if (!projectRoot) return null;
-  const normalized = projectRoot.replace(/\\/g, "/").replace(/\/+$/, "");
-  return normalized || "/";
+  projectRole?: ProjectRole,
+) {
+  return workspaceProjectKey({ projectRoot, projectRole });
 }
 
 function updateActiveProjectChanges(
@@ -130,6 +153,7 @@ function updateConflictChange(
   const change = state.changes.find((item) => item.id === id);
   const projectKey = getProposedChangesProjectKey(
     review?.session.projectRoot ?? null,
+    review?.session.projectRole,
   );
   if (!review || review.isApplying || !change?.conflictContents || !projectKey)
     return {};
@@ -208,6 +232,7 @@ async function settleWorkspaceDecision(
     updater: (state: ProposedChangesState) => Partial<ProposedChangesState>,
   ) => void,
   apply = true,
+  conflict?: { deleteFile?: boolean },
 ) {
   let workspaceSessionId: string | null = null;
   set((state) => {
@@ -231,11 +256,13 @@ async function settleWorkspaceDecision(
           ...(change.proposalRevision
             ? { proposalRevision: change.proposalRevision }
             : {}),
-          ...(change.resolvedConflict
+          ...(change.resolvedConflict || conflict
             ? {
                 resolvedConflict: true,
                 proposalRevision: change.proposalRevision,
-                ...(change.deleteFile && !content ? { deleteFile: true } : {}),
+                ...((conflict?.deleteFile ?? change.deleteFile) && !content
+                  ? { deleteFile: true }
+                  : {}),
               }
             : {}),
         },
@@ -335,18 +362,25 @@ async function applyWorkspaceReview(
 ) {
   const workspaceSessionId = review.session.sessionId;
   const projectRoot = review.session.projectRoot;
-  const projectKey = getProposedChangesProjectKey(projectRoot);
+  const { documentEditor } = agentRuntimeProject(review.session);
+  const syncComments = documentEditor
+    ? synchronizeProjectCommentAnchors
+    : undefined;
+  const projectKey = workspaceProjectKey(review.session);
   if (!projectKey) return;
   const settlementDecisions: AgentWorkspaceDecision[] =
-    review.originalChanges.flatMap((change) =>
-      review.decisions[change.id]
-        ? [{ changeId: change.id, ...review.decisions[change.id] }]
-        : [],
-    );
+    review.originalChanges.flatMap((change) => {
+      if (!documentEditor && !reviewerStagePaths(change).length)
+        return [{ changeId: change.id, accept: false }];
+      const decision = review.decisions[change.id];
+      return decision ? [{ changeId: change.id, ...decision }] : [];
+    });
   if (!settlementDecisions.length) return;
   const inlineChanges = review.originalChanges.filter(
     (change) =>
-      !review.decisions[change.id] && change.reviewedContent !== undefined,
+      documentEditor &&
+      !review.decisions[change.id] &&
+      change.reviewedContent !== undefined,
   );
   let historyInitializationError: string | null = null;
   const { useAgentReviewQueueStore } = await import(
@@ -377,7 +411,7 @@ async function applyWorkspaceReview(
       ?.phase !== (automatic ? "applying" : "review")
   )
     return;
-  if (useDocumentStore.getState().projectRoot !== projectRoot) return;
+  if (workspaceProjectKey(useDocumentStore.getState()) !== projectKey) return;
   // Text the user typed in a draft file outside this review is their own edit.
   // It is saved to the project with this decision instead of being discarded.
   const reviewedPaths = new Set(
@@ -420,7 +454,7 @@ async function applyWorkspaceReview(
         ? { ...current.workspaceReview, isApplying: true }
         : null,
     }));
-  if (hasAcceptedChange) {
+  if (hasAcceptedChange && documentEditor) {
     await useHistoryStore
       .getState()
       .init(projectRoot)
@@ -516,11 +550,18 @@ async function applyWorkspaceReview(
         });
       }
     }
+    if (!documentEditor) {
+      await flushReviewerWorkflowWrites(
+        hasAcceptedChange ? "apply" : "preview",
+      );
+      if (workspaceProjectKey(useDocumentStore.getState()) !== projectKey)
+        throw new Error("Open the draft's project before applying changes.");
+    }
     if (hasAcceptedChange) {
       const doc = useDocumentStore.getState();
-      if (doc.projectRoot !== projectRoot)
+      if (workspaceProjectKey(doc) !== projectKey)
         throw new Error("Open the draft's project before applying changes.");
-      if (!doc.agentWorkspaceRoot)
+      if (documentEditor && !doc.agentWorkspaceRoot)
         await doc.saveAllFiles({ requireClean: true });
       if (
         useDocumentStore
@@ -532,9 +573,12 @@ async function applyWorkspaceReview(
         throw new Error(
           "Save or resolve your source edits before applying this draft.",
         );
-      if (automatic && useDocumentStore.getState().projectRoot !== projectRoot)
+      if (
+        automatic &&
+        workspaceProjectKey(useDocumentStore.getState()) !== projectKey
+      )
         throw new Error("Open the draft's project before applying changes.");
-      await synchronizeProjectCommentAnchors(projectRoot).catch((error) => {
+      await syncComments?.(projectRoot).catch((error) => {
         log.warn(
           "Comment references could not be prepared; source application will continue",
           { error: String(error) },
@@ -580,9 +624,13 @@ async function applyWorkspaceReview(
           settlementError: String(error),
           isApplying: false,
         };
+        const changes = visibleWorkspaceChanges(
+          review.session,
+          review.originalChanges,
+        );
         const changesByProject = {
           ...current.changesByProject,
-          [projectKey]: review.originalChanges,
+          [projectKey]: changes,
         };
         return {
           changesByProject,
@@ -592,7 +640,7 @@ async function applyWorkspaceReview(
           },
           ...(current.activeProjectRoot === projectKey
             ? {
-                changes: review.originalChanges,
+                changes,
                 workspaceReview: restoredReview,
               }
             : {}),
@@ -602,7 +650,11 @@ async function applyWorkspaceReview(
       useAgentReviewQueueStore.setState((state) => ({
         entries: state.entries.map((entry) =>
           entry.session.sessionId === workspaceSessionId
-            ? { ...entry, phase: "question", error: String(error) }
+            ? {
+                ...entry,
+                phase: documentEditor || automatic ? "question" : "review",
+                error: String(error),
+              }
             : entry,
         ),
       }));
@@ -639,10 +691,14 @@ async function applyWorkspaceReview(
           settlementError:
             message || "The source changed while the agent was working.",
         };
+        const changes = visibleWorkspaceChanges(
+          review.session,
+          review.originalChanges,
+        );
         return {
           changesByProject: {
             ...current.changesByProject,
-            [projectKey]: review.originalChanges,
+            [projectKey]: changes,
           },
           workspaceReviewsByProject: {
             ...current.workspaceReviewsByProject,
@@ -650,7 +706,7 @@ async function applyWorkspaceReview(
           },
           ...(current.activeProjectRoot === projectKey
             ? {
-                changes: review.originalChanges,
+                changes,
                 workspaceReview: restoredReview,
               }
             : {}),
@@ -676,6 +732,45 @@ async function applyWorkspaceReview(
   }
 
   const postApplyErrors: string[] = [];
+  if (!documentEditor) {
+    const { tabId, sharedSessionId } = review.session;
+    const tabs = archiveChatStore.getState().tabs;
+    const owner =
+      tabs.find((tab) => tab.id === tabId) ??
+      tabs.find(
+        (tab) => sharedSessionId && tab.sharedSessionId === sharedSessionId,
+      );
+    const outcomes = review.originalChanges.flatMap(
+      (change): StageProposalSettlement[] => {
+        const decision = review.decisions[change.id];
+        if (!decision) return [];
+        return reviewerStageVersions(change).map(
+          ({ path, step, original, proposed }) => ({
+            type: "stageProposalSettled",
+            step,
+            outcome: decision.accept ? "accepted" : "declined",
+            before: original,
+            proposed,
+            textChanged:
+              decision.accept &&
+              result.changedPaths.includes(path) &&
+              original !== (decision.content ?? proposed),
+            previouslyEmpty: !original.trim(),
+            ...(owner?.reviewStage === "freeDiscussion" && {
+              fromFreeDiscussion: true,
+            }),
+          }),
+        );
+      },
+    );
+    await recordStageProposalSettlements(projectRoot, outcomes).catch(
+      (error) => {
+        postApplyErrors.push(
+          `could not update the review workflow: ${String(error)}`,
+        );
+      },
+    );
+  }
   const sourceUpdated = result.changedPaths.length > 0;
   const documentStore = useDocumentStore.getState();
   const remainingPreview = result.remainingPreview;
@@ -689,7 +784,7 @@ async function applyWorkspaceReview(
     !remainingPreview.conflicts.some(
       (conflict) => !remainingPreview.conflictContents?.[conflict.changeId],
     ) &&
-    documentStore.projectRoot === projectRoot &&
+    workspaceProjectKey(documentStore) === projectKey &&
     documentStore.agentWorkspaceSessionId === review.session.sessionId
   )
     keptDraftOpen = await documentStore
@@ -704,8 +799,9 @@ async function applyWorkspaceReview(
         },
       );
   if (
+    documentEditor &&
     !keptDraftOpen &&
-    useDocumentStore.getState().projectRoot === projectRoot &&
+    workspaceProjectKey(useDocumentStore.getState()) === projectKey &&
     (!useDocumentStore.getState().agentWorkspaceSessionId ||
       useDocumentStore.getState().agentWorkspaceSessionId ===
         review.session.sessionId)
@@ -729,7 +825,7 @@ async function applyWorkspaceReview(
       });
   }
   if (sourceUpdated) {
-    await synchronizeProjectCommentAnchors(projectRoot).catch((error) => {
+    await syncComments?.(projectRoot).catch((error) => {
       postApplyErrors.push(
         `document saved, but comment positions need recovery: ${String(error)}`,
       );
@@ -744,7 +840,13 @@ async function applyWorkspaceReview(
   }
   const { useAgentChatStore } = await import("./agent-chat-store");
   const chatStore = useAgentChatStore.getState();
-  if (!automatic) {
+  const reviewerDecisions =
+    !documentEditor && !automatic
+      ? visibleWorkspaceChanges(review.session, review.originalChanges).filter(
+          (change) => review.decisions[change.id],
+        )
+      : undefined;
+  if (!automatic && (documentEditor || reviewerDecisions?.length)) {
     await chatStore
       ._recordReviewDecision(review.session.tabId, {
         uuid: `draft-review-${review.session.sessionId}-${Date.now()}`,
@@ -755,22 +857,25 @@ async function applyWorkspaceReview(
             {
               type: "text",
               text: JSON.stringify(
-                review.originalChanges
-                  .filter((change) => review.decisions[change.id])
-                  .map((change) => ({
-                    path: change.filePath,
-                    kind: change.workspaceChangeKind,
-                    decision: review.decisions[change.id]?.accept
-                      ? "accepted"
-                      : "rejected",
-                    ...(review.decisions[change.id]?.accept
-                      ? {}
-                      : {
-                          proposed: change.binary
-                            ? "Non-text proposal rejected; it was not applied."
-                            : change.newContent,
-                        }),
-                  })),
+                (
+                  reviewerDecisions ??
+                  review.originalChanges.filter(
+                    (change) => review.decisions[change.id],
+                  )
+                ).map((change) => ({
+                  path: change.filePath,
+                  kind: change.workspaceChangeKind,
+                  decision: review.decisions[change.id]?.accept
+                    ? "accepted"
+                    : "rejected",
+                  ...(review.decisions[change.id]?.accept
+                    ? {}
+                    : {
+                        proposed: change.binary
+                          ? "Non-text proposal rejected; it was not applied."
+                          : change.newContent,
+                      }),
+                })),
               ),
             },
           ],
@@ -813,7 +918,9 @@ async function applyWorkspaceReview(
         (conflict) => !remaining.conflictContents?.[conflict.changeId],
       )
     )
-      useProposedChangesStore.getState().clearWorkspaceReview(projectRoot);
+      useProposedChangesStore
+        .getState()
+        .clearWorkspaceReview(projectRoot, review.session.projectRole);
     else
       await useAgentReviewQueueStore.getState().show(
         workspaceSessionId,
@@ -895,8 +1002,8 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
       workspaceReviewsByProject: {},
       workspaceReview: null,
 
-      activateProject: (projectRoot) => {
-        const normalizedRoot = getProposedChangesProjectKey(projectRoot);
+      activateProject: (projectRoot, role) => {
+        const normalizedRoot = getProposedChangesProjectKey(projectRoot, role);
         set((state) => ({
           activeProjectRoot: normalizedRoot,
           changes: normalizedRoot
@@ -914,7 +1021,7 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
         sourceRevision,
         conflictContents,
       ) => {
-        const projectKey = getProposedChangesProjectKey(session.projectRoot);
+        const projectKey = workspaceProjectKey(session);
         if (!projectKey) return;
         const allChanges = toProposedChanges(session, workspaceChanges).map(
           (change) =>
@@ -981,7 +1088,7 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           ) {
             decisions = {};
           }
-          const changes = allChanges.filter(
+          const changes = visibleWorkspaceChanges(session, allChanges).filter(
             (change) =>
               !Object.prototype.hasOwnProperty.call(decisions, change.id),
           );
@@ -1020,8 +1127,8 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           })),
         );
       },
-      clearWorkspaceReview: (projectRoot) => {
-        const projectKey = getProposedChangesProjectKey(projectRoot);
+      clearWorkspaceReview: (projectRoot, role) => {
+        const projectKey = getProposedChangesProjectKey(projectRoot, role);
         if (!projectKey) return;
         set((state) => {
           const changesByProject = { ...state.changesByProject };
@@ -1135,9 +1242,20 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
         );
       },
 
-      keepChange: async (id) => {
+      keepChange: async (id, content, deleteFile) => {
         const change = get().changes.find((c) => c.id === id);
-        if (!change || (change.conflictContents && !change.resolvedConflict))
+        if (!change) return;
+        const { documentEditor } = agentRuntimeProject(
+          useDocumentStore.getState(),
+        );
+        const conflict =
+          !documentEditor &&
+          content !== undefined &&
+          (change.conflictContents ||
+            (change.workspaceChangeKind === "deleted" && content !== ""))
+            ? { deleteFile }
+            : undefined;
+        if (change.conflictContents && !change.resolvedConflict && !conflict)
           return;
 
         // The caller (editor) already set the correct content via setContent().
@@ -1150,9 +1268,16 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
           await settleWorkspaceDecision(
             id,
             true,
-            change.binary ? undefined : file?.content,
+            documentEditor
+              ? change.binary
+                ? undefined
+                : file?.content
+              : (content ??
+                  (change.resolvedConflict ? change.newContent : undefined)),
             get,
             set,
+            true,
+            conflict,
           );
           return;
         }
@@ -1215,6 +1340,9 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
       keepAll: async () => {
         const { changes } = get();
         if (changes.some((change) => change.workspaceSessionId)) {
+          const { documentEditor } = agentRuntimeProject(
+            useDocumentStore.getState(),
+          );
           for (const change of changes) {
             if (change.conflictContents && !change.resolvedConflict) continue;
             const file = useDocumentStore
@@ -1223,7 +1351,7 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
             await settleWorkspaceDecision(
               change.id,
               true,
-              change.binary ? undefined : file?.content,
+              change.binary || !documentEditor ? undefined : file?.content,
               get,
               set,
               false,
@@ -1332,7 +1460,7 @@ export async function settleFileReview(id: string, accept: boolean) {
   const doc = useDocumentStore.getState();
   const review = useProposedChangesStore.getState();
   if (
-    doc.projectRoot !== before.projectRoot ||
+    !sameWorkspaceProject(doc, before) ||
     doc.fileSelectionRevision !== before.fileSelectionRevision ||
     (change.workspaceSessionId &&
       doc.agentWorkspaceSessionId !== change.workspaceSessionId) ||
@@ -1343,13 +1471,48 @@ export async function settleFileReview(id: string, accept: boolean) {
   const next = review.changes.find((item) =>
     doc.files.some((file) => file.relativePath === item.filePath),
   );
-  if (next) doc.setActiveFile(next.filePath);
+  if (next) (doc.openFileInSlot ?? doc.setActiveFile)(next.filePath);
+}
+
+function hasGitFolderReview(
+  state: ProposedChangesState,
+  gitKey: string | null,
+  activeProjectKey: string | null,
+  changesOnly = false,
+): boolean {
+  const changesKey = state.activeProjectRoot ?? activeProjectKey;
+  const review = state.workspaceReview;
+  return (
+    gitKey !== null &&
+    ((changesKey === gitKey && state.changes.length > 0) ||
+      (!changesOnly &&
+        review !== null &&
+        workspaceProjectKey(review.session) === gitKey))
+  );
+}
+
+export function useHasGitFolderReview(
+  projectRoot: string | null,
+  { changesOnly = false }: { changesOnly?: boolean } = {},
+) {
+  const projectRole = useDocumentStore((state) => state.projectRole);
+  const activeProjectKey = useDocumentStore(workspaceProjectKey);
+  const gitKey = getProposedChangesProjectKey(projectRoot, projectRole);
+  return useProposedChangesStore((state) =>
+    hasGitFolderReview(state, gitKey, activeProjectKey, changesOnly),
+  );
 }
 
 /** Recheck immediately before a Git mutation, including after async preparation. */
-export function assertGitReviewFinished(): void {
-  const review = useProposedChangesStore.getState();
-  if (review.changes.length > 0 || review.workspaceReview) {
+export function assertGitReviewFinished(projectRoot: string): void {
+  const project = useDocumentStore.getState();
+  if (
+    hasGitFolderReview(
+      useProposedChangesStore.getState(),
+      getProposedChangesProjectKey(projectRoot, project.projectRole),
+      workspaceProjectKey(project),
+    )
+  ) {
     throw new Error("Finish agent review to use Git actions.");
   }
 }

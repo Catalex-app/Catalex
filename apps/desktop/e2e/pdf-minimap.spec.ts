@@ -69,7 +69,7 @@ for (const standalone of [false, true]) {
       "background-color",
       await map.evaluate((el) => {
         const probe = document.createElement("span");
-        probe.style.backgroundColor = "var(--pdf-panel-background)";
+        probe.style.backgroundColor = "var(--sidebar)";
         el.append(probe);
         const color = getComputedStyle(probe).backgroundColor;
         probe.remove();
@@ -459,7 +459,7 @@ test("PDF overlays stay beneath the opaque minimap in both themes", async ({
           link.top + link.height / 2,
         );
         const probe = document.createElement("span");
-        probe.style.backgroundColor = "var(--pdf-panel-background)";
+        probe.style.backgroundColor = "var(--sidebar)";
         el.append(probe);
         const expectedColor = getComputedStyle(probe).backgroundColor;
         probe.remove();

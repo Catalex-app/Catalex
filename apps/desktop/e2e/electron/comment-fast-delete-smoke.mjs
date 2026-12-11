@@ -175,9 +175,7 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .first()
     .click();
-  await expect(
-    page.getByTestId("welcome-new-project-menu-trigger"),
-  ).toBeVisible();
+  await expect(page.getByTestId("welcome-new-project-trigger")).toBeVisible();
   await app.close();
   app = undefined;
   page = await launch();

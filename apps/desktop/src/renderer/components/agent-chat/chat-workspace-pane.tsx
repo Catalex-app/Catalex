@@ -4,10 +4,16 @@ import {
   WorkspacePanelHeader,
   type WorkspacePanelExpansion,
 } from "../workspace/workspace-panel";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { usePreviewSearch } from "../workspace/preview/preview-search-panel";
 import { AgentDraftNotice } from "./agent-question-prompt";
-import { ChatComposer } from "./chat-composer";
+import { type AgentComposerContext, ChatComposer } from "./chat-composer";
 import { ChatMessages } from "./chat-messages";
 import { PromptSuggestions } from "./prompt-suggestions";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -28,16 +34,19 @@ import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 
-export function ChatWorkspacePane({
-  expansion,
-  displayControl,
-  composerTransferPhase = "idle",
-  forceHideComposer = false,
-  acceptPendingAttachments = true,
-  searchAvailable = true,
-}: {
+type ChatReadinessTitle = {
+  label: string;
+  tone: "ready" | "pending" | "error";
+};
+
+type ChatWorkspacePaneProps = {
   expansion?: WorkspacePanelExpansion;
   displayControl?: ReactNode;
+  header?: ReactNode;
+  messages?: ReactNode;
+  composer?: ReactNode;
+  composerContext?: AgentComposerContext;
+  showTabBar?: boolean;
   composerTransferPhase?:
     | "idle"
     | "panel_exit"
@@ -47,7 +56,21 @@ export function ChatWorkspacePane({
   forceHideComposer?: boolean;
   acceptPendingAttachments?: boolean;
   searchAvailable?: boolean;
-}) {
+};
+
+export function ChatWorkspacePane({
+  expansion,
+  displayControl,
+  header,
+  messages,
+  composer,
+  composerContext,
+  showTabBar = true,
+  composerTransferPhase = "idle",
+  forceHideComposer = false,
+  acceptPendingAttachments = true,
+  searchAvailable = true,
+}: ChatWorkspacePaneProps) {
   const activeTab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
   );
@@ -58,7 +81,7 @@ export function ChatWorkspacePane({
     panelRef,
     JSON.stringify([projectRoot, activeTab?.id]),
     {
-      active: searchAvailable,
+      active: searchAvailable && !messages,
       panelTestId: "chat-search-panel",
     },
   );
@@ -87,20 +110,29 @@ export function ChatWorkspacePane({
   const antigravityModels = useAntigravitySetupStore((s) =>
     provider === "antigravity" ? s.models : undefined,
   );
-  const setupStatus =
+  const authorStatus =
     claudeStatus ?? codexStatus ?? piStatus ?? antigravityStatus;
-  const readiness =
-    setupStatus === "checking"
+  const authorReadinessLabel =
+    authorStatus === "checking"
       ? "Checking agent…"
-      : setupStatus === "not-authenticated"
+      : authorStatus === "not-authenticated"
         ? "Sign-in required"
-        : setupStatus === "disabled" ||
-            setupStatus === "not-installed" ||
-            setupStatus === "missing-git"
+        : authorStatus === "disabled" ||
+            authorStatus === "not-installed" ||
+            authorStatus === "missing-git"
           ? "Setup required"
-          : setupStatus === "error"
+          : authorStatus === "error"
             ? "Agent unavailable"
             : "Ready";
+  const readiness: ChatReadinessTitle = {
+    label: authorReadinessLabel,
+    tone:
+      authorReadinessLabel === "Ready"
+        ? "ready"
+        : authorStatus === "error"
+          ? "error"
+          : "pending",
+  };
   const model = lastExchange?.model
     ? provider === "claude"
       ? formatClaudeModelName(lastExchange.model)
@@ -121,12 +153,11 @@ export function ChatWorkspacePane({
   ]
     .filter(Boolean)
     .join(" · ");
-  const titleTransitionKey = JSON.stringify([
-    provider,
-    model,
-    lastExchange?.effort,
-    provider ? undefined : readiness,
-  ]);
+  const titleTransitionKey = JSON.stringify(
+    provider
+      ? [provider, model, lastExchange?.effort]
+      : [readiness.label, readiness.tone],
+  );
   const title = provider ? (
     <span className="flex min-w-0 items-baseline gap-2">
       <span data-chat-last-provider="" className="shrink-0">
@@ -152,14 +183,14 @@ export function ChatWorkspacePane({
     </span>
   ) : (
     <span data-chat-readiness="" className="flex min-w-0 items-center gap-2">
-      <span className="truncate">{readiness}</span>
+      <span className="truncate">{readiness.label}</span>
       <span
         data-chat-readiness-dot=""
         aria-hidden="true"
         className={
-          readiness === "Ready"
+          readiness.tone === "ready"
             ? "size-1.5 shrink-0 rounded-full bg-emerald-500"
-            : setupStatus === "error"
+            : readiness.tone === "error"
               ? "size-1.5 shrink-0 rounded-full bg-red-500"
               : "size-1.5 shrink-0 rounded-full bg-amber-500"
         }
@@ -213,67 +244,118 @@ export function ChatWorkspacePane({
     };
   }, [outgoingTitle]);
 
+  const chatSearchAvailable = searchAvailable && !messages;
+  return ChatWorkspacePaneSurface({
+    panelRef,
+    searchSlot: chatSearchAvailable ? (
+      <div ref={setSearchHost} className="shrink-0" />
+    ) : undefined,
+    expansion,
+    displayControl,
+    header:
+      header ??
+      (showTabBar && (
+        <WorkspacePanelHeader
+          actionsLabel="Chat"
+          findAction={chatSearchAvailable ? search.show : undefined}
+          findOpen={search.open}
+        >
+          <div
+            data-chat-panel-title
+            className="flex min-w-0 flex-1 items-center px-1 font-medium text-sm"
+          >
+            <div className="relative flex h-5 min-w-0 flex-1 items-center">
+              <span
+                ref={currentTitleRef}
+                data-chat-title-current=""
+                className="flex min-w-0 items-center"
+              >
+                {title}
+              </span>
+              {outgoingTitle && (
+                <span
+                  ref={outgoingTitleRef}
+                  data-chat-title-outgoing=""
+                  aria-hidden="true"
+                  inert
+                  className="pointer-events-none absolute inset-0 flex min-w-0 items-center overflow-hidden"
+                >
+                  {outgoingTitle.title}
+                </span>
+              )}
+            </div>
+          </div>
+        </WorkspacePanelHeader>
+      )),
+    messages: messages ?? (
+      <ChatMessages
+        reservePromptSpace
+        search={search}
+        searchHost={searchHost}
+      />
+    ),
+    composer: composer ?? (
+      <ChatComposer
+        isOpen
+        isExpanded
+        acceptPendingAttachments={acceptPendingAttachments}
+        composerContext={composerContext}
+      />
+    ),
+    notice: <AgentDraftNotice onReviewStage={composerContext?.onReviewStage} />,
+    foldedPromptToggle: promptsFolded ? (
+      <PromptSuggestions promptLibrary={composerContext} />
+    ) : undefined,
+    composerTransferPhase,
+    forceHideComposer,
+  });
+}
+
+export function ChatWorkspacePaneSurface({
+  panelRef,
+  searchSlot,
+  expansion,
+  displayControl,
+  header,
+  messages,
+  composer,
+  notice,
+  foldedPromptToggle,
+  composerTransferPhase = "idle",
+  forceHideComposer = false,
+}: ChatWorkspacePaneProps & {
+  panelRef?: Ref<HTMLDivElement>;
+  searchSlot?: ReactNode;
+  notice?: ReactNode;
+  foldedPromptToggle?: ReactNode;
+}) {
   return (
     <WorkspacePanel
       ref={panelRef}
       expansion={expansion}
       className="flex h-full min-h-0 flex-col bg-background"
     >
-      <WorkspacePanelHeader
-        actionsLabel="Chat"
-        findAction={searchAvailable ? search.show : undefined}
-        findOpen={search.open}
-      >
-        <div
-          data-chat-panel-title
-          className="flex min-w-0 flex-1 items-center px-1 font-medium text-sm"
-        >
-          <div className="relative flex h-5 min-w-0 flex-1 items-center">
-            <span
-              ref={currentTitleRef}
-              data-chat-title-current=""
-              className="flex min-w-0 items-center"
-            >
-              {title}
-            </span>
-            {outgoingTitle && (
-              <span
-                ref={outgoingTitleRef}
-                data-chat-title-outgoing=""
-                aria-hidden="true"
-                inert
-                className="pointer-events-none absolute inset-0 flex min-w-0 items-center overflow-hidden"
-              >
-                {outgoingTitle.title}
-              </span>
-            )}
-          </div>
-        </div>
-      </WorkspacePanelHeader>
-      <div ref={setSearchHost} className="shrink-0" />
+      {header}
+      {searchSlot}
       <div
         data-chat-messages
         className="chat-conversation-fade relative min-h-0 flex-1 overflow-hidden"
       >
-        <ChatMessages
-          reservePromptSpace
-          search={search}
-          searchHost={searchHost}
-        />
+        {messages}
       </div>
-      <AgentDraftNotice />
-      {(displayControl || promptsFolded) && (
+      {notice}
+      {(displayControl || foldedPromptToggle) && (
         <div
           data-chat-mode-row
           className="relative flex min-h-[34px] shrink-0 items-center justify-center px-3 pt-1"
         >
           {displayControl}
-          {promptsFolded && (
+          {foldedPromptToggle && (
             <div
               data-folded-prompt-toggle="full"
               className="fade-in absolute right-3 bottom-0 animate-in duration-200 motion-reduce:animate-none"
             >
-              <PromptSuggestions />
+              {foldedPromptToggle}
             </div>
           )}
         </div>
@@ -320,11 +402,7 @@ export function ChatWorkspacePane({
               : undefined,
         }}
       >
-        <ChatComposer
-          isOpen
-          isExpanded
-          acceptPendingAttachments={acceptPendingAttachments}
-        />
+        {composer}
       </div>
     </WorkspacePanel>
   );

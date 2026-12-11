@@ -1,7 +1,10 @@
 import { ErrorBoundary } from "react-error-boundary";
 import { ErrorFallback } from "@/components/error-fallback";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { ReviewerWorkflowPanel } from "../reviewer-workflow";
+import { ReferenceLinks } from "../agent-chat/markdown-renderer";
+import { REVIEW_PAGES } from "@/lib/reviewer-workflow";
 import { ArrowUpRightIcon, MessagesSquareIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -31,11 +34,18 @@ import { ChatWorkspacePane } from "../agent-chat/chat-workspace-pane";
 import { WorkspacePanel } from "./workspace-panel";
 import { flushProjectCommentWrites } from "./editor/inline-comment-storage";
 
+const emptyReviewerSnapshot = () => null;
+const subscribeEmptyReviewer = () => () => {};
+
 function PanelContent() {
   const session = getPanelWindowSession();
   if (!session) throw new Error("The owning workspace is no longer available.");
+  const reviewer = useSyncExternalStore(
+    session.reviewer?.subscribe ?? subscribeEmptyReviewer,
+    session.reviewer?.getState ?? emptyReviewerSnapshot,
+  );
   useWorkspaceTheme(session.mode);
-  useKeyboardShortcuts();
+  useKeyboardShortcuts(!session.reviewer);
   const file = useDocumentStore((state) =>
     state.files.find((file) => file.id === session.fileId),
   );
@@ -77,7 +87,15 @@ function PanelContent() {
     expanded: false,
   };
   const windowTitle =
-    session.kind === "chat" ? chatTitle : (file?.name ?? "Panel");
+    session.kind === "reviewer-review"
+      ? (REVIEW_PAGES.find(
+          (step) => step.id === reviewer?.workflow.workflow?.viewingStep,
+        )?.label ?? "Review")
+      : session.kind === "reviewer-paper"
+        ? (reviewer?.paper?.filePath ?? "PDF")
+        : session.kind === "chat"
+          ? chatTitle
+          : (file?.name ?? "Panel");
   const projectName =
     session.projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? "Project";
   const showProject = async () => {
@@ -96,7 +114,15 @@ function PanelContent() {
   };
   useEffect(() => {
     const flush = async () => {
+      if (session.reviewer) {
+        const snapshot = session.reviewer.getState();
+        const scope = snapshot?.paper?.controls.commentScope;
+        if (scope) await flushProjectCommentWrites(scope);
+        await snapshot?.flush();
+        return;
+      }
       const state = session.document.getState();
+      if (session.kind === "chat" && state.projectRole === "reviewer") return;
       if (
         state.projectRoot === session.projectRoot &&
         !state.agentWorkspaceRoot
@@ -181,7 +207,28 @@ function PanelContent() {
         </span>
       </TrafficLightSafeHeader>
       <div className="min-h-0 flex-1 px-2 pb-2">
-        {session.kind === "editor" ? (
+        {session.reviewer ? (
+          session.kind === "reviewer-review" && reviewer ? (
+            <ReferenceLinks reviewId={session.fileId}>
+              <ReviewerWorkflowPanel controller={reviewer.workflow} />
+            </ReferenceLinks>
+          ) : (
+            <WorkspacePanel
+              className="h-full"
+              data-workspace-panel-screen="true"
+            >
+              {reviewer?.paper ? (
+                <PdfPreview
+                  key={reviewer.paper.filePath}
+                  standalonePdfData={reviewer.paper.source}
+                  standaloneRootFileId={reviewer.paper.filePath}
+                  reviewer={reviewer.paper.controls}
+                  pageNavigation={reviewer.paper.navigation}
+                />
+              ) : null}
+            </WorkspacePanel>
+          )
+        ) : session.kind === "editor" ? (
           <AgentFileReview file={file ?? null} change={wholeFileChange}>
             {({ current }) => (
               <LatexEditor

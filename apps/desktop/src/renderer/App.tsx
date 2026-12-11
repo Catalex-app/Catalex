@@ -6,6 +6,7 @@ import { ProjectChangedDialog } from "@/components/agent-chat/agent-question-pro
 import { Onboarding } from "@/components/onboarding";
 import { useOnboardingStore } from "@/stores/onboarding-store";
 import { useAgentEvents } from "@/hooks/use-agent-events";
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
 import { toast } from "sonner";
 import {
   CommentSaveExitError,
@@ -22,12 +23,12 @@ import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useProjectFileWatch } from "@/hooks/use-project-file-watch";
 
 import { useDocumentStore } from "@/stores/document-store";
+import { useProjectName } from "@/stores/project-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import {
-  getProposedChangesProjectKey,
-  useProposedChangesStore,
-} from "@/stores/proposed-changes-store";
+import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { ProjectPicker } from "@/components/project-picker";
+import { NewProjectDialog } from "@/components/new-project-dialog";
+import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { HistoryWorkspace } from "@/components/workspace/history-workspace";
 import { WorkspaceLayout } from "@/components/workspace/workspace-layout";
 import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
@@ -43,34 +44,24 @@ const LazyDebugPage = lazy(() =>
   })),
 );
 
+function ReviewerAgentEvents() {
+  useAgentEvents();
+  return null;
+}
+
 function WorkspaceWithAgent() {
   useAgentEvents();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const initialized = useDocumentStore((s) => s.initialized);
-  const activeProposalProjectRoot = useProposedChangesStore(
-    (state) => state.activeProjectRoot,
-  );
-  const expectedProposalProjectRoot = getProposedChangesProjectKey(projectRoot);
-
-  useLayoutEffect(() => {
-    useProposedChangesStore.getState().activateProject(projectRoot);
-    return () => {
-      if (
-        useProposedChangesStore.getState().activeProjectRoot ===
-        expectedProposalProjectRoot
-      ) {
-        useProposedChangesStore.getState().activateProject(null);
-      }
-    };
-  }, [expectedProposalProjectRoot, projectRoot]);
-
+  const projectName = useProjectName(projectRoot);
   // Update window title
   useEffect(() => {
     if (projectRoot && !navigator.userAgent.includes("Macintosh")) {
-      const name = projectRoot.split(/[/\\]/).pop() || PRODUCT_NAME;
-      getCurrentWindow().setTitle(`${name} - ${PRODUCT_NAME}`);
+      getCurrentWindow().setTitle(
+        `${projectName || PRODUCT_NAME} - ${PRODUCT_NAME}`,
+      );
     }
-  }, [projectRoot]);
+  }, [projectRoot, projectName]);
 
   // Consume pending initial prompt from project wizard
   useEffect(() => {
@@ -85,8 +76,6 @@ function WorkspaceWithAgent() {
     return () => clearTimeout(timer);
   }, [initialized]);
 
-  if (activeProposalProjectRoot !== expectedProposalProjectRoot) return null;
-
   return (
     <HistoryWorkspace>
       <WorkspaceLayout />
@@ -97,6 +86,14 @@ function WorkspaceWithAgent() {
 export function App({ onReady }: { onReady?: () => void }) {
   useProjectFileWatch();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const projectRole = useDocumentStore((s) => s.projectRole);
+  const runtimeRoot = useDocumentStore(agentProjectRoot);
+  const reviewing = !!projectRoot && projectRole === "reviewer";
+  useLayoutEffect(() => {
+    useProposedChangesStore
+      .getState()
+      .activateProject(runtimeRoot, projectRole);
+  }, [runtimeRoot, projectRole]);
   const [showDebug, setShowDebug] = useState(false);
   const [closeFailure, setCloseFailure] = useState<{
     waiting?: boolean;
@@ -221,7 +218,7 @@ export function App({ onReady }: { onReady?: () => void }) {
       >
         <TooltipProvider>
           <SolarModeEffect />
-          <ProjectChangedDialog />
+          {!reviewing && <ProjectChangedDialog />}
           <CommentCloseDialog
             projectRoot={projectRoot}
             open={closeFailure !== null}
@@ -234,11 +231,22 @@ export function App({ onReady }: { onReady?: () => void }) {
             onRetry={() => closeFailure?.retry()}
             onDiscard={() => closeFailure?.discard()}
           />
-          {!onboardingCompleted ? (
+          {!onboardingCompleted && !reviewing ? (
             <Onboarding />
           ) : (
+            // Both roles share this screen, so opening and leaving either one
+            // uses the same transition to and from Welcome.
             <div className="h-full bg-background" data-project-screen>
-              {projectRoot ? <WorkspaceWithAgent /> : <ProjectPicker />}
+              {reviewing ? (
+                <>
+                  {runtimeRoot && <ReviewerAgentEvents />}
+                  <ReviewerProjectScreen />
+                </>
+              ) : projectRoot ? (
+                <WorkspaceWithAgent />
+              ) : (
+                <ProjectPicker />
+              )}
             </div>
           )}
           {showDebug && (
@@ -271,6 +279,7 @@ export function App({ onReady }: { onReady?: () => void }) {
               </div>
             </div>
           )}
+          {onboardingCompleted && <NewProjectDialog />}
           <GitCredentialRecovery />
           <Toaster />
         </TooltipProvider>

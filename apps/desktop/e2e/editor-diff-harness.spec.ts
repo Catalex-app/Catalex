@@ -721,6 +721,53 @@ test("editor diff harness keeps merge controls in the reserved spacer row", asyn
   );
 });
 
+test("first-line fallback merge controls fit inside the editor", async ({
+  page,
+}) => {
+  await page.goto("/?debug=reviewer-workspace&demo=all&git=conflict", {
+    waitUntil: "domcontentloaded",
+  });
+  await page.locator("#loading-screen").waitFor({ state: "detached" });
+  await expect(
+    page.getByRole("region", { name: "File conflict versions" }),
+  ).toBeVisible();
+  const file = page.locator('[data-sidebar-file-id="notes.md"]');
+  await expect(file).toHaveAttribute("data-git-conflicted", "true");
+  await file.click();
+
+  const editor = page.locator(".cm-gitConflictMerge");
+  const controls = editor.locator(
+    ".cm-deletedChunk:first-child .cm-chunkButtons",
+  );
+  await expect(controls).toBeVisible();
+  const layout = await editor.evaluate((element) => {
+    const top = (selector: string) =>
+      element.querySelector(selector)!.getBoundingClientRect().top;
+    return {
+      controlsTop: top(".cm-chunkButtons"),
+      scrollerTop: top(".cm-scroller"),
+      lineTop: top(".cm-content > .cm-line"),
+      gutterTop: top(".cm-lineNumbers .cm-activeLineGutter"),
+    };
+  });
+  expect(layout.controlsTop).toBeGreaterThanOrEqual(layout.scrollerTop);
+  expect(layout.gutterTop).toBeCloseTo(layout.lineTop, 1);
+  await controls
+    .getByRole("button", {
+      name: "Keep current for this conflict",
+      exact: true,
+    })
+    .click({ trial: true });
+  await controls
+    .getByRole("button", {
+      name: "Use incoming for this conflict",
+      exact: true,
+    })
+    .click();
+  await expect(controls).toHaveCount(0);
+  await expect(file).not.toHaveAttribute("data-git-conflicted", "true");
+});
+
 test("editor diff harness centers the first AI change when entering diff mode @core", async ({
   page,
 }) => {

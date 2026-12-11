@@ -5,6 +5,8 @@ import {
   ContextMenuItem,
   ContextMenuConfirmItem,
 } from "@/components/ui/context-menu";
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
+import { useChatScope } from "./chat-scope";
 import { openPanelWindow } from "@/lib/panel-windows";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { toast } from "sonner";
@@ -55,7 +57,10 @@ const CURRENT_SESSION_CLASS_NAME =
 const SESSION_HOVER_CLASS_NAME =
   "focus:bg-foreground/4 dark:focus:bg-muted/50 menu-open:bg-foreground/4 dark:menu-open:bg-muted/50";
 
-interface SharedSessionInfo {
+import type { ReviewStep } from "../../../reviewer-guidance";
+
+export interface SharedSessionInfo {
+  reviewStage?: ReviewStep;
   shared_session_id: string;
   title: string;
   last_modified: number;
@@ -143,7 +148,7 @@ export function SessionSelector({
   titleLabel?: string;
   className?: string;
 }) {
-  const [sessions, setSessions] = useState<SharedSessionInfo[]>([]);
+  const [history, setSessions] = useState<SharedSessionInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isResolvingSession, setIsResolvingSession] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -156,7 +161,7 @@ export function SessionSelector({
   const selectedClaudeModel = useAgentChatStore((s) => s.selectedClaudeModel);
   const selectedCodexModel = useAgentChatStore((s) => s.selectedCodexModel);
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
-  const tabs = useAgentChatStore((s) => s.tabs);
+  const { stage, tabs, canArchive, sessions } = useChatScope(history);
   const getStatus = useSessionStatus();
   const createTab = useAgentChatStore((s) => s.createTab);
   const setActiveTab = useAgentChatStore((s) => s.setActiveTab);
@@ -164,7 +169,7 @@ export function SessionSelector({
     (s) => s.setPendingResumeChoice,
   );
   const resumeSession = useAgentChatStore((s) => s.resumeSession);
-  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const projectRoot = useDocumentStore(agentProjectRoot);
   const activeSharedSessionId =
     tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null;
 
@@ -225,12 +230,12 @@ export function SessionSelector({
         setActiveTab(existingTab.id);
         return existingTab.id;
       }
-      const newTabId = createTab();
+      const newTabId = createTab(stage);
       await resumeSession(sharedSessionId, options);
       setActiveTab(newTabId, true);
       return newTabId;
     },
-    [createTab, resumeSession, setActiveTab, projectRoot],
+    [createTab, resumeSession, setActiveTab, projectRoot, stage],
   );
 
   const handleSelectSession = useCallback(
@@ -330,7 +335,7 @@ export function SessionSelector({
 
   const handleArchiveToggle = useCallback(
     async (session: SharedSessionInfo) => {
-      if (!projectRoot) return;
+      if (!canArchive || !projectRoot) return;
       const nextArchived = !session.archived;
       try {
         const chat = useAgentChatStore.getState();
@@ -381,7 +386,7 @@ export function SessionSelector({
         toast.error(`Could not update archive: ${String(err)}`);
       }
     },
-    [projectRoot],
+    [projectRoot, canArchive],
   );
 
   const confirmArchiveToggle = useCallback(async () => {
@@ -511,13 +516,15 @@ export function SessionSelector({
                         <AppWindowIcon className="mr-2 size-4" />
                         Open in pop-out
                       </ContextMenuItem>
-                      <ContextMenuConfirmItem
-                        label="Archive chat"
-                        icon={ArchiveIcon}
-                        tone="neutral"
-                        disabled={isResolvingSession}
-                        onConfirm={() => void handleArchiveToggle(session)}
-                      />
+                      {canArchive && (
+                        <ContextMenuConfirmItem
+                          label="Archive chat"
+                          icon={ArchiveIcon}
+                          tone="neutral"
+                          disabled={isResolvingSession}
+                          onConfirm={() => void handleArchiveToggle(session)}
+                        />
+                      )}
                     </ContextMenuContent>
                   </ContextMenu>
                 );

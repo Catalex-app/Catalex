@@ -76,6 +76,7 @@ function snapshotTypeLabel(message: string): string {
   if (message.startsWith("[before-restore]")) return "Before restore";
   if (message.startsWith("[restore]")) return "Restore";
   if (message.startsWith("[init]")) return "Initial";
+  if (message.startsWith("[folder]")) return "Folder changed";
   return message;
 }
 

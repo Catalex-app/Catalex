@@ -48,7 +48,9 @@ test("instruction rows follow enabled providers without Global controls", async 
         section.getByRole("button", { name: "Create CLAUDE.md", exact: true }),
       ).toBeVisible();
       await page.waitForTimeout(250); // Capture after the section expansion settles.
-      await page.screenshot({ path: "test-results/system-prompts-create.png" });
+      await page.screenshot({
+        path: test.info().outputPath("system-prompts-create.png"),
+      });
     }
   }
   await expect(section.locator("[data-sidebar-header-actions]")).toHaveCount(0);
@@ -106,7 +108,7 @@ test("Create and Edit open root instruction files in the ordinary Markdown edito
   await expect(editor(page)).toContainText("Keep these project instructions.");
   await expect(section.getByRole("switch")).toHaveCount(0);
   await page.screenshot({
-    path: "test-results/system-prompts-instruction-files.png",
+    path: test.info().outputPath("system-prompts-instruction-files.png"),
   });
   expect(errors).toEqual([]);
 });
@@ -145,7 +147,9 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   expect(
     helpBounds!.x - headingBounds!.x - headingBounds!.width,
   ).toBeLessThanOrEqual(8);
-  await page.screenshot({ path: "test-results/global-instructions-help.png" });
+  await page.screenshot({
+    path: test.info().outputPath("global-instructions-help.png"),
+  });
   await instructions.hover();
   await expect(instructions).toHaveJSProperty("readOnly", true);
   await expect(instructions).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -199,7 +203,9 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await expect(other.getByLabel("Global agent instructions")).toHaveValue(
     initial,
   );
-  await page.screenshot({ path: "test-results/global-instructions-edit.png" });
+  await page.screenshot({
+    path: test.info().outputPath("global-instructions-edit.png"),
+  });
 
   await other
     .getByRole("button", { name: "Edit global instructions", exact: true })
@@ -236,7 +242,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await expect.poll(saved).toBeUndefined();
   await instructions.scrollIntoViewIfNeeded();
   await page.screenshot({
-    path: "test-results/global-instructions-readonly.png",
+    path: test.info().outputPath("global-instructions-readonly.png"),
   });
   await page
     .getByRole("button", { name: "Edit global instructions", exact: true })
@@ -256,7 +262,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await expect(instructions).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await instructions.scrollIntoViewIfNeeded();
   await page.screenshot({
-    path: "test-results/global-instructions-readonly-dark.png",
+    path: test.info().outputPath("global-instructions-readonly-dark.png"),
   });
   await page
     .getByRole("button", { name: "Edit global instructions", exact: true })
@@ -265,7 +271,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await page.keyboard.press("Shift+Tab");
   await expect(instructions).toHaveCSS("outline-style", "solid");
   await page.screenshot({
-    path: "test-results/global-instructions-edit-dark.png",
+    path: test.info().outputPath("global-instructions-edit-dark.png"),
   });
 });
 
@@ -298,12 +304,164 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await page.getByRole("tab", { name: /Claude Code/ }).click();
   await expect(text).toHaveValue(/for claude\./);
   await text.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: "test-results/app-instructions-open.png" });
+  await page.screenshot({
+    path: test.info().outputPath("app-instructions-open.png"),
+  });
+
+  const roles = page.getByRole("tablist", { name: "Instructions role" });
+  const author = roles.getByRole("tab", { name: "Author" });
+  const reviewer = roles.getByRole("tab", { name: "Reviewer" });
+  await expect(author).toHaveAttribute("aria-selected", "true");
+  await author.press("ArrowRight");
+  await expect(reviewer).toBeFocused();
+  await expect(reviewer).toHaveAttribute("aria-selected", "true");
+  await expect(text).toHaveValue(
+    /^Demo Reviewer app instructions for claude\./,
+  );
+  await page.screenshot({
+    path: test.info().outputPath("app-instructions-reviewer.png"),
+  });
+  await reviewer.press("Home");
+  await expect(author).toBeFocused();
+  await expect(text).toHaveValue(/^Demo app instructions for claude\./);
 
   await row
     .getByRole("button", { name: "Hide app instructions", exact: true })
     .click();
   await expect(text).toHaveCount(0);
   await row.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: "test-results/app-instructions-closed.png" });
+  await page.screenshot({
+    path: test.info().outputPath("app-instructions-closed.png"),
+  });
+});
+
+test("Global Instructions and the Prompt Library follow the shared role tabs", async ({
+  page,
+}) => {
+  await page.goto("/?debug=markdown-settings&section=agent");
+  const roles = page.getByRole("tablist", { name: "Instructions role" });
+  const selectRole = (name: "Author" | "Reviewer") =>
+    roles.getByRole("tab", { name, exact: true }).click();
+  const library = page.locator('[data-settings-row-id="agent-prompt-library"]');
+  const instructions = page.getByLabel("Global agent instructions");
+  const edit = page.getByRole("button", { name: "Edit global instructions" });
+  const save = page.getByRole("button", { name: "Save global instructions" });
+  const reset = page
+    .locator('[data-settings-row-id="agent-global-instructions"]')
+    .locator("../..")
+    .getByRole("button", { name: "Reset", exact: true });
+
+  await expect(instructions).toHaveValue("");
+  await expect(
+    library.getByText("Improve writing", { exact: true }),
+  ).toBeVisible();
+  await edit.click();
+  await instructions.fill("Keep Author terminology.");
+  await selectRole("Reviewer");
+  await expect(instructions).toHaveValue(/You are the second reader/);
+  await expect(
+    library.getByText("Check my draft", { exact: true }),
+  ).toHaveCount(1);
+  await expect(
+    library.getByText("Retry response", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    library.getByText("Suggest wording", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    library.getByText("Improve writing", { exact: true }),
+  ).toHaveCount(0);
+  const reviewerDefault = await instructions.inputValue();
+  await page.getByRole("button", { name: "About global instructions" }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Used in Duet review requests.",
+  );
+  await edit.click();
+  await instructions.fill("Check the paper's results first.");
+  await save.click();
+
+  await selectRole("Author");
+  await expect(instructions).toHaveValue("Keep Author terminology.");
+  await save.click();
+  await selectRole("Reviewer");
+  await expect(instructions).toHaveValue("Check the paper's results first.");
+  await edit.click();
+  await reset.click();
+  await expect(instructions).toHaveValue(reviewerDefault);
+  await save.click();
+  await selectRole("Author");
+  await expect(instructions).toHaveValue("Keep Author terminology.");
+  await edit.click();
+  await reset.click();
+  await expect(instructions).toHaveValue("");
+  await save.click();
+
+  await selectRole("Reviewer");
+  await page.reload();
+  await expect(instructions).toHaveValue("");
+  await expect(
+    roles.getByRole("tab", { name: "Author", selected: true }),
+  ).toBeVisible();
+  await expect(
+    library.getByText("Improve writing", { exact: true }),
+  ).toBeVisible();
+  await selectRole("Reviewer");
+  await expect(instructions).toHaveValue(reviewerDefault);
+  await page.screenshot({
+    path: test.info().outputPath("reviewer-global-instructions.png"),
+  });
+});
+
+test("the Prompts tabs and library stay available with all agents disabled", async ({
+  page,
+}) => {
+  await page.goto("/?debug=markdown-settings&section=agent");
+  await page.evaluate(async () => {
+    const { useSettingsStore } = await import(
+      "/src/renderer/stores/settings-store.ts"
+    );
+    useSettingsStore.setState({
+      enabledProviders: {
+        claude: false,
+        codex: false,
+        pi: false,
+        antigravity: false,
+      },
+    });
+  });
+  const roles = page.getByRole("tablist", { name: "Instructions role" });
+  await expect(
+    page.locator("main").getByText("Prompts", { exact: true }),
+  ).toBeVisible();
+  await roles.getByRole("tab", { name: "Reviewer" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Reviewer" });
+  await expect(panel.getByRole("status")).toHaveText("No agent is enabled.");
+  await expect(
+    panel.getByText("App instructions", { exact: true }),
+  ).toBeHidden();
+  await expect(
+    panel.getByText("Global Instructions", { exact: true }),
+  ).toBeHidden();
+  await expect(
+    panel.getByText("Suggest wording", { exact: true }),
+  ).toBeVisible();
+});
+
+test("Settings search jumps to each Prompts row", async ({ page }) => {
+  await page.goto("/?debug=markdown-settings&section=agent");
+  const search = page.getByRole("searchbox", { name: "Search settings" });
+  for (const [label, id] of [
+    ["App instructions", "agent-app-instructions"],
+    ["Global Instructions", "agent-global-instructions"],
+    ["Prompt Library", "agent-prompt-library"],
+  ]) {
+    await search.fill(label);
+    await page
+      .getByRole("navigation")
+      .getByRole("button", { name: new RegExp(`^${label}`) })
+      .click();
+    await expect(
+      page.locator(`[data-settings-row-id="${id}"]`),
+    ).toBeInViewport();
+  }
 });

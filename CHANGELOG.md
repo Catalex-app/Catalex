@@ -1,6 +1,58 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0]
+
+### TL;DR
+
+On the flip side of writing a paper is… reviewing!
+
+Catalex now has a Reviewer mode! It builds on the method and principles of [*Sustaining Peer Review in AI-Native Academia* (NeurIPS 2026)](https://openreview.net/forum?id=6gp5uCR2S5), a great work by my labmate Sihang Zhao.
+
+- New **Reviewer** role: read the paper next to your review, write it section by section, and score it on your own scales.
+- In **Duet**, an assistant checks your draft against the paper, suggests wording you accept or reject change by change, and cites the passages it relies on.
+- **Trace** records how you used the assistant, so you can export it in one click for a conference's AI use disclosure. **Full Review** collects your sections for the review form.
+- One **New Project** popup, and a **Projects** list that keeps every project.
+
+**This is a big and exciting update, bringing us one step closer to closing the loop of academic writing. More polish is on the way, so stay tuned!**
+
+### Full Changelog
+
+**Reviewer**
+
+- Roles: Open a project as **Author** or **Reviewer**. Each role keeps its own chats, comments and data, and a folder can be open in only one role at a time. Existing projects open as Author.
+- Files to Review: Review one or more PDFs, such as the paper, its appendix and supplementary material.
+- Workspace: The paper and your review sit side by side, with **Paper**, **Split** and **Review** views and an outline from the PDF's bookmarks.
+- Modes: **Duet** is for writing the review with the assistant. **Artisan** is for editing project files without it, with the same file tools and Git control as Author.
+- Sections: Write **Summary**, **Strong Points**, **Weak Points**, **Questions**, **Feedback**, an optional **Other**, and **Assessment**, each marked Not started, In progress or Done.
+- Assessment: Score the paper on scales you can rename, reorder, add or remove, each with a justification.
+- Full Review and Trace: **Full Review** shows the whole review on one page. **Trace** lists the suggestions you accepted or declined and how much of your text came from them. Export either as Markdown, or print the Trace.
+- Rounds: Start a new review round, optionally keeping your scales, and reopen earlier rounds.
+- Comments: Highlight and comment on the paper as in Author. Comments are shared by all rounds.
+
+**Reviewer assistant**
+
+- Duet chat: Each section has its own chats, with Claude Code, Codex, Pi or Antigravity.
+- Prompts: **Check my draft** checks your text against the paper. **Suggest wording** rewrites it in your voice.
+- Suggestions: Accept or reject proposed changes in the section editor, as with agent drafts in Author. The assistant edits only your review, never your project files.
+- References: Replies cite the paper with numbered references that open and underline the cited passage.
+- Free Discussion: Ask about the paper outside any section, with prompts to explain a passage, give background or find something in the paper. Here the assistant does not judge the paper or write review text.
+- Instructions: Reviewer has its own Global Instructions and prompt library, under **Settings → Agent → Prompts**.
+
+**Projects and Author**
+
+- New Project: Redesigned popup for selecting the project source (**Folder**, **Overleaf**, **Git** or **Blank**) and choosing the role. The template library is removed.
+- Projects: The **Projects** list on Welcome no longer has a 10-entry limit.
+- Configure project: Rename a project or point it to a moved folder. History, chats, comments and reviews stay with it.
+- PDF pages as images: Agents can view PDF pages with the new `view_pdf` tool, for figures, tables and layout.
+- Git conflicts: Whole-file conflicts show each version in its own panel, with real pages for PDFs.
+- Polish: Narrow panel headers stay on one row, and the file switch, sidebar, minimap, review bar and chat drawer are refined.
+
+**Fixes**
+
+- Fixed a deleted comment coming back after typing next to it.
+- Fixed a stray scrollbar after fitting a PDF or image to the panel.
+- Fixed two-way merge buttons hidden under the review bar for changes on line 1.
+- Fixed the PDF preview rescaling when switching between Artisan and Duet.
 
 ## [0.4.0]
 

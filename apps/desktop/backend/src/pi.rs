@@ -41,7 +41,7 @@ pub struct PiStatus {
     error: Option<String>,
 }
 
-#[derive(Clone, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PiConfig {
     binary_path: String,
@@ -601,7 +601,7 @@ fn skills_from_commands(record: Value, builtins: &Path) -> Result<Vec<Value>, St
         .collect())
 }
 
-fn selected_model(model: Option<&str>) -> Result<Option<(String, String)>, String> {
+pub(crate) fn selected_model(model: Option<&str>) -> Result<Option<(String, String)>, String> {
     model
         .filter(|model| *model != "default")
         .map(|model| {
@@ -660,6 +660,19 @@ fn update_session_cwd(path: &Path, cwd: &str) -> Result<(), String> {
     updated.extend_from_slice(&bytes[end..]);
     crate::project_files::replace_file(path, &updated)
         .map_err(|error| format!("Could not update Pi session cwd: {error}"))
+}
+
+fn pi_session_prompt(
+    working_directory: &Path,
+    source_project_path: &str,
+    role: crate::project_storage::ProjectRole,
+) -> String {
+    let session = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi, role);
+    format!(
+        "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
+        working_directory.display(),
+        source_project_path,
+    )
 }
 
 pub async fn start_pi_turn(
@@ -743,26 +756,22 @@ pub async fn start_pi_turn(
     // discovery still reads AGENTS.md from the draft and its ancestors.
     cmd.args(["--mode", "rpc", "--no-approve", "--offline", "--session"])
         .arg(&session_file)
-        .arg("--extension")
-        .arg(extension)
-        .current_dir(&working_directory)
-        .env(
-            "CATALEX_PI_MCP",
-            serde_json::to_string(&mcp.settings).map_err(|error| error.to_string())?,
-        );
+        .current_dir(&working_directory);
+    cmd.arg("--extension").arg(extension).env(
+        "CATALEX_PI_MCP",
+        serde_json::to_string(&mcp.settings).map_err(|error| error.to_string())?,
+    );
     if let Some((provider, id)) = selected {
         cmd.arg("--provider").arg(provider).arg("--model").arg(id);
     }
     if let Some(level) = reasoning_effort {
         cmd.arg("--thinking").arg(level);
     }
-    cmd.arg("--skill")
-        .arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
-    cmd.arg("--append-system-prompt").arg(format!(
-        "{}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
-        crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi),
-        working_directory.display(),
-        source_project_path,
+    cmd.arg("--skill").arg(crate::builtin_skills::resolve_root(&window)?.join("skills"));
+    cmd.arg("--append-system-prompt").arg(pi_session_prompt(
+        &working_directory,
+        &source_project_path,
+        mcp.role,
     ));
     let mut rpc = Rpc::spawn(cmd)?;
     rpc.events = Some((window.clone(), tab_id.clone()));
@@ -1287,6 +1296,8 @@ mod tests {
         WindowContext {
             id: "pi-test".into(),
             service: Arc::new(crate::host::ServiceState {
+                reviewer_chat_storage: None,
+                bound_project_storage: None,
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 resource_dir: temp.path().join("resources"),

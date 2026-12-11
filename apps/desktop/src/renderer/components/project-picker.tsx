@@ -2,6 +2,7 @@ import { openRecentProject } from "@/hooks/use-project-actions";
 import { Hint } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { invoke } from "@/lib/desktop/core";
+import { useMissingProjectFolders } from "@/hooks/use-missing-project-folders";
 import { useProjectOwnership } from "@/hooks/use-project-ownership";
 import {
   useCallback,
@@ -13,17 +14,13 @@ import {
 import { isDesktop } from "@/lib/desktop/bridge";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { stat } from "@/lib/desktop/fs";
-import { open } from "@/lib/desktop/dialog";
 import { LatexInstallationControl } from "./latex-installation";
 import {
   ArrowUpIcon,
   ArrowDownIcon,
-  FileTextIcon,
-  FolderOpenIcon,
-  LeafIcon,
   PlusIcon,
-  SparklesIcon,
   XIcon,
+  Settings2Icon,
   Trash2Icon,
   CheckCircle2Icon,
   CircleIcon,
@@ -31,22 +28,15 @@ import {
 } from "lucide-react";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useProjectStore } from "@/stores/project-store";
+import { useNewProjectDialogStore } from "@/stores/new-project-dialog-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { TemplateGallery } from "./template-gallery";
+import { Badge } from "@/components/ui/badge";
+import { ProjectConfigureDialog } from "./project-configure-dialog";
 import { ProjectTrashDialog } from "./project-trash-dialog";
-import { BlankProjectDialog } from "./blank-project-dialog";
-import { OverleafCloneDialog } from "./overleaf-clone-dialog";
 import { ClaudeSetup } from "./claude-setup";
 import { CodexSetup } from "./codex-setup";
 import {
@@ -57,6 +47,7 @@ import {
 import { cn } from "@/lib/utils";
 import { getElementFromNativeDropPosition } from "@/lib/desktop/native-drop";
 import { detectTexlive, type TexliveStatus } from "@/lib/latex-compiler";
+import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 
 function formatRecentProjectTimestamp(lastOpened: number) {
   const date = new Date(lastOpened);
@@ -153,17 +144,24 @@ export function ProjectPicker() {
     name: string;
     path: string;
   } | null>(null);
-  const [showBlankProjectDialog, setShowBlankProjectDialog] = useState(false);
-  const [showOverleafCloneDialog, setShowOverleafCloneDialog] = useState(false);
-  const [showTemplateGallery, setShowTemplateGallery] = useState(false);
+  const [configureProject, setConfigureProject] = useState<{
+    name: string;
+    path: string;
+    role?: ProjectRole;
+    occupied?: boolean;
+    missing?: boolean;
+  } | null>(null);
+  const newProjectOpen = useNewProjectDialogStore((s) => s.open);
+  const showNewProject = useNewProjectDialogStore((s) => s.show);
 
   useLayoutEffect(() => {
     const html = document.documentElement;
-    html.toggleAttribute("data-welcome-screen", !showTemplateGallery);
+    html.setAttribute("data-welcome-screen", "");
     return () => html.removeAttribute("data-welcome-screen");
-  }, [showTemplateGallery]);
+  }, []);
 
   const projectOwners = useProjectOwnership();
+  const missingFolders = useMissingProjectFolders();
   const recentProjects = useProjectStore((s) => s.recentProjects);
   const [projectSort, setProjectSort] = useState<{
     column: "name" | "lastOpened";
@@ -195,7 +193,6 @@ export function ProjectPicker() {
             : "descending",
     }));
   };
-  const addRecentProject = useProjectStore((s) => s.addRecentProject);
   const removeRecentProject = useProjectStore((s) => s.removeRecentProject);
   const dropAreaRef = useRef<HTMLDivElement>(null);
   const sidebarDropRef = useRef<HTMLDivElement>(null);
@@ -204,12 +201,8 @@ export function ProjectPicker() {
   useEffect(() => {
     setIsDragOver(false);
     if (!isDesktop()) return;
-    if (
-      showTemplateGallery ||
-      showBlankProjectDialog ||
-      showOverleafCloneDialog
-    )
-      return;
+    // The popup handles drops while it is open.
+    if (newProjectOpen) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
@@ -234,11 +227,12 @@ export function ProjectPicker() {
           paths.map(async (path) => (await stat(path)).isDirectory),
         );
         if (cancelled) return;
-        for (const [index, result] of results.entries()) {
-          if (result.status === "fulfilled" && result.value) {
-            addRecentProject(paths[index]);
-          }
-        }
+        const folder = paths.find((_, index) => {
+          const result = results[index];
+          return result.status === "fulfilled" && result.value;
+        });
+        // The popup collects the display name and role for the dropped folder.
+        if (folder) showNewProject("folder", folder);
       })
       .then((dispose) => {
         if (cancelled) dispose();
@@ -251,12 +245,7 @@ export function ProjectPicker() {
       cancelled = true;
       unlisten?.();
     };
-  }, [
-    showTemplateGallery,
-    showBlankProjectDialog,
-    showOverleafCloneDialog,
-    addRecentProject,
-  ]);
+  }, [newProjectOpen, showNewProject]);
 
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
   const claudeStatus = useClaudeSetupStore((s) => s.status);
@@ -361,27 +350,7 @@ export function ProjectPicker() {
     useAgentChatStore.getState().applyAgentDefaults();
   }, []);
 
-  const handleOpenFolder = async () => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: "Open Project Folder",
-    });
-    if (selected) {
-      await handleOpenRecent(selected);
-    }
-  };
-
   const handleOpenRecent = openRecentProject;
-
-  if (showTemplateGallery) {
-    return (
-      <TemplateGallery
-        onBack={() => setShowTemplateGallery(false)}
-        onOpenFolder={handleOpenFolder}
-      />
-    );
-  }
 
   return (
     <div className="flex h-full pt-0 pr-2 pl-3" data-testid="welcome-layout">
@@ -416,61 +385,15 @@ export function ProjectPicker() {
               className="w-full"
               data-testid="welcome-sidebar-drop-area"
             >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    size="sm"
-                    className="w-full gap-2 font-semibold text-xs"
-                    data-testid="welcome-new-project-menu-trigger"
-                  >
-                    <PlusIcon className="size-4 shrink-0" />
-                    <span className="truncate">New Project</span>
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  sideOffset={6}
-                  className="w-[var(--radix-dropdown-menu-trigger-width)]"
-                >
-                  <DropdownMenuItem onSelect={() => void handleOpenFolder()}>
-                    <FolderOpenIcon className="size-4" />
-                    Open Folder
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator className="mx-2 my-1.5" />
-                  <DropdownMenuItem
-                    onSelect={() => setShowOverleafCloneDialog(true)}
-                  >
-                    <LeafIcon className="size-4" />
-                    Import from Overleaf
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator className="mx-2 my-1.5" />
-                  <DropdownMenuItem
-                    onSelect={() => setShowBlankProjectDialog(true)}
-                  >
-                    <FileTextIcon className="size-4" />
-                    Blank Document
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator className="mx-2 my-1.5" />
-                  <DropdownMenuItem
-                    onSelect={() => setShowTemplateGallery(true)}
-                  >
-                    <SparklesIcon className="size-4" />
-                    Choose Template
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <div
-                role="status"
-                style={{ fontFamily: HANDWRITTEN_CAT_FONT }}
-                className={cn(
-                  "mt-1 text-center text-[11px] leading-relaxed transition-colors",
-                  isDragOver
-                    ? "text-orange-600 dark:text-orange-300"
-                    : "text-muted-foreground",
-                )}
+              <Button
+                size="sm"
+                className="w-full gap-2 font-semibold text-xs"
+                data-testid="welcome-new-project-trigger"
+                onClick={() => showNewProject()}
               >
-                {isDragOver ? "drop to add the project" : "or drag and drop"}
-              </div>
+                <PlusIcon className="size-4 shrink-0" />
+                <span className="truncate">New Project</span>
+              </Button>
             </div>
           }
           wizardPanel={
@@ -542,7 +465,7 @@ export function ProjectPicker() {
               data-window-drag-region
               className="min-w-0 flex-1 truncate font-semibold text-foreground text-sm"
             >
-              <span className="pointer-events-none">Recent Projects</span>
+              <span className="pointer-events-none">Projects</span>
             </div>
           </div>
 
@@ -561,52 +484,63 @@ export function ProjectPicker() {
                 {recentProjects.length === 0 ? (
                   <EmptyRecentProjects />
                 ) : (
-                  <table className="grid w-full grid-cols-[minmax(0,1fr)_min(calc(30%_-_1.95rem),18rem)_max-content] gap-y-1 px-3 text-sm">
-                    <thead className="sticky top-0 z-10 col-span-3 grid grid-cols-subgrid bg-transparent">
-                      <tr className="col-span-3 grid grid-cols-subgrid text-muted-foreground">
+                  <table className="grid w-full grid-cols-[max-content_minmax(0,1fr)_min(calc(30%_-_1.95rem),18rem)_max-content] gap-y-1 px-3 text-sm">
+                    <thead className="sticky top-0 z-10 col-span-4 grid grid-cols-subgrid bg-transparent">
+                      <tr className="col-span-4 grid grid-cols-subgrid text-muted-foreground">
                         {(
                           [
+                            ["role", "Role"],
                             ["name", "Title"],
                             ["lastOpened", "Last Modified"],
                           ] as const
-                        ).map(([column, label]) => (
-                          <th
-                            key={column}
-                            scope="col"
-                            aria-sort={
-                              projectSort.column === column
-                                ? projectSort.direction
-                                : "none"
-                            }
-                            className="px-5 py-3 text-left font-medium"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleProjectSort(column)}
-                              className={cn(
-                                "inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                projectSort.column === column &&
-                                  "text-foreground",
-                              )}
+                        ).map(([column, label]) =>
+                          column === "role" ? (
+                            <th
+                              key={column}
+                              scope="col"
+                              className="px-5 py-3 text-left font-medium"
                             >
-                              {label}
-                              {projectSort.column === column &&
-                                (projectSort.direction === "ascending" ? (
-                                  <ArrowUpIcon
-                                    className="size-3"
-                                    strokeWidth={3}
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <ArrowDownIcon
-                                    className="size-3"
-                                    strokeWidth={3}
-                                    aria-hidden="true"
-                                  />
-                                ))}
-                            </button>
-                          </th>
-                        ))}
+                              Role
+                            </th>
+                          ) : (
+                            <th
+                              key={column}
+                              scope="col"
+                              aria-sort={
+                                projectSort.column === column
+                                  ? projectSort.direction
+                                  : "none"
+                              }
+                              className="px-5 py-3 text-left font-medium"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleProjectSort(column)}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                  projectSort.column === column &&
+                                    "text-foreground",
+                                )}
+                              >
+                                {label}
+                                {projectSort.column === column &&
+                                  (projectSort.direction === "ascending" ? (
+                                    <ArrowUpIcon
+                                      className="size-3"
+                                      strokeWidth={3}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <ArrowDownIcon
+                                      className="size-3"
+                                      strokeWidth={3}
+                                      aria-hidden="true"
+                                    />
+                                  ))}
+                              </button>
+                            </th>
+                          ),
+                        )}
                         <th className="whitespace-nowrap px-5 py-3 text-center font-medium">
                           Actions
                         </th>
@@ -614,18 +548,42 @@ export function ProjectPicker() {
                     </thead>
                     <tbody className="contents">
                       {sortedProjects.map((project) => {
-                        const occupied =
-                          !!projectOwners[project.path] &&
-                          projectOwners[project.path] !==
-                            window.catalex?.windowId;
+                        const role = projectRole(project.role);
+                        const missing = missingFolders.has(project.path);
+                        const otherRole: ProjectRole =
+                          role === "author" ? "reviewer" : "author";
+                        const ownerRole = [role, otherRole].find(
+                          (candidate) => {
+                            const owner =
+                              projectOwners[
+                                projectKey(project.path, candidate)
+                              ];
+                            return owner && owner !== window.catalex?.windowId;
+                          },
+                        );
+                        const occupied = ownerRole !== undefined;
                         return (
                           <tr
-                            key={project.path}
-                            className="group col-span-3 grid grid-cols-subgrid"
+                            key={projectKey(project.path, project.role)}
+                            className="group col-span-4 grid grid-cols-subgrid"
                             data-project-path={project.path}
+                            data-project-role={role}
                             data-occupied={occupied}
+                            data-missing={missing}
                           >
-                            <td className="min-w-0 rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 align-middle transition-colors group-hover:border-border/60 group-hover:border-r-0">
+                            <td className="flex items-center rounded-l-xl border border-transparent border-r-0 bg-background px-5 py-3 transition-colors group-hover:border-border/60 group-hover:border-r-0">
+                              <Badge
+                                variant="outline"
+                                className={
+                                  role === "reviewer"
+                                    ? "border-neutral-600 bg-black text-white"
+                                    : "border-transparent bg-neutral-200 text-neutral-900"
+                                }
+                              >
+                                {role === "reviewer" ? "Reviewer" : "Author"}
+                              </Badge>
+                            </td>
+                            <td className="min-w-0 border-transparent border-y bg-background px-5 py-3 align-middle transition-colors group-hover:border-border/60">
                               <Hint
                                 content={occupied ? "Go to window" : undefined}
                               >
@@ -635,13 +593,26 @@ export function ProjectPicker() {
                                     occupied ? "Go to window" : undefined
                                   }
                                   onClick={() => {
+                                    // A project whose folder is gone cannot
+                                    // open; it is located again instead.
+                                    if (missing) {
+                                      setConfigureProject({
+                                        ...project,
+                                        occupied,
+                                        missing,
+                                      });
+                                      return;
+                                    }
                                     if (!occupied) {
-                                      void handleOpenRecent(project.path);
+                                      void handleOpenRecent(project.path, role);
                                       return;
                                     }
                                     void invoke<boolean>(
                                       "desktop:project:focus",
-                                      { path: project.path },
+                                      {
+                                        path: project.path,
+                                        role: ownerRole,
+                                      },
                                     )
                                       .then((focused) => {
                                         if (!focused)
@@ -663,10 +634,18 @@ export function ProjectPicker() {
                                 </button>
                               </Hint>
                             </td>
-                            <td className="border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">
+                            <td className="flex items-center border-transparent border-y bg-background px-5 py-3 text-muted-foreground transition-colors group-hover:border-border/60">
                               {occupied ? (
                                 <span className="text-orange-600 dark:text-orange-400">
-                                  Currently open
+                                  {ownerRole === role
+                                    ? "Currently open"
+                                    : ownerRole === "author"
+                                      ? "Currently open as Author"
+                                      : "Currently open as Reviewer"}
+                                </span>
+                              ) : missing ? (
+                                <span className="text-orange-600 dark:text-orange-400">
+                                  Folder not found
                                 </span>
                               ) : (
                                 <>
@@ -682,7 +661,30 @@ export function ProjectPicker() {
                               )}
                             </td>
                             <td className="whitespace-nowrap rounded-r-xl border border-transparent border-l-0 bg-background px-5 py-3 text-center transition-colors group-hover:border-border/60 group-hover:border-l-0">
-                              <Hint content="Remove from recent projects">
+                              <Hint
+                                content={
+                                  missing
+                                    ? "Locate project folder"
+                                    : "Configure project"
+                                }
+                              >
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label={`Configure ${project.name}`}
+                                  className="text-muted-foreground"
+                                  onClick={() =>
+                                    setConfigureProject({
+                                      ...project,
+                                      occupied,
+                                      missing,
+                                    })
+                                  }
+                                >
+                                  <Settings2Icon className="size-4" />
+                                </Button>
+                              </Hint>
+                              <Hint content="Remove from projects">
                                 <Button
                                   variant="ghost"
                                   size="icon-sm"
@@ -690,7 +692,10 @@ export function ProjectPicker() {
                                   className="opacity-70 transition-opacity disabled:opacity-30 enabled:group-hover:opacity-100"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    removeRecentProject(project.path);
+                                    removeRecentProject(
+                                      project.path,
+                                      project.role,
+                                    );
                                   }}
                                   aria-label={`Remove ${project.name}`}
                                 >
@@ -722,18 +727,17 @@ export function ProjectPicker() {
         </div>
       </section>
 
+      <ProjectConfigureDialog
+        project={configureProject}
+        onClose={() => setConfigureProject(null)}
+      />
       <ProjectTrashDialog
         project={trashProject}
         onClose={() => setTrashProject(null)}
-        onTrashed={removeRecentProject}
-      />
-      <BlankProjectDialog
-        open={showBlankProjectDialog}
-        onOpenChange={setShowBlankProjectDialog}
-      />
-      <OverleafCloneDialog
-        open={showOverleafCloneDialog}
-        onOpenChange={setShowOverleafCloneDialog}
+        onTrashed={(path) => {
+          removeRecentProject(path);
+          removeRecentProject(path, "reviewer");
+        }}
       />
     </div>
   );

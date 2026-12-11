@@ -21,6 +21,7 @@ const cache = new Map<string, CachedDoc>();
 let cacheRevision = getMupdfClientRevision();
 let generation = 0;
 const opening = new Map<string, Promise<DocCacheResult>>();
+const retained = new Map<string, number>();
 
 function clearStaleCache(): void {
   const revision = getMupdfClientRevision();
@@ -56,7 +57,7 @@ async function evictOldest(): Promise<void> {
   let oldestKey: string | null = null;
   let oldestAccess = Infinity;
   for (const [key, entry] of cache) {
-    if (entry.lastAccess < oldestAccess) {
+    if (!retained.has(key) && entry.lastAccess < oldestAccess) {
       oldestAccess = entry.lastAccess;
       oldestKey = key;
     }
@@ -69,6 +70,16 @@ async function evictOldest(): Promise<void> {
       .closeDocument(entry.docId)
       .catch(() => {});
   }
+}
+
+export function retainPdfDocument(source: PdfSource): () => void {
+  const key = computeFingerprint(source);
+  retained.set(key, (retained.get(key) ?? 0) + 1);
+  return () => {
+    const remaining = (retained.get(key) ?? 1) - 1;
+    if (remaining) retained.set(key, remaining);
+    else retained.delete(key);
+  };
 }
 
 export interface DocCacheResult {

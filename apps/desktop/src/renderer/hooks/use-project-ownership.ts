@@ -16,6 +16,7 @@ export function useProjectOwnership() {
           "desktop:project:owners",
           {
             paths: recentProjects.map((project) => project.path),
+            projects: recentProjects.map(({ path, role }) => ({ path, role })),
           },
         );
         if (!disposed && current === revision) setOwners(next);

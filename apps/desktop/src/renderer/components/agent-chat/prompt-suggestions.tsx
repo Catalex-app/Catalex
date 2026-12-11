@@ -1,3 +1,4 @@
+import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Hint } from "@/components/ui/tooltip";
 import { invoke } from "@/lib/desktop/core";
+import type { ChatContextBadge } from "@/lib/chat-context";
 import {
   resolveLibraryPromptContext,
   visiblePromptLibrary,
@@ -32,24 +34,82 @@ import { useEffect, useId, useRef } from "react";
 import { toast } from "sonner";
 import "./prompt-suggestions.css";
 
-/** Send in the current conversation without consuming its composer draft. */
-export function PromptSuggestions({
-  compact = false,
-  menuOnly = false,
-  compactExpanded = true,
-  onCompactExpandedChange,
-  foldedPlacement,
-}: {
+interface PromptSuggestionsController {
+  prompts: LibraryPrompt[];
+  folded: boolean;
+  pinned: boolean;
+  setExpanded: (expanded: boolean) => void;
+  setPinned: (pinned: boolean) => void;
+  unavailable: (prompt: LibraryPrompt) => string | undefined;
+  send: (prompt: LibraryPrompt) => void;
+}
+export interface ChatPromptLibrary {
+  prompts: LibraryPrompt[];
+  onAccepted?: () => void;
+  resolvePrompt: (
+    prompt: LibraryPrompt,
+    contexts: ChatContextBadge[],
+  ) => { context?: ChatContextBadge; unavailable?: string };
+}
+interface PromptSuggestionsProps {
+  collapsible?: boolean;
   compact?: boolean;
   menuOnly?: boolean;
   compactExpanded?: boolean;
   onCompactExpandedChange?: (expanded: boolean) => void;
   foldedPlacement?: "half";
-}) {
+  promptLibrary?: ChatPromptLibrary;
+}
+export function PromptSuggestions(props: PromptSuggestionsProps) {
+  return props.promptLibrary ? (
+    <SharedPromptSuggestions {...props} promptLibrary={props.promptLibrary} />
+  ) : (
+    <AuthorPromptSuggestions {...props} />
+  );
+}
+function AuthorPromptSuggestions(props: PromptSuggestionsProps) {
+  const library = usePromptLibrary("author");
+  const activeFile = useDocumentStore((state) =>
+    state.files.find((file) => file.id === state.activeFileId),
+  );
+  const draftSessionId = useDocumentStore(
+    (state) => state.agentWorkspaceSessionId,
+  );
+  const diagnostics = useDocumentStore((state) => state.promptDiagnostics);
+  const projectRoot = useDocumentStore((state) => state.projectRoot);
+  return (
+    <SharedPromptSuggestions
+      {...props}
+      promptLibrary={{
+        prompts: visiblePromptLibrary(library).filter(
+          (prompt) => prompt.enabled,
+        ),
+        resolvePrompt: (prompt, contexts) =>
+          resolveLibraryPromptContext(
+            prompt,
+            contexts,
+            activeFile,
+            draftSessionId,
+            diagnostics,
+            projectRoot,
+          ),
+      }}
+    />
+  );
+}
+
+/** Send in the current conversation without consuming its composer draft. */
+function SharedPromptSuggestions({
+  collapsible,
+  compact = false,
+  menuOnly = false,
+  compactExpanded = true,
+  onCompactExpandedChange,
+  foldedPlacement,
+  promptLibrary,
+}: PromptSuggestionsProps & { promptLibrary: ChatPromptLibrary }) {
   const pinned = useSettingsStore((state) => state.keepMiniPromptsOpen);
   const setPinned = useSettingsStore((state) => state.setKeepMiniPromptsOpen);
-  const cardsId = useId();
-  const library = useSettingsStore((state) => state.promptLibrary);
   const activeTab = useAgentChatStore((state) =>
     state.tabs.find((tab) => tab.id === state.activeTabId),
   );
@@ -62,21 +122,60 @@ export function PromptSuggestions({
         .getState()
         .setMiniPromptsExpanded(activeTab.id, expanded);
   };
+  const { prompts, resolvePrompt } = promptLibrary;
+  const resolve = (prompt: LibraryPrompt) =>
+    resolvePrompt(prompt, draft?.pinnedContexts ?? []);
+  const send = (prompt: LibraryPrompt) => {
+    const result = resolve(prompt);
+    if (result.unavailable) return;
+    void useAgentChatStore
+      .getState()
+      .sendPrompt(
+        prompt.prompt,
+        result.context ? [result.context] : [],
+        false,
+        promptLibrary.onAccepted,
+      )
+      .catch((error) => toast.error(`Could not send prompt: ${String(error)}`));
+  };
+  return (
+    <PromptSuggestionsSurface
+      collapsible={collapsible}
+      compact={compact}
+      menuOnly={menuOnly}
+      compactExpanded={compactExpanded}
+      foldedPlacement={foldedPlacement}
+      controller={{
+        prompts,
+        folded,
+        pinned,
+        setExpanded,
+        setPinned,
+        unavailable: (prompt) =>
+          !draft ? "Open a chat first" : resolve(prompt).unavailable,
+        send,
+      }}
+    />
+  );
+}
+
+function PromptSuggestionsSurface({
+  collapsible = true,
+  compact = false,
+  menuOnly = false,
+  compactExpanded = true,
+  foldedPlacement,
+  controller,
+}: PromptSuggestionsProps & { controller: PromptSuggestionsController }) {
+  const { prompts, folded, pinned, setExpanded, setPinned, send } = controller;
+  const cardsId = useId();
+  const resolve = (prompt: LibraryPrompt) => ({
+    unavailable: controller.unavailable(prompt),
+  });
   const unpinAndFold = () => {
     setExpanded(false);
     setPinned(false);
   };
-  const activeFile = useDocumentStore((state) =>
-    state.files.find((file) => file.id === state.activeFileId),
-  );
-  const draftSessionId = useDocumentStore(
-    (state) => state.agentWorkspaceSessionId,
-  );
-  const diagnostics = useDocumentStore((state) => state.promptDiagnostics);
-  const projectRoot = useDocumentStore((state) => state.projectRoot);
-  const prompts = visiblePromptLibrary(library).filter(
-    (prompt) => prompt.enabled,
-  );
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const strip = scrollRef.current;
@@ -96,23 +195,6 @@ export function PromptSuggestions({
     return () => strip.removeEventListener("wheel", onWheel);
   }, [compact, menuOnly]);
   const Surface = compact ? ButtonGroup : "div";
-  const resolve = (prompt: LibraryPrompt) =>
-    resolveLibraryPromptContext(
-      prompt,
-      draft?.pinnedContexts ?? [],
-      activeFile,
-      draftSessionId,
-      diagnostics,
-      projectRoot,
-    );
-  const send = (prompt: LibraryPrompt) => {
-    const result = resolve(prompt);
-    if (result.unavailable) return;
-    void useAgentChatStore
-      .getState()
-      .sendPrompt(prompt.prompt, result.context ? [result.context] : [])
-      .catch((error) => toast.error(`Could not send prompt: ${String(error)}`));
-  };
   const manage = () => {
     void invoke("open_settings_window", { section: "agent" }).catch((error) =>
       toast.error(`Could not open Settings: ${String(error)}`),
@@ -133,7 +215,7 @@ export function PromptSuggestions({
             )
       }
     >
-      {!compact && !menuOnly && (
+      {collapsible && !compact && !menuOnly && (
         <Hint
           content={
             pinned
@@ -199,7 +281,7 @@ export function PromptSuggestions({
             return (
               <DropdownMenuItem
                 key={prompt.id}
-                disabled={Boolean(unavailable) || !draft}
+                disabled={Boolean(unavailable)}
                 onSelect={() => send(prompt)}
               >
                 <span className="flex max-w-full items-center gap-1.5">
@@ -215,16 +297,18 @@ export function PromptSuggestions({
             );
           })}
           {prompts.length > 0 && <DropdownMenuSeparator />}
-          <DropdownMenuCheckboxItem
-            checked={pinned}
-            indicatorPosition="end"
-            onCheckedChange={(checked) => {
-              if (checked) setPinned(true);
-              else unpinAndFold();
-            }}
-          >
-            Pin prompt bar
-          </DropdownMenuCheckboxItem>
+          {collapsible && (
+            <DropdownMenuCheckboxItem
+              checked={pinned}
+              indicatorPosition="end"
+              onCheckedChange={(checked) => {
+                if (checked) setPinned(true);
+                else unpinAndFold();
+              }}
+            >
+              Pin prompt bar
+            </DropdownMenuCheckboxItem>
+          )}
           <DropdownMenuItem onSelect={manage}>Manage prompts…</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -244,7 +328,8 @@ export function PromptSuggestions({
           ? "flex shrink-0"
           : compact
             ? cn(
-                "absolute top-0 right-0 flex h-[30px] min-w-0 items-stretch overflow-hidden rounded-md border border-border/70 bg-muted/30 p-0 outline-none transition-[width] duration-200 ease-out motion-reduce:transition-none",
+                "absolute top-0 right-0 flex h-[30px] min-w-0 items-stretch overflow-hidden rounded-md p-0 outline-none transition-[width] duration-200 ease-out motion-reduce:transition-none",
+                "border border-border/70 bg-muted/30",
                 compactExpanded ? "w-full" : "w-[23px]",
               )
             : cn(
@@ -255,7 +340,7 @@ export function PromptSuggestions({
               ),
       )}
     >
-      {compact && (
+      {collapsible && compact && (
         <Hint
           content={
             pinned
@@ -329,15 +414,18 @@ export function PromptSuggestions({
           {prompts.map((prompt, index) => {
             const { unavailable } = resolve(prompt);
             const Icon = libraryPromptIcon(prompt);
+            const description =
+              unavailable ?? prompt.description ?? prompt.prompt;
             return (
-              <Hint key={prompt.id} content={unavailable ?? prompt.prompt}>
+              <Hint key={prompt.id} content={description}>
                 <Button
                   variant="ghost"
                   size="sm"
                   data-prompt-divider={
                     index < prompts.length - 1 ? "right" : undefined
                   }
-                  disabled={Boolean(unavailable) || !draft}
+                  aria-label={prompt.title}
+                  disabled={Boolean(unavailable)}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => send(prompt)}
                   className={
@@ -365,7 +453,7 @@ export function PromptSuggestions({
                   </span>
                   {!compact && (
                     <span className="line-clamp-2 text-[11px] text-muted-foreground leading-4">
-                      {unavailable ?? prompt.prompt}
+                      {description}
                     </span>
                   )}
                 </Button>
@@ -374,7 +462,7 @@ export function PromptSuggestions({
           })}
         </div>
       )}
-      {compact && (
+      {compact && collapsible && (
         <div
           aria-hidden={!compactExpanded}
           inert={!compactExpanded}

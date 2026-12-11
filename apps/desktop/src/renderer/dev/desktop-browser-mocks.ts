@@ -208,6 +208,7 @@ export function ensureDesktopBrowserMocks() {
     cmd: string,
     args: Record<string, unknown> = {},
   ): Promise<unknown> => {
+    if (cmd === "print_review_output_native") return window.print();
     const params = new URLSearchParams(window.location.search);
     const latexDemo =
       params.get("debug") === "comment-workspace"
@@ -272,7 +273,9 @@ export function ensureDesktopBrowserMocks() {
       }
     }
     if (cmd === "agent_app_instructions")
-      return `Demo app instructions for ${String(args?.provider)}.\nThe desktop app shows the text each provider gets.`;
+      return args?.role === "reviewer"
+        ? `Demo Reviewer app instructions for ${String(args.provider)}.`
+        : `Demo app instructions for ${String(args?.provider)}.\nThe desktop app shows the text each provider gets.`;
     if (cmd === "check_codex_status" || cmd === "check_claude_status") {
       return {
         installed: true,

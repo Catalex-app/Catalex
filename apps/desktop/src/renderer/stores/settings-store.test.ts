@@ -10,6 +10,10 @@ import {
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
 import { RETIRED_AGENT_MD } from "@/lib/retired-agent-md";
 import {
+  DEFAULT_REVIEWER_AGENT_PROMPT,
+  RETIRED_REVIEWER_AGENT_PROMPTS,
+} from "@/lib/default-reviewer-agent-prompt";
+import {
   DEFAULT_PROMPT_LIBRARY,
   visiblePromptLibrary,
 } from "@/lib/prompt-library";
@@ -21,6 +25,7 @@ import {
 
 beforeEach(() => {
   useSettingsStore.setState({
+    reviewerAgentPrompt: DEFAULT_REVIEWER_AGENT_PROMPT,
     skippedUpdateVersions: [],
     modeThemes: { ...DEFAULT_MODE_THEMES },
     displayComments: true,
@@ -426,6 +431,118 @@ describe("settings-store cat display settings", () => {
     expect(useSettingsStore.getState().globalAgentPrompt).toBe(
       DEFAULT_AGENT_MD,
     );
+  });
+
+  it("persists reviewer instructions alongside author instructions with independent resets", async () => {
+    const store = useSettingsStore.getState;
+    store().setGlobalAgentPrompt(
+      "Author instructions stay private to author mode.",
+    );
+    store().setReviewerAgentPrompt(
+      "Reviewer instructions apply to every request.",
+    );
+    const saved = localStorage.getItem("catalex-settings")!;
+    expect(JSON.parse(saved).state.reviewerAgentPrompt).toBe(
+      store().reviewerAgentPrompt,
+    );
+    useSettingsStore.setState({
+      reviewerAgentPrompt: "",
+      globalAgentPrompt: "",
+    });
+    localStorage.setItem("catalex-settings", saved);
+    await useSettingsStore.persist.rehydrate();
+    expect(store().reviewerAgentPrompt).toBe(
+      "Reviewer instructions apply to every request.",
+    );
+    expect(store().globalAgentPrompt).toBe(
+      "Author instructions stay private to author mode.",
+    );
+    store().resetReviewerAgentPrompt();
+    expect(store().reviewerAgentPrompt).toBe(DEFAULT_REVIEWER_AGENT_PROMPT);
+    expect(store().globalAgentPrompt).toBe(
+      "Author instructions stay private to author mode.",
+    );
+    store().setReviewerAgentPrompt("Keep reviewer customization.");
+    store().resetGlobalAgentPrompt();
+    expect(store().reviewerAgentPrompt).toBe("Keep reviewer customization.");
+    expect(store().globalAgentPrompt).toBe(DEFAULT_AGENT_MD);
+  });
+
+  it("adds reviewer defaults to older settings without replacing author customizations", async () => {
+    const settings = migrateSettingsState({
+      globalAgentPrompt: "My existing author prompt.",
+    });
+    expect(settings.globalAgentPrompt).toBe("My existing author prompt.");
+    expect(settings.reviewerAgentPrompt).toBe(DEFAULT_REVIEWER_AGENT_PROMPT);
+    expect(
+      migrateSettingsState({ reviewerAgentPrompt: "" }).reviewerAgentPrompt,
+    ).toBe("");
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({
+        version: 26,
+        state: { globalAgentPrompt: "My existing author prompt." },
+      }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().globalAgentPrompt).toBe(
+      "My existing author prompt.",
+    );
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(
+      DEFAULT_REVIEWER_AGENT_PROMPT,
+    );
+    useSettingsStore.getState().resetGlobalAgentPrompt();
+  });
+
+  it("defaults to the Reviewer stance without Guided reply mechanics", () => {
+    const prompt = DEFAULT_REVIEWER_AGENT_PROMPT;
+    expect(prompt).not.toMatch(
+      /\b(?:verdict|points|proposedText|JSON)\b|response protocol|supplied (?:paper )?pages/i,
+    );
+    for (const phrase of [
+      "second reader",
+      "owns every judgment and the final wording",
+      "test their review against the paper",
+      "missed, misread, overstated or left unsupported",
+      "Rest every factual challenge on the paper and cite the passage.",
+      "Do not invent objections, nitpick style",
+      "Lead with your strongest concern",
+      "hold your position if the paper supports it and concede plainly if it does not",
+    ]) {
+      expect(prompt).toContain(phrase);
+    }
+  });
+
+  it.each(
+    RETIRED_REVIEWER_AGENT_PROMPTS.map(
+      (prompt, index) => [index, prompt] as const,
+    ),
+  )("refreshes bundled reviewer prompt %i while preserving custom instructions", async (_index, retiredPrompt) => {
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({
+        version: 26,
+        state: {
+          globalAgentPrompt: "Keep my author prompt.",
+          reviewerAgentPrompt: retiredPrompt,
+        },
+      }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(
+      DEFAULT_REVIEWER_AGENT_PROMPT,
+    );
+    expect(useSettingsStore.getState().globalAgentPrompt).toBe(
+      "Keep my author prompt.",
+    );
+    const custom = `${retiredPrompt}\nMy custom review instruction.`;
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({ version: 26, state: { reviewerAgentPrompt: custom } }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().reviewerAgentPrompt).toBe(custom);
+    useSettingsStore.getState().resetGlobalAgentPrompt();
   });
 
   it("saves only customised global instructions, so the default follows the app", async () => {

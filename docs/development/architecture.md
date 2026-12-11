@@ -32,7 +32,11 @@ importing native shell plugins. Browser harnesses implement the same boundary.
 | `scripts/build-electron.mjs`, `scripts/dev-electron.mjs` | Electron source bundling and development launch |
 | `electron-builder.cjs` | Application files, native/bridge resources, platform artifact targets |
 
-One Rust service runs per Electron application. Requests are
+One Rust service runs per Electron application. Author and reviewer projects open
+in the same window/renderer lifecycle. Reviewer projects use isolated domain
+contexts inside that service, registered by the Electron host during opening.
+Reviewer assistance uses the Guided workflow. See [reviewer mode](reviewer-mode.md).
+Requests are
 `{id, windowId, command, args}`; replies contain `{id, result}` or `{id, error}`.
 Events contain `{windowId, event, payload}`, with no `windowId` for broadcasts.
 Electron derives the window identity from the IPC sender. Rust writes protocol
@@ -163,6 +167,7 @@ Tectonic still compiles in a separate subprocess to isolate its global C state.
 | --- | --- |
 | `latex`, `compile_diagnostics`, `verification` | Compilation, source/PDF mapping, and agent verification |
 | `project_storage`, `project_files`, `comments` | Project data, file watching, and persisted comments |
+| `reviewer_project` | Isolated reviewer project identity and persistent default review; see [reviewer mode](reviewer-mode.md) |
 | `agent_workspace`, `shared_sessions`, `agent_questions` | Agent drafts, shared conversation state, and questions |
 | `claude`, `codex`, `pi`, `workspace_mcp` | Provider processes and the shared MCP service |
 | `agent_prompt` | The session text every provider starts with |
@@ -338,7 +343,7 @@ PDF identity are kept rather than guessed to match new captures.
 
 Directly opened PDF comments reuse the existing comment cards and project storage, with selected text, page rectangles in PDF coordinates, and a fingerprint of the exact immutable PDF snapshot. Native snapshot creation and comment storage hash bytes by streaming. Comments never modify the PDF binary. Replacement bytes disconnect old comments instead of mapping them through source-text offsets or placing highlights on a different document; historical and agent draft previews remain isolated. Compiled LaTeX comments retain their source-based mapping.
 
-Agents use `read_pdf({filePath, pages})` to obtain selectable text, page count, and a binary fingerprint, then `create_comment({filePath, passage, text, pdf: {page, fingerprint}})`. The owning renderer opens a private MuPDF snapshot and derives glyph rectangles without changing the visible document. Matching is case-sensitive, normalizes whitespace and Unicode compatibility forms (including ligatures), and requires a unique passage on one page. The backend validates project/session scope and matching source/draft fingerprints before reading and saving; replies are bound to their requesting window and pending requests expire or cancel. There is no OCR, fuzzy matching, or agent-supplied geometry. Existing revision-checked comment tools manage both PDF and source comments.
+Agents use `read_pdf({filePath, pages})` to obtain selectable text, page count, and a binary fingerprint, and `view_pdf({filePath, pages})` to see the same pages as images; both take standalone project PDFs, while `render_page` shows the Author's compiled paper. In the Reviewer, `read_pdf` also accepts `passage` and reports per page whether the viewer can find it (`passageFound`), using the same matcher as a clicked reference. For comments, agents call `read_pdf`, then `create_comment({filePath, passage, text, pdf: {page, fingerprint}})`. The owning renderer opens a private MuPDF snapshot and derives glyph rectangles without changing the visible document. Matching is case-sensitive, normalizes whitespace and Unicode compatibility forms (including ligatures), and requires a unique passage on one page. The backend validates project/session scope and matching source/draft fingerprints before reading and saving; replies are bound to their requesting window and pending requests expire or cancel. There is no OCR, fuzzy matching, or agent-supplied geometry. Existing revision-checked comment tools manage both PDF and source comments.
 The Files context menu uses the same chat targets, location badges and click-to-open inline chooser. A single target sends directly; the full back row, Escape and Left Arrow return to file actions. Whole-file sends update one pinned reference per path in the chosen draft, including files without text content, without changing the active chat or opening its drawer. Selection sends still require nonempty selected text.
 
 Choosing a chat pins the excerpt in that chat's draft without submitting a
@@ -374,6 +379,13 @@ Electron-created project registries, history, sessions, and isolated drafts.
 Project source files stay in their original folders. Comments live in the
 app-managed PoloDB database, with snapshots in private project history.
 Development uses its fixed loopback origin and has separate browser state.
+
+The native project registry uses canonical folder path plus role. Each role has
+its own project UUID and storage root, even when both point to the same folder.
+Missing legacy roles mean Author; unknown roles are rejected. Reviewer records
+live under their own `projects/<id>/reviews/<review-id>` tree. Roles do not change
+in place; users add the folder again with the other role from Welcome.
+Electron grants window ownership by canonical folder across both roles.
 
 Set `CATALEX_USER_DATA_DIR` for automated checks; Electron then keeps its
 browser profile and the service's `data/` and `project-cache/` under that isolated root.
@@ -429,6 +441,23 @@ Prompt expansion uses one shared file-aware rule across Mini, Half, Full, and ch
 
 Prompt customization is temporarily gated by `PROMPT_CUSTOMIZATION_ENABLED`. Settings and chat use `visiblePromptLibrary` to show the four stock prompts with saved ordering and enabled flags. Add/edit/delete and icon-picker implementations remain in place behind the gate; stored custom entries and edits are retained without a migration. Visible reordering skips hidden entries, and toggles preserve saved custom content.
 
+### Prompt libraries
+
+Author and reviewer use the same prompt bar and host-owned JSON storage. The
+Electron profile contains `prompts/author-prompts.json` and
+`prompts/reviewer-prompts.json`, each with `{ version: 1, prompts: [...] }`.
+`src/prompt-library.ts` defines the shared schema and built-in catalogs.
+`src/main/prompt-library.ts` serializes updates and replaces files atomically.
+The renderer sends individual toggle/reorder operations and receives snapshots
+broadcast to every window. Author order and toggles are imported from legacy
+settings only when its file is missing. Legacy settings are retained for recovery
+but no longer drive native prompt controls.
+
+Built-in content remains fixed. Reviewer `stages` control placement independently
+of context `availability`; workflow state controls whether an action can run.
+Known action IDs dispatch existing reviewer operations. Catalog changes do not
+modify review records or the separate reviewer agent instructions. Unreadable or
+unsupported files are reported and left intact.
 Markdown previews parse HTML snippets before sanitizing them and rendering math. Inline text formatting and colors, details, tables, and explicit anchors are supported; scripts, event handlers, embedded frames, and document-wide CSS are removed. Generated heading anchors use GitHub-style slugs, including duplicate suffixes. Local links with heading/HTML fragments or `#L<number>` (optionally `C<column>`) open the target file and navigate the source and preview. Source lookup shares the rendering pipeline. Successful fragment jumps show the same compact return popup as PDF navigation. Jump back restores the original file and exact preview scroll position; its small dismiss button clears the return point without navigating, and scrolling back to or past the saved position in the same file also clears it; each jump replaces the return point, and unrelated file/project changes or source edits clear it. File drops from the sidebar or native filesystem insert escaped paths relative to the Markdown document at the drop position as one undoable edit. An editor caret previews that exact position without moving the real selection; sidebar drags hide the filename badge over the editor so the caret remains visible. It follows scrolling and clears on leaving, dropping, or canceling.
 
 Markdown fenced code uses `rehype-highlight` with the common language grammars plus LaTeX, after sanitization and KaTeX. Only explicit, supported language labels are highlighted; unknown languages, unlabeled blocks, and inline code remain plain. Raw HTML code markup retains its existing source annotations. Token styles follow the built-in light/dark preview palettes; imported themes receive a text-color-based fallback and can override the low-specificity `.hljs-*` rules. Code text, whitespace, and block source positions remain unchanged.

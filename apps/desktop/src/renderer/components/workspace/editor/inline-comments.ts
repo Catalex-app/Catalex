@@ -96,7 +96,11 @@ export function isNewCommentDraft(comment: InlineEditorComment): boolean {
 }
 
 export function isCommentHighlight(comment: InlineEditorComment): boolean {
-  return !comment.origin && !comment.text.trim() && !isNewCommentDraft(comment);
+  return (
+    !isAgentComment(comment) &&
+    !comment.text.trim() &&
+    !isNewCommentDraft(comment)
+  );
 }
 
 export function beginCommentEdit(
@@ -212,8 +216,12 @@ const inlineCommentCopyState = new WeakMap<
 const INLINE_COMMENT_CARD_TRANSITION_DURATION_MS = 160;
 const INLINE_COMMENT_LEAVE_DURATION_MS = 120;
 
+export function isAgentComment(comment: InlineEditorComment): boolean {
+  return !!comment.origin;
+}
+
 export function commentLabel(comment: InlineEditorComment): string {
-  return `${comment.origin ? "A" : "H"}-${comment.number ?? comment.expectedNumber ?? 1}`;
+  return `${isAgentComment(comment) ? "A" : "H"}-${comment.number ?? comment.expectedNumber ?? 1}`;
 }
 
 function prefersReducedMotion(): boolean {
@@ -319,7 +327,10 @@ export class InlineCommentCardWidget extends WidgetType {
       },
       true,
     );
-    card.classList.toggle("cm-inlineCommentAgent", !!this.comment.origin);
+    card.classList.toggle(
+      "cm-inlineCommentAgent",
+      isAgentComment(this.comment),
+    );
     this.updateColor(card);
     card.classList.toggle(
       "cm-inlineCommentUnplaced",
@@ -522,7 +533,10 @@ export class InlineCommentCardWidget extends WidgetType {
         `Created by ${this.comment.origin.provider}`,
       );
     }
-    card.classList.toggle("cm-inlineCommentAgent", !!this.comment.origin);
+    card.classList.toggle(
+      "cm-inlineCommentAgent",
+      isAgentComment(this.comment),
+    );
     this.updateColor(card);
     card.classList.toggle(
       "cm-inlineCommentUnplaced",
@@ -1075,11 +1089,7 @@ export class InlineCommentCardWidget extends WidgetType {
   }
 
   private saveComment(text: string) {
-    if (
-      this.isSaving() ||
-      (!text.trim() && (this.comment.origin || isNewCommentDraft(this.comment)))
-    )
-      return;
+    if (this.isSaving() || (!text.trim() && this.requiresNote())) return;
     this.actions.onSave?.(this.comment.id, text);
     if (this.actions.historyScope)
       closeCommentDraft(this.actions.historyScope, this.comment.id);
@@ -1102,6 +1112,10 @@ export class InlineCommentCardWidget extends WidgetType {
     return controls;
   }
 
+  private requiresNote(): boolean {
+    return isAgentComment(this.comment) || isNewCommentDraft(this.comment);
+  }
+
   private canCancelDraft(): boolean {
     // The model retains the saved text while the textarea holds local edits.
     return (
@@ -1120,10 +1134,7 @@ export class InlineCommentCardWidget extends WidgetType {
     const action = cancel ? "cancel" : "save";
     const label = this.isSaving() ? "Saving…" : cancel ? "Cancel" : "Save";
     button.disabled =
-      this.isSaving() ||
-      (empty &&
-        !cancel &&
-        (!!this.comment.origin || isNewCommentDraft(this.comment)));
+      this.isSaving() || (empty && !cancel && this.requiresNote());
     button.dataset.inlineCommentAction = action;
     button.setAttribute(
       "aria-label",
@@ -1662,7 +1673,8 @@ function buildInlineCommentDecorations(
   const decorations = renderModels.flatMap(
     ({ comment, displayIndex, from, lineEnd, text, to }) => {
       const highlight = isCommentHighlight(comment);
-      const paint = commentMarkPaint(comment.color, Boolean(comment.origin));
+      const agent = isAgentComment(comment);
+      const paint = commentMarkPaint(comment.color, agent);
       return [
         ...((
           preview?.id === comment.id
@@ -1671,7 +1683,7 @@ function buildInlineCommentDecorations(
         )
           ? [
               Decoration.mark({
-                class: comment.origin
+                class: agent
                   ? "cm-inlineCommentMark cm-inlineCommentAgentMark"
                   : "cm-inlineCommentMark",
                 attributes: {
@@ -1690,7 +1702,7 @@ function buildInlineCommentDecorations(
                 widget: new InlineCommentSuperscriptWidget(
                   comment.id,
                   commentLabel(comment),
-                  !!comment.origin,
+                  agent,
                   comment.color,
                   highlight,
                   actions.onSelect,

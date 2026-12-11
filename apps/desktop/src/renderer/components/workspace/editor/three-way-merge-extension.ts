@@ -258,6 +258,21 @@ export function getThreeWaySelections(
   return state.field(threeWayMergeField, false)?.selections ?? {};
 }
 
+export function isThreeWayDeletion(
+  state: EditorState,
+  segments: AgentMergeSegment[],
+  missingVersions?: ThreeWayVersion[],
+): boolean {
+  if (state.doc.length !== 0 || !missingVersions) return false;
+  const selections = getThreeWaySelections(state);
+  return missingVersions.some((version) =>
+    segments.every(
+      (segment, index) =>
+        segment.kind === "resolved" || selections[index] === version,
+    ),
+  );
+}
+
 /** Resolve one region, or all unresolved regions, without deciding unrelated changes. */
 export function chooseThreeWayVersion(
   view: EditorView,

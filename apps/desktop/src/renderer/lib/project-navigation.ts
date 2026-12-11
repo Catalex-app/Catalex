@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
+import { MOVE_EASING } from "./motion";
 
-const MOVE_EASING = "cubic-bezier(.3,.7,.3,1)";
 const FADE_EASING = "cubic-bezier(.4,0,.6,1)";
 const RETURN_DURATION = 490;
 let activeTransition: ViewTransition | null = null;
@@ -19,14 +19,18 @@ function motionEnabled() {
   );
 }
 
-function projectRows(projectRoot: string | null): ProjectRow[] {
+function projectRows(projectRoot: string | null, role?: string): ProjectRow[] {
   const elements = Array.from(
     document.querySelectorAll<HTMLElement>(
       '[data-testid="welcome-layout"] [data-project-path]',
     ),
   );
   const selected = elements.find(
-    (element) => element.dataset.projectPath === projectRoot,
+    (element) =>
+      element.dataset.projectPath === projectRoot &&
+      (!role ||
+        !element.dataset.projectRole ||
+        element.dataset.projectRole === role),
   );
   let following = 0;
   return elements.map((element, index) => ({
@@ -56,7 +60,10 @@ function animate(
 }
 
 /** Show loading feedback without starting the handoff before the project is ready. */
-export function beginProjectOpen(projectRoot: string): () => void {
+export function beginProjectOpen(
+  projectRoot: string,
+  role?: string,
+): () => void {
   const welcome = document.querySelector<HTMLElement>(
     '[data-testid="welcome-layout"]',
   );
@@ -64,7 +71,7 @@ export function beginProjectOpen(projectRoot: string): () => void {
   const wasInert = welcome.inert;
   welcome.inert = true;
   welcome.setAttribute("aria-busy", "true");
-  const selected = projectRows(projectRoot).find(
+  const selected = projectRows(projectRoot, role).find(
     (row) => row.rank === 0,
   )?.element;
   selected?.setAttribute("data-project-opening", "true");
@@ -80,6 +87,7 @@ export async function updateProjectScreen(
   direction: "open" | "close",
   update: () => void,
   projectRoot: string | null,
+  role?: string,
 ): Promise<void> {
   if (activeTransition) {
     const previous = activeTransition;
@@ -97,11 +105,12 @@ export async function updateProjectScreen(
   }
 
   const root = document.documentElement;
+  const travelSign = role === "reviewer" ? -1 : 1;
   const restores: (() => void)[] = [];
   let rows: ProjectRow[] = [];
   const captureRows = () => {
     if (!CSS.supports("view-transition-class", "project-row")) return;
-    rows = projectRows(projectRoot);
+    rows = projectRows(projectRoot, role);
     for (const { element, name } of rows) {
       const previousName = element.style.viewTransitionName;
       const previousClass = element.style.getPropertyValue(
@@ -119,6 +128,7 @@ export async function updateProjectScreen(
   };
   if (direction === "open") captureRows();
   root.dataset.projectNavigation = direction;
+  if (travelSign < 0) root.dataset.projectNavigationMirrored = "";
   let transition: ViewTransition;
   try {
     transition = document.startViewTransition(() => {
@@ -129,6 +139,7 @@ export async function updateProjectScreen(
   } catch {
     restores.forEach((restore) => restore());
     delete root.dataset.projectNavigation;
+    delete root.dataset.projectNavigationMirrored;
     update();
     return;
   }
@@ -140,6 +151,7 @@ export async function updateProjectScreen(
     if (activeTransition !== transition) return;
     activeTransition = null;
     delete root.dataset.projectNavigation;
+    delete root.dataset.projectNavigationMirrored;
   };
   void transition.ready
     .then(() => {
@@ -147,7 +159,7 @@ export async function updateProjectScreen(
         const following = Math.max(0, rank - 1);
         const opening = direction === "open";
         const pseudo = `::view-transition-${opening ? "old" : "new"}(${name})`;
-        const travel = rank === 0 ? 20 : rank === 1 ? 8 : 5;
+        const travel = (rank === 0 ? 20 : rank === 1 ? 8 : 5) * travelSign;
         const returnDelay = rank === 0 ? 190 : 235 + following * 8;
         // Reveal the rows before most of their travel, keeping a 45 ms lead
         // for the closed project. Movement starts 20 ms after the fade.

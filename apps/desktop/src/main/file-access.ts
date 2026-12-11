@@ -16,7 +16,7 @@ export class FileAccess {
     return grant;
   }
 
-  async check(value: unknown): Promise<string> {
+  async check(value: unknown, projectRoot?: string): Promise<string> {
     if (
       typeof value !== "string" ||
       !path.isAbsolute(value) ||
@@ -32,7 +32,17 @@ export class FileAccess {
         "This path has not been granted to " + PRODUCT_NAME + ".",
       );
     }
-    return path.resolve(value);
+    const absolute = path.resolve(value);
+    if (
+      projectRoot &&
+      (absolute === projectRoot ||
+        canonical === projectRoot ||
+        !isWithin(projectRoot, absolute) ||
+        !isWithin(projectRoot, canonical))
+    ) {
+      throw new Error("Choose a path inside the registered Reviewer project.");
+    }
+    return absolute;
   }
 
   private async canonical(value: string): Promise<string> {
@@ -73,20 +83,30 @@ export async function filesystemCommand(
   access: FileAccess,
   action: string,
   args: Record<string, any>,
+  projectRoot?: string,
 ) {
   if (action === "copyFile" || action === "rename") {
     const from = await access.check(args.fromPath);
-    const to = await access.check(args.toPath);
+    const to = await access.check(args.toPath, projectRoot);
     return action === "copyFile" ? fs.copyFile(from, to) : fs.rename(from, to);
   }
-  const file = await access.check(args.path);
+  const file = await access.check(args.path, projectRoot);
   switch (action) {
     case "readTextFile":
       return fs.readFile(file, "utf8");
     case "writeTextFile":
       if (typeof args.contents !== "string")
         throw new Error("Text contents are required.");
-      return fs.writeFile(file, args.contents, "utf8");
+      try {
+        return await fs.writeFile(file, args.contents, {
+          encoding: "utf8",
+          flag: args.options?.exclusive === true ? "wx" : "w",
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST")
+          throw new Error("A file or folder with this name already exists");
+        throw error;
+      }
     case "readFile":
       return new Uint8Array(await fs.readFile(file));
     case "writeFile":

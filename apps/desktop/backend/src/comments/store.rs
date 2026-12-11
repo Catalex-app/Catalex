@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(super) type Connection = polodb_core::Transaction;
-const DATABASE: &str = "comments.polodb";
+pub(super) const DATABASE: &str = "comments.polodb";
 const FORMAT: i32 = 1;
 fn error(e: impl std::fmt::Display) -> String {
     format!("comment_storage_failed: {e}")
@@ -42,7 +42,7 @@ fn thread_id(agent: bool, id: &str) -> ObjectId {
 fn doc_id(path: &str, detached: bool) -> ObjectId {
     oid(&format!("doc:{detached}:{path}"))
 }
-fn empty() -> AuthorSnapshot {
+pub(super) fn empty() -> AuthorSnapshot {
     AuthorSnapshot {
         version: 1,
         counter: 0,

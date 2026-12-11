@@ -161,7 +161,21 @@ try {
     .getByRole("dialog")
     .getByRole("button", { name: "Cancel", exact: true })
     .click();
-  assert.equal(await menu("open-project"), null);
+  // New Project and Open Project share one popup, also over an open project.
+  await click("open-project");
+  const projectPopup = page.getByRole("dialog", { name: "New Project" });
+  await expect(
+    projectPopup.getByRole("button", { name: "Open Folder", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(projectPopup).toBeHidden();
+  await click("new-project");
+  await expect(
+    projectPopup.getByRole("button", { name: "Blank Document", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.screenshot({ path: path.join(artifacts, "new-project.png") });
+  await page.keyboard.press("Escape");
+  await expect(projectPopup).toBeHidden();
   assert.equal(await menu("open-file"), null);
   await page.evaluate(async () =>
     (await import("/src/renderer/stores/document-store.ts")).useDocumentStore

@@ -1,13 +1,12 @@
 {
   "name": "@catalex/desktop",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "node ../../scripts/build-document-core.mjs && tsc -b && vite build",
     "preview": "vite preview",
-    "generate-previews": "tsx scripts/generate-previews.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:sidebar-harness": "playwright test -c playwright.config.ts e2e/sidebar-animation-harness.spec.ts",

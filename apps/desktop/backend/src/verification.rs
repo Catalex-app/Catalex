@@ -11,7 +11,7 @@ use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_RENDER_PAGES: usize = 3;
-const RENDER_TARGET_WIDTH: u32 = 900;
+pub(crate) const RENDER_TARGET_WIDTH: u32 = 900;
 const MAX_RENDER_IMAGE_DATA_URL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RENDER_TOTAL_DATA_URL_BYTES: usize = 20 * 1024 * 1024;
 const MAX_TOOL_TEXT_CHARS: usize = 12_000;
@@ -1015,6 +1015,8 @@ mod tests {
 
     fn test_window(dir: &Path) -> WindowContext {
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: dir.join("data"),
             cache_dir: dir.join("cache"),
             resource_dir: dir.join("resources"),

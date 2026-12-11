@@ -49,6 +49,18 @@ export function isSelectionRangeContextLabel(label: string): boolean {
   );
 }
 
+export function pdfSelectionLabel(
+  page: number,
+  documentPath: string,
+  quote: string,
+) {
+  const text = quote.replace(/\s+/g, " ").trim();
+  const characters = Array.from(text);
+  const excerpt =
+    characters.length > 32 ? `${characters.slice(0, 32).join("")}…` : text;
+  return `PDF p.${page} · @${documentPath} · “${excerpt}”`;
+}
+
 export function pdfSelectionKey(
   pdf: NonNullable<ChatContextBadge["pdf"]>,
   x: number,

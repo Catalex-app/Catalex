@@ -38,8 +38,15 @@ try {
   );
   await page.reload();
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
-  await page.getByTestId("welcome-new-project-menu-trigger").click();
-  await page.getByRole("menuitem", { name: "Open Folder" }).click();
+  await page.getByTestId("welcome-new-project-trigger").click();
+  await page
+    .getByTestId("new-project-folder-box")
+    .getByRole("button", { name: "Add Folder", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "New Project" })
+    .getByRole("button", { name: "Open Project", exact: true })
+    .click();
   await expect(page.locator(".cm-content").first()).toBeVisible();
   await expect(page.locator("[data-page-number]").first()).toBeVisible({
     timeout: 120_000,

@@ -1,3 +1,5 @@
+import { workspaceProjectKey } from "./agent-workspace";
+import { agentProjectRoot, agentRuntimeProject } from "./agent-runtime-project";
 import { freezeRound } from "@/lib/agent-round-timing";
 import { flushPanelWindows, isChatPanelOpen } from "./panel-window-runtime";
 import {
@@ -10,6 +12,8 @@ import {
   tabFromSharedSession,
   lastCommunicationProvider,
   lastCommunicationDetails,
+  hasNewChatDraft,
+  isNewChatTab,
   type SharedSessionPayload,
   useAgentChatStore,
   type TabState,
@@ -25,10 +29,10 @@ interface ProjectChats {
   activeTabId: string;
   selectedPiModel?: string;
   selectedPiReasoningEffort?: string;
-  selectedClaudeModel: ChatState["selectedClaudeModel"];
-  selectedCodexModel: ChatState["selectedCodexModel"];
-  selectedCodexReasoningEffort: ChatState["selectedCodexReasoningEffort"];
-  effortLevel: ChatState["effortLevel"];
+  selectedClaudeModel?: ChatState["selectedClaudeModel"];
+  selectedCodexModel?: ChatState["selectedCodexModel"];
+  selectedCodexReasoningEffort?: ChatState["selectedCodexReasoningEffort"];
+  effortLevel?: ChatState["effortLevel"];
 }
 
 const storageKey = (root: string) => `catalex-project-chats:${root}`;
@@ -69,7 +73,9 @@ async function writeProjectChats(chat: ChatState) {
   if (!chat.chatProjectRoot) return;
   const snapshot: ProjectChats = {
     version: 1,
-    tabs: chat.tabs,
+    tabs: chat.tabs.filter(
+      (tab) => !tab.reviewStage || !isNewChatTab(tab) || hasNewChatDraft(tab),
+    ),
     activeTabId: chat.activeTabId,
     selectedPiModel: chat.selectedPiModel,
     selectedPiReasoningEffort: chat.selectedPiReasoningEffort,
@@ -122,6 +128,14 @@ async function writeProjectChats(chat: ChatState) {
       }),
     },
   });
+  // A chat left out of this save is gone from the saved manifest, so its next
+  // save must be whole, not a patch on history that no longer exists.
+  const saved = new Set(
+    snapshot.tabs.map((tab) => `${chat.chatProjectRoot}:${tab.id}`),
+  );
+  for (const key of previousMessages.keys())
+    if (key.startsWith(`${chat.chatProjectRoot}:`) && !saved.has(key))
+      previousMessages.delete(key);
   for (const tab of snapshot.tabs) {
     for (const message of tab.pendingReviewDecisions ?? []) {
       const total = await invoke<number>("desktop:chat:append-review", {
@@ -282,17 +296,18 @@ export async function restoreProjectChats(projectRoot: string) {
       .getState()
       .loadHistory(active.id, Math.max(0, active.history.total - 200), 200);
   if (saved)
-    useAgentChatStore.setState({
-      selectedPiModel:
-        saved.selectedPiModel ?? useAgentChatStore.getState().selectedPiModel,
+    useAgentChatStore.setState((state) => ({
+      selectedPiModel: saved.selectedPiModel ?? state.selectedPiModel,
       selectedPiReasoningEffort:
-        saved.selectedPiReasoningEffort ??
-        useAgentChatStore.getState().selectedPiReasoningEffort,
-      selectedClaudeModel: saved.selectedClaudeModel,
-      selectedCodexModel: saved.selectedCodexModel,
-      selectedCodexReasoningEffort: saved.selectedCodexReasoningEffort,
-      effortLevel: saved.effortLevel,
-    });
+        saved.selectedPiReasoningEffort ?? state.selectedPiReasoningEffort,
+      selectedClaudeModel:
+        saved.selectedClaudeModel ?? state.selectedClaudeModel,
+      selectedCodexModel: saved.selectedCodexModel ?? state.selectedCodexModel,
+      selectedCodexReasoningEffort:
+        saved.selectedCodexReasoningEffort ??
+        state.selectedCodexReasoningEffort,
+      effortLevel: saved.effortLevel ?? state.effortLevel,
+    }));
 }
 
 /** Checkpoint running turns too, so an unexpected app exit restores them paused. */
@@ -308,8 +323,14 @@ export function subscribeProjectChats(onError: (error: unknown) => void) {
     saving = true;
     clearTimeout(timer);
     timer = undefined;
+    if (useAgentChatStore.getState().isLeavingProject) {
+      saving = false;
+      dirty = false;
+      return;
+    }
     try {
-      useAgentReviewQueueStore.getState().captureEdits();
+      if (agentRuntimeProject(useDocumentStore.getState()).documentEditor)
+        useAgentReviewQueueStore.getState().captureEdits();
       await saveProjectChats();
     } catch (error) {
       onError(error);
@@ -355,13 +376,32 @@ export function prepareProjectExit(
   return leaving;
 }
 
+async function flushSourceFiles() {
+  const doc = useDocumentStore.getState();
+  // Review buffers are persisted separately; writing them to source would accept the draft.
+  if (!doc.agentWorkspaceRoot)
+    await doc.saveAllFiles({ requireClean: true, deferCommentSync: true });
+}
+
 async function pauseAndSave(options: {
   skipCommentWrites?: boolean;
   waitForComments?: (saving: Promise<void>) => Promise<void>;
 }) {
   const chat = useAgentChatStore.getState();
   useAgentChatStore.setState({ isLeavingProject: true });
+  const isReviewer = useDocumentStore.getState().projectRole === "reviewer";
   try {
+    if (isReviewer) {
+      const { flushReviewerWorkflowWrites } = await import(
+        "./reviewer-workflow"
+      );
+      await flushReviewerWorkflowWrites();
+      const roundRoot = useDocumentStore.getState().agentProjectRoot;
+      if (!roundRoot || chat.chatProjectRoot !== roundRoot) {
+        await flushSourceFiles();
+        return;
+      }
+    }
     await Promise.all(chat.tabs.map((tab) => chat.pauseExecution(tab.id)));
     const deadline = Date.now() + 20_000;
     while (true) {
@@ -370,7 +410,7 @@ async function pauseAndSave(options: {
         (tab) => tab.isStreaming && !tab.pauseState && tab.error,
       );
       if (failed) throw new Error(failed.error!);
-      const projectRoot = useDocumentStore.getState().projectRoot;
+      const key = workspaceProjectKey(useDocumentStore.getState());
       const busy =
         current.tabs.some(
           (tab) =>
@@ -380,7 +420,7 @@ async function pauseAndSave(options: {
           .getState()
           .entries.some(
             (entry) =>
-              entry.session.projectRoot === projectRoot &&
+              workspaceProjectKey(entry.session) === key &&
               ["checking", "applying"].includes(entry.phase),
           ) ||
         useProposedChangesStore.getState().workspaceReview?.isApplying;
@@ -393,9 +433,7 @@ async function pauseAndSave(options: {
     }
     useAgentReviewQueueStore.getState().captureEdits();
     const doc = useDocumentStore.getState();
-    // Review buffers are persisted separately; writing them to source would accept the draft.
-    if (!doc.agentWorkspaceRoot)
-      await doc.saveAllFiles({ requireClean: true, deferCommentSync: true });
+    await flushSourceFiles();
     await Promise.all(
       useAgentChatStore
         .getState()
@@ -406,7 +444,7 @@ async function pauseAndSave(options: {
     await flushWorkspaceState();
     // Comment-only changes must land before the project lease or window closes.
     // Manuscript/chat writes above remain independent if comment storage fails.
-    if (doc.projectRoot && !options.skipCommentWrites) {
+    if (!isReviewer && doc.projectRoot && !options.skipCommentWrites) {
       const { flushProjectCommentWrites, synchronizeProjectCommentAnchors } =
         await import("@/components/workspace/editor/inline-comment-storage");
       try {
@@ -453,7 +491,7 @@ export async function updateArchivedChatTab(
           }),
         )
       : undefined;
-  if (useDocumentStore.getState().projectRoot !== projectRoot) return;
+  if (agentProjectRoot(useDocumentStore.getState()) !== projectRoot) return;
   useAgentChatStore
     .getState()
     .updateSessionArchive(sharedSessionId, archived, restored);
@@ -465,7 +503,7 @@ export async function loadChatInBackground(
   sharedSessionId: string,
 ) {
   const isCurrentProject = () =>
-    useDocumentStore.getState().projectRoot === projectRoot &&
+    agentProjectRoot(useDocumentStore.getState()) === projectRoot &&
     useAgentChatStore.getState().chatProjectRoot === projectRoot &&
     !useAgentChatStore.getState().isLeavingProject;
   if (!isCurrentProject()) return;

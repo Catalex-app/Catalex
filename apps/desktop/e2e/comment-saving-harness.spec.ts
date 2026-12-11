@@ -123,3 +123,84 @@ test("pending comment controls stay local, preserve typing, and recover after fa
   await expect(saving).toHaveCount(0);
   await expect(other).toBeVisible();
 });
+
+test("deleting and resolving immediately after typing survive autosave", async ({
+  page,
+}) => {
+  await page.goto("/?debug=editor-comments");
+  await page.waitForFunction(() => window.__editorCommentsHarness?.ready);
+
+  for (const [action, line] of [
+    ["Delete", 20],
+    ["Resolve", 22],
+  ] as const) {
+    const text = `${action} after typing`;
+    const row = `Harness line ${line}`;
+    const prefix = "New heading\n";
+    const readSaved = () =>
+      page.evaluate((text) => {
+        const files = JSON.parse(
+          localStorage.getItem(
+            "catalex-harness-comments:/tmp/comment-harness",
+          ) ?? "{}",
+        ) as Record<
+          string,
+          { text: string; line: number; to: number; resolved?: boolean }[]
+        >;
+        return files["main.tex"]?.find((comment) => comment.text === text);
+      }, text);
+
+    expect(
+      await page.evaluate(
+        (row) => window.__editorCommentsHarness?.selectText?.(row),
+        row,
+      ),
+    ).toBe(true);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await page.getByRole("textbox", { name: "Comment text" }).fill(text);
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    await expect.poll(readSaved).toBeDefined();
+    const before = await readSaved();
+    if (!before) throw new Error("The new comment was not saved");
+    expect(
+      await page.evaluate(
+        ({ above, prefix }) =>
+          window.__editorCommentsHarness?.insertTextInRow?.(above, 0, prefix),
+        { above: `Harness line ${line - 1}`, prefix },
+      ),
+    ).toBe(true);
+    await expect
+      .poll(async () => (await readSaved())?.line)
+      .toBe(before.line + 1);
+    expect(
+      await page.evaluate(
+        (row) =>
+          window.__editorCommentsHarness?.insertTextInRow?.(row, 8, "++"),
+        row,
+      ),
+    ).toBe(true);
+    await expect
+      .poll(async () => (await readSaved())?.to)
+      .toBe(before.to + prefix.length + 2);
+
+    const card = page
+      .locator(".cm-inlineCommentCard")
+      .filter({ hasText: text });
+    await card
+      .getByRole("button", { name: `${action} comment`, exact: true })
+      .click();
+    await card
+      .getByRole("button", {
+        name: `Confirm ${action.toLowerCase()} comment`,
+        exact: true,
+      })
+      .click();
+    await expect(card).toHaveCount(0);
+    await page.waitForTimeout(5000);
+    await expect(card).toHaveCount(0);
+    if (action === "Delete") expect(await readSaved()).toBeUndefined();
+    else expect(await readSaved()).toMatchObject({ resolved: true });
+  }
+});

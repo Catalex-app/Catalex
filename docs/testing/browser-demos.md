@@ -101,8 +101,7 @@ Typing performance has a separate page: `/dev/typing-performance.html?performanc
 - Shared sample documents: `apps/desktop/src/renderer/dev/fixtures/`.
 - Browser regression tests: `apps/desktop/e2e/`.
 - Generated screenshots and recordings: `output/playwright/` (local, Git-ignored).
-- Built-in project templates: `apps/desktop/public/examples/` (product content,
-  not disposable demo output).
+- Sample PDFs and sources used by demos and tests: `apps/desktop/public/examples/`.
 
 Reuse an existing demo when it covers the case. Keep focused demos when their
 layout or fixture serves a distinct regression test; similar names alone do not

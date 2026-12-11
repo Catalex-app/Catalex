@@ -382,9 +382,7 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .first()
     .click();
-  await expect(
-    page.getByTestId("welcome-new-project-menu-trigger"),
-  ).toBeVisible();
+  await expect(page.getByTestId("welcome-new-project-trigger")).toBeVisible();
 
   // Exercise both deliberate recovery choices against actual concurrent native writes.
   await page.evaluate(async (projectRoot) => {
@@ -450,9 +448,7 @@ try {
     .getByRole("button", { name: "Close project", exact: true })
     .first()
     .click();
-  await expect(
-    page.getByTestId("welcome-new-project-menu-trigger"),
-  ).toBeVisible();
+  await expect(page.getByTestId("welcome-new-project-trigger")).toBeVisible();
   console.log(
     "PASS Use stored: pending edit discarded, UI agrees, normal project close succeeds",
   );

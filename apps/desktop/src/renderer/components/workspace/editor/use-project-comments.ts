@@ -36,6 +36,7 @@ import {
   applyCommentPatch,
   applyCommentPatches,
   commentPatches,
+  commentProjectRoot,
   commentHistoryPatches,
   replayProjectComment,
   warnSkippedCommentReplay,
@@ -186,7 +187,7 @@ export function useProjectComments(
     const stop = listen<{ projectRoot: string }>(
       "catalex-comments-reconnected",
       ({ payload }) => {
-        if (payload.projectRoot === projectRoot) {
+        if (payload.projectRoot === commentProjectRoot(projectRoot)) {
           refreshComments(payload);
         }
       },
@@ -245,7 +246,12 @@ export function useProjectComments(
     const refresh = (event: Event) => {
       const requestedRoot = (event as CustomEvent<{ projectRoot: string }>)
         .detail.projectRoot;
-      if (requestedRoot === projectRoot) refreshComments(event);
+      if (
+        projectRoot &&
+        (requestedRoot === projectRoot ||
+          requestedRoot === commentProjectRoot(projectRoot))
+      )
+        refreshComments(event);
     };
     window.addEventListener(PROJECT_COMMENTS_REFRESH_EVENT, refresh);
     return () =>
@@ -276,7 +282,8 @@ export function useProjectComments(
     let loadedCounters = snapshot.counters;
     let loadedDisconnected: InlineCommentsByFile = {};
     listen<CommentChangeEvent>("catalex-comments-changed", ({ payload }) => {
-      if (cancelled || payload.projectRoot !== projectRoot) return;
+      if (cancelled || payload.projectRoot !== commentProjectRoot(projectRoot))
+        return;
       invalidateProjectCommentSnapshot(projectRoot);
       const patches = payload.patches ?? [payload.patch];
       if (current.current !== snapshot) {

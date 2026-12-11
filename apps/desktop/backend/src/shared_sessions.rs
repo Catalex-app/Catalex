@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::project_storage::resolve_project_storage;
+use crate::project_storage::project_session_storage;
+use crate::reviewer_workflow::Step;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct SharedSessionFile {
+pub(crate) struct SharedSessionFile {
     pub id: String,
     pub title: String,
     pub created_at: i64,
@@ -21,6 +22,8 @@ struct SharedSessionFile {
     pub messages: Vec<serde_json::Value>,
     #[serde(default)]
     pub pending_question: Option<serde_json::Value>,
+    #[serde(rename = "reviewStage", skip_serializing_if = "Option::is_none")]
+    review_stage: Option<Step>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -38,6 +41,8 @@ pub struct SharedSessionInfo {
     pub last_claude_model: Option<String>,
     pub last_codex_model: Option<String>,
     pub last_pi_model: Option<String>,
+    #[serde(rename = "reviewStage", skip_serializing_if = "Option::is_none")]
+    review_stage: Option<Step>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -54,6 +59,8 @@ pub struct SharedSessionData {
     pub provider_sync_cursors: Option<HashMap<String, usize>>,
     pub messages: Vec<serde_json::Value>,
     pub pending_question: Option<serde_json::Value>,
+    #[serde(rename = "reviewStage", skip_serializing_if = "Option::is_none")]
+    review_stage: Option<Step>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -70,7 +77,7 @@ fn now_unix_seconds() -> i64 {
 }
 
 fn shared_sessions_dir(app: &crate::host::ServiceContext, project_path: &str) -> Result<PathBuf, String> {
-    resolve_project_storage(app, project_path).map(|paths| paths.sessions_dir)
+    project_session_storage(app, project_path).map(|(_, sessions)| sessions)
 }
 
 fn session_file_path(
@@ -78,6 +85,11 @@ fn session_file_path(
     project_path: &str,
     shared_session_id: &str,
 ) -> Result<PathBuf, String> {
+    if shared_session_id.is_empty()
+        || !shared_session_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("Invalid shared session ID".into());
+    }
     shared_sessions_dir(app, project_path)
         .map(|directory| directory.join(format!("{shared_session_id}.json")))
 }
@@ -122,13 +134,17 @@ pub async fn list_shared_sessions(
     project_path: String,
 ) -> Result<Vec<SharedSessionInfo>, String> {
     let dir = shared_sessions_dir(&app, &project_path)?;
+    session_summaries(&dir).map(|entries| entries.into_iter().map(|(_, info)| info).collect())
+}
+
+fn session_summaries(dir: &Path) -> Result<Vec<(PathBuf, SharedSessionInfo)>, String> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
 
     let mut sessions = Vec::new();
     let entries =
-        std::fs::read_dir(&dir).map_err(|e| format!("Failed to read sessions directory: {}", e))?;
+        std::fs::read_dir(dir).map_err(|e| format!("Failed to read sessions directory: {}", e))?;
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -144,12 +160,21 @@ pub async fn list_shared_sessions(
         if let Ok(summary) = serde_json::from_reader::<_, SharedSessionInfo>(
             std::io::BufReader::new(file),
         ) {
-            sessions.push(summary);
+            sessions.push((path, summary));
         }
     }
 
-    sessions.sort_by(|a, b| b.last_modified.cmp(&a.last_modified));
+    sessions.sort_by(|(_, a), (_, b)| b.last_modified.cmp(&a.last_modified));
     Ok(sessions)
+}
+
+pub(crate) fn load_review_stage_sessions(round: &Path, stage: Step) -> Result<Vec<SharedSessionFile>, String> {
+    session_summaries(&round.join("sessions"))?
+        .into_iter()
+        .filter(|(_, info)| info.review_stage == Some(stage))
+        .map(|(path, _)| load_shared_session_file(&path))
+        .filter(|session| session.as_ref().map_or(true, |chat| !chat.messages.is_empty()))
+        .collect()
 }
 
 pub async fn load_shared_session(
@@ -176,10 +201,11 @@ pub async fn load_shared_session(
         provider_sync_cursors: session.provider_sync_cursors,
         messages: session.messages,
         pending_question: session.pending_question,
+        review_stage: session.review_stage,
     })
 }
 
-pub async fn save_shared_session(
+pub(crate) async fn save_shared_session(
     app: crate::host::ServiceContext,
     project_path: String,
     shared_session_id: Option<String>,
@@ -193,6 +219,7 @@ pub async fn save_shared_session(
     messages: Vec<serde_json::Value>,
     pending_question: Option<serde_json::Value>,
     last_activity_at: Option<i64>,
+    review_stage: Option<Step>,
 ) -> Result<SaveSharedSessionResult, String> {
     let effective_id = shared_session_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let path = session_file_path(&app, &project_path, &effective_id)?;
@@ -231,6 +258,7 @@ pub async fn save_shared_session(
         provider_sync_cursors: Some(provider_sync_cursors.unwrap_or_default()),
         messages,
         pending_question,
+        review_stage,
     };
 
     save_shared_session_file(&path, &session_file)?;
@@ -252,6 +280,8 @@ mod tests {
         std::fs::create_dir(&project).unwrap();
         let project = project.to_string_lossy().to_string();
         let app = std::sync::Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             resource_dir: temp.path().join("resources"),
@@ -289,6 +319,7 @@ mod tests {
                 messages.clone(),
                 None,
                 None,
+                None,
             )
             .await
             .unwrap();
@@ -315,6 +346,7 @@ mod tests {
                 changed.clone(),
                 None,
                 Some(300),
+                None,
             )
             .await
             .unwrap();
@@ -335,6 +367,7 @@ mod tests {
                 changed,
                 None,
                 Some(200),
+                None,
             )
             .await
             .unwrap();
@@ -407,6 +440,7 @@ pub async fn set_shared_session_archived(
         last_claude_model: session.last_claude_model,
         last_codex_model: session.last_codex_model,
         last_pi_model: session.last_pi_model,
+        review_stage: session.review_stage,
     })
 }
 

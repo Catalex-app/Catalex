@@ -16,6 +16,10 @@ import {
   type ProjectWorkspacePreferences,
 } from "@/lib/workspace-mode";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
+import { synchronizeAgentPreferences } from "@/lib/agent-preferences-sync";
+import type { AgentPreferencesSnapshot } from "../../agent-preferences";
+import { invoke } from "@/lib/desktop/core";
+import { toast } from "sonner";
 import { normalizeCommentColor, type CommentColor } from "@/lib/comment-colors";
 import {
   DEFAULT_MINIMAP_LAYERS,
@@ -33,6 +37,10 @@ import {
 } from "@/lib/prompt-library";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
 import { RETIRED_AGENT_MD } from "@/lib/retired-agent-md";
+import {
+  DEFAULT_REVIEWER_AGENT_PROMPT,
+  RETIRED_REVIEWER_AGENT_PROMPTS,
+} from "@/lib/default-reviewer-agent-prompt";
 import {
   DEFAULT_MODE_THEMES,
   normalizeModeThemes,
@@ -220,6 +228,7 @@ export interface SettingsState {
   defaultCodexReasoningEffort: CodexReasoningEffort;
   defaultAgentExecutionMode: AgentExecutionMode;
   globalAgentPrompt: string;
+  reviewerAgentPrompt: string;
   promptLibrary: LibraryPrompt[];
   /** Shared by all chat modes; retain the original persisted key. */
   keepMiniPromptsOpen: boolean;
@@ -311,6 +320,8 @@ export interface SettingsState {
   setDefaultAgentExecutionMode: (mode: AgentExecutionMode) => void;
   setGlobalAgentPrompt: (prompt: string) => void;
   resetGlobalAgentPrompt: () => void;
+  setReviewerAgentPrompt: (prompt: string) => void;
+  resetReviewerAgentPrompt: () => void;
   setEditorColorScheme: (scheme: EditorColorScheme) => void;
   setEditorFontSize: (fontSize: number) => void;
   setEditorProblemsPanelOpen: (projectKey: string, open: boolean) => void;
@@ -530,6 +541,13 @@ function normalizeGlobalAgentPrompt(value: unknown): string {
     : DEFAULT_AGENT_MD;
 }
 
+function normalizeReviewerAgentPrompt(value: unknown): string {
+  return typeof value === "string" &&
+    !RETIRED_REVIEWER_AGENT_PROMPTS.includes(value)
+    ? value
+    : DEFAULT_REVIEWER_AGENT_PROMPT;
+}
+
 function normalizeBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
@@ -638,6 +656,7 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
         defaultDuetExecutionMode?: AgentExecutionMode | "plan";
         defaultVibeExecutionMode?: AgentExecutionMode | "plan";
         globalAgentPrompt?: string;
+        reviewerAgentPrompt?: string;
         promptLibrary?: unknown;
         keepMiniPromptsOpen?: unknown;
         useGlobalAgentPrompt?: boolean;
@@ -774,6 +793,9 @@ export function migrateSettingsState(persistedState: unknown, version = 0) {
         persisted?.defaultDuetExecutionMode,
     ),
     globalAgentPrompt: normalizeGlobalAgentPrompt(persisted?.globalAgentPrompt),
+    reviewerAgentPrompt: normalizeReviewerAgentPrompt(
+      persisted?.reviewerAgentPrompt,
+    ),
     promptLibrary:
       version < 27 ? migrateStockPromptIcons(promptLibrary) : promptLibrary,
     keepMiniPromptsOpen: normalizeBoolean(
@@ -1007,6 +1029,7 @@ export const useSettingsStore = create<SettingsState>()(
       defaultCodexReasoningEffort: "medium",
       defaultAgentExecutionMode: "default",
       globalAgentPrompt: DEFAULT_AGENT_MD,
+      reviewerAgentPrompt: DEFAULT_REVIEWER_AGENT_PROMPT,
       promptLibrary: normalizePromptLibrary(undefined),
       keepMiniPromptsOpen: false,
       setKeepMiniPromptsOpen: (pinned) => set({ keepMiniPromptsOpen: pinned }),
@@ -1137,6 +1160,7 @@ export const useSettingsStore = create<SettingsState>()(
         set({ defaultClaudeEffortLevel: normalizeClaudeEffortLevel(level) }),
       setPiBinaryPath: (path) =>
         set((state) => ({
+          ...(state.piBinaryPath !== path.trim() ? { defaultPiModel: "" } : {}),
           piBinaryPath: path.trim(),
           piBinaryPaths: path.trim()
             ? [...new Set([...(state.piBinaryPaths ?? []), path.trim()])]
@@ -1144,6 +1168,9 @@ export const useSettingsStore = create<SettingsState>()(
         })),
       setPiConfigDirectory: (path) =>
         set((state) => ({
+          ...(state.piConfigDirectory !== path.trim()
+            ? { defaultPiModel: "" }
+            : {}),
           piConfigDirectory: path.trim(),
           piConfigDirectories: path.trim()
             ? [...new Set([...(state.piConfigDirectories ?? []), path.trim()])]
@@ -1155,6 +1182,7 @@ export const useSettingsStore = create<SettingsState>()(
             (entry) => entry !== path,
           );
           return {
+            ...(state.piBinaryPath === path ? { defaultPiModel: "" } : {}),
             piBinaryPaths: paths,
             piBinaryPath:
               state.piBinaryPath === path
@@ -1168,6 +1196,7 @@ export const useSettingsStore = create<SettingsState>()(
             (entry) => entry !== path,
           );
           return {
+            ...(state.piConfigDirectory === path ? { defaultPiModel: "" } : {}),
             piConfigDirectories: paths,
             piConfigDirectory:
               state.piConfigDirectory === path
@@ -1229,6 +1258,10 @@ export const useSettingsStore = create<SettingsState>()(
         set({ globalAgentPrompt: normalizeGlobalAgentPrompt(prompt) }),
       resetGlobalAgentPrompt: () =>
         set({ globalAgentPrompt: DEFAULT_AGENT_MD }),
+      setReviewerAgentPrompt: (prompt) =>
+        set({ reviewerAgentPrompt: normalizeReviewerAgentPrompt(prompt) }),
+      resetReviewerAgentPrompt: () =>
+        set({ reviewerAgentPrompt: DEFAULT_REVIEWER_AGENT_PROMPT }),
       setEditorColorScheme: (scheme) => set({ editorColorScheme: scheme }),
       setEditorFontSize: (fontSize) =>
         set({ editorFontSize: normalizeEditorFontSize(fontSize) }),
@@ -1375,6 +1408,9 @@ export const useSettingsStore = create<SettingsState>()(
             false,
           ),
           lastCommentColor: normalizeCommentColor(saved?.lastCommentColor),
+          reviewerAgentPrompt: normalizeReviewerAgentPrompt(
+            saved?.reviewerAgentPrompt,
+          ),
           recentMarkdownThemePaths: normalizeRecentMarkdownThemes(
             saved?.recentMarkdownThemePaths,
           ),
@@ -1465,3 +1501,36 @@ export const useSettingsStore = create<SettingsState>()(
 );
 
 synchronizePersistedStore(useSettingsStore);
+
+let agentPreferencesReady: Promise<void> | undefined;
+let stopAgentPreferences: (() => void) | undefined;
+
+/** Publish shared application preferences after local settings hydrate. */
+export function initializeAgentPreferences() {
+  if (!window.catalex) return Promise.resolve();
+  agentPreferencesReady ??= synchronizeAgentPreferences({
+    reviewer: false,
+    getState: useSettingsStore.getState,
+    getDefaults: useSettingsStore.getInitialState,
+    apply: (preferences) => useSettingsStore.setState(preferences),
+    subscribe: (listener) => useSettingsStore.subscribe(listener),
+    read: () =>
+      invoke<AgentPreferencesSnapshot>("desktop:agent-preferences:read"),
+    announce: () => invoke("desktop:agent-preferences:changed"),
+    listen: (callback) =>
+      window.catalex!.listen("desktop:agent-preferences:changed", (snapshot) =>
+        callback(snapshot as AgentPreferencesSnapshot),
+      ),
+    onError: (error) => {
+      if (String(error).includes("Untrusted desktop request")) return;
+      toast.error("Could not refresh application agent preferences", {
+        description: String(error),
+      });
+    },
+  }).then((stop) => {
+    stopAgentPreferences = stop;
+  });
+  return agentPreferencesReady;
+}
+
+if (import.meta.hot) import.meta.hot.dispose(() => stopAgentPreferences?.());

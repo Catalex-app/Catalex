@@ -1,3 +1,9 @@
+import { REVIEW_STEPS } from "@/lib/reviewer-workflow";
+import {
+  usePromptLibrary,
+  updatePromptLibrary,
+} from "@/stores/prompt-library-store";
+import type { PromptMode } from "../../../prompt-library";
 import { useEffect, useState } from "react";
 import {
   ArrowDownIcon,
@@ -25,7 +31,6 @@ import { Hint } from "@/components/ui/tooltip";
 import {
   defaultPromptIconName,
   PROMPT_CUSTOMIZATION_ENABLED,
-  visiblePromptLibrary,
   PROMPT_AVAILABILITY_OPTIONS,
   PROMPT_ICON_NAMES,
   resolvePromptIcon,
@@ -40,12 +45,13 @@ import { SettingsSwitch } from "./settings-switch";
 
 const ICONS_PER_PAGE = 36;
 
-export function PromptLibrarySettings() {
-  const savedPrompts = useSettingsStore((state) => state.promptLibrary);
-  const prompts = visiblePromptLibrary(savedPrompts);
-  const save = useSettingsStore((state) => state.saveLibraryPrompt);
+export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
+  const prompts = usePromptLibrary(mode);
+  const save = (prompt: LibraryPrompt) =>
+    void updatePromptLibrary(mode, { id: prompt.id, enabled: prompt.enabled });
   const remove = useSettingsStore((state) => state.deleteLibraryPrompt);
-  const move = useSettingsStore((state) => state.moveLibraryPrompt);
+  const move = (id: string, direction: -1 | 1, _visibleIds?: string[]) =>
+    void updatePromptLibrary(mode, { id, direction });
   const [draft, setDraft] = useState<LibraryPrompt | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
@@ -134,11 +140,15 @@ export function PromptLibrarySettings() {
                 <span className="truncate">{prompt.title}</span>
               </span>
               <span className="block truncate text-muted-foreground text-xs">
-                {
+                {prompt.stages
+                  ?.map(
+                    (stage) =>
+                      REVIEW_STEPS.find((step) => step.id === stage)?.label,
+                  )
+                  .join(" · ") ??
                   PROMPT_AVAILABILITY_OPTIONS.find(
                     (option) => option.value === prompt.availability,
-                  )?.label
-                }
+                  )?.label}
               </span>
             </>
           );
@@ -170,7 +180,7 @@ export function PromptLibrarySettings() {
                 checked={prompt.enabled}
                 onCheckedChange={(enabled) => {
                   save({
-                    ...(savedPrompts.find((item) => item.id === prompt.id) ??
+                    ...(prompts.find((item) => item.id === prompt.id) ??
                       prompt),
                     enabled,
                   });

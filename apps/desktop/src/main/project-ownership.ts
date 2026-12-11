@@ -1,11 +1,13 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { type ProjectRole, projectRole } from "../project-role";
 
 interface Lease {
   project: string;
   windowId: string;
   canonical: string;
+  role: ProjectRole;
 }
 
 /** In-memory ownership, shared by every workspace in this app process. */
@@ -33,7 +35,9 @@ export class ProjectOwnership {
     projectPath: string,
     windowId: string,
     generation = this.generation(windowId),
+    role: ProjectRole = "author",
   ) {
+    role = projectRole(role);
     const canonical = await fs.realpath(projectPath);
     const project = await this.identity(canonical);
     if (
@@ -47,16 +51,18 @@ export class ProjectOwnership {
     if (this.generation(windowId) !== generation)
       throw new Error("The requesting window has closed.");
     const owner = [...this.leases.values()].find(
-      (lease) => lease.project === project,
+      (lease) => lease.project === project && lease.windowId !== windowId,
     );
-    if (owner && owner.windowId !== windowId)
+    if (owner)
       throw new Error(
-        "This project is open in another window. Use Go to window in Recent Projects.",
+        owner.role === role
+          ? "This project is open in another window. Use Go to window in Projects."
+          : `This folder is open as ${owner.role === "author" ? "an Author" : "a Reviewer"} project in another window. Use Go to window in Projects.`,
       );
     // No await between checking ownership and reserving it. Separate leases let
     // a window reload its own project without exposing an ownership gap.
     const token = randomUUID();
-    this.leases.set(token, { project, windowId, canonical });
+    this.leases.set(token, { project, windowId, canonical, role });
     this.changed();
     return token;
   }
@@ -87,6 +93,12 @@ export class ProjectOwnership {
       (lease) =>
         paths.length === 0 ||
         paths.some((source) => overlaps(path.resolve(source), lease.canonical)),
+    );
+  }
+
+  hasWindowProjects(windowId: string) {
+    return [...this.leases.values()].some(
+      (lease) => lease.windowId === windowId,
     );
   }
 
@@ -137,11 +149,16 @@ export class ProjectOwnership {
     this.changed();
   }
 
-  async owner(projectPath: string): Promise<string | null> {
+  async owner(
+    projectPath: string,
+    role: ProjectRole = "author",
+  ): Promise<string | null> {
+    role = projectRole(role);
     const project = await this.identity(projectPath).catch(() => null);
     return (
-      [...this.leases.values()].find((lease) => lease.project === project)
-        ?.windowId ?? null
+      [...this.leases.values()].find(
+        (lease) => lease.project === project && lease.role === role,
+      )?.windowId ?? null
     );
   }
 }

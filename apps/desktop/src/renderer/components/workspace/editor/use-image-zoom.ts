@@ -1,3 +1,4 @@
+import { fitClientHeight, fitClientWidth } from "@/lib/fit-size";
 import { useCallback, useLayoutEffect, useState, type RefObject } from "react";
 
 export const MIN_IMAGE_SCALE = 0.25;
@@ -35,13 +36,13 @@ export function useImageZoom({
       const style = getComputedStyle(viewport);
       const width = Math.max(
         0,
-        viewport.clientWidth -
+        fitClientWidth(viewport) -
           parseFloat(style.paddingLeft) -
           parseFloat(style.paddingRight),
       );
       const height = Math.max(
         0,
-        viewport.clientHeight -
+        fitClientHeight(viewport) -
           parseFloat(style.paddingTop) -
           parseFloat(style.paddingBottom),
       );

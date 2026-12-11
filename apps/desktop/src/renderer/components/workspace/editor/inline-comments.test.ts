@@ -37,6 +37,45 @@ function mapInlineCommentsThroughChanges(
 
 let view: EditorView | null = null;
 
+it("uses the shared agent card, mark, and superscript for assistant annotations", async () => {
+  const { InlineCommentCardWidget } = await import("./inline-comments");
+  const comment: InlineEditorComment = {
+    id: "shared-card",
+    from: 0,
+    to: 4,
+    line: 1,
+    text: "Review",
+    origin: { provider: "codex", sessionId: "review-request" },
+  };
+  const editor = createView("text", [comment]);
+  const card = document.querySelector<HTMLElement>(".cm-inlineCommentCard")!;
+  expect(card.classList.contains("cm-inlineCommentAgent")).toBe(true);
+  expect(card.querySelector(".cm-inlineCommentBadge")?.textContent).toBe("A-1");
+  expect(document.querySelector(".cm-inlineCommentAgentMark")).not.toBeNull();
+  expect(
+    document.querySelector(".cm-inlineCommentAgentSuperscript"),
+  ).not.toBeNull();
+  const next = {
+    ...comment,
+    origin: undefined,
+  };
+  expect(
+    new InlineCommentCardWidget(comment, 0).eq(
+      new InlineCommentCardWidget(next, 0),
+    ),
+  ).toBe(false);
+  editor.dispatch({
+    effects: updateInlineCommentsEffect.of({ comments: [next], actions: {} }),
+  });
+  const restored = document.querySelector<HTMLElement>(
+    ".cm-inlineCommentCard",
+  )!;
+  expect(restored.classList.contains("cm-inlineCommentAgent")).toBe(false);
+  expect(restored.querySelector(".cm-inlineCommentBadge")?.textContent).toBe(
+    "H-1",
+  );
+});
+
 it("shows stored model and thinking effort, with a legacy fallback", async () => {
   const origin = { provider: "codex" as const, sessionId: "session" };
   const comment = {

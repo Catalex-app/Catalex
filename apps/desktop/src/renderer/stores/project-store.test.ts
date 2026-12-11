@@ -2,6 +2,67 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { useProjectStore } from "@/stores/project-store";
 
 describe("useProjectStore", () => {
+  it("reuses a legacy author entry and persists its explicit role without touching the reviewer", () => {
+    useProjectStore.setState({
+      recentProjects: [
+        {
+          path: "/paper",
+          name: "Legacy",
+          lastOpened: 1,
+          lastActiveFile: "main.tex",
+        },
+        {
+          path: "/paper",
+          name: "Review",
+          lastOpened: 2,
+          role: "reviewer",
+          lastActiveFile: "paper.pdf",
+        },
+      ],
+    });
+    useProjectStore.getState().addRecentProject("/paper", "author");
+    expect(useProjectStore.getState().recentProjects).toMatchObject([
+      { path: "/paper", role: "author", lastActiveFile: "main.tex" },
+      { path: "/paper", role: "reviewer", lastActiveFile: "paper.pdf" },
+    ]);
+    expect(
+      JSON.parse(localStorage.getItem("catalex-projects")!).state
+        .recentProjects[0].role,
+    ).toBe("author");
+  });
+
+  it("rejects invalid roles without changing recent projects", () => {
+    expect(() =>
+      useProjectStore.getState().addRecentProject("/paper", "invalid" as never),
+    ).toThrow("Unknown project role");
+    expect(useProjectStore.getState().recentProjects).toEqual([]);
+  });
+  it("retains legacy author entries and separate reviewer recents across hydration", async () => {
+    const store = useProjectStore.getState();
+    store.addRecentProject("/paper");
+    store.setRecentProjectLastActiveFile("/paper", "main.tex");
+    store.addRecentProject("/paper", "reviewer");
+    store.setRecentProjectLastActiveFile("/paper", "paper.pdf", "reviewer");
+    const saved = localStorage.getItem("catalex-projects")!;
+    useProjectStore.setState({ recentProjects: [] });
+    localStorage.setItem("catalex-projects", saved);
+    await useProjectStore.persist.rehydrate();
+    expect(
+      useProjectStore
+        .getState()
+        .recentProjects.map((entry) => [
+          entry.role ?? "author",
+          entry.lastActiveFile,
+        ]),
+    ).toEqual([
+      ["reviewer", "paper.pdf"],
+      ["author", "main.tex"],
+    ]);
+    store.removeRecentProject("/paper", "reviewer");
+    expect(useProjectStore.getState().recentProjects).toMatchObject([
+      { path: "/paper", lastActiveFile: "main.tex" },
+    ]);
+  });
   beforeEach(() => {
     // Reset the store between tests
     useProjectStore.setState({
@@ -83,6 +144,78 @@ describe("useProjectStore", () => {
       expect(recentProjects[0].name).toBe("my-thesis");
     });
 
+    it("keeps a chosen display name until another one is given", () => {
+      const store = useProjectStore.getState();
+      store.addRecentProject("/Users/dev/my-thesis", "author", " Thesis ");
+      store.addRecentProject("/Users/dev/my-thesis", "reviewer");
+      store.addRecentProject("/Users/dev/my-thesis");
+      const names = () =>
+        useProjectStore
+          .getState()
+          .recentProjects.map((project) => [project.role, project.name]);
+      expect(names()).toEqual([
+        ["author", "Thesis"],
+        ["reviewer", "my-thesis"],
+      ]);
+      store.addRecentProject("/Users/dev/my-thesis", "author", "Final");
+      expect(names()[0]).toEqual(["author", "Final"]);
+    });
+
+    it("renames one role's project without reordering or touching the other", () => {
+      const store = useProjectStore.getState();
+      store.addRecentProject("/Users/dev/my-thesis", "author");
+      store.addRecentProject("/Users/dev/my-thesis", "reviewer");
+      store.addRecentProject("/Users/dev/other");
+      store.renameRecentProject("/Users/dev/my-thesis", "author", " Thesis ");
+      const names = () =>
+        useProjectStore
+          .getState()
+          .recentProjects.map((project) => [project.role, project.name]);
+      expect(names()).toEqual([
+        ["author", "other"],
+        ["reviewer", "my-thesis"],
+        ["author", "Thesis"],
+      ]);
+      // Opening it again keeps the alias; an empty name is the folder's name.
+      store.addRecentProject("/Users/dev/my-thesis", "author");
+      expect(names()[0]).toEqual(["author", "Thesis"]);
+      store.renameRecentProject("/Users/dev/my-thesis", "author", "  ");
+      expect(names()[0]).toEqual(["author", "my-thesis"]);
+    });
+
+    it("moves one role's project to another folder with its settings", () => {
+      const store = useProjectStore.getState();
+      store.addRecentProject("/old", "reviewer");
+      store.addRecentProject("/old", "author", "Thesis");
+      store.setRecentProjectLastActiveFile("/old", "main.tex");
+      store.setLatexProjectOptions("/old", {
+        rootFolder: "paper",
+        mainFile: "paper/main.tex",
+      });
+      store.setProjectSidebarWidth("/old", 300);
+      store.relocateRecentProject("/old", "author", "/new");
+      const state = useProjectStore.getState();
+      expect(
+        state.recentProjects.map(({ path, role, name, lastActiveFile }) => [
+          path,
+          role,
+          name,
+          lastActiveFile,
+        ]),
+      ).toEqual([
+        ["/new", "author", "Thesis", "main.tex"],
+        ["/old", "reviewer", "old", undefined],
+      ]);
+      // Copied, not moved: the Reviewer project still uses the old folder.
+      expect(state.latexOptionsByProject["/new"]).toEqual(
+        state.latexOptionsByProject["/old"],
+      );
+      expect(state.sidebarWidthsByProject).toMatchObject({
+        "/old": 300,
+        "/new": 300,
+      });
+    });
+
     it("moves duplicate to front and deduplicates", () => {
       const store = useProjectStore.getState();
       store.addRecentProject("/a");
@@ -104,13 +237,13 @@ describe("useProjectStore", () => {
       );
     });
 
-    it("limits to MAX_RECENT (10) entries", () => {
+    it("keeps every project until it is removed", () => {
       const store = useProjectStore.getState();
       for (let i = 0; i < 12; i++) {
         store.addRecentProject(`/project-${i}`);
       }
       const { recentProjects } = useProjectStore.getState();
-      expect(recentProjects).toHaveLength(10);
+      expect(recentProjects).toHaveLength(12);
       // Most recent should be first
       expect(recentProjects[0].path).toBe("/project-11");
     });

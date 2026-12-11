@@ -1,3 +1,13 @@
+import {
+  agentProjectRoot,
+  agentRuntimeProject,
+} from "@/lib/agent-runtime-project";
+import { workspaceProjectKey } from "@/lib/agent-workspace";
+import {
+  REVIEW_STEPS,
+  reviewerStagePaths,
+  type ReviewStep,
+} from "@/lib/reviewer-workflow";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import {
   getUnansweredQuestion,
@@ -25,11 +35,12 @@ import {
 } from "@/components/ui/dialog";
 
 export function ProjectChangedDialog() {
-  const root = useDocumentStore((state) => state.projectRoot);
+  const key = useDocumentStore(workspaceProjectKey);
   const notice = useAgentReviewQueueStore((state) =>
     state.entries.find(
       (entry) =>
-        entry.session.projectRoot === root && entry.projectChangePending,
+        workspaceProjectKey(entry.session) === key &&
+        entry.projectChangePending,
     ),
   );
   const [busy, setBusy] = useState(false);
@@ -73,10 +84,11 @@ export function ProjectChangedDialog() {
 }
 
 export function useActiveAgentQuestion() {
+  const root = useDocumentStore(agentProjectRoot);
   const tab = useAgentChatStore((s) =>
     s.tabs.find((tab) => tab.id === s.activeTabId),
   );
-  const root = useDocumentStore((s) => s.projectRoot);
+  const key = useDocumentStore(workspaceProjectKey);
   const questions = useAgentQuestionStore((s) => s.questions);
   const live =
     tab?.isStreaming && !tab.cancelledByUser
@@ -92,7 +104,7 @@ export function useActiveAgentQuestion() {
     s.entries.find(
       (entry) =>
         entry.session.tabId === tab?.id &&
-        entry.session.projectRoot === root &&
+        workspaceProjectKey(entry.session) === key &&
         entry.phase === "question",
     ),
   );
@@ -137,7 +149,7 @@ export function useActiveAgentQuestion() {
   );
   const resume =
     paused &&
-    paused.session.projectRoot === root &&
+    workspaceProjectKey(paused.session) === key &&
     paused.session.sessionId === tab?.agentWorkspace?.sessionId &&
     !tab?.isStreaming
       ? paused
@@ -229,10 +241,10 @@ export function useInterruptedReviewHold() {
   const tab = useAgentChatStore((s) =>
     s.tabs.find((item) => item.id === s.activeTabId),
   );
-  const root = useDocumentStore((s) => s.projectRoot);
+  const key = useDocumentStore(workspaceProjectKey);
   return useAgentReviewQueueStore((s) => {
     const entries = s.entries.filter(
-      (item) => item.session.projectRoot === root,
+      (item) => workspaceProjectKey(item.session) === key,
     );
     return (
       tab?.pauseState === "paused" &&
@@ -245,21 +257,25 @@ export function useInterruptedReviewHold() {
 }
 
 export function AgentDraftStatus() {
+  const documentEditor = useDocumentStore(
+    (state) => agentRuntimeProject(state).documentEditor,
+  );
   const holdsReview = useInterruptedReviewHold();
   const tabId = useAgentChatStore((s) => s.activeTabId);
-  const root = useDocumentStore((s) => s.projectRoot);
+  const key = useDocumentStore(workspaceProjectKey);
   const entry = useAgentReviewQueueStore((s) =>
     s.entries.find(
       (item) =>
-        item.session.tabId === tabId && item.session.projectRoot === root,
+        item.session.tabId === tabId &&
+        workspaceProjectKey(item.session) === key,
     ),
   );
   const head = useAgentReviewQueueStore((s) =>
-    s.entries.find((item) => item.session.projectRoot === root),
+    s.entries.find((item) => workspaceProjectKey(item.session) === key),
   );
   const queuePosition = useAgentReviewQueueStore((s) =>
     s.entries
-      .filter((item) => item.session.projectRoot === root)
+      .filter((item) => workspaceProjectKey(item.session) === key)
       .findIndex((item) => item.session.tabId === tabId),
   );
   const headTitle = useAgentChatStore(
@@ -291,7 +307,7 @@ export function AgentDraftStatus() {
   const messages = {
     queued: "Waiting for review",
     checking: "Checking…",
-    review: "Review in editor",
+    review: documentEditor ? "Review in editor" : "Waiting for review",
     revising: "Revising draft…",
     applying: "Applying…",
     question: "Needs your answer",
@@ -312,20 +328,31 @@ export function AgentDraftStatus() {
   );
 }
 
-export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
+export function AgentDraftNotice({
+  compact = false,
+  onReviewStage,
+}: {
+  compact?: boolean;
+  onReviewStage?: (step: ReviewStep) => void;
+}) {
+  const documentEditor = useDocumentStore(
+    (state) => agentRuntimeProject(state).documentEditor,
+  );
   const tabId = useAgentChatStore((s) => s.activeTabId);
-  const root = useDocumentStore((s) => s.projectRoot);
+  const key = useDocumentStore(workspaceProjectKey);
   const review = useProposedChangesStore((s) => s.workspaceReview);
   const changes = useProposedChangesStore((s) => s.changes);
   const entry = useAgentReviewQueueStore((s) =>
     s.entries.find(
       (item) =>
-        item.session.tabId === tabId && item.session.projectRoot === root,
+        item.session.tabId === tabId &&
+        workspaceProjectKey(item.session) === key,
     ),
   );
   const ownChanges =
+    (documentEditor || onReviewStage) &&
     review?.session.tabId === tabId &&
-    review.session.projectRoot === root &&
+    workspaceProjectKey(review.session) === key &&
     (!entry || entry.phase === "review")
       ? changes.filter(
           (change) => change.workspaceSessionId === review.session.sessionId,
@@ -333,11 +360,19 @@ export function AgentDraftNotice({ compact = false }: { compact?: boolean }) {
       : [];
   if (!entry && !ownChanges.length) return null;
   const openReview = () => {
+    if (!documentEditor) {
+      const stages = ownChanges.flatMap(reviewerStagePaths);
+      const first = REVIEW_STEPS.find(({ id }) =>
+        stages.some(({ step }) => step === id),
+      );
+      if (first) onReviewStage?.(first.id);
+      return;
+    }
     const doc = useDocumentStore.getState();
     const first = ownChanges.find((change) =>
       doc.files.some((file) => file.relativePath === change.filePath),
     );
-    if (first) doc.setActiveFile(first.filePath);
+    if (first) (doc.openFileInSlot ?? doc.setActiveFile)(first.filePath);
   };
   return (
     <div

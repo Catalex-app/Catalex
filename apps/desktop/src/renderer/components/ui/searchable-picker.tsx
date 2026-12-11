@@ -23,6 +23,7 @@ export function SearchablePicker({
   onSelect,
   label,
   placeholder,
+  inputClassName,
   align = "left",
   disabled = false,
   onOpen,
@@ -40,6 +41,7 @@ export function SearchablePicker({
   onSelect: (value: string) => void;
   label: string;
   placeholder: string;
+  inputClassName?: string;
   align?: "left" | "right";
   disabled?: boolean;
   onOpen?: () => void;
@@ -86,6 +88,7 @@ export function SearchablePicker({
             className={cn(
               "h-8 bg-background pr-8 pl-2 text-sm",
               align === "right" ? "text-right" : "text-left",
+              inputClassName,
             )}
             onFocus={openOnFocus ? show : undefined}
             onClick={show}

@@ -8,6 +8,7 @@ Catalex brings writing, previews, and local agents into one workspace. These gui
 - [Comments](comments.md) — leave feedback in source or preview and work through it with an agent.
 - [References](references.md) — import Zotero collections and keep a project bibliography current.
 - [Working with agents](agents.md) — add context, discover skills, manage conversations, and review changes.
+- [Reviewing papers](reviewer.md) — write a peer review with the paper beside it, an assistant that checks your draft, and a record of AI use.
 - [Sync and recovery](sync-and-recovery.md) — use Git, connect Overleaf, rewind edits, and back up local data.
 
 For local builds, architecture, testing, and releases, see [Developer documentation](development/README.md).

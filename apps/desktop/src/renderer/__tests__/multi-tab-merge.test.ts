@@ -2045,6 +2045,7 @@ describe("Multi-tab merge triggers", () => {
       useAgentChatStore.getState().setProvider(provider);
       useSettingsStore.setState({
         globalAgentPrompt: "Keep theorem labels stable.",
+        reviewerAgentPrompt: "Read the results closely.",
         ...{ useGlobalAgentPrompt: false },
       });
       await useAgentChatStore.getState().sendPrompt("First ask");
@@ -2097,6 +2098,16 @@ describe("Multi-tab merge triggers", () => {
           prompt: expect.stringContaining("[Global]\nChanged instructions."),
         }),
       );
+    });
+
+    it("does not send regular chat from a Reviewer project", async () => {
+      vi.mocked(useDocumentStore.getState).mockReturnValue({
+        ...useDocumentStore.getState(),
+        projectRole: "reviewer",
+      });
+      vi.mocked(invoke).mockClear();
+      await useAgentChatStore.getState().sendPrompt("Ask about the paper");
+      expect(invoke).not.toHaveBeenCalled();
     });
 
     it.each([

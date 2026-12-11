@@ -3,7 +3,7 @@ import { PdfMinimap } from "./pdf-minimap";
 import { useSettingsStore } from "@/stores/settings-store";
 import { pdfOpenArgument, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { findPdfPageAtY, PDF_PAGE_GAP } from "./pdf-reading-anchor";
-import { clampPdfScale } from "./pdf-zoom";
+import { clampPdfScale, MIN_PDF_SCALE } from "./pdf-zoom";
 import { canHandleEscape, consumeKey } from "@/lib/keyboard-events";
 import { usePreviewSearch, PreviewSearchPanel } from "./preview-search-panel";
 import { usePdfSearch } from "./pdf-search";
@@ -98,6 +98,8 @@ interface PdfViewerProps {
   isCompiling?: boolean;
   /** Keep native selection local to a historical preview. */
   isolatedSelection?: boolean;
+  scopedSelection?: boolean;
+  restoreSelectionOnClick?: boolean;
   /** Reopen owned snapshot bytes after a live compile resets the MuPDF worker. */
   documentReloadRevision?: number;
   onError?: (error: string) => void;
@@ -105,7 +107,10 @@ interface PdfViewerProps {
   onScaleChange?: (scale: number) => void;
   onTextClick?: (text: string) => void;
   onSynctexClick?: (page: number, x: number, y: number) => void;
-  onTextSelect?: (selection: PdfTextSelection | null) => void;
+  onTextSelect?: (
+    selection: PdfTextSelection | null,
+    fromPaper?: boolean,
+  ) => void;
   onFirstPageSize?: (width: number, height: number) => void;
   onContainerResize?: (
     width: number,
@@ -139,6 +144,8 @@ export function PdfViewer({
   isActive = true,
   isCompiling = false,
   isolatedSelection = false,
+  scopedSelection = false,
+  restoreSelectionOnClick = true,
   documentReloadRevision = 0,
   onError,
   onLoadSuccess,
@@ -680,10 +687,11 @@ export function PdfViewer({
     };
   }, [pageSizes, scale, focusGen, renderPaused]);
 
-  // Report container dimensions to parent for fit-to-width/height
-  useEffect(() => {
+  // Establish the viewport before a newly opened PDF paints at fit zoom.
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container || !onContainerResize) return;
+    onContainerResize(container.clientWidth, container.clientHeight, container);
     const ro = new ResizeObserver((entries) => {
       // Apply a hidden panel's pending anchor before its first visible paint.
       readingAnchor.restore();
@@ -766,8 +774,11 @@ export function PdfViewer({
           : null;
       retainSelectionPages(retainedSelection.current);
       if (changed && !isolatedSelection)
-        window.dispatchEvent(
-          new CustomEvent(SELECTION_OWNER_EVENT, { detail: "pdf" }),
+        (scopedSelection ? container : window).dispatchEvent(
+          new CustomEvent(SELECTION_OWNER_EVENT, {
+            detail: "pdf",
+            bubbles: scopedSelection,
+          }),
         );
     };
 
@@ -781,6 +792,7 @@ export function PdfViewer({
       const saved = retainedSelection.current;
       const target = event.target instanceof Element ? event.target : null;
       if (
+        restoreSelectionOnClick &&
         event.button === 0 &&
         !container.contains(document.activeElement) &&
         target &&
@@ -834,7 +846,17 @@ export function PdfViewer({
     };
     const clearForEditorSelection = (event: Event) => {
       const owner = (event as CustomEvent).detail;
-      if (owner !== "editor" && owner !== "markdown" && owner !== "none")
+      const otherPdf =
+        scopedSelection &&
+        owner === "pdf" &&
+        event.target instanceof HTMLElement &&
+        event.target !== container;
+      if (
+        !otherPdf &&
+        owner !== "editor" &&
+        owner !== "markdown" &&
+        owner !== "none"
+      )
         return;
       cancelPendingSelection();
       clearSelection();
@@ -850,13 +872,14 @@ export function PdfViewer({
         consumeKey(event);
         cancelPendingSelection();
         clearSelection();
-        textSelectRef.current?.(null);
+        textSelectRef.current?.(null, true);
       }
     };
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (event?: MouseEvent) => {
       const cb = textSelectRef.current;
       if (!cb) return;
+      const fromPaper = event !== undefined;
 
       cancelPendingSelection();
 
@@ -867,7 +890,7 @@ export function PdfViewer({
         const text = sel?.toString().trim();
         if (!text || text.length < 2) {
           retainedSelection.current = null;
-          cb(null);
+          cb(null, fromPaper);
           return;
         }
 
@@ -881,7 +904,7 @@ export function PdfViewer({
         document.dispatchEvent(new Event("selectionchange"));
         const anchorEl = range.startContainer.parentElement;
         if (!anchorEl?.closest(".mupdf-text-layer")) {
-          cb(null);
+          cb(null, fromPaper);
           return;
         }
 
@@ -905,7 +928,7 @@ export function PdfViewer({
         const getBounds = measurePdfSelection(range, container);
         const rect = getBounds();
         if (!rect) {
-          cb(null);
+          cb(null, fromPaper);
           return;
         }
 
@@ -984,6 +1007,8 @@ export function PdfViewer({
     };
   }, [
     isolatedSelection,
+    scopedSelection,
+    restoreSelectionOnClick,
     retainSelectionPages,
     dataSource.kind === "standalone" ? dataSource.data : null,
   ]);
@@ -1046,7 +1071,7 @@ export function PdfViewer({
         onScaleChange(clampPdfScale(scale + 0.25));
       } else if (e.key === "-") {
         e.preventDefault();
-        onScaleChange(clampPdfScale(scale - 0.25));
+        if (scale >= MIN_PDF_SCALE) onScaleChange(clampPdfScale(scale - 0.25));
       } else if (e.key === "0") {
         e.preventDefault();
         onScaleChange(1);

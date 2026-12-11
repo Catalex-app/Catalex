@@ -1,0 +1,482 @@
+# Reviewer mode
+
+Issue: Catalex-app/Catalex-tasks#340. Storage foundation: #341; role isolation:
+#342; HAD workflow and shared workspace: #343.
+
+## Agreed starting point
+
+Each round in a Reviewer project has an explicitly chosen,
+ordered list of PDFs to review, such as the paper, its appendix and its
+supplementary material (#432). The first file is the main paper. Other files
+are supporting material. Opening a supporting file must not switch the review,
+its discussion, or its progress. Author and reviewer modes
+must keep their chats and annotations separate even for the same source folder.
+
+Use the Review header’s plus button to start a round with optional file and
+scale carry-over. The layers button opens Review rounds to switch, rename,
+delete inactive rounds, or export an inactive review.
+
+## Storage foundation
+
+`open_reviewer_project(projectRoot)` creates the first round or opens the current round.
+The project registry identifies projects by canonical folder path and role.
+Author and reviewer entries for the same folder have independent project UUIDs;
+adding the same folder with the same role reopens its existing identity. A missing
+role in an older registry or recent entry means Author; unknown roles are errors.
+New entries explicitly save their role. Existing author IDs and storage paths
+remain unchanged. Roles are fixed: use Home, then add the folder with the other
+role to create a separate project. Welcome uses the same role normalization for
+its badge, ownership key and opening action.
+
+Reviewer project metadata lives in `projects/<reviewer-project-id>/project.json`,
+with `currentReviewId` and ordered `reviewIds` in `reviewer.json`. Each round lives in
+`reviews/<review-id>/` and has its own `review.json`. Its `workflow.json` stores
+the selected stage, completion flags, assessment dimensions, scores, notes and
+events. The round's `project/` folder holds one Markdown file per text stage
+(`summary.md`, `strong-points.md`, `weak-points.md`, `questions.md`,
+`feedback.md` and `other-comments.md`). Saved stage chats live
+in the round's `sessions/` folder and carry a `reviewStage` mark.
+
+Standalone PDF notes, highlights and agent comments use the shared store at
+`projects/<reviewer-project-id>/comments/comments.polodb`. Every review in that
+Reviewer project sees the same comments. The registered context binds the store
+to the Reviewer project and the source path. The Author project has its own
+database for the same source path. Reviewer comment writes use no project history
+checkpoints. The comment store contains annotations made with the comment tools and UI.
+
+The service reads the Markdown files when it loads the workflow. A missing
+stage file opens as empty. Stage edits check the saved revision, replace the
+stage file, then save `workflow.json` and restore the previous wording if the
+metadata save fails.
+
+Reviews saved by the earlier nested layout are promoted on first reviewer open.
+The registry retains the original reviewer UUID and a temporary source-ID pointer
+until directory/manifest/cache moves finish. Interrupted moves resume without
+creating a new review. Existing review IDs, workflow and runtime files
+move together; author data stays in place. This is an on-demand compatibility
+path, not a startup rewrite of all projects.
+
+`set_review_files(projectRoot, reviewId, expectedRevision, files)` replaces the
+ordered files under review with existing project-relative PDFs: at least one,
+at most 100, none twice. `review.json` saves them as `files`, and `mainPdf` is
+always the first. A record saved before several files could be chosen has only
+`mainPdf` and is read as that one file; it is rewritten when the list changes.
+The service checks project ownership and the saved revision before updating. A
+stale save fails rather than overwriting a newer selection. Repeating the
+current list is idempotent. Reopening retains the saved paths even if a file is
+missing. A missing file already in the list can be kept, moved or removed, but
+not added back once removed.
+
+Reordering can change the main paper. The workflow's `mainPdf` follows the
+review on its next load without counting as an edit. Stage text, chats and
+decisions stay with the round. Guided paper sync uses the current files in
+review order, starting with the new main paper.
+
+Writes use the existing atomic file replacement helper. One service-wide lock
+serializes reviewer creation and selection across windows. Corrupt, missing,
+unsupported, or mismatched saved records produce errors; they are not reset.
+This follows the app's existing single native service per profile model, rather
+than promising cross-process storage coordination.
+
+## Opening and isolation
+
+New folders opened from the project picker offer Author or Reviewer. Recent
+entries retain that role; old entries without a role remain author entries and
+keep their existing storage keys. Only one window can open a source folder at
+a time. Projects shows **Currently open as Author** or
+**Currently open as Reviewer** when the folder is open in the other role.
+**Go to window** brings that workspace forward.
+Close the open project before opening the folder in the other role.
+Trashing source folders and storage maintenance consider both roles.
+
+Both roles open through `documentStore.openProject(path, role)` in the existing
+renderer and native window. React replaces Welcome with the selected workspace;
+there is no secondary view, retained Welcome document, browser partition switch,
+or window animation. Home uses the shared project-close path: it saves pending
+writes, releases ownership and the reviewer context, resets the role, and renders
+Welcome. Failed opening releases the newly acquired context. Renderer reload
+queries the host's active project role and restores reviewer state before mounting
+the workspace. Ordinary application settings, theme and appearance use the same
+browser session in both modes.
+
+One native service process serves the app. Electron registers each reviewer
+through the internal `__register_reviewer_context` command before loading project
+files. The host derives the active service context from the requesting window;
+renderer arguments cannot choose it or issue internal commands. Each request
+captures its context before awaiting work. Reload/crash cancels active operations;
+Home and native window close release registration after cleanup. Registration
+binds the source root, preventing redirected evidence or provider reads.
+
+Reviewer Freeform lets the reviewer read project files, edit notes and add
+comments. Assistant chat is available in Guided. Guided discussions are scoped
+by review UUID. Closing Reviewer saves workflow, files and comments separately
+from Author chats. The sidebar is resizable and has a persistent visibility toggle.
+
+The registered context has fresh domain service state with data rooted under
+`projects/<reviewer-project-id>/reviews/<review-id>/runtime-data` and a separate
+cache under `projects/<reviewer-project-id>/reviews/<review-id>`.
+The shared comment store uses the Reviewer project's `comments` directory. The
+host uses this context for Reviewer files. Stage drafts use the review-owned
+files. Comment drafts and panel preferences use the Reviewer project scope. Native broadcasts carry their
+storage context so author annotations
+cannot be delivered as reviewer annotation updates or vice versa.
+
+Freeform saves user edits to the project folder using the shared source lock.
+Freeform also provides Git controls for the project's own repository.
+Review and deliberation trace exports default to the project folder, while PDF
+export requires a destination outside it. Opening a supporting PDF changes
+only the viewed document; it does not change the main-paper binding. Missing
+papers produce an error with Retry while retaining the saved review identity.
+
+Author cache/history/agent cleanup preserves reviewer records. Reviewer cleanup
+does not clear path-keyed author recovery records. Settings identifies project
+roles in both the inventory and confirmation. Remove stored data for a reviewer
+project deletes its entire private data/cache directories, including every review,
+documents, deliberation, scores, comments and agent worktrees. The source folder,
+source Git repository, author project data, application settings and registry
+identity remain. Reopening starts a fresh round and asks for files.
+Storage maintenance requires the project closed in every window and prevents
+opening it during cleanup. Author storage containing old nested reviewer records
+is still protected from full author cleanup.
+
+## Workspace and deliberation
+
+A review without files opens the **Files to Review** popup. It lists only the
+files under review, in order. The first is the main paper: its row carries a
+Main tag and a line separates it from the rows below. **Add file** searches the
+project's remaining PDFs by name or folder and appends the chosen one, so
+adding never moves another file; a project with a single PDF starts with it as
+the main paper. Each row has a grip to drag it (the arrow keys move it one
+place) and a remove button. Moving a file to the top makes it the main paper.
+Rows show the file name before its folder. Closing the popup without saving leaves a
+**Choose files** card in its place. The title-bar file list shows the files under review: the
+main file, a divider, then the other files in their order. A supporting file
+opened from the sidebar is listed after another divider while it is viewed. The
+list has a width limit, and a **Configure files** row stays in view at its
+bottom while the files scroll; it reopens the popup and is unavailable while
+assistance is running. Saving shows the main
+paper after the first choice, or when the viewed file left the review.
+In Guided and Freeform, the arrows beside the viewed file follow review order,
+skip unavailable files, and are hidden for a one-file review. The
+sidebar uses Author’s editable Files section in both Reviewer modes. It marks
+the files shown in the reading and writing panes and labels reviewed PDFs with
+plain Main or position text. You can create, import, rename, move and trash
+project items in the tree. The tree disables rename, move and trash on each
+reviewed PDF and its ancestor folders. New files never overwrite existing
+files. Reviewer’s shared Comments section manages reviewer annotations and
+offers one switch to show or hide them.
+
+Both modes start in Split, with a reading pane on the left and a writing pane on
+the right. Home sits by the window controls and each title starts at its pane's
+left edge, with the first title after Home. The Paper, Split, and Review switch
+sits at the workspace's right edge and remembers the choice per project. When
+the sidebar is hidden, the workspace uses the full content width and the
+switch stops one gap before the controls on the right. Double-click the Split divider to
+restore equal pane widths. The split stays even when switching modes.
+**Open In** sits next to the sidebar toggle. It opens the project folder in Guided or
+when Freeform has no writing file, and opens the active writing file otherwise.
+The reading pane remembers its own file and defaults to the main PDF.
+
+### Guided workspace
+
+Guided opens every file in the reading pane. Text opens as read-only plain text
+with line numbers, a minimap, and Find. PDFs and images use their existing
+viewers. Guided shows the active review stage above the writing pane.
+**Free Discussion** accepts typed questions before or after drafting the
+Summary. Its exchanges appear in Trace and its Markdown export. A single
+Assessment panel holds the scale cards in saved order with 12 px gaps and scrolls below its
+header. In stages with predefined prompts, the shared chat drawer floats over the bottom of the
+editor card, within the card's edges. The editor can scroll its last lines above
+the drawer. Guided offers Mini and Half using the shared display control.
+Assessment and Review use the full stage height. Panels share the workspace
+surface and the 8 px pane gap. The Guided sidebar contains review
+navigation and files.
+
+Guided shares Author's Markdown editor, syntax colors, line numbers and Find. Guided hides the minimap.
+Suggested wording uses the shared diff colors and change gutter. The editor
+header, Review draft row, and text area follow the same order as in Author.
+Formatting is disabled while Guided shows a read-only proposal.
+
+Both Reviewer modes show an Outline below Files for the PDF in the left pane.
+It reuses the Author outline tree, folding, and resizable section presentation, reading PDF
+bookmarks through the existing MuPDF worker/cache. Selecting a bookmark moves
+to its page and destination; the highlighted heading follows the reading
+position. PDFs without bookmarks show an empty state. Broken or external
+destinations remain visible without navigation.
+
+The left file switch lists the PDFs under review in review-list order, with
+Main and numbered markers. The Files list shows reviewed PDF names, icons,
+and markers in Ocean blue, with a matching tint on selection and hover.
+Opening any other file switches to Freeform and opens it on the right,
+where a second file switch lists those files. Text is
+editable and PDFs, images, and binary files use the Author viewers. Each
+panel title follows its pane through Paper, Split, and Review. Open **Review
+rounds** from the Guided sidebar.
+
+Duet and Artisan use separate write panels. Leaving Duet closes its drawer
+before the shared pane animation. When Duet’s pane settles, the drawer rises
+40 px and fades in over 280 ms, then the composer enters. Author uses the same
+drawer entrance and waits for its anchor to settle when switching from Artisan
+to Duet. The sidebar changes at the mode commit. The reading pane and PDF zoom
+stay fixed in Split across the switch. Paper view and reduced motion commit
+immediately.
+
+Guided and Freeform share the Author PDF selection toolbar, highlight layer,
+comment cards, summary, filters and navigation. Choose one of the six colors and
+select **Highlight** to mark a passage or **Comment** to open a note. Click a saved
+highlight or note to recolor it. The highlight toolbar also lets you remove a
+highlight or add a note to it. Highlights count as human comments and appear in
+comment navigation under their human comment number. Human notes without a
+saved color use the same default yellow as Author comments. Saved agent comments use violet styling. Only human annotations can be recolored.
+Comment drafts, history, pending saves and bar preferences are scoped to the
+review ID. Saving failures keep the edit available and block Home until saved.
+Click a note or highlight to access its range handles. PDF fingerprints keep
+the original positions tied to the paper's exact bytes. Use **Manage comments**
+to see disconnected notes.
+
+The right workspace panel edits the selected Guided stage using the shared
+controlled Markdown editor, formatting toolbar/commands and word counts. Each text stage opens its one saved text or an empty
+editor with a stage-specific hint. The editor uses the stage Markdown file in
+review storage, separate from the source manuscript.
+
+Guided puts the session selector and New chat in the shared drawer header. Expand and Pop out belong to the stage's main card.
+Standalone review pop-outs use the same card stack and editor drawer, with
+local Mini and Half preferences.
+
+Full Review and Trace have separate read-only rows. Summary text unlocks all rows. Clearing Summary relocks them and preserves later work. The six stages count toward **Review rounds** progress.
+
+Trace reads the round's saved stage chats and `stageProposalSettled` events.
+Consultations count exchanges with a reply and no recorded failure, alongside
+model names. **Full record** shows saved exchanges, including failed ones.
+Open a stage row to see accepted or declined wording and whether accepted
+wording was later rewritten. Each section's track shows its word count relative
+to the longest section, with a violet fill for the share from accepted
+suggestions. Use **Expand all** or **Collapse all** to open or close every
+section. Copy the statement or export the disclosure as Markdown.
+
+The wording count estimates how many words added by accepted suggestions still
+match the current stage text. It can miss paraphrases and manually copied or
+external AI text, or credit matching words the reviewer retyped independently
+after deleting the original. When a word repeats in an accepted pair, the
+highlighted occurrence is estimated. The reviewer enters Assessment scores.
+
+A text stage without chat history opens in Nano if it already has text.
+On an empty stage, Nano appears after you enter text and pause. Clearing the
+text hides it. A waiting wording proposal takes precedence. Nano shows the
+enabled stage prompts and the model picker.
+Sending a preset opens Half, where the composer accepts typed messages.
+Once a stage has chat history, the shared composer uses Mini or Half.
+
+Guided stage chats are ordinary chats on the shared agent integration. The
+stage mark groups chats by stage, including Free Discussion, within each round.
+When a provider session starts, it receives the Reviewer Global Instructions
+and the current stage's guidance. Settings shows the fixed **App instructions**
+and the editable **Global Instructions** under Reviewer. The editable text is
+stored as `reviewerAgentPrompt` in `catalex-settings`, separately from Author's
+`globalAgentPrompt`.
+
+**Check my draft** asks the agent to check the stage text against the paper
+and explain any issues in chat. **Suggest wording** asks for an edit that keeps
+the reviewer's position and voice. A typed message can also ask for an edit.
+The agent reads the stage's Markdown file in its working folder. In Draft
+mode, edits to stage files appear in the shared editor diff. Accept applies
+the edit to the stage file. Reject keeps the reviewer's wording.
+
+Selecting text in the review editor adds a live range badge. Pin it to keep the
+range while making another selection. With the Guided editor in view, the
+embedded PDF viewer adds a live badge for a selected passage. **Send to chat**
+in the PDF pop-out pins an excerpt. Use the shared composer to send excerpts
+with a typed message or a preset. Nano sends the preset without the selection.
+Sent badges remain with their message and can lead back to the editor range
+or PDF page.
+Editing and autosaving never request assistance. Accepting or rejecting a
+stage proposal records the decision. Accepting a change reopens a Done stage.
+Typing also reopens it, and clearing its text returns it to **Not started**.
+
+Stage and assessment edits autosave and flush through the existing close gate.
+Stage chats keep their own messages and drafts.
+
+Application preferences use the same settings store and browser session in both
+roles, including providers, model defaults, Pi paths and appearance. Reviewer
+composer choices stay local to the current review UI; author execution state and
+conversations are never restored into the reviewer workflow.
+
+Reviewer chat reuses the shared composer input, model picker, drawer sizing and
+display control. Narrow composers fold `/`/`@` shortcuts, Mini moves controls
+below long drafts, and the model popup stays anchored and is dismissed with
+Escape. Workspace splits keep 280 px panes, and comment bars use the compact
+filters. The native Add Comment menu item adds a reviewer note. Author Chat Find
+uses saved session history. Standalone PDF range edits
+save in the Reviewer project's comment store.
+
+The default Reviewer instructions ask the agent to act as a second reader
+and check for omissions, misreadings, overstatements and unsupported claims.
+They ask it to lead with its strongest concern and cite the paper for factual
+challenges. Exact copies of earlier bundled reviewer prompts refresh to the
+current default. Custom reviewer and author prompts are preserved.
+
+Mutations use revision checks and atomic replacement. Stale saves preserve
+local edits for retry. Guided flushes stage typing before settling a proposal.
+Save errors can keep the workspace open. Provider cancellation participates
+in native cleanup.
+
+Point at a scale to preview a score and click to select or clear it. Arrow keys
+move one step, Home and End jump to the endpoints, and Delete clears the score.
+The fill reflects the previewed or committed score from red through amber to green.
+An unset score shows a dash beside the highest selectable value. Click the
+justification or **Add justification** to edit it in place. Scores and notes
+autosave. Clicking outside the note or pressing Escape saves it and ends editing.
+Use **Edit scales** in the header to rename scales, change bounds or steps,
+and drag handles to reorder. Click the trash icon, then **Delete** to remove
+a scale. **Add scale** at the bottom of the list starts a 1–5 scale with step 1.
+In the **Editing scales** bar below the header, **Save** applies the draft and
+**Cancel** discards it. Escape or leaving Assessment also discards the draft.
+Escape dismisses a pending delete confirmation first.
+Bounds and step changes clear scores and keep justifications. Renames and moves
+keep both. Assessment is **Not started** without a score or justification.
+With every score entered, mark Assessment **Done** in the title bar. Changing a
+score, note, or scale resets the status.
+
+Both records show **Partial** until every required text section has content and every Assessment scale has a score. Hover or focus the status chip to see the gaps. **Complete** enables Markdown export. The suggested filename combines `full-review` or `trace`, the lowercase round name, and the local export date in `YYYYMMDD` format. The round name uses hyphens between words, drops characters that are invalid in filenames, and compacts `YYYY-MM-DD` dates to `YYYYMMDD`. A round named “Round 2” exported on December 3, 2026 yields `full-review-round-2-20261203.md` or `trace-round-2-20261203.md`. Without a usable round name, the filename omits that part.
+Full Review reads the current stage text and omits empty optional sections.
+**Review rounds** renders the selected earlier round from its own workflow.
+
+## Guidance file
+
+[reviewer-guidance.json](../../apps/desktop/src/reviewer-guidance.json) bundles
+the same stage definitions for the Rust service and desktop TypeScript code.
+`version` identifies the schema. The `stages` array lists the built-in
+stage `id` values in workflow order. Each `label` appears in the sidebar and
+stage title. Each `reviewHeading` supplies the native review and trace headings
+and stage names in agent task text.
+
+New Guided provider sessions receive the Reviewer Global Instructions and the
+current stage's `instructions` when present. The app's Reviewer instructions
+define the citation format.
+Each stage's `prompts` list contains the built-in prompts available there.
+A prompt's `id` identifies saved preferences, `icon` identifies it in the UI,
+and `action` identifies the preset kind. The `prompt` supplies the message sent
+to the agent. Prompts shared by several stages use the same ID in each stage.
+The saved library skips retired preset IDs on load. Prompt toggles apply to the chat row. Each text stage starts with **Check my draft**.
+
+## PDF evidence and provider boundary
+
+MuPDF extracts page text and glyph geometry from an immutable PDF snapshot.
+The host fingerprints that same snapshot without loading a full PDF in the
+renderer when checking the papers synced to the round. Saved PDF notes keep
+their anchors in page units. Guided references carry a project-relative file,
+one-based page and quote.
+Human selections use the selected glyphs. Inline references use the first matching
+passage on the page. Matching folds whitespace and accepts a word broken across
+a line with or without its line-end hyphen. The app computes rectangles from
+the open PDF when the reviewer clicks a number or chip. A reference opens the
+cited page alone when its passage cannot be located.
+Changed or missing PDFs preserve saved comment anchors under Manage comments.
+An unresolved human comment with empty text is a highlight.
+
+Before preparing a new Guided agent workspace, the app flushes stage edits and
+syncs the selected PDFs and their extracted page text into the round's
+`project/` folder. The files share a limit of 2,000 pages and 2,000,000 UTF-8
+bytes of text. The agent works with those files and the stage Markdown files
+through the shared provider integration. A follow-up can resume an existing
+agent draft. Opening a review, reading, annotating and writing drafts do not
+start a provider turn.
+
+The app's Reviewer instructions ask the agent to cite an exact passage with
+its file path and one-based page number. The agent places the tag after the
+sentence, as in
+`The evaluation used three datasets.<ref file="paper.pdf" page="4">We evaluated the method on three datasets.</ref>`.
+The shared chat renders these references as inline numbers in order of first use.
+Numbering starts at 1 for each answer and continues across assistant messages
+separated by tool calls. Repeated citations of the same file, page and passage
+reuse their number. After the last assistant message, the References panel shows
+each distinct reference on its own line, in order, as a violet PDF selection
+badge. Fold the list to show just the clickable numbers beside the References
+heading. Hover or focus an inline or folded number to see its file, page, and
+passage. Hover or focus an expanded badge to see the passage. Either action
+marks the matching controls within that answer.
+Assessment has no stage chat. The reviewer enters the scores and decides
+whether to accept proposed wording in Draft mode.
+
+## Verification
+
+Native process tests in `backend/tests/reviewer_persistence.rs` exercise stable
+review identity and host-registered context isolation across process restarts.
+Ownership, recent-project persistence, and managed-storage category boundaries
+also have focused module tests.
+
+For the actual renderer/preload/Electron/native flow, build the development
+Electron main/preload, bridge, and native service; start Vite at port 5173; then
+run `node apps/desktop/e2e/electron/reviewer-opening-smoke.mjs`. Override
+`CATALEX_DEV_URL` if necessary. The check uses a disposable profile and sample
+PDFs, exercises both window roles, verifies annotation/event isolation, regular chat denial, and
+denied internal/source-write operations, native-window/Home alignment, PDF
+notes, renderer reload, and full application restart.
+Screenshots are saved under `output/playwright/electron/reviewer-opening/`.
+
+`reviewer-preferences-smoke.mjs` checks initial and live application agent
+preferences across same-renderer role changes while preserving project state.
+
+`reviewer-workflow-smoke.mjs` uses a local provider executable fixture and a
+disposable profile to exercise real provider IPC, decisions, citations, exports
+and persistence without a paid/live request. It seeds preferences only in the
+normal app session and checks discovered-model resolution. The development-only
+`?debug=reviewer-workspace` browser harness exercises the actual UI with
+deterministic workflow/provider fixtures, including cancellation and failures.
+
+Reviewer exchanges are retained as `agentExchange` workflow events. Each event
+captures the human task included in the provider request, the complete readable
+reply, proposal and evidence references, and any application failure. The shared chat
+renders these records by stage and keeps request-based message IDs through
+streaming completion. The provider receives the review PDFs' text and the
+instructions for the turn. The window receives the task for display while the
+assistant is responding.
+Proposal application uses the existing citation, revision, verdict and
+human-decision checks.
+
+## Shared main-to-HAD integration
+
+Reviewer uses the shared PDF preview, editor toolbars, comment cards, workspace
+panels, drawer, composer inputs and sidebar outline. Keep shared interaction
+fixes in those components. Reviewer supplies Guided composer and source navigation handlers.
+Guided chat renders workflow exchanges with its own conversation selector.
+
+Standalone PDF selection badges and selection positioning are shared. Clicking
+an inline reference number or its badge opens the cited PDF page and temporarily
+underlines the passage in violet. The corresponding number and badge stay
+marked while the underline is visible. Clicking elsewhere in the PDF, choosing
+another reference, or changing files clears the mark.
+
+Application spell-check preferences, personal dictionaries, appearance and native
+menus remain shared. Source editing and formatting follow the mounted editor’s
+editing state.
+The right sidebar keeps the shared outline folding/navigation and resize behavior,
+with the drag direction reversed for its right-side placement.
+
+The shared file picker shows main's Recent files and Other files groups in both
+roles through `useWorkspaceFileGroups`. Recent history uses the role-scoped
+project key, so Author and Reviewer on one folder keep separate histories.
+Freeform sidebar sections follow Author's collapse rule: every section has its
+arrow, the first open section fills the stack, and the last open section stays
+open.
+
+Settings → Agent → App instructions has an Author/Reviewer picker that also
+selects the editable Global Instructions. Guided uses the current Reviewer
+instructions on every request.
+
+### Catalex 0.4.0
+
+Guided and Freeform use the shared Modern and Classic workspace surfaces,
+sidebar rows, outline fold controls, menus and dialogs. The stacked Guided
+cards, stage-specific chat, right sidebar and Files to Review flow keep their
+Reviewer layouts. New Project and Configure Project use the shared dialog
+surface and retain their fields and actions.
+
+Guided **Send to chat** adds a selection to the Guided composer. Review notes
+can be sent as badges. Guided replies use inline reference numbers, the
+References row and temporary PDF underlines.
+The action for attaching a note to a review point was removed. Older point and
+discussion evidence IDs are ignored on load.
+
+Duet chats run on the shared agent integration, so they offer the same enabled
+providers as Author: Claude, Codex, Pi and Antigravity.

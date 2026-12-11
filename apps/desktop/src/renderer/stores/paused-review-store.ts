@@ -1,3 +1,4 @@
+import { sameWorkspaceProject } from "@/lib/agent-workspace";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
 import {
@@ -30,13 +31,13 @@ interface PendingResume {
 }
 async function inspect(session: AgentWorkspaceSession): Promise<Inspection> {
   const doc = useDocumentStore.getState();
-  if (doc.projectRoot !== session.projectRoot)
+  if (!sameWorkspaceProject(doc, session))
     throw new Error("Open the original project to resume this draft.");
   // Preserve unsaved agent edits in its own sandbox before inspecting it.
   if (doc.agentWorkspaceSessionId === session.sessionId)
     await doc.saveAllFiles({ requireClean: true });
   const current = useDocumentStore.getState();
-  if (current.projectRoot !== session.projectRoot)
+  if (!sameWorkspaceProject(current, session))
     throw new Error("The project changed while checking the draft.");
   const sourceFiles = current.agentWorkspaceRoot
     ? (current.sourceViewSnapshot?.files ?? [])
@@ -83,7 +84,7 @@ export const usePausedReviewStore = create<{
           current.activeTabId !== tabId ||
           current.tabs.find((t) => t.id === tabId)?.agentWorkspace
             ?.sessionId !== session.sessionId ||
-          useDocumentStore.getState().projectRoot !== session.projectRoot
+          !sameWorkspaceProject(useDocumentStore.getState(), session)
         )
           throw new Error("The active chat changed while checking the draft.");
         if (!inspection.changed) {
@@ -144,7 +145,7 @@ export const usePausedReviewStore = create<{
           }
           if (
             useAgentChatStore.getState().activeTabId !== tabId ||
-            useDocumentStore.getState().projectRoot !== item.session.projectRoot
+            !sameWorkspaceProject(useDocumentStore.getState(), item.session)
           )
             throw new Error("Return to this chat before answering.");
           if (answer === "Review the saved draft first") {

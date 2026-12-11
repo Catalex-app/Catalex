@@ -8,7 +8,7 @@
 
 <p align="center"><a href="https://github.com/Catalex-app/Catalex/releases"><img src="https://img.shields.io/github/v/release/Catalex-app/Catalex?sort=semver&amp;style=for-the-badge&amp;logo=apple&amp;logoColor=white&amp;label=Download&amp;color=27272a&amp;labelColor=27272a" alt="Download Catalex for macOS — latest release" /></a> <a href="https://catalex-app.github.io/"><img src="https://img.shields.io/badge/Website-555555?style=for-the-badge" alt="Website" /></a></p>
 
-![Reviewing agent changes in a sample LaTeX project, with the proposed edits and compiled PDF visible.](assets/readme/agent-review.png)
+![Writing in Duet mode: LaTeX beside its compiled PDF, with highlights synced across both and an agent review note in the margin.](assets/readme/duet-workspace.png)
 
 ## Install
 

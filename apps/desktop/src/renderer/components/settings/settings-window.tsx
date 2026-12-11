@@ -1,3 +1,4 @@
+import type { ProjectRole } from "../../../project-role";
 import { PromptLibrarySettings } from "./prompt-library-settings";
 import { Kbd } from "@/components/ui/kbd";
 import { useUpdater } from "@/hooks/use-updater";
@@ -116,6 +117,7 @@ import {
 import { Hint, TooltipProvider } from "@/components/ui/tooltip";
 import { resolveAppVersion } from "@/lib/app-version";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
+import { DEFAULT_REVIEWER_AGENT_PROMPT } from "@/lib/default-reviewer-agent-prompt";
 import { resolveCcfddlCatLabel } from "@/lib/ccfddl";
 import { cn } from "@/lib/utils";
 import { WORKSPACE_MODES } from "@/lib/ui-theme";
@@ -289,6 +291,14 @@ export const FALLBACK_CODEX_REASONING_OPTIONS: Array<{
 ];
 
 const AGENT_MODE_OPTIONS = Object.values(AGENT_EXECUTION_MODES);
+
+const APP_INSTRUCTION_ROLE_OPTIONS: Array<{
+  value: ProjectRole;
+  label: string;
+}> = [
+  { value: "author", label: "Author" },
+  { value: "reviewer", label: "Reviewer" },
+];
 
 export const CAT_MODE_OPTIONS: Array<{
   value: CatDisplayMode;
@@ -841,6 +851,9 @@ export function SettingsWindow() {
   const compilerEngine = useSettingsStore((s) => s.compilerEngine);
   const setCompilerEngine = useSettingsStore((s) => s.setCompilerEngine);
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
+  const hasEnabledAgent = PROVIDER_ORDER.some(
+    (provider) => enabledProviders[provider],
+  );
   const defaultAgent = useSettingsStore((s) => s.defaultAgent);
   const defaultClaudeModel = useSettingsStore((s) => s.defaultClaudeModel);
   const setDefaultClaudeModel = useSettingsStore(
@@ -1016,30 +1029,51 @@ export function SettingsWindow() {
   const setDefaultAgentExecutionMode = useSettingsStore(
     (s) => s.setDefaultAgentExecutionMode,
   );
-  const globalAgentPrompt = useSettingsStore((s) => s.globalAgentPrompt);
-  const setGlobalAgentPrompt = useSettingsStore((s) => s.setGlobalAgentPrompt);
-  const [globalPromptDraft, setGlobalPromptDraft] = useState<string | null>(
-    null,
-  );
-  const globalPromptInput = useRef<HTMLTextAreaElement>(null);
   // What the app itself tells every chat, read-only. Loaded only when shown.
   const [appInstructionsOpen, setAppInstructionsOpen] = useState(false);
+  const [appInstructionsRole, setAppInstructionsRole] =
+    useState<ProjectRole>("author");
+  const reviewerInstructions = appInstructionsRole === "reviewer";
+  const globalAgentPrompt = useSettingsStore((s) =>
+    reviewerInstructions ? s.reviewerAgentPrompt : s.globalAgentPrompt,
+  );
+  const setGlobalAgentPrompt = useSettingsStore((s) =>
+    reviewerInstructions ? s.setReviewerAgentPrompt : s.setGlobalAgentPrompt,
+  );
+  const [globalPromptDrafts, setGlobalPromptDrafts] = useState<
+    Record<ProjectRole, string | null>
+  >({ author: null, reviewer: null });
+  const globalPromptDraft = globalPromptDrafts[appInstructionsRole];
+  const setGlobalPromptDraft = (draft: string | null) =>
+    setGlobalPromptDrafts((drafts) => ({
+      ...drafts,
+      [appInstructionsRole]: draft,
+    }));
+  const globalPromptInput = useRef<HTMLTextAreaElement>(null);
   const [appInstructions, setAppInstructions] = useState<{
     provider: DefaultAgent;
+    role: ProjectRole;
     text: string;
   } | null>(null);
   useEffect(() => {
-    if (!appInstructionsOpen) return;
+    if (!appInstructionsOpen || !hasEnabledAgent) return;
     let current = true;
-    invoke<string>("agent_app_instructions", { provider: agentProvider })
+    const role = appInstructionsRole;
+    invoke<string>("agent_app_instructions", { provider: agentProvider, role })
       .catch(() => "The app instructions could not be loaded.")
       .then((text) => {
-        if (current) setAppInstructions({ provider: agentProvider, text });
+        if (current)
+          setAppInstructions({ provider: agentProvider, role, text });
       });
     return () => {
       current = false;
     };
-  }, [appInstructionsOpen, agentProvider]);
+  }, [
+    appInstructionsOpen,
+    hasEnabledAgent,
+    agentProvider,
+    appInstructionsRole,
+  ]);
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const setEditorColorScheme = useSettingsStore((s) => s.setEditorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
@@ -2762,18 +2796,8 @@ export function SettingsWindow() {
                           </div>
                         </SettingsGroup>
                       </section>
-                      {!enabledProviders.claude &&
-                      !enabledProviders.codex &&
-                      !enabledProviders.pi &&
-                      !enabledProviders.antigravity ? (
-                        <p
-                          role="status"
-                          className="border-border/45 border-t py-6 text-muted-foreground text-sm"
-                        >
-                          No agent is enabled.
-                        </p>
-                      ) : (
-                        <>
+                      {hasEnabledAgent && (
+                        <div>
                           <SettingsGroup title="Approval mode">
                             <SettingsRow
                               id="agent-default-mode"
@@ -2790,9 +2814,76 @@ export function SettingsWindow() {
                               />
                             </SettingsRow>
                           </SettingsGroup>
+                        </div>
+                      )}
+                      <SettingsGroup title="Prompts">
+                        <div className="pt-3 pb-4">
+                          <ButtonGroup
+                            role="tablist"
+                            aria-label="Instructions role"
+                            className="flex h-8 w-fit min-w-64 items-center"
+                            onKeyDown={(event) => {
+                              let next: ProjectRole;
+                              switch (event.key) {
+                                case "Home":
+                                  next = "author";
+                                  break;
+                                case "End":
+                                  next = "reviewer";
+                                  break;
+                                case "ArrowLeft":
+                                case "ArrowRight":
+                                  next = reviewerInstructions
+                                    ? "author"
+                                    : "reviewer";
+                                  break;
+                                default:
+                                  return;
+                              }
+                              event.preventDefault();
+                              setAppInstructionsRole(next);
+                              document
+                                .getElementById(
+                                  `agent-instructions-tab-${next}`,
+                                )
+                                ?.focus();
+                            }}
+                          >
+                            {APP_INSTRUCTION_ROLE_OPTIONS.map(
+                              ({ value, label }) => (
+                                <button
+                                  key={value}
+                                  type="button"
+                                  role="tab"
+                                  id={`agent-instructions-tab-${value}`}
+                                  aria-controls="agent-instructions-panel"
+                                  aria-selected={appInstructionsRole === value}
+                                  tabIndex={
+                                    appInstructionsRole === value ? 0 : -1
+                                  }
+                                  className={cn(
+                                    "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
+                                    appInstructionsRole === value
+                                      ? "bg-background text-foreground shadow-sm"
+                                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                                  )}
+                                  onClick={() => setAppInstructionsRole(value)}
+                                >
+                                  {label}
+                                </button>
+                              ),
+                            )}
+                          </ButtonGroup>
+                        </div>
+                        <div
+                          role="tabpanel"
+                          id="agent-instructions-panel"
+                          aria-labelledby={`agent-instructions-tab-${appInstructionsRole}`}
+                        >
                           <div
                             data-settings-row-id="agent-app-instructions"
                             className="scroll-mt-4"
+                            hidden={!hasEnabledAgent}
                           >
                             <SettingsGroup
                               title="App instructions"
@@ -2833,7 +2924,9 @@ export function SettingsWindow() {
                                     readOnly
                                     value={
                                       appInstructions?.provider ===
-                                      agentProvider
+                                        agentProvider &&
+                                      appInstructions.role ===
+                                        appInstructionsRole
                                         ? appInstructions.text
                                         : ""
                                     }
@@ -2843,10 +2936,20 @@ export function SettingsWindow() {
                             </SettingsGroup>
                           </div>
                           <SettingsGroup
-                            title="Global Instructions"
+                            title={
+                              hasEnabledAgent
+                                ? "Global Instructions"
+                                : undefined
+                            }
                             titleAction={
                               <div className="flex flex-1 items-center gap-1.5 pl-1.5">
-                                <Hint content="Added after the app instructions.">
+                                <Hint
+                                  content={
+                                    reviewerInstructions
+                                      ? "Used in Duet review requests."
+                                      : "Added after the app instructions."
+                                  }
+                                >
                                   <Button
                                     variant="ghost"
                                     size="icon-xs"
@@ -2864,7 +2967,11 @@ export function SettingsWindow() {
                                         variant="ghost"
                                         className="h-7 text-xs"
                                         onClick={() =>
-                                          setGlobalPromptDraft(DEFAULT_AGENT_MD)
+                                          setGlobalPromptDraft(
+                                            reviewerInstructions
+                                              ? DEFAULT_REVIEWER_AGENT_PROMPT
+                                              : DEFAULT_AGENT_MD,
+                                          )
                                         }
                                       >
                                         Reset
@@ -2899,6 +3006,7 @@ export function SettingsWindow() {
                             <div
                               data-settings-row-id="agent-global-instructions"
                               className="scroll-mt-4 pt-2"
+                              hidden={!hasEnabledAgent}
                             >
                               <Textarea
                                 ref={globalPromptInput}
@@ -2918,9 +3026,20 @@ export function SettingsWindow() {
                               />
                             </div>
                           </SettingsGroup>
-                        </>
-                      )}
-                      <PromptLibrarySettings />
+                          {!hasEnabledAgent && (
+                            <p
+                              role="status"
+                              className="border-border/45 border-t py-6 text-muted-foreground text-sm"
+                            >
+                              No agent is enabled.
+                            </p>
+                          )}
+                          <PromptLibrarySettings
+                            key={appInstructionsRole}
+                            mode={appInstructionsRole}
+                          />
+                        </div>
+                      </SettingsGroup>
                     </div>
                   </section>
                 )}

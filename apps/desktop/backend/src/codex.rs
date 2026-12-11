@@ -1,4 +1,5 @@
 use crate::branding::PRODUCT_NAME;
+use crate::project_storage::ProjectRole;
 use crate::verification::VerificationContext;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -158,7 +159,7 @@ pub struct CodexModelReasoningEffort {
     pub description: String,
 }
 
-fn find_codex_binary() -> Result<String, String> {
+pub(crate) fn find_codex_binary() -> Result<String, String> {
     if let Ok(path) = which::which("codex") {
         return Ok(path.to_string_lossy().to_string());
     }
@@ -191,7 +192,10 @@ fn find_codex_binary() -> Result<String, String> {
     {
         if let Some(home) = dirs::home_dir() {
             for path in [
-                home.join("AppData").join("Roaming").join("npm").join("codex.cmd"),
+                home.join("AppData")
+                    .join("Roaming")
+                    .join("npm")
+                    .join("codex.cmd"),
                 home.join("AppData")
                     .join("Local")
                     .join("pnpm")
@@ -263,7 +267,11 @@ fn create_command(program: &str, args: &[String], cwd: Option<&str>) -> Command 
     create_command_with_stdin(program, args, cwd, std::process::Stdio::null())
 }
 
-fn create_command_with_piped_stdin(program: &str, args: &[String], cwd: Option<&str>) -> Command {
+pub(crate) fn create_command_with_piped_stdin(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Command {
     create_command_with_stdin(program, args, cwd, std::process::Stdio::piped())
 }
 
@@ -333,8 +341,9 @@ fn build_augmented_path(program: &str) -> String {
     current_path
 }
 
+#[cfg(test)]
 fn codex_system_prompt() -> &'static str {
-    crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex)
+    crate::agent_prompt::author_prompt(crate::agent_prompt::Provider::Codex)
 }
 
 fn is_image_path(path: &std::path::Path) -> bool {
@@ -624,11 +633,7 @@ async fn ensure_codex_app_server(
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
     let stdin = child.stdin.take().ok_or("Failed to capture stdin")?;
 
-    let handle = Arc::new(CodexAppServerHandle::new(
-        stdin,
-        child,
-        catalex_skills_root.clone(),
-    ));
+    let handle = Arc::new(CodexAppServerHandle::new(stdin, child, catalex_skills_root.clone()));
     *handle.permission.lock().await = permission;
 
     {
@@ -1058,7 +1063,7 @@ fn retired_dynamic_tool_response() -> Value {
     })
 }
 
-pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
+fn codex_mcp_config_for_role(settings: &crate::workspace_mcp::ConnectionSettings, role: ProjectRole) -> Value {
     json!({
         "catalex": {
             "url": settings.url,
@@ -1067,7 +1072,7 @@ pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettin
             "required": true,
             // Only the app's existing draft-scoped operations are pre-authorized.
             // Do not change the global approval policy or trust future tools implicitly.
-            "tools": crate::workspace_mcp::tool_names()
+            "tools": crate::workspace_mcp::tool_names_for_role(role)
                 .into_iter()
                 .map(|name| (name.to_string(), json!({ "approval_mode": "approve" })))
                 .collect::<serde_json::Map<_, _>>()
@@ -1075,11 +1080,16 @@ pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettin
     })
 }
 
+#[cfg(test)]
+pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
+    codex_mcp_config_for_role(settings, ProjectRole::Author)
+}
+
 fn codex_thread_start_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
-    sandbox: &str,
+    developer_instructions: &str,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1087,11 +1097,11 @@ fn codex_thread_start_params(
         "modelProvider": null,
         "serviceTier": null,
         "cwd": project_path,
-        "sandbox": sandbox,
+        "sandbox": "workspace-write",
         "config": { "model_reasoning_effort": reasoning_effort },
         "serviceName": null,
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(),
+        "developerInstructions": developer_instructions,
         "personality": null,
         "ephemeral": false,
         "sessionStartSource": null,
@@ -1105,7 +1115,7 @@ fn codex_thread_resume_params(
     project_path: &str,
     model: &str,
     reasoning_effort: &str,
-    sandbox: &str,
+    developer_instructions: &str,
     permission: CodexPermission,
 ) -> Value {
     permission.apply(json!({
@@ -1116,10 +1126,10 @@ fn codex_thread_resume_params(
         "modelProvider": null,
         "serviceTier": null,
         "cwd": project_path,
-        "sandbox": sandbox,
+        "sandbox": "workspace-write",
         "config": { "model_reasoning_effort": reasoning_effort },
         "baseInstructions": null,
-        "developerInstructions": codex_system_prompt(),
+        "developerInstructions": developer_instructions,
         "personality": null,
         "excludeTurns": true,
         "persistExtendedHistory": false
@@ -1235,11 +1245,14 @@ async fn ensure_codex_thread(
         return Err("A different Codex conversation is already loaded; start a new runtime".into());
     }
 
-    let settings = handle.mcp.lock().await.as_ref()
-        .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?
-        .settings.clone();
+    let mcp = handle.mcp.lock().await.clone()
+        .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?;
+    let instructions = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex, mcp.role);
+    let config = json!({ "mcp_servers": codex_mcp_config_for_role(&mcp.settings, mcp.role) });
     let configure = |mut params: Value| {
-        params["config"]["mcp_servers"] = codex_mcp_config(&settings);
+        if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
+            existing.extend(overrides.clone());
+        }
         params
     };
     let result = if let Some(thread_id) = requested_thread_id {
@@ -1251,7 +1264,8 @@ async fn ensure_codex_thread(
                 project_path,
                 model,
                 reasoning_effort,
-                "workspace-write", permission,
+                instructions,
+                permission,
             )),
             Duration::from_secs(30),
         )
@@ -1261,7 +1275,7 @@ async fn ensure_codex_thread(
             handle,
             "thread/start",
             configure(codex_thread_start_params(
-                project_path, model, reasoning_effort, "workspace-write", permission,
+                project_path, model, reasoning_effort, instructions, permission,
             )),
             Duration::from_secs(30),
         )
@@ -1307,15 +1321,11 @@ async fn start_loaded_codex_turn(
     fast_mode: bool,
     permission: CodexPermission,
 ) -> Result<String, String> {
-    let result = app_server_request(
-        handle, "turn/start",
-        codex_turn_start_params(
-            thread_id, project_path, prompt, model, reasoning_effort,
-            fast_mode,
-            Some(handle.catalex_skills_root.as_path()), permission,
-        ),
-        Duration::from_secs(30),
-    ).await?;
+    let params = codex_turn_start_params(
+        thread_id, project_path, prompt, model, reasoning_effort, fast_mode,
+        Some(handle.catalex_skills_root.as_path()), permission,
+    );
+    let result = app_server_request(handle, "turn/start", params, Duration::from_secs(30)).await?;
     let id = turn_id_from_result(&result).ok_or("Codex app-server did not return a turn id.")?;
     *handle.active_turn_id.lock().await = Some(id.clone());
     Ok(id)
@@ -2393,6 +2403,19 @@ pub async fn kill_process_for_window(state: &CodexProcessState, window_label: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn codex_thread_start_params(
+        project_path: &str, model: &str, reasoning_effort: &str, permission: CodexPermission,
+    ) -> Value {
+        super::codex_thread_start_params(project_path, model, reasoning_effort, codex_system_prompt(), permission)
+    }
+
+    fn codex_thread_resume_params(
+        thread_id: &str, project_path: &str, model: &str, reasoning_effort: &str, permission: CodexPermission,
+    ) -> Value {
+        super::codex_thread_resume_params(thread_id, project_path, model, reasoning_effort, codex_system_prompt(), permission)
+    }
+
     #[test]
     fn provider_status_follows_explicit_compaction_and_retry_events() {
         let compact = json!({"item":{"type":"contextCompaction","id":"compact"}});
@@ -2444,6 +2467,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_str().unwrap().to_string();
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2460,19 +2485,50 @@ mod tests {
         });
         let owner = installed_codex_server_in(&root).await;
         let requester = installed_codex_server_in(&root).await;
-        let started = app_server_request(&owner, "thread/start", json!({"cwd":root,"approvalPolicy":"never","sandbox":"read-only"}), Duration::from_secs(30)).await.unwrap();
+        let started = app_server_request(
+            &owner,
+            "thread/start",
+            json!({"cwd":root,"approvalPolicy":"never","sandbox":"read-only"}),
+            Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
         let thread = started["thread"]["id"].as_str().unwrap().to_string();
         app_server_request(&owner, "thread/inject_items", json!({"threadId":thread,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Takeover regression fixture, no inference."}]}]}), Duration::from_secs(30)).await.unwrap();
         *owner.thread_id.lock().await = Some(thread.clone());
         *owner.runtime_scope.lock().await = Some((root.clone(), "owner".into()));
         *requester.runtime_scope.lock().await = Some((root, "requester".into()));
         *requester.mcp.lock().await = Some(crate::workspace_mcp::tests::fixture().await);
-        service.codex.app_servers.lock().await.extend([("requester:tab".into(),requester.clone()),("owner:tab".into(),owner.clone())]);
-        let window = WindowContext {service, id:"requester".into()};
-        let token = check_codex_session_owner(window.clone(), "tab".into(), thread.clone()).await.unwrap().unwrap().owner_token;
-        let result = reconnect_codex_session(window, "tab".into(), thread.clone(), Some(token), "gpt-5.4".into(), "medium".into()).await;
+        service.codex.app_servers.lock().await.extend([
+            ("requester:tab".into(), requester.clone()),
+            ("owner:tab".into(), owner.clone()),
+        ]);
+        let window = WindowContext {
+            service,
+            id: "requester".into(),
+        };
+        let token = check_codex_session_owner(window.clone(), "tab".into(), thread.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_token;
+        let result = reconnect_codex_session(
+            window,
+            "tab".into(),
+            thread.clone(),
+            Some(token),
+            "gpt-5.4".into(),
+            "medium".into(),
+        )
+        .await;
         let loaded = requester.thread_id.lock().await.clone();
-        let _ = app_server_request(&requester,"thread/archive",json!({"threadId":thread}),Duration::from_secs(30)).await;
+        let _ = app_server_request(
+            &requester,
+            "thread/archive",
+            json!({"threadId":thread}),
+            Duration::from_secs(30),
+        )
+        .await;
         let _ = kill_app_server_handle(owner).await;
         let _ = kill_app_server_handle(requester).await;
         assert!(result.is_ok(), "takeover failed: {result:?}");
@@ -2484,6 +2540,8 @@ mod tests {
     async fn takeover_requires_exact_owner_and_preserves_unrelated_processes() {
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2498,7 +2556,10 @@ mod tests {
             questions: Default::default(),
             zotero: Default::default(),
         });
-        let window = WindowContext { service: service.clone(), id: "requester".into() };
+        let window = WindowContext {
+            service: service.clone(),
+            id: "requester".into(),
+        };
         async fn process(thread: &str) -> Arc<CodexAppServerHandle> {
             let mut child = create_command_with_piped_stdin("/bin/cat", &[], None).spawn().unwrap();
             let handle = Arc::new(CodexAppServerHandle::new(child.stdin.take().unwrap(), child, PathBuf::new()));
@@ -2553,6 +2614,8 @@ mod tests {
     async fn subscription_usage_reads_account_without_starting_a_turn() {
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(crate::host::ServiceState {
+            reviewer_chat_storage: None,
+            bound_project_storage: None,
             data_dir: directory.path().into(),
             cache_dir: directory.path().into(),
             resource_dir: directory.path().into(),
@@ -2567,21 +2630,49 @@ mod tests {
             questions: Default::default(),
             zotero: Default::default(),
         });
-        let window = WindowContext { service: service.clone(), id: "usage-test".into() };
-        let mut child = create_command_with_piped_stdin("/bin/cat", &[], None).spawn().unwrap();
+        let window = WindowContext {
+            service: service.clone(),
+            id: "usage-test".into(),
+        };
+        let mut child = create_command_with_piped_stdin("/bin/cat", &[], None)
+            .spawn()
+            .unwrap();
         let stdout = child.stdout.take().unwrap();
-        let handle = Arc::new(CodexAppServerHandle::new(child.stdin.take().unwrap(), child, PathBuf::new()));
-        service.codex.app_servers.lock().await.insert("usage-test:__model-discovery".into(), handle.clone());
+        let handle = Arc::new(CodexAppServerHandle::new(
+            child.stdin.take().unwrap(),
+            child,
+            PathBuf::new(),
+        ));
+        service
+            .codex
+            .app_servers
+            .lock()
+            .await
+            .insert("usage-test:__model-discovery".into(), handle.clone());
         let mut lines = BufReader::new(stdout).lines();
         let payload = json!({"rateLimits": null, "rateLimitsByLimitId": {"codex": {"planType": "pro", "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 123456}}}});
-        for response in [json!({"result": payload}), json!({"error": {"code": -32000, "message": "Unavailable"}})] {
+        for response in [
+            json!({"result": payload}),
+            json!({"error": {"code": -32000, "message": "Unavailable"}}),
+        ] {
             let request = tokio::spawn(read_codex_subscription_usage(window.clone()));
-            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             let message: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(message["method"], "account/rateLimits/read");
             assert_eq!(message["params"], json!({}));
             let request_id = message["id"].as_i64().unwrap();
-            handle.response_waiters.lock().await.remove(&request_id).unwrap().send(response.clone()).unwrap();
+            handle
+                .response_waiters
+                .lock()
+                .await
+                .remove(&request_id)
+                .unwrap()
+                .send(response.clone())
+                .unwrap();
             let result = request.await.unwrap();
             if response.get("error").is_some() {
                 assert!(result.unwrap_err().contains("Unavailable"));
@@ -2865,8 +2956,8 @@ mod tests {
 
     #[test]
     fn cli_policy_omits_overrides_and_keeps_workspace_write() {
-        let start = codex_thread_start_params("/draft", "model", "low", "workspace-write", CodexPermission::Cli);
-        let resume = codex_thread_resume_params("thread", "/draft", "model", "low", "workspace-write", CodexPermission::Cli);
+        let start = codex_thread_start_params("/draft", "model", "low", CodexPermission::Cli);
+        let resume = codex_thread_resume_params("thread", "/draft", "model", "low", CodexPermission::Cli);
         let turn = codex_turn_start_params("thread", "/draft", "hello", "model", "low", false, None, CodexPermission::Cli);
         for params in [&start, &resume, &turn] {
             assert!(params.get("approvalPolicy").is_none());
@@ -3023,12 +3114,12 @@ mod tests {
         assert_eq!(config["catalex"]["url"], settings.url);
         assert_eq!(config["catalex"]["http_headers"]["Authorization"], "Bearer scope");
         assert_eq!(config["catalex"]["required"], true);
-        assert_eq!(config["catalex"]["tools"].as_object().unwrap().len(), 11);
-        for tool in ["compile", "diagnostics", "render_page", "read_pdf", "workspace_state", "create_comment", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "ask_user"] {
+        assert_eq!(config["catalex"]["tools"].as_object().unwrap().len(), 12);
+        for tool in ["compile", "diagnostics", "render_page", "read_pdf", "view_pdf", "workspace_state", "create_comment", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "ask_user"] {
             assert_eq!(config["catalex"]["tools"][tool]["approval_mode"], "approve");
         }
         assert!(config["catalex"].get("default_tools_approval_mode").is_none());
-        let start = codex_thread_start_params("/draft", "gpt-5.5", "medium", "workspace-write", CodexPermission::Never);
+        let start = codex_thread_start_params("/draft", "gpt-5.5", "medium", CodexPermission::Never);
         assert!(start.get("dynamicTools").is_none());
         assert_eq!(start["approvalPolicy"], "never");
     }

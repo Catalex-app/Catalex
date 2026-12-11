@@ -81,6 +81,35 @@ describe("offsetToLineCol", () => {
 });
 
 describe("forkSessionAtMessage", () => {
+  it("uses the source title for a Reviewer stage fork", async () => {
+    const store = useAgentChatStore.getState();
+    try {
+      const tabId = store.createTab("summary");
+      const tab = useAgentChatStore
+        .getState()
+        .tabs.find(({ id }) => id === tabId)!;
+      expect(tab.title).toBe("New Chat");
+      const source = {
+        ...tab,
+        title: "Check my draft",
+        messages: [
+          { type: "user" },
+          { type: "assistant" },
+        ] as AgentStreamMessage[],
+      };
+      useAgentChatStore.setState({ tabs: [source], chatProjectRoot: null });
+      const forkId = await useAgentChatStore.getState().forkSessionAtMessage(1);
+      expect(
+        useAgentChatStore.getState().tabs.find(({ id }) => id === forkId),
+      ).toMatchObject({
+        title: "Check my draft (fork)",
+        reviewStage: "summary",
+      });
+    } finally {
+      useAgentChatStore.setState(store);
+    }
+  });
+
   it("creates and persists an independent transcript through the selected answer", async () => {
     const messages: AgentStreamMessage[] = [
       {

@@ -1,3 +1,4 @@
+import { workspaceProjectKey } from "@/lib/agent-workspace";
 import {
   synchronizeProjectCommentAnchors,
   receiveCommentsCleared,
@@ -18,6 +19,7 @@ interface FileChanges {
 
 export function useProjectFileWatch() {
   const root = useDocumentStore((state) => state.projectRoot);
+  const role = useDocumentStore((state) => state.projectRole);
   const workspace = useDocumentStore((state) => state.agentWorkspaceRoot);
   const gitRunning = useDocumentStore((state) => state.isGitOperationRunning);
   useEffect(() => {
@@ -40,11 +42,16 @@ export function useProjectFileWatch() {
       full = false;
       rescan = false;
       try {
+        const key = workspaceProjectKey({
+          projectRoot: root,
+          projectRole: role,
+        });
         const entry = useAgentReviewQueueStore
           .getState()
           .entries.find(
             (entry) =>
-              entry.session.projectRoot === root && entry.phase === "review",
+              workspaceProjectKey(entry.session) === key &&
+              entry.phase === "review",
           );
         if (entry) {
           await useAgentReviewQueueStore
@@ -135,5 +142,5 @@ export function useProjectFileWatch() {
       for (const stop of stops) stop();
       void invoke("unwatch_project_files", { watchId }).catch(() => {});
     };
-  }, [root, workspace, gitRunning]);
+  }, [root, role, workspace, gitRunning]);
 }

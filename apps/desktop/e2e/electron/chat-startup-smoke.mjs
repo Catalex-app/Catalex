@@ -26,6 +26,12 @@ async function launch() {
   const page = await app.firstWindow();
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
   await page.evaluate(async (root) => {
+    const { useOnboardingStore } = await import(
+      "/src/renderer/stores/onboarding-store.ts"
+    );
+    if (!useOnboardingStore.getState().completed) {
+      useOnboardingStore.getState().finish();
+    }
     const { useDocumentStore } = await import(
       "/src/renderer/stores/document-store.ts"
     );

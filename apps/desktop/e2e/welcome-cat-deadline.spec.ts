@@ -63,7 +63,7 @@ for (const failure of ["network", "missing-deadline"] as const) {
     await expectOriginalTextScale(cat);
     const before = await cat.locator("img").boundingBox();
     const actionBefore = await page
-      .getByTestId("welcome-new-project-menu-trigger")
+      .getByTestId("welcome-new-project-trigger")
       .boundingBox();
     await page.screenshot({ path: testInfo.outputPath("before.png") });
     releaseRequest();
@@ -71,7 +71,7 @@ for (const failure of ["network", "missing-deadline"] as const) {
     await expectOriginalTextScale(cat);
     const after = await cat.locator("img").boundingBox();
     const actionAfter = await page
-      .getByTestId("welcome-new-project-menu-trigger")
+      .getByTestId("welcome-new-project-trigger")
       .boundingBox();
     const clipping = await cat.evaluate((element) => {
       const letters = [...element.querySelectorAll("span.inline-block")];

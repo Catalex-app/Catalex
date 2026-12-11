@@ -30,6 +30,7 @@ import {
 } from "./inline-comments";
 import {
   withCommentPathMutation,
+  commentProjectRoot,
   type InlineCommentsByFile,
 } from "./inline-comment-storage";
 
@@ -151,7 +152,8 @@ export function CommentFileManager({
     human: selectedComments.filter((comment) => !comment.origin).length,
   };
   const clearable = authorCounts[author as keyof typeof authorCounts];
-  const request = { projectRoot: root, selection, author, action, target };
+  const projectRoot = commentProjectRoot(root);
+  const request = { projectRoot, selection, author, action, target };
   const validationKey = JSON.stringify(request);
   useEffect(() => {
     if (action !== "relink" || selected.length !== 1 || !target) {
@@ -165,7 +167,7 @@ export function CommentFileManager({
     // A replaced PDF keeps a comment only where its quoted text is found again.
     const located = /\.pdf$/i.test(target)
       ? relocatePdfComments(
-          /^([a-z]:)?[\\/]/i.test(target) ? target : `${root}/${target}`,
+          /^([a-z]:)?[\\/]/i.test(target) ? target : `${projectRoot}/${target}`,
           (group?.disconnected ? groups : files)[group?.path] ?? [],
         ).catch(() => ({}))
       : Promise.resolve({});
@@ -190,7 +192,15 @@ export function CommentFileManager({
     return () => {
       active = false;
     };
-  }, [validationKey, action, selected.length, target, root, files, groups]);
+  }, [
+    validationKey,
+    action,
+    selected.length,
+    target,
+    projectRoot,
+    files,
+    groups,
+  ]);
   const changeSelection = (paths: string[]) => {
     setSelected(paths);
     setTarget("");
@@ -205,7 +215,7 @@ export function CommentFileManager({
     try {
       const path = await open({
         title: "Reconnect comments to file",
-        defaultPath: root,
+        defaultPath: projectRoot,
         multiple: false,
         filters: [
           {

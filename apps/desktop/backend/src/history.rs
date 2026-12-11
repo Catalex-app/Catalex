@@ -455,6 +455,52 @@ fn default_signature() -> Result<Signature<'static>, String> {
         .map_err(|e| format!("Failed to create signature: {}", e))
 }
 
+/// Files recorded in a project's latest snapshot, read without its folder.
+/// Empty when there is no history to compare a folder with.
+pub(crate) fn latest_snapshot_paths(history_dir: &Path) -> Vec<PathBuf> {
+    let _history_guard = lock_history_operations();
+    let Ok(repo) = Repository::open(history_dir) else {
+        return Vec::new();
+    };
+    let Some(tree) = repo
+        .head()
+        .ok()
+        .and_then(|head| head.peel_to_commit().ok())
+        .and_then(|commit| commit.tree().ok())
+    else {
+        return Vec::new();
+    };
+    tree_history_files(&repo, &tree, history_tracks_assets(&repo, &tree))
+        .map(|files| files.into_keys().collect())
+        .unwrap_or_default()
+}
+
+/// Note in the history that the project now lives in another folder. The
+/// entry repeats the latest snapshot's files, so neither folder is read.
+pub(crate) fn record_folder_change(history_dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    let _history_guard = lock_history_operations();
+    if !history_dir.is_dir() {
+        return Ok(());
+    }
+    let repo = Repository::open(history_dir)
+        .map_err(|e| format!("Failed to open history repo: {}", e))?;
+    let Some(parent) = repo.head().ok().and_then(|head| head.peel_to_commit().ok()) else {
+        return Ok(());
+    };
+    let tree = parent.tree().map_err(|e| format!("Tree error: {}", e))?;
+    let sig = default_signature()?;
+    repo.commit(
+        Some("HEAD"),
+        &sig,
+        &sig,
+        &format!("[folder] Folder changed from {from} to {to}"),
+        &tree,
+        &[&parent],
+    )
+    .map_err(|e| format!("Failed to record the folder change: {}", e))?;
+    Ok(())
+}
+
 const LABEL_PREFIX: &str = "catalex-labels-v1/";
 
 fn display_label(name: &str) -> Option<String> {
@@ -817,8 +863,13 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
     metadata
         .insert("history-format", marker, 0o100644)
         .map_err(|error| error.to_string())?;
-    let storage = paths.data_dir.join("comments");
-    let comments = crate::comments::capture_reconciled_history(workdir, &storage)?;
+    let storage = paths.comment_dir();
+    let comments = if paths.shared_comments_dir.is_some() {
+        // The round worktree cannot reconcile comments on source-folder files.
+        crate::comments::capture_shared_history(&storage)?
+    } else {
+        crate::comments::capture_reconciled_history(workdir, &storage)?
+    };
     let bytes = serde_json::to_vec(&comments).map_err(|error| error.to_string())?;
     let blob = repo.blob(&bytes).map_err(|error| error.to_string())?;
     metadata.insert("comments.json", blob, 0o100644).map_err(|error| error.to_string())?;
@@ -2247,22 +2298,11 @@ fn save_overleaf_credential(project_root: &Path, token: &str) -> Result<(), Stri
     }
 }
 
-pub fn git_overleaf_clone(
-    clone_command: String,
-    access_token: String,
-    local_name: String,
-    local_path: String,
-) -> Result<OverleafCloneResult, String> {
-    let token = access_token.trim();
-    if token.is_empty() {
-        return Err("Enter your Overleaf access token".to_string());
-    }
-
-    if token.contains(['\n', '\r', '\0']) {
-        return Err("The access token contains invalid characters".to_string());
-    }
-
-    let (clone_url, _) = parse_overleaf_clone_command(&clone_command)?;
+/// Validate where a clone goes and create its parent folder.
+fn clone_destination(
+    local_name: &str,
+    local_path: &str,
+) -> Result<(PathBuf, PathBuf, String), String> {
     let project_name = local_name.trim();
     if project_name.is_empty()
         || matches!(project_name, "." | "..")
@@ -2286,6 +2326,94 @@ pub fn git_overleaf_clone(
             "A folder named {project_name} already exists at this location"
         ));
     }
+    Ok((local_root, project_root, project_name.to_string()))
+}
+
+/// Accept a repository URL, or the whole `git clone <url>` command.
+fn parse_git_clone_url(input: &str) -> Result<String, String> {
+    let parts = input.split_whitespace().collect::<Vec<_>>();
+    let url = match parts.as_slice() {
+        [url] => *url,
+        ["git", "clone", url] => *url,
+        _ => return Err("Enter one repository URL".to_string()),
+    };
+    if url.starts_with('-') || url.contains('\0') {
+        return Err("The repository URL is not valid".to_string());
+    }
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (scheme, rest),
+        // The scp form, such as git@github.com:owner/repository.git.
+        None if url.contains('@') && url.contains(':') => return Ok(url.to_string()),
+        None => return Err(
+            "Enter an HTTPS or SSH repository URL, such as https://github.com/owner/repository.git"
+                .to_string(),
+        ),
+    };
+    if !matches!(scheme, "https" | "http" | "ssh" | "git" | "file") {
+        return Err(format!("{scheme} repository URLs are not supported"));
+    }
+    // A password in the URL would be saved in the clone's Git configuration.
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority
+        .rsplit_once('@')
+        .is_some_and(|(user, _)| user.contains(':'))
+    {
+        return Err(
+            "Remove the password or token from the URL. You are asked for it when it is needed."
+                .to_string(),
+        );
+    }
+    Ok(url.to_string())
+}
+
+/// Clone any Git repository with the credentials Git already has. An HTTPS
+/// remote that rejects them asks for new ones in the calling window first.
+pub fn git_clone(
+    repository: String,
+    local_name: String,
+    local_path: String,
+) -> Result<String, String> {
+    let url = parse_git_clone_url(&repository)?;
+    let (local_root, project_root, project_name) = clone_destination(&local_name, &local_path)?;
+    let cwd = local_root.to_string_lossy().to_string();
+    let failure = |output: &std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            "Failed to clone the repository".to_string()
+        } else {
+            format!("Failed to clone the repository: {stderr}")
+        }
+    };
+
+    // Checking access first keeps a rejected login from leaving a partial clone.
+    let access = crate::git_credentials::run(&cwd, &["ls-remote", "--heads", "--", &url])?;
+    if !access.status.success() {
+        return Err(failure(&access));
+    }
+    let output = crate::git_credentials::run(&cwd, &["clone", "--", &url, &project_name])?;
+    if !output.status.success() {
+        return Err(failure(&output));
+    }
+    Ok(project_root.to_string_lossy().to_string())
+}
+
+pub fn git_overleaf_clone(
+    clone_command: String,
+    access_token: String,
+    local_name: String,
+    local_path: String,
+) -> Result<OverleafCloneResult, String> {
+    let token = access_token.trim();
+    if token.is_empty() {
+        return Err("Enter your Overleaf access token".to_string());
+    }
+
+    if token.contains(['\n', '\r', '\0']) {
+        return Err("The access token contains invalid characters".to_string());
+    }
+
+    let (clone_url, _) = parse_overleaf_clone_command(&clone_command)?;
+    let (local_root, project_root, project_name) = clone_destination(&local_name, &local_path)?;
 
     let authorization = BASE64_STANDARD.encode(format!("git:{token}"));
     let output = Command::new("git")
@@ -2300,7 +2428,7 @@ pub fn git_overleaf_clone(
             "GIT_CONFIG_VALUE_0",
             format!("Authorization: Basic {authorization}"),
         )
-        .args(["clone", clone_url.as_str(), project_name])
+        .args(["clone", clone_url.as_str(), project_name.as_str()])
         .output()
         .map_err(|error| format!("Failed to run Git clone: {error}"))?;
 
@@ -4685,6 +4813,10 @@ pub fn history_restore(
     snapshot_id: String,
 ) -> Result<SnapshotInfo, String> {
     let _comment_guard = app.comments.lock_project_blocking(&project_root)?;
+    // Match agent apply: lock the project before history so a checked save
+    // cannot land between the recovery snapshot and the restore writes.
+    let project_lock = crate::agent_workspace::project_apply_lock(&project_root)?;
+    let _project_guard = project_lock.lock().map_err(|_| "Project lock unavailable")?;
     let paths = resolve_project_storage(&app, &project_root)?;
     let result = history_restore_at(&project_root, &paths, snapshot_id);
     app.comments.invalidate_agent_creations(&project_root)?;
@@ -4908,6 +5040,7 @@ mod tests {
             history_dir: data_dir.join("history.git"),
             history_exclude_file: data_dir.join("history-exclude"),
             history_settings_file: data_dir.join("history-settings.json"),
+            shared_comments_dir: None,
             sessions_dir: data_dir.join("sessions"),
             agent_workspaces_dir: data_dir.join("agent-workspaces"),
             latex_build_dir: data_dir.join("latex-build"),
@@ -5818,6 +5951,61 @@ mod tests {
     }
 
     #[test]
+    fn test_git_clone_url_rules() {
+        for url in [
+            "https://github.com/owner/paper.git",
+            "git clone https://user@example.com/owner/paper",
+            "git@github.com:owner/paper.git",
+            "ssh://git@example.com:2222/owner/paper.git",
+        ] {
+            assert!(parse_git_clone_url(url).is_ok(), "{url}");
+        }
+        for url in [
+            "",
+            "paper",
+            "--upload-pack=touch /tmp/x",
+            "ext::sh -c touch% /tmp/x",
+            "ext::touch",
+            "https://user:secret@example.com/owner/paper.git",
+            "git clone a b",
+        ] {
+            assert!(parse_git_clone_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn test_git_clone_copies_a_repository_and_keeps_existing_folders() {
+        let source = setup_project(&[("main.tex", "cloned\n")]);
+        let source_root = root(&source);
+        git_project_init(source_root.clone()).unwrap();
+        run_test_git(&source_root, &["config", "user.name", "Catalex Test"]);
+        run_test_git(
+            &source_root,
+            &["config", "user.email", "test@catalex.local"],
+        );
+        run_test_git(&source_root, &["add", "main.tex"]);
+        run_test_git(&source_root, &["commit", "-m", "Base"]);
+        let url = format!("file://{source_root}");
+        let local = TempDir::new().unwrap();
+
+        let cloned = git_clone(url.clone(), "paper".into(), root(&local)).unwrap();
+        assert_eq!(
+            fs::read_to_string(Path::new(&cloned).join("main.tex")).unwrap(),
+            "cloned\n"
+        );
+        let again = git_clone(url, "paper".into(), root(&local));
+        assert!(again.unwrap_err().contains("already exists"));
+
+        let missing = git_clone(
+            format!("file://{}/missing", root(&local)),
+            "other".into(),
+            root(&local),
+        );
+        assert!(missing.unwrap_err().contains("Failed to clone"));
+        assert!(!local.path().join("other").exists());
+    }
+
+    #[test]
     fn test_overleaf_clone_rejects_local_name_with_path_separator() {
         let local_root = TempDir::new().unwrap();
         let result = git_overleaf_clone(
@@ -6704,6 +6892,75 @@ mod tests {
     }
 
     // ─── history_restore ───
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn checked_save_waits_for_restore_and_rechecks_disk() {
+        use crate::host::ServiceState;
+        use std::time::{Duration, Instant};
+
+        let project = setup_project(&[("notes.md", "initial")]);
+        let project_root = root(&project);
+        let profile = TempDir::new().unwrap();
+        let service = |role: &str| {
+            let data = profile.path().join(role);
+            ServiceState::with_storage(data.clone(), data.join("cache"), data.join("resources"))
+        };
+        let author = service("author");
+        let reviewer = service("reviewer");
+        let paths = resolve_project_storage(&author, &project_root).unwrap();
+        history_init_at(&project_root, &paths).unwrap();
+        let initial = open_repo_at(&project_root, &paths)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap()
+            .to_string();
+        let file = project.path().join("notes.md");
+        fs::write(&file, "before restore").unwrap();
+
+        // Hold history so the real restore pauses after acquiring the project lock.
+        let history = lock_history_operations();
+        let restore_root = project_root.clone();
+        let restore = tokio::task::spawn_blocking(move || {
+            super::history_restore(author, restore_root, initial).unwrap()
+        });
+        let project_lock = crate::agent_workspace::project_apply_lock(&project_root).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while project_lock.try_lock().is_ok() {
+            assert!(Instant::now() < deadline, "restore did not lock the project");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let (started, issued) = tokio::sync::oneshot::channel();
+        let mut save = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            crate::project_files::save_file_if_unchanged(
+                &reviewer,
+                project_root,
+                "notes.md".into(),
+                Some("before restore".into()),
+                "reviewer edit".into(),
+            )
+            .unwrap()
+        });
+        issued.await.unwrap();
+        let waited = tokio::time::timeout(Duration::from_millis(75), &mut save)
+            .await
+            .is_err();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "before restore");
+        drop(history);
+
+        assert!(
+            waited,
+            "the checked save completed while restore held the project lock"
+        );
+        restore.await.unwrap();
+        let result = serde_json::to_value(save.await.unwrap()).unwrap();
+        assert_eq!(result["written"], false);
+        assert_eq!(result["current"], "initial");
+        assert_eq!(fs::read_to_string(file).unwrap(), "initial");
+    }
 
     #[test]
     fn local_comments_rewind_with_source_and_preserve_before_restore_work() {

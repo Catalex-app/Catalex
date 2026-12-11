@@ -1,7 +1,7 @@
 //! Process-wide domain services and the small event boundary to Electron.
 use serde::Serialize;
 use serde_json::json;
-use std::{io::Write, path::PathBuf, sync::Arc};
+use std::{io::Write, path::{Path, PathBuf}, sync::Arc};
 
 pub type ServiceContext = Arc<ServiceState>;
 
@@ -9,14 +9,16 @@ pub struct ServiceState {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub resource_dir: PathBuf,
+    pub reviewer_chat_storage: Option<(PathBuf, String, PathBuf)>,
+    pub(crate) bound_project_storage: Option<(PathBuf, crate::project_storage::ProjectStoragePaths, String)>,
     pub claude: crate::claude::ClaudeProcessState,
     pub codex: crate::codex::CodexProcessState,
     pub pi: crate::pi::PiProcessState,
     pub antigravity: crate::antigravity::AntigravityProcessState,
     pub latex: crate::latex::LatexCompilerState,
     pub verification: crate::verification::VerificationServiceState,
-    pub comments: crate::comments::CommentService,
-    pub project_files: crate::project_files::ProjectFiles,
+    pub comments: Arc<crate::comments::CommentService>,
+    pub project_files: Arc<crate::project_files::ProjectFiles>,
     pub questions: crate::agent_questions::AgentQuestions,
     pub zotero: crate::zotero::ZoteroOAuthState,
 }
@@ -29,32 +31,86 @@ impl ServiceState {
                 .map(PathBuf::from)
                 .ok_or_else(|| format!("Missing service environment variable {name}"))
         }
-        Ok(Arc::new(Self {
-            data_dir: directory("CATALEX_DATA_DIR")?,
-            cache_dir: directory("CATALEX_CACHE_DIR")?,
-            resource_dir: directory("CATALEX_RESOURCE_DIR")?,
+        Ok(Self::with_storage(
+            directory("CATALEX_DATA_DIR")?,
+            directory("CATALEX_CACHE_DIR")?,
+            directory("CATALEX_RESOURCE_DIR")?,
+        ))
+    }
+
+    pub fn with_storage(
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        resource_dir: PathBuf,
+    ) -> ServiceContext {
+        Self::with_bound_project(data_dir, cache_dir, resource_dir, None, None)
+    }
+
+    pub(crate) fn with_bound_project(
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        resource_dir: PathBuf,
+        project: Option<(PathBuf, crate::project_storage::ProjectStoragePaths, String)>,
+        retained: Option<&ServiceContext>,
+    ) -> ServiceContext {
+        let reviewer_chat_storage = project.as_ref().map(|(root, paths, _)| {
+            (root.clone(), paths.project_id.clone(), data_dir.with_file_name("sessions"))
+        });
+        Arc::new(Self {
+            data_dir,
+            cache_dir,
+            resource_dir,
+            reviewer_chat_storage,
+            bound_project_storage: project,
             claude: Default::default(),
             codex: Default::default(),
             pi: Default::default(),
             antigravity: Default::default(),
             latex: Default::default(),
             verification: Default::default(),
-            comments: Default::default(),
-            project_files: Default::default(),
+            comments: retained.map(|base| base.comments.clone()).unwrap_or_default(),
+            project_files: retained.map(|base| base.project_files.clone()).unwrap_or_default(),
             questions: Default::default(),
             zotero: Default::default(),
-        }))
+        })
+    }
+
+    pub(crate) fn bound_round_id(&self) -> Option<&str> {
+        self.bound_project_storage.as_ref().map(|(_, _, id)| id.as_str())
+    }
+
+    pub(crate) fn reviewer_round_dir(&self) -> Option<&Path> {
+        self.bound_project_storage.as_ref()?;
+        self.data_dir.parent()
+    }
+
+    pub(crate) fn agent_project_role(&self) -> crate::project_storage::ProjectRole {
+        use crate::project_storage::ProjectRole;
+        match self.bound_project_storage {
+            Some(_) => ProjectRole::Reviewer,
+            None => ProjectRole::Author,
+        }
+    }
+
+    pub(crate) fn agent_comment_root<'a>(&'a self, project_root: &'a str) -> &'a Path {
+        self.bound_project_storage.as_ref().map_or(Path::new(project_root), |(source, _, _)| source.as_path())
     }
 
     /// Events without a window ID are broadcast by Electron to all windows.
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
-        write_message(&json!({"event": event, "payload": payload}))
+        let storage = self.bound_project_storage.as_ref()
+            .map_or(&self.data_dir, |(_, paths, _)| &paths.data_dir);
+        write_message(&json!({"event": event, "payload": payload, "storageContext": storage}))
     }
 
     pub async fn close_window(&self, window_id: &str) {
         crate::git_credentials::close_window(window_id);
         self.project_files.close_window(window_id);
         self.questions.close_window(window_id);
+        self.close_agent_processes(window_id).await;
+    }
+
+    pub(crate) async fn close_agent_processes(&self, window_id: &str) {
         tokio::join!(
             crate::claude::kill_process_for_window(&self.claude, window_id),
             crate::codex::kill_process_for_window(&self.codex, window_id),

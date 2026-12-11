@@ -1,3 +1,5 @@
+import { SIDEBAR_CONFIRM_SHIFT as SESSION_CONFIRM_SHIFT } from "../workspace/sidebar-row-confirmation";
+import type { SharedSessionInfo } from "./session-selector";
 import { toast } from "sonner";
 import { Hint } from "@/components/ui/tooltip";
 import { useSessionHistoryRefresh } from "@/hooks/use-session-history-refresh";
@@ -9,13 +11,19 @@ import {
   ContextMenuItem,
   ContextMenuConfirmItem,
 } from "@/components/ui/context-menu";
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
+import { useChatScope } from "./chat-scope";
 import { openPanelWindow } from "@/lib/panel-windows";
 import { browserHarness } from "@/lib/desktop/bridge";
 import {
   loadChatInBackground,
   updateArchivedChatTab,
 } from "@/lib/project-chat-lifecycle";
-import { SidebarSectionHeader } from "@/components/workspace/sidebar-layout";
+import {
+  SIDEBAR_ROW_INSET,
+  SidebarRow,
+  SidebarSectionHeader,
+} from "../workspace/sidebar-layout";
 import { SessionStatusIndicator, useSessionStatus } from "./session-status";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
@@ -44,21 +52,8 @@ import { createLogger } from "@/lib/debug/logger";
 import { cn } from "@/lib/utils";
 
 const log = createLogger("session-list-panel");
-const SESSION_ACTION_WIDTH = 32;
-const SESSION_CONFIRM_WIDTH = 132;
-const SESSION_CONFIRM_SHIFT = SESSION_CONFIRM_WIDTH - SESSION_ACTION_WIDTH;
 const SESSION_SECTION_TRANSITION_MS = 180;
-
-interface SharedSessionInfo {
-  shared_session_id: string;
-  title: string;
-  last_modified: number;
-  archived: boolean;
-  last_provider: string;
-  last_claude_model?: string | null;
-  last_codex_model?: string | null;
-  last_pi_model?: string | null;
-}
+const ROW_SELECTED = "bg-sidebar-accent text-sidebar-accent-foreground";
 
 interface ArchiveChoiceState {
   sharedSessionId: string;
@@ -116,20 +111,24 @@ function providerBubbleColor(provider: ChatProvider): string {
 }
 
 export function SessionListPanel({
+  variant,
   className,
+  showHeader = true,
   collapsible = false,
   collapsed = false,
   onToggleCollapse,
   active = true,
 }: {
   className?: string;
+  variant?: "indented";
+  showHeader?: boolean;
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   active?: boolean;
 }) {
   const bodyRef = useCollapsedSidebarBody(collapsed);
-  const [sessions, setSessions] = useState<SharedSessionInfo[]>([]);
+  const [history, setSessions] = useState<SharedSessionInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isResolvingSession, setIsResolvingSession] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -142,16 +141,16 @@ export function SessionListPanel({
   const selectedClaudeModel = useAgentChatStore((s) => s.selectedClaudeModel);
   const selectedCodexModel = useAgentChatStore((s) => s.selectedCodexModel);
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
-  const tabs = useAgentChatStore((s) => s.tabs);
+  const { stage, tabs, canArchive, requestNewChat, sessions } =
+    useChatScope(history);
   const getStatus = useSessionStatus();
   const createTab = useAgentChatStore((s) => s.createTab);
-  const requestNewChat = useAgentChatStore((s) => s.requestNewChat);
   const setActiveTab = useAgentChatStore((s) => s.setActiveTab);
   const setPendingResumeChoice = useAgentChatStore(
     (s) => s.setPendingResumeChoice,
   );
   const resumeSession = useAgentChatStore((s) => s.resumeSession);
-  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const projectRoot = useDocumentStore(agentProjectRoot);
   const activeSharedSessionId =
     tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null;
 
@@ -208,12 +207,12 @@ export function SessionListPanel({
         setActiveTab(existingTab.id);
         return existingTab.id;
       }
-      const newTabId = createTab();
+      const newTabId = createTab(stage);
       await resumeSession(sharedSessionId, options);
       setActiveTab(newTabId, true);
       return newTabId;
     },
-    [createTab, resumeSession, setActiveTab, projectRoot],
+    [createTab, resumeSession, setActiveTab, projectRoot, stage],
   );
 
   const handleSelectSession = useCallback(
@@ -312,13 +311,12 @@ export function SessionListPanel({
   );
 
   const handleNewChat = useCallback(() => {
-    if (isResolvingSession) return;
-    requestNewChat();
+    if (!isResolvingSession) requestNewChat();
   }, [isResolvingSession, requestNewChat]);
 
   const handleArchiveToggle = useCallback(
     async (session: SharedSessionInfo, archived: boolean) => {
-      if (!projectRoot) return;
+      if (!canArchive || !projectRoot) return;
       try {
         const chat = useAgentChatStore.getState();
         const existing = chat.tabs.find(
@@ -368,7 +366,7 @@ export function SessionListPanel({
         toast.error(`Could not update archive: ${String(err)}`);
       }
     },
-    [projectRoot],
+    [projectRoot, canArchive],
   );
 
   const confirmArchiveToggle = useCallback(async () => {
@@ -383,43 +381,45 @@ export function SessionListPanel({
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
-      <SidebarSectionHeader
-        section="sessions"
-        wideActions
-        title="Sessions"
-        icon={<HistoryIcon className="size-3.5" />}
-        collapsed={collapsed}
-        onToggle={collapsible ? onToggleCollapse : undefined}
-        actions={
-          <>
-            <Hint content="Refresh">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-5"
-                aria-label="Refresh"
-                onClick={() => void loadSessions()}
-              >
-                <RefreshCwIcon
-                  className={cn("size-3", isLoading && "animate-spin")}
-                />
-              </Button>
-            </Hint>
-            <Hint content="New chat">
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-5"
-                aria-label="New chat"
-                onClick={handleNewChat}
-                disabled={isResolvingSession}
-              >
-                <PlusIcon className="size-3" />
-              </Button>
-            </Hint>
-          </>
-        }
-      />
+      {showHeader && (
+        <SidebarSectionHeader
+          section="sessions"
+          wideActions
+          title="Sessions"
+          icon={<HistoryIcon className="size-3.5" />}
+          collapsed={collapsed}
+          onToggle={collapsible ? onToggleCollapse : undefined}
+          actions={
+            <>
+              <Hint content="Refresh">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-5"
+                  aria-label="Refresh"
+                  onClick={() => void loadSessions()}
+                >
+                  <RefreshCwIcon
+                    className={cn("size-3", isLoading && "animate-spin")}
+                  />
+                </Button>
+              </Hint>
+              <Hint content="New chat">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-5"
+                  aria-label="New chat"
+                  onClick={handleNewChat}
+                  disabled={isResolvingSession}
+                >
+                  <PlusIcon className="size-3" />
+                </Button>
+              </Hint>
+            </>
+          }
+        />
+      )}
 
       <div
         aria-hidden={collapsed}
@@ -451,81 +451,108 @@ export function SessionListPanel({
                   const status = getStatus(liveTab);
                   const isCurrentSession =
                     session.shared_session_id === activeSharedSessionId;
+                  const selectSession = () => void handleSelectSession(session);
+                  const contents = (
+                    <>
+                      {status ? (
+                        <SessionStatusIndicator
+                          status={status}
+                          workingClassName={providerBubbleColor(
+                            liveTab?.provider ?? provider,
+                          )}
+                        />
+                      ) : (
+                        <MessagesSquareIcon
+                          className={cn(
+                            "shrink-0",
+                            variant === "indented"
+                              ? "size-4 text-muted-foreground"
+                              : cn("size-3.5", providerBubbleColor(provider)),
+                          )}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate text-sm",
+                          isCurrentSession
+                            ? "text-sidebar-accent-foreground"
+                            : "text-foreground",
+                        )}
+                      >
+                        {session.title}
+                      </span>
+                      <span className="shrink-0 text-muted-foreground text-xs">
+                        {formatRelativeTime(session.last_modified)}
+                      </span>
+                    </>
+                  );
+                  const indented = variant === "indented";
+                  const Row = indented ? SidebarRow : "button";
                   return (
                     <ContextMenu key={session.shared_session_id}>
                       <ContextMenuTrigger asChild>
                         <div
                           className={cn(
-                            "group relative overflow-hidden rounded-lg transition-colors",
-                            isCurrentSession
-                              ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                              : "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
+                            !indented &&
+                              "group relative overflow-hidden rounded-lg transition-colors",
+                            !indented &&
+                              (isCurrentSession
+                                ? ROW_SELECTED
+                                : "bg-transparent menu-open:bg-sidebar-accent/50 menu-open:text-foreground text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground"),
                           )}
                         >
-                          <button
+                          <Row
                             type="button"
-                            className="flex w-full min-w-0 items-center gap-2 px-2 py-2 text-left transition-transform duration-200"
-                            onClick={() => void handleSelectSession(session)}
+                            {...(indented && {
+                              depth: 1,
+                              "aria-current": isCurrentSession,
+                            })}
+                            className={cn(
+                              indented
+                                ? "py-1.5"
+                                : "flex w-full min-w-0 items-center gap-1.5 py-2 text-left transition-transform duration-200",
+                              indented
+                                ? isCurrentSession && ROW_SELECTED
+                                : SIDEBAR_ROW_INSET,
+                            )}
+                            onClick={selectSession}
                             disabled={isResolvingSession}
                           >
-                            {status ? (
-                              <SessionStatusIndicator
-                                status={status}
-                                workingClassName={providerBubbleColor(
-                                  liveTab?.provider ?? provider,
-                                )}
-                              />
-                            ) : (
-                              <MessagesSquareIcon
-                                className={cn(
-                                  "size-3.5 shrink-0",
-                                  providerBubbleColor(provider),
-                                )}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span
-                              className={cn(
-                                "min-w-0 flex-1 truncate text-sm",
-                                isCurrentSession
-                                  ? "text-sidebar-accent-foreground"
-                                  : "text-foreground",
-                              )}
-                            >
-                              {session.title}
-                            </span>
-                            <span className="shrink-0 text-muted-foreground text-xs">
-                              {formatRelativeTime(session.last_modified)}
-                            </span>
-                          </button>
+                            {contents}
+                          </Row>
                         </div>
                       </ContextMenuTrigger>
-                      <ContextMenuContent aria-label="Chat session actions">
-                        <ContextMenuItem
-                          disabled={
-                            isResolvingSession ||
-                            !(
-                              window.catalex ||
-                              (import.meta.env.DEV && browserHarness())
-                            )
-                          }
-                          onSelect={() =>
-                            void handleSelectSession(session, true)
-                          }
-                        >
-                          <AppWindowIcon className="mr-2 size-4" />
-                          Open in pop-out
-                        </ContextMenuItem>
-                        <ContextMenuConfirmItem
-                          label="Archive chat"
-                          icon={ArchiveIcon}
-                          tone="neutral"
-                          disabled={isResolvingSession}
-                          onConfirm={() =>
-                            void handleArchiveToggle(session, true)
-                          }
-                        />
-                      </ContextMenuContent>
+                      {(canArchive || projectRoot) && (
+                        <ContextMenuContent aria-label="Chat session actions">
+                          <ContextMenuItem
+                            disabled={
+                              isResolvingSession ||
+                              !(
+                                window.catalex ||
+                                (import.meta.env.DEV && browserHarness())
+                              )
+                            }
+                            onSelect={() =>
+                              void handleSelectSession(session, true)
+                            }
+                          >
+                            <AppWindowIcon className="mr-2 size-4" />
+                            Open in pop-out
+                          </ContextMenuItem>
+                          {canArchive && (
+                            <ContextMenuConfirmItem
+                              label="Archive chat"
+                              icon={ArchiveIcon}
+                              tone="neutral"
+                              disabled={isResolvingSession}
+                              onConfirm={() =>
+                                void handleArchiveToggle(session, true)
+                              }
+                            />
+                          )}
+                        </ContextMenuContent>
+                      )}
                     </ContextMenu>
                   );
                 })}
@@ -534,7 +561,7 @@ export function SessionListPanel({
                   <div className="pt-2">
                     <button
                       type="button"
-                      className="flex w-full items-center justify-between px-2 py-1 text-left font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
+                      className={`flex w-full items-center justify-between py-1 text-left font-medium text-muted-foreground text-xs transition-colors hover:text-foreground ${SIDEBAR_ROW_INSET}`}
                       onClick={() => setShowArchived((prev) => !prev)}
                     >
                       <span>Archived ({archivedSessions.length})</span>
@@ -567,7 +594,7 @@ export function SessionListPanel({
                             >
                               <button
                                 type="button"
-                                className="flex w-full min-w-0 items-center gap-2 py-2 pr-10 pl-2 text-left transition-transform duration-200"
+                                className="flex w-full min-w-0 items-center gap-1.5 py-2 pr-10 pl-[var(--sidebar-inset)] text-left transition-transform duration-200"
                                 style={{
                                   transform: isRestoreConfirmOpen
                                     ? `translateX(-${SESSION_CONFIRM_SHIFT}px)`
@@ -604,7 +631,7 @@ export function SessionListPanel({
                               <Hint content="Restore chat">
                                 <button
                                   type="button"
-                                  className="absolute top-1/2 right-2 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0"
+                                  className="sidebar-overlay-action sidebar-session-restore absolute top-1/2 z-10 flex -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity duration-150 hover:bg-muted hover:text-foreground data-[hidden=true]:pointer-events-none data-[hidden=true]:opacity-0"
                                   data-hidden={isRestoreConfirmOpen}
                                   onMouseDown={(e) => e.stopPropagation()}
                                   onClick={(e) => {

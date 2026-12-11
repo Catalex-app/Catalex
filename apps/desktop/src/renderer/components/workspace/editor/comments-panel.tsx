@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { MessageSquareTextIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  isAgentComment,
   isCommentHighlight,
   type InlineEditorComment,
 } from "./inline-comments";
@@ -46,7 +47,7 @@ export function CommentAuthorFilter({
   filter: CommentFilter;
   onFilter: (filter: CommentFilter) => void;
 }) {
-  const humans = comments.filter((comment) => !comment.origin).length;
+  const humans = comments.filter((comment) => !isAgentComment(comment)).length;
   return (
     <ButtonGroup
       aria-label="Comment author"
@@ -88,7 +89,7 @@ export function CommentsSummaryButton({
   comments: InlineEditorComment[];
   onOpen: () => void;
 }) {
-  const humans = comments.filter((comment) => !comment.origin).length;
+  const humans = comments.filter((comment) => !isAgentComment(comment)).length;
   const agents = comments.length - humans;
   return (
     <Hint content={`Show comments (${humans} human, ${agents} agent)`}>
@@ -140,7 +141,7 @@ export function CommentsPanel({
   const visible = comments
     .filter(
       (comment) =>
-        filter === "all" || (filter === "agent") === !!comment.origin,
+        filter === "all" || (filter === "agent") === !!isAgentComment(comment),
     )
     .sort((a, b) => {
       const first = a.pdf?.regions[0],
@@ -190,13 +191,13 @@ export function CommentsPanel({
           <button
             type="button"
             onClick={() => onNavigate(current)}
-            aria-label={`Go to comment ${current.origin ? "A" : "H"}-${current.number ?? current.expectedNumber ?? 1}`}
+            aria-label={`Go to comment ${isAgentComment(current) ? "A" : "H"}-${current.number ?? current.expectedNumber ?? 1}`}
             className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden rounded-md @[320px]/comments:px-2 px-1 py-1 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span
               className={cn(
                 "shrink-0 rounded-full px-1.5 py-0.5 font-semibold text-[10px] text-white",
-                current.origin ? "bg-[#7352b3]" : "bg-[#d49a00]",
+                isAgentComment(current) ? "bg-[#7352b3]" : "bg-[#d49a00]",
               )}
               style={
                 current.color
@@ -204,7 +205,7 @@ export function CommentsPanel({
                   : undefined
               }
             >
-              {current.origin ? "A" : "H"}-
+              {isAgentComment(current) ? "A" : "H"}-
               {current.number ?? current.expectedNumber ?? 1}
             </span>
             <span className="min-w-0 flex-1 truncate text-foreground">

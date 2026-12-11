@@ -1,4 +1,5 @@
 import { LARGE_FILE_THRESHOLD } from "./project-files";
+import { agentProjectRoot } from "./agent-runtime-project";
 import { browserHarness, hostInvoke } from "./desktop/bridge";
 import { compileWorkspace, stopCompilation } from "./workspace-compile";
 import { getPublishedCompilation } from "./latex-compiler";
@@ -25,6 +26,8 @@ import { toast } from "sonner";
 import type {
   PanelWindowKind,
   PanelWindowSession,
+  ReviewerPanelKind,
+  ReviewerPanelSnapshot,
 } from "./panel-window-runtime";
 import { notifyPanelSessionsChanged } from "./panel-window-runtime";
 import type { WorkspaceMode } from "./ui-theme";
@@ -40,6 +43,9 @@ export function openPanelWindow(
 ) {
   const state = useDocumentStore.getState();
   if (!state.projectRoot) return;
+  const projectRoot =
+    kind === "chat" ? agentProjectRoot(state) : state.projectRoot;
+  if (!projectRoot) return;
   const requestedFileId = target.fileId ?? state.activeFileId;
   const requestedFile = state.files.find((file) => file.id === requestedFileId);
   // Only a LaTeX preview belongs to a compilation root.
@@ -54,37 +60,16 @@ export function openPanelWindow(
   if (kind === "chat") {
     const chat = useAgentChatStore.getState();
     if (
-      chat.chatProjectRoot !== state.projectRoot ||
+      chat.chatProjectRoot !== projectRoot ||
       chat.isLeavingProject ||
       !chat.tabs.some((tab) => tab.id === chatId && !tab.archived)
     )
       return;
   } else if (!state.files.some((file) => file.id === fileId)) return;
-  const sessions = (window.__catalexPanelSessions ??= new Map());
-  for (const [token, session] of sessions) {
-    if (
-      session.kind === kind &&
-      session.projectRoot === state.projectRoot &&
-      (kind === "chat"
-        ? session.chatId === chatId
-        : session.fileId === fileId) &&
-      session.window &&
-      !session.window.closed
-    ) {
-      if (window.catalex) {
-        void hostInvoke<boolean>("desktop:window:focusPanel", { token })
-          .then((focused) => {
-            if (!focused)
-              throw new Error("The panel window is no longer available.");
-          })
-          .catch(() => toast.error("Could not show the panel window."));
-      } else {
-        session.window.focus();
-      }
-      return;
-    }
-  }
-  const token = crypto.randomUUID();
+  if (
+    focusPanelWindow(kind, state.projectRoot, kind === "chat" ? chatId : fileId)
+  )
+    return;
   const chatView = chatId ? createChatPanelStore(chatId) : undefined;
   const session: PanelWindowSession = {
     kind,
@@ -114,22 +99,15 @@ export function openPanelWindow(
     window: null,
     browserHarness: import.meta.env.DEV ? browserHarness() : undefined,
   };
-  sessions.set(token, session);
-  const url = new URL(window.location.href);
-  url.search = new URLSearchParams({ "panel-window": token }).toString();
-  url.hash = "";
-  const child = window.open(
-    url.href,
-    `catalex-panel-${token}`,
-    "popup,width=960,height=720",
-  );
+  const child = launchPanelWindow(session, () => {
+    stop();
+    stopChat?.();
+    chatView?.dispose();
+  });
   if (!child) {
     chatView?.dispose();
-    sessions.delete(token);
-    toast.error("Could not open the panel window.");
     return;
   }
-  session.window = child;
   const file = state.files.find((item) => item.id === fileId);
   if (
     kind === "editor" &&
@@ -144,7 +122,8 @@ export function openPanelWindow(
   notifyPanelSessionsChanged();
   const stop = useDocumentStore.subscribe((next) => {
     if (
-      next.projectRoot !== session.projectRoot ||
+      (kind === "chat" ? agentProjectRoot(next) : next.projectRoot) !==
+        projectRoot ||
       (kind !== "chat" &&
         !next.files.some((file) => file.id === session.fileId) &&
         !next.isAgentWorkspaceReadOnly &&
@@ -169,14 +148,98 @@ export function openPanelWindow(
         }
       })
     : undefined;
-  // The dependent native window also closes automatically with its opener.
+}
+
+function focusPanelWindow(
+  kind: PanelWindowSession["kind"],
+  projectRoot: string,
+  target?: string,
+) {
+  for (const [token, session] of window.__catalexPanelSessions ?? []) {
+    if (
+      session.kind !== kind ||
+      session.projectRoot !== projectRoot ||
+      (kind === "chat" ? session.chatId : session.fileId) !== target ||
+      !session.window ||
+      session.window.closed
+    )
+      continue;
+    if (window.catalex) {
+      void hostInvoke<boolean>("desktop:window:focusPanel", { token })
+        .then((focused) => {
+          if (!focused)
+            throw new Error("The panel window is no longer available.");
+        })
+        .catch(() => toast.error("Could not show the panel window."));
+    } else {
+      session.window.focus();
+    }
+    return true;
+  }
+  return false;
+}
+
+function launchPanelWindow(session: PanelWindowSession, dispose: () => void) {
+  const sessions = (window.__catalexPanelSessions ??= new Map());
+  const token = crypto.randomUUID();
+  sessions.set(token, session);
+  const url = new URL(window.location.href);
+  url.search = new URLSearchParams({ "panel-window": token }).toString();
+  url.hash = "";
+  const child = window.open(
+    url.href,
+    `catalex-panel-${token}`,
+    "popup,width=960,height=720",
+  );
+  if (!child) {
+    sessions.delete(token);
+    toast.error("Could not open the panel window.");
+    return;
+  }
+  session.window = child;
   const interval = window.setInterval(() => {
     if (!child.closed) return;
-    stop();
-    stopChat?.();
-    chatView?.dispose();
+    clearInterval(interval);
+    dispose();
     sessions.delete(token);
     notifyPanelSessionsChanged();
-    clearInterval(interval);
   }, 1000);
+  return child;
+}
+
+export function openReviewerPanelWindow(
+  kind: ReviewerPanelKind,
+  projectRoot: string,
+  reviewId: string,
+  reviewer: NonNullable<PanelWindowSession["reviewer"]>,
+) {
+  if (focusPanelWindow(kind, projectRoot, reviewId)) return;
+  let stop: (() => void) | undefined;
+  const child = launchPanelWindow(
+    {
+      kind,
+      mode: "duet",
+      fileId: reviewId,
+      projectRoot,
+      reviewer,
+      document: useDocumentStore,
+      stores: {
+        settings: useSettingsStore,
+        claude: useClaudeSetupStore,
+        codex: useCodexSetupStore,
+        pi: usePiSetupStore,
+      },
+      pdf: getPdfBytes,
+      compilation: getPublishedCompilation,
+      compile: compileWorkspace,
+      stopCompilation,
+      window: null,
+      browserHarness: import.meta.env.DEV ? browserHarness() : undefined,
+    },
+    () => stop?.(),
+  );
+  if (child)
+    stop = reviewer.subscribe((state: ReviewerPanelSnapshot | null) => {
+      if (!state) child.close();
+    });
 }

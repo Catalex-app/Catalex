@@ -44,6 +44,9 @@ import {
 } from "./use-panel-expansion-motion";
 import "./workspace-panel.css";
 
+export const WORKSPACE_TITLE_CLASS_NAME =
+  "truncate font-semibold text-foreground text-sm";
+
 export interface WorkspacePanelExpansion {
   label: string;
   expanded: boolean;
@@ -136,7 +139,7 @@ export function WorkspacePanel({
         remembered && panel.contains(remembered) && canKeepFocus(remembered)
           ? remembered
           : (panel.querySelector<HTMLElement>(
-              '.cm-content[contenteditable="true"], [data-chat-composer-shell] [contenteditable="true"], [data-chat-composer-shell] textarea',
+              '.cm-content[contenteditable="true"]:not([inert] *), [data-chat-composer-shell] [contenteditable="true"], [data-chat-composer-shell] textarea',
             ) ??
             panel.querySelector<HTMLElement>("[data-panel-content-focus]") ??
             panel.querySelector<HTMLElement>("[data-preview-pane][tabindex]") ??
@@ -410,6 +413,7 @@ export function observePanelHeaderSize(
 /** Shared header action, using the same placement in every live panel. */
 export function WorkspacePanelExpandControl({
   actionsLabel = "Panel",
+  actionsMenuClassName,
   floatingBar = false,
   hasTrailingContent = false,
   overflowContent,
@@ -418,6 +422,7 @@ export function WorkspacePanelExpandControl({
   onActionsEscapeKeyDown,
 }: {
   actionsLabel?: string;
+  actionsMenuClassName?: string;
   floatingBar?: boolean;
   hasTrailingContent?: boolean;
   overflowContent?: ReactNode;
@@ -520,6 +525,7 @@ export function WorkspacePanelExpandControl({
             </Hint>
             <DropdownMenuContent
               align="end"
+              className={actionsMenuClassName}
               onEscapeKeyDown={onActionsEscapeKeyDown}
               onCloseAutoFocus={(event) => {
                 const action = actionAfterMenuClose.current;
@@ -591,7 +597,9 @@ export function WorkspacePanelExpandControl({
 }
 
 type WorkspacePanelHeaderProps = {
+  panelActions?: boolean;
   actionsLabel?: string;
+  actionsMenuClassName?: string;
   trailingContent?: ReactNode;
   afterFindContent?: ReactNode;
   overflowContent?: ReactNode;
@@ -634,11 +642,14 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
   const expansion = useContext(ExpansionContext);
   const [hoveringGestureArea, setHoveringGestureArea] = useState(false);
   const canUseHeaderGesture =
+    props.panelActions !== false &&
     !expansion?.disabled &&
     !!(expansion?.onExpandedChange || expansion?.onPopOut);
   const {
     as: Tag = "div",
+    panelActions = true,
     actionsLabel,
+    actionsMenuClassName,
     className,
     children,
     hasTrailingContent,
@@ -698,8 +709,7 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
       if (
         !event.defaultPrevented &&
         event.detail === 2 &&
-        (expansion?.onExpandedChange || expansion?.onPopOut) &&
-        !expansion.disabled &&
+        canUseHeaderGesture &&
         isBlankPanelHeader(event)
       )
         event.preventDefault();
@@ -713,7 +723,7 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
         event.ctrlKey ||
         event.shiftKey ||
         !expansion ||
-        expansion.disabled ||
+        !canUseHeaderGesture ||
         !isBlankPanelHeader(event)
       )
         return;
@@ -769,16 +779,19 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
             {afterFindContent}
           </>
         )}
-        <WorkspacePanelExpandControl
-          actionsLabel={actionsLabel}
-          hasTrailingContent={
-            showFindButton || showTrailingContent || !!afterFindContent
-          }
-          overflowContent={overflowContent}
-          overflowFind={!findOpen && overflowFind ? findAction : undefined}
-          onActionsOpenChange={onActionsOpenChange}
-          onActionsEscapeKeyDown={onActionsEscapeKeyDown}
-        />
+        {panelActions && (
+          <WorkspacePanelExpandControl
+            actionsLabel={actionsLabel}
+            actionsMenuClassName={actionsMenuClassName}
+            hasTrailingContent={
+              showFindButton || showTrailingContent || !!afterFindContent
+            }
+            overflowContent={overflowContent}
+            overflowFind={!findOpen && overflowFind ? findAction : undefined}
+            onActionsOpenChange={onActionsOpenChange}
+            onActionsEscapeKeyDown={onActionsEscapeKeyDown}
+          />
+        )}
       </div>
     </>
   );

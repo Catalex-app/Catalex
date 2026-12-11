@@ -74,7 +74,7 @@ pub(crate) fn resolve(root: &Path, storage: &Path, items: &[PendingResolution]) 
             let mut after = before.clone();
             after.resolved = true;
             let patch = CommentPatch { file_path, id: item.id.clone(), before: Some(before), after: Some(after) };
-            apply_patch_on(root, db, &patch, false, None, sides).map(Some)
+            apply_patch_on(root, db, &patch, false, None, sides, false).map(Some)
         });
         match result {
             Ok(Some(patch)) => patches.push(patch),

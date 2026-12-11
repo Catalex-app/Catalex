@@ -33,6 +33,21 @@
   outline: none;
 }
 
+/* The Guided status badge also draws its ring on plain :focus. */
+:root[data-input-modality="pointer"] button[data-review-stage-status]:focus {
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-ring-offset-shadow: 0 0 #0000;
+}
+
+:root:not([data-input-modality="pointer"]) button.reviewer-reference-disclosure:focus-visible {
+  outline-width: 1px;
+  outline-offset: 1px;
+
+  @media (forced-colors: none) {
+    outline-color: var(--ring);
+  }
+}
+
 @media (forced-colors: active) {
   :root :is(
     button,
@@ -51,12 +66,13 @@
 
 /* Draw focus on the full file tab or answer row. Separate controls keep
    their own keyboard outline. */
-:root :is(.editor-file-tab .editor-file-tab-activate, [data-question-option]):focus-visible {
+:root :is(.editor-file-tab .editor-file-tab-activate, [data-question-option], [data-assessment-field] :is(input, textarea)):focus-visible {
   outline: none;
 }
 
 :root:not([data-input-modality="pointer"]) :is(
   .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
+  [data-scale-track]:has(> input:focus-visible),
   [data-question-option-row]:has(> [data-question-option]:focus-visible)
 ) {
   outline: 1.5px solid currentColor;
@@ -66,6 +82,7 @@
 @media (forced-colors: active) {
   :root:not([data-input-modality="pointer"]) :is(
     .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
+    [data-scale-track]:has(> input:focus-visible),
     [data-question-option-row]:has(> [data-question-option]:focus-visible)
   ) {
     outline-color: Highlight;

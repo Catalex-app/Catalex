@@ -33,6 +33,8 @@ pub struct AgentWorkspaceSession {
     version: u32,
     session_id: String,
     project_root: String,
+    #[serde(default)]
+    project_role: project_storage::ProjectRole,
     tab_id: String,
     #[serde(default)]
     shared_session_id: Option<String>,
@@ -139,7 +141,9 @@ pub struct ReviewProjectState {
 /// Git index entries omit stat-cache data so a read-only status refresh is harmless.
 pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, String> {
     let root = Path::new(&project_root);
-    if !root.is_dir() { return Err("The source project is unavailable".into()); }
+    if !root.is_dir() {
+        return Err("The source project is unavailable".into());
+    }
     let mut hash = Sha1::new();
     let mut files = BTreeMap::new();
     visit_inventory(root, root, &mut |path, file| {
@@ -158,7 +162,9 @@ pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, 
             hash.update(format!("{:?}", repo.state()).as_bytes());
             if let Ok(head) = repo.head() {
                 hash.update(head.name_bytes());
-                if let Some(target) = head.target() { hash.update(target.as_bytes()); }
+                if let Some(target) = head.target() {
+                    hash.update(target.as_bytes());
+                }
             }
             let index = repo.index().map_err(|error| error.to_string())?;
             for entry in index.iter() {
@@ -169,12 +175,16 @@ pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, 
                 hash.update([(entry.flags >> 12 & 3) as u8]);
             }
             git_pending = repo.state() != git2::RepositoryState::Clean
-                || index.has_conflicts() || repo.path().join("index.lock").exists();
+                || index.has_conflicts()
+                || repo.path().join("index.lock").exists();
         }
         Err(error) if error.code() == git2::ErrorCode::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    Ok(ReviewProjectState { revision: format!("{:x}", hash.finalize()), git_pending })
+    Ok(ReviewProjectState {
+        revision: format!("{:x}", hash.finalize()),
+        git_pending,
+    })
 }
 
 fn check_review_project(project_root: &str, expected: &str) -> Result<(), String> {
@@ -232,11 +242,11 @@ pub fn preview_agent_workspace(
     session_id: String,
     decisions: Option<Vec<AgentWorkspaceDecision>>,
 ) -> Result<AgentWorkspacePreview, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&session_dir, &project_root, &storage)?;
     // Never while the agent is writing its draft. The review still opens if
@@ -261,7 +271,8 @@ fn preview_workspace(
     let project_revision = review_project_state(session.project_root.clone())?.revision;
     let records = reconcile_records(session_dir)?;
     let source_root = Path::new(&session.project_root);
-    let source_snapshot = git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
+    let source_snapshot =
+        git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
     let revision = source_revision(source_root, &records)?;
     let mut changes = Vec::new();
     let mut conflicts = Vec::new();
@@ -418,10 +429,10 @@ pub fn prepare_agent_workspace(
     mode: String,
     dirty_buffers: Vec<DirtyBuffer>,
 ) -> Result<AgentWorkspaceSession, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     crate::history::history_init_at(&project_root, &storage)?;
     let _history = crate::history::lock_history_operations();
     crate::history::history_snapshot_unlocked_at(
@@ -431,6 +442,7 @@ pub fn prepare_agent_workspace(
     )?;
     prepare_workspace_in_root(
         &storage.agent_workspaces_dir,
+        app.agent_project_role(),
         &project_root,
         &tab_id,
         shared_session_id,
@@ -447,11 +459,11 @@ pub fn resume_agent_workspace(
     tab_id: String,
     shared_session_id: Option<String>,
 ) -> Result<AgentWorkspaceSession, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     load_project_session(&dir, &project_root, &storage)?;
     resume_workspace(&dir, &project_root, &tab_id, shared_session_id.as_deref())
@@ -499,11 +511,11 @@ pub fn set_agent_workspace_backup(
     session_id: String,
     backup: bool,
 ) -> Result<(), String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&dir, &project_root, &storage)?;
     if !matches!(session.status.as_str(), "active" | "resume-backup") {
@@ -519,11 +531,11 @@ pub fn inspect_paused_workspace(
     session_id: String,
     dirty_buffers: Vec<DirtyBuffer>,
 ) -> Result<PausedWorkspaceInspection, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let session = load_project_session(&dir, &project_root, &storage)?;
     // The baseline includes editor buffers supplied when this run started.
@@ -575,9 +587,9 @@ pub fn agent_workspace_source_changed(
     project_root: String,
     session_id: String,
 ) -> Result<bool, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let session = load_project_session(&dir, &project_root, &storage)?;
     let before = git_storage::snapshot(&dir, &session.source_commit)?;
@@ -596,9 +608,9 @@ pub fn reconcile_agent_workspace(
     session_id: String,
     outcome: String,
 ) -> Result<AgentWorkspaceReconciliation, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&session_dir, &project_root, &storage)?;
     git_storage::checkpoint(&session_dir)?;
@@ -689,16 +701,15 @@ pub fn apply_agent_workspace(
     expected_source_revision: Option<String>,
     expected_project_revision: Option<String>,
 ) -> Result<AgentWorkspaceApplyResult, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let _history = crate::history::lock_history_operations();
     if let Some(expected) = &expected_project_revision {
         check_review_project(&project_root, expected)?;
     }
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
-    let comment_storage = storage.data_dir.join("comments");
     // Finish an interrupted settlement before checking its history marker.
     let previous = load_session(&session_dir)?;
     ensure_session_project(&previous, &project_root)?;
@@ -708,21 +719,33 @@ pub fn apply_agent_workspace(
     }
     let before_warning = if decisions.iter().any(|decision| decision.accept) {
         crate::history::history_snapshot_unlocked_at(
-            &project_root, &storage, "[agent] Before applying reviewed changes".into(),
-        ).err().map(|error| format!("Before-review checkpoint could not be saved: {error}"))
-    } else { None };
-    let mut result = apply_workspace_with_comments(
-        Some(&comment_storage),
+            &project_root,
+            &storage,
+            "[agent] Before applying reviewed changes".into(),
+        )
+        .err()
+        .map(|error| format!("Before-review checkpoint could not be saved: {error}"))
+    } else {
+        None
+    };
+    // Round proposals only edit stage files, which have no comments to remap.
+    let comment_storage = storage.shared_comments_dir.is_none().then(|| storage.comment_dir());
+    let mut result = apply_workspace_with_role(
+        comment_storage.as_deref(),
         &session_dir,
         &project_root,
         decisions,
         expected_source_revision,
+        app.agent_project_role(),
     )?;
     if !result.comment_patches.is_empty() {
         // Receipts precede the source handoff and use the ordinary notification
         // path. Background refresh latency cannot leave old ranges on new text.
         let patches = std::mem::take(&mut result.comment_patches);
-        let _ = app.emit("catalex-comments-changed", serde_json::json!({"projectRoot": project_root, "patches": patches}));
+        let _ = app.emit(
+            "catalex-comments-changed",
+            serde_json::json!({"projectRoot": project_root, "patches": patches}),
+        );
     }
     if let Some(warning) = before_warning {
         result.comment_warning = Some(match result.comment_warning {
@@ -757,7 +780,9 @@ fn load_project_session(
     ensure_session_project(&session, project_root)?;
     if session_dir.join("history-pending").exists() {
         if let Err(error) = record_applied_history(project_root, storage, session_dir, true) {
-            session.warnings.push(format!("History checkpoint pending: {error}"));
+            session
+                .warnings
+                .push(format!("History checkpoint pending: {error}"));
         }
     }
     Ok(session)
@@ -774,7 +799,12 @@ fn record_applied_history(
     crate::history::history_snapshot_unlocked_at(
         project_root,
         storage,
-        if recovered { "[agent] Recovered checkpoint" } else { "[agent] Applied reviewed changes" }.into(),
+        if recovered {
+            "[agent] Recovered checkpoint"
+        } else {
+            "[agent] Applied reviewed changes"
+        }
+        .into(),
     )?;
     if session_dir.join("history-pending").exists() {
         fs::remove_file(session_dir.join("history-pending")).map_err(|e| e.to_string())?;
@@ -826,12 +856,22 @@ fn decided_files_match_draft(
     Ok(true)
 }
 
+#[cfg(test)]
 fn apply_workspace_with_comments(
+    comment_storage: Option<&Path>, session_dir: &Path, project_root: &str,
+    decisions: Vec<AgentWorkspaceDecision>, expected_source_revision: Option<String>,
+) -> Result<AgentWorkspaceApplyResult, String> {
+    apply_workspace_with_role(comment_storage, session_dir, project_root, decisions,
+        expected_source_revision, project_storage::ProjectRole::Author)
+}
+
+fn apply_workspace_with_role(
     comment_storage: Option<&Path>,
     session_dir: &Path,
     project_root: &str,
     decisions: Vec<AgentWorkspaceDecision>,
     expected_source_revision: Option<String>,
+    role: project_storage::ProjectRole,
 ) -> Result<AgentWorkspaceApplyResult, String> {
     let mut session = load_session(&session_dir)?;
     ensure_session_project(&session, &project_root)?;
@@ -848,6 +888,18 @@ fn apply_workspace_with_comments(
         records = reconcile_records(&session_dir)?;
     }
 
+    if role == project_storage::ProjectRole::Reviewer {
+        for record in records.iter().filter(|record| {
+            decisions_by_id.get(&record.id).is_some_and(|decision| decision.accept)
+        }) {
+            for path in record.old_path.iter().chain(&record.new_path) {
+                if !crate::reviewer_workflow::is_stage_file(path) {
+                    return Err(format!("Only review stage files can be accepted: {path}"));
+                }
+            }
+        }
+    }
+
     let mut pending = open_pending_resolutions(session_dir, &records, &decisions_by_id);
     // Changes whose accepted text is not the whole proposal: an edit was
     // reverted or rewritten in the review editor before the file was accepted.
@@ -859,7 +911,8 @@ fn apply_workspace_with_comments(
         })
     };
     let source_root = PathBuf::from(&session.project_root);
-    let source_snapshot = git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
+    let source_snapshot =
+        git_storage::snapshot_records(session_dir, &session.source_commit, &records)?;
     let revision = source_revision(&source_root, &records)?;
     if expected_source_revision
         .as_ref()
@@ -900,7 +953,10 @@ fn apply_workspace_with_comments(
                 || !decision.resolved_conflict
                 || decision.delete_file
                 || decision.content.is_none()
-                || !record.candidate.as_ref().is_some_and(|file| text_content(&file.bytes).is_some()))
+                || !record
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|file| text_content(&file.bytes).is_some()))
         {
             return Err("Partial review requires an explicit reviewed text result".into());
         }
@@ -930,7 +986,10 @@ fn apply_workspace_with_comments(
             }
             // Inline text approval does not approve a pending filename change.
             let path = if decision.partial && record.kind == ChangeKind::Renamed {
-                record.old_path.clone().ok_or("A rename needs its original path")?
+                record
+                    .old_path
+                    .clone()
+                    .ok_or("A rename needs its original path")?
             } else {
                 display_path(record)
             };
@@ -1054,8 +1113,21 @@ fn apply_workspace_with_comments(
             })
         })
         .collect();
-    let comment_paths: BTreeSet<_> = operations.iter().flat_map(|operation| operation.remove_paths.iter().chain(operation.write_path.iter()).cloned()).collect();
-    let before_comments = comment_storage.filter(|_| !comment_paths.is_empty()).and_then(|storage| crate::comments::stored_document_comments(storage, &comment_paths).ok());
+    let comment_paths: BTreeSet<_> = operations
+        .iter()
+        .flat_map(|operation| {
+            operation
+                .remove_paths
+                .iter()
+                .chain(operation.write_path.iter())
+                .cloned()
+        })
+        .collect();
+    let before_comments = comment_storage
+        .filter(|_| !comment_paths.is_empty())
+        .and_then(|storage| {
+            crate::comments::stored_document_comments(storage, &comment_paths).ok()
+        });
     git_storage::prepare_settlement(
         session_dir,
         &session,
@@ -1104,9 +1176,9 @@ pub fn discard_agent_workspace(
     project_root: String,
     session_id: String,
 ) -> Result<(), String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     if !session_dir.exists() {
         project_storage::cleanup_missing_draft_storage(&app, &storage);
@@ -1134,7 +1206,7 @@ pub(crate) fn validate_comment_scope(
     draft_root: &str,
     tab_id: &str,
 ) -> Result<(), String> {
-    let storage = project_storage::resolve_project_storage(app, project_root)?;
+    let storage = project_storage::resolve_agent_storage(app, project_root)?;
     validate_comment_scope_in_root(
         &storage.agent_workspaces_dir,
         project_root,
@@ -1194,9 +1266,9 @@ pub fn list_agent_workspaces(
     app: ServiceContext,
     project_root: String,
 ) -> Result<Vec<AgentWorkspaceSession>, String> {
-    let _comments = app.comments.lock_project_blocking(&project_root)?;
+    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_project_storage(&app, &project_root)?;
+    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     if !storage.agent_workspaces_dir.exists() {
         project_storage::cleanup_missing_draft_storage(&app, &storage);
         return Ok(Vec::new());
@@ -1249,7 +1321,9 @@ pub fn list_agent_workspaces(
         ensure_session_project(&known, &project_root)?;
         if known.version == 1 {
             if entry.path().join("history-pending").exists() {
-                if let Err(error) = record_applied_history(&project_root, &storage, &entry.path(), true) {
+                if let Err(error) =
+                    record_applied_history(&project_root, &storage, &entry.path(), true)
+                {
                     known
                         .warnings
                         .push(format!("Old draft checkpoint pending: {error}"));
@@ -1275,8 +1349,11 @@ pub fn list_agent_workspaces(
         })?;
         ensure_session_project(&session, &project_root)?;
         if entry.path().join("history-pending").exists() {
-            if let Err(error) = record_applied_history(&project_root, &storage, &entry.path(), true) {
-                session.warnings.push(format!("History checkpoint pending: {error}"));
+            if let Err(error) = record_applied_history(&project_root, &storage, &entry.path(), true)
+            {
+                session
+                    .warnings
+                    .push(format!("History checkpoint pending: {error}"));
                 // Preserve the recovery marker and Git refs, but do not make
                 // a completed review active again or block other chats loading.
                 sessions.push(session);
@@ -1300,6 +1377,7 @@ pub fn list_agent_workspaces(
 
 fn prepare_workspace_in_root(
     workspaces_root: &Path,
+    project_role: project_storage::ProjectRole,
     project_root: &str,
     tab_id: &str,
     shared_session_id: Option<String>,
@@ -1335,8 +1413,12 @@ fn prepare_workspace_in_root(
         let mut baseline = source.clone();
         for dirty in &dirty_buffers {
             let relative = safe_relative_path(&dirty.relative_path)?;
-            let disk = source.get(&relative.to_string_lossy().replace('\\', "/")).and_then(|entry| std::str::from_utf8(&entry.bytes).ok()).unwrap_or("");
-            let bytes = catalex_document_core::encode_document_text(&dirty.content, disk).into_bytes();
+            let disk = source
+                .get(&relative.to_string_lossy().replace('\\', "/"))
+                .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+                .unwrap_or("");
+            let bytes =
+                catalex_document_core::encode_document_text(&dirty.content, disk).into_bytes();
             baseline.insert(
                 relative.to_string_lossy().replace('\\', "/"),
                 FileEntry {
@@ -1361,6 +1443,7 @@ fn prepare_workspace_in_root(
             } else {
                 canonical_project.to_string_lossy().to_string()
             },
+            project_role,
             tab_id: tab_id.to_string(),
             shared_session_id,
             mode: mode.to_string(),
@@ -1475,7 +1558,10 @@ fn read_session_manifest(session_dir: &Path) -> Result<AgentWorkspaceSession, St
 fn load_session(session_dir: &Path) -> Result<AgentWorkspaceSession, String> {
     let mut session = read_session_manifest(session_dir)?;
     if session.version == 1 {
-        return Err("retired_agent_workspace: old copied-folder draft was cancelled; start a new request".into());
+        return Err(
+            "retired_agent_workspace: old copied-folder draft was cancelled; start a new request"
+                .into(),
+        );
     }
     if session.version != WORKSPACE_SCHEMA_VERSION {
         return Err(format!(
@@ -1611,6 +1697,48 @@ fn reconcile_records(session_dir: &Path) -> Result<Vec<ChangeRecord>, String> {
     git_storage::changes(session_dir)
 }
 
+pub(crate) fn waiting_review_stages(round: &Path) -> Result<BTreeSet<String>, String> {
+    let _history = crate::history::lock_history_operations();
+    let entries = match fs::read_dir(round.join("agent-workspaces")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let project_root = project_storage::reviewer_agent_project_path(round)
+        .canonicalize().map_err(|error| error.to_string())?;
+    let mut stages = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(session) = read_session_manifest(&dir) else { continue };
+        if session.version != WORKSPACE_SCHEMA_VERSION
+            || session.project_role != project_storage::ProjectRole::Reviewer
+            || Path::new(&session.project_root) != project_root
+            || !matches!(session.status.as_str(), "review" | "failed" | "cancelled" | "conflict")
+        {
+            continue;
+        }
+        let changes = match git_storage::checkpointed_review_stage_changes(&dir, &session) {
+            Ok(changes) => changes,
+            Err(error) => {
+                eprintln!("[reviewer trace] Could not read pending draft: {error}");
+                continue;
+            }
+        };
+        for change in changes {
+            let text = change.baseline.iter().chain(&change.candidate)
+                .all(|entry| text_content(&entry.bytes).is_some());
+            if text {
+                stages.extend(change.old_path.into_iter().chain(change.new_path));
+            }
+        }
+    }
+    Ok(stages)
+}
+
 fn make_record(
     kind: ChangeKind,
     old_path: Option<String>,
@@ -1740,7 +1868,12 @@ fn serialize_change_with_snapshot(
 // A reviewed result comes from LF editor text. Preserve the candidate's physical
 // line endings while retaining byte-exact native revision/conflict checks.
 fn encode_review_content(record: &ChangeRecord, content: &str) -> Vec<u8> {
-    let disk = record.candidate.as_ref().or(record.baseline.as_ref()).and_then(|entry| std::str::from_utf8(&entry.bytes).ok()).unwrap_or("");
+    let disk = record
+        .candidate
+        .as_ref()
+        .or(record.baseline.as_ref())
+        .and_then(|entry| std::str::from_utf8(&entry.bytes).ok())
+        .unwrap_or("");
     catalex_document_core::encode_document_text(content, disk).into_bytes()
 }
 
@@ -1956,7 +2089,74 @@ fn hex_digest(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use tempfile::TempDir;
+
+    #[test]
+    fn reviewer_round_acceptance_preserves_shared_comments_and_history() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let pdf = b"%PDF-1.7\nfixture";
+        let summary = "First line\nKeep this line.\n";
+        fs::write(source.join("paper.pdf"), pdf).unwrap();
+        fs::write(source.join("summary.md"), summary).unwrap();
+        let base = crate::host::ServiceState::with_storage(
+            temp.path().join("data"), temp.path().join("cache"), temp.path().join("resources"),
+        );
+        let source_root = source.to_str().unwrap().to_owned();
+        let opened = crate::reviewer_project::open_reviewer_project(base.clone(), source_root.clone()).unwrap();
+        crate::reviewer_project::set_review_files(base.clone(), source_root.clone(), opened.id, 0, vec!["paper.pdf".into()]).unwrap();
+        let context = crate::reviewer_project::reviewer_context(base.clone(), source_root.clone()).unwrap();
+        let app = context.bind(&base, false);
+        let root = context.agent_project_root.to_str().unwrap().to_owned();
+        let round = context.agent_project_root.parent().unwrap();
+        fs::write(context.agent_project_root.join("summary.md"), summary).unwrap();
+        let storage = project_storage::project_comment_storage(&app, &source_root).unwrap();
+        let anchor_revision = hex_digest(summary.as_bytes());
+        crate::comments::test_write(storage.join("human.json"), serde_json::json!({
+            "version":1, "counter":2,
+            "files":{
+                "summary.md":[{"id":"H-1","from":11,"to":25,"line":2,"text":"Source note","resolved":false,
+                    "anchorRevision":anchor_revision}],
+                "paper.pdf":[{"id":"H-2","from":0,"to":0,"line":1,"text":"PDF note","resolved":false,
+                    "pdf":{"fingerprint":hex_digest(pdf),"text":"fixture","regions":[{"page":1,"x":15,"y":20,"width":45,"height":10}]}}]
+            },
+            "sources":{(anchor_revision.clone()):summary}
+        }).to_string()).unwrap();
+        crate::comments::refresh_revisions(&context.project_root, &storage, &["summary.md".into(), "paper.pdf".into()]).unwrap();
+        let paths = BTreeSet::from(["summary.md".into(), "paper.pdf".into()]);
+        let before = crate::comments::stored_document_comments(&storage, &paths).unwrap();
+        let session = prepare_agent_workspace(app.clone(), root.clone(), "tab".into(), None, "ask".into(), vec![]).unwrap();
+        fs::write(Path::new(&session.candidate_root).join("summary.md"), format!("Opening.\n{summary}")).unwrap();
+        fs::write(Path::new(&session.candidate_root).join("outside.md"), "Outside the review.").unwrap();
+        assert!(waiting_review_stages(round).unwrap().is_empty());
+        let draft = reconcile_agent_workspace(app.clone(), root.clone(), session.session_id.clone(), "success".into()).unwrap();
+        assert_eq!(waiting_review_stages(round).unwrap(), BTreeSet::from(["summary.md".into()]));
+        let trace = crate::reviewer_workflow::load(&app).unwrap().render_trace(round).unwrap();
+        assert!(trace.contains("### Suggest wording · pending\n\nNo decision recorded."));
+        let decisions = draft.changes.into_iter().map(|change| AgentWorkspaceDecision {
+            change_id: change.id,
+            accept: change.file_path == "summary.md",
+            ..Default::default()
+        }).collect();
+        let applied = apply_agent_workspace(app.clone(), root, session.session_id, decisions, None, None).unwrap();
+        assert!(applied.applied);
+        assert!(waiting_review_stages(round).unwrap().is_empty());
+        assert!(!round.join("comments").exists());
+        let comments = crate::comments::stored_document_comments(&storage, &paths).unwrap();
+        assert_eq!(comments, before);
+        assert_eq!(comments["summary.md"][0].text, "Source note");
+        assert_eq!(comments["paper.pdf"][0].text, "PDF note");
+        let repo = git2::Repository::open(round.join("history.git")).unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        let entry = tree.get_path(Path::new(".catalex/comments.json")).unwrap();
+        let snapshot = repo.find_blob(entry.id()).unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(snapshot.content()).unwrap();
+        let human: serde_json::Value = serde_json::from_str(metadata["human"].as_str().unwrap()).unwrap();
+        assert_eq!(human["files"]["summary.md"][0]["text"], "Source note");
+        assert_eq!(human["files"]["paper.pdf"][0]["text"], "PDF note");
+    }
 
     #[test]
     fn review_project_state_tracks_all_sources_but_ignores_generated_outputs() {
@@ -1966,13 +2166,24 @@ mod tests {
         fs::write(project.path().join("pending.tex"), "pending text\n").unwrap();
         let before = review_project_state(root.into()).unwrap();
         fs::write(project.path().join("pending.aux"), "compiler output").unwrap();
-        assert_eq!(before.revision, review_project_state(root.into()).unwrap().revision);
+        assert_eq!(
+            before.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
         fs::write(project.path().join("accepted.tex"), "external text\n").unwrap();
-        assert!(check_review_project(root, &before.revision).unwrap_err().starts_with("project_changed:"));
+        assert!(check_review_project(root, &before.revision)
+            .unwrap_err()
+            .starts_with("project_changed:"));
         let edited = review_project_state(root.into()).unwrap();
         fs::remove_file(project.path().join("accepted.tex")).unwrap();
-        assert_ne!(edited.revision, review_project_state(root.into()).unwrap().revision);
-        assert_eq!(fs::read_to_string(project.path().join("pending.tex")).unwrap(), "pending text\n");
+        assert_ne!(
+            edited.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
+        assert_eq!(
+            fs::read_to_string(project.path().join("pending.tex")).unwrap(),
+            "pending text\n"
+        );
     }
 
     #[test]
@@ -1980,10 +2191,24 @@ mod tests {
         let project = TempDir::new().unwrap();
         let root = project.path().to_str().unwrap();
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git").current_dir(project.path())
-                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
-                .args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let output = std::process::Command::new("git")
+                .current_dir(project.path())
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         git(&["init", "--initial-branch=main"]);
         fs::write(project.path().join("main.tex"), "source\n").unwrap();
@@ -1991,7 +2216,10 @@ mod tests {
         git(&["commit", "-m", "Initial"]);
         let before = review_project_state(root.into()).unwrap();
         git(&["status", "--porcelain"]);
-        assert_eq!(before.revision, review_project_state(root.into()).unwrap().revision);
+        assert_eq!(
+            before.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
         git(&["checkout", "-b", "other"]);
         let switched = review_project_state(root.into()).unwrap();
         assert_ne!(before.revision, switched.revision);
@@ -1999,9 +2227,16 @@ mod tests {
         let committed = review_project_state(root.into()).unwrap();
         assert_ne!(switched.revision, committed.revision);
         git(&["update-index", "--chmod=+x", "main.tex"]);
-        assert_ne!(committed.revision, review_project_state(root.into()).unwrap().revision);
+        assert_ne!(
+            committed.revision,
+            review_project_state(root.into()).unwrap().revision
+        );
         let repo = git2::Repository::open(project.path()).unwrap();
-        fs::write(repo.path().join("MERGE_HEAD"), repo.head().unwrap().target().unwrap().to_string()).unwrap();
+        fs::write(
+            repo.path().join("MERGE_HEAD"),
+            repo.head().unwrap().target().unwrap().to_string(),
+        )
+        .unwrap();
         let merging = review_project_state(root.into()).unwrap();
         assert!(merging.git_pending);
         // Even without unresolved index entries, an unfinished merge blocks acceptance.
@@ -2112,6 +2347,7 @@ mod tests {
     ) -> AgentWorkspaceSession {
         prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             &project.path().to_string_lossy(),
             "tab-1",
             Some("shared-session-1".to_string()),
@@ -2368,7 +2604,12 @@ mod tests {
         .unwrap();
         assert!(result.applied);
         assert_eq!(result.comment_patches.len(), 2);
-        assert!(result.comment_patches.iter().all(|patch| patch.file_path == "main.tex" && patch.before.is_some() && patch.after.is_some()));
+        assert!(result
+            .comment_patches
+            .iter()
+            .all(|patch| patch.file_path == "main.tex"
+                && patch.before.is_some()
+                && patch.after.is_some()));
         assert!(result.comment_warning.is_none());
         assert_eq!(
             fs::read_to_string(project.path().join("main.tex")).unwrap(),
@@ -2532,8 +2773,10 @@ mod tests {
         assert!(result.applied);
         assert_eq!(result.path_changes.len(), 1);
         assert!(result.comment_warning.is_none());
-        let saved: serde_json::Value =
-            serde_json::from_slice(&crate::comments::test_read(comments.path().join("human.json")).unwrap()).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(
+            &crate::comments::test_read(comments.path().join("human.json")).unwrap(),
+        )
+        .unwrap();
         assert!(saved["files"]["old.md"].is_null());
         assert_eq!(saved["files"]["new.md"][0]["id"], "H-1");
         assert_eq!(saved["files"]["new.md"][0]["resolved"], true);
@@ -2972,6 +3215,7 @@ mod tests {
         let workspaces = TempDir::new().unwrap();
         let result = prepare_workspace_in_root(
             workspaces.path(),
+            project_storage::ProjectRole::Author,
             &project.path().to_string_lossy(),
             "tab-1",
             None,

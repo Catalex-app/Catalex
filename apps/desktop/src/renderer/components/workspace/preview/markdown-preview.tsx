@@ -19,6 +19,10 @@ export { sourcePositionAtPreviewCenter } from "../reading-position";
 import { useAppAction } from "@/hooks/use-app-actions";
 import { documentBarFindControlWidth } from "../document-navigation-styles";
 import {
+  MarkdownViewSwitch,
+  type MarkdownView,
+} from "../editor/markdown-view-switch";
+import {
   observePanelHeaderSize,
   panelControlSeparatorClassName,
   WorkspacePanelHeader,
@@ -100,6 +104,7 @@ import {
   type InstalledMarkdownTheme,
   isBuiltInMarkdownTheme,
   listMarkdownThemes,
+  MARKDOWN_READING_WIDTH,
   pathFromExternalMarkdownThemeId,
   readMarkdownTheme,
   resolveMarkdownThemeDirectory,
@@ -545,8 +550,11 @@ function sourceRangeFromNode(
 }
 
 export function MarkdownPreview({
+  content,
   editorVisible = false,
   sourceEditor = null,
+  commentScope,
+  markdownView,
   layoutAnimating = false,
   syncNavigationRequest = null,
   onSyncNavigationHandled,
@@ -556,8 +564,11 @@ export function MarkdownPreview({
   scrollSyncTarget = null,
   onScrollSyncToEditor,
 }: {
+  content?: string;
   editorVisible?: boolean;
   sourceEditor?: MarkdownSourceEditor | null;
+  commentScope?: string | null;
+  markdownView?: MarkdownView;
   layoutAnimating?: boolean;
   syncNavigationRequest?: {
     id: number;
@@ -573,6 +584,7 @@ export function MarkdownPreview({
   const searchScope = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
+  const viewSwitchRef = useRef<HTMLDivElement>(null);
   const labelFitProbeRef = useRef<HTMLDivElement>(null);
   const [showModeLabels, setShowModeLabels] = useState(false);
   const linkRequestRef = useRef(0);
@@ -603,7 +615,11 @@ export function MarkdownPreview({
   const ignorePreviewScrollUntilRef = useRef(0);
   const lastPreviewScrollPositionRef = useRef<number | null>(null);
   const lastPreviewScrollTopRef = useRef(0);
-  const activeFileId = useDocumentStore((state) => state.activeFileId);
+  const standalone = content !== undefined;
+  const hasMarkdownView = !!markdownView;
+  const activeFileId = useDocumentStore((state) =>
+    standalone ? null : state.activeFileId,
+  );
   const projectRoot = useDocumentStore((state) => state.projectRoot);
   const measuredCommentWidth = useRef({ activeFileId, projectRoot, width: 0 });
   const preferEditable = useSettingsStore(
@@ -796,7 +812,10 @@ export function MarkdownPreview({
   );
   const activeFile = files.find((file) => file.id === activeFileId);
   const markdownSource =
-    activeFile && isMarkdownFile(activeFile) ? (activeFile.content ?? "") : "";
+    content ??
+    (activeFile && isMarkdownFile(activeFile)
+      ? (activeFile.content ?? "")
+      : "");
   const search = usePreviewSearch(searchScope, activeFileId, {
     frameDocument,
     available: !editorVisible && !editable,
@@ -1014,7 +1033,7 @@ export function MarkdownPreview({
       style.id = "catalex-markdown-preview-style";
       loadedFrameDocument.head.appendChild(style);
     }
-    style.textContent = `${markdownPreviewThemeCss}\n${katexThemeCss}\n${customThemeCss}`;
+    style.textContent = `:root { --markdown-reading-width: ${MARKDOWN_READING_WIDTH}; }\n${markdownPreviewThemeCss}\n${katexThemeCss}\n${customThemeCss}`;
 
     const frameWindow = loadedFrameDocument.defaultView;
     let themeFrame = 0;
@@ -1467,7 +1486,8 @@ export function MarkdownPreview({
 
   // Keep rendered nodes stable while search state changes to preserve DOM ranges.
   const renderedMarkdown = useMemo(() => {
-    if (!activeFile || !isMarkdownFile(activeFile)) return null;
+    if (!standalone && (!activeFile || !isMarkdownFile(activeFile)))
+      return null;
     let offsets: number[] | undefined;
     const sourcePositionProps = (node: unknown) => {
       if (!offsets) {
@@ -1530,9 +1550,11 @@ export function MarkdownPreview({
             return <hr {...props} {...sourcePositionProps(node)} />;
           },
           a({ node: _node, href, children, ...props }) {
-            const resolved = href?.startsWith("#")
-              ? { file: activeFile, suffix: href }
-              : resolveMarkdownProjectFile(href, activeFile, files);
+            const resolved = !activeFile
+              ? null
+              : href?.startsWith("#")
+                ? { file: activeFile, suffix: href }
+                : resolveMarkdownProjectFile(href, activeFile, files);
             if (resolved) {
               return (
                 <a
@@ -1569,12 +1591,13 @@ export function MarkdownPreview({
           },
         }}
       >
-        {activeFile.content ?? ""}
+        {markdownSource}
       </ReactMarkdown>
     );
   }, [
     activeFile,
     files,
+    standalone,
     markdownSource,
     followProjectLink,
     openFileInBackground,
@@ -1682,6 +1705,7 @@ export function MarkdownPreview({
     id: "export-pdf",
     label: "Export PDF",
     enabled:
+      !standalone &&
       !!loadedFrameDocument &&
       !!renderedMarkdown &&
       !isExportingPdf &&
@@ -1769,6 +1793,7 @@ export function MarkdownPreview({
     const header = headerRef.current;
     const probe = labelFitProbeRef.current;
     if (!header || !probe) return;
+    const viewSwitch = viewSwitchRef.current;
     const gestureSpace = header.querySelector<HTMLElement>(
       "[data-panel-header-space]",
     );
@@ -1776,7 +1801,7 @@ export function MarkdownPreview({
       ".workspace-panel-control-motion",
     );
     const measure = () => {
-      const { paddingLeft, paddingRight } = getComputedStyle(header);
+      const { columnGap, paddingLeft, paddingRight } = getComputedStyle(header);
       const summary = commentToolbar?.querySelector<HTMLElement>(
         "[data-markdown-comments-summary]",
       );
@@ -1798,6 +1823,7 @@ export function MarkdownPreview({
         : documentBarFindControlWidth + commentWidth;
       const required =
         probe.offsetWidth +
+        (viewSwitch ? viewSwitch.offsetWidth + 4 * parseFloat(columnGap) : 0) +
         previewOnlyControlsWidth +
         (gestureSpace?.offsetWidth ?? 0) +
         (panelActions?.offsetWidth ?? 0) +
@@ -1816,6 +1842,7 @@ export function MarkdownPreview({
       },
       header,
       probe,
+      ...(viewSwitch ? [viewSwitch] : []),
     );
     return () => {
       disconnect();
@@ -1825,11 +1852,12 @@ export function MarkdownPreview({
     activeFileId,
     commentToolbar,
     editorVisible,
+    hasMarkdownView,
     loadedFrameDocument,
     projectRoot,
   ]);
 
-  if (!activeFile || !isMarkdownFile(activeFile)) {
+  if (!standalone && (!activeFile || !isMarkdownFile(activeFile))) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
         Select a Markdown file to preview.
@@ -1880,8 +1908,14 @@ export function MarkdownPreview({
             ))}
           </ButtonGroup>
         }
+        className={
+          standalone ? "hidden" : markdownView ? "@container gap-2" : undefined
+        }
         data-testid="markdown-preview-toolbar"
       >
+        {markdownView && (
+          <MarkdownViewSwitch ref={viewSwitchRef} view={markdownView} />
+        )}
         <div className={previewLeftControlsClassName}>
           <DropdownMenu
             modal={false}
@@ -2165,7 +2199,9 @@ export function MarkdownPreview({
         <iframe
           ref={frameRef}
           data-panel-content-focus=""
-          title={`${activeFile.name} preview`}
+          title={
+            activeFile ? `${activeFile.name} preview` : "Review point preview"
+          }
           className="min-h-0 flex-1 border-0 bg-white dark:bg-[#0d1117]"
           sandbox="allow-popups allow-same-origin"
           srcDoc={PREVIEW_FRAME_SOURCE}
@@ -2209,9 +2245,10 @@ export function MarkdownPreview({
             </Hint>
           </div>
         )}
-        {frameDocument && (
+        {frameDocument && activeFile && (
           <MarkdownComments
             key={activeFile.id}
+            commentScope={commentScope}
             editorVisible={editorVisible}
             layoutAnimating={layoutAnimating}
             frameDocument={frameDocument}

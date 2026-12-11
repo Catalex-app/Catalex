@@ -221,6 +221,42 @@ fn checked_worktree_path(root: &Path, relative: &str) -> Result<PathBuf, String>
     Ok(path)
 }
 
+pub fn git_panel_conflict_file_bytes(
+    project_root: String,
+    file_path: String,
+    choice: String,
+    expected_version: String,
+) -> Result<String, String> {
+    let repo = repo(&project_root)?;
+    let workdir = repo
+        .workdir()
+        .ok_or("This repository has no working directory")?;
+    checked_worktree_path(workdir, &file_path)?;
+    let index = repo.index().map_err(|e| e.to_string())?;
+    let conflict = index
+        .conflict_get(Path::new(&file_path))
+        .map_err(|_| "This file is no longer conflicted. Refresh the conflict list.")?;
+    if version(&repo, &conflict) != expected_version {
+        return Err(
+            "The conflict changed. Refresh the conflict list to preview this version.".into(),
+        );
+    }
+    let entry = match choice.as_str() {
+        "ancestor" => conflict.ancestor,
+        "current" => conflict.our,
+        "incoming" => conflict.their,
+        _ => return Err("Choose a conflict version".into()),
+    }
+    .ok_or("This conflict version has no file")?;
+    if entry_path(&entry)? != file_path || !matches!(entry.mode, 0o100644 | 0o100755) {
+        return Err("This conflict version cannot be previewed".into());
+    }
+    let blob = repo
+        .find_blob(entry.id)
+        .map_err(|e| format!("Could not read {file_path}: {e}"))?;
+    Ok(STANDARD.encode(blob.content()))
+}
+
 pub fn git_panel_resolve_conflict_side(
     project_root: String,
     file_path: String,
@@ -453,6 +489,46 @@ mod tests {
             choice.into(),
             file.version,
         )
+    }
+
+    #[test]
+    fn conflict_file_bytes_read_each_stage_and_reject_stale_versions() {
+        let dir = fixture(Some(b"ours\0"), Some(b"them\0"), false);
+        let root = dir.path().to_string_lossy();
+        let file = overview(&dir).files.remove(0);
+        let read = |path: &str, choice: &str, version: &str| {
+            git_panel_conflict_file_bytes(
+                root.to_string(),
+                path.into(),
+                choice.into(),
+                version.into(),
+            )
+        };
+        fs::write(dir.path().join(&file.path), b"worktree edit").unwrap();
+        for (choice, expected) in [
+            ("ancestor", b"base\0"),
+            ("current", b"ours\0"),
+            ("incoming", b"them\0"),
+        ] {
+            let encoded = read(&file.path, choice, &file.version).unwrap();
+            assert_eq!(STANDARD.decode(encoded).unwrap(), expected);
+        }
+        assert_eq!(
+            read("../figure.bin", "current", &file.version).unwrap_err(),
+            "Invalid conflict path"
+        );
+        let repository = repo(&root).unwrap();
+        let mut index = repository.index().unwrap();
+        index.remove(Path::new(&file.path), 1).unwrap();
+        index.write().unwrap();
+        assert!(read(&file.path, "incoming", &file.version)
+            .unwrap_err()
+            .contains("changed"));
+        let updated = overview(&dir).files.remove(0);
+        assert_eq!(
+            read(&file.path, "ancestor", &updated.version).unwrap_err(),
+            "This conflict version has no file"
+        );
     }
 
     #[test]

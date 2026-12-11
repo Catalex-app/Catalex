@@ -5,6 +5,23 @@ export async function renderDebugWindow(
   root: Pick<Root, "render">,
   debugMode: string | null,
 ) {
+  if (debugMode === "reviewer-workspace") {
+    const { ReviewerWorkspaceHarness } = await import(
+      "./harnesses/reviewer-workspace-harness"
+    );
+    if (!new URLSearchParams(window.location.search).has("cases")) {
+      root.render(<ReviewerWorkspaceHarness />);
+      return;
+    }
+    const { DemoCaseSwitcher } = await import("./harnesses/demo-case-switcher");
+    root.render(
+      <>
+        <ReviewerWorkspaceHarness />
+        <DemoCaseSwitcher />
+      </>,
+    );
+    return;
+  }
   if (debugMode === "project-navigation") {
     const { initializeProjectNavigationHarness } = await import(
       "./harnesses/project-navigation-harness"

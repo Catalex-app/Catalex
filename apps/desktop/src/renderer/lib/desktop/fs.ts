@@ -27,20 +27,29 @@ export async function readTextFile(path: string): Promise<string> {
     : new TextDecoder().decode(new Uint8Array(value));
 }
 
-export function writeTextFile(path: string, contents: string): Promise<void> {
+export function writeTextFile(
+  path: string,
+  contents: string,
+  options?: { exclusive?: boolean },
+): Promise<void> {
   const harness = !window.catalex && browserHarness();
   if (harness) {
     return harness.invoke(
       "plugin:fs|write_text_file",
       new TextEncoder().encode(contents),
-      { headers: { path: encodeURIComponent(path), options: "{}" } },
+      {
+        headers: {
+          path: encodeURIComponent(path),
+          options: JSON.stringify(options ?? {}),
+        },
+      },
     ) as Promise<void>;
   }
   return hostInvoke(
     "desktop:fs:writeTextFile",
-    { path, contents },
+    { path, contents, options },
     "plugin:fs|write_text_file",
-    { path, contents, options: {} },
+    { path, contents, options: options ?? {} },
   );
 }
 

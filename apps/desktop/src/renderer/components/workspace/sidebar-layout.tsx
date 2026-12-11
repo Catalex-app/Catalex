@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/ui/tooltip";
+import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
 import {
   useLayoutEffect,
   useRef,
@@ -6,10 +9,20 @@ import {
   type ReactNode,
 } from "react";
 import { Slot } from "radix-ui";
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// Rows supply the 8px inner gutter, aligned with section header controls.
+// 16px to the parent glyph plus 6px so a nested row's highlight clears the guide.
+const SIDEBAR_TREE_INDENT = 22;
+// Center a 1px guide under the midpoint of the parent's 16px icon slot.
+const SIDEBAR_GUIDE_ICON_OFFSET = (16 - 1) / 2;
+export const SIDEBAR_ROW_INSET = "px-[var(--sidebar-inset)]";
+export const SIDEBAR_OVERLAY_ACTION_SPACE = "sidebar-overlay-action-space";
+
 export function SidebarSectionBody({
   className,
   ...props
@@ -35,16 +48,22 @@ export function SidebarRow({
   // Keep the file-selection button and interactive status controls as siblings.
   const hasTrailing = trailing != null;
   const Comp = asChild || hasTrailing ? Slot.Root : "button";
+  const indent = depth * SIDEBAR_TREE_INDENT;
   return (
     <Comp
       type={asChild || hasTrailing ? undefined : type}
       aria-label={hasTrailing ? undefined : label}
       data-sidebar-row
       className={cn(
-        "flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md menu-open:bg-sidebar-accent/50 px-2 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45",
+        "flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md menu-open:bg-sidebar-accent/50 py-1 text-left text-sm transition-colors hover:bg-sidebar-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-45",
+        SIDEBAR_ROW_INSET,
         className,
       )}
-      style={{ paddingLeft: 8 + depth * 16, ...style }}
+      style={{
+        marginInlineStart: indent || undefined,
+        width: indent ? `calc(100% - ${indent}px)` : undefined,
+        ...style,
+      }}
       {...props}
     >
       {hasTrailing ? (
@@ -53,7 +72,7 @@ export function SidebarRow({
             type={type}
             aria-label={label}
             disabled={props.disabled}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
           >
             {children}
           </button>
@@ -82,6 +101,23 @@ export function SidebarRowIcon({
   );
 }
 
+export function SidebarSectionAction({
+  icon: Icon,
+  className,
+  ...props
+}: ComponentProps<"button"> & { icon: LucideIcon }) {
+  return (
+    <Button
+      {...props}
+      variant="ghost"
+      size="icon"
+      className={cn("sidebar-action size-5", className)}
+    >
+      <Icon className="size-3" />
+    </Button>
+  );
+}
+
 export function SidebarSectionHeader({
   title,
   icon,
@@ -104,7 +140,7 @@ export function SidebarSectionHeader({
   const content = (
     <>
       {onToggle && (
-        <span className="absolute left-2 flex size-4 items-center justify-center text-muted-foreground">
+        <span className="absolute left-[var(--sidebar-inset)] flex size-4 items-center justify-center text-muted-foreground">
           {collapsed ? (
             <ChevronRightIcon className="size-3.5" />
           ) : (
@@ -146,7 +182,7 @@ export function SidebarSectionHeader({
       {actions && (
         <div
           data-sidebar-header-actions
-          className="absolute inset-y-0 right-2 flex items-center gap-0.5"
+          className="sidebar-overlay-action absolute inset-y-0 flex items-center gap-0.5"
         >
           {actions}
         </div>
@@ -211,12 +247,147 @@ export function SidebarTreeGuide({
   top?: number | string;
   bottom?: number | string;
 }) {
+  const left = `calc(var(--sidebar-inset) + ${depth * SIDEBAR_TREE_INDENT + SIDEBAR_GUIDE_ICON_OFFSET}px)`;
   return (
     <span
       aria-hidden="true"
       className="pointer-events-none absolute z-10 w-px bg-muted-foreground/25"
-      style={{ left: depth * 16 + 15.5, top, bottom, ...style }}
+      style={{ left, top, bottom, ...style }}
       {...props}
     />
+  );
+}
+
+export function CollapsibleSectionBody({
+  expanded,
+  className,
+  children,
+}: {
+  expanded: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  const bodyRef = useCollapsedSidebarBody(!expanded);
+  return (
+    <div
+      ref={bodyRef}
+      aria-hidden={!expanded}
+      className={cn(
+        "grid min-h-0 overflow-hidden transition-[grid-template-rows] ease-out",
+        expanded ? "grid-rows-[1fr]" : "pointer-events-none grid-rows-[0fr]",
+        className,
+      )}
+      style={{ transitionDuration: "180ms" }}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
+export const SIDEBAR_SECTION_HEADER_HEIGHT = 32;
+
+export function sidebarSectionBaseHeight(
+  collapsed: boolean,
+  primary: boolean,
+  bodyHeight = 0,
+) {
+  if (collapsed) return SIDEBAR_SECTION_HEADER_HEIGHT;
+  return primary ? 0 : bodyHeight + SIDEBAR_SECTION_HEADER_HEIGHT;
+}
+
+/** The first open section takes the space left by the lower sections. */
+export function allocateSidebarSectionHeights(
+  stackHeight: number,
+  primaryKey: string | null,
+  requestedHeights: Record<string, number>,
+): Record<string, number> {
+  const baseHeights = { ...requestedHeights };
+  if (
+    stackHeight > 0 &&
+    primaryKey &&
+    Object.prototype.hasOwnProperty.call(baseHeights, primaryKey)
+  ) {
+    const usedHeight = Object.entries(baseHeights).reduce(
+      (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
+      0,
+    );
+    // Reserve room for the primary panel when fixed controls reduce the stack.
+    const primaryMinimum = 32 + 64;
+    const deficit = Math.max(0, usedHeight + primaryMinimum - stackHeight);
+    const flexibleHeight = Object.entries(baseHeights).reduce(
+      (sum, [key, value]) =>
+        key === primaryKey ? sum : sum + Math.max(0, value - 32),
+      0,
+    );
+    if (deficit > 0 && flexibleHeight > 0) {
+      const fraction = Math.min(1, deficit / flexibleHeight);
+      for (const key of Object.keys(baseHeights)) {
+        if (key !== primaryKey)
+          baseHeights[key] -= Math.max(0, baseHeights[key] - 32) * fraction;
+      }
+    }
+    const remainingUsedHeight = Object.entries(baseHeights).reduce(
+      (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
+      0,
+    );
+    baseHeights[primaryKey] = Math.max(0, stackHeight - remainingUsedHeight);
+  }
+
+  return baseHeights;
+}
+
+export function useSidebarStackHeight() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const stack = ref.current;
+    if (!stack) return;
+    const update = () => setHeight(stack.clientHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(stack);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, height };
+}
+
+/** Sized section shared by both workspace sidebars. */
+export function SidebarSectionFrame({
+  section,
+  height,
+  transitionDuration = "180ms",
+  className,
+  onResize,
+  inert,
+  children,
+}: {
+  section: string;
+  height: number;
+  transitionDuration?: string;
+  className?: string;
+  onResize?: ComponentProps<"div">["onPointerDown"];
+  inert?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-sidebar-section={section}
+      inert={inert}
+      className={cn(
+        "relative flex min-h-0 shrink-0 flex-col transition-[height] ease-out",
+        className,
+      )}
+      style={{ height, transitionDuration }}
+    >
+      {onResize && (
+        <Hint content={`Resize ${section}`}>
+          <div
+            className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
+            onPointerDown={onResize}
+          />
+        </Hint>
+      )}
+      {children}
+    </div>
   );
 }

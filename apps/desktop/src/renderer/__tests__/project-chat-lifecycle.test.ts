@@ -1,3 +1,4 @@
+import { registerReviewerWorkflowFlush } from "@/lib/reviewer-workflow";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import { saveProjectInlineComments } from "@/components/workspace/editor/inline-comment-storage";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +30,7 @@ beforeEach(() => {
   useAgentChatStore.getState().restoreProjectTabs("/one");
   useDocumentStore.setState({
     projectRoot: "/one",
+    projectRole: "author",
     files: [],
     agentWorkspaceRoot: null,
     saveAllFiles: vi.fn(async () => {}),
@@ -69,6 +71,39 @@ function runningTabs() {
 }
 
 describe("project chat lifecycle", () => {
+  it("flushes reviewer workflow and source files without saving the author's retained chat state", async () => {
+    runningTabs();
+    useDocumentStore.setState({ projectRole: "reviewer" });
+    const flush = vi.fn(async () => {});
+    const stop = registerReviewerWorkflowFlush(flush);
+    try {
+      await prepareProjectExit();
+      expect(flush).toHaveBeenCalledOnce();
+      expect(invoke).not.toHaveBeenCalled();
+      expect(
+        useDocumentStore.getState().saveAllFiles,
+      ).toHaveBeenCalledExactlyOnceWith({
+        requireClean: true,
+        deferCommentSync: true,
+      });
+    } finally {
+      stop();
+      useDocumentStore.setState({ projectRole: "author" });
+    }
+  });
+
+  it("keeps model defaults when an older checkpoint omits them", async () => {
+    const defaults = useAgentChatStore.getState();
+    checkpoints.set("/one", { version: 1, tabs: defaults.tabs });
+    await restoreProjectChats("/one");
+    expect(useAgentChatStore.getState()).toMatchObject({
+      selectedClaudeModel: defaults.selectedClaudeModel,
+      selectedCodexModel: defaults.selectedCodexModel,
+      selectedCodexReasoningEffort: defaults.selectedCodexReasoningEffort,
+      effortLevel: defaults.effortLevel,
+    });
+  });
+
   it("does not persist or restore live provider status", async () => {
     runningTabs();
     useAgentChatStore.setState((state) => ({

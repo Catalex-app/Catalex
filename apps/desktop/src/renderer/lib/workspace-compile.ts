@@ -81,6 +81,7 @@ const operations = new Map<
 >();
 const stopping = new Set<{ workspace: number }>();
 export const COMPILATION_STOP_EVENT = "catalex-compilation-stop";
+export const AUTO_COMPILE_IDLE_MS = 800;
 
 /** Scheduled work from before Stop must not restart the compiler. */
 export function captureAutomaticCompileContext() {
@@ -311,6 +312,7 @@ export async function compileWorkspace(options: Options = {}) {
   const state = useDocumentStore.getState();
   if (
     !state.projectRoot ||
+    state.projectRole === "reviewer" ||
     state.isGitOperationRunning ||
     state.isApplyingAgentDraft
   )
@@ -390,7 +392,11 @@ export async function compileWorkspace(options: Options = {}) {
         .getProjectAutoCompile(useDocumentStore.getState().projectRoot)
     )
       return;
-    if (options.snapshot && !state.agentWorkspaceRoot)
+    if (
+      options.snapshot &&
+      state.projectRole === "author" &&
+      !state.agentWorkspaceRoot
+    )
       void useHistoryStore
         .getState()
         .createSnapshot(state.projectRoot, "[compile] Pre-compile")

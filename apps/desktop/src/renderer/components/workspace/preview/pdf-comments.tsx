@@ -62,6 +62,7 @@ import {
   commentLabel,
   isCommentHighlight,
   type InlineCommentActions,
+  type PdfCommentAnchor,
 } from "../editor/inline-comments";
 import type {
   PdfCommentSourceBox,
@@ -70,7 +71,10 @@ import type {
 import type { StructuredTextData, StructuredTextLine } from "@/lib/mupdf/types";
 import type { ProjectFile } from "@/stores/document-store";
 import type { InlineCommentsByFile } from "../editor/inline-comment-storage";
-import type { InlineEditorComment } from "../editor/inline-comments";
+import {
+  isAgentComment,
+  type InlineEditorComment,
+} from "../editor/inline-comments";
 
 const PDF_COMMENT_MARGIN = 24;
 
@@ -261,14 +265,18 @@ export function pdfCommentMatchesSource(
   );
 }
 
-type CommentContext = {
+export type PdfCommentsContextValue = {
   targets: PdfCommentTarget[];
   lookup: ReturnType<typeof createPdfCommentLookup>;
   navigate: (target: PdfCommentTarget) => void;
   selectionEnabled?: boolean;
   clearSelection?: () => void;
 };
+type CommentContext = PdfCommentsContextValue;
 export const PdfCommentsContext = createContext<CommentContext | null>(null);
+const PdfReferenceHighlightContext = createContext<
+  PdfCommentAnchor["regions"] | null
+>(null);
 
 type RangePreview = { target: PdfCommentTarget; range: CommentRange } | null;
 type PointMapper = (
@@ -311,6 +319,7 @@ export function PdfCommentInteraction({
   searchActive = true,
   actionsFor,
   pdfSource = null,
+  temporaryReference = null,
   onResizePdf,
   fullWidth = false,
   onToggleFullWidth,
@@ -327,6 +336,7 @@ export function PdfCommentInteraction({
   searchActive?: boolean;
   actionsFor: (target: PdfCommentTarget) => InlineCommentActions;
   pdfSource?: PdfSource | null;
+  temporaryReference?: PdfCommentAnchor["regions"] | null;
   onResizePdf?: ResizePdfComment;
   fullWidth?: boolean;
   onToggleFullWidth?: () => void;
@@ -828,7 +838,9 @@ export function PdfCommentInteraction({
           data-pdf-comment-surface="true"
         >
           <PdfCommentResizePageContext.Provider value={fileResize.dragPage}>
-            {children}
+            <PdfReferenceHighlightContext.Provider value={temporaryReference}>
+              {children}
+            </PdfReferenceHighlightContext.Provider>
           </PdfCommentResizePageContext.Provider>
         </div>
         {host &&
@@ -971,6 +983,9 @@ export function PdfCommentLayer({
   links?: { x: number; y: number; w: number; h: number }[];
 }) {
   const context = useContext(PdfCommentsContext);
+  const temporaryRegions = useContext(PdfReferenceHighlightContext)?.filter(
+    (region) => region.page === pageNumber,
+  );
   const interaction = useContext(FocusContext);
   const preview = interaction?.preview;
   const filePreview = interaction?.fileResize.preview;
@@ -1080,15 +1095,15 @@ export function PdfCommentLayer({
     filePreview,
     pageNumber,
   ]);
-  if (
-    !context ||
-    mapped?.context.lookup !== context.lookup ||
-    mapped.textData !== textData
-  )
-    return null;
+  const mappedBoxes =
+    mapped?.context.lookup === context?.lookup && mapped?.textData === textData
+      ? mapped.boxes
+      : undefined;
+  if (!mappedBoxes && !temporaryRegions?.length) return null;
   return (
     <PreviewCommentLayer
       regions={regions}
+      temporaryRegions={temporaryRegions}
       onPreview={interaction?.setPreview}
       pageNumber={pageNumber}
       pageWidth={pageWidth}
@@ -1110,7 +1125,7 @@ export function PdfCommentLayer({
             x <= line.bbox.x + line.bbox.w + 12,
         );
         if (!line) return null;
-        const box = mapped.boxes.find(
+        const box = mappedBoxes?.find(
           (box) =>
             line.y >= box.y - 0.5 &&
             line.y <= box.y + box.height + 0.5 &&
@@ -1141,9 +1156,12 @@ export interface PreviewCommentRegion {
   }[];
 }
 
+const agentHighlightColors = "border-[#7252b5]/70 bg-[#7252b5]/25";
+
 /** The shared comment highlights, focus outlines, and range handles. */
 export function PreviewCommentLayer({
   regions,
+  temporaryRegions = [],
   pageNumber,
   pageWidth,
   pageHeight,
@@ -1161,6 +1179,7 @@ export function PreviewCommentLayer({
     y: number,
   ) => number | null;
   regions: PreviewCommentRegion[];
+  temporaryRegions?: PdfCommentAnchor["regions"];
   pageNumber: number;
   pageWidth: number;
   pageHeight: number;
@@ -1266,12 +1285,12 @@ export function PreviewCommentLayer({
     return () => page.removeEventListener("click", click);
   }, [pageElement]);
 
-  if (!context) return null;
+  if (!context && !temporaryRegions.length) return null;
   const isSelected = (target: PdfCommentTarget) =>
     (focus?.selected?.filePath === target.filePath &&
       focus.selected.comment.id === target.comment.id) ||
     Boolean(focus?.isSelected?.(target));
-  const selectedTargets = context.targets.filter(
+  const selectedTargets = (context?.targets ?? []).filter(
     (target) => !target.comment.isEditing && isSelected(target),
   );
   const blocks = selectedTargets.flatMap((target) => {
@@ -1318,7 +1337,7 @@ export function PreviewCommentLayer({
       {offsetAtPoint &&
         focus?.selected &&
         (() => {
-          const target = context.targets.find(
+          const target = context?.targets.find(
             (target) =>
               target.comment.id === focus.selected?.comment.id &&
               target.filePath === focus.selected.filePath,
@@ -1388,21 +1407,44 @@ export function PreviewCommentLayer({
             outline: "2px dashed",
             outlineColor: commentMarkPaint(
               block.target.comment.color,
-              !!block.target.comment.origin,
+              isAgentComment(block.target.comment),
             ).border,
             outlineOffset: "2px",
           }}
         />
       ))}
-      {regions.map(({ bounds, ranges }, index) => (
+      {[
+        ...regions,
+        ...temporaryRegions.map(({ x, y, width, height }) => ({
+          bounds: { x, y, w: width, h: height },
+          ranges: [{ target: null, x, width }],
+        })),
+      ].map(({ bounds, ranges }, index) => (
         <div key={index}>
           {ranges.map(({ target, x, width }) => {
+            const position = {
+              left: `${(x / pageWidth) * 100}%`,
+              top: `${(bounds.y / pageHeight) * 100}%`,
+              width: `${(width / pageWidth) * 100}%`,
+              height: `${(bounds.h / pageHeight) * 100}%`,
+            };
+            if (!target)
+              return (
+                <span
+                  key={x}
+                  aria-hidden="true"
+                  data-pdf-reference-highlight=""
+                  className="pointer-events-none absolute border-[#7252b5] border-b-2"
+                  style={position}
+                />
+              );
             const { comment } = target;
             const highlight = isCommentHighlight(comment);
             const label = highlight
               ? `Highlight ${commentLabel(comment)}`
               : comment.text;
-            const paint = commentMarkPaint(comment.color);
+            const agent = isAgentComment(comment);
+            const paint = commentMarkPaint(comment.color, agent);
             return (
               <Hint content={label} key={`${target.comment.id}:${x}:${width}`}>
                 <button
@@ -1413,21 +1455,18 @@ export function PreviewCommentLayer({
                   aria-label={
                     highlight
                       ? `Show highlight ${commentLabel(comment)}`
-                      : `Show ${comment.origin ? "agent" : "human"} comment: ${comment.text}`
+                      : `Show ${agent ? "agent" : "human"} comment: ${comment.text}`
                   }
                   className={`pointer-events-none absolute cursor-pointer rounded-[1px] border-b-2 focus-visible:outline-2 ${
-                    comment.origin
-                      ? "border-[#7252b5]/70 bg-[#7252b5]/25 hover:bg-[#7252b5]/45 focus-visible:outline-[#7252b5]"
-                      : comment.color
-                        ? "border-[var(--highlight-border)] bg-[var(--highlight-background)] hover:bg-[var(--highlight-hover)] focus-visible:outline-[var(--highlight-stroke)]"
+                    comment.color && !agent
+                      ? "border-[var(--highlight-border)] bg-[var(--highlight-background)] hover:bg-[var(--highlight-hover)] focus-visible:outline-[var(--highlight-stroke)]"
+                      : agent
+                        ? `${agentHighlightColors} hover:bg-[#7252b5]/45 focus-visible:outline-[#7252b5]`
                         : "border-amber-500/70 bg-amber-300/25 hover:bg-amber-300/45 focus-visible:outline-amber-600"
                   }`}
                   style={
                     {
-                      left: `${(x / pageWidth) * 100}%`,
-                      top: `${(bounds.y / pageHeight) * 100}%`,
-                      width: `${(width / pageWidth) * 100}%`,
-                      height: `${(bounds.h / pageHeight) * 100}%`,
+                      ...position,
                       "--highlight-background": paint.background,
                       "--highlight-hover": paint.hover,
                       "--highlight-border": paint.border,
@@ -1437,7 +1476,7 @@ export function PreviewCommentLayer({
                   onClick={(event) => {
                     event.stopPropagation();
                     if (focus) focus.select(target, event.currentTarget);
-                    else context.navigate(target);
+                    else context?.navigate(target);
                   }}
                 />
               </Hint>

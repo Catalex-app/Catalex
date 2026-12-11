@@ -1,4 +1,9 @@
+import {
+  agentProjectRoot,
+  agentRuntimeProject,
+} from "@/lib/agent-runtime-project";
 import { createStore, type StateCreator } from "zustand";
+import type { ReviewStep } from "../../reviewer-guidance";
 import { createPanelStore, isChatPanelOpen } from "@/lib/panel-window-runtime";
 import { startsChatModelSection } from "@/lib/chat-model-sections";
 import {
@@ -62,6 +67,7 @@ import { getAssetUrl } from "@/lib/project-files";
 import {
   type AgentWorkspaceSession,
   prepareAgentWorkspace,
+  sameWorkspaceProject,
   reconcileAgentWorkspace,
 } from "@/lib/agent-workspace";
 
@@ -210,6 +216,7 @@ export interface PendingResumeChoice {
 export interface SharedSessionPayload {
   shared_session_id: string;
   title: string;
+  reviewStage?: ReviewStep;
   last_modified: number;
   last_provider: string;
   last_claude_model?: string | null;
@@ -247,6 +254,7 @@ function getCurrentSelectionDraftContext():
   | TabDraft["pinnedContexts"][number]
   | null {
   const docState = useDocumentStore.getState();
+  if (!agentRuntimeProject(docState).documentEditor) return null;
   if (docState.markdownSelectionContext)
     return docState.markdownSelectionContext;
   if (docState.pdfSelectionContext) return docState.pdfSelectionContext;
@@ -287,6 +295,7 @@ function getPinnedSelectionContext(
 }
 
 export interface TabState {
+  reviewStage?: ReviewStep;
   /** Prompt visibility across chat modes; reset on file changes and chat entry. */
   miniPromptsExpanded?: boolean;
   /** Per-conversation composer choices, shared by its workspace and pop-out. */
@@ -473,8 +482,8 @@ async function updateDocumentWorkspaceForTab(tab: TabState): Promise<void> {
   );
   const queue = useAgentReviewQueueStore.getState();
   // The editor belongs to the project review queue, independently of chat focus.
-  const head = queue.entries.find(
-    (entry) => entry.session.projectRoot === documentStore.projectRoot,
+  const head = queue.entries.find((entry) =>
+    sameWorkspaceProject(entry.session, documentStore),
   );
   if (head?.phase === "review") {
     if (documentStore.agentWorkspaceSessionId !== head.session.sessionId)
@@ -705,6 +714,7 @@ export function tabFromSharedSession(session: SharedSessionPayload): TabState {
   return {
     ...tab,
     title: session.title?.trim() || "New Chat",
+    reviewStage: session.reviewStage,
     sharedSessionId: session.shared_session_id,
     lastActivityAt: session.last_modified,
     ...restoreProviderState(
@@ -746,14 +756,16 @@ export function isNewChatTab(tab: TabState): boolean {
   );
 }
 
-function hasNewChatDraft(tab: TabState): boolean {
+export function hasNewChatDraft(tab: TabState): boolean {
   return tab.draft.input.length > 0 || tab.draft.pinnedContexts.length > 0;
 }
 
 function discardEmptyNewChats(tabs: TabState[], keepId?: string): TabState[] {
+  const stage = tabs.find((tab) => tab.id === keepId)?.reviewStage;
   return tabs.filter(
     (tab) =>
       tab.id === keepId ||
+      (tab.reviewStage && tab.reviewStage !== stage) ||
       isChatPanelOpen(tab.id) ||
       !isNewChatTab(tab) ||
       hasNewChatDraft(tab),
@@ -767,6 +779,7 @@ const DEFAULT_TAB_ID = nextTabId();
 interface AgentChatState {
   chatProjectRoot: string | null;
   isLeavingProject: boolean;
+  reviewStageSelections: Partial<Record<ReviewStep, string>>;
   restoreProjectTabs: (
     projectRoot: string | null,
     tabs?: TabState[],
@@ -861,8 +874,8 @@ interface AgentChatState {
   ) => Promise<void>;
 
   // Tab actions
-  createTab: () => string;
-  requestNewChat: () => string;
+  createTab: (reviewStage?: ReviewStep) => string;
+  requestNewChat: (reviewStage?: ReviewStep) => string;
   composerFocusRequestNonce: number;
   loadHistory: (tabId: string, start?: number, limit?: number) => Promise<void>;
   forkSessionAtMessage: (messageIndex: number) => Promise<string | null>;
@@ -942,7 +955,7 @@ async function syncTabToSharedSession(
   set: any,
   requireSaved = false,
 ): Promise<void> {
-  const projectPath = useDocumentStore.getState().projectRoot;
+  const projectPath = agentProjectRoot(useDocumentStore.getState());
   if (!projectPath) return;
 
   try {
@@ -1015,6 +1028,7 @@ async function syncTabToSharedSession(
           projectPath,
           sharedSessionId: current?.sharedSessionId ?? tab.sharedSessionId,
           title: tab.title,
+          ...(tab.reviewStage ? { reviewStage: tab.reviewStage } : {}),
           lastProvider: tab.provider,
           lastClaudeModel: state.selectedClaudeModel,
           lastCodexModel: state.selectedCodexModel,
@@ -1033,7 +1047,7 @@ async function syncTabToSharedSession(
       return;
     }
     if (
-      useDocumentStore.getState().projectRoot !== projectPath ||
+      agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
       get().tabs.find((current) => current.id === tabId)?.runtimeSessionKey !==
         tab.runtimeSessionKey
     )
@@ -1282,6 +1296,7 @@ const initialDefaultProvider = initialAgentDefaults.selectedProvider;
 const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   chatProjectRoot: null,
   isLeavingProject: false,
+  reviewStageSelections: {},
   restoreProjectTabs: (projectRoot, savedTabs, savedActiveTabId) => {
     set(getAgentDefaults());
     const tabs = savedTabs?.length
@@ -1326,7 +1341,12 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       (tab) => !tab.archived && tab.pauseState === "paused",
     );
     let active: TabState | undefined =
-      paused.find((tab) => tab.id === savedActiveTabId) ?? paused[0];
+      tabs.find(
+        (tab) =>
+          tab.reviewStage && tab.id === savedActiveTabId && !tab.archived,
+      ) ??
+      paused.find((tab) => tab.id === savedActiveTabId) ??
+      paused[0];
     if (!active) {
       active = tabs.find(isNewChatTab);
       if (!active) {
@@ -1339,6 +1359,9 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       composerFocusRequestNonce: state.composerFocusRequestNonce + 1,
       chatProjectRoot: projectRoot,
       isLeavingProject: false,
+      reviewStageSelections: selected.reviewStage
+        ? { [selected.reviewStage]: selected.id }
+        : {},
       tabs: discardEmptyNewChats(tabs, selected.id),
       activeTabId: selected.id,
       ...applyTabUpdate(
@@ -1505,6 +1528,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   enqueuePrompt: (tabId, prompt, context) => {
     const state = get();
     const tab = state.tabs.find((item) => item.id === tabId);
+    const projectRoot = agentProjectRoot(useDocumentStore.getState());
     const items = chatContextItems(
       context ??
         (/^\/compact(?:\s|$)/.test(prompt.trim())
@@ -1516,9 +1540,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !tab ||
       tab.provider === "antigravity" ||
       state.isLeavingProject ||
-      !useDocumentStore.getState().projectRoot ||
-      (state.chatProjectRoot &&
-        state.chatProjectRoot !== useDocumentStore.getState().projectRoot) ||
+      !projectRoot ||
+      (state.chatProjectRoot && state.chatProjectRoot !== projectRoot) ||
       (!prompt.trim() && !items.length)
     )
       return false;
@@ -1617,7 +1640,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       tab.archived ||
       state.isLeavingProject ||
       !state.chatProjectRoot ||
-      state.chatProjectRoot !== useDocumentStore.getState().projectRoot ||
+      state.chatProjectRoot !== agentProjectRoot(useDocumentStore.getState()) ||
       !useSettingsStore.getState().enabledProviders[tab.provider]
     )
       return;
@@ -1734,7 +1757,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         );
         return;
       }
-      const projectRoot = useDocumentStore.getState().projectRoot;
+      const projectRoot = agentProjectRoot(useDocumentStore.getState());
       if (
         !projectRoot ||
         (get().chatProjectRoot && get().chatProjectRoot !== projectRoot)
@@ -2094,16 +2117,18 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     });
 
     const docState = useDocumentStore.getState();
-    const projectPath = docState.projectRoot;
+    const runtime = agentRuntimeProject(docState);
+    if (!runtime.ready) return;
+    const projectPath = runtime.projectRoot;
     if (!projectPath) {
       set((s) => applyTabUpdate(s, activeTabId, { error: "No project open" }));
       return;
     }
 
     // Compute context label for display in chat history
-    const activeFile = docState.files.find(
-      (f) => f.id === docState.activeFileId,
-    );
+    const activeFile = runtime.documentEditor
+      ? docState.files.find((f) => f.id === docState.activeFileId)
+      : undefined;
     let contextLabel: string | null = null;
 
     if (contextOverride) {
@@ -2285,7 +2310,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     try {
       // New drafts must start from saved source, not an unsaved-buffer overlay.
       // An active draft continuation keeps its existing isolated workspace.
-      let savedSource = docState;
+      const sourceView = (doc: typeof docState) =>
+        runtime.documentEditor
+          ? doc
+          : { ...doc, files: [], sourceViewSnapshot: null };
+      let savedSource = sourceView(docState);
       const startIsCurrent = () => {
         const tab = get().tabs.find((tab) => tab.id === activeTabId);
         return (
@@ -2297,24 +2326,25 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       if (!resumableAgentWorkspace) {
         await showDocumentWorkspaceForTab(activeTab);
         const source = useDocumentStore.getState();
-        if (source.projectRoot !== projectPath)
+        if (agentProjectRoot(source) !== projectPath)
           throw new Error("The project changed before saving. Try again.");
-        if (!source.agentWorkspaceRoot)
+        if (runtime.documentEditor && !source.agentWorkspaceRoot)
           await source.saveAllFiles({ requireClean: true });
         if (
           get().tabs.find((tab) => tab.id === activeTabId)?.cancelledByUser &&
           (await stopBeforeLaunch())
         )
           return;
-        const saved = useDocumentStore.getState();
+        const saved = sourceView(useDocumentStore.getState());
         if (
-          saved.projectRoot !== projectPath ||
+          agentProjectRoot(saved) !== projectPath ||
           (saved.sourceViewSnapshot?.files ?? saved.files).some(
             (file) => file.isDirty || file.externalChange,
           )
         )
           throw new Error("The source changed while saving. Try again.");
         if (!startIsCurrent()) throw new Error("Agent startup was cancelled.");
+        if (runtime.syncPapers) await runtime.syncPapers(projectPath);
         savedSource = {
           ...saved,
           files: saved.sourceViewSnapshot?.files ?? saved.files,
@@ -2335,7 +2365,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         (await stopBeforeLaunch(agentWorkspace))
       )
         return;
-      const currentDocument = useDocumentStore.getState();
+      const currentDocument = sourceView(useDocumentStore.getState());
       const sourceFiles = new Map(
         (
           currentDocument.sourceViewSnapshot?.files ?? currentDocument.files
@@ -2358,7 +2388,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           "Agent startup was cancelled or the source changed while preparing the draft. Try again.",
         );
       }
-      if (useDocumentStore.getState().projectRoot !== projectPath) {
+      if (agentProjectRoot(useDocumentStore.getState()) !== projectPath) {
         await retireAgentDraft(agentWorkspace);
         set((current) =>
           applyTabUpdate(current, activeTabId, {
@@ -2377,7 +2407,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           agentWorkspace: preparedWorkspace,
         }),
       );
-      if (useDocumentStore.getState().projectRoot !== projectPath) {
+      if (agentProjectRoot(useDocumentStore.getState()) !== projectPath) {
         await retireAgentDraft(preparedWorkspace);
         set((current) =>
           applyTabUpdate(current, activeTabId, {
@@ -2511,17 +2541,19 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     // Instruction edits affect new sessions, never an existing conversation.
     const providerSessionId =
       selectedProvider === "codex" ? codexThreadId : sessionId;
-    const globalPrompt = settings.globalAgentPrompt.trim();
-    if (!providerSessionId && globalPrompt) {
+    const instructions = providerSessionId
+      ? ""
+      : runtime.initialInstructions(settings, activeTab.reviewStage);
+    if (instructions) {
       prompt = [
         "[Agent instructions]",
-        `[Global]\n${globalPrompt}`,
+        instructions,
         "[User/context prompt]",
         prompt,
       ].join("\n\n");
     }
-    if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
     const verificationContext = (() => {
+      if (!runtime.documentEditor) return null;
       const { rootFolder, mainFile } = getLatexProjectOptions();
       const resolved = resolveCompileTarget(
         docState.activeFileId,
@@ -2572,6 +2604,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
 
     try {
       if (await stopBeforeLaunch(agentWorkspace)) return;
+      if (piSkillCommand) prompt = `${piSkillCommand} ${prompt}`;
       set((current) =>
         applyTabUpdate(current, activeTabId, { turnPhase: "starting" }),
       );
@@ -2906,7 +2939,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       return;
     }
     if (
-      useDocumentStore.getState().projectRoot &&
+      agentProjectRoot(useDocumentStore.getState()) &&
       tabs.find((tab) => tab.id === activeTabId)?.agentWorkspace
     ) {
       set((state) =>
@@ -2959,7 +2992,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     }
     const activeProvider = currentState.selectedProvider;
     const { activeTabId } = currentState;
-    const projectPath = useDocumentStore.getState().projectRoot;
+    const projectPath = agentProjectRoot(useDocumentStore.getState());
     if (!projectPath) {
       set((s) =>
         applyTabUpdate(s, activeTabId, {
@@ -3047,6 +3080,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pausedRequest: null,
         provider: targetProvider,
         title: session.title?.trim() || "New Chat",
+        reviewStage: session.reviewStage,
         lastActivityAt: session.last_modified,
         roundTiming: null,
         messages,
@@ -3070,11 +3104,14 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   // ─── Tab Actions ───
 
   composerFocusRequestNonce: 0,
-  requestNewChat: () => {
+  requestNewChat: (reviewStage) => {
     const state = get();
     const active = state.tabs.find((tab) => tab.id === state.activeTabId);
     const draft = state.tabs.find(
-      (tab) => isNewChatTab(tab) && !isChatPanelOpen(tab.id),
+      (tab) =>
+        (!reviewStage || tab.reviewStage === reviewStage) &&
+        isNewChatTab(tab) &&
+        !isChatPanelOpen(tab.id),
     );
     // Attachments waiting for the composer belong to the chat being left.
     if (
@@ -3091,7 +3128,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       });
       set({ pendingAttachments: [] });
     }
-    const id = draft ? draft.id : get().createTab();
+    const id = draft ? draft.id : get().createTab(reviewStage);
     if (draft) get().setActiveTab(draft.id);
     set((current) => ({
       tabs: current.tabs.map((tab) =>
@@ -3102,21 +3139,30 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     return id;
   },
 
-  createTab: () => {
+  createTab: (reviewStage) => {
     log.debug("Creating new tab");
     const state = get();
     const id = nextTabId();
     const newTab = makeDefaultTab(id, state.selectedProvider);
     const activeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
-    const selectionContext =
-      getPinnedSelectionContext(activeTab?.draft.pinnedContexts ?? []) ??
-      getCurrentSelectionDraftContext();
-    if (selectionContext) {
-      newTab.draft = { input: "", pinnedContexts: [selectionContext] };
+    if (reviewStage) {
+      newTab.reviewStage = reviewStage;
+    } else {
+      const selectionContext =
+        getPinnedSelectionContext(activeTab?.draft.pinnedContexts ?? []) ??
+        getCurrentSelectionDraftContext();
+      if (selectionContext)
+        newTab.draft = { input: "", pinnedContexts: [selectionContext] };
     }
     set((s) => ({
       tabs: [...s.tabs, newTab],
       activeTabId: id,
+      ...(reviewStage && {
+        reviewStageSelections: {
+          ...s.reviewStageSelections,
+          [reviewStage]: id,
+        },
+      }),
       selectedProvider: newTab.provider,
       ...newTab.modelSelection,
       // Project new tab fields to top-level
@@ -3244,6 +3290,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         const id = nextTabId();
         const metadata = makeDefaultTab(id, source.provider);
         Object.assign(metadata, source.modelSelection, {
+          reviewStage: source.reviewStage,
           title: `${source.title.trim() || "New Chat"} (fork)`,
         });
         const fork = await invoke<TabState>("desktop:chat:fork", {
@@ -3346,6 +3393,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const id = nextTabId();
     const forkedTab = makeDefaultTab(id, sourceTab.provider);
     Object.assign(forkedTab, sourceTab.modelSelection);
+    forkedTab.reviewStage = sourceTab.reviewStage;
     forkedTab.title = `${sourceTab.title.trim() || "New Chat"} (fork)`;
     forkedTab.messages = sourceTab.messages
       .slice(0, messageIndex + 1)
@@ -3425,7 +3473,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       (tab.pauseState !== "paused" && getUnansweredQuestion(tab))
     )
       return;
-    const projectPath = useDocumentStore.getState().projectRoot;
+    const projectPath = agentProjectRoot(useDocumentStore.getState());
     if (!projectPath) return;
     // A stopped refinement is interruptible history, not an active review.
     if (tab.pauseState === "paused") get()._finishRoundTiming(tabId);
@@ -3435,7 +3483,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !current ||
       usePausedReviewStore.getState().busy ||
       current.runtimeSessionKey !== tab.runtimeSessionKey ||
-      useDocumentStore.getState().projectRoot !== projectPath ||
+      agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
       !isChatArchiveEligible(current, {
         reviewPhases: reviewPhases(current),
       }) ||
@@ -3474,7 +3522,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           );
           for (const session of cleanupOrder) {
             if (
-              useDocumentStore.getState().projectRoot !== projectPath ||
+              agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
               get().tabs.find((item) => item.id === tabId)
                 ?.runtimeSessionKey !== current.runtimeSessionKey
             )
@@ -3483,7 +3531,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
               );
             await retireAgentDraft(session);
             if (
-              useDocumentStore.getState().projectRoot !== projectPath ||
+              agentProjectRoot(useDocumentStore.getState()) !== projectPath ||
               get().tabs.find((item) => item.id === tabId)
                 ?.runtimeSessionKey !== current.runtimeSessionKey
             )
@@ -3533,7 +3581,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           sharedSessionId: current.sharedSessionId,
           archived: true,
         });
-        if (useDocumentStore.getState().projectRoot !== projectPath) return;
+        if (agentProjectRoot(useDocumentStore.getState()) !== projectPath)
+          return;
         get().updateSessionArchive(current.sharedSessionId, true);
       } finally {
         set((state) => applyTabUpdate(state, tabId, { isSettling: false }));
@@ -3631,6 +3680,12 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         tab.id === tabId ? { ...tab, miniPromptsExpanded: undefined } : tab,
       ),
       activeTabId: tabId,
+      ...(targetTab.reviewStage && {
+        reviewStageSelections: {
+          ...state.reviewStageSelections,
+          [targetTab.reviewStage]: tabId,
+        },
+      }),
       selectedProvider: targetTab.provider,
       ...targetTab.modelSelection,
       messages: targetTab.messages,
@@ -3659,7 +3714,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !tab?.isStreaming ||
       tab.cancelledByUser ||
       tab.runtimeSessionKey !== question.sessionId ||
-      useDocumentStore.getState().projectRoot !== question.projectRoot
+      agentProjectRoot(useDocumentStore.getState()) !== question.projectRoot
     )
       return;
     const {
@@ -3694,7 +3749,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       get().activeTabId !== tabId ||
       question?.requestId !== requestId ||
       !answer.trim() ||
-      question.projectRoot !== useDocumentStore.getState().projectRoot
+      question.projectRoot !== agentProjectRoot(useDocumentStore.getState())
     )
       throw new Error("This saved question is no longer active.");
     await get().sendPrompt(
@@ -3719,7 +3774,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       !tab?.isStreaming ||
       tab.cancelledByUser ||
       tab.runtimeSessionKey !== sessionId ||
-      useDocumentStore.getState().projectRoot !== projectRoot ||
+      agentProjectRoot(useDocumentStore.getState()) !== projectRoot ||
       tab.messages.some((message) => message.uuid === uuid)
     )
       throw new Error(
@@ -3773,7 +3828,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       throw error;
     } finally {
       if (
-        useDocumentStore.getState().projectRoot === projectRoot &&
+        agentProjectRoot(useDocumentStore.getState()) === projectRoot &&
         get().tabs.find((tab) => tab.id === tabId)?.runtimeSessionKey ===
           sessionId
       )
@@ -4259,8 +4314,8 @@ export function createChatPanelStore(tabId: string) {
     ),
   );
   actions.setActiveTab = () => {};
-  actions.createTab = () => owner.getState().createTab();
-  actions.requestNewChat = () => owner.getState().requestNewChat();
+  actions.createTab = (reviewStage) => owner.getState().createTab(reviewStage);
+  actions.requestNewChat = (stage) => owner.getState().requestNewChat(stage);
   view.setState(get(), true);
   const dispose = owner.subscribe(() => view.setState(get(), true));
   return { store: view, dispose };

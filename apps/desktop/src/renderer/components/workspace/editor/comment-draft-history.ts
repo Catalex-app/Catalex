@@ -1,3 +1,4 @@
+import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 import {
   remapCommentPath,
   isCommentDetached,
@@ -31,17 +32,27 @@ export function clearCommentDraftHistory() {
 export function breakCommentTypingGroup() {
   group = null;
 }
-export function getCommentDraft(scope: CommentHistoryScope, id: string) {
-  return drafts.get(key(scope, id));
+export function getCommentDraft(
+  scope: CommentHistoryScope,
+  id: string,
+): CommentDraft | undefined {
+  const shared = getPanelWindowSession()?.reviewer?.getState()?.commentDrafts;
+  return shared
+    ? shared.getCommentDraft(scope, id)
+    : drafts.get(key(scope, id));
 }
 export function setCommentDraft(
   scope: CommentHistoryScope,
   id: string,
   draft: CommentDraft | null,
 ) {
-  trackCommentPath(scope.root, id, scope.filePath);
-  if (draft) drafts.set(key(scope, id), draft);
-  else drafts.delete(key(scope, id));
+  const shared = getPanelWindowSession()?.reviewer?.getState()?.commentDrafts;
+  if (shared) shared.setCommentDraft(scope, id, draft);
+  else {
+    trackCommentPath(scope.root, id, scope.filePath);
+    if (draft) drafts.set(key(scope, id), draft);
+    else drafts.delete(key(scope, id));
+  }
   window.dispatchEvent(
     new CustomEvent(COMMENT_DRAFT_EVENT, { detail: { scope, id, draft } }),
   );
@@ -52,7 +63,10 @@ export function typeCommentDraft(
   text: string,
 ) {
   const draftKey = key(scope, comment.id);
-  const previous = drafts.get(draftKey) ?? { comment, text: comment.text };
+  const previous = getCommentDraft(scope, comment.id) ?? {
+    comment,
+    text: comment.text,
+  };
   if (previous.text === text) return;
   const now = Date.now();
   if (group?.key === draftKey && now - group.time < 750) {

@@ -6,6 +6,7 @@ import {
   PauseIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { agentProjectRoot } from "@/lib/agent-runtime-project";
 import {
   getUnansweredQuestion,
   type TabState,
@@ -25,7 +26,7 @@ export type SessionStatus =
 export function useSessionStatus() {
   const questions = useAgentQuestionStore((s) => s.questions);
   const entries = useAgentReviewQueueStore((s) => s.entries);
-  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const projectRoot = useDocumentStore(agentProjectRoot);
   return (tab: TabState | undefined): SessionStatus => {
     if (!tab) return null;
     const saved = !tab.isStreaming ? getUnansweredQuestion(tab) : null;

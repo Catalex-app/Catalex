@@ -4,8 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
 import { toast } from "sonner";
 import { useProjectComments } from "./use-project-comments";
-import type { CommentChangeEvent } from "./inline-comment-storage";
+import {
+  flushProjectCommentWrites,
+  type CommentChangeEvent,
+  type CommentPatch,
+} from "./inline-comment-storage";
 import type { InlineEditorComment } from "./inline-comments";
+import { useDocumentStore } from "@/stores/document-store";
 
 const mocks = vi.hoisted(() => ({
   reconnected: undefined as
@@ -1069,6 +1074,63 @@ it("applies every anchor in a batch notification without saving it again", async
     [agent.id, 1, 5],
   ]);
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it("uses the anchor revision from a move notification for the next delete", async () => {
+  const { files, projectRoot } = useDocumentStore.getState();
+  useDocumentStore.setState({
+    projectRoot: "/project",
+    files: [
+      {
+        id: "main.tex",
+        name: "main.tex",
+        relativePath: "main.tex",
+        absolutePath: "/project/main.tex",
+        type: "tex",
+        content: "New Human",
+        isDirty: true,
+      },
+    ],
+  });
+  const moved = { ...human, from: 4, to: 8 };
+  const saved = { ...moved, anchorRevision: "saved-revision" };
+  let releaseSave: (() => void) | undefined;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    const patch = args?.patch as CommentPatch;
+    if (command !== "update_project_comment_anchored") return patch;
+    const change = { ...patch, after: saved };
+    mocks.handler?.({ payload: { projectRoot: "/project", patch: change } });
+    await new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    return change;
+  });
+  try {
+    await act(async () => {
+      result[1]({ "main.tex": [moved] }, true);
+      await vi.waitFor(() => expect(releaseSave).toBeTypeOf("function"));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "update_project_comment_anchored",
+      expect.objectContaining({ source: "New Human" }),
+    );
+    expect(result[0]["main.tex"][0].anchorRevision).toBe(saved.anchorRevision);
+    await act(async () => {
+      releaseSave?.();
+      await flushProjectCommentWrites("/project");
+    });
+    await act(async () => {
+      result[1]({});
+      await flushProjectCommentWrites("/project");
+    });
+    expect(invoke).toHaveBeenCalledWith("update_project_comment", {
+      projectRoot: "/project",
+      patch: { filePath: "main.tex", id: human.id, before: saved, after: null },
+    });
+  } finally {
+    releaseSave?.();
+    useDocumentStore.setState({ files, projectRoot });
+  }
 });
 
 it("does not resurrect a locally deleted comment when its delayed creation arrives", async () => {

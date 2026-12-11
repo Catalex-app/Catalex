@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ProjectOwnership } from "./project-ownership";
+import { projectRole, type ProjectRole } from "../project-role";
 
 const PROJECT_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,11 +13,14 @@ export type StorageAction = "cache" | "history" | "agent" | "all";
 
 export interface StoredProject {
   id: string;
+  role: ProjectRole;
   name: string;
   paths: string[];
   sourceAvailable: boolean;
   isOpen: boolean;
   isRecent: boolean;
+  /** A later project stored for the same folder and role; it is never opened. */
+  duplicate: boolean;
   historyBytes: number;
   agentBytes: number;
   otherBytes: number;
@@ -47,7 +51,8 @@ async function stat(file: string) {
 }
 interface StorageMetadata {
   version?: number;
-  projects?: Array<{ id: string; paths: string[] }>;
+  projects?: Array<{ id: string; paths: string[]; role?: unknown }>;
+  role?: unknown;
   currentPath?: string;
   storageLimitBytes?: number;
   lastCleanupAt?: number;
@@ -180,7 +185,7 @@ export class ManagedStorage {
       (registry.version !== 1 || !Array.isArray(registry.projects))
     )
       throw new Error("Unsupported project storage registry.");
-    const entries = new Map<string, string[]>();
+    const entries = new Map<string, { paths: string[]; role: ProjectRole }>();
     for (const entry of registry?.projects ?? []) {
       if (
         !PROJECT_ID.test(entry.id) ||
@@ -190,7 +195,10 @@ export class ManagedStorage {
         )
       )
         throw new Error("Invalid project storage registry.");
-      entries.set(entry.id, entry.paths);
+      entries.set(entry.id, {
+        paths: entry.paths,
+        role: projectRole(entry.role),
+      });
     }
     for (const root of [this.dataPath, this.cachePath]) {
       const parent = path.join(root, "projects");
@@ -204,16 +212,23 @@ export class ManagedStorage {
           PROJECT_ID.test(entry.name) &&
           !entries.has(entry.name)
         )
-          entries.set(entry.name, []);
+          entries.set(entry.name, { paths: [], role: "author" });
       }
     }
     const projects: StoredProject[] = [];
-    for (const [id, registeredPaths] of entries) {
+    const claimed = new Set<string>();
+    for (const [id, registered] of entries) {
       const dataPath = await this.projectDirectory(this.dataPath, id);
       const cachePath = await this.projectDirectory(this.cachePath, id);
       if (!(await stat(dataPath)) && !(await stat(cachePath))) continue;
       const metadata = await readJson(path.join(dataPath, "project.json"));
-      const paths = [...registeredPaths];
+      // A build without roles drops them from the registry. The project's own
+      // metadata keeps its role, so it decides; an unknown role still fails.
+      const role =
+        metadata?.role === undefined
+          ? registered.role
+          : projectRole(metadata.role);
+      const paths = [...registered.paths];
       if (
         typeof metadata?.currentPath === "string" &&
         path.isAbsolute(metadata.currentPath) &&
@@ -242,14 +257,22 @@ export class ManagedStorage {
           fs.realpath(source).catch(() => path.resolve(source)),
         ),
       );
+      // The first project registered for a folder and role is the one that
+      // opens. Later ones remain listed so their data can be removed.
+      const claims = resolvedPaths.map((source) => `${role}:${source}`);
+      const duplicate = claims.some((claim) => claimed.has(claim));
+      for (const claim of claims) claimed.add(claim);
       projects.push({
         id,
+        role,
+        duplicate,
         paths,
         name: paths[0]
           ? path.basename(paths[0])
           : `Stored project ${id.slice(0, 8)}`,
         sourceAvailable,
-        isRecent: resolvedPaths.some((source) => recent.has(source)),
+        isRecent:
+          !duplicate && resolvedPaths.some((source) => recent.has(source)),
         isOpen: this.ownership.hasOpenPaths(
           await Promise.all(
             paths.map((source) =>
@@ -382,7 +405,7 @@ export class ManagedStorage {
   async clear(
     id: string,
     action: StorageAction,
-    clearRecovery?: (paths: string[]) => Promise<void>,
+    clearRecovery?: (paths: string[], role: ProjectRole) => Promise<void>,
   ) {
     if (!["cache", "history", "agent", "all"].includes(action))
       throw new Error("Unknown storage action.");
@@ -390,6 +413,14 @@ export class ManagedStorage {
     await this.ownership.withStorageMaintenance(entry.paths, async () => {
       const data = await this.projectDirectory(this.dataPath, id);
       const cache = await this.projectDirectory(this.cachePath, id);
+      if (
+        action === "all" &&
+        entry.role === "author" &&
+        (await stat(path.join(data, "reviewer")))
+      )
+        throw new Error(
+          "This author project has reviewer data. Remove that data separately before clearing author storage.",
+        );
       if (
         (action === "history" || action === "agent") &&
         (await hasPrivateAgentStorage(path.join(data, "history.git")))
@@ -412,7 +443,7 @@ export class ManagedStorage {
                 ]
               : [data, cache];
       if (action === "agent" || action === "all")
-        await clearRecovery?.(entry.paths);
+        await clearRecovery?.(entry.paths, entry.role);
       for (const target of targets) {
         // rm unlinks a symlink itself; no recursive traversal outside our roots.
         await fs.rm(target, { recursive: true, force: true });

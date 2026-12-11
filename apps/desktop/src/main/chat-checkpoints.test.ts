@@ -402,3 +402,27 @@ it("does not publish a fork when copying fails", async () => {
     { type: "assistant" },
   ]);
 });
+
+it("saves a first-message patch for a chat the manifest does not hold", async () => {
+  const dir = await directory();
+  await saveChatCheckpoint(dir, { version: 1, tabs: [] });
+  const messages = [{ uuid: "m1" }, { uuid: "m2" }];
+  await saveChatCheckpoint(dir, {
+    version: 1,
+    tabs: [{ id: "tab", messages, checkpointPatch: { start: 0, total: 2 } }],
+  });
+  const loaded = await loadChatMessages(dir, "tab", 0, 10);
+  expect(JSON.stringify(loaded)).toContain("m2");
+  await expect(
+    saveChatCheckpoint(dir, {
+      version: 1,
+      tabs: [
+        {
+          id: "other",
+          messages: [],
+          checkpointPatch: { start: 100, total: 100 },
+        },
+      ],
+    }),
+  ).rejects.toThrow("no saved history");
+});

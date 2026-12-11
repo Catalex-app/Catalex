@@ -33,6 +33,7 @@ const expected = [
   "read_pdf",
   "render_page",
   "resolve_comment",
+  "view_pdf",
   "workspace_state",
 ];
 const client = new Client({ name: "catalex-smoke", version: "1" });

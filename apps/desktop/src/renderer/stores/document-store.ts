@@ -2,6 +2,7 @@ import {
   beginProjectOpen,
   updateProjectScreen,
 } from "@/lib/project-navigation";
+import { projectKey, projectRole, type ProjectRole } from "../../project-role";
 import { rebaseDocumentEdit } from "@/lib/rebase-document-edit";
 import { connectPanelDocumentView } from "@/lib/panel-document-view";
 import { getPanelWindowSession } from "@/lib/panel-window-runtime";
@@ -148,6 +149,8 @@ export interface DocumentState {
     fileName: "AGENTS.md" | "CLAUDE.md",
   ) => Promise<void>;
   projectRoot: string | null;
+  projectRole: ProjectRole;
+  agentProjectRoot?: string | null;
   agentWorkspaceSessionId: string | null;
   agentWorkspaceRoot: string | null;
   isAgentWorkspaceReadOnly: boolean;
@@ -191,6 +194,7 @@ export interface DocumentState {
   /** When true, a recompile will be triggered after the current compile finishes. */
   pendingRecompile: boolean;
   isSaving: boolean;
+  hasPendingFileSave: boolean;
   isGitOperationRunning: boolean;
   initialized: boolean;
   /** Incremented on every file content change; used to skip no-op recompiles. */
@@ -201,9 +205,10 @@ export interface DocumentState {
   /** Per-root-file: rootFileId → contentGeneration at last successful compile. */
   lastCompiledGenerations: Map<string, number>;
 
-  openProject: (rootPath: string) => Promise<void>;
+  openProject: (rootPath: string, role?: ProjectRole) => Promise<void>;
   closeProject: () => Promise<boolean>;
   setActiveFile: (id: string) => void;
+  openFileInSlot?: (id: string) => void;
   openFileInBackground: (id: string) => void;
   closeOpenFile: (id: string) => void;
   addFile: (file: Omit<ProjectFile, "id" | "isDirty">) => string;
@@ -712,9 +717,12 @@ function persistDocumentFile(file: ProjectFile): Promise<void> {
       }));
     });
   pendingFileSaves.set(file.absolutePath, saving);
+  storeRef?.setState({ hasPendingFileSave: true });
   const finished = () => {
     if (pendingFileSaves.get(file.absolutePath) === saving) {
       pendingFileSaves.delete(file.absolutePath);
+      if (!pendingFileSaves.size)
+        storeRef?.setState({ hasPendingFileSave: false });
     }
   };
   void saving.then(finished, finished);
@@ -907,7 +915,7 @@ async function saveDocumentFiles(
     );
 }
 
-async function checkpointBeforeDeletion(
+async function prepareDeletion(
   projectRoot: string,
   path: string,
   assertWorkspace: () => void,
@@ -917,6 +925,7 @@ async function checkpointBeforeDeletion(
   const saved = useDocumentStore.getState();
   if (saved.projectRoot !== projectRoot)
     throw new Error("The project changed. Try again.");
+  if (saved.projectRole === "reviewer") return saved;
   await useHistoryStore.getState().init(projectRoot);
   assertWorkspace();
   await useHistoryStore
@@ -1009,6 +1018,7 @@ let openingProject = false;
 
 export const useDocumentStore = create<DocumentState>()((set, get) => ({
   projectRoot: null,
+  projectRole: "author",
   agentWorkspaceSessionId: null,
   agentWorkspaceRoot: null,
   isAgentWorkspaceReadOnly: false,
@@ -1038,6 +1048,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   isStoppingCompilation: false,
   pendingRecompile: false,
   isSaving: false,
+  hasPendingFileSave: false,
   isGitOperationRunning: false,
   initialized: false,
   contentGeneration: 0,
@@ -1045,21 +1056,56 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   compileDiagnosticsCache: new Map(),
   lastCompiledGenerations: new Map(),
 
-  openProject: async (rootPath: string) => {
+  openProject: async (rootPath: string, role: ProjectRole = "author") => {
+    role = projectRole(role);
     if (openingProject)
       throw new Error("A project is already opening in this window.");
+    if (get().projectRoot && get().projectRole !== role)
+      throw new Error(
+        "Return to Welcome and add the folder as a separate project to use another role.",
+      );
     openingProject = true;
     let pendingLease: string | null = null;
+    let reviewerOpened = false;
+    let roundProjectRoot: string | null = null;
     let finishOpening = () => {};
+    const rowPath = rootPath;
     try {
-      finishOpening = beginProjectOpen(rootPath);
-      if (window.catalex)
+      finishOpening = beginProjectOpen(rowPath, role);
+      // Reserve an Author destination before closing the project already open.
+      // Reviewer reserves its canonical path after the host enters that role.
+      if (window.catalex && role === "author")
         pendingLease = await invoke<string>("desktop:project:acquire", {
           path: rootPath,
         });
-      log.info(`Opening project: ${rootPath}`);
+      log.info(`Opening ${role} project: ${rootPath}`);
       if (get().projectRoot && !(await get().closeProject()))
         throw new Error("The current project could not be paused and saved.");
+      if (window.catalex && role === "reviewer") {
+        const context = await invoke<{
+          role: ProjectRole;
+          projectRoot?: string;
+        }>("desktop:project:context");
+        if (context.role !== "reviewer")
+          await invoke("desktop:reviewer:open", { path: rootPath });
+        const active = await invoke<{
+          role: ProjectRole;
+          projectRoot?: string;
+          agentProjectRoot?: string;
+        }>("desktop:project:context");
+        // An already-open project is focused in its owning window.
+        if (active.role !== "reviewer") return;
+        if (!active.projectRoot)
+          throw new Error("Reviewer project path is missing.");
+        // Mount the canonical path selected by the host. Aliases such as macOS
+        // /var -> /private/var must not trigger a second open from the screen.
+        rootPath = active.projectRoot;
+        roundProjectRoot = active.agentProjectRoot ?? null;
+        reviewerOpened = true;
+        pendingLease = await invoke<string>("desktop:project:acquire", {
+          path: rootPath,
+        });
+      }
       const { restoreProjectChats } = await import(
         "@/lib/project-chat-lifecycle"
       );
@@ -1071,7 +1117,9 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       const lastActiveFile = useProjectStore
         .getState()
         .recentProjects.find(
-          (project) => project.path === rootPath,
+          (project) =>
+            projectKey(project.path, project.role) ===
+            projectKey(rootPath, role),
         )?.lastActiveFile;
       const restoredFile = lastActiveFile
         ? projectFiles.find((file) => file.id === lastActiveFile)
@@ -1080,13 +1128,16 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       // Fallback to the default open file with shallower paths prioritized.
       const initialFile = restoredFile ?? pickDefaultOpenFile(projectFiles);
 
-      await restoreProjectChats(rootPath);
+      if (role === "author") await restoreProjectChats(rootPath);
+      else if (roundProjectRoot) await restoreProjectChats(roundProjectRoot);
       clearPdfBytesCache();
       await updateProjectScreen(
         "open",
         () => {
           set({
             projectRoot: rootPath,
+            projectRole: role,
+            agentProjectRoot: roundProjectRoot,
             agentWorkspaceSessionId: null,
             agentWorkspaceRoot: null,
             isAgentWorkspaceReadOnly: false,
@@ -1118,22 +1169,25 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             jumpToSelectionRange: null,
           });
         },
-        rootPath,
+        rowPath,
+        role,
       );
 
-      // Initialize history system early so snapshots work before the panel is opened
-      const historyStore = useHistoryStore.getState();
+      const historyStore =
+        role === "author" ? useHistoryStore.getState() : null;
       historyStore
-        .init(rootPath)
+        ?.init(rootPath)
         .then(() => historyStore.loadSnapshots(rootPath))
         .catch((err) => {
           log.error("Failed to initialize history", { error: String(err) });
         });
-      recoverLatestAgentWorkspace(rootPath).catch((error) => {
-        log.error("Failed to recover isolated agent workspace", {
-          error: String(error),
+      const recoveryRoot = role === "author" ? rootPath : roundProjectRoot;
+      if (recoveryRoot)
+        recoverLatestAgentWorkspace(recoveryRoot, role).catch((error) => {
+          log.error("Failed to recover isolated agent workspace", {
+            error: String(error),
+          });
         });
-      });
       activeProjectLease = pendingLease;
       pendingLease = null;
     } finally {
@@ -1141,6 +1195,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       openingProject = false;
       if (pendingLease)
         await invoke("desktop:project:release", { token: pendingLease });
+      if (reviewerOpened && get().projectRole !== "reviewer")
+        await invoke("desktop:reviewer:leave");
     }
   },
 
@@ -1159,6 +1215,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       }
       if (get().projectRoot !== projectRoot) return false;
     }
+    if (activeProjectLease) {
+      await invoke("desktop:project:release", { token: activeProjectLease });
+      activeProjectLease = null;
+    }
+    const closingRole = get().projectRole;
+    if (closingRole === "reviewer") await invoke("desktop:reviewer:leave");
     cancelAutoSave();
     clearDocCache();
     clearScrollPositionCache();
@@ -1171,6 +1233,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       () => {
         set({
           projectRoot: null,
+          projectRole: "author",
+          agentProjectRoot: undefined,
           agentWorkspaceSessionId: null,
           agentWorkspaceRoot: null,
           isAgentWorkspaceReadOnly: false,
@@ -1199,13 +1263,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         });
       },
       projectRoot,
+      closingRole,
     );
     // All tabs have been saved under the old project before clearing the workspace.
     useAgentChatStore.getState().restoreProjectTabs(null);
-    if (activeProjectLease) {
-      await invoke("desktop:project:release", { token: activeProjectLease });
-      activeProjectLease = null;
-    }
     return true;
   },
 
@@ -1245,10 +1306,14 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     if (state.projectRoot) {
       useProjectStore
         .getState()
-        .setRecentProjectLastActiveFile(state.projectRoot, id);
+        .setRecentProjectLastActiveFile(
+          state.projectRoot,
+          id,
+          state.projectRole,
+        );
       if (selected)
         useProjectStore.getState().recordRecentFileSelection(
-          state.projectRoot,
+          projectKey(state.projectRoot, state.projectRole),
           id,
           state.files.map((file) => file.id),
         );
@@ -1292,7 +1357,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     if (state.projectRoot) {
       useProjectStore
         .getState()
-        .setRecentProjectLastActiveFile(state.projectRoot, nextActive);
+        .setRecentProjectLastActiveFile(
+          state.projectRoot,
+          nextActive,
+          state.projectRole,
+        );
     }
   },
 
@@ -1369,7 +1438,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         const file = state.files.find((f) => f.id === id);
         if (!file || !state.projectRoot) return;
         try {
-          state = await checkpointBeforeDeletion(
+          state = await prepareDeletion(
             state.projectRoot,
             file.relativePath,
             assertWorkspace,
@@ -1457,7 +1526,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         )
           return;
         try {
-          state = await checkpointBeforeDeletion(
+          state = await prepareDeletion(
             projectRoot,
             folderPath,
             assertWorkspace,
@@ -1829,7 +1898,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       "./proposed-changes-store"
     );
     const assertProject = () => {
-      assertGitReviewFinished();
+      assertGitReviewFinished(projectRoot);
       const state = get();
       if (
         state.projectRoot !== projectRoot ||
@@ -1951,7 +2020,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     const state = get();
     await state.saveFile(state.activeFileId);
     // Manual save → immediate snapshot
-    if (state.projectRoot) {
+    if (state.projectRoot && state.projectRole === "author") {
       try {
         await useHistoryStore
           .getState()

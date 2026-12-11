@@ -9,7 +9,7 @@ const desktopRoot = fileURLToPath(new URL("../..", import.meta.url));
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), "catalex-prompts-"));
 const env = { ...process.env, CATALEX_USER_DATA_DIR: profile };
 delete env.ELECTRON_RUN_AS_NODE;
-delete env.CATALEX_DEV_URL;
+// A supplied Vite URL permits focused iteration with the real host.
 let app;
 const errors = [];
 async function ready(page) {
@@ -23,7 +23,10 @@ async function ready(page) {
 async function launch() {
   app = await electron.launch({ args: [desktopRoot], env });
   const page = await ready(await app.firstWindow());
-  assert.equal(new URL(page.url()).protocol, "catalex:");
+  assert.equal(
+    new URL(page.url()).protocol,
+    env.CATALEX_DEV_URL ? "http:" : "catalex:",
+  );
   return page;
 }
 async function settings(page) {
@@ -33,12 +36,12 @@ async function settings(page) {
   );
   return ready(await opened);
 }
-async function saved(page) {
-  return page.evaluate(
-    () =>
-      JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
-        ?.promptLibrary,
-  );
+async function saved(page, mode = "author") {
+  return page.evaluate(async (mode) => {
+    const reply = await window.catalex.invoke("desktop:prompts:read", { mode });
+    if (reply.error) throw new Error(String(reply.error));
+    return reply.result.prompts;
+  }, mode);
 }
 async function quit() {
   const closed = app.waitForEvent("close");
@@ -88,6 +91,37 @@ try {
         enabled: false,
       });
     const expected = await saved(main);
+    const reviewerBefore = await saved(main, "reviewer");
+    await editor
+      .getByRole("tablist", { name: "Instructions role" })
+      .getByRole("tab", { name: "Reviewer", exact: true })
+      .click();
+    await library
+      .getByRole("switch", { name: "Enable Suggest wording" })
+      .click();
+    await expect
+      .poll(
+        async () =>
+          (await saved(main, "reviewer")).find(
+            (item) => item.id === "reviewer.rewrite",
+          )?.enabled,
+      )
+      .toBe(false);
+    assert.deepEqual(await saved(main), expected);
+    assert.equal(
+      reviewerBefore.find((item) => item.id === "reviewer.rewrite").enabled,
+      true,
+    );
+    for (const mode of ["author", "reviewer"]) {
+      const file = JSON.parse(
+        await fs.readFile(
+          path.join(profile, "prompts", `${mode}-prompts.json`),
+          "utf8",
+        ),
+      );
+      assert.equal(file.version, 1);
+      assert.deepEqual(file.prompts, await saved(main, mode));
+    }
     const opened = app.waitForEvent("window");
     await main.evaluate(() => window.catalex.invoke("create_new_window"));
     const second = await ready(await opened);
@@ -96,6 +130,12 @@ try {
 
     main = await launch();
     await expect.poll(() => saved(main)).toEqual(expected);
+    assert.equal(
+      (await saved(main, "reviewer")).find(
+        (item) => item.id === "reviewer.rewrite",
+      ).enabled,
+      false,
+    );
     editor = await settings(main);
     library = editor.locator('[data-settings-row-id="agent-prompt-library"]');
     await expect(
@@ -132,6 +172,37 @@ try {
       .poll(async () => (await saved(main))?.[0])
       .toMatchObject({ id: "review-and-comment", enabled: false });
     const expected = await saved(main);
+    const reviewerBefore = await saved(main, "reviewer");
+    await editor
+      .getByRole("tablist", { name: "Instructions role" })
+      .getByRole("tab", { name: "Reviewer", exact: true })
+      .click();
+    await library
+      .getByRole("switch", { name: "Enable Suggest wording" })
+      .click();
+    await expect
+      .poll(
+        async () =>
+          (await saved(main, "reviewer")).find(
+            (item) => item.id === "reviewer.rewrite",
+          )?.enabled,
+      )
+      .toBe(false);
+    assert.deepEqual(await saved(main), expected);
+    assert.equal(
+      reviewerBefore.find((item) => item.id === "reviewer.rewrite").enabled,
+      true,
+    );
+    for (const mode of ["author", "reviewer"]) {
+      const file = JSON.parse(
+        await fs.readFile(
+          path.join(profile, "prompts", `${mode}-prompts.json`),
+          "utf8",
+        ),
+      );
+      assert.equal(file.version, 1);
+      assert.deepEqual(file.prompts, await saved(main, mode));
+    }
     const opened = app.waitForEvent("window");
     await main.evaluate(() => window.catalex.invoke("create_new_window"));
     const second = await ready(await opened);
@@ -139,6 +210,12 @@ try {
     await quit();
     main = await launch();
     await expect.poll(() => saved(main)).toEqual(expected);
+    assert.equal(
+      (await saved(main, "reviewer")).find(
+        (item) => item.id === "reviewer.rewrite",
+      ).enabled,
+      false,
+    );
     editor = await settings(main);
     library = editor.locator('[data-settings-row-id="agent-prompt-library"]');
     await expect(library.locator("[data-library-prompt-id]")).toHaveCount(4);

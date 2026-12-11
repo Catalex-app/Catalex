@@ -3,7 +3,7 @@ import { type FC } from "react";
 import { type ProposedChange } from "@/stores/proposed-changes-store";
 import { DocumentBarNavigation } from "@/components/workspace/document-bar-navigation";
 import { documentBarGapClassName } from "@/components/workspace/document-navigation-styles";
-import { ReviewBarLayout } from "@/components/workspace/review-bar-layout";
+import { ReviewBarLayout, reviewActions } from "../workspace/review-bar-layout";
 
 interface ProposedChangesPanelProps {
   change: ProposedChange;
@@ -108,7 +108,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
             disabled={disabled}
             onClick={onUndo}
             aria-label="Reject All"
-            className="flex h-7 items-center gap-1 rounded-md bg-[#ef4444] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#dc3e3e]"
+            className={reviewActions.reject}
           >
             Reject All
             <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
@@ -120,7 +120,7 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
             disabled={disabled}
             onClick={onKeep}
             aria-label="Accept All"
-            className="flex h-7 items-center gap-1 rounded-md bg-[#36ad5e] px-2.5 font-medium text-white text-xs transition-colors hover:bg-[#2f9852]"
+            className={reviewActions.accept}
           >
             Accept All
             <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
