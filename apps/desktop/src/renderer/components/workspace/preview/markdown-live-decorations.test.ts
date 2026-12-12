@@ -1,3 +1,4 @@
+import { search, SearchQuery, setSearchQuery } from "@codemirror/search";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -65,28 +66,39 @@ describe("live Markdown markers", () => {
     expect(ranges(boundary, "md-live-syntax")).toEqual(["**", "**"]);
   });
 
-  it("keeps the displayed markers until the pointer and export have both released", () => {
+  it("keeps the displayed markers until the pointer is released", () => {
     const initial = editor();
     const frozen = initial.update({
-      effects: [
-        freezeMarkdownReveal.of({ for: "pointer", frozen: true }),
-        freezeMarkdownReveal.of({ for: "export", frozen: true }),
-      ],
+      effects: freezeMarkdownReveal.of(true),
     }).state;
     const clicked = select(frozen, source.indexOf("bold") + 2);
     expect(clicked.field(markdownLiveDecorations).decorations).toBe(
       initial.field(markdownLiveDecorations).decorations,
     );
     const released = clicked.update({
-      effects: freezeMarkdownReveal.of({ for: "pointer", frozen: false }),
+      effects: freezeMarkdownReveal.of(false),
     }).state;
-    expect(ranges(released, "md-live-syntax")).toEqual([]);
-    const exported = released.update({
-      effects: freezeMarkdownReveal.of({ for: "export", frozen: false }),
-    }).state;
-    expect(ranges(exported, "md-live-syntax")).toEqual(["**", "**"]);
+    expect(ranges(released, "md-live-syntax")).toEqual(["**", "**"]);
   });
 
+  it("reveals all matching syntax while Find has focus and hides it on close", () => {
+    const state = EditorState.create({
+      doc: "**first** and **second** _third_",
+      extensions: [search(), liveMarkdownLanguage, markdownLiveDecorations],
+    });
+    const find = (search: string) =>
+      setSearchQuery.of(new SearchQuery({ search }));
+    const found = state.update({ effects: find("**") }).state;
+    expect(ranges(found)).toEqual(["_", "_"]);
+    expect(ranges(found.update({ effects: find("") }).state)).toEqual([
+      "**",
+      "**",
+      "**",
+      "**",
+      "_",
+      "_",
+    ]);
+  });
   it("reveals every construct intersected by a backward selection", () => {
     const state = select(
       editor(),
@@ -124,6 +136,7 @@ describe("live Markdown markers", () => {
     const doc = "# Title ###\n\nSubtitle\n---\n\n***\n";
     const state = editor(doc);
     expect(ranges(state)).toEqual(["# ", " ###", "---", "***"]);
+    expect(ranges(state, "md-live-syntax")).toEqual([]);
     expect(
       ranges(select(state, doc.indexOf("Title")), "md-live-syntax"),
     ).toEqual(["# ", " ###"]);
@@ -139,9 +152,7 @@ function richEditor(doc: string) {
     extensions: [
       liveMarkdownLanguage,
       markdownLiveDecorations,
-      markdownWidgetRenderer.of(
-        new MarkdownWidgetRenderer(undefined, (url) => url),
-      ),
+      markdownWidgetRenderer.of(new MarkdownWidgetRenderer((url) => url)),
     ],
   });
 }

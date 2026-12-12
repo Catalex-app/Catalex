@@ -1,12 +1,4 @@
-import { ButtonGroup } from "@/components/ui/button-group";
-import { freezeMarkdownReveal } from "./markdown-live-decorations";
-import { useMarkdownLiveEditor } from "./markdown-live-editor";
-import { applyMarkdownLiveTheme } from "./markdown-live-theme";
 import { markdownPreviewRendering } from "./markdown-preview-rendering";
-import {
-  availableMarkdownSource,
-  type MarkdownSourceEditor,
-} from "./markdown-live-sync";
 import {
   restoreMarkdownPosition,
   sourceElementForPosition,
@@ -17,14 +9,11 @@ import {
 
 export { sourcePositionAtPreviewCenter } from "../reading-position";
 import { useAppAction } from "@/hooks/use-app-actions";
-import { documentBarFindControlWidth } from "../document-navigation-styles";
 import {
   MarkdownViewSwitch,
   type MarkdownView,
 } from "../editor/markdown-view-switch";
 import {
-  observePanelHeaderSize,
-  panelControlSeparatorClassName,
   WorkspacePanelHeader,
   useWorkspacePanelExpansion,
 } from "../workspace-panel";
@@ -78,16 +67,13 @@ import {
   ChevronRightIcon,
   DownloadIcon,
   LoaderIcon,
-  LockIcon,
   MoonIcon,
   PaletteIcon,
-  PencilIcon,
   SunIcon,
   XIcon,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { save } from "@/lib/desktop/dialog";
-import { open as openExternal } from "@/lib/desktop/shell";
 import { writeFile } from "@/lib/desktop/fs";
 import { toast } from "sonner";
 import katexThemeCss from "katex/dist/katex.min.css?inline";
@@ -140,16 +126,8 @@ const MAX_PDF_CANVAS_SIDE = 32_000;
 const NATIVE_PDF_ROOT_ATTRIBUTE = "data-catalex-markdown-pdf-root";
 const NATIVE_PDF_THEME_STYLE_ID = "catalex-markdown-pdf-theme";
 const NATIVE_PDF_LAYOUT_STYLE_ID = "catalex-markdown-pdf-layout";
-const previewModeOptions = [
-  { label: "Read-only", isEditable: false, Icon: LockIcon },
-  { label: "Editable", isEditable: true, Icon: PencilIcon },
-];
-const previewModeGroupClassName =
-  "flex shrink-0 gap-0.5 p-0.5 [-webkit-app-region:no-drag]";
-const labelledModeButtonClassName =
-  "flex h-6 items-center justify-center gap-1 whitespace-nowrap px-2 text-xs";
 const previewThemeButtonClassName =
-  "h-7 w-auto min-w-0 max-w-64 shrink gap-2 bg-background px-3 font-normal text-xs";
+  "h-7 w-auto min-w-0 max-w-64 shrink gap-2 bg-background px-3 font-normal text-xs @max-[520px]/editor-header:w-7 @max-[520px]/editor-header:px-0 @max-[520px]/editor-header:[&>:not([data-theme-mode-icon])]:hidden";
 const previewLeftControlsClassName = "flex min-w-0 items-center gap-1";
 
 function projectMarkdownThemeId(fileId: string) {
@@ -549,12 +527,93 @@ function sourceRangeFromNode(
   return { start, end: Math.max(start, end ?? start) };
 }
 
+// Both Reading and Live can open a relative link before its target is loaded.
+export async function openMarkdownProjectLink(
+  resolved: NonNullable<ReturnType<typeof resolveMarkdownProjectFile>>,
+  isCurrent: () => boolean,
+) {
+  const before = useDocumentStore.getState();
+  const { file } = resolved;
+  const fragment = markdownFragment(resolved.suffix);
+  if (fragment === null) {
+    before.setActiveFile(file.id);
+    return;
+  }
+  if (
+    file.content === undefined &&
+    !file.isBinary &&
+    file.type !== "image" &&
+    file.type !== "pdf"
+  )
+    await before.loadFileContent(file.id);
+  const state = useDocumentStore.getState();
+  if (
+    !isCurrent() ||
+    state.projectRoot !== before.projectRoot ||
+    state.agentWorkspaceSessionId !== before.agentWorkspaceSessionId ||
+    state.fileSelectionRevision !== before.fileSelectionRevision
+  )
+    return;
+  const target = state.files.find((candidate) => candidate.id === file.id);
+  if (!target) return;
+  state.setActiveFile(target.id);
+  if (target.content === undefined) return;
+  const position = markdownLinkPosition(target.content, fragment);
+  if (position === null) return;
+  state.requestJumpToPosition(position);
+  return { fileId: target.id, position, fragment };
+}
+
+function useMarkdownMath(
+  projectRoot: string | null,
+  activeFileId: string | null,
+) {
+  const mathEngine = useSettingsStore((state) =>
+    state.getMarkdownMathEngineForFile(projectRoot, activeFileId),
+  );
+  const setFileMathEngine = useSettingsStore(
+    (state) => state.setMarkdownMathEngineForFile,
+  );
+  const setMathEngine = useCallback(
+    (engine: "katex" | "mathjax") => {
+      if (projectRoot && activeFileId)
+        setFileMathEngine(projectRoot, activeFileId, engine);
+    },
+    [projectRoot, activeFileId, setFileMathEngine],
+  );
+  const [mathjax, setMathjax] = useState<
+    typeof import("@/lib/markdown-mathjax").default | null
+  >(null);
+  const loadingMath = mathEngine === "mathjax" && !mathjax;
+  useEffect(() => {
+    if (mathEngine !== "mathjax" || mathjax) return;
+    let cancelled = false;
+    import("@/lib/markdown-mathjax")
+      .then(({ default: plugin }) => {
+        if (!cancelled) setMathjax(() => plugin);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        toast.error("Could not load MathJax");
+        setMathEngine("katex");
+        broadcastSettingsChanged();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mathEngine, mathjax, setMathEngine]);
+  return {
+    mathEngine,
+    setMathEngine,
+    loadingMath,
+    mathPlugin: mathEngine === "mathjax" ? (mathjax ?? undefined) : undefined,
+  };
+}
 export function MarkdownPreview({
   content,
   editorVisible = false,
-  sourceEditor = null,
   commentScope,
-  markdownView,
+  markdownView: view,
   layoutAnimating = false,
   syncNavigationRequest = null,
   onSyncNavigationHandled,
@@ -566,7 +625,6 @@ export function MarkdownPreview({
 }: {
   content?: string;
   editorVisible?: boolean;
-  sourceEditor?: MarkdownSourceEditor | null;
   commentScope?: string | null;
   markdownView?: MarkdownView;
   layoutAnimating?: boolean;
@@ -583,10 +641,6 @@ export function MarkdownPreview({
 } = {}) {
   const searchScope = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const headerRef = useRef<HTMLDivElement>(null);
-  const viewSwitchRef = useRef<HTMLDivElement>(null);
-  const labelFitProbeRef = useRef<HTMLDivElement>(null);
-  const [showModeLabels, setShowModeLabels] = useState(false);
   const linkRequestRef = useRef(0);
   const [linkNavigation, setLinkNavigation] = useState<{
     fileId: string;
@@ -616,27 +670,11 @@ export function MarkdownPreview({
   const lastPreviewScrollPositionRef = useRef<number | null>(null);
   const lastPreviewScrollTopRef = useRef(0);
   const standalone = content !== undefined;
-  const hasMarkdownView = !!markdownView;
   const activeFileId = useDocumentStore((state) =>
     standalone ? null : state.activeFileId,
   );
   const projectRoot = useDocumentStore((state) => state.projectRoot);
-  const measuredCommentWidth = useRef({ activeFileId, projectRoot, width: 0 });
-  const preferEditable = useSettingsStore(
-    (state) => state.markdownPreviewEditable,
-  );
-  const setPreferEditable = useSettingsStore(
-    (state) => state.setMarkdownPreviewEditable,
-  );
-  const availableSource =
-    getPanelWindowSession()?.kind === "preview"
-      ? null
-      : availableMarkdownSource(sourceEditor, activeFileId, projectRoot);
-  const editable = preferEditable && !!availableSource;
-  const [loadedFrameDocument, setFrameDocument] = useState<Document | null>(
-    null,
-  );
-  const frameDocument = editable ? null : loadedFrameDocument;
+  const [frameDocument, setFrameDocument] = useState<Document | null>(null);
 
   const expansion = useWorkspacePanelExpansion();
   useEffect(() => {
@@ -665,16 +703,15 @@ export function MarkdownPreview({
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [showAllTyporaThemes, setShowAllTyporaThemes] = useState(false);
   useEffect(() => {
-    if (!themeMenuOpen || !loadedFrameDocument) return;
+    if (!themeMenuOpen || !frameDocument) return;
     // Pointer events inside the preview iframe do not reach Radix's outside listener.
     const dismiss = () => {
       setThemeMenuOpen(false);
       setShowAllTyporaThemes(false);
     };
-    loadedFrameDocument.addEventListener("pointerdown", dismiss);
-    return () =>
-      loadedFrameDocument.removeEventListener("pointerdown", dismiss);
-  }, [themeMenuOpen, loadedFrameDocument]);
+    frameDocument.addEventListener("pointerdown", dismiss);
+    return () => frameDocument.removeEventListener("pointerdown", dismiss);
+  }, [themeMenuOpen, frameDocument]);
   const themeListRef = useRef<HTMLDivElement>(null);
   const allThemesButtonRef = useRef<HTMLDivElement>(null);
   const recentThemePaths = useSettingsStore(
@@ -683,23 +720,8 @@ export function MarkdownPreview({
   const recordRecentTheme = useSettingsStore(
     (state) => state.recordRecentMarkdownTheme,
   );
-  const mathEngine = useSettingsStore((state) =>
-    state.getMarkdownMathEngineForFile(projectRoot, activeFileId),
-  );
-  const setFileMathEngine = useSettingsStore(
-    (state) => state.setMarkdownMathEngineForFile,
-  );
-  const setMathEngine = useCallback(
-    (engine: "katex" | "mathjax") => {
-      if (projectRoot && activeFileId)
-        setFileMathEngine(projectRoot, activeFileId, engine);
-    },
-    [projectRoot, activeFileId, setFileMathEngine],
-  );
-  const [mathjax, setMathjax] = useState<
-    typeof import("@/lib/markdown-mathjax").default | null
-  >(null);
-  const loadingMath = mathEngine === "mathjax" && !mathjax;
+  const { mathEngine, setMathEngine, loadingMath, mathPlugin } =
+    useMarkdownMath(projectRoot, activeFileId);
   useEffect(() => {
     const session = getPanelWindowSession();
     const initial = session?.initialScroll;
@@ -718,23 +740,6 @@ export function MarkdownPreview({
     });
     return () => cancelAnimationFrame(frame);
   }, [activeFileId, frameDocument, loadingMath]);
-  useEffect(() => {
-    if (mathEngine !== "mathjax" || mathjax) return;
-    let cancelled = false;
-    import("@/lib/markdown-mathjax")
-      .then(({ default: plugin }) => {
-        if (!cancelled) setMathjax(() => plugin);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        toast.error("Could not load MathJax");
-        setMathEngine("katex");
-        broadcastSettingsChanged();
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mathEngine, mathjax, setMathEngine]);
   const [commentToolbarVisible, setCommentToolbarVisible] = useState(false);
   const markdownLoadTyporaThemes = useSettingsStore(
     (state) => state.markdownLoadTyporaThemes,
@@ -778,7 +783,9 @@ export function MarkdownPreview({
   const configuredThemeId = markdownThemeIdForSelection(
     effectiveConfiguredTheme,
   );
-  const [selectedThemeId, setSelectedThemeId] = useState(configuredThemeId);
+  const [projectThemeId, setProjectThemeId] = useState<string | null>(null);
+  const selectedThemeId = projectThemeId ?? configuredThemeId;
+  const lastConfiguredTheme = useRef(configuredThemeId);
   const [installedMarkdownThemes, setInstalledMarkdownThemes] = useState<
     InstalledMarkdownTheme[]
   >([]);
@@ -818,7 +825,7 @@ export function MarkdownPreview({
       : "");
   const search = usePreviewSearch(searchScope, activeFileId, {
     frameDocument,
-    available: !editorVisible && !editable,
+    available: !editorVisible,
     infoBarProjectKey: JSON.stringify(projectRoot),
   });
   const beforeSearchScroll = useCallback((scrollTop: number) => {
@@ -940,8 +947,11 @@ export function MarkdownPreview({
   onScrollSyncToEditorRef.current = onScrollSyncToEditor;
 
   useEffect(() => {
-    setSelectedThemeId(configuredThemeId);
-  }, [configuredThemeId]);
+    if (lastConfiguredTheme.current !== configuredThemeId) {
+      lastConfiguredTheme.current = configuredThemeId;
+      setProjectThemeId(null);
+    }
+  }, [configuredThemeId, setProjectThemeId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -997,12 +1007,12 @@ export function MarkdownPreview({
         (file) => projectMarkdownThemeId(file.id) === selectedThemeId,
       )
     ) {
-      setSelectedThemeId(configuredThemeId);
+      setProjectThemeId(null);
     }
-  }, [configuredThemeId, selectedThemeId, themeFiles]);
+  }, [setProjectThemeId, selectedThemeId, themeFiles]);
 
   useLayoutEffect(() => {
-    if (!loadedFrameDocument) return;
+    if (!frameDocument) return;
     const previewColorScheme =
       selectedThemeId === GITHUB_DARK_MARKDOWN_THEME_ID
         ? "dark"
@@ -1011,57 +1021,32 @@ export function MarkdownPreview({
           : resolvedTheme === "dark"
             ? "dark"
             : "light";
-    loadedFrameDocument.body.dataset.previewTheme = isBuiltInMarkdownTheme(
+    frameDocument.body.dataset.previewTheme = isBuiltInMarkdownTheme(
       selectedThemeId,
     )
       ? "github"
       : "typora";
     if (isBuiltInMarkdownTheme(selectedThemeId)) {
-      loadedFrameDocument.body.dataset.colorScheme = previewColorScheme;
-      loadedFrameDocument.documentElement.dataset.colorScheme =
-        previewColorScheme;
+      frameDocument.body.dataset.colorScheme = previewColorScheme;
+      frameDocument.documentElement.dataset.colorScheme = previewColorScheme;
     } else {
-      delete loadedFrameDocument.body.dataset.colorScheme;
-      delete loadedFrameDocument.documentElement.dataset.colorScheme;
+      delete frameDocument.body.dataset.colorScheme;
+      delete frameDocument.documentElement.dataset.colorScheme;
     }
 
-    let style = loadedFrameDocument.head.querySelector<HTMLStyleElement>(
+    let style = frameDocument.head.querySelector<HTMLStyleElement>(
       "#catalex-markdown-preview-style",
     );
     if (!style) {
-      style = loadedFrameDocument.createElement("style");
+      style = frameDocument.createElement("style");
       style.id = "catalex-markdown-preview-style";
-      loadedFrameDocument.head.appendChild(style);
+      frameDocument.head.appendChild(style);
     }
     style.textContent = `:root { --markdown-reading-width: ${MARKDOWN_READING_WIDTH}; }\n${markdownPreviewThemeCss}\n${katexThemeCss}\n${customThemeCss}`;
 
-    const frameWindow = loadedFrameDocument.defaultView;
-    let themeFrame = 0;
-    const remeasure = () => {
-      if (!editable || !frameWindow) return;
-      frameWindow.cancelAnimationFrame(themeFrame);
-      themeFrame = frameWindow.requestAnimationFrame(() =>
-        applyMarkdownLiveTheme(loadedFrameDocument),
-      );
-    };
-    const appThemeObserver = editable ? new MutationObserver(remeasure) : null;
-    const transparencyPreference = editable
-      ? window.matchMedia("(prefers-reduced-transparency: reduce)")
-      : null;
-    if (editable) {
-      applyMarkdownLiveTheme(loadedFrameDocument);
-      frameWindow?.addEventListener("resize", remeasure);
-      loadedFrameDocument.fonts.addEventListener("loadingdone", remeasure);
-      appThemeObserver?.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["class", "data-ui-theme"],
-      });
-      transparencyPreference?.addEventListener("change", remeasure);
-    }
-    const write = loadedFrameDocument.getElementById("write");
-    const scrollRoom = loadedFrameDocument.getElementById(
-      "markdown-scroll-room",
-    );
+    const frameWindow = frameDocument.defaultView;
+    const write = frameDocument.getElementById("write");
+    const scrollRoom = frameDocument.getElementById("markdown-scroll-room");
     const iframe = frameRef.current;
     const pane =
       iframe?.closest<HTMLElement>('[data-workspace-column="preview"]') ??
@@ -1088,10 +1073,10 @@ export function MarkdownPreview({
     if (pane) roomObserver.observe(pane);
     if (iframe) roomObserver.observe(iframe);
     const frameId = requestAnimationFrame(() => {
-      const frameWindow = loadedFrameDocument.defaultView;
+      const frameWindow = frameDocument.defaultView;
       if (!frameWindow) return;
       const computedBodyStyle = frameWindow.getComputedStyle(
-        loadedFrameDocument.body,
+        frameDocument.body,
       );
       setPreviewThemeSurface({
         background: computedBodyStyle.backgroundColor,
@@ -1100,17 +1085,11 @@ export function MarkdownPreview({
     });
     return () => {
       roomObserver.disconnect();
-      appThemeObserver?.disconnect();
-      transparencyPreference?.removeEventListener("change", remeasure);
       cancelAnimationFrame(frameId);
-      frameWindow?.cancelAnimationFrame(themeFrame);
-      frameWindow?.removeEventListener("resize", remeasure);
-      loadedFrameDocument.fonts.removeEventListener("loadingdone", remeasure);
     };
   }, [
     customThemeCss,
-    editable,
-    loadedFrameDocument,
+    frameDocument,
     resolvedTheme,
     selectedExternalThemePath,
     selectedThemeId,
@@ -1152,7 +1131,9 @@ export function MarkdownPreview({
 
   const handleThemeChange = useCallback(
     (value: string) => {
-      setSelectedThemeId(value);
+      setProjectThemeId(
+        value.startsWith(PROJECT_MARKDOWN_THEME_PREFIX) ? value : null,
+      );
       const externalPath = pathFromExternalMarkdownThemeId(value);
       const persistentTheme = isBuiltInMarkdownTheme(value)
         ? value
@@ -1170,6 +1151,7 @@ export function MarkdownPreview({
     [
       markdownSeparateLightDarkThemes,
       resolvedTheme,
+      setProjectThemeId,
       setMarkdownPreviewDarkTheme,
       setMarkdownPreviewLightTheme,
       setMarkdownPreviewTheme,
@@ -1377,11 +1359,6 @@ export function MarkdownPreview({
     (resolved: NonNullable<ReturnType<typeof resolveMarkdownProjectFile>>) => {
       if (!activeFile) return;
       const request = ++linkRequestRef.current;
-      const fragment = markdownFragment(resolved.suffix);
-      if (fragment === null) {
-        setActiveFile(resolved.file.id);
-        return;
-      }
       void (async () => {
         const before = useDocumentStore.getState();
         const scroll = frameDocument?.scrollingElement;
@@ -1398,45 +1375,22 @@ export function MarkdownPreview({
                 sessionId: before.agentWorkspaceSessionId,
               }
             : null;
-        if (
-          resolved.file.content === undefined &&
-          !resolved.file.isBinary &&
-          resolved.file.type !== "image" &&
-          resolved.file.type !== "pdf"
-        )
-          await before.loadFileContent(resolved.file.id);
-        const state = useDocumentStore.getState();
-        if (
-          request !== linkRequestRef.current ||
-          state.projectRoot !== before.projectRoot ||
-          state.agentWorkspaceSessionId !== before.agentWorkspaceSessionId ||
-          state.fileSelectionRevision !== before.fileSelectionRevision
-        )
-          return;
-        const target = state.files.find((file) => file.id === resolved.file.id);
-        if (!target) return;
-        const position =
-          target.content === undefined
-            ? null
-            : markdownLinkPosition(target.content, fragment);
-        setActiveFile(target.id);
-        if (position !== null) {
+        const navigation = await openMarkdownProjectLink(
+          resolved,
+          () => request === linkRequestRef.current,
+        );
+        if (navigation) {
           if (origin)
             setLinkReturn({
               ...origin,
               selectionRevision:
                 useDocumentStore.getState().fileSelectionRevision,
             });
-          state.requestJumpToPosition(position);
-          setLinkNavigation({
-            fileId: target.id,
-            position,
-            fragment,
-          });
+          setLinkNavigation(navigation);
         }
       })().catch(() => toast.error("Could not open linked location"));
     },
-    [activeFile, frameDocument, setActiveFile],
+    [activeFile, frameDocument],
   );
 
   const resolveSource = useCallback(
@@ -1449,41 +1403,6 @@ export function MarkdownPreview({
     },
     [activeFile, files],
   );
-  const assetPaths = editable
-    ? JSON.stringify(
-        files.map(({ relativePath, absolutePath }) => [
-          relativePath,
-          absolutePath,
-        ]),
-      )
-    : "";
-  const mathPlugin =
-    mathEngine === "mathjax" ? (mathjax ?? undefined) : undefined;
-  const liveEditor = useMarkdownLiveEditor(
-    editable ? availableSource : null,
-    loadedFrameDocument,
-    mathPlugin,
-    assetPaths,
-    resolveSource,
-    (url) => {
-      if (!activeFile) return;
-      const resolved = url.startsWith("#")
-        ? { file: activeFile, suffix: url }
-        : resolveMarkdownProjectFile(url, activeFile, files);
-      if (resolved) {
-        followProjectLink(resolved);
-      } else if (/^(?:https?:|mailto:)/i.test(url)) {
-        if (isDesktop()) {
-          void openExternal(url).catch(() =>
-            toast.error("Could not open link"),
-          );
-        } else {
-          window.open(url, "_blank", "noreferrer");
-        }
-      }
-    },
-  );
-
   // Keep rendered nodes stable while search state changes to preserve DOM ranges.
   const renderedMarkdown = useMemo(() => {
     if (!standalone && (!activeFile || !isMarkdownFile(activeFile)))
@@ -1606,20 +1525,10 @@ export function MarkdownPreview({
   ]);
 
   const handleExportPdf = useCallback(async () => {
-    if (
-      !loadedFrameDocument ||
-      !activeFile ||
-      !renderedMarkdown ||
-      isExportingPdf
-    )
+    if (!frameDocument || !activeFile || !renderedMarkdown || isExportingPdf)
       return;
     let exportFrame: HTMLIFrameElement | undefined;
     let exportRoot: Root | undefined;
-    const live = liveEditor.current;
-    const restoreFocus = live?.hasFocus;
-    live?.dispatch({
-      effects: freezeMarkdownReveal.of({ for: "export", frozen: true }),
-    });
     setIsExportingPdf(true);
     try {
       const defaultName = activeFile.name.replace(
@@ -1637,7 +1546,7 @@ export function MarkdownPreview({
       exportFrame.setAttribute("aria-hidden", "true");
       exportFrame.tabIndex = -1;
       exportFrame.inert = true;
-      const { innerWidth, innerHeight } = loadedFrameDocument.defaultView!;
+      const { innerWidth, innerHeight } = frameDocument.defaultView!;
       exportFrame.style.cssText = `position:fixed;left:-100000px;top:0;border:0;width:${innerWidth}px;height:${innerHeight}px`;
       document.body.append(exportFrame);
       const printDocument = exportFrame.contentDocument!;
@@ -1645,14 +1554,13 @@ export function MarkdownPreview({
       printDocument.write(FRAME_SOURCE);
       printDocument.close();
       for (const name of ["data-preview-theme", "data-color-scheme"]) {
-        const value = loadedFrameDocument.body.getAttribute(name);
+        const value = frameDocument.body.getAttribute(name);
         if (value !== null) printDocument.body.setAttribute(name, value);
       }
-      const colorScheme =
-        loadedFrameDocument.documentElement.dataset.colorScheme;
+      const colorScheme = frameDocument.documentElement.dataset.colorScheme;
       if (colorScheme)
         printDocument.documentElement.dataset.colorScheme = colorScheme;
-      const style = loadedFrameDocument.getElementById(
+      const style = frameDocument.getElementById(
         "catalex-markdown-preview-style",
       );
       if (style)
@@ -1686,27 +1594,16 @@ export function MarkdownPreview({
     } finally {
       exportRoot?.unmount();
       exportFrame?.remove();
-      if (live && liveEditor.current === live) {
-        if (restoreFocus) live.focus();
-        live.dispatch({
-          effects: freezeMarkdownReveal.of({ for: "export", frozen: false }),
-        });
-      }
       setIsExportingPdf(false);
     }
-  }, [
-    activeFile,
-    isExportingPdf,
-    liveEditor,
-    loadedFrameDocument,
-    renderedMarkdown,
-  ]);
+  }, [activeFile, isExportingPdf, frameDocument, renderedMarkdown]);
   const exportAction = useAppAction({
     id: "export-pdf",
+
     label: "Export PDF",
     enabled:
       !standalone &&
-      !!loadedFrameDocument &&
+      !!frameDocument &&
       !!renderedMarkdown &&
       !isExportingPdf &&
       !loadingMath,
@@ -1716,14 +1613,6 @@ export function MarkdownPreview({
 
   useEffect(() => {
     if (!linkNavigation || activeFile?.id !== linkNavigation.fileId) return;
-    const live = liveEditor.current;
-    if (editable && live) {
-      const position = Math.min(linkNavigation.position, live.state.doc.length);
-      live.dispatch({ selection: { anchor: position }, scrollIntoView: true });
-      live.focus();
-      setLinkNavigation(null);
-      return;
-    }
     if (!frameDocument) return;
     const frame = requestAnimationFrame(() => {
       const scroll = frameDocument.scrollingElement as HTMLElement | null;
@@ -1748,14 +1637,7 @@ export function MarkdownPreview({
       setLinkNavigation(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [
-    activeFile?.id,
-    editable,
-    frameDocument,
-    linkNavigation,
-    liveEditor,
-    renderedMarkdown,
-  ]);
+  }, [activeFile?.id, frameDocument, linkNavigation, renderedMarkdown]);
 
   useEffect(() => {
     if (
@@ -1789,74 +1671,6 @@ export function MarkdownPreview({
     return () => frameDocument.removeEventListener("scroll", clearPassedReturn);
   }, [activeFileId, frameDocument, linkNavigation, linkReturn]);
 
-  useLayoutEffect(() => {
-    const header = headerRef.current;
-    const probe = labelFitProbeRef.current;
-    if (!header || !probe) return;
-    const viewSwitch = viewSwitchRef.current;
-    const gestureSpace = header.querySelector<HTMLElement>(
-      "[data-panel-header-space]",
-    );
-    const panelActions = header.querySelector<HTMLElement>(
-      ".workspace-panel-control-motion",
-    );
-    const measure = () => {
-      const { columnGap, paddingLeft, paddingRight } = getComputedStyle(header);
-      const summary = commentToolbar?.querySelector<HTMLElement>(
-        "[data-markdown-comments-summary]",
-      );
-      const previous = measuredCommentWidth.current;
-      const commentWidth =
-        summary?.offsetWidth ??
-        (previous.activeFileId === activeFileId &&
-        previous.projectRoot === projectRoot
-          ? previous.width
-          : 0);
-      measuredCommentWidth.current = {
-        activeFileId,
-        projectRoot,
-        width: commentWidth,
-      };
-      // The summary unmounts while editing, but its width still belongs in the budget.
-      const previewOnlyControlsWidth = editorVisible
-        ? 0
-        : documentBarFindControlWidth + commentWidth;
-      const required =
-        probe.offsetWidth +
-        (viewSwitch ? viewSwitch.offsetWidth + 4 * parseFloat(columnGap) : 0) +
-        previewOnlyControlsWidth +
-        (gestureSpace?.offsetWidth ?? 0) +
-        (panelActions?.offsetWidth ?? 0) +
-        parseFloat(paddingLeft) +
-        parseFloat(paddingRight);
-      const width = header.clientWidth;
-      setShowModeLabels((visible) => width >= required + (visible ? 0 : 16));
-    };
-    measure();
-    let frame = 0;
-    // Refit on size changes, so opening Find or switching modes keeps the same labels.
-    const disconnect = observePanelHeaderSize(
-      () => {
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(measure);
-      },
-      header,
-      probe,
-      ...(viewSwitch ? [viewSwitch] : []),
-    );
-    return () => {
-      disconnect();
-      cancelAnimationFrame(frame);
-    };
-  }, [
-    activeFileId,
-    commentToolbar,
-    editorVisible,
-    hasMarkdownView,
-    loadedFrameDocument,
-    projectRoot,
-  ]);
-
   if (!standalone && (!activeFile || !isMarkdownFile(activeFile))) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground text-sm">
@@ -1865,6 +1679,218 @@ export function MarkdownPreview({
     );
   }
 
+  const themeMenu = (
+    <DropdownMenu
+      modal={false}
+      open={themeMenuOpen}
+      onOpenChange={(open) => {
+        setThemeMenuOpen(open);
+        if (!open) setShowAllTyporaThemes(false);
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label="Markdown preview settings"
+          variant="outline"
+          size="sm"
+          className={previewThemeButtonClassName}
+        >
+          <ThemeModeIcon
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+            data-theme-mode-icon={themeModeIcon}
+            data-testid="markdown-theme-icon"
+          />
+          <span className="truncate">{selectedThemeLabel}</span>
+          {loadingMath ? (
+            <LoaderIcon
+              className="size-3.5 shrink-0 animate-spin"
+              aria-label="Loading MathJax"
+            />
+          ) : (
+            <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
+          )}
+        </Button>
+      </DropdownMenuTrigger>
+      <DialogResizeTransition animateWidth>
+        {(resizeRef) => (
+          <DropdownMenuContent
+            ref={resizeRef}
+            side="bottom"
+            sideOffset={8}
+            align="start"
+            className="w-max max-w-[min(20rem,calc(100vw-2rem))]"
+          >
+            {showAllTyporaThemes ? (
+              <>
+                <DropdownMenuItem
+                  aria-label="Back to preview settings"
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    showThemeMenuRoot();
+                  }}
+                >
+                  <ChevronLeftIcon className="size-3.5" />
+                  All Typora themes
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <div
+                  ref={themeListRef}
+                  data-testid="markdown-all-typora-themes"
+                  className="app-scrollbar overflow-y-auto"
+                  style={{
+                    maxHeight:
+                      "min(24rem, calc(var(--radix-dropdown-menu-content-available-height) - 3rem))",
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowLeft") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      showThemeMenuRoot();
+                    }
+                  }}
+                >
+                  <DropdownMenuRadioGroup
+                    value={selectedThemeId}
+                    onValueChange={handleThemeChange}
+                  >
+                    {["Theme folder", "Project CSS"].map((group) => {
+                      const themes = typoraThemes.filter(
+                        (theme) => theme.group === group,
+                      );
+                      return themes.length ? (
+                        <div key={group}>
+                          <DropdownMenuLabel>{group}</DropdownMenuLabel>
+                          {themes.map((theme) => (
+                            <DropdownMenuRadioItem
+                              onSelect={(event) => event.preventDefault()}
+                              key={theme.path}
+                              value={theme.id}
+                              indicatorPosition="end"
+                              indicator={<CheckIcon className="size-4" />}
+                            >
+                              <MarkdownThemeSwatch
+                                path={theme.path}
+                                css={theme.css}
+                              />
+                              <span className="truncate">{theme.label}</span>
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </div>
+                      ) : null;
+                    })}
+                  </DropdownMenuRadioGroup>
+                </div>
+              </>
+            ) : (
+              <>
+                <DropdownMenuLabel>Math engine</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={mathEngine}
+                  onValueChange={(value) => {
+                    setMathEngine(value === "mathjax" ? "mathjax" : "katex");
+                    broadcastSettingsChanged();
+                  }}
+                >
+                  <DropdownMenuRadioItem
+                    onSelect={(event) => event.preventDefault()}
+                    indicatorPosition="end"
+                    indicator={<CheckIcon className="size-4" />}
+                    value="katex"
+                  >
+                    <span>
+                      KaTeX{" "}
+                      <span className="text-muted-foreground">(fast)</span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem
+                    onSelect={(event) => event.preventDefault()}
+                    indicatorPosition="end"
+                    indicator={<CheckIcon className="size-4" />}
+                    value="mathjax"
+                  >
+                    <span>
+                      MathJax{" "}
+                      <span className="text-muted-foreground">
+                        (OpenReview)
+                      </span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Theme</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={selectedThemeId}
+                  onValueChange={handleThemeChange}
+                >
+                  <DropdownMenuRadioItem
+                    onSelect={(event) => event.preventDefault()}
+                    indicatorPosition="end"
+                    indicator={<CheckIcon className="size-4" />}
+                    value={GITHUB_LIGHT_MARKDOWN_THEME_ID}
+                  >
+                    <MarkdownThemeSwatch
+                      palette={GITHUB_LIGHT_MARKDOWN_THEME_COLORS}
+                    />
+                    GitHub Light
+                  </DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem
+                    onSelect={(event) => event.preventDefault()}
+                    indicatorPosition="end"
+                    indicator={<CheckIcon className="size-4" />}
+                    value={GITHUB_DARK_MARKDOWN_THEME_ID}
+                  >
+                    <MarkdownThemeSwatch
+                      palette={GITHUB_DARK_MARKDOWN_THEME_COLORS}
+                    />
+                    GitHub Dark
+                  </DropdownMenuRadioItem>
+                  {recentThemes.length > 0 && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>
+                        Recent Typora themes
+                      </DropdownMenuLabel>
+                      {recentThemes.map((theme) => (
+                        <DropdownMenuRadioItem
+                          onSelect={(event) => event.preventDefault()}
+                          key={theme.path}
+                          value={theme.id}
+                          indicatorPosition="end"
+                          indicator={<CheckIcon className="size-4" />}
+                        >
+                          <MarkdownThemeSwatch
+                            path={theme.path}
+                            css={theme.css}
+                          />
+                          <span className="truncate">{theme.label}</span>
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </>
+                  )}
+                  {typoraThemes.length > 0 && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        ref={allThemesButtonRef}
+                        onSelect={(event) => {
+                          event.preventDefault();
+                          setShowAllTyporaThemes(true);
+                        }}
+                      >
+                        All Typora themes
+                        <ChevronRightIcon className="ml-auto size-3.5" />
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuRadioGroup>
+              </>
+            )}
+          </DropdownMenuContent>
+        )}
+      </DialogResizeTransition>
+    </DropdownMenu>
+  );
   return (
     <div
       ref={searchScope}
@@ -1876,263 +1902,28 @@ export function MarkdownPreview({
       style={previewPanelStyle}
     >
       <WorkspacePanelHeader
-        ref={headerRef}
-        findAction={editorVisible || editable ? undefined : search.show}
+        findAction={editorVisible ? undefined : search.show}
         findOpen={search.open}
         trailingContent={<div ref={setCommentToolbar} />}
         hasTrailingContent={commentToolbarVisible}
-        afterFindContent={
-          <ButtonGroup
-            aria-label="Markdown preview mode"
-            className={previewModeGroupClassName}
-          >
-            {previewModeOptions.map(({ label, isEditable, Icon }) => (
-              <Hint key={label} content={label}>
-                <button
-                  type="button"
-                  aria-label={label}
-                  aria-pressed={editable === isEditable}
-                  disabled={!availableSource}
-                  className={`${showModeLabels ? labelledModeButtonClassName : "flex size-6 items-center justify-center"} rounded-md text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-background/70 enabled:hover:text-foreground disabled:opacity-50 aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm`}
-                  onClick={() => {
-                    if (isEditable === preferEditable) return;
-                    setThemeMenuOpen(false);
-                    setPreferEditable(isEditable);
-                    broadcastSettingsChanged();
-                  }}
-                >
-                  <Icon className="size-3.5" aria-hidden="true" />
-                  {showModeLabels && <span aria-hidden="true">{label}</span>}
-                </button>
-              </Hint>
-            ))}
-          </ButtonGroup>
-        }
         className={
-          standalone ? "hidden" : markdownView ? "@container gap-2" : undefined
+          standalone ? "hidden" : view ? "@container gap-2" : undefined
         }
         data-testid="markdown-preview-toolbar"
       >
-        {markdownView && (
-          <MarkdownViewSwitch ref={viewSwitchRef} view={markdownView} />
+        {view && (
+          <MarkdownViewSwitch
+            view={{
+              ...view,
+              onValueChange: (next) => {
+                setThemeMenuOpen(false);
+                view.onValueChange(next);
+              },
+            }}
+          />
         )}
         <div className={previewLeftControlsClassName}>
-          <DropdownMenu
-            modal={false}
-            open={themeMenuOpen}
-            onOpenChange={(open) => {
-              setThemeMenuOpen(open);
-              if (!open) setShowAllTyporaThemes(false);
-            }}
-          >
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label="Markdown preview settings"
-                variant="outline"
-                size="sm"
-                className={previewThemeButtonClassName}
-              >
-                <ThemeModeIcon
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                  data-theme-mode-icon={themeModeIcon}
-                  data-testid="markdown-theme-icon"
-                />
-                <span className="truncate">{selectedThemeLabel}</span>
-                {loadingMath ? (
-                  <LoaderIcon
-                    className="size-3.5 shrink-0 animate-spin"
-                    aria-label="Loading MathJax"
-                  />
-                ) : (
-                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-50" />
-                )}
-              </Button>
-            </DropdownMenuTrigger>
-            <DialogResizeTransition animateWidth>
-              {(resizeRef) => (
-                <DropdownMenuContent
-                  ref={resizeRef}
-                  side="bottom"
-                  sideOffset={8}
-                  align="start"
-                  className="w-max max-w-[min(20rem,calc(100vw-2rem))]"
-                >
-                  {showAllTyporaThemes ? (
-                    <>
-                      <DropdownMenuItem
-                        aria-label="Back to preview settings"
-                        onSelect={(event) => {
-                          event.preventDefault();
-                          showThemeMenuRoot();
-                        }}
-                      >
-                        <ChevronLeftIcon className="size-3.5" />
-                        All Typora themes
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <div
-                        ref={themeListRef}
-                        data-testid="markdown-all-typora-themes"
-                        className="app-scrollbar overflow-y-auto"
-                        style={{
-                          maxHeight:
-                            "min(24rem, calc(var(--radix-dropdown-menu-content-available-height) - 3rem))",
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "ArrowLeft") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            showThemeMenuRoot();
-                          }
-                        }}
-                      >
-                        <DropdownMenuRadioGroup
-                          value={selectedThemeId}
-                          onValueChange={handleThemeChange}
-                        >
-                          {["Theme folder", "Project CSS"].map((group) => {
-                            const themes = typoraThemes.filter(
-                              (theme) => theme.group === group,
-                            );
-                            return themes.length ? (
-                              <div key={group}>
-                                <DropdownMenuLabel>{group}</DropdownMenuLabel>
-                                {themes.map((theme) => (
-                                  <DropdownMenuRadioItem
-                                    onSelect={(event) => event.preventDefault()}
-                                    key={theme.path}
-                                    value={theme.id}
-                                    indicatorPosition="end"
-                                    indicator={<CheckIcon className="size-4" />}
-                                  >
-                                    <MarkdownThemeSwatch
-                                      path={theme.path}
-                                      css={theme.css}
-                                    />
-                                    <span className="truncate">
-                                      {theme.label}
-                                    </span>
-                                  </DropdownMenuRadioItem>
-                                ))}
-                              </div>
-                            ) : null;
-                          })}
-                        </DropdownMenuRadioGroup>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <DropdownMenuLabel>Math engine</DropdownMenuLabel>
-                      <DropdownMenuRadioGroup
-                        value={mathEngine}
-                        onValueChange={(value) => {
-                          setMathEngine(
-                            value === "mathjax" ? "mathjax" : "katex",
-                          );
-                          broadcastSettingsChanged();
-                        }}
-                      >
-                        <DropdownMenuRadioItem
-                          onSelect={(event) => event.preventDefault()}
-                          indicatorPosition="end"
-                          indicator={<CheckIcon className="size-4" />}
-                          value="katex"
-                        >
-                          <span>
-                            KaTeX{" "}
-                            <span className="text-muted-foreground">
-                              (fast)
-                            </span>
-                          </span>
-                        </DropdownMenuRadioItem>
-                        <DropdownMenuRadioItem
-                          onSelect={(event) => event.preventDefault()}
-                          indicatorPosition="end"
-                          indicator={<CheckIcon className="size-4" />}
-                          value="mathjax"
-                        >
-                          <span>
-                            MathJax{" "}
-                            <span className="text-muted-foreground">
-                              (OpenReview)
-                            </span>
-                          </span>
-                        </DropdownMenuRadioItem>
-                      </DropdownMenuRadioGroup>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel>Theme</DropdownMenuLabel>
-                      <DropdownMenuRadioGroup
-                        value={selectedThemeId}
-                        onValueChange={handleThemeChange}
-                      >
-                        <DropdownMenuRadioItem
-                          onSelect={(event) => event.preventDefault()}
-                          indicatorPosition="end"
-                          indicator={<CheckIcon className="size-4" />}
-                          value={GITHUB_LIGHT_MARKDOWN_THEME_ID}
-                        >
-                          <MarkdownThemeSwatch
-                            palette={GITHUB_LIGHT_MARKDOWN_THEME_COLORS}
-                          />
-                          GitHub Light
-                        </DropdownMenuRadioItem>
-                        <DropdownMenuRadioItem
-                          onSelect={(event) => event.preventDefault()}
-                          indicatorPosition="end"
-                          indicator={<CheckIcon className="size-4" />}
-                          value={GITHUB_DARK_MARKDOWN_THEME_ID}
-                        >
-                          <MarkdownThemeSwatch
-                            palette={GITHUB_DARK_MARKDOWN_THEME_COLORS}
-                          />
-                          GitHub Dark
-                        </DropdownMenuRadioItem>
-                        {recentThemes.length > 0 && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuLabel>
-                              Recent Typora themes
-                            </DropdownMenuLabel>
-                            {recentThemes.map((theme) => (
-                              <DropdownMenuRadioItem
-                                onSelect={(event) => event.preventDefault()}
-                                key={theme.path}
-                                value={theme.id}
-                                indicatorPosition="end"
-                                indicator={<CheckIcon className="size-4" />}
-                              >
-                                <MarkdownThemeSwatch
-                                  path={theme.path}
-                                  css={theme.css}
-                                />
-                                <span className="truncate">{theme.label}</span>
-                              </DropdownMenuRadioItem>
-                            ))}
-                          </>
-                        )}
-                        {typoraThemes.length > 0 && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              ref={allThemesButtonRef}
-                              onSelect={(event) => {
-                                event.preventDefault();
-                                setShowAllTyporaThemes(true);
-                              }}
-                            >
-                              All Typora themes
-                              <ChevronRightIcon className="ml-auto size-3.5" />
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuRadioGroup>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              )}
-            </DialogResizeTransition>
-          </DropdownMenu>
+          {themeMenu}
           <Hint
             content={isExportingPdf ? "Exporting PDF…" : exportAction.label}
           >
@@ -2142,10 +1933,7 @@ export function MarkdownPreview({
               size="icon"
               className="size-7"
               aria-label="Export Markdown as PDF"
-              onMouseDown={(event) => {
-                if (editable && liveEditor.current?.hasFocus)
-                  event.preventDefault();
-              }}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={exportAction.run}
               disabled={!exportAction.enabled}
             >
@@ -2161,40 +1949,9 @@ export function MarkdownPreview({
           data-window-drag-region
           className="flex-1 self-stretch [-webkit-app-region:drag]!"
         />
-        <div
-          ref={labelFitProbeRef}
-          aria-hidden="true"
-          inert
-          className="pointer-events-none invisible fixed top-0 left-0 flex w-max items-center"
-        >
-          <div className={previewLeftControlsClassName}>
-            <Button
-              asChild
-              variant="outline"
-              size="sm"
-              className={previewThemeButtonClassName}
-            >
-              <span>
-                <SunIcon className="size-3.5" />
-                <span className="truncate">{selectedThemeLabel}</span>
-                <ChevronDownIcon className="size-3.5" />
-              </span>
-            </Button>
-            <span className="size-7 shrink-0" />
-          </div>
-          {!editorVisible && <div className={panelControlSeparatorClassName} />}
-          <ButtonGroup className={previewModeGroupClassName}>
-            {previewModeOptions.map(({ label, Icon }) => (
-              <span key={label} className={labelledModeButtonClassName}>
-                <Icon className="size-3.5" />
-                {label}
-              </span>
-            ))}
-          </ButtonGroup>
-        </div>
       </WorkspacePanelHeader>
       <div ref={setCommentPanel} className="shrink-0" />
-      {!editable && <PreviewSearchPanel search={search} {...markdownSearch} />}
+      <PreviewSearchPanel search={search} {...markdownSearch} />
       <div className="relative flex min-h-0 flex-1">
         <iframe
           ref={frameRef}
@@ -2209,7 +1966,8 @@ export function MarkdownPreview({
             setFrameDocument(frameRef.current?.contentDocument ?? null)
           }
         />
-        {!editable && linkReturn && (
+
+        {linkReturn && (
           <div className="absolute top-3 right-3 z-10 inline-flex items-center rounded-lg border border-border bg-background/95 text-xs shadow-sm">
             <button
               type="button"

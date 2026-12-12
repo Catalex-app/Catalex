@@ -1,7 +1,8 @@
-import {
-  markdownLiveSource,
-  type MarkdownSourceEditor,
-} from "../preview/markdown-live-sync";
+import { freezeMarkdownDuringPointer } from "../preview/markdown-live-interaction";
+import { markdownLive, redrawMarkdownChanges } from "../preview/markdown-live";
+import { MarkdownWidgetRenderer } from "../preview/markdown-live-widgets";
+import { getAssetUrl } from "@/lib/project-files";
+import { resolveMarkdownProjectFile } from "@/lib/markdown";
 import { formatMarkdownInline, formatMarkdownBlock } from "./markdown-editor";
 import { useAppAction, useAppActions } from "@/hooks/use-app-actions";
 import { saveFile } from "@/lib/save-file";
@@ -59,7 +60,7 @@ import {
 } from "./comment-draft-history";
 import { getActiveComment, setActiveComment } from "./active-comment";
 import { attachCommentToChat } from "@/lib/comment-chat-context";
-import { captureProposedDraft } from "@/lib/chat-context";
+import { textSelectionBadge } from "@/lib/chat-context";
 import {
   getPanelWindowSession,
   isReferencePanelWindow,
@@ -273,6 +274,7 @@ import {
   createEditorLanguageExtension,
   createSelectionChipPreviewHighlight,
   editorLineExtensions,
+  editorLineHighlights,
   editorTextSurfaceExtensions,
   editorDiffExtensions,
   type EditorResolvedTheme,
@@ -705,7 +707,6 @@ interface LatexEditorProps {
   scrollSyncTarget?: { id: number; position: number } | null;
   onScrollPositionChange?: (position: number) => void;
   onLocateInPreview?: () => void;
-  onMarkdownSourceViewChange?: (source: MarkdownSourceEditor | null) => void;
 }
 
 function sendDiagnosticToChat(view: EditorView, issues: DiagnosticChatIssue[]) {
@@ -790,12 +791,13 @@ export function LatexEditor({
   scrollSyncTarget = null,
   onScrollPositionChange,
   onLocateInPreview,
-  onMarkdownSourceViewChange,
 }: LatexEditorProps = {}) {
   const selectionAiEnabled =
     requestedSelectionAiEnabled && !isReferencePanelWindow();
   const renderReviewToolbar = (bar: ReactNode) =>
     reviewToolbarTarget ? createPortal(bar, reviewToolbarTarget) : bar;
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  const restoreMarkdownViewFocus = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorMountNonce, setEditorMountNonce] = useState(0);
@@ -1007,14 +1009,6 @@ export function LatexEditor({
         activeGitDeletionConflict.document_path === activeFile?.relativePath),
   );
   const suppressSyntaxDiagnostics = isReviewDisplay || reviewerSource;
-  const availableMarkdownView =
-    isMarkdownDocument &&
-    !reviewingSnapshot &&
-    !isReviewDisplay &&
-    !isLargeFileNotLoaded
-      ? (markdownView ?? undefined)
-      : undefined;
-  const showMarkdownPreview = !!availableMarkdownView?.preview;
   const compileDiagnostics = useFileCompileDiagnostics(activeFileId);
   const [unlocatedCompileDiagnostics, setUnlocatedCompileDiagnostics] =
     useState<CompileDiagnostic[]>([]);
@@ -1043,6 +1037,7 @@ export function LatexEditor({
     (problemsPanelPreference ?? hasProblemErrors);
 
   suppressSyntaxDiagnosticsRef.current = suppressSyntaxDiagnostics;
+  const liveCompartment = useRef(new Compartment());
   const lintCompartmentRef = useRef(new Compartment());
   const diagnosticChatCompartmentRef = useRef(new Compartment());
   const lintExtensionsRef = useRef<Extension>([]);
@@ -2799,8 +2794,8 @@ export function LatexEditor({
       doc: currentContent,
       extensions: [
         compileKeymap,
-        isMarkdownDocument ? [markdownFileDrop, markdownLiveSource] : [],
-        editorLineExtensions,
+        isMarkdownDocument ? markdownFileDrop : [],
+        liveCompartment.current.of(editorLineExtensions),
         historyCompartmentRef.current.of(history()),
         commentHistory((patch) => replayCommentRef.current(patch)),
         readOnlyCompartmentRef.current.of([
@@ -2857,8 +2852,10 @@ export function LatexEditor({
           transactions.every((tr) =>
             canApplyCommentHistory(tr, () => canReplayCommentRef.current()),
           )
-        )
+        ) {
           editor.update(transactions);
+          if (isMarkdownDocument) redrawMarkdownChanges(editor, transactions);
+        }
       },
     });
     viewRef.current = view;
@@ -2971,62 +2968,6 @@ export function LatexEditor({
       passive: true,
     });
     view.scrollDOM.addEventListener("pointerdown", handleOutlineScrollbar);
-
-    const handleScrollSync = () => {
-      if (
-        !scrollSyncEnabledRef.current ||
-        isNavigationScrolling(view.scrollDOM) ||
-        performance.now() < ignoreScrollSyncUntilRef.current ||
-        scrollSyncFrameRef.current !== null
-      ) {
-        return;
-      }
-      scrollSyncFrameRef.current = requestAnimationFrame(() => {
-        scrollSyncFrameRef.current = null;
-        if (
-          !scrollSyncEnabledRef.current ||
-          isNavigationScrolling(view.scrollDOM) ||
-          performance.now() < ignoreScrollSyncUntilRef.current
-        ) {
-          return;
-        }
-        const { scrollTop, scrollHeight, clientHeight } = view.scrollDOM;
-        const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
-        let position = 0;
-        if (scrollTop > 1) {
-          if (maxScrollTop - scrollTop <= 1) {
-            position = view.state.doc.length;
-          } else {
-            let offset: number | null = null;
-            try {
-              offset = view.posAtCoords(
-                {
-                  x: view.contentDOM.getBoundingClientRect().left + 8,
-                  y:
-                    view.scrollDOM.getBoundingClientRect().top +
-                    clientHeight / 2,
-                },
-                false,
-              );
-            } catch (error) {
-              // A viewport change can leave CodeMirror's rendered line missing
-              // during the coordinate lookup. The line map still has its location.
-              if (!(error instanceof TypeError)) throw error;
-            }
-            position = Math.min(
-              view.state.doc.length,
-              offset ?? editorViewportCenter(view),
-            );
-          }
-        }
-        if (lastScrollSyncPositionRef.current === position) return;
-        lastScrollSyncPositionRef.current = position;
-        onScrollPositionChangeRef.current?.(position);
-      });
-    };
-    view.scrollDOM.addEventListener("scroll", handleScrollSync, {
-      passive: true,
-    });
 
     // Restore per-file cursor + viewport from cache
     const cached = editorStateCache.get(editorCacheKey);
@@ -3152,11 +3093,6 @@ export function LatexEditor({
       view.scrollDOM.removeEventListener("touchmove", resumeOutlineScroll);
       view.scrollDOM.removeEventListener("pointerdown", handleOutlineScrollbar);
       if (outlineScrollFrame !== null) cancelAnimationFrame(outlineScrollFrame);
-      view.scrollDOM.removeEventListener("scroll", handleScrollSync);
-      if (scrollSyncFrameRef.current !== null) {
-        cancelAnimationFrame(scrollSyncFrameRef.current);
-        scrollSyncFrameRef.current = null;
-      }
       cancelReviewViewport(view);
       view.destroy();
       if (viewRef.current === view) {
@@ -3298,19 +3234,6 @@ export function LatexEditor({
       ]),
     });
   }, [isEditorReadOnly, isResolvingGitConflict, isReviewApplying]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({
-      effects: themeCompartmentRef.current.reconfigure(
-        createEditorColorSchemeExtensions(
-          editorColorScheme,
-          effectiveEditorTheme,
-        ),
-      ),
-    });
-  }, [editorColorScheme, effectiveEditorTheme]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -3830,6 +3753,75 @@ export function LatexEditor({
 
   useEffect(() => {
     const view = viewRef.current;
+    if (!view) return;
+    const scroller = view.scrollDOM;
+    const target = scroller;
+    lastScrollSyncPositionRef.current = null;
+    const handleScrollSync = () => {
+      if (
+        !scrollSyncEnabledRef.current ||
+        isNavigationScrolling(scroller) ||
+        performance.now() < ignoreScrollSyncUntilRef.current ||
+        scrollSyncFrameRef.current !== null
+      ) {
+        return;
+      }
+      scrollSyncFrameRef.current = requestAnimationFrame(() => {
+        scrollSyncFrameRef.current = null;
+        if (
+          !scrollSyncEnabledRef.current ||
+          isNavigationScrolling(scroller) ||
+          performance.now() < ignoreScrollSyncUntilRef.current
+        ) {
+          return;
+        }
+        const { scrollTop, scrollHeight, clientHeight } = scroller;
+        const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+        let position = 0;
+        if (scrollTop > 1) {
+          if (maxScrollTop - scrollTop <= 1) {
+            position = view.state.doc.length;
+          } else {
+            let offset: number | null = null;
+            try {
+              offset = view.posAtCoords(
+                {
+                  x: view.contentDOM.getBoundingClientRect().left + 8,
+                  y: scroller.getBoundingClientRect().top + clientHeight / 2,
+                },
+                false,
+              );
+            } catch (error) {
+              // A viewport change can leave CodeMirror's rendered line missing
+              // during the coordinate lookup. The line map still has its location.
+              if (!(error instanceof TypeError)) throw error;
+            }
+            position = Math.min(
+              view.state.doc.length,
+              offset ?? editorViewportCenter(view, scroller),
+            );
+          }
+        }
+        if (lastScrollSyncPositionRef.current === position) return;
+        lastScrollSyncPositionRef.current = position;
+        onScrollPositionChangeRef.current?.(position);
+      });
+    };
+    target.addEventListener("scroll", handleScrollSync, {
+      passive: true,
+    });
+
+    return () => {
+      target.removeEventListener("scroll", handleScrollSync);
+      if (scrollSyncFrameRef.current !== null) {
+        cancelAnimationFrame(scrollSyncFrameRef.current);
+        scrollSyncFrameRef.current = null;
+      }
+    };
+  }, [editorReadyRevision]);
+
+  useEffect(() => {
+    const view = viewRef.current;
     if (!view || !scrollSyncEnabled || scrollSyncPaused || !scrollSyncTarget)
       return;
     const position = Math.max(
@@ -3870,35 +3862,28 @@ export function LatexEditor({
 
   // Selection toolbar: compute context label and container-relative position
   const selectionRange = useDocumentStore((s) => s.selectionRange);
-  const selectionLabel = useMemo(() => {
-    const view = viewRef.current;
-    if (!selectionRange || !view || !activeFile) return null;
+  const selectionBadge = useMemo(() => {
+    const doc = viewRef.current?.state.doc;
+    if (!selectionRange || !doc || !activeFile) return null;
     try {
-      const startLine = view.state.doc.lineAt(selectionRange.start);
-      const endLine = view.state.doc.lineAt(selectionRange.end);
-      const startCol = selectionRange.start - startLine.from + 1;
-      const endCol = selectionRange.end - endLine.from + 1;
-      const fileName = activeFile.relativePath;
-      return `@${fileName}:${startLine.number}:${startCol}-${endLine.number}:${endCol}`;
+      return textSelectionBadge(
+        activeFile.relativePath,
+        activeFile.content ?? "",
+        { from: selectionRange.start, to: selectionRange.end },
+        {
+          draftSessionId: promptDraftSessionId,
+          positionAt: (offset) => {
+            const line = doc.lineAt(offset);
+            return { line: line.number, col: offset - line.from + 1 };
+          },
+        },
+      );
     } catch {
       return null;
     }
-  }, [selectionRange, activeFile]);
-  const selectionContext =
-    selectionLabel && selectionRange && activeFile?.content
-      ? {
-          label: selectionLabel,
-          filePath: activeFile.relativePath,
-          selectedText: activeFile.content.slice(
-            selectionRange.start,
-            selectionRange.end,
-          ),
-          proposedDraft: captureProposedDraft(
-            promptDraftSessionId,
-            activeFile.content,
-          ),
-        }
-      : null;
+  }, [selectionRange, activeFile, promptDraftSessionId]);
+  const selectionLabel = selectionBadge?.label;
+  const selectionContext = activeFile?.content ? selectionBadge : null;
 
   useEffect(() => {
     const clearForPdfSelection = (event: Event) => {
@@ -4795,33 +4780,6 @@ export function LatexEditor({
     isTextFile,
   ]);
 
-  const documentStatistics = useDocumentStatistics(activeFileContent ?? "");
-  const editorTextStatistics = useMemo(() => {
-    return {
-      selectedWords: countMarkdownWords(editorSelectedText),
-      selectedCharacters: countMarkdownCharacters(editorSelectedText),
-      ...documentStatistics,
-    };
-  }, [documentStatistics, editorSelectedText]);
-
-  const applyMarkdownInlineFormat = useCallback(
-    (format: MarkdownInlineFormat) => {
-      const view = viewRef.current;
-      if (view && isMarkdownDocument) formatMarkdownInline(view, format);
-    },
-    [isMarkdownDocument],
-  );
-  const applyMarkdownBlockFormat = useCallback(
-    (format: MarkdownBlockFormat) => {
-      const view = viewRef.current;
-      if (!view || !isMarkdownDocument) return;
-      formatMarkdownBlock(view, format);
-      const { from, to } = view.state.selection.main;
-      setEditorSelectedText(view.state.sliceDoc(from, to));
-    },
-    [isMarkdownDocument],
-  );
-
   const applyLatexInlineFormat = useCallback(
     (format: LatexInlineFormat) => {
       const view = viewRef.current;
@@ -4975,6 +4933,136 @@ export function LatexEditor({
     !isLargeFileNotLoaded &&
     !activeGitFileConflict &&
     !reviewingSnapshot;
+  const markdownSourceAvailable =
+    isMarkdownDocument &&
+    isTextEditorEditable &&
+    !isReviewDisplay &&
+    !isLargeFileNotLoaded &&
+    !reviewingSnapshot &&
+    !activeFile?.externalChange &&
+    !agentWorkspaceRoot &&
+    !isEditorReadOnly &&
+    !isReviewApplying;
+  const availableMarkdownView: MarkdownView | undefined =
+    markdownView &&
+    (markdownSourceAvailable || markdownView.options.includes("reading")) &&
+    isMarkdownDocument &&
+    !reviewingSnapshot &&
+    !isReviewDisplay &&
+    !isLargeFileNotLoaded
+      ? {
+          options: markdownSourceAvailable
+            ? markdownView.options
+            : markdownView.options.filter((view) => view !== "live"),
+          value:
+            !markdownSourceAvailable && markdownView.value === "live"
+              ? "reading"
+              : markdownView.value,
+          onValueChange: (next) => {
+            restoreMarkdownViewFocus.current =
+              next === "reading" || markdownView.value === "reading";
+            markdownView.onValueChange(next);
+          },
+        }
+      : undefined;
+  const showMarkdownPreview = availableMarkdownView?.value === "reading";
+  const styled = availableMarkdownView?.value === "live";
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(
+        styled
+          ? []
+          : createEditorColorSchemeExtensions(
+              editorColorScheme,
+              effectiveEditorTheme,
+            ),
+      ),
+    });
+  }, [editorColorScheme, effectiveEditorTheme, styled, editorReadyRevision]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (styled && view) return freezeMarkdownDuringPointer(view);
+  }, [styled, editorReadyRevision]);
+  const assetPaths = styled
+    ? JSON.stringify(
+        files.map((file) => [file.relativePath, file.absolutePath]),
+      )
+    : "";
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !isMarkdownDocument) return;
+    const renderer = new MarkdownWidgetRenderer((url) => {
+      if (!url) return url;
+      const { files } = useDocumentStore.getState();
+      const file = files.find((file) => file.id === activeFileId);
+      const resolved = file && resolveMarkdownProjectFile(url, file, files);
+      return resolved
+        ? getAssetUrl(resolved.file.absolutePath) + resolved.suffix
+        : url;
+    });
+    view.dispatch({
+      effects: liveCompartment.current.reconfigure(
+        styled
+          ? [editorLineHighlights, markdownLive(renderer)]
+          : editorLineExtensions,
+      ),
+    });
+  }, [
+    styled,
+    editorReadyRevision,
+    activeFileId,
+    isMarkdownDocument,
+    assetPaths,
+  ]);
+  const documentStatistics = useDocumentStatistics(activeFileContent ?? "");
+  const selectedText = editorSelectedText;
+  const editorTextStatistics = useMemo(() => {
+    return {
+      selectedWords: countMarkdownWords(selectedText),
+      selectedCharacters: countMarkdownCharacters(selectedText),
+      ...documentStatistics,
+    };
+  }, [documentStatistics, selectedText]);
+
+  const applyMarkdownInlineFormat = useCallback(
+    (format: MarkdownInlineFormat) => {
+      const view = viewRef.current;
+      if (view && isMarkdownDocument) formatMarkdownInline(view, format);
+    },
+    [isMarkdownDocument],
+  );
+  const applyMarkdownBlockFormat = useCallback(
+    (format: MarkdownBlockFormat) => {
+      const view = viewRef.current;
+      if (!view || !isMarkdownDocument) return;
+      formatMarkdownBlock(view, format);
+
+      const { from, to } = view.state.selection.main;
+      setEditorSelectedText(view.state.sliceDoc(from, to));
+    },
+    [isMarkdownDocument],
+  );
+
+  useLayoutEffect(() => {
+    if (!restoreMarkdownViewFocus.current) return;
+    restoreMarkdownViewFocus.current = false;
+    const header = editorPanelRef.current?.querySelector(
+      showMarkdownPreview
+        ? '[data-testid="markdown-preview-toolbar"]'
+        : '[data-testid="markdown-editor-toolbar"]',
+    );
+    const buttons = header?.querySelectorAll<HTMLButtonElement>(
+      '[aria-label="Markdown view"] button[aria-pressed="true"], button[aria-label^="Markdown view:"]',
+    );
+    for (const button of buttons ?? []) {
+      if (getComputedStyle(button).visibility !== "visible") continue;
+      button.focus({ preventScroll: true });
+      if (document.activeElement === button) break;
+    }
+  }, [showMarkdownPreview]);
   useAppAction({
     id: "save-file",
     label: "Save",
@@ -5015,66 +5103,6 @@ export function LatexEditor({
 
   const isWholeFileReview =
     !!activeFileChange && (activeFileChange.binary || !isTextFile);
-  const markdownSourceAvailable =
-    isMarkdownDocument &&
-    isTextEditorEditable &&
-    !isReviewDisplay &&
-    !isLargeFileNotLoaded &&
-    !reviewingSnapshot &&
-    !activeFile?.externalChange &&
-    !agentWorkspaceRoot &&
-    !isEditorReadOnly &&
-    !isReviewApplying;
-  useEffect(() => {
-    if (
-      !onMarkdownSourceViewChange ||
-      !markdownSourceAvailable ||
-      !activeFileId
-    )
-      return;
-    const view = viewRef.current;
-    if (!view?.dom.isConnected) return;
-    onMarkdownSourceViewChange({
-      view,
-      fileId: activeFileId,
-      projectRoot,
-      canEdit: () => {
-        const state = useDocumentStore.getState();
-        const file = state.files.find((item) => item.id === activeFileId);
-        const proposals = useProposedChangesStore.getState();
-        return (
-          viewRef.current === view &&
-          view.dom.isConnected &&
-          !view.state.readOnly &&
-          view.state.facet(EditorView.editable) &&
-          !isMergeActiveRef.current &&
-          state.activeFileId === activeFileId &&
-          state.projectRoot === projectRoot &&
-          file?.content !== undefined &&
-          !file.externalChange &&
-          !proposals.workspaceReview?.isApplying &&
-          !proposals.changes.some(
-            (change) =>
-              change.filePath === file.relativePath &&
-              (!change.workspaceSessionId ||
-                change.workspaceSessionId === state.agentWorkspaceSessionId),
-          ) &&
-          !state.agentWorkspaceRoot &&
-          !state.isApplyingAgentDraft &&
-          !state.isAgentWorkspaceReadOnly &&
-          !state.isGitOperationRunning
-        );
-      },
-    });
-    return () => onMarkdownSourceViewChange(null);
-  }, [
-    onMarkdownSourceViewChange,
-    markdownSourceAvailable,
-    activeFileId,
-    projectRoot,
-    // The same file can get a new view when a review closes or its buffer loads.
-    editorReadyRevision,
-  ]);
   useFileDecisionShortcut(
     !!reviewer?.textDecisionShortcut &&
       !!activeFileChange &&
@@ -5169,6 +5197,65 @@ export function LatexEditor({
   const shouldRenderInlineToolbar =
     showToolbar && (!useGlobalToolbar || !globalToolbarTarget);
 
+  const renderMarkdownHeader = () => (
+    <MarkdownEditorHeader
+      markdownView={availableMarkdownView}
+      selectedWords={editorTextStatistics.selectedWords}
+      selectedCharacters={editorTextStatistics.selectedCharacters}
+      wordCount={editorTextStatistics.wordCount}
+      characterCount={editorTextStatistics.characterCount}
+      trailingContent={problemsSummary}
+      findAction={editorFindAvailable ? findAction.run : undefined}
+      findOpen={showSearchBar}
+      actionTarget={editorActionTarget}
+      actionsEnabled={isTextEditorEditable}
+      onInlineFormat={applyMarkdownInlineFormat}
+      onBlockFormat={applyMarkdownBlockFormat}
+    />
+  );
+  const minimapView = viewRef.current;
+  const minimap = showEditorMinimap && !reviewingSnapshot && minimapView && (
+    <EditorMinimap
+      key={`${activeFileId}:${editorReadyRevision}`}
+      view={minimapView}
+      gitChanges={gitLineChanges}
+      gitHeadContent={gitHeadContent}
+      comments={activeMergeChange ? [] : allActiveFileInlineComments}
+      diagnostics={problemDiagnostics}
+      isConflict={!!activeGitConflict || !!activeGitDeletionConflict}
+      onNavigateMarkers={(markers) => {
+        const commentMarker = markers.find((marker) => {
+          const comment = allActiveFileInlineComments.find(
+            (item) => item.id === marker.commentId,
+          );
+          return (
+            comment &&
+            (commentFilter === "all" ||
+              (commentFilter === "agent") === !!comment.origin)
+          );
+        });
+        if (commentMarker?.commentId) {
+          setCommentNavigationSelection({
+            fileId: activeFileId,
+            id: commentMarker.commentId,
+          });
+        }
+        const diagnostics = markers.flatMap((marker) => {
+          const diagnostic =
+            marker.diagnosticIndex === undefined
+              ? undefined
+              : problemDiagnostics[marker.diagnosticIndex];
+          return diagnostic ? [diagnostic] : [];
+        });
+        if (diagnostics.length) {
+          setMinimapProblemSelection({
+            fileId: activeFileId,
+            diagnostics,
+          });
+        }
+      }}
+    />
+  );
   return (
     <div
       data-workspace-editor-shell=""
@@ -5186,6 +5273,7 @@ export function LatexEditor({
         : null}
       {separateConflictPanels && currentConflictContent}
       <WorkspacePanel
+        ref={editorPanelRef}
         expansion={separateConflictPanels ? undefined : expansion}
         data-drawer-shell="true"
         className={
@@ -5222,22 +5310,10 @@ export function LatexEditor({
           }
           header={
             <>
-              {isMarkdownDocument && !reviewingSnapshot ? (
-                <MarkdownEditorHeader
-                  markdownView={availableMarkdownView}
-                  selectedWords={editorTextStatistics.selectedWords}
-                  selectedCharacters={editorTextStatistics.selectedCharacters}
-                  wordCount={editorTextStatistics.wordCount}
-                  characterCount={editorTextStatistics.characterCount}
-                  trailingContent={problemsSummary}
-                  findAction={editorFindAvailable ? findAction.run : undefined}
-                  findOpen={showSearchBar}
-                  actionTarget={editorActionTarget}
-                  actionsEnabled={isTextEditorEditable}
-                  onInlineFormat={applyMarkdownInlineFormat}
-                  onBlockFormat={applyMarkdownBlockFormat}
-                />
-              ) : null}
+              {isMarkdownDocument &&
+                !reviewingSnapshot &&
+                !showMarkdownPreview &&
+                renderMarkdownHeader()}
               {isLatexDocument && !reviewingSnapshot && !reviewerSource ? (
                 <LatexEditorHeader
                   selectedWords={editorTextStatistics.selectedWords}
@@ -5678,58 +5754,8 @@ export function LatexEditor({
               <>
                 <EditorTextHost
                   hostRef={containerRef}
+                  minimap={!showMarkdownPreview && minimap}
                   hidden={!!reviewingSnapshot}
-                  minimap={
-                    showEditorMinimap &&
-                    !reviewingSnapshot &&
-                    viewRef.current && (
-                      <EditorMinimap
-                        key={`${activeFileId}:${editorReadyRevision}`}
-                        view={viewRef.current}
-                        gitChanges={gitLineChanges}
-                        gitHeadContent={gitHeadContent}
-                        comments={
-                          activeMergeChange ? [] : allActiveFileInlineComments
-                        }
-                        diagnostics={problemDiagnostics}
-                        isConflict={
-                          !!activeGitConflict || !!activeGitDeletionConflict
-                        }
-                        onNavigateMarkers={(markers) => {
-                          const commentMarker = markers.find((marker) => {
-                            const comment = allActiveFileInlineComments.find(
-                              (item) => item.id === marker.commentId,
-                            );
-                            return (
-                              comment &&
-                              (commentFilter === "all" ||
-                                (commentFilter === "agent") ===
-                                  !!comment.origin)
-                            );
-                          });
-                          if (commentMarker?.commentId) {
-                            setCommentNavigationSelection({
-                              fileId: activeFileId,
-                              id: commentMarker.commentId,
-                            });
-                          }
-                          const diagnostics = markers.flatMap((marker) => {
-                            const diagnostic =
-                              marker.diagnosticIndex === undefined
-                                ? undefined
-                                : problemDiagnostics[marker.diagnosticIndex];
-                            return diagnostic ? [diagnostic] : [];
-                          });
-                          if (diagnostics.length) {
-                            setMinimapProblemSelection({
-                              fileId: activeFileId,
-                              diagnostics,
-                            });
-                          }
-                        }}
-                      />
-                    )
-                  }
                 />
                 {reviewingSnapshot && historyDiffResult && (
                   <HistoryDiffView diffs={historyDiffResult} />

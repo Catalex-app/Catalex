@@ -5,20 +5,20 @@ const url = "/?debug=markdown-preview";
 const screenshotDirectory = process.env.CATALEX_MARKDOWN_SCREENSHOTS;
 const bottomRoomEvidence = process.env.CATALEX_MARKDOWN_BOTTOM_ROOM_SCREENSHOTS;
 const modeSwitchEvidence = process.env.CATALEX_MARKDOWN_MODE_SCREENSHOTS;
-const mathSurfaceEvidence =
-  process.env.CATALEX_MARKDOWN_MATH_SURFACE_SCREENSHOTS;
-const readOnly = (page: Page) =>
-  page.getByRole("button", { name: "Read-only", exact: true });
-const editable = (page: Page) =>
-  page.getByRole("button", { name: "Editable", exact: true });
-const previewFrame = (page: Page) =>
-  page.frameLocator('iframe[title$=" preview"]');
-const livePane = (page: Page) =>
-  previewFrame(page).getByTestId("markdown-live-editor");
-const liveContent = (page: Page) =>
-  previewFrame(page).getByRole("textbox", { name: "Live Markdown editor" });
-const mathPreview = (page: Page) =>
-  previewFrame(page).getByTestId("markdown-math-preview");
+const sourceMode = (page: Page) =>
+  page.getByRole("button", { name: "Source", exact: true });
+const live = (page: Page) =>
+  leftHeader(page).getByRole("button", { name: "Live", exact: true });
+const readingFrame = (page: Page) =>
+  page.getByTestId("markdown-preview").frameLocator("iframe");
+const leftHeader = (page: Page) =>
+  page.locator(
+    '[data-testid="markdown-editor-toolbar"]:visible, [data-testid="markdown-live-toolbar"]',
+  );
+
+const livePane = (page: Page) => page.getByTestId("markdown-live-editor");
+const liveContent = (page: Page) => livePane(page).locator(".cm-content");
+const mathPreview = (page: Page) => page.getByTestId("markdown-math-preview");
 const source = (page: Page) =>
   page.getByTestId("markdown-source-fixture").locator(".cm-content");
 const sourceLine = (page: Page, text: string) =>
@@ -44,18 +44,174 @@ async function readSource(page: Page) {
   });
 }
 
-async function unlock(page: Page) {
+async function selectMarkdownView(page: Page, name: "Live" | "Source") {
+  const header = leftHeader(page);
+  const segment = header.getByRole("button", { name, exact: true });
+  const menu = header.getByRole("button", { name: /^Markdown view:/ });
+  await expect(segment.or(menu).first()).toBeVisible();
+  if (await segment.isVisible()) {
+    await segment.click();
+  } else {
+    await menu.click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    await expect(
+      header.getByRole("button", { name: `Markdown view: ${name}` }),
+    ).toBeFocused();
+  }
+}
+
+async function openLive(page: Page) {
   await page.goto(url);
   await expect(previewHeading(page)).toHaveText("Markdown Preview");
-  await editable(page).click();
+  await selectMarkdownView(page, "Live");
   await expect(liveContent(page)).toBeVisible();
 }
 
-test("defaults to the existing locked preview and persists the view choice", async ({
+test("Source and Live format the same selection with shared undo and redo", async ({
   page,
 }) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({ width: 1800, height: 900 });
   await page.goto(url);
-  await expect(readOnly(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(previewHeading(page)).toBeVisible();
+  const original = "Alpha beta";
+  await setSource(page, original);
+  const header = leftHeader(page);
+  const stats = header.getByTestId("markdown-editor-statistics");
+  for (const mode of ["Source", "Live"] as const) {
+    if (mode === "Live") await selectMarkdownView(page, mode);
+    const editor = mode === "Live" ? liveContent(page) : source(page);
+    const line = editor.locator(".cm-line").first();
+    await expect(line).toHaveText(original);
+    for (const [tool, formatted] of [
+      ["Bold", "**Alpha** beta"],
+      ["Italic", "_Alpha_ beta"],
+      ["Strikethrough", "~~Alpha~~ beta"],
+      ["Blockquote", "> Alpha beta"],
+      ["Bulleted list", "- Alpha beta"],
+      ["Numbered list", "1. Alpha beta"],
+      ["Checklist", "- [ ] Alpha beta"],
+      ["Inline code", "`Alpha` beta"],
+      ["Heading 2", "## Alpha beta"],
+      ["Link", "[Alpha](https://) beta"],
+    ] as const) {
+      await test.step(`${mode} ${tool}`, async () => {
+        await line.click();
+        await page.keyboard.press("Home");
+        for (let i = 0; i < 5; i++)
+          await page.keyboard.press("Shift+ArrowRight");
+        await expect(stats).toHaveAccessibleName(
+          "1 of 2 words, 5 of 10 characters selected",
+        );
+        if (tool === "Heading 2") {
+          await header.getByRole("button", { name: "Heading style" }).click();
+          await page.getByRole("menuitem", { name: tool, exact: true }).click();
+        } else {
+          await header.getByRole("button", { name: tool, exact: true }).click();
+        }
+        await expect.poll(() => readSource(page)).toBe(formatted);
+        await expect(editor).toBeFocused();
+        if (tool === "Link") {
+          await expect(stats).toHaveAccessibleName(
+            "1 of 3 words, 8 of 22 characters selected",
+          );
+        }
+        await page.keyboard.press("ControlOrMeta+z");
+        await expect.poll(() => readSource(page)).toBe(original);
+        if (tool === "Bold") {
+          await page.keyboard.press("ControlOrMeta+Shift+z");
+          await expect.poll(() => readSource(page)).toBe(formatted);
+          await page.keyboard.press("ControlOrMeta+z");
+          await expect.poll(() => readSource(page)).toBe(original);
+        }
+      });
+    }
+  }
+});
+
+test("Live collapses formatting before moving counts into the Editor menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await openLive(page);
+  const header = leftHeader(page);
+  const stats = header.getByTestId("markdown-editor-statistics");
+  const options = header.getByRole("button", { name: "Formatting options" });
+  await expect(header.getByRole("button", { name: "Bold" })).toBeVisible();
+  await page.setViewportSize({ width: 1040, height: 900 });
+  await expect(options).toBeVisible();
+  await expect(stats).toBeVisible();
+  await page.setViewportSize({ width: 640, height: 900 });
+  await expect(stats).toBeHidden();
+  await expect(options).toBeVisible();
+  expect(
+    await header.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  const evidence = process.env.CATALEX_LEFT_PANEL_SCREENSHOTS;
+  if (evidence)
+    await page.screenshot({
+      path: `${evidence}/narrow.png`,
+      animations: "disabled",
+    });
+  await options.click();
+  await expect(page.getByRole("button", { name: "Bold" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await liveContent(page).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(header.getByTestId("markdown-word-count")).toHaveText(
+    /^([\d,]+)\/\1 words$/,
+  );
+  await header
+    .getByRole("button", { name: "More Editor view actions" })
+    .click();
+  const menu = page.locator("[data-editor-statistics-menu]");
+  for (const id of ["markdown-word-count", "markdown-character-count"]) {
+    const count = await header.getByTestId(id).textContent();
+    await expect(menu).toContainText(count!.split(" ")[0]);
+  }
+});
+
+test("syncs Live and Reading in both directions and respects the lock", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(
+    page,
+    Array.from({ length: 120 }, (_, i) => `Paragraph ${i}.`).join("\n\n"),
+  );
+  const liveRoot = livePane(page).locator(".cm-scroller");
+  const readingRoot = readingFrame(page).locator("html");
+  const paragraph = (i: number) =>
+    readingFrame(page).getByText(`Paragraph ${i}.`, { exact: true });
+  await expect(paragraph(119)).toBeAttached();
+  await scrollPreviewTo(
+    page,
+    (await readSource(page)).indexOf("Paragraph 80."),
+  );
+  await expect(paragraph(80)).toBeInViewport();
+  // Let Reading's programmatic scroll suppression expire.
+  await page.waitForTimeout(150);
+  await paragraph(25).evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await expect(
+    livePane(page).getByText("Paragraph 25.", { exact: true }),
+  ).toBeInViewport();
+  await page
+    .getByRole("button", { name: "Disable synchronized scrolling" })
+    .click();
+  const top = await readingRoot.evaluate((el) => el.scrollTop);
+  await liveRoot.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(
+    livePane(page).getByText("Paragraph 119.", { exact: true }),
+  ).toBeInViewport();
+  await page.waitForTimeout(350);
+  expect(await readingRoot.evaluate((el) => el.scrollTop)).toBe(top);
+});
+
+test("defaults to Source and persists the view choice", async ({ page }) => {
+  await page.goto(url);
+  await expect(sourceMode(page)).toHaveAttribute("aria-pressed", "true");
   await expect(previewHeading(page)).toHaveText("Markdown Preview");
   const preview = page.frameLocator('iframe[title="README.md preview"]');
   await expect(preview.locator("strong")).toHaveText(
@@ -63,51 +219,59 @@ test("defaults to the existing locked preview and persists the view choice", asy
   );
   await expect(preview.locator("table")).toBeVisible();
 
-  await editable(page).click();
-  await expect(editable(page)).toHaveAttribute("aria-pressed", "true");
+  await selectMarkdownView(page, "Live");
+  await expect(live(page)).toHaveAttribute("aria-pressed", "true");
   await expect(liveContent(page)).toBeVisible();
-  await expect(page.getByTestId("sync-navigation-control")).toHaveCount(0);
+  await expect(livePane(page).locator(".cm-lineNumbers")).toHaveCount(0);
+  await expect(page.getByTestId("sync-navigation-control")).toBeVisible();
+  await expect(
+    page
+      .getByTestId("markdown-preview-toolbar")
+      .locator('[aria-label^="Markdown view"]'),
+  ).toHaveCount(0);
   await expect(page.locator('iframe[title="README.md preview"]')).toHaveCount(
     1,
   );
-  await expect(previewHeading(page)).toHaveCount(0);
+  await expect(previewHeading(page)).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Export Markdown as PDF" }),
   ).toBeEnabled();
   await page.reload();
   await expect(liveContent(page)).toBeVisible();
 
-  await readOnly(page).click();
+  await selectMarkdownView(page, "Source");
+  await expect(page.locator(".cm-lineNumbers")).toBeVisible();
   await expect(previewHeading(page)).toHaveText("Markdown Preview");
   await expect(
     page.getByRole("button", { name: "Export Markdown as PDF" }),
   ).toBeEnabled();
 });
 
-test("keeps the preview mode switch next to the rightmost panel actions on normal and narrow panes", async ({
+test("keeps the Author editor switch fixed and Reading controls separate at both widths", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=markdown-workspace");
-  await expect(previewHeading(page)).toHaveText("Markdown Preview");
-
-  const header = page.getByTestId("markdown-preview-toolbar");
-  const group = header.getByRole("group", { name: "Markdown preview mode" });
-  const panelActions = header.getByRole("button", {
-    name: "More Preview view actions",
-    exact: true,
-  });
-  const themeButton = header.getByRole("button", {
+  const header = leftHeader(page);
+  const group = header.getByRole("group", { name: "Markdown view" });
+  const right = page.getByTestId("markdown-preview-toolbar");
+  const themeButton = right.getByRole("button", {
     name: "Markdown preview settings",
   });
-  const exportButton = header.getByRole("button", {
+  const exportButton = right.getByRole("button", {
     name: "Export Markdown as PDF",
   });
-  const dragRegion = header.locator("[data-window-drag-region]");
-  const separator = header.locator("[data-panel-control-separator]");
+  const panelActions = right.getByRole("button", {
+    name: "More Preview view actions",
+  });
+  const dragRegion = right.locator("[data-window-drag-region]");
   await expect(dragRegion).toHaveCSS("-webkit-app-region", "drag");
-  await expect(group).toHaveCSS("-webkit-app-region", "no-drag");
-  await expect(separator).toBeVisible();
+  await expect(
+    right.getByRole("button", { name: "Source", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    right.getByRole("group", { name: "Markdown preview mode" }),
+  ).toHaveCount(0);
 
   for (const theme of ["light", "dark"]) {
     if (theme === "dark") {
@@ -120,154 +284,165 @@ test("keeps the preview mode switch next to the rightmost panel actions on norma
     ).toHaveAttribute("data-theme-mode-icon", theme);
 
     for (const [size, width] of [
-      ["normal", 1440],
+      ["wide", 1440],
       ["narrow", 820],
     ] as const) {
       await page.setViewportSize({ width, height: 900 });
-      const labels = size === "normal" ? ["Read-only", "Editable"] : [];
-      await expect(group.locator("button > span")).toHaveText(labels);
-      const before = await Promise.all([
-        group.boundingBox(),
-        panelActions.boundingBox(),
-      ]);
-      for (const [mode, button, content] of [
-        ["read-only", readOnly(page), previewHeading(page)],
-        ["editable", editable(page), liveContent(page)],
+      if (size === "wide") {
+        await expect(group.getByRole("button")).toHaveCount(2);
+        await expect(group.getByRole("button")).toHaveText(["", ""]);
+      } else {
+        await expect(group).toBeHidden();
+      }
+      const switchBefore = await (size === "wide"
+        ? group
+        : header.getByRole("button", { name: /^Markdown view:/ })
+      ).boundingBox();
+      const actionsBefore = await panelActions.boundingBox();
+      for (const [mode, content] of [
+        ["Live", liveContent(page)],
+        ["Source", page.getByTestId("markdown-editor-toolbar")],
       ] as const) {
-        await button.click();
-        await expect(button).toHaveAttribute("aria-pressed", "true");
-        await expect(group.locator("button > span")).toHaveText(labels);
-        await expect(content).toBeVisible();
-        await expect(exportButton).toBeEnabled();
-        const [
-          headerBox,
-          themeBox,
-          exportBox,
-          groupBox,
-          separatorBox,
-          actionsBox,
-        ] = await Promise.all([
-          header.boundingBox(),
-          themeButton.boundingBox(),
-          exportButton.boundingBox(),
-          group.boundingBox(),
-          separator.boundingBox(),
-          panelActions.boundingBox(),
-        ]);
-        if (
-          !headerBox ||
-          !themeBox ||
-          !exportBox ||
-          !groupBox ||
-          !separatorBox ||
-          !actionsBox
-        ) {
-          throw new Error("Preview header and its controls must be visible");
+        if (size === "wide") {
+          await group.getByRole("button", { name: mode, exact: true }).click();
+        } else {
+          await header.getByRole("button", { name: /^Markdown view:/ }).click();
+          const items = page.getByRole("menuitemradio");
+          await expect(items).toHaveText(["Source", "Live"]);
+          await items.getByText(mode, { exact: true }).click();
         }
-        const rightInset =
-          headerBox.x + headerBox.width - actionsBox.x - actionsBox.width;
-        expect([groupBox, actionsBox]).toEqual(before);
-        expect(rightInset).toBeCloseTo(themeBox.x - headerBox.x, 0);
-        expect(separatorBox.x - groupBox.x - groupBox.width).toBeCloseTo(8, 0);
-        expect(actionsBox.x - separatorBox.x - separatorBox.width).toBeCloseTo(
-          8,
-          0,
+        await expect(content).toBeVisible();
+        const modeControl =
+          size === "wide"
+            ? group
+            : header.getByRole("button", { name: `Markdown view: ${mode}` });
+        if (size === "wide") {
+          await expect(
+            group.getByRole("button", { name: mode, pressed: true }),
+          ).toBeVisible();
+        } else {
+          await expect(modeControl).toBeVisible();
+          await expect(modeControl).toHaveText("");
+        }
+        await expect(exportButton).toBeEnabled();
+        const [headerBox, switchBox, themeBox, exportBox, actionsBox] =
+          await Promise.all([
+            header.boundingBox(),
+            modeControl.boundingBox(),
+            themeButton.boundingBox(),
+            exportButton.boundingBox(),
+            panelActions.boundingBox(),
+          ]);
+        expect(
+          headerBox && switchBox && themeBox && exportBox && actionsBox,
+        ).toBeTruthy();
+        expect(switchBox).toEqual(switchBefore);
+        expect(switchBox!.x - headerBox!.x).toBeCloseTo(8, 0);
+        await expect(
+          header.locator("[data-formatting-collapsed]"),
+        ).toBeVisible();
+        await expect(
+          header.getByTestId("markdown-editor-statistics"),
+        ).toBeAttached();
+        if (mode === "Live") {
+          await expect(
+            header.locator(
+              '[aria-label="Markdown preview settings"], [aria-label="Export Markdown as PDF"], [aria-label="Comment"]',
+            ),
+          ).toHaveCount(0);
+        }
+        expect(themeBox!.x + themeBox!.width).toBeLessThanOrEqual(exportBox!.x);
+        expect(exportBox!.x + exportBox!.width).toBeLessThanOrEqual(
+          actionsBox!.x,
         );
-        expect(themeBox.x + themeBox.width).toBeLessThanOrEqual(exportBox.x);
-        expect(exportBox.x + exportBox.width).toBeLessThanOrEqual(groupBox.x);
+        expect(actionsBox).toEqual(actionsBefore);
         if (modeSwitchEvidence) {
           await page.mouse.move(0, 0);
           await header.screenshot({
-            path: `${modeSwitchEvidence}/${size}-${theme}-${mode}.png`,
+            path: `${modeSwitchEvidence}/author-${theme}-${size}-${mode.toLowerCase()}.png`,
             animations: "disabled",
           });
         }
       }
     }
   }
-  await readOnly(page).click();
-  await expect(previewHeading(page)).toHaveText("Markdown Preview");
 });
 
-test("shows both preview mode labels together with a stable resize threshold", async ({
+test("keeps the compact Markdown view menu anchored while the Author header widens", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=markdown-workspace");
-  const header = page.getByTestId("markdown-preview-toolbar");
-  const mode = header.getByRole("group", { name: "Markdown preview mode" });
-  const labels = mode.locator("button > span");
-  await expect(labels).toHaveText(["Read-only", "Editable"]);
-
-  const resizeHeader = (width: number) =>
-    header.evaluate(async (element, width) => {
-      element.style.width = `${width}px`;
-      // Wait for the header's ResizeObserver and its scheduled fit measurement.
-      for (let frame = 0; frame < 3; frame++) {
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => resolve()),
-        );
-      }
+  const header = leftHeader(page);
+  const group = header.locator('[role="group"][aria-label="Markdown view"]');
+  const compact = header.locator('button[aria-label^="Markdown view:"]');
+  const resize = (width: number) =>
+    header.evaluate((element, width) => {
+      element.closest<HTMLElement>(
+        "[data-workspace-editor-shell]",
+      )!.style.width = `${width}px`;
     }, width);
-  const startingWidth = await header.evaluate((element) => element.clientWidth);
-  let collapseWidth = startingWidth;
-  while (collapseWidth > 360 && (await labels.count()) === 2) {
-    collapseWidth -= 4;
-    await resizeHeader(collapseWidth);
-  }
-  expect(collapseWidth).toBeGreaterThan(360);
-  await expect(labels).toHaveCount(0);
-  const themeText = header
-    .getByRole("button", { name: "Markdown preview settings" })
-    .locator("span.truncate");
-  await expect
-    .poll(() =>
-      themeText.evaluate(
-        (element) => element.scrollWidth - element.clientWidth,
-      ),
-    )
-    .toBe(0);
 
-  // This width fits when shrinking, but must stay compact when growing.
-  await resizeHeader(collapseWidth + 4);
-  await expect(labels).toHaveCount(0);
-  await editable(page).click();
+  await expect(
+    group.getByRole("button", { name: "Source", pressed: true }),
+  ).toBeVisible();
+  await resize(440);
+  await expect(group).toBeHidden();
+  await compact.press("Enter");
+  await expect(
+    page.getByRole("menuitemradio", { name: "Source", checked: true }),
+  ).toBeVisible();
+  await resize(480);
+  await expect(group).toBeHidden();
+  await expect(compact).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(
+    page.getByRole("menuitemradio", { name: "Live", exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(liveContent(page)).toBeVisible();
-  await expect(labels).toHaveCount(0);
-  await resizeHeader(collapseWidth + 20);
-  await expect(labels).toHaveText(["Read-only", "Editable"]);
-  await resizeHeader(collapseWidth + 4);
-  await expect(labels).toHaveText(["Read-only", "Editable"]);
-  await readOnly(page).click();
-  await expect(previewHeading(page)).toHaveText("Markdown Preview");
-  await expect(labels).toHaveText(["Read-only", "Editable"]);
+  await expect(
+    group.getByRole("button", { name: "Live", pressed: true }),
+  ).toBeVisible();
+  await expect(group.getByRole("button")).toHaveText(["", ""]);
+  await resize(440);
+  await expect(compact).toHaveAccessibleName("Markdown view: Live");
+  await compact.click();
+  await page.getByRole("menuitemradio", { name: "Source" }).click();
+  await expect(compact).toHaveAccessibleName("Markdown view: Source");
+  await expect(previewHeading(page)).toBeVisible();
 });
 
 test("edits both ways and undoes and redoes across panes", async ({ page }) => {
-  await unlock(page);
+  await openLive(page);
   const heading = livePane(page).locator(".md-live-h1");
   await heading.click();
   await page.keyboard.press("End");
   await page.keyboard.insertText(" Right");
+  await selectMarkdownView(page, "Source");
   await expect(sourceLine(page, "# Markdown Preview Right")).toBeVisible();
 
   await sourceLine(page, "# Markdown Preview Right").click();
   await page.keyboard.press("End");
   await page.keyboard.insertText(" Left");
+  await selectMarkdownView(page, "Live");
   await expect(heading).toHaveText("Markdown Preview Right Left");
 
   await heading.click();
   await page.keyboard.press("ControlOrMeta+z");
+  await selectMarkdownView(page, "Source");
   await expect(sourceLine(page, "# Markdown Preview Right")).toHaveText(
     "# Markdown Preview Right",
   );
   await sourceLine(page, "# Markdown Preview Right").click();
   await page.keyboard.press("ControlOrMeta+z");
+  await selectMarkdownView(page, "Live");
   await expect(heading).toHaveText("Markdown Preview");
 
   await heading.click();
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await page.keyboard.press("ControlOrMeta+Shift+z");
+  await selectMarkdownView(page, "Source");
   await expect(sourceLine(page, "# Markdown Preview Right Left")).toBeVisible();
 });
 
@@ -337,9 +512,7 @@ async function expectReplacementRendering(page: Page) {
   await expect(pane.locator("table")).toHaveCount(1);
   await expect(pane.locator("table")).toContainText("Col");
   await expect(pane.locator("table")).not.toContainText("Feature");
-  await expect(liveContent(page).locator(".katex, mjx-container")).toHaveCount(
-    11,
-  );
+  await expect(liveContent(page).locator(".katex")).toHaveCount(11);
   await expect(
     pane.locator(".cm-line", { hasText: "Tail paragraph with" }),
   ).toBeVisible();
@@ -351,6 +524,7 @@ async function appendToReplacement(page: Page, content: Locator) {
   await page.keyboard.insertText(" Added.");
 }
 
+// Keep the whole fixture in CodeMirror’s viewport to count all 11 formulas.
 for (const mode of [
   "unlocked",
   "formula source open",
@@ -360,25 +534,25 @@ for (const mode of [
   test(`replaces the full document and keeps the next edit exact with the pane ${mode}`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.setViewportSize({ width: 1440, height: 2000 });
     const unlocked = mode !== "locked";
-    if (unlocked) await unlock(page);
+    if (unlocked) await openLive(page);
     else {
       await page.goto(url);
-      await expect(readOnly(page)).toHaveAttribute("aria-pressed", "true");
+      await expect(sourceMode(page)).toHaveAttribute("aria-pressed", "true");
     }
     const display = livePane(page).locator(
       '[data-markdown-widget="display-math"]',
     );
     if (mode === "formula source open") {
-      await display.locator(".katex, mjx-container").click();
+      await display.locator(".katex").click();
       await expect(display).toHaveCount(0);
       await expect(mathPreview(page)).toBeVisible();
       await expect(
         livePane(page).locator(".cm-line", { hasText: "\\int_0^1" }),
       ).toBeVisible();
     } else if (mode === "pointer down") {
-      const formula = display.locator(".katex, mjx-container");
+      const formula = display.locator(".katex");
       await formula.scrollIntoViewIfNeeded();
       const box = (await formula.boundingBox())!;
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -403,7 +577,7 @@ for (const mode of [
     }
     if (mode === "formula source open") {
       const firstFormula = display.first();
-      await firstFormula.locator(".katex, mjx-container").click();
+      await firstFormula.locator(".katex").click();
       await expect(mathPreview(page).locator("annotation")).toHaveText(
         "D_1 = \\frac{1}{2}",
       );
@@ -434,8 +608,8 @@ for (const mode of [
 test("keeps an external replacement when an active composition is cancelled", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await unlock(page);
+  await page.setViewportSize({ width: 1440, height: 2000 });
+  await openLive(page);
   const initial = (await readSource(page))!;
   await livePane(page).locator(".md-live-h1").click();
   await page.keyboard.press("End");
@@ -472,7 +646,7 @@ test("keeps an external replacement when an active composition is cancelled", as
 test("reveals syntax around selection and lets arrows cross a marker boundary", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   const pane = livePane(page);
   const heading = pane.locator(".md-live-h1");
   const bold = pane.locator(".md-live-strong");
@@ -509,7 +683,7 @@ test("reveals syntax around selection and lets arrows cross a marker boundary", 
 test("preserves untouched spelling, spacing, and entities through paste", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   const fixture = [
     "---",
     'title: "A & B"',
@@ -552,7 +726,7 @@ test("preserves untouched spelling, spacing, and entities through paste", async 
 test("composes CJK text beside Markdown markers through Chromium IME input", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   const fixture = "# IME\n\nBefore **bold** after.\n";
   await setSource(page, fixture);
   await livePane(page).locator(".md-live-strong").click();
@@ -590,10 +764,10 @@ test("composes CJK text beside Markdown markers through Chromium IME input", asy
   await expect.poll(() => readSource(page)).toBe(fixture);
 });
 
-test("falls back to the locked preview during review and restores live mode", async ({
+test("falls back to Reading during review and restores Live", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   await page.evaluate(async () => {
     const docPath = "/src/renderer/stores/document-store.ts";
     const proposalPath = "/src/renderer/stores/proposed-changes-store.ts";
@@ -619,9 +793,13 @@ test("falls back to the locked preview during review and restores live mode", as
   });
   await expect(liveContent(page)).toHaveCount(0);
   await expect(previewHeading(page)).toHaveText("Markdown Preview");
-  await expect(readOnly(page)).toBeDisabled();
-  await expect(readOnly(page)).toHaveAttribute("aria-pressed", "true");
-  await expect(editable(page)).toBeDisabled();
+  const header = leftHeader(page);
+  await expect(
+    header.getByRole("group", { name: "Markdown view" }),
+  ).toHaveCount(0);
+  await expect(
+    header.getByRole("button", { name: /^Markdown view:/ }),
+  ).toHaveCount(0);
 
   await page.evaluate(async () => {
     const module = "/src/renderer/stores/proposed-changes-store.ts";
@@ -629,22 +807,22 @@ test("falls back to the locked preview during review and restores live mode", as
     useProposedChangesStore.setState({ changes: [] });
   });
   await expect(liveContent(page)).toBeVisible();
-  await expect(editable(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(live(page)).toHaveAttribute("aria-pressed", "true");
 });
 
 test("toggles task boxes and opens a local link with Cmd-click", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   const pane = livePane(page);
   const checkboxes = pane.getByRole("checkbox", { name: "Markdown task" });
   await expect(checkboxes).toHaveCount(2);
   await expect(checkboxes.nth(1)).not.toBeChecked();
   await checkboxes.nth(1).click();
   await expect(checkboxes.nth(1)).toBeChecked();
-  await expect(
-    sourceLine(page, "- [x] Typora theme compatibility"),
-  ).toBeVisible();
+  await expect
+    .poll(() => readSource(page))
+    .toContain("- [x] Typora theme compatibility");
   const link = pane.locator(".md-live-link").getByText("a local link");
   await link.click();
   await expect(
@@ -658,7 +836,7 @@ test("renders the live editing surface in light and dark with markers hidden and
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await unlock(page);
+  await openLive(page);
   await setSource(
     page,
     [
@@ -694,9 +872,9 @@ test("renders the live editing surface in light and dark with markers hidden and
   for (const theme of ["light", "dark"]) {
     if (theme === "dark")
       await page.getByRole("button", { name: "Switch to dark mode" }).click();
-    await expect(previewFrame(page).locator("body")).toHaveAttribute(
-      "data-color-scheme",
-      theme,
+    await expect(pane.locator(".cm-content")).toHaveCSS(
+      "color",
+      theme === "dark" ? "rgb(230, 237, 243)" : "rgb(31, 35, 40)",
     );
     await emphasizedLine.click({ position: { x: 11, y: 11 } });
     await expect(emphasizedLine).not.toContainText("**");
@@ -794,6 +972,28 @@ async function pickPreviewOption(page: Page, name: string) {
   await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
+test("keeps wide Live content inside the Author pane as it shrinks", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(
+    page,
+    "# Heading\n\n| Key | Value |\n| --- | --- |\n| Example | " +
+      "wide".repeat(100) +
+      " |",
+  );
+  await expect(livePane(page).locator("table")).toBeVisible();
+  for (const width of [1440, 850]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect
+      .poll(() =>
+        livePane(page).evaluate((el) => el.getBoundingClientRect().right),
+      )
+      .toBeLessThan(width * 0.6);
+    await expect(previewHeading(page)).toBeInViewport();
+  }
+});
+
 function styleSnapshot(locator: Locator, names: string[]) {
   return locator.evaluate((element, names) => {
     const style = getComputedStyle(element);
@@ -803,125 +1003,25 @@ function styleSnapshot(locator: Locator, names: string[]) {
   }, names);
 }
 
-const headingStyle = [
-  "font-family",
-  "font-size",
-  "font-weight",
-  "line-height",
-  "color",
-  "border-bottom-width",
-  "border-bottom-color",
-];
-const pageStyle = ["width", "padding-top", "padding-left", "padding-bottom"];
-
-test("matches the locked theme and changes themes live in the same preview frame", async ({
+test("Live follows the app while Reading uses a custom theme", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
-  await page.setViewportSize({ width: 1440, height: 1040 });
-  await page.goto(url);
-  await expect(previewHeading(page)).toHaveText("Markdown Preview");
-  await loadParityFixture(page);
-
-  await expect(page.getByTestId("markdown-word-count")).toHaveText("63 words");
-  const frame = previewFrame(page);
-  const header = frame.locator("h1");
-  const liveHeading = livePane(page).locator(".md-live-h1");
-  const picture = frame.getByRole("img", { name: "Catalex mark" });
-  const themeStyles: Record<string, Record<string, string>> = {};
-  for (const [key, theme] of [
-    ["github-light", "GitHub Light"],
-    ["github-dark", "GitHub Dark"],
-    ["typora", "themes/academic.css"],
-  ]) {
-    await pickPreviewOption(page, theme);
-    await expect(header).toHaveText("The live preview");
-    if (key === "typora")
-      await expect(header).toHaveCSS("color", "rgb(126, 58, 47)");
-    await expect(picture).toBeVisible();
-    await expect
-      .poll(() =>
-        picture.evaluate((image) => (image as HTMLImageElement).naturalWidth),
-      )
-      .toBeGreaterThan(0);
-    await expect(frame.locator("pre .hljs-keyword")).toHaveText("const");
-    await expect(frame.locator("table").first()).toBeVisible();
-    const expected = (themeStyles[theme] = await styleSnapshot(
-      header,
-      headingStyle,
-    ));
-    const expectedPage = await styleSnapshot(
-      frame.locator("#write"),
-      pageStyle,
-    );
-    const expectedBackground = await styleSnapshot(frame.locator("body"), [
-      "background-color",
-    ]);
-    const expectedLink = await styleSnapshot(
-      frame.getByRole("link", { name: "a link", exact: true }),
-      ["color", "text-decoration-line"],
-    );
-    const expectedCode = await styleSnapshot(frame.locator("pre"), [
-      "background-color",
-    ]);
-    if (screenshotDirectory)
-      await page.screenshot({
-        path: `${screenshotDirectory}/parity-${key}-locked.png`,
-        animations: "disabled",
-      });
-
-    await editable(page).click();
-    await expect(liveHeading).toHaveText("The live preview");
-    await expect
-      .poll(() => styleSnapshot(liveHeading, headingStyle))
-      .toEqual(expected);
-    expect(await styleSnapshot(frame.locator("#write"), pageStyle)).toEqual(
-      expectedPage,
-    );
-    expect(
-      await styleSnapshot(frame.locator("body"), ["background-color"]),
-    ).toEqual(expectedBackground);
-    expect(
-      await styleSnapshot(
-        livePane(page).getByRole("link", { name: "a link", exact: true }),
-        ["color", "text-decoration-line"],
-      ),
-    ).toEqual(expectedLink);
-    expect(
-      await styleSnapshot(livePane(page).locator("pre"), ["background-color"]),
-    ).toEqual(expectedCode);
-    await expect(
-      livePane(page).locator(
-        '[data-markdown-widget="display-math"] .katex-display',
-      ),
-    ).toBeVisible();
-    await expect(livePane(page).getByRole("table")).toBeVisible();
-    await expect(
-      livePane(page).getByRole("img", { name: "Catalex mark" }),
-    ).toBeVisible();
-    if (screenshotDirectory)
-      await page.screenshot({
-        path: `${screenshotDirectory}/parity-${key}-unlocked.png`,
-        animations: "disabled",
-      });
-    if (key !== "typora") await readOnly(page).click();
-  }
-  // Update the open live editor without relocking or rebuilding its text state.
-  for (const theme of ["GitHub Light", "GitHub Dark", "themes/academic.css"]) {
-    await pickPreviewOption(page, theme);
-    await expect
-      .poll(() => styleSnapshot(liveHeading, headingStyle))
-      .toEqual(themeStyles[theme]);
-    await expect(editable(page)).toHaveAttribute("aria-pressed", "true");
-  }
-  expect(await readSource(page)).toBe(parityFixture);
+  await openLive(page);
+  await pickPreviewOption(page, "themes/academic.css");
+  await expect(previewHeading(page)).toHaveCSS("font-size", "54px");
+  const heading = livePane(page).locator(".md-live-h1");
+  await expect(heading).toHaveCSS("font-size", "32px");
+  await expect(heading).toHaveCSS("color", "rgb(31, 35, 40)");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(heading).toHaveCSS("color", "rgb(230, 237, 243)");
+  await expect(heading).toHaveCSS("border-bottom-color", "rgb(33, 38, 45)");
 });
 
 test("renders and reveals math, highlighted code, an image, and a table", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await unlock(page);
+  await openLive(page);
   await loadParityFixture(page);
   const pane = livePane(page);
   const inlineMath = pane.locator('[data-markdown-widget="inline-math"]');
@@ -983,19 +1083,20 @@ test("renders and reveals math, highlighted code, an image, and a table", async 
 
   await pickPreviewOption(page, "MathJax (OpenReview)");
   await expect(
-    displayMath.locator('mjx-container[display="true"] svg'),
+    readingFrame(page).locator("mjx-container svg").first(),
   ).toBeVisible();
-  await expect(inlineMath.locator("mjx-container svg")).toBeVisible();
+  await expect(displayMath.locator(".katex-display")).toBeVisible();
+  await expect(inlineMath.locator(".katex")).toBeVisible();
   await inlineMath.click();
   await expect(pane).toContainText("$e^{i\\pi} + 1 = 0$");
-  await expect(mathPreview(page).locator("mjx-container svg")).toBeVisible();
+  await expect(mathPreview(page).locator(".katex")).toBeVisible();
   expect(await readSource(page)).toBe(parityFixture);
 });
 
 test("steps through rendered blocks and keeps invalid math editable", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   const fixture = "Above\n\n$$\n\\frac{1}{\n$$\n\nBelow";
   await setSource(page, fixture);
   const pane = livePane(page);
@@ -1020,7 +1121,7 @@ test("selects across a tall table and steps into source without losing the viewp
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await unlock(page);
+  await openLive(page);
   const before = Array.from(
     { length: 18 },
     (_, index) => `Introduction ${index + 1}.`,
@@ -1037,15 +1138,13 @@ test("selects across a tall table and steps into source without losing the viewp
   await setSource(page, doc);
   const pane = livePane(page);
   const lead = pane.getByText("Before the table.", { exact: true });
-  await expect(lead).toBeVisible();
-  await lead.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await expectDocuments(page, doc);
+  await scrollPreviewTo(page, doc.indexOf("Before the table."));
+  await expect(lead).toBeInViewport();
   await lead.click();
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowDown");
-  const top = () =>
-    previewFrame(page)
-      .locator("body")
-      .evaluate((body) => body.ownerDocument.scrollingElement?.scrollTop ?? 0);
+  const top = async () => (await lead.boundingBox())!.y;
   const beforeArrow = await top();
   await page.keyboard.press("ArrowDown");
   await expect(pane.getByRole("table")).toHaveCount(0);
@@ -1065,10 +1164,7 @@ test("selects across a tall table and steps into source without losing the viewp
   expect(await readSource(page)).toBe(doc);
 });
 
-async function wordBox(page: Page, line: Locator, word: string) {
-  const iframe = (await page
-    .locator('iframe[title$=" preview"]')
-    .boundingBox())!;
+async function wordBox(_page: Page, line: Locator, word: string) {
   const rect = await line.evaluate((element, word) => {
     const doc = element.ownerDocument;
     const walker = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -1083,7 +1179,7 @@ async function wordBox(page: Page, line: Locator, word: string) {
     }
     throw new Error(`Could not find "${word}" in the rendered line`);
   }, word);
-  return { ...rect, x: rect.x + iframe.x, y: rect.y + iframe.y };
+  return rect;
 }
 
 function selectionText(page: Page) {
@@ -1123,7 +1219,7 @@ for (const [key, theme] of feelThemes) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await unlock(page);
+    await openLive(page);
     await pickPreviewOption(page, theme);
     const headingText = "One Two Third Fourth Fifth";
     const fixture = `# ${headingText}\n\nThe paragraph has **several words** to click.\n`;
@@ -1138,8 +1234,7 @@ for (const [key, theme] of feelThemes) {
     const { x, y } = await afterText(page, heading, "Thi");
     const expectedHeadingCaret = fixture.indexOf("Third") + 3;
     const cdp = await page.context().newCDPSession(page);
-    // Real pointer moves through CDP avoid Playwright's drag-interception wait
-    // in the sandboxed Markdown iframe while a mouse button is held.
+    // Preserve the pressed button state through the drag.
     const moveWhilePressed = (x: number, y: number) =>
       cdp.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
@@ -1156,7 +1251,6 @@ for (const [key, theme] of feelThemes) {
     expect(await wordBox(page, heading, "Third")).toEqual(third);
     await page.mouse.up();
     await expect(heading).toHaveText(`# ${headingText}`);
-    expect((await wordBox(page, heading, "Third")).x).toBeGreaterThan(third.x);
     expect(await liveSelection(page)).toEqual({
       anchor: expectedHeadingCaret,
       head: expectedHeadingCaret,
@@ -1263,7 +1357,7 @@ for (const [key, theme] of feelThemes) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await unlock(page);
+    await openLive(page);
     await pickPreviewOption(page, theme);
     await loadParityFixture(page);
     const near = [
@@ -1293,7 +1387,7 @@ for (const [key, theme] of feelThemes) {
     ].join("\n\n");
     await setSource(page, fixture);
     const pane = livePane(page);
-    const frame = previewFrame(page);
+    const frame = page;
     const retained = pane.locator('[data-markdown-result="retained"]');
     const selectionAt = async (expected: number) => {
       await expect
@@ -1380,12 +1474,10 @@ for (const [key, theme] of feelThemes) {
       expect(selection.head).toBeLessThan(from + 6 + codeText.length + 4);
     }
 
-    await previewFrame(page)
-      .locator("body")
-      .evaluate((body) => {
-        const scroll = body.ownerDocument.scrollingElement!;
-        scroll.scrollTop = scroll.scrollHeight;
-      });
+    await page.locator("body").evaluate((body) => {
+      const scroll = body.querySelector(".markdown-live-editor .cm-scroller")!;
+      scroll.scrollTop = scroll.scrollHeight;
+    });
     await formula("q^6");
     await formula("r^9");
     await formula("D_3 = z^4");
@@ -1396,7 +1488,7 @@ for (const [key, theme] of feelThemes) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await unlock(page);
+    await openLive(page);
     await pickPreviewOption(page, theme);
     await loadParityFixture(page);
     const filler = Array.from(
@@ -1433,7 +1525,8 @@ for (const [key, theme] of feelThemes) {
             return Math.abs(
               rect.y +
                 rect.height / 2 -
-                element.ownerDocument.documentElement.clientHeight / 2,
+                element.closest(".cm-scroller")!.getBoundingClientRect().top -
+                element.closest(".cm-scroller")!.clientHeight / 2,
             );
           }),
         )
@@ -1447,7 +1540,7 @@ for (const [key, theme] of feelThemes) {
       const itemY = await top(widget);
       const source = pane.locator(sourceStart);
       const scrollBefore = await before.evaluate(
-        (element) => element.ownerDocument.scrollingElement!.scrollTop,
+        (element) => element.closest(".cm-scroller")!.scrollTop,
       );
       expect(scrollBefore).toBeGreaterThan(100);
 
@@ -1481,7 +1574,7 @@ test("keeps the viewport fixed while opening, editing, and undoing a table at th
   page,
 }) => {
   await page.setViewportSize({ width: 1300, height: 800 });
-  await unlock(page);
+  await openLive(page);
   const filler = Array.from(
     { length: 24 },
     (_, i) => `Reading paragraph ${i + 1}.`,
@@ -1496,9 +1589,7 @@ test("keeps the viewport fixed while opening, editing, and undoing a table at th
   const pane = livePane(page);
   const above = pane.getByText("Above table.", { exact: true });
   const scroll = () =>
-    above.evaluate(
-      (element) => element.ownerDocument.scrollingElement!.scrollTop,
-    );
+    above.evaluate((element) => element.closest(".cm-scroller")!.scrollTop);
   // The permanent room extends past the last line, so anchor the table at
   // the top of the visible document to measure the same reveal in place.
   await scrollPreviewTo(page, fixture.indexOf("Above table."));
@@ -1507,15 +1598,18 @@ test("keeps the viewport fixed while opening, editing, and undoing a table at th
   const table = pane.getByRole("table");
   const top = (await table.boundingBox())!.y;
   const heading = (await above.boundingBox())!.y;
-  const before = await scroll();
-  expect(before).toBeGreaterThan(100);
+  await expect.poll(scroll).toBeGreaterThan(100);
+  // CodeMirror revises offscreen height estimates as it measures the document.
+  // Track the actual text and table positions in the viewport.
+  const previous = pane.getByText("Reading paragraph 24.", { exact: true });
+  const previousTop = (await previous.boundingBox())!.y;
   await table.getByRole("cell", { name: "Row 3", exact: true }).click();
   const source = pane.locator(".md-live-source-start");
   await expect(source).toBeVisible();
   const expectFixed = async () => {
     expect(Math.abs((await source.boundingBox())!.y - top)).toBeLessThan(1);
     expect(Math.abs((await above.boundingBox())!.y - heading)).toBeLessThan(1);
-    expect(await scroll()).toBeCloseTo(before, 0);
+    expect((await previous.boundingBox())!.y).toBeCloseTo(previousTop, 0);
   };
   await expectFixed();
 
@@ -1540,14 +1634,7 @@ test("keeps the viewport fixed while opening, editing, and undoing a table at th
   const replacement = "Short replacement.";
   await setSource(page, replacement);
   await expectDocuments(page, replacement);
-  const html = previewFrame(page).locator("html");
-  await expect
-    .poll(() =>
-      html.evaluate((element) =>
-        element.style.getPropertyValue("--md-live-scroll-floor"),
-      ),
-    )
-    .toBe("");
+  const html = livePane(page).locator(".cm-scroller");
   await expect
     .poll(() => html.evaluate((element) => element.scrollTop))
     .toBe(0);
@@ -1559,231 +1646,12 @@ const sourcePreviewThemes = [
   ["typora", null],
 ] as const;
 
-const menuSurfaceProperties = [
-  "background-color",
-  "background-image",
-  "background-size",
-  "backdrop-filter",
-  "border",
-  "border-color",
-  "border-radius",
-  "box-shadow",
-  "color",
-];
-const paddingProperties = [
-  "padding-top",
-  "padding-right",
-  "padding-bottom",
-  "padding-left",
-];
-
-for (const appearance of ["light", "dark"] as const) {
-  for (const [documentTheme, themeName] of sourcePreviewThemes) {
-    test(`matches the context menu formula surface in app ${appearance} with ${documentTheme}`, async ({
-      page,
-    }) => {
-      test.setTimeout(60_000);
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.addInitScript(
-        (theme) => localStorage.setItem("theme", theme),
-        appearance,
-      );
-      await page.goto("/?debug=markdown-workspace");
-      await expect(previewHeading(page)).toHaveText("Markdown Preview");
-
-      await page.evaluate(async (theme) => {
-        const settingsPath = "/src/renderer/stores/settings-store.ts";
-        const themesPath = "/src/renderer/lib/markdown-theme.ts";
-        const { useSettingsStore } = await import(settingsPath);
-        const {
-          GITHUB_LIGHT_MARKDOWN_THEME_ID,
-          GITHUB_DARK_MARKDOWN_THEME_ID,
-        } = await import(themesPath);
-        const settings = useSettingsStore.getState();
-        const typoraDirectory = "/tmp/typora-themes";
-        const id = {
-          "github-light": GITHUB_LIGHT_MARKDOWN_THEME_ID,
-          "github-dark": GITHUB_DARK_MARKDOWN_THEME_ID,
-          typora: `${typoraDirectory}/Academic.css`,
-        }[theme];
-        settings.setMarkdownThemeDirectory(typoraDirectory);
-        settings.setMarkdownPreviewLightTheme(id);
-        settings.setMarkdownPreviewDarkTheme(id);
-      }, documentTheme);
-      const settings = page.getByRole("button", {
-        name: "Markdown preview settings",
-      });
-      await expect(settings).toContainText(themeName ?? "Academic");
-      await setSource(
-        page,
-        "# Formula surfaces\n\nInline $a+b$ formula.\n\n$$\n\\frac{a}{b} + c\n$$\n\nInvalid $\\frac{$ formula.",
-      );
-      await expect(previewHeading(page)).toHaveText("Formula surfaces");
-      if (documentTheme === "typora") {
-        await expect(previewHeading(page)).toHaveCSS(
-          "color",
-          "rgb(35, 99, 235)",
-        );
-      }
-
-      const setPreset = async (preset: "classic" | "modern") => {
-        await page.evaluate(async (preset) => {
-          const module = "/src/renderer/stores/settings-store.ts";
-          const { useSettingsStore } = await import(module);
-          const mode = document.documentElement.dataset.workspaceMode;
-          useSettingsStore.getState().setModeTheme(mode, preset);
-        }, preset);
-        await expect(page.locator("html")).toHaveAttribute(
-          "data-ui-theme",
-          preset,
-        );
-      };
-      const presets = ["classic", "modern"] as const;
-      const expected = new Map<string, Record<string, string>>();
-      const evidence = async (preset: string, view: string) => {
-        if (mathSurfaceEvidence) {
-          await page.screenshot({
-            path: `${mathSurfaceEvidence}/${appearance}-${documentTheme}-${preset}-${view}.png`,
-            animations: "disabled",
-          });
-        }
-      };
-      const menu = page.locator(
-        '[data-slot="context-menu-content"][data-state="open"]',
-      );
-      for (const preset of presets) {
-        await setPreset(preset);
-        await page
-          .locator('[data-sidebar-file-id="README.md"]')
-          .click({ button: "right" });
-        await expect(menu).toBeVisible();
-        const menuStyles = await styleSnapshot(menu, [
-          ...menuSurfaceProperties,
-          ...paddingProperties,
-        ]);
-        const item = menu.getByRole("menuitem").first();
-        const itemPadding = await styleSnapshot(item, paddingProperties);
-        for (const property of paddingProperties) {
-          menuStyles[property] =
-            `${parseFloat(menuStyles[property]) + parseFloat(itemPadding[property])}px`;
-        }
-        expected.set(preset, menuStyles);
-        await evidence(preset, "menu");
-        await page.keyboard.press("Escape");
-        await expect(menu).toHaveCount(0);
-      }
-
-      await editable(page).click();
-      const float = mathPreview(page);
-      const pane = livePane(page);
-      for (const kind of ["display-math", "inline-math"]) {
-        await setPreset("classic");
-        await pane
-          .locator(`[data-markdown-widget="${kind}"] .katex-html`)
-          .first()
-          .click();
-        await expect(float.locator(".katex")).toBeVisible();
-        for (const preset of presets) {
-          await setPreset(preset);
-          await expect
-            .poll(() =>
-              styleSnapshot(float, [
-                ...menuSurfaceProperties,
-                ...paddingProperties,
-              ]),
-            )
-            .toEqual(expected.get(preset));
-          await expect(float.locator(".katex")).toHaveCSS(
-            "color",
-            expected.get(preset)!.color,
-          );
-          await expect(float).toHaveCSS("animation-name", "none");
-          await expect(float).toHaveCSS("transform", "none");
-          await expect(float).toHaveCSS("opacity", "1");
-          await evidence(preset, kind);
-        }
-        await pane.getByText("Formula surfaces", { exact: true }).click();
-        await expect(float).toHaveCount(0);
-      }
-
-      const katexError = pane.locator(
-        '[data-markdown-widget="inline-math"] .katex-error',
-      );
-      await katexError.click();
-      await expect(float.locator(".katex-error")).toHaveCSS(
-        "color",
-        expected.get("modern")!.color,
-      );
-      await expect(float.locator(".katex-error")).toHaveCSS(
-        "text-decoration-style",
-        "wavy",
-      );
-
-      await settings.click();
-      await page
-        .getByRole("menuitemradio", {
-          name: "MathJax (OpenReview)",
-          exact: true,
-        })
-        .click();
-      await page.keyboard.press("Escape");
-      const inlineMath = pane.locator('[data-markdown-widget="inline-math"]');
-      await inlineMath.locator("mjx-container svg").first().click();
-      await expect(float.locator("mjx-container svg > g")).toHaveCSS(
-        "fill",
-        expected.get("modern")!.color,
-      );
-      await inlineMath.locator('[data-mml-node="merror"]').click();
-      const mathError = float.locator('[data-mml-node="merror"]');
-      await expect(mathError.locator("g > text")).toBeVisible();
-      await expect(mathError.locator(":scope > g")).toHaveCSS(
-        "fill",
-        "rgb(127, 29, 29)",
-      );
-      await expect(mathError.locator("rect[data-background]")).toHaveCSS(
-        "fill",
-        "rgb(255, 255, 0)",
-      );
-
-      if (appearance === "light" && documentTheme === "github-dark") {
-        const light = expected.get("modern")!;
-        await page.evaluate(() => {
-          localStorage.setItem("theme", "dark");
-          window.dispatchEvent(
-            new StorageEvent("storage", { key: "theme", newValue: "dark" }),
-          );
-        });
-        await expect(page.locator("html")).toHaveClass(/\bdark\b/);
-        await expect(float).not.toHaveCSS(
-          "background-color",
-          light["background-color"],
-        );
-        await expect(float).not.toHaveCSS("color", light.color);
-        await expect(mathError).toBeVisible();
-        await expect(liveContent(page)).toBeFocused();
-
-        const session = await page.context().newCDPSession(page);
-        try {
-          await session.send("Emulation.setEmulatedMedia", {
-            features: [
-              { name: "prefers-reduced-transparency", value: "reduce" },
-            ],
-          });
-          await expect(float).toHaveCSS("backdrop-filter", "none");
-        } finally {
-          await session.detach();
-        }
-      }
-    });
-  }
-}
-
 for (const [key, theme] of sourcePreviewThemes) {
   test(`${key} swaps source in place and floats formula results`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await unlock(page);
+    await openLive(page);
     if (key === "github-dark")
       await page.getByRole("button", { name: "Switch to dark mode" }).click();
     if (theme) await pickPreviewOption(page, theme);
@@ -1875,7 +1743,7 @@ for (const key of ["github-dark", "typora"]) {
       page,
     }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
-      await unlock(page);
+      await openLive(page);
       if (key === "github-dark")
         await page.getByRole("button", { name: "Switch to dark mode" }).click();
       else
@@ -1966,11 +1834,8 @@ for (const key of ["github-dark", "typora"]) {
 
       if (name === "blockquote" || name.includes("list")) {
         const { x } = await wordBox(page, above, "Above.");
-        const frame = await page
-          .locator('iframe[title$=" preview"]')
-          .boundingBox();
-        expect(Math.abs(tint[0].left + frame!.x - x)).toBeLessThan(2);
-        const center = frame!.x + (tint[0].left + tint[0].right) / 2;
+        expect(Math.abs(tint[0].left - x)).toBeLessThan(2);
+        const center = (tint[0].left + tint[0].right) / 2;
         const float = (await mathPreview(page).boundingBox())!;
         expect(Math.abs(float.x + float.width / 2 - center)).toBeLessThan(1);
       }
@@ -2024,7 +1889,7 @@ for (const key of ["github-dark", "typora"]) {
 test("keeps a one-line double-dollar expression inline in prose and on its own", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   const document = "Before $$x^2$$ after.\n\n$$x^2$$\n\nBelow.";
   await setSource(page, document);
   const pane = livePane(page);
@@ -2100,7 +1965,7 @@ test("matches locked HTML rendering and sanitization in the live preview", async
   ].join("\n\n");
   await loadParityFixture(page, fixture);
 
-  const frame = previewFrame(page);
+  const frame = readingFrame(page);
   const selectors = [
     'div[title="Example"]',
     'p[align="center"]',
@@ -2119,7 +1984,7 @@ test("matches locked HTML rendering and sanitization in the live preview", async
     await expect(element).toHaveCount(1);
     locked.set(selector, await semanticHtml(element));
   }
-  await editable(page).click();
+  await selectMarkdownView(page, "Live");
   await expectDocuments(page, fixture);
   const pane = livePane(page);
   for (const selector of selectors) {
@@ -2170,7 +2035,7 @@ test("opens HTML at the clicked occurrence in place and clears it on full replac
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await unlock(page);
+  await openLive(page);
   const fixture = ["Before the table.", htmlTable, "After the table."].join(
     "\n\n",
   );
@@ -2237,7 +2102,7 @@ for (const [key, theme] of sourcePreviewThemes) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await unlock(page);
+    await openLive(page);
     if (key === "github-dark")
       await page.getByRole("button", { name: "Switch to dark mode" }).click();
     if (theme) await pickPreviewOption(page, theme);
@@ -2311,7 +2176,7 @@ for (const theme of ["light", "dark"]) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 950 });
-    await unlock(page);
+    await openLive(page);
     if (theme === "dark")
       await page.getByRole("button", { name: "Switch to dark mode" }).click();
     const fixture = [
@@ -2432,11 +2297,11 @@ for (const theme of ["Light", "Dark"]) {
     }
     const tabs = page.getByRole("tablist", { name: "Workspace view mode" });
     const sourceScroller = page.locator(".cm-scroller");
-    const preview = previewFrame(page);
-    const last = preview.getByText("Last line above the chat drawer.", {
+    const preview = readingFrame(page);
+    let last = preview.getByText("Last line above the chat drawer.", {
       exact: true,
     });
-    const html = preview.locator("html");
+    let html = preview.locator("html");
     const room = preview.locator("#markdown-scroll-room");
     const scrollToEnd = () =>
       html.evaluate((element) => {
@@ -2552,67 +2417,23 @@ for (const theme of ["Light", "Dark"]) {
         path: `${bottomRoomEvidence}/drawer-github-${theme.toLowerCase()}-locked.png`,
       });
 
-    await editable(page).click();
+    await tabs.getByRole("tab", { name: "Editor", exact: true }).click();
+    await selectMarkdownView(page, "Live");
     await expect(liveContent(page)).toBeVisible();
-    await clearEnd();
-    if (bottomRoomEvidence)
-      await page.screenshot({
-        path: `${bottomRoomEvidence}/drawer-github-${theme.toLowerCase()}-unlocked.png`,
-      });
-
-    await page.setViewportSize({ width: 1120, height: 700 });
-    await expect.poll(maxDrawerSize).toBeLessThan(2);
-    await expect
-      .poll(async () => (await room.boundingBox())!.height)
-      .toBeLessThan(closedRoom);
-    await clearEnd();
-    await drawer.getByRole("button", { name: "Mini", exact: true }).click();
-    await room.click({ position: { x: 38, y: 25 } });
-    await expect
-      .poll(() => liveSelection(page))
-      .toEqual({ anchor: fixture.length, head: fixture.length });
+    html = livePane(page).locator(".cm-scroller");
+    await scrollToEnd();
+    last = livePane(page).getByText("Last line above the chat drawer.", {
+      exact: true,
+    });
+    await expect.poll(endAboveDrawer).toBeGreaterThan(-1);
   });
 }
-
-test("honors the theme overrides for open source tint and text", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await unlock(page);
-  await loadParityFixture(page);
-  await pickPreviewOption(page, "themes/academic.css");
-  await previewFrame(page)
-    .locator("#write")
-    .evaluate((root) => {
-      const style = root.ownerDocument.createElement("style");
-      style.textContent = `#write {
-      --md-live-edit-tint: rgb(221, 227, 233);
-      --md-live-edit-source: rgb(35, 46, 57);
-    }`;
-      root.ownerDocument.head.append(style);
-    });
-  const pane = livePane(page);
-  await pane
-    .locator('[data-markdown-widget="display-math"] .katex-html')
-    .click();
-  const source = pane.locator(".md-live-source-start");
-  await expect(source).toHaveCSS("background-color", "rgb(221, 227, 233)");
-  await expect(source).toHaveCSS("color", "rgb(35, 46, 57)");
-  await expect(source).toHaveCSS("border-left-width", "0px");
-
-  await pane
-    .locator('[data-markdown-widget="inline-math"] .katex-html')
-    .click();
-  const pill = pane.locator(".md-live-edit-inline-math");
-  await expect(pill).toHaveCSS("background-color", "rgb(221, 227, 233)");
-  await expect(pill).toHaveCSS("color", "rgb(35, 46, 57)");
-});
 
 test("the formula float updates, follows scroll, flips above, and never takes input", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
-  await unlock(page);
+  await openLive(page);
   const filler = Array.from(
     { length: 18 },
     (_, i) => `Reading line ${i + 1}.`,
@@ -2626,9 +2447,9 @@ test("the formula float updates, follows scroll, flips above, and never takes in
   const formula = pane.locator(
     '[data-markdown-widget="inline-math"] .katex-html',
   );
-  await formula.evaluate((element) =>
-    element.scrollIntoView({ block: "center" }),
-  );
+  await expectDocuments(page, fixture);
+  await scrollPreviewTo(page, fixture.indexOf("Formula"));
+  await expect(formula).toBeInViewport();
   await formula.click();
   await expect(preview).toHaveAttribute("data-side", "below");
   const point = await afterText(page, source, "b");
@@ -2648,10 +2469,10 @@ test("the formula float updates, follows scroll, flips above, and never takes in
 
   const positionLine = (inset: number) =>
     source.evaluate((element, inset) => {
-      const doc = element.ownerDocument;
-      doc.scrollingElement!.scrollTop +=
+      const scroll = element.closest(".cm-scroller")!;
+      scroll.scrollTop +=
         element.getBoundingClientRect().bottom -
-        (doc.documentElement.clientHeight - inset);
+        (scroll.getBoundingClientRect().bottom - inset);
     }, inset);
   await positionLine(15);
   await expect(preview).toHaveAttribute("data-side", "above");
@@ -2664,7 +2485,7 @@ test("the formula float updates, follows scroll, flips above, and never takes in
   tip = (await preview.boundingBox())!;
   anchor = (await source.boundingBox())!;
   expect(tip.y).toBeGreaterThan(anchor.y + anchor.height);
-  const frame = await page.locator('iframe[title$=" preview"]').boundingBox();
+  const frame = await page.locator(".markdown-live-editor").boundingBox();
   expect(tip.x).toBeGreaterThanOrEqual(frame!.x);
   expect(tip.x + tip.width).toBeLessThanOrEqual(frame!.x + frame!.width);
   const underneath = await preview.evaluate((element) => {
@@ -2674,16 +2495,16 @@ test("the formula float updates, follows scroll, flips above, and never takes in
   });
   expect(underneath).toBe(true);
   await expect(liveContent(page)).toBeFocused();
-  await readOnly(page).click();
+  await selectMarkdownView(page, "Source");
   await expect(preview).toHaveCount(0);
-  await expect(previewFrame(page).locator(".katex")).toBeVisible();
+  await expect(readingFrame(page).locator(".katex")).toBeVisible();
 });
 
 test("maps clicks across math and to specific repeated code lines and table cells", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await unlock(page);
+  await openLive(page);
   const code = 'const same = "repeat";';
   const tex = "a + b + \\frac{c}{d} + e + f";
   const fixture = [
@@ -2738,11 +2559,11 @@ test("maps clicks across math and to specific repeated code lines and table cell
   expect(await readSource(page)).toBe(fixture);
 });
 
-test("uses the clicked row in a multiline MathJax formula", async ({
+test("uses the clicked KaTeX row while Reading uses MathJax", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await unlock(page);
+  await openLive(page);
   await pickPreviewOption(page, "MathJax (OpenReview)");
   const upper = "a + b &= c + d";
   const lower = "u + v &= w + x";
@@ -2760,15 +2581,14 @@ test("uses the clicked row in a multiline MathJax formula", async ({
   ].join("\n");
   await setSource(page, fixture);
   const pane = livePane(page);
-  const rows = pane.locator(
-    '[data-markdown-widget="display-math"] [data-mml-node="mtr"]',
+  await expect(readingFrame(page).locator("mjx-container svg")).toBeVisible();
+  const formula = pane.locator(
+    '[data-markdown-widget="display-math"] .katex-html',
   );
-  await expect(rows).toHaveCount(2);
-  const row = rows.nth(1);
-  await row.scrollIntoViewIfNeeded();
-  const box = (await row.boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await expect(mathPreview(page).locator("mjx-container svg")).toBeVisible();
+  await formula.scrollIntoViewIfNeeded();
+  const box = (await formula.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.75);
+  await expect(mathPreview(page).locator(".katex")).toBeVisible();
   const { anchor, head } = await liveSelection(page);
   expect(anchor).toBe(head);
   expect(head).toBeGreaterThanOrEqual(fixture.indexOf(lower));
@@ -2778,7 +2598,7 @@ test("uses the clicked row in a multiline MathJax formula", async ({
 test("keeps an inline image with its source inside the paragraph", async ({
   page,
 }) => {
-  await unlock(page);
+  await openLive(page);
   await loadParityFixture(page);
   const inlineDocument =
     "Before ![Inline emblem](images/parity-cat.svg) after.";
@@ -2897,7 +2717,7 @@ test("exports the same themed PDF while unlocked and preserves editor state", as
     .toBe(true);
   await expect(exportButton).toBeEnabled();
 
-  await editable(page).click();
+  await selectMarkdownView(page, "Live");
   await expectDocuments(page, exportFixture);
   const pane = livePane(page);
   const paragraph = pane.getByText("A final paragraph.", { exact: true });
@@ -2912,7 +2732,7 @@ test("exports the same themed PDF while unlocked and preserves editor state", as
         anchor: selection?.anchorOffset,
         head: selection?.focusOffset,
         text: selection?.toString(),
-        top: doc.scrollingElement?.scrollTop,
+        top: element.closest(".cm-scroller")?.scrollTop,
         focused: doc.activeElement === element,
       };
     });
@@ -2924,11 +2744,11 @@ test("exports the same themed PDF while unlocked and preserves editor state", as
     .poll(async () => (await exports())[1]?.pdf?.startsWith("%PDF-"))
     .toBe(true);
   await expect(exportButton).toBeEnabled();
-  await expect(editable(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(live(page)).toHaveAttribute("aria-pressed", "true");
   expect(await state()).toEqual(before);
   const [locked, unlocked] = await exports();
   await expect(
-    previewFrame(page).locator("#markdown-scroll-room"),
+    readingFrame(page).locator("#markdown-scroll-room"),
   ).toBeAttached();
   expect(locked.hasScrollRoom).toBe(false);
   expect(unlocked.hasScrollRoom).toBe(false);
@@ -2961,3 +2781,135 @@ test("exports the same themed PDF while unlocked and preserves editor state", as
   expect(await liveSelection(page)).toEqual(displayCaret);
   expect((await exports())[3]?.html).toBe(locked.html);
 });
+
+test("Source and Live keep one editor and Find reveals hidden syntax across switches", async ({
+  page,
+}) => {
+  await page.goto(url);
+  const content = source(page);
+  await expect(content).toBeVisible();
+  const original = await content.elementHandle();
+  const doc =
+    "Start here.\n\n**Alpha** and **Beta**\n\n| Key | Value |\n| --- | --- |\n| Cell | Orange |";
+  await setSource(page, doc);
+  await expect(content).toContainText("**Alpha**");
+  const font = await content.evaluate((el) => getComputedStyle(el).fontFamily);
+  await selectMarkdownView(page, "Live");
+  await expect(livePane(page).locator("table")).toBeVisible();
+  await expect(content).not.toContainText("**");
+  await content.focus();
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page
+    .getByTestId("editor-search-panel")
+    .getByPlaceholder("Search...");
+  await find.fill("**");
+  await expect(content).toContainText("**Alpha** and **Beta**");
+  await expect(
+    content.locator(".cm-selectionMatch, .cm-selectionMatchActive"),
+  ).toHaveCount(4);
+  await find.fill("Orange");
+  await expect(content).toContainText("| Cell | Orange |");
+  await expect(livePane(page).locator("table")).toHaveCount(0);
+  await find.fill("Start");
+  await expect(livePane(page).locator("table")).toBeVisible();
+  await find.press("Escape");
+  await selectMarkdownView(page, "Source");
+  expect(await content.evaluate((el, before) => el === before, original)).toBe(
+    true,
+  );
+  await expect(content).toHaveCSS("font-family", font);
+  await expect(content).toContainText("**Alpha**");
+  expect(await readSource(page)).toBe(doc);
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`Live keeps table comments and pointer selections in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1720, height: 960 });
+    await openLive(page);
+    if (theme === "dark")
+      await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    const doc = [
+      "# Editorial review",
+      "Read **the draft** alongside [the notes](notes.md).",
+      "> Review the figures before publication.",
+      "Start here.",
+      "| Section | Status |\n| --- | --- |\n| Methods | Ready |\n| Results | Pending |",
+      "End here.",
+      "## Next steps",
+      "- Check **citations**\n- Confirm the final figures",
+      "Compare the estimates using $E=mc^2$.",
+    ].join("\n\n");
+    await setSource(page, doc);
+    const pane = livePane(page);
+    const line = (text: string) =>
+      pane.locator(".cm-line").filter({ hasText: text });
+    await expect(pane.locator("table")).toBeVisible();
+    const start = await wordBox(page, line("Start here"), "Start");
+    const end = await wordBox(page, line("End here"), "End");
+    await page.mouse.move(start.x, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width, end.y + end.height / 2, {
+      steps: 10,
+    });
+    await expect(pane.locator("table")).toBeVisible();
+    await page.mouse.up();
+    await expect(pane.locator("table")).toHaveCount(0);
+    await expect
+      .poll(() => selectionText(page))
+      .toContain("| Methods | Ready |");
+    const cell = await wordBox(page, line("Methods"), "Methods");
+    await page.mouse.dblclick(
+      cell.x + cell.width / 2,
+      cell.y + cell.height / 2,
+    );
+    const menu = page.locator("[data-selection-toolbar]");
+    await menu.getByRole("button", { name: "Comment", exact: true }).click();
+    await pane
+      .locator("textarea")
+      .fill("Check the sample size against the source data.");
+    await pane
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    await line("Start here").click();
+    await expect(
+      pane.getByText("Check the sample size against the source data."),
+    ).toBeVisible();
+    await expect(pane.locator("table")).toHaveCount(0);
+    await expect(page.locator("[data-editor-minimap]")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+f");
+    const find = page
+      .getByTestId("editor-search-panel")
+      .getByPlaceholder("Search...");
+    await find.fill("**citations**");
+    await expect(line("citations")).toContainText("**citations**");
+    const capture = async (name: string) => {
+      if (screenshotDirectory) {
+        await page.mouse.move(0, 0);
+        await page.screenshot({
+          path: `${screenshotDirectory}/live-${theme}-${name}.png`,
+          animations: "disabled",
+        });
+      }
+    };
+    await pane.locator(".cm-scroller").evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await readingFrame(page)
+      .locator("html")
+      .evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    await expect(line("Read the draft")).toBeInViewport();
+    await capture("find");
+    const word = await wordBox(page, line("Read the draft"), "Read");
+    await page.mouse.dblclick(
+      word.x + word.width / 2,
+      word.y + word.height / 2,
+    );
+    await expect(menu).toBeVisible();
+    await expect(line("citations")).toContainText("**citations**");
+    await capture("selection");
+  });
+}

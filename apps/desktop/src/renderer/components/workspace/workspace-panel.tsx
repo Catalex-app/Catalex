@@ -401,15 +401,6 @@ export function WorkspacePanel({
 export const panelControlSeparatorClassName =
   "mx-2 h-4 w-px shrink-0 bg-border";
 
-export function observePanelHeaderSize(
-  measure: () => void,
-  ...elements: Element[]
-) {
-  const observer = new ResizeObserver(measure);
-  for (const element of elements) observer.observe(element);
-  return () => observer.disconnect();
-}
-
 /** Shared header action, using the same placement in every live panel. */
 export function WorkspacePanelExpandControl({
   actionsLabel = "Panel",
@@ -601,7 +592,6 @@ type WorkspacePanelHeaderProps = {
   actionsLabel?: string;
   actionsMenuClassName?: string;
   trailingContent?: ReactNode;
-  afterFindContent?: ReactNode;
   overflowContent?: ReactNode;
   findAction?: () => void;
   findOpen?: boolean;
@@ -654,7 +644,6 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
     children,
     hasTrailingContent,
     trailingContent,
-    afterFindContent,
     overflowContent,
     findAction,
     findOpen,
@@ -676,18 +665,12 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
     if (!header) return;
     const measure = () => setCompact(header.clientWidth < 360);
     measure();
-    return observePanelHeaderSize(measure, header);
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
   }, [measureFind]);
   const overflowFind = findInOverflow ?? compact;
   const showFindButton = !!findAction && !findOpen && !overflowFind;
-  const showTrailingContent = hasTrailingContent ?? !!trailingContent;
-  const findSeparator = (
-    <div
-      data-panel-find-separator=""
-      aria-hidden="true"
-      className={panelControlSeparatorClassName}
-    />
-  );
   const shared = {
     "data-workspace-panel-header": "",
     "data-workspace-separator": "header",
@@ -741,16 +724,14 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
         className="ml-auto flex shrink-0 items-center"
       >
         {trailingContent}
-        {(findAction || afterFindContent) && (
+        {findAction && (
           <ProblemsMotion kind="button" open={showFindButton}>
             <div className="flex items-center">
-              {afterFindContent ? (
-                <ProblemsMotion kind="button" open={showTrailingContent}>
-                  {findSeparator}
-                </ProblemsMotion>
-              ) : (
-                findSeparator
-              )}
+              <div
+                data-panel-find-separator=""
+                aria-hidden="true"
+                className={panelControlSeparatorClassName}
+              />
               <Hint content="Find">
                 <button
                   type="button"
@@ -764,27 +745,12 @@ export function WorkspacePanelHeader(props: WorkspacePanelHeaderProps) {
             </div>
           </ProblemsMotion>
         )}
-        {afterFindContent && (
-          <>
-            <ProblemsMotion
-              kind="button"
-              open={showFindButton || showTrailingContent}
-            >
-              <div
-                data-panel-after-find-separator=""
-                aria-hidden="true"
-                className={panelControlSeparatorClassName}
-              />
-            </ProblemsMotion>
-            {afterFindContent}
-          </>
-        )}
         {panelActions && (
           <WorkspacePanelExpandControl
             actionsLabel={actionsLabel}
             actionsMenuClassName={actionsMenuClassName}
             hasTrailingContent={
-              showFindButton || showTrailingContent || !!afterFindContent
+              showFindButton || (hasTrailingContent ?? !!trailingContent)
             }
             overflowContent={overflowContent}
             overflowFind={!findOpen && overflowFind ? findAction : undefined}

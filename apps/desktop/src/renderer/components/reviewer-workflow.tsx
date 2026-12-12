@@ -934,11 +934,12 @@ export function ReviewerWorkflowPanel({
         value={documentText}
         markdownView={
           step && {
-            preview: showStagePreview,
-            toggle: () =>
+            options: ["source", "reading"],
+            value: showStagePreview ? "reading" : "source",
+            onValueChange: (view) =>
               setPreviewStages((previous) => ({
                 ...previous,
-                [step.id]: !previous[step.id],
+                [step.id]: view === "reading",
               })),
           }
         }

@@ -112,16 +112,23 @@ test("folded Problems and Comments stay accessible when the split editor is resi
       .poll(() =>
         header.evaluate((element) => {
           const bounds = element.getBoundingClientRect();
-          return [...element.querySelectorAll("button")]
-            .filter((button) => !button.closest("[inert]"))
-            .map((button) => button.getBoundingClientRect())
-            .filter((button) => button.width > 0)
-            .every(
-              (button, index, buttons) =>
-                button.left >= bounds.left &&
-                button.right <= bounds.right &&
-                (index === 0 || buttons[index - 1].right <= button.left),
-            );
+          return (
+            [...element.querySelectorAll("button")]
+              // The responsive switch keeps its inactive layout mounted.
+              .filter(
+                (button) =>
+                  !button.closest("[inert]") &&
+                  getComputedStyle(button).visibility === "visible",
+              )
+              .map((button) => button.getBoundingClientRect())
+              .filter((button) => button.width > 0)
+              .every(
+                (button, index, buttons) =>
+                  button.left >= bounds.left &&
+                  button.right <= bounds.right &&
+                  (index === 0 || buttons[index - 1].right <= button.left),
+              )
+          );
         }),
       )
       .toBe(true);
@@ -726,3 +733,88 @@ test("comment card selection synchronizes the bar without changing its author fi
     panel.getByRole("button", { name: "Go to comment H-1", exact: true }),
   ).toBeVisible();
 });
+
+for (const theme of ["light", "dark"]) {
+  test(`Live minimap tracks blocks and scrolls the source editor (${theme})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 730 });
+    await page.addInitScript((theme) => {
+      localStorage.setItem("theme", theme);
+      localStorage.setItem(
+        "catalex-harness-comments:/tmp/markdown-preview-harness",
+        JSON.stringify({
+          "README.md": [
+            {
+              id: "live-marker",
+              from: 837,
+              to: 849,
+              line: 39,
+              text: "Review here",
+            },
+          ],
+        }),
+      );
+    }, theme);
+    await page.goto("/?debug=markdown-workspace");
+    await page
+      .getByTestId("markdown-editor-toolbar")
+      .getByRole("button", { name: "Live", exact: true })
+      .click();
+    const pane = page
+      .locator("[data-workspace-editor-shell]")
+      .filter({ has: page.locator(".markdown-live-editor") });
+    const marker = pane.locator("[data-minimap-marker]");
+    await expect(marker).toBeVisible();
+    const frame = pane.locator(".markdown-live-editor");
+    const root = frame.locator(".cm-scroller");
+    await expect(frame.getByRole("table")).toBeVisible();
+    const track = pane.locator(".editor-minimap-track");
+    const before = await root.evaluate((el) => el.scrollTop);
+    await marker.click();
+    await expect
+      .poll(() => root.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(before + 150);
+    const line = await marker.getAttribute("data-minimap-line");
+    const target = frame.locator(".cm-line").filter({ hasText: "four" });
+    await expect(target.first()).toBeInViewport();
+    const strip = (await track.boundingBox())!;
+    const mark = (await marker.boundingBox())!;
+    const viewport = (await pane
+      .locator(".editor-minimap-viewport")
+      .boundingBox())!;
+    expect(mark.y).toBeGreaterThan(strip.y);
+    expect(mark.y + mark.height / 2).toBeGreaterThanOrEqual(viewport.y);
+    expect(mark.y + mark.height / 2).toBeLessThanOrEqual(
+      viewport.y + viewport.height,
+    );
+    expect(line).toBe("39");
+    const fraction = await target.first().evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const scroll = element.closest(".cm-scroller")!;
+      return (
+        (scroll.scrollTop +
+          rect.top -
+          scroll.getBoundingClientRect().top +
+          rect.height / 2) /
+        scroll.scrollHeight
+      );
+    });
+    await expect
+      .poll(async () => {
+        const box = (await marker.boundingBox())!;
+        return Math.abs(
+          box.y + box.height / 2 - strip.y - strip.height * fraction,
+        );
+      })
+      .toBeLessThan(4);
+    const evidence = process.env.CATALEX_LEFT_PANEL_SCREENSHOTS;
+    if (evidence) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: `${evidence}/minimap-${theme}.png`,
+        animations: "disabled",
+      });
+    }
+  });
+}

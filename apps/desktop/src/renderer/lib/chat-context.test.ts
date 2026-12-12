@@ -5,8 +5,26 @@ import {
   isSameSelectionContext,
   pdfSelectionKey,
   isSelectionRangeContextLabel,
+  textSelectionBadge,
 } from "./chat-context";
 import { formatChatPrompt } from "./chat-prompt";
+
+it("captures the exact source range and full draft version for a text selection", () => {
+  const source = "# Title\nWith $a+b$ here.\n";
+  expect(
+    textSelectionBadge(
+      "notes.md",
+      source,
+      { from: 13, to: 18 },
+      { draftSessionId: "draft-a" },
+    ),
+  ).toEqual({
+    label: "@notes.md:2:6-2:11",
+    filePath: "notes.md",
+    selectedText: "$a+b$",
+    proposedDraft: captureProposedDraft("draft-a", source),
+  });
+});
 
 describe("proposed draft context", () => {
   const context = {

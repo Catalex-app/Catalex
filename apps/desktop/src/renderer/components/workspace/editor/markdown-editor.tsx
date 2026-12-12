@@ -180,7 +180,7 @@ export function MarkdownEditor({
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
   const availableMarkdownView = review ? undefined : markdownView;
-  const showPreview = !!availableMarkdownView?.preview;
+  const showPreview = availableMarkdownView?.value === "reading";
   const editableText = !showPreview && !disabled && !review?.disabled;
   const find = useGuidedEditorSearch(
     view,

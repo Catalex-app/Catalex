@@ -71,6 +71,7 @@ import {
   isEarlierDraftContext,
   isSelectionRangeContextLabel,
   isSameSelectionContext,
+  textSelectionBadge,
   type PdfSelectionAnchor,
 } from "@/lib/chat-context";
 export { isSelectionRangeContextLabel } from "@/lib/chat-context";
@@ -152,7 +153,6 @@ import {
   type CodexModelId,
   type CodexReasoningEffort,
   type ChatProvider,
-  offsetToLineCol,
 } from "@/stores/agent-chat-store";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import {
@@ -1683,17 +1683,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     if (!documentEditor || !selectionRange) return null;
     const file = files.find((f) => f.id === activeFileId);
     if (!file?.content) return null;
-    const start = offsetToLineCol(file.content, selectionRange.start);
-    const end = offsetToLineCol(file.content, selectionRange.end);
-    return {
-      proposedDraft: captureProposedDraft(draftSessionId, file.content),
-      label: `@${file.relativePath}:${start.line}:${start.col}-${end.line}:${end.col}`,
-      filePath: file.relativePath,
-      selectedText: file.content.slice(
-        selectionRange.start,
-        selectionRange.end,
-      ),
-    };
+    return textSelectionBadge(
+      file.relativePath,
+      file.content,
+      { from: selectionRange.start, to: selectionRange.end },
+      { draftSessionId },
+    );
   }, [documentEditor, draftSessionId, selectionRange, activeFileId, files]);
   const liveTextSelection = documentEditor
     ? (markdownSelectionContext ?? pdfSelectionContext ?? editorSelection)

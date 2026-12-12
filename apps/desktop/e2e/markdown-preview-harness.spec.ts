@@ -1027,6 +1027,8 @@ test("renders the Markdown outline and syncs through the real workspace layout",
 test("formats Markdown from the editor header and reports live text counts", async ({
   page,
 }) => {
+  // Fit the full formatting row alongside the Source / Live switch.
+  await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/?debug=markdown-preview", {
     waitUntil: "domcontentloaded",
   });
@@ -2060,7 +2062,12 @@ test("previews the sidebar file insertion caret without editing, and clears it o
   const editor = page.locator(".cm-content");
   await expect(editor).toBeVisible();
   const original = `alpha beta gamma\nsecond line\n${"Wrapped text ".repeat(120)}\nlast line`;
-  await editor.fill(original);
+  await page.evaluate(async (content) => {
+    const { useDocumentStore } = await import(
+      "/src/renderer/stores/document-store.ts"
+    );
+    useDocumentStore.getState().updateFileContent("README.md", content);
+  }, original);
   await page.locator(".cm-scroller").evaluate((element) => {
     element.scrollTop = 0;
   });
@@ -2079,6 +2086,7 @@ test("previews the sidebar file insertion caret without editing, and clears it o
       };
     });
   const before = await readDocument();
+  expect(before.content).toBe(original);
   const caret = page.locator(".cm-markdown-file-drop-caret");
   const start = await file.boundingBox();
   const target = await editor

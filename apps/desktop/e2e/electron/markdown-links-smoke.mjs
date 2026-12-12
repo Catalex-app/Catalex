@@ -37,6 +37,20 @@ const assertRecentOrder = async (page) => {
     )
     .toEqual(recentThemeNames);
 };
+async function selectMarkdownView(page, name) {
+  const toolbar = page.locator(
+    '[data-testid="markdown-editor-toolbar"]:visible, [data-testid="markdown-live-toolbar"]',
+  );
+  const segment = toolbar.getByRole("button", { name, exact: true });
+  const compact = toolbar.getByRole("button", { name: /^Markdown view:/ });
+  await expect(segment.or(compact).first()).toBeVisible();
+  if (await segment.isVisible()) {
+    await segment.click();
+  } else {
+    await compact.click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+  }
+}
 const asset = path.join(project, "assets", "sample [one].txt");
 const note = path.join(project, "docs", "note.md");
 await fs.writeFile(asset, "File content must not be inserted.");
@@ -153,8 +167,8 @@ try {
   pdfPage.destroy();
   pdf.destroy();
 
-  await page.getByRole("button", { name: "Editable", exact: true }).click();
-  const liveFrame = page.frameLocator('iframe[title="note.md preview"]');
+  await selectMarkdownView(page, "Live");
+  const liveFrame = page.locator(".markdown-live-editor");
   const liveHeading = liveFrame.locator(".md-live-h1");
   await liveHeading.getByText("Note", { exact: true }).dblclick();
   const selectedText = () =>
@@ -195,7 +209,7 @@ try {
   editableImage.destroy();
   editablePage.destroy();
   editablePdf.destroy();
-  await page.getByRole("button", { name: "Read-only", exact: true }).click();
+  await selectMarkdownView(page, "Source");
   await page.getByRole("button", { name: "Markdown preview settings" }).click();
   await page
     .getByRole("menuitem", { name: "All Typora themes", exact: true })
@@ -473,7 +487,7 @@ try {
   assert.equal(pinned[0].selectionPinned, true);
   assert.deepEqual(errors, []);
   console.log(
-    "Locked and editable MathJax PDF export, recent themes, per-file math engines, Markdown selection badges and pinned chat context across windows and restart, native file drop, cross-file heading navigation, and saving passed with an isolated Electron profile.",
+    "Reading and Live MathJax PDF export, recent themes, per-file math engines, Markdown selection badges and pinned chat context across windows and restart, native file drop, cross-file heading navigation, and saving passed with an isolated Electron profile.",
   );
 } finally {
   await app?.close();

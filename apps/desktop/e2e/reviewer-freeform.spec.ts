@@ -129,6 +129,42 @@ test("Artisan comments follow text and share the Reviewer comment store", async 
     line: 4,
   });
 
+  await writing
+    .getByTestId("markdown-editor-toolbar")
+    .getByRole("button", {
+      name: "Live",
+      exact: true,
+    })
+    .click();
+  const preview = writing.getByTestId("markdown-preview");
+  const previewHeader = preview.getByTestId("markdown-preview-toolbar");
+  const live = writing.locator(".markdown-live-editor .cm-content");
+  await live.getByText("Context for the review", { exact: true }).click();
+  await live.press("End");
+  const insertion = " from Live";
+  await page.keyboard.insertText(insertion);
+  await expect.poll(readComment).toMatchObject({
+    id: original.id,
+    from: savedText.indexOf(anchoredText) + insertion.length,
+    to: savedText.length + insertion.length,
+    line: 4,
+  });
+  await expect(preview.getByTestId("markdown-comments")).toHaveCount(0);
+  await live.press("ControlOrMeta+z");
+  await expect.poll(readComment).toMatchObject({
+    from: savedText.indexOf(anchoredText),
+    to: savedText.length,
+  });
+  await writing
+    .getByTestId("markdown-live-toolbar")
+    .getByRole("button", { name: "Reading", exact: true })
+    .click();
+  await expect(preview.getByTestId("markdown-comments")).toBeVisible();
+  await previewHeader
+    .getByRole("button", { name: "Source", exact: true })
+    .click();
+  await expect(mark).toHaveText(anchoredText);
+
   await content.press("ControlOrMeta+s");
   await expect
     .poll(() =>
@@ -248,6 +284,7 @@ test("Artisan switches Markdown views and remembers each file", async ({
   await page.goto("/?debug=reviewer-workspace&demo=all");
   const project = page.getByTestId("reviewer-project");
   await project.waitFor();
+  await expect(project.locator(".mupdf-text-layer").first()).toBeVisible();
   await page.evaluate(async () => {
     const storePath = "/src/renderer/stores/document-store.ts";
     const { useDocumentStore } = await import(storePath);
@@ -283,8 +320,19 @@ test("Artisan switches Markdown views and remembers each file", async ({
     .locator('[role="group"][aria-label="Markdown view"]:visible')
     .last();
   const source = view.getByRole("button", { name: "Source" });
-  const preview = view.getByRole("button", { name: "Preview" });
+  const live = view.getByRole("button", { name: "Live" });
+  const reading = view.getByRole("button", { name: "Reading" });
   const rendered = writing.getByTestId("markdown-preview");
+  const frame = rendered.frameLocator("iframe");
+  const liveEditor = writing.locator(".markdown-live-editor .cm-content");
+  const appendixText = () =>
+    page.evaluate(async () => {
+      const modulePath = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(modulePath);
+      return useDocumentStore
+        .getState()
+        .files.find(({ id }) => id === "appendix.md")?.content;
+    });
 
   await openFile("main.tex");
   await expect(editor).toContainText("\\documentclass{article}");
@@ -299,31 +347,81 @@ test("Artisan switches Markdown views and remembers each file", async ({
   await expect(firstLine).toHaveText("# Appendix draft");
   const originalBox = await view.boundingBox();
   expect(originalBox).not.toBeNull();
-  await preview.click();
-  await expect(rendered).toBeVisible();
-  await expect(toolbar).toBeHidden();
-  await expect(preview).toHaveAttribute("aria-pressed", "true");
+  await live.focus();
+  await live.press("Enter");
+  await expect(rendered).toBeHidden();
+  await expect(liveEditor).toBeVisible();
+  await expect(live).toHaveAttribute("aria-pressed", "true");
+  await expect(live).toBeFocused();
   expect(await view.boundingBox()).toEqual(originalBox);
+  await liveEditor.locator(".md-live-h1").click();
+  await expect(liveEditor).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" revised");
+  await expect.poll(appendixText).toContain("# Appendix draft revised");
+  await expect(firstLine).toHaveText("# Appendix draft revised");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(firstLine).toHaveText("# Appendix draft");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(firstLine).toHaveText("# Appendix draft revised");
+
+  const selectedSource = () =>
+    page.evaluate(async () => {
+      const modulePath = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(modulePath);
+      const { files, activeFileId, selectionRange } =
+        useDocumentStore.getState();
+      return selectionRange
+        ? files
+            .find((f) => f.id === activeFileId)
+            ?.content.slice(selectionRange.start, selectionRange.end)
+        : null;
+    });
+  await liveEditor.press("Home");
+  await liveEditor.press("Shift+End");
+  await expect.poll(selectedSource).toBe("# Appendix draft revised");
   await expect(
-    rendered
-      .frameLocator("iframe")
-      .getByRole("heading", { name: "Appendix draft" }),
+    project.locator("[data-chat-composer-input]:visible"),
+  ).toHaveCount(0);
+  await reading.click();
+  await expect(liveEditor).toHaveCount(0);
+  await expect(reading).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    frame.getByRole("heading", { name: "Appendix draft revised" }),
   ).toBeVisible();
 
-  await source.click();
+  await source.press("Enter");
   await expect(toolbar).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(firstLine).toHaveText("# Appendix draft revised");
+  await editor.press("ControlOrMeta+z");
   await expect(firstLine).toHaveText("# Appendix draft");
   await editor.focus();
+  await editor.press("End");
   await page.keyboard.insertText("!");
   await expect(firstLine).toHaveText("# Appendix draft!");
 
-  await preview.click();
+  await reading.click();
   await openFile("notes.md");
   await expect(source).toHaveAttribute("aria-pressed", "true");
   await expect(editor).toContainText("# Supporting notes");
   await openFile("appendix.md");
-  await expect(preview).toHaveAttribute("aria-pressed", "true");
+  await expect(reading).toHaveAttribute("aria-pressed", "true");
   await expect(rendered).toBeVisible();
+
+  await live.click();
+  const setReadOnly = (value: boolean) =>
+    page.evaluate(async (value) => {
+      const modulePath = "/src/renderer/stores/document-store.ts";
+      const { useDocumentStore } = await import(modulePath);
+      useDocumentStore.setState({ isAgentWorkspaceReadOnly: value });
+    }, value);
+  await setReadOnly(true);
+  await expect(live).toHaveCount(0);
+  await expect(reading).toHaveAttribute("aria-pressed", "true");
+  await expect(liveEditor).toHaveCount(0);
+  await setReadOnly(false);
+  await expect(liveEditor).toBeVisible();
 
   const divider = page.getByRole("separator", {
     name: "Resize review writing pane",
@@ -339,15 +437,114 @@ test("Artisan switches Markdown views and remembers each file", async ({
   const compact = writing
     .locator('button[aria-label^="Markdown view:"]:visible')
     .last();
-  await compact.click();
+  await compact.press("Enter");
   await page.getByRole("menuitemradio", { name: "Source" }).click();
   await expect(toolbar).toBeVisible();
   await expect(view).toBeHidden();
+  await expect(compact).toBeFocused();
   await compact.click();
-  await page.getByRole("menuitemradio", { name: "Preview" }).click();
-  await expect(rendered).toBeVisible();
+  await expect(page.getByRole("menuitemradio")).toHaveText([
+    "Source",
+    "Live",
+    "Reading",
+  ]);
+  await page.getByRole("menuitemradio", { name: "Live" }).click();
+  await expect(rendered).toBeHidden();
   await expect(view).toBeHidden();
+  await expect(liveEditor).toBeVisible();
+
+  const author = await page.context().newPage();
+  await author.setViewportSize({ width: 1440, height: 900 });
+  await author.goto("/?debug=markdown-workspace");
+  const authorHeader = author.getByTestId("markdown-live-toolbar");
+  await expect(
+    authorHeader.getByRole("button", { name: "Live", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await authorHeader
+    .getByRole("button", { name: "Source", exact: true })
+    .click();
+  await expect(compact).toHaveAccessibleName("Markdown view: Reading");
+  await expect(
+    frame.getByRole("heading", { name: "Appendix draft!" }),
+  ).toBeVisible();
+  await author.close();
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Reviewer Markdown headers keep the leading switch at both widths in ${theme}`, async ({
+    page,
+  }) => {
+    const evidence = process.env.CATALEX_MARKDOWN_MODE_SCREENSHOTS;
+    const writing = page.locator('[data-reviewer-workspace="writing"]');
+    const divider = page.getByRole("separator", {
+      name: "Resize review writing pane",
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await page.goto("/?debug=reviewer-workspace&demo=all");
+    await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+    await page.getByRole("tab", { name: "Artisan" }).click();
+    await page.locator('[data-sidebar-file-id="appendix.md"]').click();
+    await expect(page.locator("html")).toHaveClass(
+      new RegExp(`\\b${theme}\\b`),
+    );
+
+    for (const size of ["wide", "narrow"]) {
+      if (size === "narrow") {
+        const { x, y, width } = (await divider.boundingBox())!;
+        await page.mouse.move(x + width / 2, y + 160);
+        await page.mouse.down();
+        await page.mouse.move(1380, y + 160, { steps: 12 });
+        await page.mouse.up();
+      }
+      for (const mode of ["Source", "Reading"] as const) {
+        const header = writing.getByTestId(
+          mode === "Source"
+            ? "markdown-editor-toolbar"
+            : "markdown-preview-toolbar",
+        );
+        const control =
+          size === "wide"
+            ? header.getByRole("group", { name: "Markdown view" })
+            : header.getByRole("button", { name: `Markdown view: ${mode}` });
+        await expect(control).toBeVisible();
+        await expect(async () => {
+          const headerBox = (await header.boundingBox())!;
+          const controlBox = (await control.boundingBox())!;
+          expect(controlBox.x - headerBox.x).toBeCloseTo(8, 0);
+        }).toPass();
+        if (evidence) {
+          await page.mouse.move(0, 0);
+          await header.screenshot({
+            path: `${evidence}/reviewer-${theme}-${size}-${mode.toLowerCase()}.png`,
+            animations: "disabled",
+          });
+        }
+        const next = mode === "Source" ? "Reading" : "Source";
+        if (size === "wide") {
+          await expect(control.getByRole("button")).toHaveText(["", "", ""]);
+          await control
+            .getByRole("button", { name: next, exact: true })
+            .click();
+        } else {
+          await control.click();
+          await expect(page.getByRole("menuitemradio")).toHaveText([
+            "Source",
+            "Live",
+            "Reading",
+          ]);
+          await page
+            .getByRole("menuitemradio", { name: next, exact: true })
+            .click();
+        }
+      }
+    }
+  });
+}
 
 for (const theme of ["light", "dark"] as const) {
   test(`Reviewer sidebar shares rows and protects reviewed paths in ${theme}`, async ({

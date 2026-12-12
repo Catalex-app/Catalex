@@ -108,9 +108,9 @@ test("window-control separators follow visible right-aligned header content", as
       exact: true,
     }),
   ).toBeVisible();
-  await expect(separator).toBeVisible();
+  await expect(separator).toBeHidden();
   const modeSeparator = toolbar.locator("[data-panel-after-find-separator]");
-  await expect(modeSeparator).not.toBeVisible();
+  await expect(modeSeparator).toHaveCount(0);
   await expect(
     page
       .getByTestId("markdown-editor-toolbar")
@@ -127,18 +127,21 @@ test("window-control separators follow visible right-aligned header content", as
   if (await hideComments.isVisible()) await hideComments.click();
   const summary = toolbar.getByRole("button", { name: /Show comments:/ });
   const previewMode = toolbar.getByRole("group", {
-    name: "Markdown preview mode",
+    name: "Markdown view",
   });
-  const readOnly = previewMode.getByRole("button", { name: "Read-only" });
+  await expect(previewMode).toHaveCount(0);
   const previewFind = toolbar.getByRole("button", {
     name: "Find",
     exact: true,
   });
-  await expect(readOnly).toHaveAttribute("aria-pressed", "true");
+
   await expect(summary).toBeVisible();
   await expectBalancedSeparator(toolbar, summary, true);
-  await expectSeparatorSpacing(previewFind, modeSeparator, previewMode);
-  await expectBalancedSeparator(toolbar, previewMode);
+  await expectBalancedSeparator(toolbar, previewFind);
+  const theme = toolbar.getByRole("button", {
+    name: "Markdown preview settings",
+  });
+  await expect(theme).toBeVisible();
   await toolbar.screenshot({
     path: test.info().outputPath("preview-comment-separator.png"),
   });
@@ -148,7 +151,7 @@ test("window-control separators follow visible right-aligned header content", as
         '[data-testid="markdown-preview-toolbar"]',
       )!;
       const controls = header.querySelectorAll(
-        '[aria-label="Markdown preview mode"], [data-panel-expand-control]',
+        '[aria-label="Markdown preview settings"], [data-panel-expand-control]',
       );
       const edges = () =>
         Array.from(controls, (control) => {
@@ -176,46 +179,23 @@ test("window-control separators follow visible right-aligned header content", as
   await toggleWithoutMovingModeControls(previewFind);
   await expect(search).toBeFocused();
   await expect(previewFind).toHaveCount(0);
-  await expectSeparatorSpacing(summary, modeSeparator, previewMode);
+  await expectBalancedSeparator(toolbar, summary);
   await toggleWithoutMovingModeControls(closeFind);
   await expect(previewFind).toBeVisible();
 
   await toggleWithoutMovingModeControls(summary);
   await expect(hideComments).toBeVisible();
-  await expect(
-    toolbar.locator("[data-panel-find-separator]"),
-  ).not.toBeVisible();
-  await expectSeparatorSpacing(previewFind, modeSeparator, previewMode);
+  await expect(toolbar.locator("[data-panel-find-separator]")).toBeVisible();
+  await expectBalancedSeparator(toolbar, previewFind);
   await toggleWithoutMovingModeControls(hideComments);
   await expect(separator).toBeVisible();
-
-  const editable = previewMode.getByRole("button", { name: "Editable" });
-  await expect(editable).toBeEnabled();
-  await toggleWithoutMovingModeControls(editable);
-  await expect(editable).toHaveAttribute("aria-pressed", "true");
-  await expect(previewFind).toHaveCount(0);
-  await expect(summary).toHaveCount(0);
-  await expect(modeSeparator).not.toBeVisible();
-  await toggleWithoutMovingModeControls(readOnly);
-  await expect(previewFind).toBeVisible();
-  await expect(summary).toBeVisible();
-
-  // At this width Find and the summary fit with icon-only mode buttons.
-  await toolbar.evaluate((element) => {
-    element.style.width = "560px";
-  });
-  await expect(previewMode.locator("button > span")).toHaveCount(0);
-  await toggleWithoutMovingModeControls(editable);
-  await expect(editable).toHaveAttribute("aria-pressed", "true");
-  await expect(previewMode.locator("button > span")).toHaveCount(0);
-  await toggleWithoutMovingModeControls(readOnly);
-  await expect(previewMode.locator("button > span")).toHaveCount(0);
-  await expect(previewFind).toBeVisible();
 
   await toolbar.evaluate((element) => {
     element.style.width = "410px";
   });
-  await expect(previewMode.locator("button > span")).toHaveCount(0);
+  await expect(
+    toolbar.getByRole("button", { name: /^Markdown view:/ }),
+  ).toHaveCount(0);
   const themeLabel = toolbar
     .getByRole("button", { name: "Markdown preview settings" })
     .locator("span.truncate");
@@ -433,6 +413,15 @@ for (const fileType of ["Markdown", "CSV"] as const) {
         fileName,
       );
       await expect.poll(() => position(child)).toEqual(before);
+      if (fileType === "Markdown") {
+        await expect(
+          child.getByRole("group", { name: "Markdown view" }),
+        ).toHaveCount(0);
+        await expect(
+          child.getByRole("button", { name: /^Markdown view:/ }),
+        ).toHaveCount(0);
+        await expect(child.locator(".markdown-live-editor")).toHaveCount(0);
+      }
       await child.close();
     });
   }
@@ -608,6 +597,7 @@ test("ellipsis opens panel actions without expanding and supports keyboard navig
   });
   await restore.focus();
   if (await page.getByRole("tooltip").isVisible()) {
+    await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   }
@@ -791,5 +781,109 @@ for (const kind of ["latex", "markdown"] as const) {
       .getByRole("button", { name: "More Editor view actions", exact: true })
       .click();
     await expect(menuStatistics).toHaveCount(0);
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`Author Live uses app colors independently of Reading (${theme})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("theme", value),
+      theme,
+    );
+    await page.goto("/?debug=markdown-workspace");
+    const right = page.getByTestId("markdown-preview");
+    await expect(right.locator('[aria-label^="Markdown view"]')).toHaveCount(0);
+    await page
+      .getByTestId("markdown-editor-toolbar")
+      .getByRole("button", { name: "Live", exact: true })
+      .click();
+    const left = page
+      .locator("[data-workspace-editor-shell]")
+      .filter({ has: page.locator(".markdown-live-editor") });
+    const body = left.locator(".markdown-live-editor .cm-content");
+    await expect(body).toBeVisible();
+    const settings = { name: "Markdown preview settings" };
+    // Reading stays mounted at zero width when the editor fills the window.
+    const menu = left
+      .or(right)
+      .filter({ visible: true })
+      .getByRole("button", settings);
+    await expect(menu).toHaveCount(1);
+    await expect(right.getByRole("button", settings)).toBeVisible();
+    const viewSwitch = left.getByRole("group", { name: "Markdown view" });
+    const splitBox = await viewSwitch.boundingBox();
+    const evidence = process.env.CATALEX_LEFT_PANEL_SCREENSHOTS;
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    if (evidence) {
+      await page.setViewportSize({ width: 1800, height: 900 });
+      await expect(
+        left.getByRole("button", { name: "Bold", exact: true }),
+      ).toBeVisible();
+      await page.screenshot({
+        path: `${evidence}/split-wide-${theme}.png`,
+        animations: "disabled",
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await expect(
+        left.getByRole("button", { name: "Formatting options" }),
+      ).toBeVisible();
+      await page.screenshot({
+        path: `${evidence}/split-${theme}.png`,
+        animations: "disabled",
+      });
+    }
+    await page.getByRole("tab", { name: "Editor", exact: true }).click();
+    await expect(right).toBeHidden();
+    await expect(left.getByRole("button", settings)).toHaveCount(0);
+    expect(await viewSwitch.boundingBox()).toEqual(splitBox);
+    if (evidence)
+      await page.screenshot({
+        path: `${evidence}/alone-${theme}.png`,
+        animations: "disabled",
+      });
+    const header = left.getByTestId("markdown-live-toolbar");
+    await expect(
+      header.getByRole("button", { name: "Bold", exact: true }),
+    ).toBeVisible();
+    await header.evaluate((el) => {
+      el.style.width = "320px";
+    });
+    await expect(
+      header.getByRole("button", { name: "Formatting options" }),
+    ).toBeVisible();
+    await expect(menu).toHaveCount(0);
+    await expect
+      .poll(() => header.evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBeLessThanOrEqual(1);
+    await header.evaluate((el) => {
+      el.style.removeProperty("width");
+    });
+    const color = theme === "dark" ? "rgb(230, 237, 243)" : "rgb(31, 35, 40)";
+    await expect(body).toHaveCSS("color", color);
+    await page.getByRole("tab", { name: "Split", exact: true }).click();
+    const next = theme === "light" ? "dark" : "light";
+    await menu.click();
+    await page
+      .getByRole("menuitemradio", {
+        name: theme === "dark" ? "GitHub Light" : "GitHub Dark",
+        exact: true,
+      })
+      .click();
+    await page.keyboard.press("Escape");
+
+    await expect(menu).toHaveCount(1);
+    await expect(right.getByRole("button", settings)).toContainText(
+      next === "dark" ? "GitHub Dark" : "GitHub Light",
+    );
+    await expect(body).toHaveCSS("color", color);
+    await expect(right.frameLocator("iframe").locator("body")).toHaveAttribute(
+      "data-color-scheme",
+      next,
+    );
   });
 }

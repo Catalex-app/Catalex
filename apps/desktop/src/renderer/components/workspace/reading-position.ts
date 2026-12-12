@@ -62,10 +62,16 @@ export function restoreEditorPosition(
   });
 }
 
-export function editorViewportCenter(view: EditorView) {
-  const top = view.scrollDOM.getBoundingClientRect().top;
+export function editorViewportCenter(
+  view: EditorView,
+  scroller = view.scrollDOM,
+) {
+  const top =
+    scroller === scroller.ownerDocument.scrollingElement
+      ? 0
+      : scroller.getBoundingClientRect().top;
   return view.lineBlockAtHeight(
-    top + view.scrollDOM.clientHeight / 2 - view.documentTop,
+    top + scroller.clientHeight / 2 - view.documentTop,
   ).from;
 }
 

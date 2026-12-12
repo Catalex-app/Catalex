@@ -1,7 +1,4 @@
-import {
-  availableMarkdownSource,
-  type MarkdownSourceEditor,
-} from "./preview/markdown-live-sync";
+import { useAuthorMarkdownView } from "./editor/markdown-view-switch";
 import {
   getWorkspaceViewOptions,
   WorkspaceChatTitle,
@@ -498,8 +495,7 @@ function ProjectWorkspaceLayout() {
   const modeAreaRef = useRef<HTMLDivElement | null>(null);
   const collapsedHeaderControlsRef = useRef<HTMLDivElement | null>(null);
   const contentAreaRef = useRef<HTMLDivElement | null>(null);
-  const [markdownSourceView, setMarkdownSourceView] =
-    useState<MarkdownSourceEditor | null>(null);
+
   const editorPanelRef = useRef<HTMLDivElement | null>(null);
   const pdfPanelRef = useRef<HTMLDivElement | null>(null);
   const inlinePdfAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
@@ -608,19 +604,8 @@ function ProjectWorkspaceLayout() {
 
   const isRenderableLatex = activeFileType === "tex";
   const isMarkdownDocument = isMarkdownPath(activeFileRelativePath);
-  const preferMarkdownLive = useSettingsStore(
-    (state) => state.markdownPreviewEditable,
-  );
-  const isMarkdownLive =
-    isMarkdownDocument &&
-    preferMarkdownLive &&
-    !!availableMarkdownSource(markdownSourceView, activeFileId, projectRoot);
-  useEffect(() => {
-    if (!isMarkdownLive) return;
-    setSyncNavigationRequest(null);
-    setMarkdownPreviewScrollTarget(null);
-    setEditorScrollSyncTarget(null);
-  }, [isMarkdownLive]);
+  const markdownView = useAuthorMarkdownView();
+
   const isCsvDocument = activeFileType === "csv";
   const isPreviewableFile =
     isRenderableLatex || isMarkdownDocument || isCsvDocument;
@@ -2851,8 +2836,10 @@ function ProjectWorkspaceLayout() {
                                 className="h-full min-h-0"
                               >
                                 <LatexEditor
-                                  onMarkdownSourceViewChange={
-                                    setMarkdownSourceView
+                                  markdownView={
+                                    isMarkdownDocument
+                                      ? markdownView
+                                      : undefined
                                   }
                                   pdfAnchorRef={inlinePdfAnchorRef}
                                   searchAvailable={editorPaneVisible}
@@ -2880,7 +2867,7 @@ function ProjectWorkspaceLayout() {
                                   }
                                   scrollSyncEnabled={
                                     isMarkdownDocument
-                                      ? isScrollSyncLocked && !isMarkdownLive
+                                      ? isScrollSyncLocked
                                       : isRenderableLatex &&
                                         isLatexScrollSyncEnabled
                                   }
@@ -2897,7 +2884,6 @@ function ProjectWorkspaceLayout() {
                                     openPairKey === "editor|pdf" &&
                                     !expandedPanel &&
                                     !isColumnLayoutAnimating &&
-                                    !isMarkdownLive &&
                                     (isMarkdownDocument || isRenderableLatex)
                                       ? navigateToPreview
                                       : undefined
@@ -2911,8 +2897,7 @@ function ProjectWorkspaceLayout() {
                                     if (fullChatReading.muted()) return;
                                     setEditorScrollSyncTarget(null);
                                     if (isMarkdownDocument) {
-                                      if (!isScrollSyncLocked || isMarkdownLive)
-                                        return;
+                                      if (!isScrollSyncLocked) return;
                                       markdownPreviewScrollRequestIdRef.current += 1;
                                       setMarkdownPreviewScrollTarget({
                                         id: markdownPreviewScrollRequestIdRef.current,
@@ -2953,8 +2938,7 @@ function ProjectWorkspaceLayout() {
                                   showEditorPdfHandle &&
                                   !hasWholeFileComparison &&
                                   isPreviewableFile &&
-                                  !isCsvDocument &&
-                                  !isMarkdownLive ? (
+                                  !isCsvDocument ? (
                                     <SyncNavigationControl
                                       ref={syncNavigationControlRef}
                                       previewLabel={
@@ -3063,7 +3047,6 @@ function ProjectWorkspaceLayout() {
                                       <CsvTable />
                                     ) : isMarkdownDocument ? (
                                       <MarkdownPreview
-                                        sourceEditor={markdownSourceView}
                                         editorVisible={editorPaneVisible}
                                         layoutAnimating={
                                           isColumnLayoutAnimating

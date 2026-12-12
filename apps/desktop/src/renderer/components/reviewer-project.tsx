@@ -90,6 +90,8 @@ import {
 } from "@/components/review-files-dialog";
 import { useDocumentStore } from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
+import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
+import type { MarkdownView } from "@/components/workspace/editor/markdown-view-switch";
 import { createFileListSelector } from "@/lib/file-selectors";
 import { useTrafficLightInset } from "@/hooks/use-traffic-light-inset";
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
@@ -181,6 +183,7 @@ export function ReviewerProjectScreen({
   const pendingWriteFile = useRef<string | null>(null);
   const [gitOperation, setGitOperation] = useState<string | null>(null);
   const [previewPaths, setPreviewPaths] = useState(() => new Set<string>());
+  const preferMarkdownLive = useSettingsStore((s) => s.markdownPreviewEditable);
   const workspaceMode = gitOperation ? "freeform" : preferredMode;
   const freeform = workspaceMode === "freeform";
   const appearanceMode = freeform ? "artisan" : "duet";
@@ -639,15 +642,34 @@ export function ReviewerProjectScreen({
       editor: { projectId, commentScope, guided: false },
       markdownView:
         !gitOperation && writingPath
-          ? {
-              preview: previewPaths.has(writingPath),
-              toggle: () =>
+          ? ({
+              options: ["source", "live", "reading"],
+              value: !previewPaths.has(writingPath)
+                ? "source"
+                : preferMarkdownLive
+                  ? "live"
+                  : "reading",
+              onValueChange: (view) => {
                 setPreviewPaths((previous) => {
+                  const showPreview = view !== "source";
+                  if (previous.has(writingPath) === showPreview)
+                    return previous;
                   const next = new Set(previous);
-                  if (!next.delete(writingPath)) next.add(writingPath);
+                  if (showPreview) next.add(writingPath);
+                  else next.delete(writingPath);
                   return next;
-                }),
-            }
+                });
+                if (
+                  view !== "source" &&
+                  preferMarkdownLive !== (view === "live")
+                ) {
+                  useSettingsStore
+                    .getState()
+                    .setMarkdownPreviewEditable(view === "live");
+                  broadcastSettingsChanged();
+                }
+              },
+            } satisfies MarkdownView)
           : null,
     };
   }, [
@@ -662,6 +684,7 @@ export function ReviewerProjectScreen({
     gitOperation,
     writingPath,
     previewPaths,
+    preferMarkdownLive,
   ]);
   const pdfNavigation =
     outlineNavigation?.source === pdf

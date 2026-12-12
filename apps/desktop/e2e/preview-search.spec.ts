@@ -652,7 +652,8 @@ test("Find moves into panel actions after the editor statistics", async ({
   const findSeparator = toolbar.locator("[data-panel-find-separator]");
   await expect(find).toBeVisible();
   await expect(findSeparator).toBeVisible();
-  await page.setViewportSize({ width: 800, height: 900 });
+  // Leave room for the compact Markdown switch and Find after counts collapse.
+  await page.setViewportSize({ width: 960, height: 900 });
   await expect(toolbar).toHaveAttribute(
     "data-editor-statistics-overflow",
     "true",

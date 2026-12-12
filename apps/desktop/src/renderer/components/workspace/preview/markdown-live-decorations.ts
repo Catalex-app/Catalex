@@ -1,3 +1,4 @@
+import { getSearchQuery, setSearchQuery } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import {
@@ -12,7 +13,7 @@ import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { defaultUrlTransform } from "react-markdown";
 import { markdownCodeTokens } from "@/lib/markdown-code-highlighting";
 import { markdownLiveHtml } from "./markdown-live-html";
-import { markdownLivePositionChanges } from "./markdown-live-sync";
+import { readCommentDocument } from "../editor/inline-comments";
 import {
   MarkdownRenderedWidget,
   type MarkdownMathContainer,
@@ -132,7 +133,7 @@ const inlineImageSource = Decoration.mark({
 
 class MarkdownMarker extends WidgetType {
   constructor(
-    readonly label: string,
+    readonly kind: "list" | "rule",
     readonly task?: { offset: number; checked: boolean },
   ) {
     super();
@@ -140,7 +141,7 @@ class MarkdownMarker extends WidgetType {
 
   eq(other: MarkdownMarker) {
     return (
-      this.label === other.label &&
+      this.kind === other.kind &&
       this.task?.checked === other.task?.checked &&
       this.task?.offset === other.task?.offset
     );
@@ -170,8 +171,8 @@ class MarkdownMarker extends WidgetType {
     }
 
     const span = doc.createElement("span");
-    span.className = this.label ? "md-live-list-marker" : "md-live-rule";
-    span.textContent = this.label;
+    span.className =
+      this.kind === "list" ? "md-live-list-marker" : "md-live-rule";
     span.setAttribute("aria-hidden", "true");
     return span;
   }
@@ -513,7 +514,6 @@ function buildMarkdownDecorations(state: EditorState) {
             `md-live-heading md-live-h${level[2]}`,
           );
         for (const child of node.node.getChildren("HeaderMark")) {
-          const line = doc.lineAt(child.from);
           const span = setext
             ? child
             : child.from === from
@@ -525,7 +525,7 @@ function buildMarkdownDecorations(state: EditorState) {
                       .length ?? 0),
                   to: child.to,
                 };
-          marker(span, setext ? node : line);
+          marker(span, node);
         }
         return;
       }
@@ -555,18 +555,33 @@ function buildMarkdownDecorations(state: EditorState) {
         const line = doc.lineAt(list.from);
         listLines.add(line.from);
         const task = node.node.getChild("Task")?.getChild("TaskMarker");
-        const symbol = text(list);
-        lineStyle(line.from, "md-live-list-line");
         if (displayStarts.has(line.from)) return;
+        const kinds: ("bullet" | "ordered")[] = [];
+        for (let parent = node.node.parent; parent; parent = parent.parent) {
+          if (parent.name === "BulletList") kinds.unshift("bullet");
+          if (parent.name === "OrderedList") kinds.unshift("ordered");
+        }
+        const depth = kinds.length;
+        const kind = kinds[depth - 1];
+        const number = kind === "ordered" ? parseInt(text(list), 10) : 0;
+        lineStyle(line.from, "md-live-list-line", {
+          "data-list-kind": kind,
+          "data-list-depth": String(Math.min(depth, 3)),
+          ...(task && { "data-list-task": "" }),
+          style: `--md-live-item-indent:${depth * 2}em;--md-live-item-number:${number}`,
+        });
+        const from = text({ from: line.from, to: list.from }).trim()
+          ? list.from
+          : line.from;
         marker(
-          { from: list.from, to: afterSpace(task?.to ?? list.to, line.to) },
+          { from, to: task?.to ?? afterSpace(list.to, line.to) },
           line,
           task
-            ? new MarkdownMarker("", {
-                offset: task.from - list.from + 1,
+            ? new MarkdownMarker("list", {
+                offset: task.from - from + 1,
                 checked: /[xX]/.test(text(task)),
               })
-            : new MarkdownMarker(listMarkerLabel(symbol)),
+            : new MarkdownMarker("list"),
         );
       } else if (name === "HorizontalRule") {
         if (
@@ -577,7 +592,7 @@ function buildMarkdownDecorations(state: EditorState) {
             true,
           )
         )
-          marker(node, doc.lineAt(from), new MarkdownMarker(""));
+          marker(node, doc.lineAt(from), new MarkdownMarker("rule"));
       } else if (name === "FencedCode" || name === "CodeBlock") {
         const first = doc.lineAt(from);
         const last = doc.lineAt(to);
@@ -752,19 +767,49 @@ function buildMarkdownDecorations(state: EditorState) {
 }
 
 const focusChanged = StateEffect.define<boolean>();
-export const freezeMarkdownReveal = StateEffect.define<{
-  for: "pointer" | "export";
-  frozen: boolean;
-}>();
+export const freezeMarkdownReveal = StateEffect.define<boolean>();
+
+function findMatches(state: EditorState) {
+  const query = getSearchQuery(state);
+  const matches: Span[] = [];
+  if (query.valid) {
+    const cursor = query.getCursor(state);
+    for (let step = cursor.next(); !step.done; step = cursor.next())
+      matches.push(step.value);
+  }
+  return matches;
+}
+
+// Find results are ordered and non-overlapping, even when markers are nested.
+function intersects(matches: Span[], span: Span) {
+  let low = 0,
+    high = matches.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (matches[mid].to <= span.from) low = mid + 1;
+    else high = mid;
+  }
+  return low < matches.length && matches[low].from < span.to;
+}
 
 function drawMarkdown(
   plan: ReturnType<typeof buildMarkdownDecorations>,
   selection: EditorSelection,
   focused: boolean,
+  state: EditorState,
+  matches: Span[],
 ) {
+  const comments = readCommentDocument(state)?.comments ?? [];
   const ranges = [...plan.fixed];
   for (const marker of plan.markers) {
-    const open = focused && selectionTouches(selection, marker.reveal);
+    const open =
+      ((focused || !selection.main.empty) &&
+        selectionTouches(selection, marker.reveal)) ||
+      intersects(matches, marker.reveal) ||
+      comments.some(
+        (c) =>
+          !c.resolved && c.from < marker.hidden.to && c.to > marker.hidden.from,
+      );
     const range = open ? marker.shown : marker.hidden;
     if (range) ranges.push(range);
     if (open && marker.shownSource) ranges.push(marker.shownSource);
@@ -775,15 +820,15 @@ function drawMarkdown(
 export const markdownLiveDecorations = StateField.define({
   create(state) {
     const plan = buildMarkdownDecorations(state);
+    const matches = findMatches(state);
     return {
       plan,
       focused: false,
       pointer: false,
-      export: false,
-      frozen: false,
+      matches,
       revealedSelection: state.selection,
       revealedFocus: false,
-      decorations: drawMarkdown(plan, state.selection, false),
+      decorations: drawMarkdown(plan, state.selection, false, state, matches),
     };
   },
   update(previous, transaction) {
@@ -801,36 +846,45 @@ export const markdownLiveDecorations = StateField.define({
     const focused = focusEffect?.is(focusChanged)
       ? focusEffect.value
       : previous.focused;
-    let { pointer, export: exporting } = previous;
-    for (const effect of transaction.effects) {
-      if (!effect.is(freezeMarkdownReveal)) continue;
-      if (effect.value.for === "pointer") pointer = effect.value.frozen;
-      else exporting = effect.value.frozen;
-    }
-    const frozen = pointer || exporting;
-    if (frozen) {
-      // Freeze reveal decisions, not the contents of the document. Mapping old
-      // replacement decorations can leave a widget over unrelated new text.
+    let pointer = previous.pointer;
+    for (const effect of transaction.effects)
+      if (effect.is(freezeMarkdownReveal)) pointer = effect.value;
+    const matches =
+      transaction.docChanged ||
+      transaction.effects.some((effect) => effect.is(setSearchQuery))
+        ? findMatches(state)
+        : previous.matches;
+    const changed =
+      matches !== previous.matches ||
+      readCommentDocument(state) !==
+        readCommentDocument(transaction.startState);
+    if (pointer) {
+      // Map the frozen selection so replacements cannot cover unrelated new text.
       const revealedSelection = previous.revealedSelection.map(
-        transaction.annotation(markdownLivePositionChanges) ??
-          transaction.changes,
+        transaction.changes,
       );
       return {
         ...previous,
         plan,
         focused,
         pointer,
-        export: exporting,
-        frozen,
+        matches,
         revealedSelection,
         decorations:
-          plan === previous.plan
+          !changed && plan === previous.plan
             ? previous.decorations
-            : drawMarkdown(plan, revealedSelection, previous.revealedFocus),
+            : drawMarkdown(
+                plan,
+                revealedSelection,
+                previous.revealedFocus,
+                state,
+                matches,
+              ),
       };
     }
     if (
-      !previous.frozen &&
+      !previous.pointer &&
+      !changed &&
       plan === previous.plan &&
       !transaction.selection &&
       focused === previous.focused
@@ -840,11 +894,10 @@ export const markdownLiveDecorations = StateField.define({
       plan,
       focused,
       pointer,
-      export: exporting,
-      frozen,
+      matches,
       revealedSelection: state.selection,
       revealedFocus: focused,
-      decorations: drawMarkdown(plan, state.selection, focused),
+      decorations: drawMarkdown(plan, state.selection, focused, state, matches),
     };
   },
   provide: (field) => [

@@ -41,6 +41,41 @@ export interface ChatContextBadge {
   };
 }
 
+export function offsetToLineCol(content: string, offset: number) {
+  const lines = content.slice(0, offset).split("\n");
+  return { line: lines.length, col: lines[lines.length - 1].length + 1 };
+}
+
+export function textSelectionBadge(
+  filePath: string,
+  source: string,
+  range: { from: number; to: number } | null,
+  {
+    draftSessionId,
+    selectedText = range ? source.slice(range.from, range.to) : "",
+    positionAt = (offset) => offsetToLineCol(source, offset),
+  }: {
+    draftSessionId?: string | null;
+    selectedText?: string;
+    positionAt?: (offset: number) => { line: number; col: number };
+  } = {},
+): ChatContextBadge {
+  let label = `Markdown · @${filePath}`;
+  if (range) {
+    const start = positionAt(range.from);
+    const end = positionAt(range.to);
+    label = `@${filePath}:${start.line}:${start.col}-${end.line}:${end.col}`;
+  }
+  return {
+    label,
+    filePath,
+    selectedText,
+    ...(draftSessionId !== undefined && {
+      proposedDraft: captureProposedDraft(draftSessionId, source),
+    }),
+  };
+}
+
 export function isSelectionRangeContextLabel(label: string): boolean {
   return (
     /^Markdown · @.+$/.test(label) ||

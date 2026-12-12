@@ -5,10 +5,7 @@ import { getActiveComment, setActiveComment } from "../editor/active-comment";
 import type { CommentRange } from "../editor/comment-range";
 import { attachCommentToChat } from "@/lib/comment-chat-context";
 import { isReferencePanelWindow } from "@/lib/panel-window-runtime";
-import {
-  captureProposedDraft,
-  type ChatContextBadge,
-} from "@/lib/chat-context";
+import { textSelectionBadge, type ChatContextBadge } from "@/lib/chat-context";
 import { createPortal } from "react-dom";
 import { CommentsPanel, CommentsSummaryButton } from "../editor/comments-panel";
 import { ProblemsMotion } from "../editor/problems-motion";
@@ -24,7 +21,7 @@ import {
 import { MessageSquareTextIcon } from "lucide-react";
 import { useDocumentStore } from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
-import { offsetToLineCol, useAgentChatStore } from "@/stores/agent-chat-store";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
 import {
   PDF_COMMENT_NAVIGATE_EVENT,
   SELECTION_OWNER_EVENT,
@@ -233,24 +230,18 @@ export function MarkdownComments({
         clearContext();
         return;
       }
-      const start = next.sourceRange
-        ? offsetToLineCol(source, next.sourceRange.from)
-        : null;
-      const end = next.sourceRange
-        ? offsetToLineCol(source, next.sourceRange.to)
-        : null;
       window.dispatchEvent(
         new CustomEvent(SELECTION_OWNER_EVENT, { detail: "markdown" }),
       );
-      publishedContext = {
-        label:
-          start && end
-            ? `@${filePath}:${start.line}:${start.col}-${end.line}:${end.col}`
-            : `Markdown · @${filePath}`,
+      publishedContext = textSelectionBadge(
         filePath,
-        selectedText: selected!.toString(),
-        proposedDraft: captureProposedDraft(draftSessionId, source),
-      };
+        source,
+        next.sourceRange,
+        {
+          selectedText: selected!.toString(),
+          draftSessionId,
+        },
+      );
       useDocumentStore.getState().setMarkdownSelectionContext(publishedContext);
     };
     const clearForOtherSelection = (event: Event) => {

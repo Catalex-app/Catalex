@@ -621,11 +621,12 @@ const editorInteractionTheme = EditorView.theme({
   },
 });
 
-export const editorLineExtensions = [
-  lineNumbers(),
+export const editorLineHighlights = [
   highlightActiveLine(),
   highlightActiveLineGutter(),
 ];
+
+export const editorLineExtensions = [lineNumbers(), editorLineHighlights];
 
 export const editorTextSurfaceExtensions = [
   createEditorSurfaceExtensions(),

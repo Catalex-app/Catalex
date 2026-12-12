@@ -54,7 +54,7 @@ export const markdownMathPreview = ViewPlugin.fromClass(
     update(update: ViewUpdate) {
       if (
         update.state.field(markdownLiveDecorations) !==
-        update.startState.field(markdownLiveDecorations)
+        update.startState.field(markdownLiveDecorations, false)
       )
         this.updatePreview();
       else if (update.geometryChanged) this.reposition();
@@ -69,16 +69,13 @@ export const markdownMathPreview = ViewPlugin.fromClass(
 
     private updatePreview() {
       const state = this.view.state;
-      const {
-        plan,
-        revealedFocus,
-        revealedSelection,
-        export: exporting,
-      } = state.field(markdownLiveDecorations);
+      const { plan, revealedFocus, revealedSelection } = state.field(
+        markdownLiveDecorations,
+      );
       const renderer = state.facet(markdownWidgetRenderer);
       const { head } = revealedSelection.main;
       const formula =
-        revealedFocus && !exporting && renderer
+        revealedFocus && renderer
           ? plan.formulas.find(({ from, to }) => from <= head && head <= to)
           : undefined;
       this.formula = formula || undefined;
@@ -112,17 +109,17 @@ export const markdownMathPreview = ViewPlugin.fromClass(
           const start = view.coordsAtPos(formula.from, 1);
           const end = view.coordsAtPos(formula.to, -1);
           if (!start || !end) return null;
-          const { clientWidth, clientHeight } =
-            view.dom.ownerDocument.documentElement;
+          const bounds = view.scrollDOM.getBoundingClientRect();
+          const host = view.dom.getBoundingClientRect();
           const top = Math.min(start.top, end.top);
           const bottom = Math.max(start.bottom, end.bottom);
-          if (bottom <= 0 || top >= clientHeight) return null;
+          if (bottom <= bounds.top || top >= bounds.bottom) return null;
 
           const size = this.dom.getBoundingClientRect();
           const gap = 6;
           const margin = 8;
-          const below = clientHeight - bottom - gap - margin;
-          const above = top - gap - margin;
+          const below = bounds.bottom - bottom - gap - margin;
+          const above = top - bounds.top - gap - margin;
           const flip = size.height > below && above > below;
           const y = flip ? top - gap - size.height : bottom + gap;
           const center = formula.block
@@ -130,11 +127,16 @@ export const markdownMathPreview = ViewPlugin.fromClass(
             : null;
           const x = center === null ? start.left : center - size.width / 2;
           return {
-            x: Math.max(margin, Math.min(x, clientWidth - size.width - margin)),
-            y: Math.max(
-              margin,
-              Math.min(y, clientHeight - size.height - margin),
-            ),
+            x:
+              Math.max(
+                bounds.left + margin,
+                Math.min(x, bounds.right - size.width - margin),
+              ) - host.left,
+            y:
+              Math.max(
+                bounds.top + margin,
+                Math.min(y, bounds.bottom - size.height - margin),
+              ) - host.top,
             side: flip ? "above" : "below",
           };
         },

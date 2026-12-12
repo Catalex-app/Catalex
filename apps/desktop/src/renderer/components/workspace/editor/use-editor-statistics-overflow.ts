@@ -7,7 +7,8 @@ export function useEditorStatisticsOverflow(showFind = false) {
   const headerRef = useRef<HTMLDivElement>(null);
   const statisticsRef = useRef<HTMLDivElement>(null);
   const otherControlsRef = useRef<HTMLDivElement>(null);
-  const leadingRef = useRef<HTMLDivElement>(null);
+  // The Markdown switch can mount after the source editor becomes editable.
+  const [leading, setLeading] = useState<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState(false);
   const [findInOverflow, setFindInOverflow] = useState(false);
   const [otherControlsVisible, setOtherControlsVisible] = useState(false);
@@ -18,7 +19,6 @@ export function useEditorStatisticsOverflow(showFind = false) {
     const header = headerRef.current;
     const statistics = statisticsRef.current;
     const other = otherControlsRef.current;
-    const leading = leadingRef.current;
     if (!header || !statistics || !other) return;
     const typeLabel = header.querySelector<HTMLElement>(
       "[data-editor-type-label] > span",
@@ -46,7 +46,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
         41 +
         Number.parseFloat(style.paddingLeft) +
         Number.parseFloat(style.paddingRight) +
-        2 * (Number.parseFloat(style.columnGap) || 0);
+        (leading ? 3 : 2) * (Number.parseFloat(style.columnGap) || 0);
       setFindInOverflow((previous) => {
         if (!showFind) return false;
         if (previous && (actionsOpen || animating)) return true;
@@ -73,13 +73,13 @@ export function useEditorStatisticsOverflow(showFind = false) {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [actionsOpen, animating, showFind]);
+  }, [actionsOpen, animating, showFind, leading]);
 
   return {
     headerRef,
     statisticsRef,
     otherControlsRef,
-    leadingRef,
+    leadingRef: setLeading,
     overflow,
     findInOverflow,
     otherControlsVisible,

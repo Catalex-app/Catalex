@@ -6430,13 +6430,14 @@ test("Duet leaves Reviewer source Git unlocked while a stage draft waits", async
   await expect(view.accept).toBeVisible();
 });
 
-test("Duet keeps each stage's Markdown view and restores Preview after a proposal", async ({
+test("Duet keeps each stage's Markdown view and restores Reading after a proposal", async ({
   page,
 }) => {
   const view = await setupStageDraftDemo(page, "", "&stagePreview");
   const switcher = page.getByRole("group", { name: "Markdown view" });
   const source = switcher.getByRole("button", { name: "Source" });
-  const preview = switcher.getByRole("button", { name: "Preview" });
+  const reading = switcher.getByRole("button", { name: "Reading" });
+  await expect(switcher.getByRole("button", { name: "Live" })).toHaveCount(0);
   const rendered = page.getByTestId("markdown-preview").frameLocator("iframe");
   const heading = rendered.getByRole("heading", { name: "Evaluation summary" });
   const badge = stageDrawer(page).getByRole("button", {
@@ -6447,7 +6448,7 @@ test("Duet keeps each stage's Markdown view and restores Preview after a proposa
   const total = await words.innerText();
   await selectReviewRange(view.editor, 3, 13);
   await expect(badge).toBeVisible();
-  await preview.click();
+  await reading.click();
   await expect(heading).toBeVisible();
   await expect(view.editor).toBeHidden();
   await expect(badge).toHaveCount(0);
@@ -6466,7 +6467,7 @@ test("Duet keeps each stage's Markdown view and restores Preview after a proposa
   await view.row("Questions").click();
   await expect(source).toHaveAttribute("aria-pressed", "true");
   await view.row("Summary").click();
-  await expect(preview).toHaveAttribute("aria-pressed", "true");
+  await expect(reading).toHaveAttribute("aria-pressed", "true");
   await expect(heading).toBeVisible();
   await enqueueStageDraft(page, "ask", "summary");
   await expect(view.reject).toBeVisible();
@@ -6479,11 +6480,11 @@ test("Duet keeps each stage's Markdown view and restores Preview after a proposa
   );
   await view.reject.click();
   await expect(heading).toBeVisible();
-  await expect(preview).toHaveAttribute("aria-pressed", "true");
+  await expect(reading).toHaveAttribute("aria-pressed", "true");
 
   await source.click();
   await view.editor.fill("");
-  await preview.click();
+  await reading.click();
   await expect(rendered.locator("#write")).toBeAttached();
   await expect(rendered.locator("#write")).toBeEmpty();
   await expect(words).toHaveText("0 words");

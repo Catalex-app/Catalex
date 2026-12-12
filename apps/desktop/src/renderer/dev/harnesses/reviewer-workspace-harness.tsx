@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
+import { SolarModeEffect } from "@/components/settings/solar-mode-effect";
 import { ReviewerProjectScreen } from "@/components/reviewer-project";
 import { useAgentEvents } from "@/hooks/use-agent-events";
 import {
@@ -1084,6 +1085,7 @@ export function ReviewerWorkspaceHarness() {
   }, [ready, draftDemo, query]);
   return (
     <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+      <SolarModeEffect />
       <Toaster />
       <div className="h-screen w-screen">
         {ready ? <ReviewerProjectScreen /> : <div className="p-6">Welcome</div>}

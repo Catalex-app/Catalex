@@ -3,17 +3,10 @@ import {
   type SelectionRange,
   type Text as EditorText,
 } from "@codemirror/state";
-import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 import { markdownTextOffsets } from "./markdown-comment-source";
-import {
-  freezeMarkdownReveal,
-  markdownLiveDecorations,
-} from "./markdown-live-decorations";
+import { freezeMarkdownReveal } from "./markdown-live-decorations";
 import { markdownMathClickOffset } from "./markdown-live-math-position";
-import {
-  markdownLivePositionChanges,
-  markdownLiveSourceRefresh,
-} from "./markdown-live-sync";
 import { markdownWidgetAtDOM } from "./markdown-live-widgets";
 
 const widgetSelector = "[data-markdown-widget]";
@@ -31,37 +24,14 @@ function mathSourcePosition(
     segments: NonNullable<ReturnType<typeof markdownWidgetAtDOM>>["segments"];
   },
 ) {
-  const painted =
-    output.querySelector(".katex-html, mjx-container svg") ?? output;
+  const painted = output.querySelector(".katex-html") ?? output;
   const box = painted.getBoundingClientRect();
   const fraction = (position: number, start: number, length: number) =>
     length > 0 ? Math.max(0, Math.min(1, (position - start) / length)) : 0;
-  // MathJax SVG has visual table rows but no TeX offsets. Use their
-  // positions when the source has the same number of meaningful lines.
-  const tables = painted.querySelectorAll('[data-mml-node="mtable"]');
-  const rows =
-    tables.length === 1
-      ? Array.from(
-          tables[0].querySelectorAll(
-            '[data-mml-node="mtr"], [data-mml-node="mlabeledtr"]',
-          ),
-        )
-      : [];
-  let row = 0;
-  let distance = Infinity;
-  rows.forEach((element, index) => {
-    const rect = element.getBoundingClientRect();
-    const center = Math.abs(y - rect.top - rect.height / 2);
-    if (center < distance) {
-      row = index;
-      distance = center;
-    }
-  });
   const offset = markdownMathClickOffset(
     display?.source ?? view.state.sliceDoc(from, to),
     fraction(x, box.left, box.width),
     fraction(y, box.top, box.height),
-    rows.length > 1 ? { index: row, count: rows.length } : undefined,
     !!display,
   );
   if (!display) return from + offset;
@@ -357,9 +327,7 @@ export const markdownMouseSelection = EditorView.mouseSelectionStyle.of(
       },
       update(update) {
         if (update.docChanged) {
-          const changes =
-            update.transactions[0]?.annotation(markdownLivePositionChanges) ??
-            update.changes;
+          const changes = update.changes;
           start = start.map(changes);
           selection = selection.map(changes);
         }
@@ -370,7 +338,7 @@ export const markdownMouseSelection = EditorView.mouseSelectionStyle.of(
 
 export function freezeMarkdownDuringPointer(view: EditorView) {
   const win = view.dom.ownerDocument.defaultView!;
-  const outerWindow = win.parent;
+
   let pointer: number | null = null;
   let releaseFrame = 0;
   const begin = (event: PointerEvent) => {
@@ -378,7 +346,7 @@ export function freezeMarkdownDuringPointer(view: EditorView) {
     win.cancelAnimationFrame(releaseFrame);
     pointer = event.pointerId;
     view.dispatch({
-      effects: freezeMarkdownReveal.of({ for: "pointer", frozen: true }),
+      effects: freezeMarkdownReveal.of(true),
     });
   };
   const end = (event: Event) => {
@@ -393,106 +361,25 @@ export function freezeMarkdownDuringPointer(view: EditorView) {
     // Keep that listener and the browser's click on the original layout.
     releaseFrame = win.requestAnimationFrame(() => {
       view.dispatch({
-        effects: freezeMarkdownReveal.of({ for: "pointer", frozen: false }),
+        effects: freezeMarkdownReveal.of(false),
         userEvent: "select.pointer",
       });
     });
   };
   view.dom.addEventListener("pointerdown", begin, true);
   const events = ["pointerup", "pointercancel", "dragend"] as const;
-  const targets = new Set([win, outerWindow]);
+
   const repairMissedRelease = (event: PointerEvent) => {
     if (event.buttons === 0) end(event);
   };
   win.addEventListener("blur", end);
-  for (const target of targets) {
-    for (const event of events) target.addEventListener(event, end, true);
-    target.addEventListener("pointermove", repairMissedRelease, true);
-  }
+  for (const event of events) win.addEventListener(event, end, true);
+  win.addEventListener("pointermove", repairMissedRelease, true);
   return () => {
     win.cancelAnimationFrame(releaseFrame);
     win.removeEventListener("blur", end);
     view.dom.removeEventListener("pointerdown", begin, true);
-    for (const target of targets) {
-      for (const event of events) target.removeEventListener(event, end, true);
-      target.removeEventListener("pointermove", repairMissedRelease, true);
-    }
+    for (const event of events) win.removeEventListener(event, end, true);
+    win.removeEventListener("pointermove", repairMissedRelease, true);
   };
 }
-
-// If an item gets shorter at the bottom of the pane, leave enough blank
-// space below it to keep the current viewport in range through reveals and
-// edits. The reserved space follows manual scrolling up.
-export const markdownPreserveScrollRange = ViewPlugin.fromClass(
-  class {
-    private readonly root: HTMLElement;
-    private readonly win: Window;
-    private floor = 0;
-
-    constructor(readonly view: EditorView) {
-      const doc = view.dom.ownerDocument;
-      this.root = doc.documentElement;
-      this.win = doc.defaultView!;
-      this.win.addEventListener("scroll", this.reduceFloor);
-    }
-
-    update(update: ViewUpdate) {
-      if (
-        update.transactions.some((transaction) =>
-          transaction.annotation(markdownLiveSourceRefresh),
-        )
-      ) {
-        this.setFloor(0);
-        // A replacement can leave the old scroll offset in the permanent
-        // blank room. Clamp to what the replacement can show on its own.
-        const room = this.root.ownerDocument.getElementById(
-          "markdown-scroll-room",
-        );
-        if (room && this.root.scrollTop) {
-          update.view.requestMeasure({
-            read: () =>
-              Math.max(
-                0,
-                this.root.scrollTop +
-                  room.getBoundingClientRect().top -
-                  this.root.clientHeight,
-              ),
-            write: (limit) => {
-              if (this.root.scrollTop > limit) this.root.scrollTop = limit;
-            },
-          });
-        }
-        return;
-      }
-      if (
-        update.startState.field(markdownLiveDecorations).decorations !==
-        update.state.field(markdownLiveDecorations).decorations
-      )
-        this.setFloor(this.root.scrollTop ? this.viewportEnd() : 0);
-    }
-
-    destroy() {
-      this.win.removeEventListener("scroll", this.reduceFloor);
-      this.setFloor(0);
-    }
-
-    private viewportEnd() {
-      return Math.ceil(this.root.scrollTop + this.root.clientHeight);
-    }
-
-    private readonly reduceFloor = () => {
-      if (this.floor)
-        this.setFloor(
-          this.root.scrollTop && Math.min(this.floor, this.viewportEnd()),
-        );
-    };
-
-    private setFloor(floor: number) {
-      if (this.floor === floor) return;
-      this.floor = floor;
-      if (floor)
-        this.root.style.setProperty("--md-live-scroll-floor", `${floor}px`);
-      else this.root.style.removeProperty("--md-live-scroll-floor");
-    }
-  },
-);

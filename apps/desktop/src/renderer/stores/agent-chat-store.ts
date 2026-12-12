@@ -29,6 +29,8 @@ import {
 import {
   chatContextItems,
   isSelectionRangeContextLabel,
+  offsetToLineCol,
+  textSelectionBadge,
   type ChatContextBadge,
   type ChatPromptContext,
 } from "@/lib/chat-context";
@@ -73,15 +75,7 @@ import {
 
 const log = createLogger("agent-chat");
 
-/** Convert a character offset to 1-based line:col */
-export function offsetToLineCol(
-  content: string,
-  offset: number,
-): { line: number; col: number } {
-  const before = content.slice(0, offset);
-  const lines = before.split("\n");
-  return { line: lines.length, col: lines[lines.length - 1].length + 1 };
-}
+export { offsetToLineCol } from "@/lib/chat-context";
 
 // ─── Types ───
 
@@ -276,13 +270,10 @@ function getCurrentSelectionDraftContext():
   );
   if (start === end) return null;
 
-  const startLC = offsetToLineCol(activeFile.content, start);
-  const endLC = offsetToLineCol(activeFile.content, end);
-  return {
-    label: `@${activeFile.relativePath}:${startLC.line}:${startLC.col}-${endLC.line}:${endLC.col}`,
-    filePath: activeFile.relativePath,
-    selectedText: activeFile.content.slice(start, end),
-  };
+  return textSelectionBadge(activeFile.relativePath, activeFile.content, {
+    from: start,
+    to: end,
+  });
 }
 
 function getPinnedSelectionContext(

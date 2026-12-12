@@ -68,7 +68,7 @@ const editorLines = () => editor().locator(":scope > .cm-line");
 const panel = () => page.locator("[data-proposed-changes-panel]");
 const switcher = () => page.getByRole("group", { name: "Markdown view" });
 const compactSwitcher = () =>
-  page.getByRole("button", { name: /^Markdown view: (Source|Preview)$/ });
+  page.getByRole("button", { name: /^Markdown view: (Source|Reading)$/ });
 const counter = () =>
   page.getByRole("group", { name: "Change navigation" }).getByRole("status");
 const chunk = (decision) =>
@@ -305,7 +305,7 @@ try {
   await expect(panel()).toHaveCount(0);
   await expectStageFile("summary.md", mixedSummary);
   await expectEditor(mixedSummary);
-  await switchMarkdownView("Source", "Preview");
+  await switchMarkdownView("Source", "Reading");
   await expect(
     page
       .getByTestId("markdown-preview")
@@ -313,7 +313,7 @@ try {
       .getByRole("heading", { name: "Proposal smoke", exact: true }),
   ).toBeVisible();
   await expect(editor()).toBeHidden();
-  await switchMarkdownView("Preview", "Source");
+  await switchMarkdownView("Reading", "Source");
   await expectEditor(mixedSummary);
 
   progress("04 Type in Summary and verify the normal save");

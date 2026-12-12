@@ -3,7 +3,6 @@ export function markdownMathClickOffset(
   source: string,
   x: number,
   y: number,
-  rows: { index: number; count: number } | undefined = undefined,
   display = false,
 ) {
   const opening = /^[ \t]*(\$+)/.exec(source);
@@ -30,9 +29,7 @@ export function markdownMathClickOffset(
   const candidates = visibleLines.length ? visibleLines : lines;
   const line =
     candidates[
-      rows?.count === candidates.length
-        ? rows.index
-        : Math.min(Math.floor(y * candidates.length), candidates.length - 1)
+      Math.min(Math.floor(y * candidates.length), candidates.length - 1)
     ];
   if (!line) return from;
 

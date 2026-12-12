@@ -54,6 +54,7 @@ interface MarkdownEditorHeaderProps {
   characterCount: number;
   leadingContent?: ReactNode;
   markdownView?: MarkdownView;
+  /** Shown right after the view switch, before the formatting tools. */
   trailingContent?: ReactNode;
   findAction?: () => void;
   findOpen?: boolean;
@@ -194,11 +195,17 @@ export function MarkdownEditorHeader({
           </div>
         </>
       }
-      data-testid="markdown-editor-toolbar"
+      data-testid={
+        markdownView?.value === "live"
+          ? "markdown-live-toolbar"
+          : "markdown-editor-toolbar"
+      }
       className="@container/editor-header flex h-12 shrink-0 items-center gap-2 border-border border-b bg-background px-2"
     >
       {markdownView && (
-        <MarkdownViewSwitch ref={leadingRef} view={markdownView} />
+        <div ref={leadingRef} className="flex shrink-0 items-center gap-2">
+          <MarkdownViewSwitch view={markdownView} />
+        </div>
       )}
       {leadingContent ?? (
         <FormattingControls

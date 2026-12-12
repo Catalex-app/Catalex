@@ -1,10 +1,7 @@
 import { type EditorView, WidgetType } from "@codemirror/view";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
-import {
-  type MarkdownMathPlugin,
-  markdownPreviewRendering,
-} from "./markdown-preview-rendering";
+import { markdownPreviewRendering } from "./markdown-preview-rendering";
 
 type WidgetKind =
   | "inline-math"
@@ -20,7 +17,6 @@ export class MarkdownWidgetRenderer {
   private readonly cache = new Map<string, string>();
 
   constructor(
-    private readonly math: MarkdownMathPlugin | undefined,
     private readonly resolveImage: (
       source: string | undefined,
     ) => string | undefined,
@@ -39,7 +35,7 @@ export class MarkdownWidgetRenderer {
     const html = renderToStaticMarkup(
       <ReactMarkdown
         {...markdownPreviewRendering(
-          this.math,
+          undefined,
           kind === "html" ? "html-widget" : "widget",
         )}
         components={{
