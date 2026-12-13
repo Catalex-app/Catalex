@@ -24,6 +24,7 @@ import { useDocumentStore } from "@/stores/document-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
+import { useSettingsStore } from "@/stores/settings-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useHistoryStore } from "@/stores/history-store";
@@ -37,6 +38,10 @@ const root = acceptanceDemo
   : "/browser-demo/Figure Review";
 const candidate = "/browser-demo/draft";
 const queueDemo = new URLSearchParams(location.search).has("queueDemo");
+const queueProvider =
+  new URLSearchParams(location.search).get("queueDemo") === "antigravity"
+    ? "antigravity"
+    : "codex";
 const session: AgentWorkspaceSession = {
   version: 2,
   sessionId: "figure-review",
@@ -343,6 +348,8 @@ Publish the current figure and close the experiment.
       await new Promise((resolve) => setTimeout(resolve, 600));
       return null;
     }
+    if (command === "check_antigravity_status")
+      return { installed: true, models: [] };
     if (command === "check_codex_status" || command === "check_claude_status")
       return {
         installed: true,
@@ -356,7 +363,10 @@ Publish the current figure and close the experiment.
     const args = (raw ?? {}) as Record<string, unknown>;
     const path = String(args.path ?? "");
     if (command === "demo_queue_finish") {
-      await emit("codex-complete", { tab_id: session.tabId, success: true });
+      await emit(`${queueProvider}-complete`, {
+        tab_id: session.tabId,
+        success: true,
+      });
       return;
     }
     // Model the initial manuscript as the last committed version. Keep this
@@ -547,13 +557,15 @@ Publish the current figure and close the experiment.
       };
     if (
       [
+        "execute_antigravity_code",
+        "resume_antigravity_code",
         "execute_codex_code",
         "resume_codex_code",
         "execute_claude_code",
         "resume_claude_code",
       ].includes(command)
     ) {
-      const provider = command.includes("codex") ? "codex" : "claude";
+      const provider = command.split("_")[1];
       submittedPrompts.push(args.prompt as string);
       window.setTimeout(
         async () => {
@@ -708,6 +720,8 @@ Publish the current figure and close the experiment.
     if (command === "git_panel_conflicts") return { files: [] };
     return original(command, raw, options);
   };
+  if (queueProvider === "antigravity")
+    useSettingsStore.getState().setProviderEnabled(queueProvider, true);
   useCodexSetupStore.setState({ status: "ready", error: null });
   useClaudeSetupStore.setState({ status: "ready", error: null });
   await Promise.all([
@@ -772,9 +786,10 @@ Code stays literal: ` + "`\\(u_k\\)`"
         },
       },
     ];
-    const tab = {
+    const tab: (typeof state.tabs)[number] = {
       ...state.tabs[0],
       id: session.tabId,
+      provider: queueProvider,
       title: acceptanceDemo
         ? "Review the Riverside study"
         : "Review figures and manuscript",
@@ -787,7 +802,7 @@ Code stays literal: ` + "`\\(u_k\\)`"
       error: null,
     };
     return {
-      selectedProvider: "codex",
+      selectedProvider: queueProvider,
       selectedCodexModel: "demo",
       chatProjectRoot: root,
       tabs: [tab],
@@ -826,8 +841,10 @@ Code stays literal: ` + "`\\(u_k\\)`"
           : tab,
       ),
     }));
-    chat.enqueuePrompt(session.tabId, "Summarize the main findings.", []);
-    chat.enqueuePrompt(session.tabId, "Check the limitations section.", []);
+    if (queueProvider !== "antigravity") {
+      chat.enqueuePrompt(session.tabId, "Summarize the main findings.", []);
+      chat.enqueuePrompt(session.tabId, "Check the limitations section.", []);
+    }
     chat.requestDrawerOpen();
   }
   if (acceptanceDemo) {

@@ -1538,7 +1538,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     );
     if (
       !tab ||
-      tab.provider === "antigravity" ||
       state.isLeavingProject ||
       !projectRoot ||
       (state.chatProjectRoot && state.chatProjectRoot !== projectRoot) ||
@@ -1626,7 +1625,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     if (
       !tab ||
       !head ||
-      tab.provider === "antigravity" ||
       (head.provider && head.provider !== tab.provider) ||
       dispatchingPromptQueues.has(tab.runtimeSessionKey) ||
       tab.promptQueuePaused ||
@@ -1743,11 +1741,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     )
       return;
     const requestedProvider = requestedState.provider;
-    if (
-      requestedProvider === "antigravity" &&
-      requestedTab !== get().activeTabId
-    )
-      return;
     const compact = userPrompt.trim().match(/^\/compact(?:\s+([\s\S]*))?$/);
     if (compact) {
       if (!HARNESSES[requestedProvider].compact) {
@@ -3784,12 +3777,15 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     get()._setRoundWaiting(tabId, requestId, false);
     // Insert before IPC: the waiting provider can resume before its acknowledgement.
     // This is visible user input, but not a new provider turn/start.
+    const text = question.answerByIndex
+      ? question.options[Number(answer)]?.label
+      : answer.trim();
     get()._appendMessage(tabId, {
       type: "user",
       uuid,
       subtype: "question_answer",
       sentAt: Date.now(),
-      message: { content: [{ type: "text", text: answer.trim() }] },
+      message: { content: [{ type: "text", text: text ?? "" }] },
     });
     try {
       await invoke("answer_agent_question", {
@@ -4007,7 +4003,6 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   },
 
   _recordContextUsage: (tabId, provider, message) => {
-    if (provider === "antigravity") return;
     set((state) => {
       const tab = state.tabs.find((item) => item.id === tabId);
       if (!tab || tab.provider !== provider || !tab.isStreaming) return state;

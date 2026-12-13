@@ -11,6 +11,7 @@ export interface AgentQuestion {
   question: string;
   details?: string;
   permission?: boolean;
+  answerByIndex?: boolean;
   options: { label: string; description?: string }[];
 }
 

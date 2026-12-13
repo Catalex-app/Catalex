@@ -104,6 +104,33 @@ describe("project chat lifecycle", () => {
     });
   });
 
+  it("keeps Antigravity usage when reopening and resuming the same chat", async () => {
+    const tab = useAgentChatStore.getState().tabs[0];
+    useAgentChatStore.setState({
+      tabs: [
+        {
+          ...tab,
+          provider: "antigravity",
+          sessionId: "agy-session",
+          providerSessionIds: { antigravity: "agy-session" },
+          isStreaming: true,
+        },
+      ],
+    });
+    const usage = { tokens: 10334, capacity: 1048576 };
+    useAgentChatStore.getState()._recordContextUsage(tab.id, "antigravity", {
+      type: "usage",
+      ...usage,
+    });
+    await saveProjectChats();
+    useAgentChatStore.getState().restoreProjectTabs(null);
+    await restoreProjectChats("/one");
+    useAgentChatStore.getState()._setSessionId(tab.id, "agy-session");
+    expect(
+      useAgentChatStore.getState().tabs[0].contextUsage?.antigravity,
+    ).toEqual(usage);
+  });
+
   it("does not persist or restore live provider status", async () => {
     runningTabs();
     useAgentChatStore.setState((state) => ({

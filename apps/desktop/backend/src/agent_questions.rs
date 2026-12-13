@@ -26,23 +26,27 @@ pub struct Question {
     details: Option<String>,
     #[serde(default)]
     permission: bool,
+    #[serde(default, rename = "answerByIndex", skip_serializing_if = "std::ops::Not::not")]
+    answer_by_index: bool,
     options: Vec<Choice>,
 }
 
 impl Question {
     fn validate(&self) -> Result<(), String> {
+        // Indexed permission labels are display text and may repeat.
+        let valid_choices = if self.answer_by_index {
+            self.permission && self.options.iter().all(|o| !o.label.trim().is_empty())
+        } else {
+            self.options.len() <= 4 && self.options.iter().enumerate().all(|(i, o)| {
+                !o.label.trim().is_empty() && o.label.len() <= 120 && o.description.len() <= 500
+                    && !self.options[..i].iter().any(|p| p.label.trim() == o.label.trim())
+            })
+        };
         if self.question.trim().is_empty()
             || self.question.len() > 2000
             || self.details.as_ref().is_some_and(|details| details.len() > 128_000)
-            || !(2..=4).contains(&self.options.len())
-            || self.options.iter().any(|o| {
-                o.label.trim().is_empty() || o.label.len() > 120 || o.description.len() > 500
-            })
-            || self.options.iter().enumerate().any(|(i, o)| {
-                self.options[..i]
-                    .iter()
-                    .any(|p| p.label.trim() == o.label.trim())
-            })
+            || self.options.len() < 2
+            || !valid_choices
         {
             return Err(
                 "invalid_question: supply a question and 2–4 distinct concise choices".into(),
@@ -302,6 +306,7 @@ mod tests {
                 question: "What next?".into(),
                 details: None,
                 permission: false,
+                answer_by_index: false,
                 options: vec![
                     Choice {
                         label: "Update".into(),

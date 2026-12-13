@@ -503,7 +503,10 @@ export const AskUserQuestionWidget: FC<{
                       next?.scrollIntoView({ block: "nearest" });
                     }}
                     onClick={() =>
-                      needsUserAnswer && void handleOptionClick(opt.label)
+                      needsUserAnswer &&
+                      void handleOptionClick(
+                        q.answerByIndex ? String(oIdx) : opt.label,
+                      )
                     }
                     className="group/choice flex min-h-9 min-w-0 flex-1 items-start rounded-lg px-0 py-2 text-left text-sm leading-5 outline-none disabled:cursor-default"
                   >

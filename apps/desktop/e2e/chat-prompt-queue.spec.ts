@@ -603,3 +603,101 @@ test("queue folding is remembered independently per mode and shared across chats
   });
   await expect(newHeader).toHaveAttribute("aria-expanded", "true");
 });
+
+test("Antigravity shows context and dispatches a queued prompt after completion", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await page.goto("/?debug=agent-file-review&textReview&queueDemo=antigravity");
+  const drawer = page.locator('[data-chat-drawer-panel="true"]');
+  const input = drawer
+    .locator("textarea[data-chat-composer-input]:visible")
+    .last();
+  await input.fill("Check citations next.");
+  await input.press("Enter");
+  const queue = drawer.locator("[data-chat-prompt-queue]");
+  await expect(queue).toContainText("Check citations next.");
+  expect((await state(page)).submittedPrompts).toEqual([]);
+  await page.evaluate(async () => {
+    const path = "/src/renderer/lib/desktop/event.ts";
+    await (await import(path)).emit("antigravity-usage", {
+      tab_id: "figure-chat",
+      type: "usage",
+      tokens: 10334,
+      capacity: 1048576,
+    });
+  });
+  const meter = drawer.getByRole("button", {
+    name: /Context: 10,334 \/ 1,048,576 tokens/,
+  });
+  await meter.hover();
+  await expect(page.getByRole("tooltip")).toContainText("10,334 / 1,048,576");
+  await drawer.screenshot({
+    path: test.info().outputPath("antigravity-queue.png"),
+  });
+  await page.getByRole("button", { name: "Finish first turn" }).click();
+  await expect
+    .poll(async () => (await state(page)).submittedPrompts.length)
+    .toBe(1);
+  expect((await state(page)).submittedPrompts[0]).toContain(
+    "Check citations next.",
+  );
+  await expect(queue).toHaveCount(0);
+});
+
+test("Antigravity keeps duplicate permission names and submits the selected position", async ({
+  page,
+}) => {
+  await page.goto("/?debug=agent-file-review&textReview&queueDemo=antigravity");
+  const drawer = page.locator('[data-chat-drawer-panel="true"]');
+  await expect(drawer).toBeVisible();
+  const labels = [
+    "Allow",
+    "Inspect",
+    "Allow",
+    "Deny",
+    "Always for this project",
+  ];
+  await page.evaluate(async (names) => {
+    const bridgePath = "/src/renderer/lib/desktop/bridge.ts";
+    const chatPath = "/src/renderer/stores/agent-chat-store.ts";
+    const bridge = (await import(bridgePath)).browserHarness();
+    const chat = (await import(chatPath)).useAgentChatStore.getState();
+    const invoke = bridge.invoke;
+    bridge.invoke = async (command: string, args: any, options: any) => {
+      if (command === "answer_agent_question") {
+        document.body.dataset.permissionAnswer = args.answer;
+        return;
+      }
+      return invoke(command, args, options);
+    };
+    await bridge.invoke("plugin:event|emit", {
+      event: "catalex-question",
+      payload: {
+        requestId: "fixture-approval",
+        tabId: chat.activeTabId,
+        sessionId: chat.tabs[0].runtimeSessionKey,
+        projectRoot: chat.chatProjectRoot,
+        permission: true,
+        answerByIndex: true,
+        question: "Allow Antigravity to run this tool?",
+        options: names.map((label) => ({ label })),
+      },
+    });
+  }, labels);
+  const choices = drawer.locator("[data-question-option]");
+  await expect(choices).toHaveCount(labels.length);
+  for (const [index, label] of labels.entries())
+    await expect(choices.nth(index)).toHaveAccessibleName(label);
+  await drawer.screenshot({
+    path: test.info().outputPath("antigravity-choices.png"),
+  });
+  await choices.last().scrollIntoViewIfNeeded();
+  await expect(choices.last()).toBeInViewport({ ratio: 1 });
+  await choices.nth(2).click();
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-permission-answer",
+    "2",
+  );
+  await expect(drawer.getByText("Allow", { exact: true })).toBeVisible();
+});

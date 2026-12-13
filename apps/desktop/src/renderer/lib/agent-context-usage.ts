@@ -17,12 +17,12 @@ function count(value: unknown): number | null {
 }
 
 export function readAgentContextUsage(
-  provider: "claude" | "codex" | "pi",
+  provider: "claude" | "codex" | "pi" | "antigravity",
   value: unknown,
   previous?: AgentContextUsage,
 ): AgentContextUsage | undefined {
   const event = record(value);
-  if (provider === "pi") {
+  if (provider === "pi" || provider === "antigravity") {
     if (event.type !== "usage") return;
     const tokens = count(event.tokens);
     if (tokens === null) return;

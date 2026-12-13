@@ -376,6 +376,34 @@ describe("useAgentEvents provider updates", () => {
     });
   });
 
+  it("records Antigravity usage only for the streaming tab", async () => {
+    useAgentChatStore.setState((state) => ({
+      tabs: state.tabs.map((tab) => ({ ...tab, provider: "antigravity" })),
+    }));
+    await act(async () => root?.render(<Harness />));
+    const usage = await waitForEventHandler("antigravity-usage");
+    const emit = (tokens: number) =>
+      act(() =>
+        usage({
+          payload: {
+            tab_id: "tab-default",
+            type: "usage",
+            tokens,
+            capacity: 1048576,
+          },
+        }),
+      );
+    emit(10334);
+    act(() => useAgentChatStore.getState()._setStreaming("tab-default", false));
+    emit(999);
+    expect(
+      useAgentChatStore.getState().tabs[0].contextUsage?.antigravity,
+    ).toEqual({
+      tokens: 10334,
+      capacity: 1048576,
+    });
+  });
+
   it.each([
     "claude",
     "codex",

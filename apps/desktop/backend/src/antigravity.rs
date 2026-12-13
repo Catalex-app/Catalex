@@ -367,11 +367,18 @@ fn reply(row: &Value, selection: Option<&Value>) -> Value {
 
 fn workspace_mcp_allow_once<'a>(params: &'a Value, server: Option<&str>, role: ProjectRole) -> Option<&'a Value> {
     let tool = &params["toolCall"];
-    if tool["kind"] != "other" || tool["toolCallId"].as_str()?.is_empty() {
+    let server = server?;
+    if tool["toolCallId"].as_str()?.is_empty() {
         return None;
     }
-    let prefix = format!("mcp_{}_", server?);
-    let name = tool["name"].as_str()?.strip_prefix(&prefix)?;
+    let name = match (tool["kind"].as_str()?, tool["name"].as_str()?) {
+        // Newer CLIs route lazily loaded MCP tools through a shared dispatcher.
+        ("execute", "call_mcp_tool") if tool["rawInput"]["ServerName"] == server => {
+            tool["rawInput"]["ToolName"].as_str()?
+        }
+        ("other", name) => name.strip_prefix(&format!("mcp_{server}_"))?,
+        _ => return None,
+    };
     if !workspace_mcp::tools_for_role(role).any(|tool| tool.name == name) {
         return None;
     }
@@ -403,24 +410,17 @@ async fn permission(
         return reply(row, Some(id));
     }
     let tool = &params["toolCall"];
+    // Names and kinds can repeat. Keep the wire order and select by position.
     let mut choices = Vec::new();
-    for (kind, label) in [
-        ("reject_once", "Deny"),
-        ("allow_once", "Approve once"),
-        ("reject_always", "Always deny"),
-        ("allow_always", "Always approve"),
-    ] {
-        if let Some(option) = params["options"]
-            .as_array()
-            .and_then(|options| options.iter().find(|option| option["kind"] == kind))
-            .filter(|option| option["optionId"].is_string())
-        {
-            choices.push((label, option["optionId"].clone()));
+    for option in params["options"].as_array().into_iter().flatten() {
+        let Some(name) = option["name"].as_str() else { return reply(row, None) };
+        if !option["optionId"].is_string() {
+            return reply(row, None);
         }
+        choices.push((name, Some(&option["optionId"])));
     }
-    // Older agents may omit a reject option. The cancelled result denies the action.
     if choices.len() == 1 {
-        choices.insert(0, ("Cancel", Value::Null));
+        choices.insert(0, ("Cancel", None));
     }
     let title = tool["title"].as_str().unwrap_or("use this tool");
     let details = tool
@@ -428,7 +428,7 @@ async fn permission(
         .or_else(|| tool.get("locations"))
         .and_then(|value| serde_json::to_string_pretty(value).ok());
     let question = json!({
-        "permission":true,
+        "permission":true, "answerByIndex":true,
         "question":format!("Allow Antigravity to {}?", title.chars().take(400).collect::<String>()),
         "details":details.map(|text| text.chars().take(32_000).collect::<String>()),
         "options":choices.iter().map(|(label, _)| json!({"label":label})).collect::<Vec<_>>(),
@@ -445,9 +445,8 @@ async fn permission(
     .ok();
     let selection = answer
         .as_ref()
-        .and_then(|answer| choices.iter().find(|(label, _)| answer["answer"] == *label))
-        .map(|(_, id)| id)
-        .filter(|id| id.is_string());
+        .and_then(|answer| answer["answer"].as_str()?.parse::<usize>().ok())
+        .and_then(|index| choices.get(index)?.1);
     reply(row, selection)
 }
 
@@ -482,6 +481,15 @@ fn activity(
             json!({"kind":kind, "item_id":tool_id, "name":update["title"], "input":update["rawInput"],
                 "content":update["rawOutput"], "is_error":update["status"] == "failed"})
         }
+        Some("usage_update") => {
+            // Opening rows report zero even when resuming an existing conversation.
+            if update["used"].as_u64().is_some_and(|used| used > 0) {
+                output(window, "antigravity-usage", tab, json!({
+                    "type":"usage", "tokens":update["used"], "capacity":update["size"]
+                }));
+            }
+            return;
+        }
         Some("config_option_update") => {
             options(window, tab, update);
             return;
@@ -500,12 +508,8 @@ async fn run_turn(
     session: &mut Option<String>,
 ) -> Result<bool, String> {
     acp.initialize().await?;
-    // A CLI-configured MCP can take precedence over an injected server of the same name.
-    let workspace_server = format!(
-        "{}-{}",
-        crate::branding::NAMESPACE,
-        uuid::Uuid::new_v4().simple()
-    );
+    // On a name clash the CLI renames this server, and its tools then ask for approval.
+    let workspace_server = crate::branding::NAMESPACE;
     let mut params = json!({
         "cwd":args.project_path,
         "mcpServers":[{
@@ -547,7 +551,7 @@ async fn run_turn(
         false
     };
     let auto_approval_server = (args.permission.as_deref() == Some("auto") && !mode_rejected)
-        .then_some(workspace_server.as_str());
+        .then_some(workspace_server);
     options(window, &args.tab_id, &config);
     let id = acp
         .start(
@@ -737,7 +741,16 @@ mod tests {
                 .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                 .env("CATALEX_TEST_AGY_NOTICE_CHILD", "1").output().unwrap();
             assert!(output.status.success(), "ACP fixture subprocess failed");
-            assert_eq!(String::from_utf8_lossy(&output.stdout).matches("Antigravity rejected the selected permission.").count(), 1);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(stdout.matches("Antigravity rejected the selected permission.").count(), 1);
+            let mut usage = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| row["event"] == "antigravity-usage").peekable();
+            assert!(usage.peek().is_some());
+            for row in usage {
+                assert_eq!(row["payload"], json!({
+                    "tab_id":"tab", "type":"usage", "tokens":10334, "capacity":1048576
+                }));
+            }
             return;
         }
         let temporary = tempfile::tempdir().unwrap();
@@ -751,7 +764,7 @@ if [ "$1" = models ]; then printf 'Model ID\tName\n\nfixture-medium\tFixture Mod
 while IFS= read -r line; do
   case "$line" in
     *'"method":"session/new"'*|*'"method":"session/resume"'*)
-      server=$(printf '%s\n' "$line" | sed -n 's/.*"name":"\([a-z0-9_-]*-[0-9a-f]\{32\}\)".*/\1/p')
+      server=$(printf '%s\n' "$line" | sed -n -e 's/.*"name":"\([a-z0-9_-]*\)","type":"http".*/\1/p' -e 's/.*"type":"http","name":"\([a-z0-9_-]*\)".*/\1/p')
       [ -n "$server" ] || exit 22 ;;
   esac
   case "$line" in
@@ -785,20 +798,36 @@ while IFS= read -r line; do
         */second:*'"id":4'*|*/approved:*'"id":4'*) prompt_id=4 ;;
         *) exit 21 ;;
       esac
+      for used in 0 10334; do
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"same-session","update":{"sessionUpdate":"usage_update","used":'"$used"',"size":1048576}}}'
+      done
       tool_kind=other
       case "$line" in
+        *' lazy"'*|*' lazy-unknown"'*|*' lazy-ambiguous"'*)
+          tool_kind=execute
+          tool=compile
+          case "$line" in *' lazy-unknown"'*) tool=unknown ;; esac
+          tool_name='"name":"call_mcp_tool","rawInput":{"Arguments":{},"ServerName":"'"$server"'","ToolName":"'"$tool"'"},' ;;
         *' third-party"'*)
           tool_kind=execute
           tool_name='"name":"call_mcp_tool","rawInput":{"ServerName":"other","ToolName":"compile"},' ;;
-        *' collision"'*) tool_name='"name":"mcp_catalex_compile",' ;;
+        *' collision"'*) tool_name='"name":"mcp_catalex_45a1f347_compile",' ;;
         *' unknown"'*) tool_name='"name":"mcp_'"${server}"'_unknown",' ;;
         *' missing"'*) tool_name="" ;;
         *) tool_name='"name":"mcp_'"${server}"'_compile",' ;;
       esac
+      case "$line" in
+        *' single"'*)
+          printf '%s\n' '{"jsonrpc":"2.0","id":"single","method":"session/request_permission","params":{"sessionId":"same-session","toolCall":{"title":"fixture"},"options":[{"kind":"allow_once","optionId":"yes","name":"Proceed"}]}}'
+          continue ;;
+        *' variants"'*)
+          printf '%s\n' '{"jsonrpc":"2.0","id":"variants","method":"session/request_permission","params":{"sessionId":"same-session","toolCall":{"title":"fixture"},"options":[{"kind":"allow_once","optionId":"one","name":"Here"},{"kind":"other","optionId":"custom","name":"Inspect"},{"kind":"allow_once","optionId":"two","name":"Here"},{"kind":"reject_once","optionId":"no","name":"Decline"},{"kind":"allow_always","optionId":"always","name":"Always for this project"}]}}'
+          continue ;;
+      esac
       denial_id=deny
-      case "$line" in *' ambiguous"'*) denial_id=allow ;; esac
-      printf '%s\n' '{"jsonrpc":"2.0","id":"tool-1","method":"session/request_permission","params":{"sessionId":"same-session","toolCall":{'"$tool_name"'"kind":"'"$tool_kind"'","toolCallId":"call-1","title":"read fixture"},"options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"'"$denial_id"'"}]}}' ;;
-    *'"id":"tool-1"'*'"optionId":"allow"'*)
+      case "$line" in *' ambiguous"'*|*' lazy-ambiguous"'*) denial_id=allow ;; esac
+      printf '%s\n' '{"jsonrpc":"2.0","id":"tool-1","method":"session/request_permission","params":{"sessionId":"same-session","toolCall":{'"$tool_name"'"kind":"'"$tool_kind"'","toolCallId":"call-1","title":"read fixture"},"options":[{"kind":"allow_once","optionId":"allow","name":"Allow"},{"kind":"reject_once","name":"Deny","optionId":"'"$denial_id"'"}]}}' ;;
+    *'"id":"single"'*'"outcome":"cancelled"'*|*'"id":"variants"'*'"optionId":"two"'*|*'"id":"tool-1"'*'"optionId":"allow"'*)
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"same-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fixture reply"}}}}' "{\"jsonrpc\":\"2.0\",\"id\":$prompt_id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *'"method":"session/cancel"'*) exit 0 ;;
     *) exit 18 ;;
@@ -849,11 +878,18 @@ done
             ("second", "accept-edits", "workspace", true),
             ("second", "cli", "workspace", true),
             ("approved", "auto", "workspace", false),
+            ("approved", "auto", "lazy", false),
+            ("approved", "default", "lazy", true),
+            ("second", "auto", "lazy", true),
+            ("approved", "auto", "lazy-unknown", true),
+            ("approved", "auto", "lazy-ambiguous", true),
             ("approved", "auto", "third-party", true),
             ("approved", "auto", "collision", true),
             ("approved", "auto", "unknown", true),
             ("approved", "auto", "missing", true),
             ("approved", "auto", "ambiguous", true),
+            ("approved", "auto", "variants", true),
+            ("approved", "auto", "single", true),
         ] {
             let path = root.join(draft);
             std::fs::create_dir_all(&path).unwrap();
@@ -889,12 +925,29 @@ done
                     if let Some(question) = questions.into_iter().next() {
                         let question = serde_json::to_value(question).unwrap();
                         assert_eq!(question["permission"], true);
+                        assert_eq!(question["answerByIndex"], true);
+                        let labels: Vec<_> = question["options"].as_array().unwrap().iter()
+                            .map(|o| o["label"].as_str().unwrap()).collect();
+                        let answer = match tool {
+                            "variants" => {
+                                assert_eq!(labels, ["Here", "Inspect", "Here", "Decline", "Always for this project"]);
+                                "2"
+                            }
+                            "single" => {
+                                assert_eq!(labels, ["Cancel", "Proceed"]);
+                                "0"
+                            }
+                            _ => {
+                                assert_eq!(labels, ["Allow", "Deny"]);
+                                "0"
+                            }
+                        };
                         agent_questions::answer_agent_question(
                             window.clone(),
                             question["requestId"].as_str().unwrap().into(),
                             "tab".into(),
                             "runtime".into(),
-                            "Approve once".into(),
+                            answer.into(),
                         )
                         .unwrap();
                         break;

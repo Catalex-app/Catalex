@@ -381,11 +381,20 @@ describe("chat prompt queue", () => {
     expect(tab().draft.input).toBe("Keep my newer draft");
     expect(tab().isStreaming).toBe(true);
   });
-  it("routes a background queue to its own provider and tab without moving focus", async () => {
+  it.each([
+    "codex",
+    "antigravity",
+  ] as const)("routes a background %s queue to its own provider and tab without moving focus", async (provider) => {
+    useSettingsStore.getState().setProviderEnabled(provider, true);
+    update({ provider });
+    expect(
+      useAgentChatStore.getState().enqueuePrompt("one", "follow up", []),
+    ).toBe(true);
+    await useAgentChatStore.getState()._runNextQueuedPrompt("one");
+    expect(tab().queuedPrompts).toHaveLength(1);
     update({
       isStreaming: false,
       turnPhase: null,
-      queuedPrompts: [queued("a")],
     });
     useAgentChatStore.setState({
       activeTabId: "two",
@@ -393,7 +402,7 @@ describe("chat prompt queue", () => {
     });
     await useAgentChatStore.getState()._runNextQueuedPrompt("one");
     expect(invoke).toHaveBeenCalledWith(
-      "execute_codex_code",
+      `execute_${provider}_code`,
       expect.objectContaining({ tabId: "one" }),
     );
     expect(useAgentChatStore.getState().activeTabId).toBe("two");

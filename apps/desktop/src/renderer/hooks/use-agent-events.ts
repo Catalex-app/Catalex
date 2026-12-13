@@ -1501,6 +1501,13 @@ export function useAgentEvents() {
           },
         ],
         [
+          "antigravity-usage",
+          ({ payload }) =>
+            useAgentChatStore
+              .getState()
+              ._recordContextUsage(payload.tab_id, "antigravity", payload),
+        ],
+        [
           "antigravity-activity",
           ({ payload }) => handleProviderActivity(payload, "antigravity"),
         ],

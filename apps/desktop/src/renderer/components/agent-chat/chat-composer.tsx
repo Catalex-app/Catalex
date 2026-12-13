@@ -2285,8 +2285,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     );
 
   const modelSendBlocked = modelSelectionBlocked && !isBusy;
-  const messageSendBlocked =
-    modelSendBlocked || (isAntigravity && isBusy) || Boolean(sendBlockedReason);
+  const messageSendBlocked = modelSendBlocked || Boolean(sendBlockedReason);
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
     if (!hasMessageInput || messageSendBlocked) return;
