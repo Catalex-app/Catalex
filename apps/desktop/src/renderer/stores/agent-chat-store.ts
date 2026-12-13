@@ -1857,6 +1857,12 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
                         requestedProvider
                       ],
               }),
+          ...(requestedProvider === "antigravity"
+            ? {
+                binaryPath: useSettingsStore.getState().antigravityBinaryPath,
+                model: useSettingsStore.getState().antigravityModel || null,
+              }
+            : {}),
           ...(requestedProvider === "pi"
             ? {
                 piConfig: piConfigFromSettings(),

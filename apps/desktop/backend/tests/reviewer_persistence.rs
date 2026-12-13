@@ -597,6 +597,80 @@ fn reviewer_rounds_switch_in_place_and_share_project_files() {
     assert!(!carried_dir.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn antigravity_compact_resumes_checks_commands_and_handles_stop() {
+    use std::os::unix::fs::PermissionsExt;
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let fake = root.join("agy");
+    std::fs::write(&fake, r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{}}}}}' ;;
+    *'"method":"session/resume"'*)
+      case "$line" in *'"sessionId":"session"'*) ;; *) exit 1;; esac
+      commands='[{"name":"compact"}]'
+      case "$PWD" in */old) commands='[{"name":"help"}]';; esac
+      reply='{"id":2,"result":{"configOptions":[]}}'
+      case "$PWD" in */early) ;; *) echo "$reply";; esac
+      echo '{"method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"available_commands_update","availableCommands":'"$commands"'}}}'
+      case "$PWD" in */early) echo "$reply";; esac ;;
+    *'"method":"session/prompt"'*)
+      touch prompted
+      case "$line" in *'"text":"/compact"'*) ;; *) exit 2;; esac
+      case "$PWD" in
+        */error) echo '{"id":3,"error":{"code":-32602,"message":"private detail"}}' ;;
+        */cancel) continue ;;
+        *) echo '{"method":"session/update","params":{"sessionId":"session","update":{"sessionUpdate":"usage_update","used":500,"size":2000}}}'
+           echo '{"id":3,"result":{"stopReason":"end_turn"}}' ;;
+      esac ;;
+    *'"method":"session/cancel"'*) touch cancelled; exit 0 ;;
+    *) exit 3 ;;
+  esac
+done
+"#).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut service = ServiceProcess::start(root);
+    for scenario in ["success", "early", "old", "cancel", "error"] {
+        let path = root.join(scenario);
+        std::fs::create_dir(&path).unwrap();
+        let mut args = json!({
+            "binaryPath":fake, "projectPath":path, "sourceProjectPath":path,
+            "runtimeSessionKey":"runtime", "sessionId":"session", "tabId":"tab"
+        });
+        if scenario == "early" {
+            // Trailing instructions belong to the renderer's queued follow-up.
+            args["prompt"] = json!("Keep the color");
+        }
+        service.send(1, "author", "compact_antigravity_session", args.clone());
+        let event = |name: &str| service.wait_for(|row| row["event"] == name)["payload"].clone();
+        match scenario {
+            "old" => {
+                assert!(event("antigravity-error")["data"].as_str().unwrap().contains("Update Antigravity CLI"));
+                assert!(!path.join("prompted").exists());
+            }
+            "cancel" => {
+                event("antigravity-session");
+                let busy = service.request(2, "author", "compact_antigravity_session", args);
+                assert!(busy["error"].as_str().unwrap().contains("active turn"));
+                service.send(3, "author", "cancel_antigravity_execution", json!({"tabId":"tab"}));
+            }
+            "error" => {
+                assert_eq!(event("antigravity-error")["data"],
+                    "Antigravity could not complete session/prompt (ACP error -32602).");
+            }
+            _ => assert_eq!(event("antigravity-usage")["tokens"], 500),
+        }
+        assert_eq!(service.wait_for(|row| row["event"] == "antigravity-complete")["payload"]["success"],
+            matches!(scenario, "success" | "early"), "{scenario}");
+        if scenario == "cancel" {
+            assert!(path.join("cancelled").exists());
+        }
+    }
+}
+
 #[test]
 fn registered_reviewers_reject_compaction_commands() {
     let profile = tempfile::tempdir().unwrap();
@@ -607,7 +681,7 @@ fn registered_reviewers_reject_compaction_commands() {
         json!({"projectRoot":source}));
     assert!(registered.get("result").is_some(), "{registered}");
     for (index, command) in [
-        "compact_claude_session", "compact_codex_session", "compact_pi_session",
+        "compact_claude_session", "compact_codex_session", "compact_pi_session", "compact_antigravity_session",
     ].into_iter().enumerate() {
         let response = service.request(index as u64 + 2, "reviewer", command,
             json!({"projectRoot":source,"sourceProjectPath":source}));

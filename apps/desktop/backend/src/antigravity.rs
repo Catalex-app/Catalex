@@ -43,11 +43,15 @@ pub struct TurnRequest {
     runtime_session_key: String,
     session_id: Option<String>,
     tab_id: String,
-    prompt: String,
     model: Option<String>,
     #[serde(default)]
     permission: Option<String>,
     compile_context: Option<VerificationContext>,
+}
+
+pub enum Operation {
+    Prompt(String),
+    Compact,
 }
 
 fn binary(custom_path: &str) -> Result<PathBuf, String> {
@@ -118,6 +122,7 @@ struct Acp {
     output: Lines<BufReader<ChildStdout>>,
     next_id: u64,
     pending_permission: Option<Value>,
+    compact_available: Option<bool>,
 }
 
 impl Acp {
@@ -151,6 +156,7 @@ impl Acp {
             output: BufReader::new(stdout).lines(),
             next_id: 0,
             pending_permission: None,
+            compact_available: None,
         })
     }
 
@@ -186,18 +192,48 @@ impl Acp {
             .await
     }
 
+    async fn read_setup(&mut self, session: Option<&str>) -> Result<Value, String> {
+        let row = self.read().await?;
+        // Commands can arrive on either side of the resume reply.
+        let update = &row["params"]["update"];
+        if row["method"] == "session/update"
+            && session.is_some_and(|id| row["params"]["sessionId"] == id)
+            && update["sessionUpdate"] == "available_commands_update"
+        {
+            self.compact_available = Some(update["availableCommands"].as_array()
+                .is_some_and(|commands| commands.iter().any(|command| command["name"] == "compact")));
+        }
+        if row.get("method").is_some() && row.get("id").is_some() {
+            if row["method"] == "session/request_permission" {
+                self.send(reply(&row, None)).await?;
+            } else {
+                self.reject_request(&row).await?;
+            }
+        }
+        Ok(row)
+    }
+
+    async fn require_compact(&mut self, session: &str) -> Result<(), String> {
+        const UPDATE: &str = "Update Antigravity CLI to a version that advertises /compact.";
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.compact_available.is_none() {
+                self.read_setup(Some(session)).await?;
+            }
+            if self.compact_available == Some(true) {
+                Ok(())
+            } else {
+                Err(UPDATE.to_owned())
+            }
+        }).await.map_err(|_| UPDATE)?
+    }
+
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         tokio::time::timeout(Duration::from_secs(30), async {
+            let session = params["sessionId"].as_str().map(str::to_owned);
             let id = self.start(method, params).await?;
             loop {
-                let row = self.read().await?;
-                if row.get("method").is_some() && row.get("id").is_some() {
-                    if row["method"] == "session/request_permission" {
-                        self.send(reply(&row, None)).await?;
-                    } else {
-                        self.reject_request(&row).await?;
-                    }
-                } else if row["id"].as_u64() == Some(id) {
+                let row = self.read_setup(session.as_deref()).await?;
+                if row.get("method").is_none() && row["id"].as_u64() == Some(id) {
                     return response(&row, method);
                 }
             }
@@ -566,19 +602,20 @@ async fn run_turn(
     window: &WindowContext,
     turn: &Turn,
     args: &TurnRequest,
-    connection: &WorkspaceMcp,
+    operation: &Operation,
+    connection: Option<&WorkspaceMcp>,
     session: &mut Option<String>,
 ) -> Result<bool, String> {
     acp.initialize().await?;
     // On a name clash the CLI renames this server, and its tools then ask for approval.
     let workspace_server = crate::branding::NAMESPACE;
-    let mut params = json!({
-        "cwd":args.project_path,
-        "mcpServers":[{
+    let mut params = json!({"cwd":args.project_path, "mcpServers":[]});
+    if let Some(connection) = connection {
+        params["mcpServers"] = json!([{
             "type":"http", "name":workspace_server, "url":connection.settings.url,
             "headers":connection.settings.headers.iter().map(|(name, value)| json!({"name":name, "value":value})).collect::<Vec<_>>()
-        }]
-    });
+        }]);
+    }
     let mut config = if let Some(id) = &args.session_id {
         params["sessionId"] = json!(id);
         let config = acp.request("session/resume", params).await?;
@@ -600,7 +637,14 @@ async fn run_turn(
     *turn.session.lock().unwrap() = Some(session.into());
     options(window, &args.tab_id, &config);
     configure_model(acp, session, args.model.as_deref(), &mut config).await?;
-    let mode = match args.permission.as_deref() {
+    let (prompt, permission_mode) = match operation {
+        Operation::Compact => {
+            acp.require_compact(session).await?;
+            ("/compact", Some("cli"))
+        }
+        Operation::Prompt(text) => (text.as_str(), args.permission.as_deref()),
+    };
+    let mode = match permission_mode {
         Some("cli") => None,
         Some(mode @ ("default" | "accept-edits" | "auto")) => Some(mode),
         _ => Some("auto"),
@@ -612,14 +656,14 @@ async fn run_turn(
     } else {
         false
     };
-    let auto_approval_server = (args.permission.as_deref() == Some("auto") && !mode_rejected)
+    let auto_approval_server = (permission_mode == Some("auto") && !mode_rejected)
         .then_some(workspace_server);
     options(window, &args.tab_id, &config);
     let id = acp
         .start(
             "session/prompt",
             json!({
-                "sessionId":session,"prompt":[{"type":"text","text":args.prompt}]
+                "sessionId":session,"prompt":[{"type":"text","text":prompt}]
             }),
         )
         .await?;
@@ -657,14 +701,29 @@ async fn run_turn(
             }
             Some(_) if row.get("id").is_some() => acp.reject_request(&row).await?,
             None if row["id"].as_u64() == Some(id) => {
-                return Ok(response(&row, "session/prompt")?["stopReason"] != "cancelled");
+                let result = response(&row, "session/prompt")?;
+                return match result["stopReason"].as_str() {
+                    Some("cancelled") => Ok(false),
+                    Some("end_turn") => Ok(true),
+                    _ if matches!(operation, Operation::Compact) =>
+                        Err("Antigravity did not finish compacting the conversation.".into()),
+                    _ => Ok(true),
+                };
             }
             _ => {}
         }
     }
 }
 
-pub async fn start_turn(window: WindowContext, args: TurnRequest) -> Result<(), String> {
+pub async fn start_turn(
+    window: WindowContext,
+    args: TurnRequest,
+    operation: Operation,
+) -> Result<(), String> {
+    let compact = matches!(operation, Operation::Compact);
+    if compact && args.session_id.as_deref().is_none_or(str::is_empty) {
+        return Err("Resume an Antigravity conversation before compacting.".into());
+    }
     let executable = binary(&args.binary_path)?;
     let key = (window.label().to_owned(), args.tab_id.clone());
     let mut turns = window.service.antigravity.turns.lock().await;
@@ -683,24 +742,29 @@ pub async fn start_turn(window: WindowContext, args: TurnRequest) -> Result<(), 
         Path::new(&args.project_path),
         Some(customizations.path()),
     )?;
-    let connection = WorkspaceMcp::start(
-        window.clone(),
-        args.tab_id.clone(),
-        args.source_project_path.clone(),
-        crate::comments::AgentOrigin {
-            provider: "antigravity".into(),
-            session_id: args.runtime_session_key.clone(),
-            model: None,
-            thinking_effort: None,
-        },
-    )
-    .await?;
-    let access = connection.begin_turn_with_model(
-        args.project_path.clone(),
-        args.compile_context.clone(),
-        args.model.clone(),
-        None,
-    )?;
+    let workspace = if compact {
+        None
+    } else {
+        let connection = WorkspaceMcp::start(
+            window.clone(),
+            args.tab_id.clone(),
+            args.source_project_path.clone(),
+            crate::comments::AgentOrigin {
+                provider: "antigravity".into(),
+                session_id: args.runtime_session_key.clone(),
+                model: None,
+                thinking_effort: None,
+            },
+        )
+        .await?;
+        let access = connection.begin_turn_with_model(
+            args.project_path.clone(),
+            args.compile_context.clone(),
+            args.model.clone(),
+            None,
+        )?;
+        Some((connection, access))
+    };
     let turn = Arc::new(Turn {
         session: std::sync::Mutex::new(args.session_id.clone()),
         cancel: CancellationToken::new(),
@@ -710,12 +774,13 @@ pub async fn start_turn(window: WindowContext, args: TurnRequest) -> Result<(), 
     drop(turns);
     tokio::spawn(async move {
         let mut session = None;
+        let connection = workspace.as_ref().map(|(mcp, _)| mcp.as_ref());
         let result = tokio::select! {
             biased;
             _ = turn.cancel.cancelled() => Ok(false),
-            result = run_turn(&mut acp, &window, &turn, &args, &connection, &mut session) => result,
+            result = run_turn(&mut acp, &window, &turn, &args, &operation, connection, &mut session) => result,
         };
-        drop(access);
+        drop(workspace);
         if turn.cancel.is_cancelled() {
             if let Some(session) = session {
                 let _ = tokio::time::timeout(Duration::from_secs(1), async {
@@ -1000,11 +1065,11 @@ done
                 runtime_session_key: "runtime".into(),
                 session_id: (draft != "first").then(|| "same-session".into()),
                 tab_id: "tab".into(),
-                prompt: format!("Fixture prompt {mode} {tool}"),
                 model: Some("no-longer-offered".into()),
                 permission: Some(mode.into()),
                 compile_context: None,
             };
+            let operation = Operation::Prompt(format!("Fixture prompt {mode} {tool}"));
             let turn = Turn {
                 session: std::sync::Mutex::new(args.session_id.clone()),
                 cancel: CancellationToken::new(),
@@ -1057,7 +1122,7 @@ done
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
                 tokio::join!(
-                    run_turn(&mut acp, &window, &turn, &args, &connection, &mut session),
+                    run_turn(&mut acp, &window, &turn, &args, &operation, Some(&connection), &mut session),
                     answer
                 )
             })

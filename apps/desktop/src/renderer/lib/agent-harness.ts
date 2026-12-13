@@ -6,7 +6,7 @@ export const HARNESSES = {
   codex: { label: "Codex", compact: true, usage: true },
   claude: { label: "Claude Code", compact: true, usage: true },
   pi: { label: "Pi", compact: true, usage: false },
-  antigravity: { label: "Antigravity", compact: false, usage: true },
+  antigravity: { label: "Antigravity", compact: true, usage: true },
 } as const satisfies Record<
   ChatProvider,
   // usage: the provider reports subscription limits; the backend holds its reader.

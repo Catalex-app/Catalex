@@ -262,10 +262,16 @@ async fn dispatch(
         "check_antigravity_status" => result(
             antigravity::check_status(argument(&args, "binaryPath")?).await,
         ),
-        "execute_antigravity_code" | "resume_antigravity_code" => result(
-            antigravity::start_turn(window, serde_json::from_value(args)
-                .map_err(|_| json!("Invalid Antigravity turn arguments."))?).await,
-        ),
+        "execute_antigravity_code" | "resume_antigravity_code" | "compact_antigravity_session" => {
+            let operation = if command == "compact_antigravity_session" {
+                antigravity::Operation::Compact
+            } else {
+                antigravity::Operation::Prompt(argument(&args, "prompt")?)
+            };
+            let turn = serde_json::from_value(args)
+                .map_err(|_| json!("Invalid Antigravity turn arguments."))?;
+            result(antigravity::start_turn(window, turn, operation).await)
+        }
         "cancel_antigravity_execution" | "dispose_antigravity_session" => {
             result(antigravity::cancel(window, argument(&args, "tabId")?).await)
         }
@@ -1206,6 +1212,7 @@ pub async fn run() -> Result<(), String> {
                 let compaction = matches!(
                     command,
                     "compact_claude_session" | "compact_codex_session" | "compact_pi_session"
+                        | "compact_antigravity_session"
                 );
                 let agent_workspace = matches!(
                     command,

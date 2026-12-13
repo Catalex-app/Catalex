@@ -4,11 +4,15 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));
 });
 
-for (const provider of ["claude", "pi"] as const) {
+for (const provider of ["claude", "pi", "antigravity"] as const) {
   test(`${provider} compact appears as a built-in command and queues its follow-up`, async ({
     page,
   }, testInfo) => {
-    await page.goto("/?debug=claude-models");
+    await page.goto(
+      provider === "antigravity"
+        ? "/?debug=claude-models&agyUsage"
+        : "/?debug=claude-models",
+    );
     await expect(page.getByRole("button", { name: /Opus 4.8/ })).toBeVisible();
     await page.evaluate(async (provider) => {
       const { useAgentChatStore } = await import(

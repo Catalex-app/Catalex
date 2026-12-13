@@ -272,6 +272,7 @@ describe("useAgentEvents provider updates", () => {
     "claude",
     "codex",
     "pi",
+    "antigravity",
   ] as const)("finishes native %s compaction without syncing or reconciling history", async (provider) => {
     useAgentChatStore.setState((state) => ({
       tabs: state.tabs.map((tab) => ({
@@ -394,12 +395,20 @@ describe("useAgentEvents provider updates", () => {
         }),
       );
     emit(10334);
-    act(() => useAgentChatStore.getState()._setStreaming("tab-default", false));
+    act(() => {
+      useAgentChatStore.setState((state) => ({
+        tabs: state.tabs.map((tab) => ({ ...tab, compacting: true })),
+      }));
+    });
+    emit(8012);
+    act(() =>
+      useAgentChatStore.getState()._finishCompaction("tab-default", true),
+    );
     emit(999);
     expect(
       useAgentChatStore.getState().tabs[0].contextUsage?.antigravity,
     ).toEqual({
-      tokens: 10334,
+      tokens: 8012,
       capacity: 1048576,
     });
   });

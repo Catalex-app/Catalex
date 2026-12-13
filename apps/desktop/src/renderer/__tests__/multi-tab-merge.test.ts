@@ -148,7 +148,14 @@ function resetStores() {
   });
   useSettingsStore.setState({
     defaultAgentExecutionMode: "default",
-    enabledProviders: { claude: true, codex: true, pi: true },
+    enabledProviders: {
+      claude: true,
+      codex: true,
+      pi: true,
+      antigravity: true,
+    },
+    antigravityBinaryPath: "/fixture/bin/agy",
+    antigravityModel: "fixture-model",
     piBinaryPath: "/fixture/bin/pi",
     piConfigDirectory: "/fixture/agent",
     globalAgentPrompt: "",
@@ -240,6 +247,7 @@ describe("Multi-tab merge triggers", () => {
     "claude",
     "codex",
     "pi",
+    "antigravity",
   ] as const)("compacts %s natively and waits before dispatching its follow-up", async (provider) => {
     const store = useAgentChatStore.getState();
     useAgentChatStore.setState((state) => ({
@@ -259,6 +267,15 @@ describe("Multi-tab merge triggers", () => {
       `compact_${provider}_session`,
       expect.objectContaining({ sessionId: "native-session" }),
     );
+    if (provider === "antigravity") {
+      expect(invoke).toHaveBeenCalledWith(
+        "compact_antigravity_session",
+        expect.objectContaining({
+          binaryPath: "/fixture/bin/agy",
+          model: "fixture-model",
+        }),
+      );
+    }
     if (provider === "pi") {
       expect(invoke).toHaveBeenCalledWith(
         "compact_pi_session",
@@ -294,6 +311,7 @@ describe("Multi-tab merge triggers", () => {
   it.each([
     "claude",
     "pi",
+    "antigravity",
   ] as const)("dispatches the queued text as a normal resumed %s prompt after compaction", async (provider) => {
     useAgentChatStore.setState((state) => ({
       chatProjectRoot: "/project",

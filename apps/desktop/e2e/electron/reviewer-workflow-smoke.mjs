@@ -269,6 +269,7 @@ try {
     "compact_claude_session",
     "compact_codex_session",
     "compact_pi_session",
+    "compact_antigravity_session",
   ];
   for (const command of unavailableCommands)
     await assert.rejects(
