@@ -2836,6 +2836,11 @@ function ProjectWorkspaceLayout() {
                                 className="h-full min-h-0"
                               >
                                 <LatexEditor
+                                  drawerRef={
+                                    isDrawerChat
+                                      ? drawerTransitionShellRef
+                                      : undefined
+                                  }
                                   markdownView={
                                     isMarkdownDocument
                                       ? markdownView

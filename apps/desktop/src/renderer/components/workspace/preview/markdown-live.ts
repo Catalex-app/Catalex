@@ -1,3 +1,4 @@
+import { holdText, textAnchor } from "../editor/editor-viewport";
 import { tableAt } from "./markdown-live-table";
 import { tableEditor, cellEditor } from "./markdown-live-table-editor";
 import { useDocumentStore } from "@/stores/document-store";
@@ -112,7 +113,11 @@ export function redrawMarkdownChanges(
       count++;
     });
   }
-  if (count > 1 && !cellEditor(view)) view.setState(view.state);
+  if (count > 1 && !cellEditor(view)) {
+    const anchor = textAnchor(view);
+    view.setState(view.state);
+    if (anchor) holdText(view, anchor);
+  }
 }
 
 export function markdownLive(renderer: MarkdownWidgetRenderer) {

@@ -1,3 +1,4 @@
+import { revealComment } from "./editor-viewport";
 import { piModelLabel } from "@/lib/pi-models";
 import {
   commentColors,
@@ -863,7 +864,9 @@ export class InlineCommentCardWidget extends WidgetType {
     requestAnimationFrame(() => {
       resizeInlineCommentTextarea(editor);
       view.requestMeasure();
-      editor.focus();
+      if (!editor.isConnected) return;
+      editor.focus({ preventScroll: true });
+      if (view instanceof EditorView) revealComment(view, editor);
     });
   }
 

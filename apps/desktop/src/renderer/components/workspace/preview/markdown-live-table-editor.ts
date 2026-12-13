@@ -1,3 +1,4 @@
+import { holdText } from "../editor/editor-viewport";
 import {
   AlignCenterIcon,
   AlignLeftIcon,
@@ -543,33 +544,21 @@ class TableEditor {
         disabled: this.composing,
         run: () => {
           if (!current() || this.composing) return;
-          const top = cell.getBoundingClientRect().top;
+          const range = document.createRange();
+          range.selectNodeContents(cell);
+          const offset =
+            (range.getClientRects()[0] ?? cell.getBoundingClientRect()).top -
+            view.scrollDOM.getBoundingClientRect().top;
           this.close();
           view.dispatch({
-            effects: [
-              showTableSource.of({ from, to: state.doc.lineAt(table.to).to }),
-              EditorView.scrollIntoView(anchor, {
-                y: "nearest",
-                yMargin: 16,
-              }),
-            ],
+            effects: showTableSource.of({
+              from,
+              to: state.doc.lineAt(table.to).to,
+            }),
             selection: { anchor },
           });
           view.focus();
-          // The grid can shrink by hundreds of pixels. CodeMirror anchors
-          // the following block during layout, so correct only a hidden caret.
-          requestAnimationFrame(() => {
-            if (!current() || view.state.selection.main.head !== anchor) return;
-            const caret = view.coordsAtPos(anchor);
-            const box = view.scrollDOM.getBoundingClientRect();
-            if (caret && (caret.top < box.top || caret.bottom > box.bottom)) {
-              const y = Math.max(
-                box.top + 12,
-                Math.min(top, box.bottom - 12 - (caret.bottom - caret.top)),
-              );
-              view.scrollDOM.scrollTop += caret.top - y;
-            }
-          });
+          holdText(view, { position: anchor, offset });
         },
       },
       action("Delete table", Trash2Icon),

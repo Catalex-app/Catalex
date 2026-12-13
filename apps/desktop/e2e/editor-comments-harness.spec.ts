@@ -413,7 +413,7 @@ for (const author of ["human", "agent"] as const) {
   });
 }
 
-test("editor comments harness centers the new comment card after comment action", async ({
+test("editor comments harness keeps the selected line in place when opening a comment", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-comments", {
@@ -430,30 +430,19 @@ test("editor comments harness centers the new comment card after comment action"
   });
   expect(selected).toBe(true);
 
-  await page.getByRole("button", { exact: true, name: "Comment" }).click();
-  await expect(
-    page.getByRole("textbox", { name: "Comment text", exact: true }),
-  ).toBeVisible();
-
-  const cardPosition = await page.evaluate(() => {
-    const scroller = document.querySelector(".cm-scroller");
-    const card = document.querySelector(".cm-inlineCommentCard");
-    if (!(scroller instanceof HTMLElement) || !(card instanceof HTMLElement)) {
-      return null;
-    }
-
-    const scrollerRect = scroller.getBoundingClientRect();
-    const cardRect = card.getBoundingClientRect();
-    return {
-      cardCenter: cardRect.top + cardRect.height / 2,
-      viewportCenter: scrollerRect.top + scrollerRect.height / 2,
-    };
+  const line = page.locator(".cm-line").filter({ hasText: "Harness line 20" });
+  const button = page.getByRole("button", { exact: true, name: "Comment" });
+  await expect(button).toBeVisible();
+  const top = () => line.evaluate((node) => node.getBoundingClientRect().top);
+  const before = await top();
+  await button.click();
+  const input = page.getByRole("textbox", {
+    name: "Comment text",
+    exact: true,
   });
-
-  expect(cardPosition).not.toBeNull();
-  expect(
-    Math.abs(cardPosition!.cardCenter - cardPosition!.viewportCenter),
-  ).toBeLessThanOrEqual(4);
+  await expect(input).toBeFocused();
+  await expect(input).toBeInViewport({ ratio: 1 });
+  expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 
 test("editor comments harness adds an inline comment from selected text", async ({

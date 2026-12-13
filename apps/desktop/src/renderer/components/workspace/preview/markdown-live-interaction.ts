@@ -1,3 +1,4 @@
+import { holdText, textAnchor } from "../editor/editor-viewport";
 import { tableEditor } from "./markdown-live-table-editor";
 import { tableAt } from "./markdown-live-table";
 import {
@@ -7,7 +8,10 @@ import {
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { markdownTextOffsets } from "./markdown-comment-source";
-import { freezeMarkdownReveal } from "./markdown-live-decorations";
+import {
+  freezeMarkdownReveal,
+  markdownLiveDecorations,
+} from "./markdown-live-decorations";
 import { markdownMathClickOffset } from "./markdown-live-math-position";
 import { markdownWidgetAtDOM } from "./markdown-live-widgets";
 
@@ -382,10 +386,21 @@ export function freezeMarkdownDuringPointer(view: EditorView) {
     // CodeMirror can finish its selection in the document's mouseup listener.
     // Keep that listener and the browser's click on the original layout.
     releaseFrame = win.requestAnimationFrame(() => {
+      // Revealing a replacement keeps its existing top. Leaving table source
+      // instead changes the height *above* the newly clicked text.
+      const raw = view.state.field(markdownLiveDecorations, false)?.rawTable;
+      const anchor =
+        raw && view.state.selection.main.empty ? textAnchor(view) : null;
       view.dispatch({
         effects: freezeMarkdownReveal.of(false),
         userEvent: "select.pointer",
       });
+      if (
+        anchor &&
+        !anchor.block &&
+        !view.state.field(markdownLiveDecorations).rawTable
+      )
+        holdText(view, anchor);
     });
   };
   view.dom.addEventListener("pointerdown", begin, true);

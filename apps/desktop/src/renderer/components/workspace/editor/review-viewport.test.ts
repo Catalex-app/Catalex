@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { mapReviewViewport, type ReviewViewport } from "./review-viewport";
+import { EditorView } from "@codemirror/view";
+import { describe, expect, it, vi } from "vitest";
+import {
+  restoreReviewViewport,
+  mapReviewViewport,
+  type ReviewViewport,
+} from "./review-viewport";
 
 const original = "first\nreading here\nlast\n";
 const anchor: ReviewViewport = {
@@ -31,4 +36,29 @@ describe("review viewport mapping", () => {
   it("retains coordinates for acceptance without text changes", () => {
     expect(mapReviewViewport(anchor, original)).toBe(anchor);
   });
+});
+
+it("keeps a review handoff alive until the first interaction, even after a long pause", () => {
+  const view = new EditorView({ parent: document.body, doc: original });
+  const interacted = vi.fn();
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  try {
+    restoreReviewViewport(view, anchor, interacted);
+    vi.advanceTimersByTime(2000);
+    expect(interacted).not.toHaveBeenCalled();
+    view.dom.dispatchEvent(new Event("wheel"));
+    view.dom.dispatchEvent(new Event("keydown"));
+    expect(interacted).toHaveBeenCalledTimes(1);
+  } finally {
+    view.destroy();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

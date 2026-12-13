@@ -1,4 +1,15 @@
 import {
+  editorInset,
+  isViewportCorrection,
+  observeDrawer,
+  holdSelection,
+  holdText,
+  textAnchor,
+  type TextAnchor,
+  cancelViewportHold,
+  markdownViewport,
+} from "./editor-viewport";
+import {
   cellBlockRange,
   cellEditor,
   selectionCoords as editorSelectionCoords,
@@ -427,27 +438,6 @@ function createGitLineChangeGutter(changes: GitLineChange[]) {
   });
 }
 
-function centerInlineCommentCard(view: EditorView, commentId: string): boolean {
-  const card = Array.from(
-    view.dom.querySelectorAll<HTMLElement>(".cm-inlineCommentCard"),
-  ).find((candidate) => candidate.dataset.inlineCommentId === commentId);
-  if (!card) return false;
-
-  const scroll = view.scrollDOM;
-  const scrollRect = scroll.getBoundingClientRect();
-  const cardRect = card.getBoundingClientRect();
-  const maxScrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
-  const delta =
-    cardRect.top +
-    cardRect.height / 2 -
-    (scrollRect.top + scrollRect.height / 2);
-  scroll.scrollTop = Math.max(
-    0,
-    Math.min(maxScrollTop, scroll.scrollTop + delta),
-  );
-  return true;
-}
-
 function isInScrollbarGutter(event: MouseEvent, view: EditorView): boolean {
   const scroll = view.scrollDOM;
   const rect = scroll.getBoundingClientRect();
@@ -687,6 +677,7 @@ export function clearEditorStateCache(): void {
 }
 
 interface LatexEditorProps {
+  drawerRef?: React.RefObject<HTMLElement | null>;
   markdownView?: MarkdownView | null;
   searchAvailable?: boolean;
   layoutAnimating?: boolean;
@@ -774,6 +765,7 @@ function editorSelectionToolbarAnchor(
 }
 
 export function LatexEditor({
+  drawerRef,
   markdownView,
   searchAvailable = true,
   layoutAnimating = false,
@@ -832,7 +824,7 @@ export function LatexEditor({
         lastScrollSyncPositionRef.current = match.from;
         onScrollPositionChangeRef.current?.(match.from);
       }
-      selectSearchMatch(view, match);
+      selectSearchMatch(view, match, editorInset(view));
     },
     [],
   );
@@ -903,6 +895,13 @@ export function LatexEditor({
       activeFile?.type === "style" ||
       activeFile?.type === "other");
   const isMarkdownDocument = isTextFile && isMarkdownFile(activeFile);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    const drawer = drawerRef?.current?.querySelector<HTMLElement>(
+      "[data-chat-drawer-panel]",
+    );
+    if (view && drawer) return observeDrawer(view, drawer);
+  }, [drawerRef, editorReadyRevision]);
   const isLatexDocument = isTextFile && activeFile?.type === "tex";
   const activeFileContent = activeFile?.content;
   const isLargeFileNotLoaded =
@@ -1164,7 +1163,7 @@ export function LatexEditor({
   const mergeCompartmentRef = useRef(new Compartment());
   const gitGutterCompartmentRef = useRef(new Compartment());
   const inlineCommentsCompartmentRef = useRef(new Compartment());
-  const pendingInlineCommentCenterIdRef = useRef<string | null>(null);
+
   const commentSelectionRef = useRef<{
     commentId: string;
     view: EditorView;
@@ -2113,7 +2112,11 @@ export function LatexEditor({
       if (previousFindSignatureRef.current !== findSignature) {
         previousFindSignatureRef.current = findSignature;
         ignoreScrollSyncUntilRef.current = 0;
-        selectClosestEditorSearchMatch(view, searchQueryObject);
+        selectClosestEditorSearchMatch(
+          view,
+          searchQueryObject,
+          editorInset(view),
+        );
       }
     } else {
       previousFindSignatureRef.current = "";
@@ -2197,7 +2200,12 @@ export function LatexEditor({
     pushFindHistory(searchState.findText);
     pushReplaceHistory(searchState.replaceText);
 
-    replaceEditorSearchMatch(view, searchQueryObject, searchState);
+    replaceEditorSearchMatch(
+      view,
+      searchQueryObject,
+      searchState,
+      editorInset(view),
+    );
     updateSearchMetrics(view, searchQueryObject);
     view.focus();
   }, [
@@ -2847,6 +2855,8 @@ export function LatexEditor({
         selectionChipPreviewCompartmentRef.current.of([]),
         createSelectionReactivationGuard(),
         createScrollbarSelectionGuard(),
+        isMarkdownDocument ? markdownViewport : [],
+        EditorView.scrollMargins.of((view) => ({ bottom: editorInset(view) })),
         mergeCompartmentRef.current.of([]),
         gitGutterCompartmentRef.current.of([]),
         inlineCommentsCompartmentRef.current.of(
@@ -3023,7 +3033,7 @@ export function LatexEditor({
             .cursor
         : Math.min(cached.cursor, view.state.doc.length);
       view.dispatch({ selection: { anchor: pos, head: pos } });
-      // Scroll restoration needs layout to settle; run twice to avoid remount drift.
+      // Markdown can reflow again after the initial frame as widgets mount.
       requestAnimationFrame(() => {
         if (viewRef.current !== view) return;
         if (cached.reviewViewport) {
@@ -3031,6 +3041,17 @@ export function LatexEditor({
           restoreReviewViewport(view, anchor, () => {
             delete cached.reviewViewport;
           });
+        } else if (isMarkdownDocument) {
+          if (!initialScroll?.editor && cached.scrollTop > 0)
+            holdText(
+              view,
+              {
+                position: cached.topLineFrom,
+                offset: -cached.topLineOffset,
+                block: true,
+              },
+              "file",
+            );
         } else {
           restoreEditorScroll(view, cached);
           requestAnimationFrame(() => {
@@ -3734,6 +3755,7 @@ export function LatexEditor({
     view.dispatch({
       selection: { anchor: jumpToPosition },
     });
+    if (isMarkdownDocument) cancelViewportHold(view);
     scrollToEditorPosition(view, jumpToPosition, {
       highlight: jumpToPositionHighlight,
     });
@@ -3742,6 +3764,7 @@ export function LatexEditor({
   }, [
     jumpToPosition,
     jumpToPositionHighlight,
+    isMarkdownDocument,
     clearJumpRequest,
     scrollSyncEnabled,
   ]);
@@ -3775,6 +3798,7 @@ export function LatexEditor({
       if (
         !scrollSyncEnabledRef.current ||
         isNavigationScrolling(scroller) ||
+        isViewportCorrection(view) ||
         performance.now() < ignoreScrollSyncUntilRef.current ||
         scrollSyncFrameRef.current !== null
       ) {
@@ -3785,6 +3809,7 @@ export function LatexEditor({
         if (
           !scrollSyncEnabledRef.current ||
           isNavigationScrolling(scroller) ||
+          isViewportCorrection(view) ||
           performance.now() < ignoreScrollSyncUntilRef.current
         ) {
           return;
@@ -4059,10 +4084,10 @@ export function LatexEditor({
         isEditing: highlightColor === undefined,
       };
 
-      if (comment.isEditing)
-        pendingInlineCommentCenterIdRef.current = comment.id;
       if (view) {
-        if (comment.isEditing)
+        const head = view.state.selection.main.head;
+        if (comment.isEditing) {
+          holdSelection(view, () => editorSelectionCoords(view, head));
           commentSelectionRef.current = {
             commentId: comment.id,
             view,
@@ -4070,6 +4095,7 @@ export function LatexEditor({
               ? EditorSelection.single(selectionStart, selectionEnd)
               : view.state.selection,
           };
+        }
         view.dispatch({
           selection: { anchor: view.state.selection.main.head },
         });
@@ -4367,12 +4393,12 @@ export function LatexEditor({
       if (saved?.commentId === commentId && saved.view === viewRef.current) {
         saved.view.dispatch({
           selection: saved.selection,
-          scrollIntoView: true,
+          scrollIntoView: !isMarkdownDocument,
         });
         saved.view.focus();
       }
     },
-    [handleDeleteInlineComment],
+    [handleDeleteInlineComment, isMarkdownDocument],
   );
 
   const handleToolbarDismiss = useCallback(
@@ -4437,7 +4463,7 @@ export function LatexEditor({
       setEditorInfoBar(panelsProjectKey, "comments");
       saveCommentFilter(panelsProjectKey, comment.origin ? "agent" : "human");
     }
-    pendingInlineCommentCenterIdRef.current = null;
+
     const from = Math.max(0, Math.min(comment.from, view.state.doc.length));
     scrollToEditorPosition(view, from, { commentId: comment.id });
     setPdfCommentRequest(null);
@@ -4761,22 +4787,6 @@ export function LatexEditor({
         },
       }),
     });
-    const pendingCommentId = pendingInlineCommentCenterIdRef.current;
-    if (!pendingCommentId) return;
-
-    let frame = window.requestAnimationFrame(() => {
-      const foundOnFirstFrame = centerInlineCommentCard(view, pendingCommentId);
-      frame = window.requestAnimationFrame(() => {
-        if (
-          centerInlineCommentCard(view, pendingCommentId) ||
-          foundOnFirstFrame
-        ) {
-          pendingInlineCommentCenterIdRef.current = null;
-        }
-      });
-    });
-
-    return () => window.cancelAnimationFrame(frame);
   }, [
     allActiveFileInlineComments,
     activeFileDocumentComments,
@@ -4984,6 +4994,41 @@ export function LatexEditor({
       : undefined;
   const showMarkdownPreview = availableMarkdownView?.value === "reading";
   const styled = availableMarkdownView?.value === "live";
+  const previousMode = useRef<{ view: EditorView; styled: boolean } | null>(
+    null,
+  );
+  const hiddenAnchor = useRef<{
+    view: EditorView;
+    anchor?: TextAnchor;
+    target?: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !isMarkdownDocument || isReviewDisplay) return;
+    if (scrollSyncPaused || showMarkdownPreview) {
+      if (hiddenAnchor.current?.view !== view)
+        hiddenAnchor.current = {
+          view,
+          anchor: textAnchor(view),
+          target: scrollSyncTarget?.id,
+        };
+    } else {
+      if (
+        hiddenAnchor.current?.view === view &&
+        hiddenAnchor.current.anchor &&
+        hiddenAnchor.current.target === scrollSyncTarget?.id
+      )
+        holdText(view, hiddenAnchor.current.anchor);
+      hiddenAnchor.current = null;
+    }
+  }, [
+    scrollSyncTarget,
+    scrollSyncPaused,
+    showMarkdownPreview,
+    editorReadyRevision,
+    isMarkdownDocument,
+    isReviewDisplay,
+  ]);
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -5011,6 +5056,14 @@ export function LatexEditor({
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !isMarkdownDocument) return;
+    const switching =
+      previousMode.current?.view === view &&
+      previousMode.current.styled !== styled;
+    const anchor =
+      switching && !hiddenAnchor.current && !isReviewDisplay
+        ? textAnchor(view)
+        : undefined;
+    previousMode.current = { view, styled };
     const renderer = new MarkdownWidgetRenderer((url) => {
       if (!url) return url;
       const { files } = useDocumentStore.getState();
@@ -5027,11 +5080,14 @@ export function LatexEditor({
           : editorLineExtensions,
       ),
     });
+    // Apply before paint, then follow widgets as their measured heights arrive.
+    if (anchor) holdText(view, anchor, "mode");
   }, [
     styled,
     editorReadyRevision,
     activeFileId,
     isMarkdownDocument,
+    isReviewDisplay,
     assetPaths,
   ]);
   const documentStatistics = useDocumentStatistics(activeFileContent ?? "");
@@ -5815,9 +5871,12 @@ export function LatexEditor({
                         recolorAnnotation(activeAnnotation.id, color)
                       }
                       onEdit={() => {
+                        const view = viewRef.current;
+                        if (view)
+                          holdSelection(view, () =>
+                            editorSelectionCoords(view, activeAnnotation.from),
+                          );
                         dismissAnnotation();
-                        pendingInlineCommentCenterIdRef.current =
-                          activeAnnotation.id;
                         handleEditInlineComment(activeAnnotation.id);
                       }}
                       onDelete={() => {
