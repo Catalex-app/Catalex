@@ -1,4 +1,5 @@
 import { revealComment } from "./editor-viewport";
+import { scrollForNavigation } from "@/lib/navigation-scroll";
 import { piModelLabel } from "@/lib/pi-models";
 import {
   commentColors,
@@ -1598,25 +1599,24 @@ function formatCommentTime(createdAt?: string): string {
   }).format(date);
 }
 
-function centerInlineCommentCard(view: EditorView, commentId: string): boolean {
-  const card = Array.from(
-    view.dom.querySelectorAll<HTMLElement>(".cm-inlineCommentCard"),
-  ).find((candidate) => candidate.dataset.inlineCommentId === commentId);
-  if (!card) return false;
-
+function centerInlineCommentCard(view: EditorView, commentId: string): void {
   const scroll = view.scrollDOM;
-  const scrollRect = scroll.getBoundingClientRect();
-  const cardRect = card.getBoundingClientRect();
-  const maxScrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
-  const delta =
-    cardRect.top +
-    cardRect.height / 2 -
-    (scrollRect.top + scrollRect.height / 2);
-  scroll.scrollTop = Math.max(
-    0,
-    Math.min(maxScrollTop, scroll.scrollTop + delta),
-  );
-  return true;
+  // Selecting the comment can still change the card's height on the way.
+  scrollForNavigation(scroll, () => {
+    const card = Array.from(
+      view.dom.querySelectorAll<HTMLElement>(".cm-inlineCommentCard"),
+    ).find((candidate) => candidate.dataset.inlineCommentId === commentId);
+    if (!card) return { top: scroll.scrollTop };
+    const scrollRect = scroll.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    return {
+      top:
+        scroll.scrollTop +
+        cardRect.top +
+        cardRect.height / 2 -
+        (scrollRect.top + scrollRect.height / 2),
+    };
+  });
 }
 
 function clampOffset(offset: number, max: number): number {

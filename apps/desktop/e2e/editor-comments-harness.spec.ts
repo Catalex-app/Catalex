@@ -772,24 +772,26 @@ test("editor comments harness numbers multiple comments on the same row", async 
   });
   await page.getByRole("button", { name: "Scroll to comment H-1" }).click();
 
-  const centered = await page.evaluate(() => {
-    const scroller = document.querySelector(".cm-scroller");
-    const secondCard = Array.from(
-      document.querySelectorAll<HTMLElement>(".cm-inlineCommentCard"),
-    ).find((card) => card.textContent?.includes("Second segment comment."));
-    if (!(scroller instanceof HTMLElement) || !secondCard) return false;
+  // The badge glides to its card.
+  const centered = () =>
+    page.evaluate(() => {
+      const scroller = document.querySelector(".cm-scroller");
+      const secondCard = Array.from(
+        document.querySelectorAll<HTMLElement>(".cm-inlineCommentCard"),
+      ).find((card) => card.textContent?.includes("Second segment comment."));
+      if (!(scroller instanceof HTMLElement) || !secondCard) return false;
 
-    const scrollerRect = scroller.getBoundingClientRect();
-    const cardRect = secondCard.getBoundingClientRect();
-    return (
-      Math.abs(
-        cardRect.top +
-          cardRect.height / 2 -
-          (scrollerRect.top + scrollerRect.height / 2),
-      ) <= 4
-    );
-  });
-  expect(centered).toBe(true);
+      const scrollerRect = scroller.getBoundingClientRect();
+      const cardRect = secondCard.getBoundingClientRect();
+      return (
+        Math.abs(
+          cardRect.top +
+            cardRect.height / 2 -
+            (scrollerRect.top + scrollerRect.height / 2),
+        ) <= 4
+      );
+    });
+  await expect.poll(centered).toBe(true);
 });
 
 test("editor comments harness keeps comments anchored when highlighted text is deleted", async ({
