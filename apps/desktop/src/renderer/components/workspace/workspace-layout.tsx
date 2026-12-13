@@ -2824,6 +2824,11 @@ function ProjectWorkspaceLayout() {
                                 className="h-full min-h-0"
                               >
                                 <LatexEditor
+                                  drawerRef={
+                                    showGlobalChatDrawer
+                                      ? drawerTransitionShellRef
+                                      : undefined
+                                  }
                                   pdfAnchorRef={inlinePdfAnchorRef}
                                   searchAvailable={editorPaneVisible}
                                   layoutAnimating={isColumnLayoutAnimating}
