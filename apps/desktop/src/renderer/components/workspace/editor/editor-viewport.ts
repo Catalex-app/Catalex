@@ -202,34 +202,38 @@ export function textAnchor(view: EditorView): TextAnchor | undefined {
 export function holdText(
   view: EditorView,
   anchor = textAnchor(view),
-  transition?: "file" | "mode",
+  transition?: "file" | "mode" | "find",
 ) {
   if (!anchor) return;
   const doc = view.state.doc;
   const position = Math.min(anchor.position, doc.length);
+  // The animated Find bar also moves the top edge of the scroller.
+  const top =
+    transition === "find"
+      ? view.scrollDOM.getBoundingClientRect().top
+      : undefined;
   const apply = () => {
     if (isNavigationScrolling(view.scrollDOM) || view.state.doc !== doc)
       return cancelViewportHold(view);
     const scroll = view.scrollDOM;
+    const offset =
+      top === undefined
+        ? anchor.offset
+        : anchor.offset + top - scroll.getBoundingClientRect().top;
     if (anchor.block) {
-      correct(
-        view,
-        view.lineBlockAt(position).top - scroll.scrollTop - anchor.offset,
-      );
+      correct(view, view.lineBlockAt(position).top - scroll.scrollTop - offset);
       return;
     }
     const caret = view.coordsAtPos(position);
     if (
       caret &&
-      Math.abs(
-        caret.top - scroll.getBoundingClientRect().top - anchor.offset,
-      ) <= 1
+      Math.abs(caret.top - scroll.getBoundingClientRect().top - offset) <= 1
     )
       return;
     view.dispatch({
       effects: EditorView.scrollIntoView(position, {
         y: "start",
-        yMargin: anchor.offset,
+        yMargin: offset,
       }),
     });
     // Flush CM's pending measure before recording the exact applied scroll.
@@ -238,7 +242,7 @@ export function holdText(
   };
   holdViewport(view, apply, { yieldToReveal: transition !== "file" });
   if (
-    transition === "mode" &&
+    (transition === "mode" || transition === "find") &&
     view.scrollDOM.clientWidth &&
     view.scrollDOM.clientHeight
   )

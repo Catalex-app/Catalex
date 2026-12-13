@@ -427,7 +427,7 @@ test("edits both ways and undoes and redoes across panes", async ({ page }) => {
   await page.keyboard.press("End");
   await page.keyboard.insertText(" Left");
   await selectMarkdownView(page, "Live");
-  await expect(heading).toHaveText("Markdown Preview Right Left");
+  await expect(heading).toHaveText("# Markdown Preview Right Left");
 
   await heading.click();
   await page.keyboard.press("ControlOrMeta+z");
@@ -438,7 +438,7 @@ test("edits both ways and undoes and redoes across panes", async ({ page }) => {
   await sourceLine(page, "# Markdown Preview Right").click();
   await page.keyboard.press("ControlOrMeta+z");
   await selectMarkdownView(page, "Live");
-  await expect(heading).toHaveText("Markdown Preview");
+  await expect(heading).toHaveText("# Markdown Preview");
 
   await heading.click();
   await page.keyboard.press("ControlOrMeta+Shift+z");
@@ -508,7 +508,7 @@ async function expectDocuments(page: Page, expected: string, unlocked = true) {
 async function expectReplacementRendering(page: Page) {
   const pane = livePane(page);
   await expect(pane.locator(".md-live-h2")).toHaveText(
-    "Second Level Heading Words",
+    "## Second Level Heading Words",
   );
   await expect(pane.locator("table")).toHaveCount(1);
   await expect(pane.locator("table")).toContainText("Col");
@@ -654,7 +654,7 @@ test("reveals syntax around selection and lets arrows cross a marker boundary", 
   const paragraph = pane
     .locator(".cm-line")
     .filter({ hasText: "GitHub-flavored Markdown" });
-  await expect(heading).toHaveText("Markdown Preview");
+  await expect(heading).toHaveText("# Markdown Preview");
   await expect(heading).toHaveCSS("font-size", "32px");
   await expect(bold).toHaveCSS("font-weight", "700");
 
@@ -830,7 +830,9 @@ test("toggles task boxes and opens a local link with Cmd-click", async ({
     pane.locator(".cm-line").filter({ hasText: "(notes.md)" }),
   ).toBeVisible();
   await link.click({ modifiers: ["Meta"] });
-  await expect(livePane(page).locator(".md-live-h1")).toHaveText("Linked note");
+  await expect(livePane(page).locator(".md-live-h1")).toHaveText(
+    "# Linked note",
+  );
 });
 
 test("renders the live editing surface in light and dark with markers hidden and revealed", async ({
@@ -1232,7 +1234,7 @@ for (const [key, theme] of feelThemes) {
     const paragraph = pane
       .locator(".cm-line")
       .filter({ hasText: "The paragraph" });
-    await expect(heading).toHaveText(headingText);
+    await expect(heading).toHaveText(`# ${headingText}`);
     const third = await wordBox(page, heading, "Third");
     const { x, y } = await afterText(page, heading, "Thi");
     const expectedHeadingCaret = fixture.indexOf("Third") + 3;
@@ -1249,7 +1251,7 @@ for (const [key, theme] of feelThemes) {
 
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await expect(heading).toHaveText(headingText);
+    await expect(heading).toHaveText(`# ${headingText}`);
     await moveWhilePressed(x + 3, y);
     expect(await wordBox(page, heading, "Third")).toEqual(third);
     await page.mouse.up();
@@ -1291,7 +1293,7 @@ for (const [key, theme] of feelThemes) {
     const leaveHeading = async () => {
       const clear = await afterText(page, paragraph, "paragraph");
       await page.mouse.click(clear.x, clear.y);
-      await expect(heading).toHaveText(headingText);
+      await expect(heading).toHaveText(`# ${headingText}`);
     };
     const first = await wordBox(page, heading, "One");
     await page.mouse.click(first.x + 0.25, first.y + first.height / 2);
@@ -2797,7 +2799,7 @@ test("exports the same themed PDF while unlocked and preserves editor state", as
   expect((await exports())[3]?.html).toBe(locked.html);
 });
 
-test("Source and Live keep one editor and Find reveals hidden syntax across switches", async ({
+test("Source and Live keep one editor and Find reveals all syntax across switches", async ({
   page,
 }) => {
   await page.goto(url);
@@ -2805,38 +2807,60 @@ test("Source and Live keep one editor and Find reveals hidden syntax across swit
   await expect(content).toBeVisible();
   const original = await content.elementHandle();
   const doc =
-    "Start here.\n\n**Alpha** and **Beta**\n\n| Key | Value |\n| --- | --- |\n| Cell | Orange |";
+    "# Field notes\n\nStart here.\n\n## Results\n\n**Alpha** and **Beta**\n\n| Key | Value |\n| --- | --- |\n| Cell | Orange |";
   await setSource(page, doc);
   await expect(content).toContainText("**Alpha**");
   const font = await content.evaluate((el) => getComputedStyle(el).fontFamily);
   await selectMarkdownView(page, "Live");
   await expect(livePane(page).locator("table")).toBeVisible();
   await expect(content).not.toContainText("**");
+  await livePane(page).getByText("Start here.").click();
+  await expect(content.locator(".md-live-h2")).toHaveText("## Results");
   await livePane(page).getByText("Orange", { exact: true }).click();
   await expect(page.getByLabel("Table cell", { exact: true })).toBeFocused();
   await page.keyboard.press("ControlOrMeta+f");
   const find = page
     .getByTestId("editor-search-panel")
     .getByPlaceholder("Search...");
-  await find.fill("**");
   const outer = liveContent(page);
+  await find.fill("");
+  await expect(page.getByLabel("Table cell", { exact: true })).toHaveCount(0);
+  await expect(outer).toContainText("| Cell | Orange |");
+  await find.fill("missing");
+  await expect(outer).toContainText("**Alpha** and **Beta**");
+  await expect(livePane(page).locator("table")).toHaveCount(0);
+  await find.fill("**");
+  const active = outer.locator(".cm-selectionMatchActive");
+  await expect(active).toHaveText("**");
   await expect(outer).toContainText("**Alpha** and **Beta**");
   await expect(
     outer.locator(".cm-selectionMatch, .cm-selectionMatchActive"),
   ).toHaveCount(4);
+  await find.fill("|");
+  await expect(active).toHaveText("|");
+  await expect(outer.locator(".cm-selectionMatch")).toHaveCount(8);
   await find.fill("Orange");
-  await expect(outer).toContainText("| Cell | Orange |");
+  await expect(active).toHaveText("Orange");
+  await page.getByRole("button", { name: "Toggle Replace" }).click();
+  await page.getByPlaceholder("Replace...").fill("Apple");
+  await page.getByRole("button", { name: "Replace All" }).click();
+  await expect(outer).toContainText("| Cell | Apple |");
   await expect(livePane(page).locator("table")).toHaveCount(0);
   await find.fill("Start");
-  await expect(livePane(page).locator("table")).toBeVisible();
-  await find.press("Escape");
+  await expect(livePane(page).locator("table")).toHaveCount(0);
+  await page
+    .getByTestId("editor-search-panel")
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await expect(livePane(page).locator("table")).toContainText("Apple");
+  await expect(content).not.toContainText("**");
   await selectMarkdownView(page, "Source");
   expect(await content.evaluate((el, before) => el === before, original)).toBe(
     true,
   );
   await expect(content).toHaveCSS("font-family", font);
   await expect(content).toContainText("**Alpha**");
-  expect(await readSource(page)).toBe(doc);
+  expect(await readSource(page)).toBe(doc.replace("Orange", "Apple"));
 });
 
 for (const theme of ["light", "dark"]) {
@@ -2919,9 +2943,9 @@ for (const theme of ["light", "dark"]) {
       .evaluate((el) => {
         el.scrollTop = 0;
       });
-    await expect(line("Read the draft")).toBeInViewport();
+    await expect(line("Read **the draft**")).toBeInViewport();
     await capture("find");
-    const word = await wordBox(page, line("Read the draft"), "Read");
+    const word = await wordBox(page, line("Read **the draft**"), "Read");
     await page.mouse.dblclick(
       word.x + word.width / 2,
       word.y + word.height / 2,

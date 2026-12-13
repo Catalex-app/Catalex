@@ -1,4 +1,3 @@
-import { getSearchQuery, setSearchQuery } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import {
@@ -521,17 +520,19 @@ function buildMarkdownDecorations(state: EditorState) {
             `md-live-heading md-live-h${level[2]}`,
           );
         for (const child of node.node.getChildren("HeaderMark")) {
+          if (!setext && child.from === from) {
+            mark({ from, to: afterSpace(child.to, to) }, "md-live-syntax");
+            continue;
+          }
           const span = setext
             ? child
-            : child.from === from
-              ? { from: child.from, to: afterSpace(child.to, to) }
-              : {
-                  from:
-                    child.from -
-                    (/[ \t]+$/.exec(state.sliceDoc(from, child.from))?.[0]
-                      .length ?? 0),
-                  to: child.to,
-                };
+            : {
+                from:
+                  child.from -
+                  (/[ \t]+$/.exec(state.sliceDoc(from, child.from))?.[0]
+                    .length ?? 0),
+                to: child.to,
+              };
           marker(span, node);
         }
         return;
@@ -777,35 +778,14 @@ const focusChanged = StateEffect.define<boolean>();
 export const showTableSource = StateEffect.define<Span>();
 export const freezeMarkdownReveal = StateEffect.define<boolean>();
 
-function findMatches(state: EditorState) {
-  const query = getSearchQuery(state);
-  const matches: Span[] = [];
-  if (query.valid) {
-    const cursor = query.getCursor(state);
-    for (let step = cursor.next(); !step.done; step = cursor.next())
-      matches.push(step.value);
-  }
-  return matches;
-}
-
-// Find results are ordered and non-overlapping, even when markers are nested.
-function intersects(matches: Span[], span: Span) {
-  let low = 0,
-    high = matches.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (matches[mid].to <= span.from) low = mid + 1;
-    else high = mid;
-  }
-  return low < matches.length && matches[low].from < span.to;
-}
+export const setMarkdownFindOpen = StateEffect.define<boolean>();
 
 function drawMarkdown(
   plan: ReturnType<typeof buildMarkdownDecorations>,
   selection: EditorSelection,
   focused: boolean,
   state: EditorState,
-  matches: Span[],
+  findOpen: boolean,
   rawTable: Span | null = null,
 ) {
   const comments = readCommentDocument(state)?.comments ?? [];
@@ -814,7 +794,7 @@ function drawMarkdown(
     // A table paints the outer selection on its rendered cells. Only Find
     // and an explicit source request need to replace the grid with Markdown.
     const open =
-      intersects(matches, marker.reveal) ||
+      findOpen ||
       (marker.table
         ? rawTable?.from === marker.reveal.from
         : ((focused || !selection.main.empty) &&
@@ -858,16 +838,16 @@ function drawMarkdown(
 export const markdownLiveDecorations = StateField.define({
   create(state) {
     const plan = buildMarkdownDecorations(state);
-    const matches = findMatches(state);
+    const findOpen = false;
     return {
       plan,
       focused: false,
       pointer: false,
-      matches,
+      findOpen,
       rawTable: null as Span | null,
       revealedSelection: state.selection,
       revealedFocus: false,
-      decorations: drawMarkdown(plan, state.selection, false, state, matches),
+      decorations: drawMarkdown(plan, state.selection, false, state, findOpen),
     };
   },
   update(previous, transaction) {
@@ -886,13 +866,11 @@ export const markdownLiveDecorations = StateField.define({
       ? focusEffect.value
       : previous.focused;
     let pointer = previous.pointer;
-    for (const effect of transaction.effects)
+    let findOpen = previous.findOpen;
+    for (const effect of transaction.effects) {
       if (effect.is(freezeMarkdownReveal)) pointer = effect.value;
-    const matches =
-      transaction.docChanged ||
-      transaction.effects.some((effect) => effect.is(setSearchQuery))
-        ? findMatches(state)
-        : previous.matches;
+      if (effect.is(setMarkdownFindOpen)) findOpen = effect.value;
+    }
     let rawTable = previous.rawTable;
     if (rawTable && transaction.docChanged) {
       const start = transaction.changes.mapPos(rawTable.from, -1);
@@ -913,7 +891,7 @@ export const markdownLiveDecorations = StateField.define({
       rawTable = null;
     const changed =
       rawTable !== previous.rawTable ||
-      matches !== previous.matches ||
+      findOpen !== previous.findOpen ||
       readCommentDocument(state) !==
         readCommentDocument(transaction.startState);
     if (pointer) {
@@ -926,7 +904,7 @@ export const markdownLiveDecorations = StateField.define({
         plan,
         focused,
         pointer,
-        matches,
+        findOpen,
         rawTable,
         revealedSelection,
         decorations:
@@ -937,7 +915,7 @@ export const markdownLiveDecorations = StateField.define({
                 revealedSelection,
                 previous.revealedFocus,
                 state,
-                matches,
+                findOpen,
                 rawTable,
               ),
       };
@@ -954,7 +932,7 @@ export const markdownLiveDecorations = StateField.define({
       plan,
       focused,
       pointer,
-      matches,
+      findOpen,
       rawTable,
       revealedSelection: state.selection,
       revealedFocus: focused,
@@ -963,7 +941,7 @@ export const markdownLiveDecorations = StateField.define({
         state.selection,
         focused,
         state,
-        matches,
+        findOpen,
         rawTable,
       ),
     };

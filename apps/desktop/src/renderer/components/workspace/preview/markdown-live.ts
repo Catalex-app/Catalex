@@ -16,12 +16,23 @@ import {
   markdownLiveDecorations,
   markdownWidgetRenderer,
   selectionTouches,
+  setMarkdownFindOpen,
 } from "./markdown-live-decorations";
 import { markdownMouseSelection } from "./markdown-live-interaction";
 import { markdownMathPreview } from "./markdown-live-math-preview";
 import type { MarkdownWidgetRenderer } from "./markdown-live-widgets";
 
+export function syncMarkdownFind(view: EditorView, open: boolean) {
+  const live = view.state.field(markdownLiveDecorations, false);
+  if (!live || live.findOpen === open) return;
+  const anchor = textAnchor(view);
+  if (open) view.plugin(tableEditor)?.dismiss();
+  view.dispatch({ effects: setMarkdownFindOpen.of(open) });
+  if (anchor) holdText(view, anchor, "find");
+}
+
 function moveIntoBlock(view: EditorView, forward: boolean, extend: boolean) {
+  if (view.state.field(markdownLiveDecorations).findOpen) return false;
   const { doc, selection } = view.state;
   const range = selection.main;
   const destination = view.moveVertically(range, forward).head;

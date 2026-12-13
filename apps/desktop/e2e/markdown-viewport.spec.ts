@@ -359,6 +359,46 @@ test("a late image above the caret preserves the selected text", async ({
   });
 });
 
+test("Live Find holds visible text on open and close and yields to match navigation", async ({
+  page,
+}) => {
+  await open(page);
+  await place(page, 420);
+  const { x, y } = (await point(page))!;
+  await page.mouse.click(x + 5, y + 6);
+  const find = page
+    .getByTestId("editor-search-panel")
+    .getByPlaceholder("Search...");
+  const grid = scroller(page).locator("table");
+  await expect(grid).toBeVisible();
+  await expectAnchorStable(page, async () => {
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(find).toBeFocused();
+    await expect(grid).toHaveCount(0);
+  });
+  await expectAnchorStable(page, async () => {
+    await page
+      .getByTestId("editor-search-panel")
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
+    await expect(grid).toBeVisible();
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expectAnchorStable(page, async () => {
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(find).toBeFocused();
+  });
+  await find.fill("## ");
+  const activeLine = scroller(page).locator(
+    ".cm-line:has(.cm-selectionMatchActive)",
+  );
+  await expect(activeLine).toContainText("Destination");
+  await expect(activeLine).toBeInViewport();
+  await find.press("Enter");
+  await expect(activeLine).toContainText("Middle");
+  await expect(activeLine).toBeInViewport();
+});
+
 test("a new keyboard, Find or link destination wins over a pending layout hold", async ({
   page,
 }) => {

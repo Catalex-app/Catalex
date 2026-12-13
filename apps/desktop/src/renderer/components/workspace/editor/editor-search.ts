@@ -19,6 +19,7 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from "@codemirror/view";
+import { cancelViewportHold } from "./editor-viewport";
 import type { SearchScope } from "@/lib/preview-search";
 import type { AppAction } from "@/hooks/use-app-actions";
 
@@ -158,6 +159,8 @@ function scrollSearchFocusIntoView(
   pos: number,
   bottomInset = 0,
 ): void {
+  if (view.dom.classList.contains("markdown-live-editor"))
+    cancelViewportHold(view);
   const scroll = view.scrollDOM;
   const maxScrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
 

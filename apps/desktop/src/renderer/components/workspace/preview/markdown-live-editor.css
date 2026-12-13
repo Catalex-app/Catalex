@@ -30,6 +30,23 @@
   --live-code: #161b22;
   background: #0d1117;
 }
+/* Reserve the same 24px before the content's 4px inset, even without gutters. */
+.markdown-live-editor > .cm-scroller > .cm-gutters {
+  flex-basis: 24px;
+  min-width: 0;
+  padding-right: 0;
+}
+.markdown-live-editor > .cm-scroller:not(:has(> .cm-gutters)) > .cm-content {
+  padding-inline-start: 28px;
+}
+/* The Git lane takes 10px. Keep the full 14px diagnostic icon beside it. */
+.markdown-live-editor > .cm-scroller > .cm-gutters:has(.cm-gitChangeGutter) .cm-gutter-lint {
+  width: 14px;
+}
+.markdown-live-editor .cm-gutter-lint .cm-gutterElement {
+  padding-inline: 0;
+  text-align: center;
+}
 .cm-editor.markdown-live-editor .cm-content {
   font:
     16px / 1.6 -apple-system,

@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import {
   freezeMarkdownReveal,
+  setMarkdownFindOpen,
   showTableSource,
   liveMarkdownLanguage,
   markdownLiveDecorations,
@@ -51,7 +52,6 @@ describe("live Markdown markers", () => {
   it("hides markers outside the active construct and reveals both inline delimiters", () => {
     const state = editor();
     expect(ranges(state)).toEqual([
-      "# ",
       "**",
       "**",
       "_",
@@ -61,10 +61,10 @@ describe("live Markdown markers", () => {
       "+ ",
     ]);
     const bold = select(state, source.indexOf("bold") + 2);
-    expect(ranges(bold, "md-live-syntax")).toEqual(["**", "**"]);
-    expect(ranges(bold)).toEqual(["# ", "_", "_", "[", "](notes.md)", "+ "]);
+    expect(ranges(bold, "md-live-syntax")).toEqual(["# ", "**", "**"]);
+    expect(ranges(bold)).toEqual(["_", "_", "[", "](notes.md)", "+ "]);
     const boundary = select(bold, source.indexOf("**"));
-    expect(ranges(boundary, "md-live-syntax")).toEqual(["**", "**"]);
+    expect(ranges(boundary, "md-live-syntax")).toEqual(["# ", "**", "**"]);
   });
 
   it("keeps the displayed markers until the pointer is released", () => {
@@ -79,27 +79,34 @@ describe("live Markdown markers", () => {
     const released = clicked.update({
       effects: freezeMarkdownReveal.of(false),
     }).state;
-    expect(ranges(released, "md-live-syntax")).toEqual(["**", "**"]);
+    expect(ranges(released, "md-live-syntax")).toEqual(["# ", "**", "**"]);
   });
 
-  it("reveals all matching syntax while Find has focus and hides it on close", () => {
-    const state = EditorState.create({
-      doc: "**first** and **second** _third_",
-      extensions: [search(), liveMarkdownLanguage, markdownLiveDecorations],
-    });
-    const find = (search: string) =>
-      setSearchQuery.of(new SearchQuery({ search }));
-    const found = state.update({ effects: find("**") }).state;
-    expect(ranges(found)).toEqual(["_", "_"]);
-    expect(ranges(found.update({ effects: find("") }).state)).toEqual([
-      "**",
-      "**",
-      "**",
-      "**",
-      "_",
-      "_",
-    ]);
+  it("keeps all ATX prefixes visible away from the caret", () => {
+    const marks = ["# ", "## ", "### ", "#### ", "##### ", "###### "];
+    const doc = [...marks.map((mark) => `${mark}Title`), "", "After"].join(
+      "\n",
+    );
+    expect(ranges(select(editor(doc), doc.length), "md-live-syntax")).toEqual(
+      marks,
+    );
   });
+
+  it("reveals every marker until Find closes, independent of the query", () => {
+    const state = richEditor("**first** and _second_");
+    let open = state.update({ effects: setMarkdownFindOpen.of(true) }).state;
+    for (const search of ["", "missing", "**"]) {
+      open = open.update({
+        effects: setSearchQuery.of(new SearchQuery({ search })),
+      }).state;
+      expect(ranges(open)).toEqual([]);
+      expect(ranges(open, "md-live-syntax")).toEqual(["**", "**", "_", "_"]);
+    }
+    expect(
+      ranges(open.update({ effects: setMarkdownFindOpen.of(false) }).state),
+    ).toEqual(ranges(state));
+  });
+
   it("reveals every construct intersected by a backward selection", () => {
     const state = select(
       editor(),
@@ -107,6 +114,7 @@ describe("live Markdown markers", () => {
       source.indexOf("bold"),
     );
     expect(ranges(state, "md-live-syntax")).toEqual([
+      "# ",
       "**",
       "**",
       "_",
@@ -130,20 +138,20 @@ describe("live Markdown markers", () => {
     ]);
     expect(
       ranges(select(state, doc.indexOf("Text") + 2), "md-live-syntax"),
-    ).toEqual(["> "]);
+    ).toEqual(["# ", "> "]);
   });
 
   it("reveals Setext underlines and marker ranges with surrounding spaces", () => {
     const doc = "# Title ###\n\nSubtitle\n---\n\n***\n";
     const state = editor(doc);
-    expect(ranges(state)).toEqual(["# ", " ###", "---", "***"]);
-    expect(ranges(state, "md-live-syntax")).toEqual([]);
+    expect(ranges(state)).toEqual([" ###", "---", "***"]);
+    expect(ranges(state, "md-live-syntax")).toEqual(["# "]);
     expect(
       ranges(select(state, doc.indexOf("Title")), "md-live-syntax"),
     ).toEqual(["# ", " ###"]);
     expect(
       ranges(select(state, doc.indexOf("Subtitle")), "md-live-syntax"),
-    ).toEqual(["---"]);
+    ).toEqual(["# ", "---"]);
   });
 });
 
@@ -316,7 +324,7 @@ it("keeps the grid for cell and cross-block selections but reveals source for Fi
   expect(widgets(select(state, start, 0))).toHaveLength(1);
   expect(widgets(select(state, 0, doc.length))).toHaveLength(1);
   const query = state.update({
-    effects: setSearchQuery.of(new SearchQuery({ search: "Value" })),
+    effects: setMarkdownFindOpen.of(true),
   }).state;
   expect(widgets(query)).toHaveLength(0);
 });

@@ -15,7 +15,11 @@ import {
   selectionCoords as editorSelectionCoords,
 } from "../preview/markdown-live-table-editor";
 import { freezeMarkdownDuringPointer } from "../preview/markdown-live-interaction";
-import { markdownLive, redrawMarkdownChanges } from "../preview/markdown-live";
+import {
+  markdownLive,
+  redrawMarkdownChanges,
+  syncMarkdownFind,
+} from "../preview/markdown-live";
 import { MarkdownWidgetRenderer } from "../preview/markdown-live-widgets";
 import { getAssetUrl } from "@/lib/project-files";
 import { resolveMarkdownProjectFile } from "@/lib/markdown";
@@ -1345,6 +1349,8 @@ export function LatexEditor({
         requestDrawerCollapse();
       }
       setEditorInfoBar(panelsProjectKey, null);
+      // Capture the screen position before the bar moves, even with reduced motion.
+      if (view) syncMarkdownFind(view, true);
       setIsSearchOpen(true);
       setSearchState((prev) => {
         return {
@@ -1370,6 +1376,7 @@ export function LatexEditor({
   const closeSearch = useCallback(() => {
     pushFindHistory(searchStateRef.current.findText);
     pushReplaceHistory(searchStateRef.current.replaceText);
+    if (viewRef.current) syncMarkdownFind(viewRef.current, false);
     setIsSearchOpen(false);
     setSearchScopeRange(null);
     setSearchState((prev) => ({
@@ -5211,6 +5218,11 @@ export function LatexEditor({
     !isPdf &&
     !isFilePreview &&
     !isLargeFileNotLoaded;
+  // Also cover mode changes and panels that displace Find.
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (styled && view) syncMarkdownFind(view, showSearchBar);
+  }, [styled, showSearchBar, editorReadyRevision]);
   const showInfoBar =
     (canShowProblems && problemsPanelOpen) ||
     (canShowComments && commentsPanelOpen);

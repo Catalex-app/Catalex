@@ -160,7 +160,7 @@ class TableEditor {
     if (this.view.dom.ownerDocument.activeElement instanceof HTMLIFrameElement)
       this.dismiss();
   };
-  private dismiss() {
+  dismiss() {
     if ((!this.inner && !this.block) || this.composing) return;
     this.clearBlock();
     this.close(false);
