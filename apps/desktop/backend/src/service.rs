@@ -124,9 +124,6 @@ async fn dispatch(
             args.get("role").and_then(|role| role.as_str()),
         )),
         "list_claude_models" => result(claude::list_claude_models(window).await),
-        "read_claude_subscription_usage" => {
-            result(claude::read_claude_subscription_usage(window).await)
-        }
         "verify_claude_model" => {
             result(claude::verify_claude_model(window, argument(&args, "modelId")?).await)
         }
@@ -256,9 +253,12 @@ async fn dispatch(
         "cancel_pi_execution" | "dispose_pi_session" => {
             result(pi::cancel_pi_execution(window, argument(&args, "tabId")?).await)
         }
-        "read_antigravity_subscription_usage" => result(
-            antigravity::read_antigravity_subscription_usage(argument(&args, "binaryPath")?).await,
-        ),
+        "subscription_usage" => value(subscription_usage::request(
+            window,
+            argument(&args, "provider")?,
+            argument(&args, "maxAgeSeconds")?,
+            argument(&args, "binaryPath")?,
+        )),
         "check_antigravity_status" => result(
             antigravity::check_status(argument(&args, "binaryPath")?).await,
         ),
@@ -271,9 +271,6 @@ async fn dispatch(
         }
         "check_codex_status" => result(codex::check_codex_status().await),
         "list_codex_models" => result(codex::list_codex_models(window).await),
-        "read_codex_subscription_usage" => {
-            result(codex::read_codex_subscription_usage(window).await)
-        }
         "verify_codex_model" => {
             result(codex::verify_codex_model(argument(&args, "modelId")?).await)
         }

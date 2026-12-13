@@ -87,76 +87,117 @@ function initialize() {
   (
     window as unknown as { subscriptionUsageRequests: string[] }
   ).subscriptionUsageRequests = usageRequests;
-  internals.invoke = async (cmd, args) => {
-    if (
-      cmd === "read_claude_subscription_usage" ||
-      cmd === "read_codex_subscription_usage" ||
-      cmd === "read_antigravity_subscription_usage"
-    ) {
-      usageRequests.push(cmd);
-      const scenario = new URLSearchParams(location.search).get("usage");
-      await new Promise((resolve) =>
-        setTimeout(
-          resolve,
-          scenario === "slow" && cmd.includes("claude") ? 1800 : 150,
-        ),
-      );
-      if (scenario === "error") throw new Error("Usage request failed");
-      if (scenario === "unavailable") return {};
-      if (cmd.includes("antigravity")) {
-        return {
-          groups: [
-            {
-              name: "Gemini Models",
-              buckets: [
-                {
-                  name: "Weekly Limit Remaining",
-                  remaining_fraction: 0.375,
-                  reset_time: "2027-01-20T12:00:00Z",
-                },
-                {
-                  name: "5-Hour Limit Remaining",
-                  remaining_fraction: 0.74,
-                  reset_time: "2027-01-15T12:00:00Z",
-                },
-              ],
-            },
-            {
-              name: "Claude and GPT models",
-              buckets: [
-                {
-                  name: "Weekly Limit Remaining",
-                  remaining_fraction: 0.63,
-                  reset_time: "2027-01-20T12:00:00Z",
-                },
-                {
-                  name: "5-Hour Limit Remaining",
-                  remaining_fraction: 0,
-                  reset_time: "",
-                },
-              ],
-            },
-          ],
-        };
-      }
-      if (cmd.includes("codex"))
-        return {
-          rateLimits: {
-            primary: null,
-            secondary: {
-              usedPercent: 32,
-              windowDurationMins: 10080,
-              resetsAt: 1800000000,
-            },
-          },
-        };
+  function fixture(provider: string) {
+    if (provider === "antigravity") {
       return {
-        rate_limits_available: true,
-        rate_limits: {
-          five_hour: { utilization: 18, resets_at: "2027-01-15T12:00:00Z" },
-          seven_day: { utilization: 47, resets_at: "2027-01-20T12:00:00Z" },
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                name: "Weekly Limit Remaining",
+                remaining_fraction: 0.375,
+                reset_time: "2027-01-20T12:00:00Z",
+              },
+              {
+                name: "5-Hour Limit Remaining",
+                remaining_fraction: 0.74,
+                reset_time: "2027-01-15T12:00:00Z",
+              },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {
+                name: "Weekly Limit Remaining",
+                remaining_fraction: 0.63,
+                reset_time: "2027-01-20T12:00:00Z",
+              },
+              {
+                name: "5-Hour Limit Remaining",
+                remaining_fraction: 0,
+                reset_time: "",
+              },
+            ],
+          },
+        ],
+      };
+    }
+    if (provider === "codex")
+      return {
+        rateLimits: {
+          primary: null,
+          secondary: {
+            usedPercent: 32,
+            windowDurationMins: 10080,
+            resetsAt: 1800000000,
+          },
         },
       };
+    return {
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 18, resets_at: "2027-01-15T12:00:00Z" },
+        seven_day: { utilization: 47, resets_at: "2027-01-20T12:00:00Z" },
+      },
+    };
+  }
+  const cache = new Map<
+    string,
+    {
+      usage: unknown;
+      readAt: number | null;
+      refreshing: boolean;
+      revision: number;
+    }
+  >();
+  internals.invoke = async (cmd, args) => {
+    if (cmd === "subscription_usage") {
+      const provider = String(args?.provider);
+      const scenario = previewUrl.searchParams.get("usage");
+      const entry = cache.get(provider) ?? {
+        usage: null,
+        readAt: null,
+        refreshing: false,
+        revision: 0,
+      };
+      cache.set(provider, entry);
+      const stale = entry.readAt !== null && Date.now() - entry.readAt > 300000;
+      const snapshot = () => ({
+        provider,
+        binaryPath: args?.binaryPath,
+        stale,
+        ...entry,
+      });
+      if (
+        !entry.refreshing &&
+        (!entry.readAt || stale || args?.maxAgeSeconds === 0)
+      ) {
+        usageRequests.push(provider);
+        entry.refreshing = true;
+        entry.revision++;
+        setTimeout(
+          () => {
+            const error =
+              scenario === "error" ||
+              scenario === "unavailable" ||
+              (scenario === "stale" && !!entry.readAt);
+            if (!error) {
+              entry.usage = fixture(provider);
+              entry.readAt = Date.now() - (scenario === "stale" ? 301000 : 0);
+            }
+            entry.refreshing = false;
+            entry.revision++;
+            void invoke("plugin:event|emit", {
+              event: "subscription-usage-updated",
+              payload: { ...snapshot(), error },
+            });
+          },
+          (scenario === "slow" && provider === "claude") || stale ? 1800 : 150,
+        );
+      }
+      return snapshot();
     }
     if (cmd === "verify_claude_model" || cmd === "verify_codex_model") {
       const id = String(args?.modelId);

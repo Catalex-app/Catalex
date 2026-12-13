@@ -1,3 +1,4 @@
+import { requestSubscriptionUsage } from "@/stores/subscription-usage-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import {
@@ -483,6 +484,7 @@ export function useAgentEvents() {
         chatStore._finishCompaction(tabId, success);
         return;
       }
+      void requestSubscriptionUsage(provider);
       chatStore._finishRoundTiming(tabId);
       chatStore._setProviderStatus(tabId, provider, null);
       completingTabs.add(tabId);

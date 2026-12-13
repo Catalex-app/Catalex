@@ -45,10 +45,16 @@ test("queries on open and provider switch, with only reported bars @core", async
   await expect(usage.getByText("68% left")).toBeVisible();
   await expect(usage.getByText("5-hour", { exact: true })).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("codex-usage.png") });
-  expect(await requests(page)).toEqual([
-    "read_claude_subscription_usage",
-    "read_codex_subscription_usage",
-  ]);
+  const tabs = page.getByRole("group", { name: "Provider", exact: true });
+  for (const [provider, text] of [
+    ["Claude", "82% left"],
+    ["Codex", "68% left"],
+  ]) {
+    await tabs.getByRole("button", { name: provider, exact: true }).click();
+    expect(await usage.getByText(text).isVisible()).toBe(true);
+    expect(await usage.getByText("Loading usage...").count()).toBe(0);
+  }
+  expect(await requests(page)).toEqual(["claude", "codex"]);
   await page
     .getByRole("button", { name: "Show settings", exact: true })
     .click();
@@ -57,12 +63,9 @@ test("queries on open and provider switch, with only reported bars @core", async
     .getByRole("button", { name: /GPT-5.4/ })
     .first()
     .click();
-  await expect(usage.getByRole("progressbar")).toHaveCount(1);
-  expect(await requests(page)).toEqual([
-    "read_claude_subscription_usage",
-    "read_codex_subscription_usage",
-    "read_codex_subscription_usage",
-  ]);
+  expect(await usage.getByText("68% left").isVisible()).toBe(true);
+  expect(await usage.getByText("Loading usage...").count()).toBe(0);
+  expect(await requests(page)).toEqual(["claude", "codex"]);
 });
 
 test("refresh queries usage again and stays disabled while loading", async ({
@@ -78,10 +81,7 @@ test("refresh queries usage again and stays disabled while loading", async ({
   await refresh.click();
   await expect(refresh).toBeDisabled();
   await expect(refresh).toBeEnabled();
-  expect(await requests(page)).toEqual([
-    "read_claude_subscription_usage",
-    "read_claude_subscription_usage",
-  ]);
+  expect(await requests(page)).toEqual(["claude", "claude"]);
 });
 
 for (const scenario of ["unavailable", "error"]) {
@@ -107,77 +107,25 @@ for (const scenario of ["unavailable", "error"]) {
   });
 }
 
-test("usage refresh animates popup height and fades content, respecting reduced motion", async ({
+test("stale refresh keeps rows fixed through a failed read", async ({
   page,
-}) => {
-  await page.goto("/?debug=claude-models&usage=slow");
+}, testInfo) => {
+  await page.setViewportSize({ width: 720, height: 720 });
+  await page.goto("/?debug=claude-models&usage=stale");
   await page.getByRole("button", { name: /Opus 4.8/ }).click();
-  const refresh = page.getByRole("button", {
-    name: "Refresh subscription usage",
-  });
-  await expect(refresh).toBeEnabled();
+  const usage = page.locator("[data-subscription-usage]");
+  const row = usage.getByText("82% left");
+  await expect(row).toBeVisible();
   await expect(page.locator("[data-model-picker-outgoing]")).toHaveCount(0);
-  const [transition] = await Promise.all([
-    page.evaluate(
-      () =>
-        new Promise<{
-          fadingTargets: string[];
-          frames: Keyframe[][];
-        }>((resolve) => {
-          const observer = new MutationObserver(() => {
-            const content = document.querySelector<HTMLElement>(
-              "[data-model-picker-content]",
-            );
-            const popup = content?.parentElement;
-            if (!popup) return;
-            const animations = popup.getAnimations({ subtree: true });
-            if (!animations.length) return;
-            observer.disconnect();
-            resolve({
-              fadingTargets: animations
-                .filter((animation) =>
-                  (animation.effect as KeyframeEffect)
-                    .getKeyframes()
-                    .some((frame) => "opacity" in frame),
-                )
-                .map((animation) =>
-                  (
-                    (animation.effect as KeyframeEffect).target as HTMLElement
-                  ).hasAttribute("data-subscription-content")
-                    ? "usage"
-                    : "other",
-                ),
-              frames: animations.map((animation) =>
-                (animation.effect as KeyframeEffect).getKeyframes(),
-              ),
-            });
-          });
-          observer.observe(document.body, { childList: true, subtree: true });
-        }),
-    ),
-    refresh.click(),
-  ]);
-  expect(transition.fadingTargets).toEqual(["usage"]);
-  expect(
-    transition.frames.some((frames) =>
-      frames.some((frame) => "height" in frame),
-    ),
-  ).toBe(true);
-  expect(
-    transition.frames.some((frames) =>
-      frames.some((frame) => "opacity" in frame),
-    ),
-  ).toBe(true);
-  await expect(refresh).toBeEnabled();
-  await expect(page.locator("[data-model-picker-outgoing]")).toHaveCount(0);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await refresh.click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Loading usage..." }),
-  ).toBeVisible();
-  await expect(page.locator("[data-model-picker-outgoing]")).toHaveCount(0);
-  await expect(refresh).toBeEnabled();
-  await expect(page.locator("[data-model-picker-outgoing]")).toHaveCount(0);
+  const before = await row.boundingBox();
+  await usage.getByRole("button").click();
+  await expect(usage.getByText("Updating…")).toBeVisible();
+  await expect(usage.getByText("Loading usage...")).toHaveCount(0);
+  expect(await row.boundingBox()).toEqual(before);
+  await page.screenshot({ path: testInfo.outputPath("updating.png") });
+  await expect(usage.getByText("Updating…")).toHaveCount(0);
+  expect(await row.boundingBox()).toEqual(before);
+  expect(await requests(page)).toEqual(["claude", "claude"]);
 });
 
 test("late Claude response cannot overwrite the selected Codex usage", async ({
@@ -211,7 +159,7 @@ async function openAntigravity(page: Page, scenario = "ready") {
   return page.getByRole("group", { name: "Subscription usage", exact: true });
 }
 
-test("Antigravity shows both quota groups and refreshes on reopen @core", async ({
+test("Antigravity shows both quota groups and reuses numbers on reopen @core", async ({
   page,
 }, testInfo) => {
   const usage = await openAntigravity(page);
@@ -243,10 +191,8 @@ test("Antigravity shows both quota groups and refreshes on reopen @core", async 
   await usage.getByText("0%", { exact: true }).scrollIntoViewIfNeeded();
   await expect(usage.getByText("0%", { exact: true })).toBeInViewport();
   expect(
-    (await requests(page)).filter(
-      (cmd) => cmd === "read_antigravity_subscription_usage",
-    ),
-  ).toHaveLength(2);
+    (await requests(page)).filter((cmd) => cmd === "antigravity"),
+  ).toHaveLength(1);
 });
 
 test("Antigravity usage failure leaves model selection available", async ({

@@ -1,15 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { invoke } from "@/lib/desktop/core";
-import {
-  readSubscriptionUsage,
-  subscriptionWindows,
-} from "./subscription-usage";
+import { describe, expect, it } from "vitest";
+import { subscriptionWindows } from "./subscription-usage";
 
 describe("subscription usage", () => {
-  beforeEach(() => {
-    vi.mocked(invoke).mockReset();
-  });
-
   it("shows only the returned Codex windows, including secondary-only plans", () => {
     expect(
       subscriptionWindows("codex", {
@@ -93,8 +85,8 @@ describe("subscription usage", () => {
     ).toMatchObject({ remainingPercent: 0, resetsAt: null });
   });
 
-  it("keeps Antigravity labels, amounts, disabled and unknown buckets in order", async () => {
-    vi.mocked(invoke).mockResolvedValue({
+  it("keeps Antigravity labels, amounts, disabled and unknown buckets in order", () => {
+    const usage = {
       groups: [
         {
           name: "First",
@@ -111,10 +103,8 @@ describe("subscription usage", () => {
           ],
         },
       ],
-    });
-    expect(
-      await readSubscriptionUsage("antigravity", "/custom/agy"),
-    ).toMatchObject([
+    };
+    expect(subscriptionWindows("antigravity", usage)).toMatchObject([
       {
         group: "First",
         label: "Weekly",
@@ -129,35 +119,6 @@ describe("subscription usage", () => {
         remainingText: "Disabled",
       },
       { label: "New", remainingPercent: null, remainingText: "Unavailable" },
-    ]);
-    expect(invoke).toHaveBeenCalledWith("read_antigravity_subscription_usage", {
-      binaryPath: "/custom/agy",
-    });
-  });
-
-  it("shares only in-flight requests and queries again on the next open", async () => {
-    vi.mocked(invoke).mockResolvedValue({ rateLimits: {} });
-    await Promise.all([
-      readSubscriptionUsage("codex"),
-      readSubscriptionUsage("codex"),
-    ]);
-    expect(invoke).toHaveBeenCalledTimes(1);
-    await readSubscriptionUsage("codex");
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(invoke).toHaveBeenLastCalledWith("read_codex_subscription_usage");
-  });
-
-  it("does not cache failed requests or fall back to a model turn", async () => {
-    vi.mocked(invoke).mockRejectedValue(new Error("unsupported"));
-    await expect(readSubscriptionUsage("claude")).rejects.toThrow(
-      "unsupported",
-    );
-    await expect(readSubscriptionUsage("claude")).rejects.toThrow(
-      "unsupported",
-    );
-    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
-      "read_claude_subscription_usage",
-      "read_claude_subscription_usage",
     ]);
   });
 });

@@ -2042,7 +2042,32 @@ pub async fn read_codex_subscription_usage(window: WindowContext) -> Result<Valu
         .map_err(|error| format!("Could not resolve the current directory: {error}"))?;
     let project_path = project_path.to_string_lossy().to_string();
     let handle = ensure_codex_app_server(&window, &project_path, "__model-discovery", CodexPermission::default()).await?;
-    app_server_request(&handle, "account/rateLimits/read", json!({}), Duration::from_secs(30)).await
+    let usage = app_server_request(&handle, "account/rateLimits/read", json!({}), Duration::from_secs(30)).await?;
+    fn quota(bucket: &Value) -> Option<Value> {
+        let mut result = serde_json::Map::new();
+        for key in ["primary", "secondary"] {
+            let limit = &bucket[key];
+            if limit["usedPercent"].is_number() {
+                result.insert(key.into(), json!({
+                    "usedPercent": limit["usedPercent"],
+                    "windowDurationMins": limit["windowDurationMins"],
+                    "resetsAt": limit["resetsAt"]
+                }));
+            }
+        }
+        if result.is_empty() { return None; }
+        if let Some(name) = bucket["limitName"].as_str() {
+            result.insert("limitName".into(), json!(name));
+        }
+        Some(Value::Object(result))
+    }
+    let buckets: serde_json::Map<_, _> = usage["rateLimitsByLimitId"].as_object().into_iter().flatten()
+        .filter_map(|(id, bucket)| Some((id.clone(), quota(bucket)?))).collect();
+    if !buckets.is_empty() {
+        return Ok(json!({"rateLimitsByLimitId": buckets}));
+    }
+    quota(&usage["rateLimits"]).map(|limits| json!({"rateLimits": limits}))
+        .ok_or_else(|| "Codex subscription usage is unavailable.".to_string())
 }
 
 pub async fn list_codex_models(window: WindowContext) -> Result<Vec<CodexModelInfo>, String> {
@@ -2677,7 +2702,7 @@ mod tests {
             if response.get("error").is_some() {
                 assert!(result.unwrap_err().contains("Unavailable"));
             } else {
-                assert_eq!(result.unwrap(), payload);
+                assert_eq!(result.unwrap(), json!({"rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 123456}}}}));
             }
             assert!(handle.thread_id.lock().await.is_none());
             assert!(handle.active_turn_id.lock().await.is_none());

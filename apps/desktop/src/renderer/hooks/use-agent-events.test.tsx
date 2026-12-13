@@ -562,6 +562,19 @@ describe("useAgentEvents provider updates", () => {
       complete({ payload: { tab_id: "tab-default", success: true } });
       await settleAsyncWork();
     });
+    const usageChecks = vi
+      .mocked(invoke)
+      .mock.calls.filter(([name]) => name === "subscription_usage");
+    expect(usageChecks).toEqual(
+      provider === "pi"
+        ? []
+        : [
+            [
+              "subscription_usage",
+              { provider, maxAgeSeconds: 300, binaryPath: "" },
+            ],
+          ],
+    );
     expect(run).not.toHaveBeenCalled();
     expect(useAgentChatStore.getState().tabs[0].isSettling).toBe(true);
     await act(async () => {

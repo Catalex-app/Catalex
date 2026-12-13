@@ -9,6 +9,7 @@ export interface DesktopBridge {
   emit(event: string, payload?: unknown): Promise<void>;
   windowId: string;
   platform: string;
+  backgroundTest?: boolean;
   getPathForFile(file: File): string;
 }
 

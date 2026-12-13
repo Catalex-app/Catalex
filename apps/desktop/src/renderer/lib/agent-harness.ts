@@ -3,11 +3,15 @@ import { invoke } from "./desktop/core";
 
 /** App-facing lifecycle names; each backend owns its native protocol. */
 export const HARNESSES = {
-  codex: { label: "Codex", compact: true },
-  claude: { label: "Claude Code", compact: true },
-  pi: { label: "Pi", compact: true },
-  antigravity: { label: "Antigravity", compact: false },
-} as const satisfies Record<ChatProvider, { label: string; compact: boolean }>;
+  codex: { label: "Codex", compact: true, usage: true },
+  claude: { label: "Claude Code", compact: true, usage: true },
+  pi: { label: "Pi", compact: true, usage: false },
+  antigravity: { label: "Antigravity", compact: false, usage: true },
+} as const satisfies Record<
+  ChatProvider,
+  // usage: the provider reports subscription limits; the backend holds its reader.
+  { label: string; compact: boolean; usage: boolean }
+>;
 
 export const PROVIDER_ORDER = [
   ...(Object.keys(HARNESSES) as ChatProvider[]).filter(

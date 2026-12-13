@@ -1,3 +1,4 @@
+import { startSubscriptionUsage } from "@/stores/subscription-usage-store";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { PRODUCT_NAME } from "../branding";
 import { waitForCommentsOnClose } from "@/lib/comment-close-wait";
@@ -85,6 +86,7 @@ function WorkspaceWithAgent() {
 
 export function App({ onReady }: { onReady?: () => void }) {
   useProjectFileWatch();
+  useEffect(startSubscriptionUsage, []);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const projectRole = useDocumentStore((s) => s.projectRole);
   const runtimeRoot = useDocumentStore(agentProjectRoot);

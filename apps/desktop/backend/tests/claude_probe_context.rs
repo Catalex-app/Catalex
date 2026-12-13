@@ -43,7 +43,7 @@ esac
 if [ "$CATALEX_TEST_PROBE_FAIL" = 1 ]; then printf 'fixture failed\n' >&2; exit 9; fi
 case "$1" in
   --list-models) printf '[{"value":"fixture","displayName":"Fixture"}]\n';;
-  --subscription-usage) printf '{"five_hour":null}\n';;
+  --subscription-usage) printf '{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":25}}}\n';;
   --verify-model) printf '{"id":"fixture"}\n';;
 esac
 "#).unwrap();
@@ -96,13 +96,22 @@ esac
         .unwrap();
         input.flush().unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
+        let mut reply = None;
+        let mut updated = command != "subscription_usage";
         loop {
             let message = self
                 .output
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap();
             if message["id"] == id {
-                return message;
+                reply = Some(message);
+            } else if message["event"] == "subscription-usage-updated" {
+                assert_eq!(message["payload"]["error"], false);
+                assert!(message.get("windowId").is_none() && message.get("storageContext").is_none());
+                updated = true;
+            }
+            if updated {
+                if let Some(reply) = reply { return reply; }
             }
         }
     }
@@ -168,7 +177,7 @@ fn background_checks_keep_account_configuration_and_remove_temporary_folders() {
     service.assert_isolated();
     for (id, command, args) in [
         (2, "list_claude_models", json!({})),
-        (3, "read_claude_subscription_usage", json!({})),
+        (3, "subscription_usage", json!({"provider":"claude","maxAgeSeconds":300})),
         (4, "verify_claude_model", json!({"modelId": "fixture"})),
     ] {
         let reply = service.request(id, command, args);

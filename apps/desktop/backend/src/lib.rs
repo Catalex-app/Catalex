@@ -24,6 +24,7 @@ mod reviewer_pdf;
 mod reviewer_project;
 mod reviewer_workflow;
 mod service;
+mod subscription_usage;
 mod shared_sessions;
 mod slash_commands;
 mod synctex_boxes;

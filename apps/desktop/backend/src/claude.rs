@@ -1181,10 +1181,20 @@ pub async fn read_claude_subscription_usage(_window: WindowContext) -> Result<se
                     }
                     let usage: serde_json::Value = serde_json::from_slice(&stdout)
                         .map_err(|error| format!("Invalid Claude subscription usage: {error}"))?;
-                    if !usage.is_object() {
-                        return Err("Claude returned invalid subscription usage.".to_string());
+                    let mut limits = serde_json::Map::new();
+                    if usage["rate_limits_available"] == true {
+                        for (id, limit) in usage["rate_limits"].as_object().into_iter().flatten() {
+                            if limit["utilization"].is_number() {
+                                limits.insert(id.clone(), serde_json::json!({
+                                    "utilization": limit["utilization"], "resets_at": limit["resets_at"]
+                                }));
+                            }
+                        }
                     }
-                    return Ok(usage);
+                    if limits.is_empty() {
+                        return Err("Claude subscription usage is unavailable.".to_string());
+                    }
+                    return Ok(serde_json::json!({"rate_limits_available": true, "rate_limits": limits}));
                 }
             }
         }

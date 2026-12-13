@@ -18,6 +18,7 @@ ipcRenderer.on(
 contextBridge.exposeInMainWorld(APP_NAMESPACE, {
   windowId,
   platform: process.platform,
+  backgroundTest: process.env.CATALEX_TEST_BACKGROUND_WINDOWS === "1",
   invoke: (command: string, args?: unknown) =>
     ipcRenderer.invoke("desktop:invoke", command, args ?? {}),
   listen: (event: string, callback: (payload: unknown) => void) => {

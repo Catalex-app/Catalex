@@ -312,7 +312,7 @@ pub async fn read_antigravity_subscription_usage(binary_path: String) -> Result<
     let executable = binary(&binary_path).map_err(|_| UNAVAILABLE)?;
     let directory = tempfile::tempdir().map_err(|_| UNAVAILABLE)?;
     let output = tokio::time::timeout(
-        Duration::from_secs(8),
+        crate::subscription_usage::ANTIGRAVITY_TIMEOUT,
         Command::new(executable)
             .args(["usage", "--json"])
             .current_dir(directory.path())
@@ -328,7 +328,7 @@ pub async fn read_antigravity_subscription_usage(binary_path: String) -> Result<
     if !output.status.success() {
         return Err(UNAVAILABLE);
     }
-    parse_usage(&output.stdout).ok_or(UNAVAILABLE)
+    parse_usage(&output.stdout).filter(|usage| usage.groups.iter().any(|group| !group.buckets.is_empty())).ok_or(UNAVAILABLE)
 }
 
 pub async fn check_status(binary_path: String) -> Result<Value, String> {

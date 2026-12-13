@@ -51,9 +51,9 @@ import { ModelPickerTransition } from "./model-picker-transition";
 import { ModelDescription } from "./model-description";
 import { Progress } from "@/components/ui/progress";
 import {
-  readSubscriptionUsage,
-  type SubscriptionWindow,
-} from "@/lib/subscription-usage";
+  useSubscriptionUsage,
+  requestSubscriptionUsage,
+} from "@/stores/subscription-usage-store";
 import { ARTISAN_MODE_REQUEST_EVENT } from "@/lib/workspace-events";
 import {
   AGENT_CLI_PERMISSION_OPTION,
@@ -904,29 +904,13 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         </button>
       </Hint>
     ) : null;
-  const [usageRefresh, setUsageRefresh] = useState(0);
-  const [subscriptionUsage, setSubscriptionUsage] = useState<{
-    provider: ChatProvider;
-    windows: SubscriptionWindow[] | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!modelPickerOpen) return;
-    let cancelled = false;
-    setSubscriptionUsage(null);
-    void readSubscriptionUsage(selectedProvider, antigravityBinaryPath).then(
-      (windows) => {
-        if (!cancelled)
-          setSubscriptionUsage({ provider: selectedProvider, windows });
-      },
-      () => {
-        if (!cancelled)
-          setSubscriptionUsage({ provider: selectedProvider, windows: null });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [modelPickerOpen, selectedProvider, usageRefresh, antigravityBinaryPath]);
+  const subscriptionUsage = useSubscriptionUsage(
+    selectedProvider,
+    modelPickerOpen,
+  );
+  const loadingUsage =
+    !subscriptionUsage ||
+    (subscriptionUsage.refreshing && !subscriptionUsage.windows.length);
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const permissionPickerRef = useRef<HTMLDivElement>(null);
@@ -2748,9 +2732,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
 
             {multipleProvidersEnabled && <PopupSeparator />}
             <ModelPickerTransition
-              provider={`${selectedProvider}:${subscriptionUsage?.provider === selectedProvider ? "ready" : "loading"}`}
+              provider={`${selectedProvider}:${loadingUsage ? "loading" : "ready"}`}
             >
-              {selectedProvider !== "pi" && (
+              {HARNESSES[selectedProvider].usage && (
                 <>
                   <div
                     role="group"
@@ -2772,19 +2756,27 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                         type="button"
                         aria-label="Refresh subscription usage"
                         disabled={
-                          subscriptionUsage?.provider !== selectedProvider
+                          !subscriptionUsage || subscriptionUsage.refreshing
                         }
-                        onClick={() => {
-                          setSubscriptionUsage(null);
-                          setUsageRefresh((value) => value + 1);
-                        }}
-                        className="hover:text-foreground disabled:opacity-50"
+                        onClick={() =>
+                          void requestSubscriptionUsage(selectedProvider, true)
+                        }
+                        className="relative hover:text-foreground disabled:opacity-50"
                       >
+                        {subscriptionUsage?.refreshing &&
+                          subscriptionUsage.stale && (
+                            <span
+                              role="status"
+                              className="absolute right-full mr-2 whitespace-nowrap"
+                            >
+                              Updating…
+                            </span>
+                          )}
                         Refresh
                       </button>
                     </div>
                     <div data-subscription-content="" className="space-y-2">
-                      {subscriptionUsage?.provider !== selectedProvider ? (
+                      {loadingUsage ? (
                         <div role="status" className="text-muted-foreground">
                           Loading usage...
                         </div>

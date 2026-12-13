@@ -1,4 +1,3 @@
-import { invoke } from "@/lib/desktop/core";
 import type { ChatProvider } from "@/stores/settings-store";
 
 export interface SubscriptionWindow {
@@ -128,26 +127,4 @@ export function subscriptionWindows(
     }
   }
   return windows;
-}
-
-const pending = new Map<string, Promise<SubscriptionWindow[]>>();
-
-export function readSubscriptionUsage(
-  provider: ChatProvider,
-  binaryPath = "",
-): Promise<SubscriptionWindow[]> {
-  if (provider === "pi") return Promise.resolve([]);
-  const key = provider === "antigravity" ? `agy:${binaryPath}` : provider;
-  const existing = pending.get(key);
-  if (existing) return existing;
-  const command = `read_${provider}_subscription_usage`;
-  const request = (
-    provider === "antigravity"
-      ? invoke<unknown>(command, { binaryPath })
-      : invoke<unknown>(command)
-  )
-    .then((value) => subscriptionWindows(provider, value))
-    .finally(() => pending.delete(key));
-  pending.set(key, request);
-  return request;
 }

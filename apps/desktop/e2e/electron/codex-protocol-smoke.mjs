@@ -62,12 +62,26 @@ try {
     window.catalex.invoke("check_codex_status"),
   );
   assert.equal(status.result?.binary_path, executable);
-  const subscription = await page.evaluate(() =>
-    window.catalex.invoke("read_codex_subscription_usage"),
-  );
-  assert.deepEqual(subscription.result, {
+  const subscription = await page.evaluate(async () => {
+    const updated = new Promise((resolve) => {
+      const off = window.catalex.listen(
+        "subscription-usage-updated",
+        (payload) => {
+          if (payload.provider === "codex") {
+            off();
+            resolve(payload.usage);
+          }
+        },
+      );
+    });
+    const { result } = await window.catalex.invoke("subscription_usage", {
+      provider: "codex",
+      maxAgeSeconds: 300,
+    });
+    return result.refreshing ? updated : result.usage;
+  });
+  assert.deepEqual(subscription, {
     rateLimits: {
-      primary: null,
       secondary: {
         usedPercent: 32,
         windowDurationMins: 10080,
