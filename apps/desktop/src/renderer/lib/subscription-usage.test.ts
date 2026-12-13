@@ -26,7 +26,8 @@ describe("subscription usage", () => {
       {
         id: "codex:secondary",
         label: "7-day",
-        usedPercent: 24,
+        remainingPercent: 76,
+        remainingText: "76% left",
         resetsAt: new Date(1800000000000).toISOString(),
       },
     ]);
@@ -59,7 +60,13 @@ describe("subscription usage", () => {
         },
       }),
     ).toEqual([
-      { id: "five_hour", label: "5-hour", usedPercent: 0, resetsAt: null },
+      {
+        id: "five_hour",
+        label: "5-hour",
+        remainingPercent: 100,
+        remainingText: "100% left",
+        resetsAt: null,
+      },
     ]);
     expect(
       subscriptionWindows("claude", {
@@ -83,7 +90,49 @@ describe("subscription usage", () => {
       subscriptionWindows("codex", {
         rateLimits: { primary: { usedPercent: 110, resetsAt: "invalid" } },
       })[0],
-    ).toMatchObject({ usedPercent: 100, resetsAt: null });
+    ).toMatchObject({ remainingPercent: 0, resetsAt: null });
+  });
+
+  it("keeps Antigravity labels, amounts, disabled and unknown buckets in order", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      groups: [
+        {
+          name: "First",
+          buckets: [
+            { name: "Weekly", remaining_fraction: 0.375, reset_time: "" },
+            { name: "Credits", remaining_amount: 0 },
+          ],
+        },
+        {
+          name: "Second",
+          buckets: [
+            { name: "Weekly", disabled: true },
+            { name: "New", extra: true },
+          ],
+        },
+      ],
+    });
+    expect(
+      await readSubscriptionUsage("antigravity", "/custom/agy"),
+    ).toMatchObject([
+      {
+        group: "First",
+        label: "Weekly",
+        remainingPercent: 37.5,
+        resetsAt: null,
+      },
+      { label: "Credits", remainingPercent: null, remainingText: "0" },
+      {
+        group: "Second",
+        label: "Weekly",
+        remainingPercent: null,
+        remainingText: "Disabled",
+      },
+      { label: "New", remainingPercent: null, remainingText: "Unavailable" },
+    ]);
+    expect(invoke).toHaveBeenCalledWith("read_antigravity_subscription_usage", {
+      binaryPath: "/custom/agy",
+    });
   });
 
   it("shares only in-flight requests and queries again on the next open", async () => {

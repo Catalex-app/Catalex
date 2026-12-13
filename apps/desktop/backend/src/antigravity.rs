@@ -269,6 +269,68 @@ fn response(row: &Value, method: &str) -> Result<Value, String> {
     ))
 }
 
+// Only quota fields cross IPC. Ignore the free-form response and account metadata.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Usage {
+    groups: Vec<UsageGroup>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct UsageGroup {
+    name: String,
+    buckets: Vec<UsageBucket>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct UsageBucket {
+    name: String,
+    remaining_fraction: Option<f64>,
+    remaining_amount: Option<serde_json::Number>,
+    reset_time: Option<String>,
+    disabled: Option<bool>,
+}
+
+fn parse_usage(stdout: &[u8]) -> Option<Usage> {
+    #[derive(serde::Deserialize)]
+    struct Response {
+        status: String,
+        command: UsageCommand,
+    }
+    #[derive(serde::Deserialize)]
+    struct UsageCommand {
+        name: String,
+        data: Usage,
+    }
+
+    let response: Response = serde_json::from_slice(stdout).ok()?;
+    (response.status == "SUCCESS" && response.command.name == "usage")
+        .then_some(response.command.data)
+}
+
+pub async fn read_antigravity_subscription_usage(binary_path: String) -> Result<Usage, &'static str> {
+    const UNAVAILABLE: &str = "Usage unavailable";
+    let executable = binary(&binary_path).map_err(|_| UNAVAILABLE)?;
+    let directory = tempfile::tempdir().map_err(|_| UNAVAILABLE)?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(8),
+        Command::new(executable)
+            .args(["usage", "--json"])
+            .current_dir(directory.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| UNAVAILABLE)?
+    .map_err(|_| UNAVAILABLE)?;
+    if !output.status.success() {
+        return Err(UNAVAILABLE);
+    }
+    parse_usage(&output.stdout).ok_or(UNAVAILABLE)
+}
+
 pub async fn check_status(binary_path: String) -> Result<Value, String> {
     let Ok(binary) = binary(&binary_path) else { return Ok(json!({"installed":false})); };
     let directory = tempfile::tempdir().map_err(|_| "Could not prepare Antigravity setup.")?;
@@ -733,6 +795,44 @@ mod tests {
     use super::*;
     use crate::agent_prompt::author_prompt as system_prompt;
     use std::os::unix::fs::PermissionsExt;
+
+    const USAGE: &str = r#"{"status":"SUCCESS","response":"ignored","command":{"name":"usage",
+        "data":{"extra":true,"groups":[
+            {"name":"First","buckets":[{"name":"Weekly","remaining_fraction":0.375,
+                "reset_time":"","unknown":true}]},
+            {"name":"Second","buckets":[{"name":"Credits","remaining_amount":42},
+                {"name":"Other","disabled":true}]}
+        ]}}}"#;
+
+    #[test]
+    fn usage_preserves_reported_buckets_only() {
+        let usage = parse_usage(USAGE.as_bytes()).unwrap();
+        let first = &usage.groups[0].buckets[0];
+        assert_eq!(first.remaining_fraction, Some(0.375));
+        assert_eq!(first.reset_time.as_deref(), Some(""));
+        let second = &usage.groups[1].buckets;
+        assert_eq!(second[0].remaining_amount, Some(42.into()));
+        assert_eq!(second[1].disabled, Some(true));
+        assert!(!serde_json::to_string(&usage).unwrap().contains("unknown"));
+    }
+
+    #[test]
+    fn usage_rejects_malformed_or_unsuccessful_responses() {
+        assert!(parse_usage(b"invalid").is_none());
+        assert!(parse_usage(USAGE.replace("SUCCESS", "ERROR").as_bytes()).is_none());
+        assert!(parse_usage(USAGE.replace("usage", "models").as_bytes()).is_none());
+    }
+
+    #[tokio::test]
+    async fn usage_rejects_nonzero_exit_even_with_valid_stdout() {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = directory.path().join("custom agy");
+        fs::write(&fake, format!("#!/bin/sh\necho '{USAGE}'\nexit 1\n")).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(read_antigravity_subscription_usage(fake.to_string_lossy().into())
+            .await
+            .is_err());
+    }
 
     #[tokio::test]
     async fn fake_acp_continues_after_mode_rejection_and_resumes_with_cli_permissions() {

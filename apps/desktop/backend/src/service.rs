@@ -256,6 +256,9 @@ async fn dispatch(
         "cancel_pi_execution" | "dispose_pi_session" => {
             result(pi::cancel_pi_execution(window, argument(&args, "tabId")?).await)
         }
+        "read_antigravity_subscription_usage" => result(
+            antigravity::read_antigravity_subscription_usage(argument(&args, "binaryPath")?).await,
+        ),
         "check_antigravity_status" => result(
             antigravity::check_status(argument(&args, "binaryPath")?).await,
         ),

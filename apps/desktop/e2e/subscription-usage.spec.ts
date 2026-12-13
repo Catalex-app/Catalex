@@ -199,3 +199,63 @@ test("late Claude response cannot overwrite the selected Codex usage", async ({
   await expect(usage.getByText("68% left")).toBeVisible();
   expect(await requests(page)).toHaveLength(2);
 });
+
+async function openAntigravity(page: Page, scenario = "ready") {
+  await page.setViewportSize({ width: 720, height: 720 });
+  await page.goto(`/?debug=claude-models&agyUsage=1&usage=${scenario}`);
+  await page.getByRole("button", { name: /Opus 4.8/ }).click();
+  await page
+    .getByRole("group", { name: "Provider", exact: true })
+    .getByRole("button", { name: "Antigravity", exact: true })
+    .click();
+  return page.getByRole("group", { name: "Subscription usage", exact: true });
+}
+
+test("Antigravity shows both quota groups and refreshes on reopen @core", async ({
+  page,
+}, testInfo) => {
+  const usage = await openAntigravity(page);
+  await expect(usage.getByRole("progressbar")).toHaveCount(4);
+  await expect(usage.getByText("Gemini Models")).toBeVisible();
+  await expect(usage.getByText("Claude and GPT models")).toBeVisible();
+  await expect(usage.getByText("Weekly Limit Remaining")).toHaveCount(2);
+  await expect(usage.getByText("37.5%")).toBeVisible();
+  await expect(usage.getByText("0%", { exact: true })).toBeInViewport();
+  await expect(usage.getByText(/^Resets/)).toHaveCount(3);
+  await expect(
+    page.getByRole("button", { name: "Gemini Fixture", exact: true }),
+  ).toBeInViewport();
+  await page.screenshot({
+    path: testInfo.outputPath("antigravity-usage.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(usage).toHaveCount(0);
+  await page
+    .getByRole("button", { name: /Gemini Fixture/ })
+    .first()
+    .click();
+  await expect(usage.getByRole("progressbar")).toHaveCount(4);
+  await page.setViewportSize({ width: 720, height: 540 });
+  await expect(
+    page.getByRole("button", { name: "Gemini Fixture", exact: true }),
+  ).toBeInViewport({ ratio: 1 });
+  await usage.getByText("0%", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(usage.getByText("0%", { exact: true })).toBeInViewport();
+  expect(
+    (await requests(page)).filter(
+      (cmd) => cmd === "read_antigravity_subscription_usage",
+    ),
+  ).toHaveLength(2);
+});
+
+test("Antigravity usage failure leaves model selection available", async ({
+  page,
+}) => {
+  const usage = await openAntigravity(page, "error");
+  await expect(usage.getByText("Usage unavailable")).toBeVisible();
+  await expect(usage.getByRole("progressbar")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Gemini Fixture", exact: true })
+    .click();
+});

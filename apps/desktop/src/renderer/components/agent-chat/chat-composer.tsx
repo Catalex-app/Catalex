@@ -913,11 +913,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     if (!modelPickerOpen) return;
     let cancelled = false;
     setSubscriptionUsage(null);
-    void (
-      selectedProvider === "pi" || selectedProvider === "antigravity"
-        ? Promise.resolve(null)
-        : readSubscriptionUsage(selectedProvider)
-    ).then(
+    void readSubscriptionUsage(selectedProvider, antigravityBinaryPath).then(
       (windows) => {
         if (!cancelled)
           setSubscriptionUsage({ provider: selectedProvider, windows });
@@ -930,7 +926,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [modelPickerOpen, selectedProvider, usageRefresh]);
+  }, [modelPickerOpen, selectedProvider, usageRefresh, antigravityBinaryPath]);
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const permissionPickerRef = useRef<HTMLDivElement>(null);
@@ -2754,13 +2750,21 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
             <ModelPickerTransition
               provider={`${selectedProvider}:${subscriptionUsage?.provider === selectedProvider ? "ready" : "loading"}`}
             >
-              {selectedProvider !== "pi" && !isAntigravity && (
+              {selectedProvider !== "pi" && (
                 <>
                   <div
                     role="group"
                     aria-label="Subscription usage"
                     data-subscription-usage=""
                     className="app-scrollbar max-h-40 shrink-0 space-y-2 overflow-y-auto px-2 py-1.5 text-xs"
+                    style={
+                      isAntigravity
+                        ? {
+                            // Reserve space for the provider, model list and effort controls.
+                            maxHeight: `clamp(4rem, 100vh - ${pickerPos.bottom}px - 18rem, 20rem)`,
+                          }
+                        : undefined
+                    }
                   >
                     <div className="flex items-center justify-between font-medium text-muted-foreground">
                       <span>Subscription usage</span>
@@ -2787,17 +2791,22 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                       ) : subscriptionUsage.windows?.length ? (
                         subscriptionUsage.windows.map((window) => (
                           <div key={window.id} className="space-y-1">
+                            {window.group && (
+                              <div className="font-medium">{window.group}</div>
+                            )}
                             <div className="flex items-center justify-between gap-2">
                               <span>{window.label}</span>
                               <span className="text-muted-foreground tabular-nums">
-                                {Math.round(100 - window.usedPercent)}% left
+                                {window.remainingText}
                               </span>
                             </div>
-                            <Progress
-                              aria-label={`${window.label} subscription remaining`}
-                              value={100 - window.usedPercent}
-                              className="h-1.5"
-                            />
+                            {window.remainingPercent !== null && (
+                              <Progress
+                                aria-label={`${window.label} subscription remaining`}
+                                value={window.remainingPercent}
+                                className="h-1.5"
+                              />
+                            )}
                             {window.resetsAt && (
                               <div className="text-[10px] text-muted-foreground">
                                 Resets{" "}

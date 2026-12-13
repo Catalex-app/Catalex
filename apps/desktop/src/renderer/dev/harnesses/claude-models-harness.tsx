@@ -74,6 +74,15 @@ function initialize() {
     invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
   };
   const invoke = internals.invoke;
+  if (previewUrl.searchParams.has("agyUsage")) {
+    useSettingsStore.setState({
+      enabledProviders: {
+        ...useSettingsStore.getState().enabledProviders,
+        antigravity: true,
+      },
+      antigravityModel: "gemini-fixture",
+    });
+  }
   const usageRequests: string[] = [];
   (
     window as unknown as { subscriptionUsageRequests: string[] }
@@ -81,7 +90,8 @@ function initialize() {
   internals.invoke = async (cmd, args) => {
     if (
       cmd === "read_claude_subscription_usage" ||
-      cmd === "read_codex_subscription_usage"
+      cmd === "read_codex_subscription_usage" ||
+      cmd === "read_antigravity_subscription_usage"
     ) {
       usageRequests.push(cmd);
       const scenario = new URLSearchParams(location.search).get("usage");
@@ -93,6 +103,42 @@ function initialize() {
       );
       if (scenario === "error") throw new Error("Usage request failed");
       if (scenario === "unavailable") return {};
+      if (cmd.includes("antigravity")) {
+        return {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                {
+                  name: "Weekly Limit Remaining",
+                  remaining_fraction: 0.375,
+                  reset_time: "2027-01-20T12:00:00Z",
+                },
+                {
+                  name: "5-Hour Limit Remaining",
+                  remaining_fraction: 0.74,
+                  reset_time: "2027-01-15T12:00:00Z",
+                },
+              ],
+            },
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                {
+                  name: "Weekly Limit Remaining",
+                  remaining_fraction: 0.63,
+                  reset_time: "2027-01-20T12:00:00Z",
+                },
+                {
+                  name: "5-Hour Limit Remaining",
+                  remaining_fraction: 0,
+                  reset_time: "",
+                },
+              ],
+            },
+          ],
+        };
+      }
       if (cmd.includes("codex"))
         return {
           rateLimits: {
@@ -178,6 +224,14 @@ function initialize() {
           reasoning: false,
         },
       ];
+    if (
+      cmd === "check_antigravity_status" &&
+      previewUrl.searchParams.has("agyUsage")
+    )
+      return {
+        installed: true,
+        models: [{ value: "gemini-fixture", label: "Gemini Fixture" }],
+      };
     if (cmd === "check_claude_status")
       return { installed: true, authenticated: true, version: "harness" };
     if (cmd === "check_codex_status")

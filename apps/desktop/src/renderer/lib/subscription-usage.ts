@@ -4,7 +4,9 @@ import type { ChatProvider } from "@/stores/settings-store";
 export interface SubscriptionWindow {
   id: string;
   label: string;
-  usedPercent: number;
+  group?: string;
+  remainingPercent: number | null;
+  remainingText: string;
   resetsAt: string | null;
 }
 
@@ -40,14 +42,51 @@ export function subscriptionWindows(
   const windows: SubscriptionWindow[] = [];
   const add = (id: string, label: string, used: unknown, reset: unknown) => {
     if (typeof used !== "number" || !Number.isFinite(used)) return;
+    const remainingPercent = 100 - Math.min(100, Math.max(0, used));
     windows.push({
       id,
       label,
-      usedPercent: Math.min(100, Math.max(0, used)),
+      remainingPercent,
+      remainingText: `${Math.round(remainingPercent)}% left`,
       resetsAt: resetDate(reset),
     });
   };
-  if (provider === "codex") {
+  if (provider === "antigravity") {
+    if (!Array.isArray(response.groups)) return [];
+    for (const [index, entry] of response.groups.entries()) {
+      const group = record(entry);
+      if (typeof group.name !== "string" || !Array.isArray(group.buckets))
+        return [];
+      for (const [position, item] of group.buckets.entries()) {
+        const bucket = record(item);
+        if (typeof bucket.name !== "string") return [];
+        const fraction = bucket.remaining_fraction;
+        const amount = bucket.remaining_amount;
+        const remainingPercent =
+          typeof fraction === "number" && fraction >= 0 && fraction <= 1
+            ? fraction * 100
+            : null;
+        const values = [];
+        if (bucket.disabled === true) values.push("Disabled");
+        if (remainingPercent !== null)
+          values.push(
+            `${remainingPercent.toLocaleString(undefined, {
+              maximumFractionDigits: 10,
+            })}%`,
+          );
+        if (typeof amount === "number" && Number.isFinite(amount))
+          values.push(String(amount));
+        windows.push({
+          id: `${index}:${position}`,
+          group: position === 0 ? group.name : undefined,
+          label: bucket.name,
+          remainingPercent,
+          remainingText: values.join(" · ") || "Unavailable",
+          resetsAt: resetDate(bucket.reset_time),
+        });
+      }
+    }
+  } else if (provider === "codex") {
     const buckets = Object.entries(record(response.rateLimitsByLimitId));
     if (!buckets.length) buckets.push(["codex", response.rateLimits]);
     for (const [id, value] of buckets) {
@@ -91,17 +130,24 @@ export function subscriptionWindows(
   return windows;
 }
 
-const pending = new Map<ChatProvider, Promise<SubscriptionWindow[]>>();
+const pending = new Map<string, Promise<SubscriptionWindow[]>>();
 
 export function readSubscriptionUsage(
   provider: ChatProvider,
+  binaryPath = "",
 ): Promise<SubscriptionWindow[]> {
   if (provider === "pi") return Promise.resolve([]);
-  const existing = pending.get(provider);
+  const key = provider === "antigravity" ? `agy:${binaryPath}` : provider;
+  const existing = pending.get(key);
   if (existing) return existing;
-  const request = invoke<unknown>(`read_${provider}_subscription_usage`)
+  const command = `read_${provider}_subscription_usage`;
+  const request = (
+    provider === "antigravity"
+      ? invoke<unknown>(command, { binaryPath })
+      : invoke<unknown>(command)
+  )
     .then((value) => subscriptionWindows(provider, value))
-    .finally(() => pending.delete(provider));
-  pending.set(provider, request);
+    .finally(() => pending.delete(key));
+  pending.set(key, request);
   return request;
 }
