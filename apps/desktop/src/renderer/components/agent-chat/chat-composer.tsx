@@ -2801,8 +2801,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                                   type="button"
                                   aria-expanded={open}
                                   onClick={() => setUsageGroupOpen(key, !open)}
-                                  className="flex w-full items-center gap-1 font-medium hover:text-foreground"
+                                  className="flex w-full items-center justify-between gap-2 font-medium hover:text-foreground"
                                 >
+                                  {group.name}
                                   <ChevronDownIcon
                                     className={cn(
                                       "size-3 shrink-0",
@@ -2810,7 +2811,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                                     )}
                                     aria-hidden="true"
                                   />
-                                  {group.name}
                                 </button>
                               )}
                               {open && (
