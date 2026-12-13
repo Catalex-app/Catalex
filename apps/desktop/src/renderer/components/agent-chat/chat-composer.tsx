@@ -904,6 +904,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         </button>
       </Hint>
     ) : null;
+  const usageGroupOpen = useSettingsStore((s) => s.usageGroupOpen);
+  const setUsageGroupOpen = useSettingsStore((s) => s.setUsageGroupOpen);
   const subscriptionUsage = useSubscriptionUsage(
     selectedProvider,
     modelPickerOpen,
@@ -2781,40 +2783,70 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                           Loading usage...
                         </div>
                       ) : subscriptionUsage.windows?.length ? (
-                        subscriptionUsage.windows.map((window) => (
-                          <div key={window.id} className="space-y-1">
-                            {window.group && (
-                              <div className="font-medium">{window.group}</div>
-                            )}
-                            <div className="flex items-center justify-between gap-2">
-                              <span>{window.label}</span>
-                              <span className="text-muted-foreground tabular-nums">
-                                {window.remainingText}
-                              </span>
+                        subscriptionUsage.windows.map((window, index, all) => {
+                          const { group } = window;
+                          const key = `${selectedProvider}:${group?.name}`;
+                          // Only the first reported group starts unfolded.
+                          const open =
+                            !group ||
+                            (usageGroupOpen[key] ?? group.index === 0);
+                          const heading =
+                            group &&
+                            all[index - 1]?.group?.index !== group.index;
+                          if (!open && !heading) return null;
+                          return (
+                            <div key={window.id} className="space-y-1">
+                              {heading && (
+                                <button
+                                  type="button"
+                                  aria-expanded={open}
+                                  onClick={() => setUsageGroupOpen(key, !open)}
+                                  className="flex w-full items-center gap-1 font-medium hover:text-foreground"
+                                >
+                                  <ChevronDownIcon
+                                    className={cn(
+                                      "size-3 shrink-0",
+                                      !open && "-rotate-90",
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                  {group.name}
+                                </button>
+                              )}
+                              {open && (
+                                <>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span>{window.label}</span>
+                                    <span className="text-muted-foreground tabular-nums">
+                                      {window.remainingText}
+                                    </span>
+                                  </div>
+                                  {window.remainingPercent !== null && (
+                                    <Progress
+                                      aria-label={`${window.label} subscription remaining`}
+                                      value={window.remainingPercent}
+                                      className="h-1.5"
+                                    />
+                                  )}
+                                  {window.resetsAt && (
+                                    <div className="text-[10px] text-muted-foreground">
+                                      Resets{" "}
+                                      {new Date(window.resetsAt).toLocaleString(
+                                        undefined,
+                                        {
+                                          month: "short",
+                                          day: "numeric",
+                                          hour: "numeric",
+                                          minute: "2-digit",
+                                        },
+                                      )}
+                                    </div>
+                                  )}
+                                </>
+                              )}
                             </div>
-                            {window.remainingPercent !== null && (
-                              <Progress
-                                aria-label={`${window.label} subscription remaining`}
-                                value={window.remainingPercent}
-                                className="h-1.5"
-                              />
-                            )}
-                            {window.resetsAt && (
-                              <div className="text-[10px] text-muted-foreground">
-                                Resets{" "}
-                                {new Date(window.resetsAt).toLocaleString(
-                                  undefined,
-                                  {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "numeric",
-                                    minute: "2-digit",
-                                  },
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ))
+                          );
+                        })
                       ) : (
                         <div role="status" className="text-muted-foreground">
                           Usage unavailable

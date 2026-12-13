@@ -210,6 +210,9 @@ export interface SettingsState {
   };
   antigravityBinaryPath: string;
   antigravityModel: string;
+  /** Usage groups the user folded or unfolded in the model selector. */
+  usageGroupOpen: Record<string, boolean>;
+  setUsageGroupOpen: (key: string, open: boolean) => void;
   agentPermissions: AgentPermissions;
   codexExplicitPolicies: Record<string, CodexExplicitPolicy>;
   setAgentPermission: (provider: PermissionProvider, mode: string) => void;
@@ -983,6 +986,11 @@ export const useSettingsStore = create<SettingsState>()(
       },
       antigravityBinaryPath: "",
       antigravityModel: "",
+      usageGroupOpen: {},
+      setUsageGroupOpen: (key, open) =>
+        set((state) => ({
+          usageGroupOpen: { ...state.usageGroupOpen, [key]: open },
+        })),
       agentPermissions: {},
       codexExplicitPolicies: {},
       setAgentPermission: (provider, mode) =>

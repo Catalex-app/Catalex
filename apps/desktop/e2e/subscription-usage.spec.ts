@@ -163,11 +163,16 @@ test("Antigravity shows both quota groups and reuses numbers on reopen @core", a
   page,
 }, testInfo) => {
   const usage = await openAntigravity(page);
+  // Only the first group starts unfolded; the choice is remembered.
+  const first = usage.getByRole("button", { name: "Gemini Models" });
+  const second = usage.getByRole("button", { name: "Claude and GPT models" });
+  await expect(first).toHaveAttribute("aria-expanded", "true");
+  await expect(second).toHaveAttribute("aria-expanded", "false");
+  await expect(usage.getByRole("progressbar")).toHaveCount(2);
+  await expect(usage.getByText("38%", { exact: true })).toBeVisible();
+  await second.click();
   await expect(usage.getByRole("progressbar")).toHaveCount(4);
-  await expect(usage.getByText("Gemini Models")).toBeVisible();
-  await expect(usage.getByText("Claude and GPT models")).toBeVisible();
   await expect(usage.getByText("Weekly Limit Remaining")).toHaveCount(2);
-  await expect(usage.getByText("37.5%")).toBeVisible();
   await expect(usage.getByText("0%", { exact: true })).toBeInViewport();
   await expect(usage.getByText(/^Resets/)).toHaveCount(3);
   await expect(

@@ -3,7 +3,8 @@ import type { ChatProvider } from "@/stores/settings-store";
 export interface SubscriptionWindow {
   id: string;
   label: string;
-  group?: string;
+  /** Set on every row of a provider-reported group. */
+  group?: { name: string; index: number };
   remainingPercent: number | null;
   remainingText: string;
   resetsAt: string | null;
@@ -68,16 +69,12 @@ export function subscriptionWindows(
         const values = [];
         if (bucket.disabled === true) values.push("Disabled");
         if (remainingPercent !== null)
-          values.push(
-            `${remainingPercent.toLocaleString(undefined, {
-              maximumFractionDigits: 10,
-            })}%`,
-          );
+          values.push(`${Math.round(remainingPercent)}%`);
         if (typeof amount === "number" && Number.isFinite(amount))
           values.push(String(amount));
         windows.push({
           id: `${index}:${position}`,
-          group: position === 0 ? group.name : undefined,
+          group: { name: group.name, index },
           label: bucket.name,
           remainingPercent,
           remainingText: values.join(" · ") || "Unavailable",

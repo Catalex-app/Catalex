@@ -106,14 +106,20 @@ describe("subscription usage", () => {
     };
     expect(subscriptionWindows("antigravity", usage)).toMatchObject([
       {
-        group: "First",
+        group: { name: "First", index: 0 },
         label: "Weekly",
         remainingPercent: 37.5,
+        remainingText: "38%",
         resetsAt: null,
       },
-      { label: "Credits", remainingPercent: null, remainingText: "0" },
       {
-        group: "Second",
+        group: { name: "First", index: 0 },
+        label: "Credits",
+        remainingPercent: null,
+        remainingText: "0",
+      },
+      {
+        group: { name: "Second", index: 1 },
         label: "Weekly",
         remainingPercent: null,
         remainingText: "Disabled",
