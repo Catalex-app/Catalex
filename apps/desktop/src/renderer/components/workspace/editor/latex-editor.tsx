@@ -262,6 +262,7 @@ import { openPdfSource, type PdfSource } from "@/lib/mupdf/pdf-source";
 import { createLogger } from "@/lib/debug/logger";
 import { isMarkdownFile } from "@/lib/markdown";
 import { markdownFileDrop } from "./markdown-file-drop";
+import { markdownMathPreview } from "./markdown-math-preview";
 import { isIncludedLatexFile } from "@/lib/latex-project";
 import {
   createEditorColorSchemeExtensions,
@@ -2807,7 +2808,9 @@ export function LatexEditor({
           ...defaultKeymap,
           ...historyKeymap,
         ]),
-        createEditorLanguageExtension(activeFile?.relativePath ?? "", true),
+        isMarkdownDocument
+          ? markdownMathPreview
+          : createEditorLanguageExtension(activeFile?.relativePath ?? "", true),
         spellCheckExtension(activeFile?.relativePath ?? ""),
         lintCompartmentRef.current.of(
           suppressSyntaxDiagnosticsRef.current ? [] : lintExtensionsRef.current,

@@ -2,13 +2,13 @@ import { spellCheckExtension } from "@/lib/spelling/extension";
 import {
   createEditorColorSchemeExtensions,
   createEditorFontSizeTheme,
-  createEditorLanguageExtension,
   editorDiffExtensions,
   editorLineExtensions,
   editorTextSurfaceExtensions,
 } from "./editor-appearance";
 import { EditorMinimap, editorMinimapUpdateListener } from "./editor-minimap";
 import { EditorPanelContent, EditorTextHost } from "./editor-panel-content";
+import { markdownMathPreview } from "./markdown-math-preview";
 import type { MarkdownView } from "./markdown-view-switch";
 import { MarkdownPreview } from "../preview/markdown-preview";
 import {
@@ -288,7 +288,7 @@ export function MarkdownEditor({
         ...defaultKeymap,
         ...historyKeymap,
       ]),
-      createEditorLanguageExtension("document.md"),
+      markdownMathPreview,
       placeholder ? editorPlaceholder(placeholder) : [],
       spellCheckExtension("document.md"),
       theme.current.of([]),

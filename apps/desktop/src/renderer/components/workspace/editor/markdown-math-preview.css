@@ -1,0 +1,21 @@
+.markdown-math-preview {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 10;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(28rem, calc(100% - 16px));
+  max-height: 45vh;
+  overflow: hidden;
+  padding: 6px 10px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 3px 12px #0002;
+  pointer-events: none;
+}
+
+.markdown-math-preview .katex-display {
+  margin: 0;
+}
