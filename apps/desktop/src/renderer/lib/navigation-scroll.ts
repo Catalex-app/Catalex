@@ -112,6 +112,8 @@ export function scrollForNavigation(
   element: HTMLElement,
   destination: Position | (() => Position),
   onArrival?: () => void,
+  // A reveal for an input the user is already typing in must still arrive.
+  finishOnKey = false,
 ): void {
   cancelNavigationScroll(element);
   const startTop = element.scrollTop;
@@ -157,16 +159,27 @@ export function scrollForNavigation(
     "pointerdown",
     "keydown",
   ] as const;
-  const cancel = () => {
+  // An input inside the scroller may keep its key events to itself.
+  const capture = (event: string) => finishOnKey && event === "keydown";
+  const cancel = (event?: Event) => {
     win.cancelAnimationFrame(frame);
     for (const event of interruptEvents)
-      element.removeEventListener(event, cancel);
+      element.removeEventListener(event, cancel, capture(event));
     active.delete(element);
+    if (finishOnKey && event?.type === "keydown") {
+      const target = readTarget();
+      element.scrollTop = target.top;
+      element.scrollLeft = target.left;
+      onArrival?.();
+    }
     element.dispatchEvent(new Event(NAVIGATION_SCROLL_END));
   };
   active.set(element, cancel);
   for (const event of interruptEvents)
-    element.addEventListener(event, cancel, { passive: true });
+    element.addEventListener(event, cancel, {
+      passive: true,
+      capture: capture(event),
+    });
   const step = (now: number) => {
     if (!element.isConnected) {
       cancel();

@@ -1,3 +1,4 @@
+import { scrollForNavigation } from "@/lib/navigation-scroll";
 import type { EditorView } from "@codemirror/view";
 
 const drawers = new WeakMap<EditorView, HTMLElement>();
@@ -7,12 +8,6 @@ export function isViewportCorrection(view: EditorView) {
   if (corrections.get(view) === view.scrollDOM.scrollTop) return true;
   corrections.delete(view);
   return false;
-}
-
-function correct(view: EditorView, delta: number) {
-  if (Math.abs(delta) <= 1) return;
-  view.scrollDOM.scrollTop += delta;
-  corrections.set(view, view.scrollDOM.scrollTop);
 }
 
 export function editorInset(view: EditorView) {
@@ -135,10 +130,26 @@ export function revealComment(view: EditorView, editor: HTMLTextAreaElement) {
         bounds.bottom,
         editor.getBoundingClientRect().bottom,
       );
-      const top = box.top + 8;
-      if (bounds.top < box.top) correct(view, bounds.top - top);
-      else if (end > bottom)
-        correct(view, Math.min(bounds.top - top, end - bottom + 8));
+      if (bounds.top >= box.top && end <= bottom) return;
+      // Glide so the eye can follow the text. The card may still be growing.
+      const scroll = view.scrollDOM;
+      scrollForNavigation(
+        scroll,
+        () => {
+          const box = scroll.getBoundingClientRect();
+          const bounds = card.getBoundingClientRect();
+          const start = bounds.top - box.top - 8;
+          const end =
+            Math.max(bounds.bottom, editor.getBoundingClientRect().bottom) -
+            (box.bottom - editorInset(view)) +
+            8;
+          return {
+            top: scroll.scrollTop + (start < 0 ? start : Math.min(start, end)),
+          };
+        },
+        () => corrections.set(view, scroll.scrollTop),
+        true,
+      );
     },
     { settle: card },
   );

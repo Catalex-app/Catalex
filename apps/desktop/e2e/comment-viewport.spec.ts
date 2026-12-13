@@ -189,3 +189,46 @@ test("adding a comment to a visible highlight and editing it keeps the line stil
   await page.waitForTimeout(450);
   expect(Math.abs((await top(line)) - beforeEdit)).toBeLessThanOrEqual(2);
 });
+
+test("the reveal glides, and a key press completes it at once", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  for (const typing of [false, true]) {
+    const line = await selectLine(page, 640, true);
+    const before = await top(line);
+    await line.evaluate((el) => {
+      const tops: number[] = [];
+      Object.assign(window, { commentRevealTops: tops });
+      const sample = () => {
+        tops.push(Math.round(el.getBoundingClientRect().top));
+        if (tops.length < 900) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    await comment(page);
+    const moving = () =>
+      page.waitForFunction(() => {
+        const tops = (window as unknown as { commentRevealTops: number[] })
+          .commentRevealTops;
+        return tops.at(-1) !== tops[0];
+      });
+    await moving();
+    if (typing) await page.keyboard.type("a");
+    await expect
+      .poll(async () => (await bottom(input(page))) - (await top(drawer(page))))
+      .toBeCloseTo(-8, 0);
+    const steps = await page.evaluate(
+      () =>
+        new Set(
+          (window as unknown as { commentRevealTops: number[] })
+            .commentRevealTops,
+        ).size,
+    );
+    expect(before - (await top(line))).toBeGreaterThan(50);
+    if (typing) {
+      expect(steps).toBeLessThanOrEqual(4);
+      await expect(input(page)).toHaveValue("a");
+    } else expect(steps).toBeGreaterThan(5);
+  }
+});
