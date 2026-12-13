@@ -84,73 +84,99 @@ export function buildSearchQuery(
   });
 }
 
+// Both editors memoize the query, including its selection-scope predicate.
+// Store endpoints in parallel arrays so frequent matches don't retain hundreds
+// of thousands of cursor objects or regexp captures.
+const matchCache = new WeakMap<
+  SearchQuery,
+  {
+    doc: EditorState["doc"];
+    from: number[];
+    to: number[];
+  }
+>();
+
+function searchMatches(state: EditorState, query: SearchQuery) {
+  const cached = matchCache.get(query);
+  if (cached?.doc === state.doc) return cached;
+
+  const from: number[] = [];
+  const to: number[] = [];
+  if (query.valid) {
+    const cursor = query.getCursor(state);
+    for (let step = cursor.next(); !step.done; step = cursor.next()) {
+      from.push(step.value.from);
+      to.push(step.value.to);
+    }
+  }
+  const matches = { doc: state.doc, from, to };
+  matchCache.set(query, matches);
+  return matches;
+}
+
+// Cursor matches are non-overlapping, so both endpoints are ordered.
+function lowerBound(positions: number[], pos: number) {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (positions[mid] < pos) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export function countSearchMatches(
   editorState: EditorState,
   query: SearchQuery,
 ): number {
-  let count = 0;
-  const cursor = query.getCursor(editorState);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    count += 1;
-  }
-  return count;
+  return searchMatches(editorState, query).from.length;
 }
 
 export function getCurrentMatchIndex(
   editorState: EditorState,
   query: SearchQuery,
-  selection: { from: number; to: number },
+  selection: SearchRange,
 ): number {
-  let index = 0;
-  const cursor = query.getCursor(editorState);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const match = step.value;
-    index += 1;
-    if (match.from === selection.from && match.to === selection.to)
-      return index;
-  }
-  return 0;
+  const { from, to } = searchMatches(editorState, query);
+  const index = lowerBound(from, selection.from);
+  return from[index] === selection.from && to[index] === selection.to
+    ? index + 1
+    : 0;
 }
 
 export function getNextMatch(
   editorState: EditorState,
   query: SearchQuery,
   startPos: number,
-): { from: number; to: number } | null {
-  const cursor = query.getCursor(editorState, startPos);
-  const step = cursor.next();
-  if (!step.done) return step.value;
-  if (startPos > 0) {
-    const wrappedCursor = query.getCursor(editorState, 0, startPos);
-    const wrappedStep = wrappedCursor.next();
-    if (!wrappedStep.done) return wrappedStep.value;
+): SearchRange | null {
+  const { from, to } = searchMatches(editorState, query);
+  if (!from.length) return null;
+  const index = lowerBound(from, startPos);
+  // A manually placed caret inside a match can start an overlapping
+  // match absent from the list (e.g. "aa" in "aaa" at offset 1).
+  if (index && to[index - 1] > startPos) {
+    const next = query.getCursor(editorState, startPos).next();
+    const result = next.done
+      ? query.getCursor(editorState, 0, startPos).next()
+      : next;
+    return result.done
+      ? null
+      : { from: result.value.from, to: result.value.to };
   }
-  return null;
+  const next = index === from.length ? 0 : index;
+  return { from: from[next], to: to[next] };
 }
 
 export function getPreviousMatch(
   editorState: EditorState,
   query: SearchQuery,
   startPos: number,
-): { from: number; to: number } | null {
-  const cursor = query.getCursor(editorState);
-  let previous: { from: number; to: number } | null = null;
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const match = step.value;
-    if (match.to <= startPos) {
-      previous = match;
-      continue;
-    }
-    break;
-  }
-  if (previous) return previous;
-
-  const wrapCursor = query.getCursor(editorState);
-  let last: { from: number; to: number } | null = null;
-  for (let step = wrapCursor.next(); !step.done; step = wrapCursor.next()) {
-    last = step.value;
-  }
-  return last;
+): SearchRange | null {
+  const { from, to } = searchMatches(editorState, query);
+  if (!from.length) return null;
+  const previous = (lowerBound(to, startPos + 1) || to.length) - 1;
+  return { from: from[previous], to: to[previous] };
 }
 
 function scrollSearchFocusIntoView(
@@ -249,10 +275,11 @@ const selectionVariantHighlight = Decoration.mark({
 });
 
 function buildSelectionHighlights(
-  state: EditorState,
+  view: EditorView,
   includeActiveSelection: boolean,
   useSearchQuery: boolean,
 ): DecorationSet {
+  const { state } = view;
   if (useSearchQuery) {
     const query = getSearchQuery(state);
     if (!query.search || !query.valid) {
@@ -261,20 +288,22 @@ function buildSelectionHighlights(
 
     const selection = state.selection.main;
     const builder = new RangeSetBuilder<Decoration>();
-    const cursor = query.getCursor(state);
-
-    for (let step = cursor.next(); !step.done; step = cursor.next()) {
-      const match = step.value;
-      const isActiveSelection =
-        match.from === selection.from && match.to === selection.to;
-      if (!includeActiveSelection && isActiveSelection) {
-        continue;
+    const matches = searchMatches(state, query);
+    let index = 0;
+    for (const range of view.visibleRanges) {
+      index = Math.max(index, lowerBound(matches.to, range.from + 1));
+      while (index < matches.from.length && matches.from[index] < range.to) {
+        const from = matches.from[index];
+        const to = matches.to[index++];
+        if (from === to) continue;
+        const active = from === selection.from && to === selection.to;
+        if (!includeActiveSelection && active) continue;
+        builder.add(
+          from,
+          to,
+          active ? selectionActiveHighlight : selectionExactHighlight,
+        );
       }
-      builder.add(
-        match.from,
-        match.to,
-        isActiveSelection ? selectionActiveHighlight : selectionExactHighlight,
-      );
     }
 
     return builder.finish();
@@ -332,7 +361,7 @@ export function createSelectionCaseAwareHighlights(
 
       constructor(view: EditorView) {
         this.decorations = buildSelectionHighlights(
-          view.state,
+          view,
           includeActiveSelection,
           useSearchQuery,
         );
@@ -342,10 +371,13 @@ export function createSelectionCaseAwareHighlights(
         if (
           update.docChanged ||
           update.selectionSet ||
-          update.transactions.length
+          (useSearchQuery &&
+            (update.viewportChanged ||
+              getSearchQuery(update.startState) !==
+                getSearchQuery(update.state)))
         ) {
           this.decorations = buildSelectionHighlights(
-            update.state,
+            update.view,
             includeActiveSelection,
             useSearchQuery,
           );
@@ -405,18 +437,14 @@ export function replaceAllEditorSearchMatches(
     replaceAll(view);
     return;
   }
-  const matches: SearchRange[] = [];
-  const cursor = query.getCursor(view.state);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    matches.push(step.value);
-  }
-  if (matches.length === 0) return;
+  const matches = searchMatches(view.state, query);
+  if (!matches.from.length) return;
   view.dispatch({
-    changes: matches.reverse().map(({ from, to }) => ({
+    changes: matches.from.map((from, i) => ({
       from,
-      to,
+      to: matches.to[i],
       insert: applyPreserveCase(
-        view.state.sliceDoc(from, to),
+        view.state.sliceDoc(from, matches.to[i]),
         state.replaceText,
       ),
     })),

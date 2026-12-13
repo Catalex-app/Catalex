@@ -373,3 +373,51 @@ test("editor search slides in and out using the shared bar motion", async ({
   await expect(panel).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("search-after-close.png") });
 });
+
+test("Find refreshes the count and marks on edit and undo", async ({
+  page,
+}) => {
+  await page.goto("/?debug=editor-comments");
+  await page.waitForFunction(() => window.__editorCommentsHarness?.ready);
+  const editor = page.locator(".cm-content");
+  const panel = page.getByTestId("editor-search-panel");
+  const input = panel.getByPlaceholder("Search...");
+  const marks = editor.locator(".cm-selectionMatch, .cm-selectionMatchActive");
+  await editor.fill("alpha beta alpha");
+  await editor.press("ControlOrMeta+f");
+  await input.fill("alpha");
+  await expect(panel.getByRole("status")).toHaveText("1/2");
+  await expect(marks).toHaveText(["alpha", "alpha"]);
+  await editor.focus();
+  await page.keyboard.insertText("gamma");
+  await expect(panel.getByRole("status")).toHaveText("1/1");
+  await expect(marks).toHaveText(["alpha"]);
+  await editor.press("ControlOrMeta+z");
+  await expect(panel.getByRole("status")).toHaveText("1/2");
+  await expect(marks).toHaveText(["alpha", "alpha"]);
+});
+
+test("Replace and Replace All refresh Find marks and the counter", async ({
+  page,
+}) => {
+  await page.goto("/?debug=editor-comments");
+  await page.waitForFunction(() => window.__editorCommentsHarness?.ready);
+  const editor = page.locator(".cm-content");
+  const panel = page.getByTestId("editor-search-panel");
+  const marks = editor.locator(".cm-selectionMatch, .cm-selectionMatchActive");
+  await editor.fill("alpha beta alpha alpha");
+  await editor.press("ControlOrMeta+f");
+  await panel.getByPlaceholder("Search...").fill("alpha");
+  await expect(panel.getByRole("status")).toHaveText("1/3");
+  await panel.getByRole("button", { name: "Toggle Replace" }).click();
+  await panel.getByPlaceholder("Replace...").fill("x");
+  await panel.getByRole("button", { name: "Replace", exact: true }).click();
+  await expect(editor).toHaveText("x beta alpha alpha");
+  await expect(panel.getByRole("status")).toHaveText("1/2");
+  await expect(marks).toHaveText(["alpha", "alpha"]);
+  await expect(editor.locator(".cm-selectionMatchActive")).toHaveText("alpha");
+  await panel.getByRole("button", { name: "Replace All" }).click();
+  await expect(editor).toHaveText("x beta x x");
+  await expect(panel.getByRole("status")).toHaveText("0/0");
+  await expect(marks).toHaveCount(0);
+});
