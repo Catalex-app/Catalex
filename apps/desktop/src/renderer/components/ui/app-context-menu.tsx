@@ -18,6 +18,7 @@ import {
   CONTEXT_MENU_DISMISS_EVENT,
   installContextMenus,
   type ContextMenuRequest,
+  type ContextAction,
 } from "@/lib/context-menu";
 import {
   ContextMenu,
@@ -25,6 +26,9 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuTrigger,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
 } from "./context-menu";
 
 const actionIcons: Record<string, LucideIcon> = {
@@ -38,12 +42,56 @@ const actionIcons: Record<string, LucideIcon> = {
   "Copy Link": LinkIcon,
 };
 
-function ActionIcon({ label }: { label: string }) {
-  const Icon = actionIcons[label];
-  return Icon ? (
-    <Icon aria-hidden="true" className="mr-2 size-4" />
-  ) : (
-    <span aria-hidden="true" className="mr-2 size-4 shrink-0" />
+function renderAction(action: ContextAction, open: boolean) {
+  const Icon = action.icon ?? actionIcons[action.label];
+  const label = (
+    <>
+      {Icon ? (
+        <Icon aria-hidden="true" className="mr-2 size-4" />
+      ) : (
+        <span aria-hidden="true" className="mr-2 size-4 shrink-0" />
+      )}
+      {action.label}
+    </>
+  );
+  return (
+    <Fragment key={action.label}>
+      {action.separator && <ContextMenuSeparator />}
+      {action.children ? (
+        <ContextMenuSub>
+          <ContextMenuSubTrigger disabled={action.disabled}>
+            {label}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent>
+            {action.children.map((child) => renderAction(child, open))}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+      ) : (
+        <ContextMenuItem
+          checked={action.checked}
+          disabled={action.disabled}
+          onPointerLeave={(event) => {
+            // Radix otherwise focuses the closing menu after the action restored editor focus.
+            if (!open) event.preventDefault();
+          }}
+          onSelect={() => {
+            // Native editing commands need the source to be focusable
+            // after Radix closes and the coordinator restores the background.
+            setTimeout(() => {
+              Promise.resolve()
+                .then(action.run)
+                .catch((error: unknown) => {
+                  toast.error(`${action.label} failed`, {
+                    description: String(error),
+                  });
+                });
+            }, 0);
+          }}
+        >
+          {label}
+        </ContextMenuItem>
+      )}
+    </Fragment>
   );
 }
 
@@ -147,30 +195,7 @@ export function AppContextMenu() {
         }}
         onEscapeKeyDown={() => request?.restoreFocus()}
       >
-        {request?.actions.map((action) => (
-          <Fragment key={action.label}>
-            {action.separator && <ContextMenuSeparator />}
-            <ContextMenuItem
-              disabled={action.disabled}
-              onSelect={() => {
-                // Native editing commands need the source to be focusable
-                // after Radix closes and the coordinator restores the background.
-                setTimeout(() => {
-                  Promise.resolve()
-                    .then(action.run)
-                    .catch((error: unknown) => {
-                      toast.error(`${action.label} failed`, {
-                        description: String(error),
-                      });
-                    });
-                }, 0);
-              }}
-            >
-              <ActionIcon label={action.label} />
-              {action.label}
-            </ContextMenuItem>
-          </Fragment>
-        ))}
+        {request?.actions.map((action) => renderAction(action, open))}
       </ContextMenuContent>
     </ContextMenu>
   );

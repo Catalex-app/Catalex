@@ -395,3 +395,48 @@
   vertical-align: middle;
   cursor: pointer;
 }
+
+.markdown-live-editor .md-live-active-cell {
+  visibility: hidden;
+}
+.markdown-live-editor .cm-editor.md-live-cell {
+  position: absolute !important;
+  box-sizing: border-box;
+  z-index: 2;
+  /* A collapsed table border takes only half a pixel on each side. */
+  padding: 6px 12.5px;
+  border: 1px solid var(--live-link);
+  border-radius: 3px;
+  background: inherit;
+  outline: none;
+}
+.markdown-live-editor .cm-editor.md-live-cell .cm-scroller .cm-content {
+  padding: 0;
+}
+.markdown-live-editor .md-live-cell .cm-scroller {
+  font: inherit;
+}
+/* The outer drawSelection theme suppresses native selection on descendant lines. */
+.markdown-live-editor .md-live-cell .cm-content,
+.markdown-live-editor .md-live-cell .cm-line {
+  caret-color: var(--live-text) !important;
+}
+.markdown-live-editor ::highlight(catalex-table-selection),
+.markdown-live-editor .md-live-cell .cm-line::selection,
+.markdown-live-editor .md-live-cell .cm-line ::selection {
+  background-color: rgba(118, 186, 247, 0.44) !important;
+}
+
+.markdown-live-editor .md-live-comment-edge {
+  display: inline-block;
+  min-width: 0.3em;
+}
+
+.markdown-live-editor table .md-live-selected-cell {
+  background-color: color-mix(in srgb, var(--live-link) 24%, transparent) !important;
+}
+
+.markdown-live-editor.md-live-table-range > .cm-scroller > .cm-cursorLayer,
+.markdown-live-editor:has(.md-live-selected-cell) > .cm-scroller > .cm-cursorLayer {
+  visibility: hidden;
+}

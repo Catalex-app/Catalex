@@ -317,3 +317,79 @@ test("editor and preview selections replace each other without a stale badge @co
   await page.keyboard.press("ArrowRight");
   await expect(chips(page)).toHaveCount(0);
 });
+
+for (const theme of ["light", "dark"]) {
+  test(`Live table selection uses cell source offsets (${theme})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await openWorkspace(page);
+    const content = [
+      "# Field notes",
+      "",
+      "Observations from the spring survey.",
+      "",
+      "| Station | Habitat | Observations |",
+      "| --- | --- | ---: |",
+      "| North ridge | **Woodland** | 14 |",
+      "| East bank | Wetland | 23 |",
+      "| South trail | Meadow | 18 |",
+      "",
+      "Next survey in May.",
+    ].join("\n");
+    await page.evaluate(async (content) => {
+      const path = "/src/renderer/stores/document-store.ts";
+      (await import(path)).useDocumentStore
+        .getState()
+        .updateFileContent("README.md", content);
+    }, content);
+    await page
+      .getByTestId("markdown-editor-toolbar")
+      .getByRole("button", { name: "Live", exact: true })
+      .click();
+    const live = page.getByTestId("markdown-live-editor");
+    await live.getByText("Wetland", { exact: true }).click();
+    const cell = page.getByLabel("Table cell", { exact: true });
+    await expect(cell).toBeFocused();
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(live.locator(".md-live-selected-cell")).toHaveCount(2);
+    await expect(chips(page)).toContainText("@README.md:8:15-9:23");
+    await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(cell).toHaveText("Meadow");
+    await live.getByText("Wetland", { exact: true }).click();
+    await expect(cell).toHaveText("Wetland");
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect(chips(page)).toContainText("@README.md:8:15-8:22");
+    const grid = await live.locator(".md-live-active-cell").boundingBox();
+    const overlay = await live.locator(".md-live-cell").boundingBox();
+    expect(overlay!.x).toBeCloseTo(grid!.x, 0);
+    expect(overlay!.y).toBeCloseTo(grid!.y, 0);
+    expect(overlay!.width).toBeCloseTo(grid!.width, 0);
+    const evidence = process.env.CATALEX_TABLE_SCREENSHOTS;
+    if (evidence) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: `${evidence}/cell-${theme}.png`,
+        animations: "disabled",
+        caret: "initial",
+      });
+    }
+    await chips(page)
+      .getByRole("button", { name: "Pin selection", exact: true })
+      .click();
+    const selected = await page.evaluate(async () => {
+      const path = "/src/renderer/stores/agent-chat-store.ts";
+      const { tabs, activeTabId } = (
+        await import(path)
+      ).useAgentChatStore.getState();
+      return tabs.find(({ id }) => id === activeTabId)?.draft.pinnedContexts[0]
+        ?.selectedText;
+    });
+    expect(selected).toBe("Wetland");
+  });
+}

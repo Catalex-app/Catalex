@@ -68,7 +68,11 @@ class ContextMenuCoordinator {
 
   guardKeyboard = (event: KeyboardEvent) => {
     if (this.canOpen()) return;
-    const inside = this.content?.contains(event.target as Node);
+    // Radix portals submenus alongside the active menu.
+    const inside =
+      this.content?.contains(event.target as Node) ||
+      (event.target instanceof Element &&
+        event.target.closest('[data-slot="context-menu-sub-content"]'));
     const menuKey =
       event.key === "Escape" ||
       event.key === "Tab" ||

@@ -1,4 +1,11 @@
-import { type EditorView, WidgetType } from "@codemirror/view";
+import { RangeSet } from "@codemirror/state";
+import { markdownTextOffsets } from "./markdown-comment-source";
+import type { LiveTable } from "./markdown-live-table";
+import {
+  type DecorationSet,
+  type EditorView,
+  WidgetType,
+} from "@codemirror/view";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import { markdownPreviewRendering } from "./markdown-preview-rendering";
@@ -123,6 +130,156 @@ export function markdownWidgetAtDOM(view: EditorView, element: HTMLElement) {
   };
 }
 
+// Both comments and selections intersect rendered runs in source coordinates.
+// Math is atomic, while escaped and formatted text can be selected in part.
+function tableTextRange(
+  text: HTMLElement,
+  source: string,
+  segments: readonly MarkdownSourceSegment[],
+  left: number,
+  right: number,
+) {
+  const math = text.dataset.markdownMathFrom;
+  const pos = Number(math ?? text.dataset.commentStart);
+  const segment = segments.find(
+    (s) => s.fragmentFrom <= pos && pos < s.fragmentTo,
+  );
+  if (!segment) return;
+  const delta = segment.sourceFrom - segment.fragmentFrom;
+  const limit = Number(text.dataset.markdownMathTo ?? text.dataset.commentEnd);
+  if (pos + delta >= right || limit + delta <= left) return;
+  const offsets = math === undefined && markdownTextOffsets(text, source);
+  if (!offsets) return { offsets, lo: 0, hi: 0 };
+  const lo = offsets.findIndex((n) => n + delta >= left);
+  const end = offsets.findIndex((n) => n + delta >= right);
+  const hi = end < 0 ? offsets.length - 1 : end;
+  if (lo >= 0 && lo < hi) return { offsets, lo, hi };
+}
+
+export function* tableSelectionRanges(view: EditorView) {
+  for (const dom of view.contentDOM.querySelectorAll<HTMLElement>(
+    '[data-markdown-widget="table"]',
+  )) {
+    const widget = markdownWidgetAtDOM(view, dom);
+    if (!widget?.segments) continue;
+    for (const selection of view.state.selection.ranges) {
+      const { from, to, empty } = selection;
+      if (empty || from >= widget.to || to <= widget.from) continue;
+      for (const text of dom.querySelectorAll<HTMLElement>(
+        "[data-comment-start], [data-markdown-math-from]",
+      )) {
+        const run = tableTextRange(
+          text,
+          widget.source,
+          widget.segments,
+          from - widget.from,
+          to - widget.from,
+        );
+        if (!run) continue;
+        const range = dom.ownerDocument.createRange();
+        if (run.offsets && text.firstChild instanceof Text) {
+          range.setStart(text.firstChild, run.lo);
+          range.setEnd(text.firstChild, run.hi);
+        } else range.selectNodeContents(text);
+        yield { range, selection, widget };
+      }
+    }
+  }
+}
+
+type TableComments = {
+  from: number;
+  table: LiveTable;
+  decorations: DecorationSet;
+};
+
+// Split source-mapped text at mark boundaries. Each run keeps its own
+// fragment offsets so pointer mapping never counts superscript text.
+function paintTable(
+  view: EditorView,
+  dom: HTMLElement,
+  source: string,
+  segments: readonly MarkdownSourceSegment[],
+  { from, table, decorations }: TableComments,
+) {
+  const grid = dom.querySelector("table");
+  if (!grid) return;
+  const cells = table.rows.flatMap((row, r) =>
+    row.cells.flatMap((cell, c) => {
+      const td = grid.rows[r]?.cells[c];
+      return td ? [{ td, start: cell.from - from, end: cell.to - from }] : [];
+    }),
+  );
+  const ends = new Map<string, Node>();
+  const mark = (
+    node: Node,
+    spec: { class: string; attributes: Record<string, string> },
+  ) => {
+    const el = dom.ownerDocument.createElement("span");
+    el.className = spec.class;
+    for (const [key, value] of Object.entries(spec.attributes))
+      el.setAttribute(key, value);
+    node.parentNode!.insertBefore(el, node);
+    el.append(node);
+    ends.set(spec.attributes["data-inline-comment-id"], el);
+    return el;
+  };
+  for (const { td, start, end } of cells) {
+    if (start === end) continue;
+    decorations.between(start, end, (a, b, value) => {
+      const left = Math.max(a, start),
+        right = Math.min(b, end);
+      if (left >= right) return;
+      let painted = false;
+      for (const text of td.querySelectorAll<HTMLElement>(
+        "[data-comment-start], [data-markdown-math-from]",
+      )) {
+        const runRange = tableTextRange(text, source, segments, left, right);
+        if (!runRange) continue;
+        const { offsets, lo, hi } = runRange;
+        if (!offsets) {
+          mark(text, value.spec);
+          painted = true;
+          continue;
+        }
+        const content = text.textContent ?? "";
+        const run = (l: number, h: number) => {
+          const el = text.cloneNode(false) as HTMLElement;
+          el.dataset.commentStart = String(offsets[l]);
+          el.dataset.commentEnd = String(offsets[h]);
+          el.textContent = content.slice(l, h);
+          return el;
+        };
+        const endIndex = hi;
+        if (lo > 0) text.before(run(0, lo));
+        if (endIndex < content.length)
+          text.after(run(endIndex, content.length));
+        const middle = run(lo, endIndex);
+        text.replaceWith(middle);
+        mark(middle, value.spec);
+        painted = true;
+      }
+      if (!painted) {
+        const edge = dom.ownerDocument.createTextNode("\u200b");
+        td.append(edge);
+        mark(edge, value.spec).classList.add("md-live-comment-edge");
+      }
+    });
+  }
+  for (let it = decorations.iter(); it.value; it.next()) {
+    const badge = it.value.spec.widget;
+    if (!badge) continue;
+    const endpoint = ends.get(badge.commentId);
+    const button = badge.toDOM(view);
+    if (endpoint)
+      endpoint.parentNode!.insertBefore(button, endpoint.nextSibling);
+    else
+      (
+        cells.find((cell) => cell.end >= it.from) ?? cells[cells.length - 1]
+      )?.td.append(button);
+  }
+}
+
 export class MarkdownRenderedWidget extends WidgetType {
   constructor(
     readonly kind: WidgetKind,
@@ -131,6 +288,7 @@ export class MarkdownRenderedWidget extends WidgetType {
     readonly lineCount: number,
     readonly block: boolean,
     readonly placement: WidgetPlacement,
+    readonly comments?: TableComments,
   ) {
     super();
   }
@@ -138,6 +296,13 @@ export class MarkdownRenderedWidget extends WidgetType {
   private sameRendering(other: MarkdownRenderedWidget) {
     return (
       this.kind === other.kind &&
+      ((!this.comments && !other.comments) ||
+        (!!this.comments &&
+          !!other.comments &&
+          RangeSet.eq(
+            [this.comments.decorations],
+            [other.comments.decorations],
+          ))) &&
       this.block === other.block &&
       this.renderer === other.renderer &&
       this.source === other.source
@@ -216,6 +381,14 @@ export class MarkdownRenderedWidget extends WidgetType {
     } else {
       dom.append(template.content);
     }
+    if (this.comments)
+      paintTable(
+        view,
+        dom,
+        this.source,
+        this.placement.segments ?? [],
+        this.comments,
+      );
     return dom;
   }
 

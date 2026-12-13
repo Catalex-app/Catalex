@@ -1,3 +1,4 @@
+import type { LucideIcon } from "lucide-react";
 import { invokeBridge } from "./desktop/bridge";
 import {
   redo,
@@ -9,12 +10,16 @@ import {
 import { EditorView } from "@codemirror/view";
 import { getEditorClipboardText } from "@/components/workspace/editor/editor-clipboard";
 
-export interface ContextAction {
+export type ContextAction = {
+  icon?: LucideIcon;
+  checked?: boolean;
   label: string;
   disabled?: boolean;
   separator?: boolean;
-  run: () => void | Promise<void>;
-}
+} & (
+  | { run: () => void | Promise<void>; children?: never }
+  | { children: ContextAction[]; run?: never }
+);
 export interface ContextMenuRequest {
   x: number;
   y: number;
@@ -121,6 +126,14 @@ function editorActions(view: EditorView): ContextAction[] {
       },
     },
   ];
+}
+
+export function editorClipboardActions(view: EditorView) {
+  return editorActions(view)
+    .filter(
+      ({ label }) => label === "Cut" || label === "Copy" || label === "Paste",
+    )
+    .map((action) => ({ ...action, separator: false }));
 }
 
 function inputActions(element: HTMLElement): ContextAction[] {

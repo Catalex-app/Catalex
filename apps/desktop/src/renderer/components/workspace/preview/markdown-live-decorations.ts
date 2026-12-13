@@ -13,7 +13,12 @@ import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { defaultUrlTransform } from "react-markdown";
 import { markdownCodeTokens } from "@/lib/markdown-code-highlighting";
 import { markdownLiveHtml } from "./markdown-live-html";
-import { readCommentDocument } from "../editor/inline-comments";
+import { tableAt } from "./markdown-live-table";
+import {
+  cellCommentDecorations,
+  commentTableRanges,
+  readCommentDocument,
+} from "../editor/inline-comments";
 import {
   MarkdownRenderedWidget,
   type MarkdownMathContainer,
@@ -117,6 +122,7 @@ export function selectionTouches(selection: EditorSelection, span: Span) {
 }
 
 type Marker = {
+  table?: boolean;
   hidden: Range<Decoration>;
   shown: Range<Decoration> | null;
   reveal: Span;
@@ -299,6 +305,7 @@ function buildMarkdownDecorations(state: EditorState) {
         container,
       });
     markers.push({
+      table: kind === "table",
       hidden: Decoration.replace({ block, widget: widget(false) }).range(
         span.from,
         span.to,
@@ -767,6 +774,7 @@ function buildMarkdownDecorations(state: EditorState) {
 }
 
 const focusChanged = StateEffect.define<boolean>();
+export const showTableSource = StateEffect.define<Span>();
 export const freezeMarkdownReveal = StateEffect.define<boolean>();
 
 function findMatches(state: EditorState) {
@@ -798,19 +806,49 @@ function drawMarkdown(
   focused: boolean,
   state: EditorState,
   matches: Span[],
+  rawTable: Span | null = null,
 ) {
   const comments = readCommentDocument(state)?.comments ?? [];
   const ranges = [...plan.fixed];
   for (const marker of plan.markers) {
+    // A table paints the outer selection on its rendered cells. Only Find
+    // and an explicit source request need to replace the grid with Markdown.
     const open =
-      ((focused || !selection.main.empty) &&
-        selectionTouches(selection, marker.reveal)) ||
       intersects(matches, marker.reveal) ||
-      comments.some(
-        (c) =>
-          !c.resolved && c.from < marker.hidden.to && c.to > marker.hidden.from,
-      );
+      (marker.table
+        ? rawTable?.from === marker.reveal.from
+        : ((focused || !selection.main.empty) &&
+            selectionTouches(selection, marker.reveal)) ||
+          comments.some(
+            (c) =>
+              !c.resolved &&
+              c.from < marker.hidden.to &&
+              c.to > marker.hidden.from,
+          ));
     const range = open ? marker.shown : marker.hidden;
+    if (range && marker.table && !open) {
+      const { from, to, value } = range;
+      const decorations = cellCommentDecorations(state, from, to);
+      const table = decorations.size && tableAt(state, from);
+      if (table) {
+        const widget: MarkdownRenderedWidget = value.spec.widget;
+        ranges.push(
+          Decoration.replace({
+            block: true,
+            widget: new MarkdownRenderedWidget(
+              widget.kind,
+              widget.source,
+              widget.renderer,
+              widget.lineCount,
+              widget.block,
+              widget.placement,
+              { from, table, decorations },
+            ),
+          }).range(from, to),
+        );
+        continue;
+      }
+    }
     if (range) ranges.push(range);
     if (open && marker.shownSource) ranges.push(marker.shownSource);
   }
@@ -826,6 +864,7 @@ export const markdownLiveDecorations = StateField.define({
       focused: false,
       pointer: false,
       matches,
+      rawTable: null as Span | null,
       revealedSelection: state.selection,
       revealedFocus: false,
       decorations: drawMarkdown(plan, state.selection, false, state, matches),
@@ -854,7 +893,26 @@ export const markdownLiveDecorations = StateField.define({
       transaction.effects.some((effect) => effect.is(setSearchQuery))
         ? findMatches(state)
         : previous.matches;
+    let rawTable = previous.rawTable;
+    if (rawTable && transaction.docChanged) {
+      const start = transaction.changes.mapPos(rawTable.from, -1);
+      // A newline at the end can move the caret outside the parsed table.
+      // Only fall back to the mapped span while the syntax is incomplete.
+      rawTable = plan.renderedWidgets.find(
+        (widget) => widget.kind === "table" && widget.from === start,
+      ) ?? { from: start, to: transaction.changes.mapPos(rawTable.to, 1) };
+    }
+    for (const effect of transaction.effects)
+      if (effect.is(showTableSource)) rawTable = effect.value;
+    if (
+      rawTable &&
+      !pointer &&
+      (state.selection.main.from < rawTable.from ||
+        state.selection.main.to > rawTable.to)
+    )
+      rawTable = null;
     const changed =
+      rawTable !== previous.rawTable ||
       matches !== previous.matches ||
       readCommentDocument(state) !==
         readCommentDocument(transaction.startState);
@@ -869,6 +927,7 @@ export const markdownLiveDecorations = StateField.define({
         focused,
         pointer,
         matches,
+        rawTable,
         revealedSelection,
         decorations:
           !changed && plan === previous.plan
@@ -879,6 +938,7 @@ export const markdownLiveDecorations = StateField.define({
                 previous.revealedFocus,
                 state,
                 matches,
+                rawTable,
               ),
       };
     }
@@ -895,13 +955,29 @@ export const markdownLiveDecorations = StateField.define({
       focused,
       pointer,
       matches,
+      rawTable,
       revealedSelection: state.selection,
       revealedFocus: focused,
-      decorations: drawMarkdown(plan, state.selection, focused, state, matches),
+      decorations: drawMarkdown(
+        plan,
+        state.selection,
+        focused,
+        state,
+        matches,
+        rawTable,
+      ),
     };
   },
   provide: (field) => [
     EditorView.decorations.from(field, (value) => value.decorations),
+    commentTableRanges.from(field, ({ decorations, plan }) => {
+      if (!plan.renderedWidgets.some((w) => w.kind === "table")) return [];
+      const tables: Span[] = [];
+      for (let iter = decorations.iter(); iter.value; iter.next())
+        if (iter.value.spec.widget?.kind === "table")
+          tables.push({ from: iter.from, to: iter.to });
+      return tables;
+    }),
     EditorView.focusChangeEffect.of((_, focused) => focusChanged.of(focused)),
   ],
 });

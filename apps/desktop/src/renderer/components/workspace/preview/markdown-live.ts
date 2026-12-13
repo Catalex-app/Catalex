@@ -1,3 +1,5 @@
+import { tableAt } from "./markdown-live-table";
+import { tableEditor, cellEditor } from "./markdown-live-table-editor";
 import { useDocumentStore } from "@/stores/document-store";
 
 import { resolveMarkdownProjectFile } from "@/lib/markdown";
@@ -35,6 +37,26 @@ function moveIntoBlock(view: EditorView, forward: boolean, extend: boolean) {
         ? range.head < widget.from && destination >= widget.from
         : range.head > widget.to && destination <= widget.to),
   );
+  if (
+    entering?.kind === "table" &&
+    !extend &&
+    view.state.doc.lineAt(forward ? entering.from : entering.to).number ===
+      adjacent
+  ) {
+    const table = tableAt(view.state, entering.from);
+    const editor = view.plugin(tableEditor);
+    if (
+      table &&
+      editor &&
+      !view.state.readOnly &&
+      Array.from(
+        view.contentDOM.querySelectorAll('[data-markdown-widget="table"]'),
+      ).some((el) => view.posAtDOM(el) === entering.from)
+    ) {
+      editor.enter(table, forward ? 0 : table.rows.length - 1, 0);
+      return true;
+    }
+  }
   const editing = renderedWidgets.some(
     (widget) =>
       widget.block && widget.from <= range.head && range.head <= widget.to,
@@ -90,7 +112,7 @@ export function redrawMarkdownChanges(
       count++;
     });
   }
-  if (count > 1) view.setState(view.state);
+  if (count > 1 && !cellEditor(view)) view.setState(view.state);
 }
 
 export function markdownLive(renderer: MarkdownWidgetRenderer) {
@@ -104,6 +126,20 @@ export function markdownLive(renderer: MarkdownWidgetRenderer) {
     markdownWidgetRenderer.of(renderer),
     markdownLiveDecorations,
     markdownMouseSelection,
+    tableEditor,
+    // Undo requests a scroll to the replacement block. Use the actual cell instead.
+    EditorView.scrollHandler.of((view, range, options) => {
+      const active = view.plugin(tableEditor);
+      if (
+        !active?.inner ||
+        options.y !== "nearest" ||
+        range.head !== view.state.selection.main.head
+      )
+        return false;
+      active.reveal = true;
+      active.schedule();
+      return true;
+    }),
     markdownMathPreview,
     EditorView.domEventHandlers({
       mousedown(event) {

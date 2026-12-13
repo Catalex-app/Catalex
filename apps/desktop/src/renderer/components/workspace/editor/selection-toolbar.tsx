@@ -30,6 +30,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -66,6 +67,7 @@ interface SelectionToolbarProps {
   getAnchor?: () => {
     top: number;
     left: number;
+    focusTarget?: HTMLElement;
     bottomLimit?: number;
     expandLeft?: boolean;
     bounds?: { top: number; bottom: number; left: number; right: number };
@@ -343,9 +345,14 @@ export function SelectionToolbar({
     return () => cancelAnimationFrame(frame);
   }, [getAnchor, position.top, position.left, setVisible, hasActions]);
 
+  // Read the latest anchor without restarting outside-click handling on every
+  // selection change. Opening a nested editor keeps the same selection.
+  const focusTarget = useEffectEvent(() => getAnchor?.()?.focusTarget);
+
   // Dismiss on click outside or Escape
   useEffect(() => {
     const handleOutsideInteraction = (e: Event) => {
+      if (e.type === "focusin" && e.target === focusTarget()) return;
       if (
         (e instanceof MouseEvent &&
           (e.button === 2 || (e.ctrlKey && /Mac/.test(navigator.platform)))) ||

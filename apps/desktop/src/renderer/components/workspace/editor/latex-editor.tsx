@@ -1,3 +1,8 @@
+import {
+  cellBlockRange,
+  cellEditor,
+  selectionCoords as editorSelectionCoords,
+} from "../preview/markdown-live-table-editor";
 import { freezeMarkdownDuringPointer } from "../preview/markdown-live-interaction";
 import { markdownLive, redrawMarkdownChanges } from "../preview/markdown-live";
 import { MarkdownWidgetRenderer } from "../preview/markdown-live-widgets";
@@ -490,6 +495,7 @@ function createSelectionReactivationGuard(): Extension {
         const target = event.target;
         if (
           this.view.hasFocus ||
+          cellEditor(this.view) ||
           this.view.state.field(searchSelectionField) ||
           !this.view.state.selection.ranges.some((range) => !range.empty) ||
           event.button !== 0 ||
@@ -748,14 +754,15 @@ function editorSelectionToolbarAnchor(
   const last = Math.max(from, Math.min(length, Math.max(start, end)) - 1);
   // CodeMirror may virtualize one of the endpoints.
   const selectionTop =
-    view.coordsAtPos(from)?.top ??
+    editorSelectionCoords(view, from)?.top ??
     view.documentTop + view.lineBlockAt(from).top;
   const selectionBottom =
-    view.coordsAtPos(last)?.bottom ??
+    editorSelectionCoords(view, last)?.bottom ??
     view.documentTop + view.lineBlockAt(last).bottom;
   if (selectionBottom <= top || selectionTop >= bottom) return null;
   return {
     top: selectionTop,
+    focusTarget: cellEditor(view)?.contentDOM,
     left: view.contentDOM.getBoundingClientRect().left - 42 - 2,
     bounds: {
       top: top + 8,
@@ -2237,10 +2244,11 @@ export function LatexEditor({
         setEditorSelectedText(update.state.sliceDoc(from, to));
       }
 
+      const editorFocused =
+        update.view.hasFocus || cellEditor(update.view)?.hasFocus;
       if (update.focusChanged) {
-        const focused = update.view.hasFocus;
         // Preserve selected range for chat context when defocused, but hide toolbar.
-        if (!focused && !toolbarStickyRef.current) {
+        if (!editorFocused && !toolbarStickyRef.current) {
           setSelectionCoords(null);
         }
       }
@@ -2525,12 +2533,14 @@ export function LatexEditor({
       }
       // Refocusing preserves the CodeMirror range, so no selection transaction
       // occurs. Restore the dismissed toolbar from that range on focus as well.
-      if (
-        update.selectionSet ||
-        (update.focusChanged && update.view.hasFocus)
-      ) {
+      if (update.selectionSet || (update.focusChanged && editorFocused)) {
         const { from, to, head } = update.state.selection.main;
-        if (update.selectionSet && update.view.hasFocus && from !== to) {
+        const blockRange = cellBlockRange(update.view);
+        if (
+          update.selectionSet &&
+          editorFocused &&
+          (from !== to || blockRange)
+        ) {
           window.dispatchEvent(
             new CustomEvent(SELECTION_OWNER_EVENT, { detail: "editor" }),
           );
@@ -2559,12 +2569,16 @@ export function LatexEditor({
         if (hasSelection) {
           setSelectionRange({ start: from, end: to });
         }
-        if (update.state.field(searchSelectionField)) {
+        if (blockRange) {
+          setSelectionRange(blockRange);
+          toolbarStickyRef.current = false;
+          setSelectionCoords(null);
+        } else if (update.state.field(searchSelectionField)) {
           toolbarStickyRef.current = false;
           setSelectionCoords(null);
         } else if (hasSelection) {
-          const startCoords = update.view.coordsAtPos(from);
-          const endCoords = update.view.coordsAtPos(to);
+          const startCoords = editorSelectionCoords(update.view, from);
+          const endCoords = editorSelectionCoords(update.view, to);
           if (endCoords && startCoords) {
             setSelectionCoords({
               top: endCoords.bottom, // below last line of selection
@@ -2572,11 +2586,11 @@ export function LatexEditor({
             });
           }
           toolbarStickyRef.current = true;
-        } else if (update.view.hasFocus || !toolbarStickyRef.current) {
+        } else if (editorFocused || !toolbarStickyRef.current) {
           // Only clear selection/coords if the toolbar is not being interacted with.
           // Clicking a toolbar action can cause CM to lose focus and collapse the selection,
           // but we want to keep the toolbar visible until explicitly dismissed.
-          if (update.view.hasFocus) {
+          if (editorFocused) {
             setSelectionRange(null);
           }
           setSelectionCoords(null);
@@ -2750,14 +2764,14 @@ export function LatexEditor({
           key: "Mod-b",
           run: (view) =>
             isMarkdownDocument
-              ? wrapMarkdownSelection(view, "**")
+              ? wrapMarkdownSelection(cellEditor(view) ?? view, "**")
               : !reviewerSource && wrapSelection(view, "textbf"),
         },
         {
           key: "Mod-i",
           run: (view) =>
             isMarkdownDocument
-              ? wrapMarkdownSelection(view, "_")
+              ? wrapMarkdownSelection(cellEditor(view) ?? view, "_")
               : !reviewerSource && wrapSelection(view, "textit"),
         },
         {
@@ -3936,7 +3950,9 @@ export function LatexEditor({
       return;
     const view = viewRef.current;
     if (
-      !view?.hasFocus ||
+      !view ||
+      (!view.hasFocus && !cellEditor(view)?.hasFocus) ||
+      cellBlockRange(view) ||
       view.state.field(searchSelectionField) ||
       selectionRange.start === selectionRange.end
     )
@@ -3950,8 +3966,8 @@ export function LatexEditor({
 
     const selectionStart = Math.min(from, to);
     const selectionEnd = Math.max(from, to);
-    const startCoords = view.coordsAtPos(selectionStart);
-    const endCoords = view.coordsAtPos(selectionEnd);
+    const startCoords = editorSelectionCoords(view, selectionStart);
+    const endCoords = editorSelectionCoords(view, selectionEnd);
     if (startCoords && endCoords) {
       setSelectionCoords({
         top: endCoords.bottom,
@@ -4005,6 +4021,7 @@ export function LatexEditor({
       )
         return;
       const view = viewRef.current;
+      if (view && cellBlockRange(view)) return;
       const liveSelection = view?.state.selection.main;
       const selectionStart =
         liveSelection && !liveSelection.empty
@@ -5030,7 +5047,8 @@ export function LatexEditor({
   const applyMarkdownInlineFormat = useCallback(
     (format: MarkdownInlineFormat) => {
       const view = viewRef.current;
-      if (view && isMarkdownDocument) formatMarkdownInline(view, format);
+      if (view && isMarkdownDocument)
+        formatMarkdownInline(cellEditor(view) ?? view, format);
     },
     [isMarkdownDocument],
   );

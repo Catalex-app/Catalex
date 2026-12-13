@@ -17,7 +17,8 @@ const leftHeader = (page: Page) =>
   );
 
 const livePane = (page: Page) => page.getByTestId("markdown-live-editor");
-const liveContent = (page: Page) => livePane(page).locator(".cm-content");
+const liveContent = (page: Page) =>
+  livePane(page).locator(":scope > .cm-scroller > .cm-content");
 const mathPreview = (page: Page) => page.getByTestId("markdown-math-preview");
 const source = (page: Page) =>
   page.getByTestId("markdown-source-fixture").locator(".cm-content");
@@ -1074,8 +1075,10 @@ test("renders and reveals math, highlighted code, an image, and a table", async 
   await page.keyboard.press("ControlOrMeta+z");
 
   await table.getByRole("cell", { name: "Ready" }).click();
-  await expect(pane).toContainText("| Image | Ready |");
-  await expect(table).toHaveCount(0);
+  await expect(page.getByLabel("Table cell", { exact: true })).toHaveText(
+    "Ready",
+  );
+  await expect(table).toBeVisible();
 
   await image.click();
   await expect(pane).toContainText("![Catalex mark](images/parity-cat.svg)");
@@ -1116,7 +1119,7 @@ test("steps through rendered blocks and keeps invalid math editable", async ({
   expect(await readSource(page)).toBe(fixture);
 });
 
-test("selects across a tall table and steps into source without losing the viewport", async ({
+test("selects across a tall table and steps into cells without losing the viewport", async ({
   page,
   context,
 }) => {
@@ -1147,16 +1150,16 @@ test("selects across a tall table and steps into source without losing the viewp
   const top = async () => (await lead.boundingBox())!.y;
   const beforeArrow = await top();
   await page.keyboard.press("ArrowDown");
-  await expect(pane.getByRole("table")).toHaveCount(0);
-  await expect(
-    pane.locator(".cm-line").filter({ hasText: "| Key | Value |" }),
-  ).toBeInViewport();
+  await expect(pane.getByRole("table")).toBeVisible();
+  await expect(page.getByLabel("Table cell", { exact: true })).toHaveText(
+    "Key",
+  );
   expect(Math.abs((await top()) - beforeArrow)).toBeLessThan(75);
 
   await page.keyboard.press("ArrowUp");
   await expect(pane.getByRole("table")).toBeVisible();
   await page.keyboard.press("Shift+ArrowDown");
-  await expect(pane.getByRole("table")).toHaveCount(0);
+  await expect(pane.getByRole("table")).toBeVisible();
   for (let i = 0; i < 36; i++) await page.keyboard.press("Shift+ArrowDown");
   await page.keyboard.press("ControlOrMeta+c");
   const selected = await page.evaluate(() => navigator.clipboard.readText());
@@ -1554,8 +1557,11 @@ for (const [key, theme] of feelThemes) {
       await expect(source).toHaveCount(0);
       expect(await top(widget)).toBeCloseTo(itemY, 0);
       await page.mouse.up();
-      await expect(source).toBeVisible();
-      expect(Math.abs((await top(source)) - itemY)).toBeLessThan(1);
+      if (kind === "table") await expect(widget).toBeVisible();
+      else await expect(source).toBeVisible();
+      expect(
+        Math.abs((await top(kind === "table" ? widget : source)) - itemY),
+      ).toBeLessThan(1);
       expect(Math.abs((await top(before)) - previousY)).toBeLessThan(1);
 
       const beforeBox = (await before.boundingBox())!;
@@ -1604,18 +1610,24 @@ test("keeps the viewport fixed while opening, editing, and undoing a table at th
   const previous = pane.getByText("Reading paragraph 24.", { exact: true });
   const previousTop = (await previous.boundingBox())!.y;
   await table.getByRole("cell", { name: "Row 3", exact: true }).click();
-  const source = pane.locator(".md-live-source-start");
-  await expect(source).toBeVisible();
+  await expect(page.getByLabel("Table cell", { exact: true })).toBeFocused();
   const expectFixed = async () => {
-    expect(Math.abs((await source.boundingBox())!.y - top)).toBeLessThan(1);
+    expect(Math.abs((await table.boundingBox())!.y - top)).toBeLessThan(1);
     expect(Math.abs((await above.boundingBox())!.y - heading)).toBeLessThan(1);
     expect((await previous.boundingBox())!.y).toBeCloseTo(previousTop, 0);
   };
   await expectFixed();
 
   const { head } = await liveSelection(page);
-  const edited = `${fixture.slice(0, head)}X${fixture.slice(head)}`;
   await page.keyboard.insertText("X");
+  await expect
+    .poll(() => readSource(page))
+    .toContain(
+      fixture.slice(fixture.indexOf("Row 3"), head) +
+        "X" +
+        fixture.slice(head, fixture.indexOf("Row 3") + 5),
+    );
+  const edited = (await readSource(page))!;
   await expectDocuments(page, edited);
   await expectFixed();
 
@@ -1673,7 +1685,9 @@ for (const [key, theme] of sourcePreviewThemes) {
       ["image", "img", "Catalex mark", "Cat"],
     ]) {
       const widget = pane.locator(`[data-markdown-widget="${kind}"]`);
-      await widget.locator(target).first().click();
+      if (kind === "table")
+        await widget.getByText(rawText, { exact: true }).click();
+      else await widget.locator(target).first().click();
       const raw =
         kind === "inline-math"
           ? pane.locator(".md-live-edit-inline-math")
@@ -1684,6 +1698,7 @@ for (const [key, theme] of sourcePreviewThemes) {
           "data-markdown-result",
           "retained",
         );
+      else if (kind === "table") await expect(widget).toBeVisible();
       else await expect(widget).toHaveCount(0);
 
       if (kind.endsWith("math")) {
@@ -2797,18 +2812,20 @@ test("Source and Live keep one editor and Find reveals hidden syntax across swit
   await selectMarkdownView(page, "Live");
   await expect(livePane(page).locator("table")).toBeVisible();
   await expect(content).not.toContainText("**");
-  await content.focus();
+  await livePane(page).getByText("Orange", { exact: true }).click();
+  await expect(page.getByLabel("Table cell", { exact: true })).toBeFocused();
   await page.keyboard.press("ControlOrMeta+f");
   const find = page
     .getByTestId("editor-search-panel")
     .getByPlaceholder("Search...");
   await find.fill("**");
-  await expect(content).toContainText("**Alpha** and **Beta**");
+  const outer = liveContent(page);
+  await expect(outer).toContainText("**Alpha** and **Beta**");
   await expect(
-    content.locator(".cm-selectionMatch, .cm-selectionMatchActive"),
+    outer.locator(".cm-selectionMatch, .cm-selectionMatchActive"),
   ).toHaveCount(4);
   await find.fill("Orange");
-  await expect(content).toContainText("| Cell | Orange |");
+  await expect(outer).toContainText("| Cell | Orange |");
   await expect(livePane(page).locator("table")).toHaveCount(0);
   await find.fill("Start");
   await expect(livePane(page).locator("table")).toBeVisible();
@@ -2855,11 +2872,10 @@ for (const theme of ["light", "dark"]) {
     });
     await expect(pane.locator("table")).toBeVisible();
     await page.mouse.up();
-    await expect(pane.locator("table")).toHaveCount(0);
-    await expect
-      .poll(() => selectionText(page))
-      .toContain("| Methods | Ready |");
-    const cell = await wordBox(page, line("Methods"), "Methods");
+    await expect(pane.locator("table")).toBeVisible();
+    const { anchor, head } = await liveSelection(page);
+    expect(doc.slice(anchor, head)).toContain("| Methods | Ready |");
+    const cell = await wordBox(page, pane.locator("table"), "Methods");
     await page.mouse.dblclick(
       cell.x + cell.width / 2,
       cell.y + cell.height / 2,
@@ -2876,7 +2892,9 @@ for (const theme of ["light", "dark"]) {
     await expect(
       pane.getByText("Check the sample size against the source data."),
     ).toBeVisible();
-    await expect(pane.locator("table")).toHaveCount(0);
+    await expect(pane.locator("table .cm-inlineCommentMark")).toHaveText(
+      "Methods",
+    );
     await expect(page.locator("[data-editor-minimap]")).toBeVisible();
     await page.keyboard.press("ControlOrMeta+f");
     const find = page
@@ -2913,3 +2931,1051 @@ for (const theme of ["light", "dark"]) {
     await capture("selection");
   });
 }
+
+test("edits a tall table cell with composition and writing tools", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await openLive(page);
+  const doc = [
+    "Before",
+    "",
+    "| Key | Value |",
+    "| --- | --- |",
+    ...Array.from({ length: 36 }, (_, i) => `| Row ${i} | Value |`),
+    "",
+    "After",
+  ].join("\n");
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await livePane(page).getByText("Row 18", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect
+    .poll(() => liveSelection(page))
+    .toEqual({
+      anchor: doc.indexOf("Row 18"),
+      head: doc.indexOf("Row 18") + 6,
+    });
+  await leftHeader(page)
+    .getByRole("button", { name: "Bold", exact: true })
+    .click();
+  await expect(cell).toHaveText("**Row 18**");
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(cell).toHaveText("Row 18");
+  await page.keyboard.press("ArrowRight");
+  const client = await page.context().newCDPSession(page);
+  await client.send("Input.imeSetComposition", {
+    text: "zhong",
+    selectionStart: 5,
+    selectionEnd: 5,
+  });
+  await expect(cell).toContainText("zhong");
+  expect(await readSource(page)).toBe(doc);
+  await client.send("Input.insertText", { text: "中" });
+  await expect(cell).toHaveText("Row 18中");
+  await expect.poll(() => readSource(page)).toContain("Row 18中");
+  await expect(cell).toBeFocused();
+});
+
+test("navigates and aligns Live cells, shares undo with Source and updates Reading", async ({
+  page,
+}) => {
+  await openLive(page);
+  const doc =
+    "Before\n\n| Name | Score |\n| :--- | ---: |\n| Cat | 12 |\n\nAfter";
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  const pane = livePane(page);
+  await pane.getByText("Cat", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("猫|🐈");
+  await expect(cell).toHaveText("猫\\|🐈");
+  const aligned =
+    "Before\n\n| Name   | Score |\n| :----- | ----: |\n| 猫\\|🐈 | 12    |\n\nAfter";
+  await expectDocuments(page, aligned);
+  await expect(
+    readingFrame(page).getByRole("cell", { name: "猫|🐈" }),
+  ).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(cell).toHaveText("12");
+  await page.keyboard.press("Shift+Tab");
+  await expect(cell).toHaveText("猫\\|🐈");
+  await page.keyboard.press("ArrowUp");
+  await expect(cell).toHaveText("Name");
+  await page.keyboard.press("Enter");
+  await expect(cell).toHaveText("猫\\|🐈");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(cell).toHaveText("");
+  await page.keyboard.insertText("Dog");
+  await expect(cell).toHaveText("Dog");
+  await page.keyboard.press("Enter");
+  await expect(pane.getByRole("row")).toHaveCount(4);
+  await page.keyboard.press("ArrowDown");
+  await expect(cell).toHaveCount(0);
+  await expect(liveContent(page)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(cell).toHaveCount(0);
+  const after = (await readSource(page))!;
+  expect((await liveSelection(page)).head).toBe(after.indexOf("\n\nAfter") + 1);
+  await selectMarkdownView(page, "Source");
+  await source(page).focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(() => readSource(page))
+    .toBe(after.replace(/\n\| +\| +\|\n\nAfter/, "\n\nAfter"));
+  await selectMarkdownView(page, "Live");
+  await liveContent(page).focus();
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expectDocuments(page, after);
+});
+
+test("keeps typing in a cell through alignment, escapes and inline formatting", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await openLive(page);
+  const doc =
+    "Before\n\n| One | Two |\n| --- | --- |\n|    | **bold** |\n\nAfter";
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  const pane = livePane(page);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await pane.locator("td").first().click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.type("a b|c");
+  await expect(cell).toHaveText("a b\\|c");
+  await expect(pane.locator("strong")).toHaveText("bold");
+  for (const [tool, text] of [
+    ["Italic", "_a b\\|c_"],
+    ["Inline code", "`a b\\|c`"],
+    ["Link", "[a b\\|c](https://)"],
+  ]) {
+    await page.keyboard.press("ControlOrMeta+a");
+    await leftHeader(page)
+      .getByRole("button", { name: tool, exact: true })
+      .click();
+    await expect(cell).toHaveText(text);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(cell).toHaveText("a b\\|c");
+  }
+  await page.keyboard.press("Escape");
+  await expect(pane.locator("td").first()).toHaveText("a b|c");
+});
+
+test("edits a missing trailing cell without rewriting the short row on focus", async ({
+  page,
+}) => {
+  await openLive(page);
+  const doc = "Before\n\nKey | Value | Unit\n--- | --- | ---\nSize | 5";
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  const pane = livePane(page);
+  await pane.locator("td").last().click();
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await expect(cell).toBeFocused();
+  await expect(cell).toHaveText("");
+  expect(await readSource(page)).toBe(doc);
+  await page.keyboard.type("cm");
+  await expect
+    .poll(() => readSource(page))
+    .toContain("| Size | 5     | cm   |");
+  await page.keyboard.press("Escape");
+  await expect(liveContent(page)).toBeFocused();
+});
+
+const habitatTable = [
+  "Before",
+  "",
+  "| Station | Habitat | Count |",
+  "| --- | :---: | ---: |",
+  "| North ridge | **Woodland** | 14 |",
+  "| East bank | Wetland | 23 |",
+  "",
+  "After",
+].join("\n");
+
+test("Live clears cell text and rectangular selections on the first click elsewhere", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  const selected = pane.locator(".md-live-selected-cell");
+  const wetland = pane.getByText("Wetland", { exact: true });
+  const clickBefore = async () => {
+    const point = await afterText(
+      page,
+      pane.getByText("Before", { exact: true }),
+      "Bef",
+    );
+    await page.mouse.click(point.x, point.y);
+    await expect
+      .poll(() => liveSelection(page))
+      .toEqual({ anchor: 3, head: 3 });
+    await expect(cell).toHaveCount(0);
+    await expect(selected).toHaveCount(0);
+    await expect(pane.locator(".md-live-active-cell")).toHaveCount(0);
+    expect(await selectionText(page)).toBe("");
+  };
+  await wetland.click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect.poll(() => selectionText(page)).toBe("Wetland");
+  await clickBefore();
+  await pane.getByText("North ridge", { exact: true }).dragTo(wetland);
+  await expect(selected).toHaveCount(4);
+  await clickBefore();
+  await pane.getByText("North ridge", { exact: true }).dragTo(wetland);
+  await expect(selected).toHaveCount(4);
+  const box = (await pane.boundingBox())!;
+  await page.mouse.click(box.x + 90, box.y + box.height - 40);
+  await expect(selected).toHaveCount(0);
+  await expect(cell).toHaveCount(0);
+  await wetland.click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await readingFrame(page).getByText("After", { exact: true }).click();
+  await expect(cell).toHaveCount(0);
+  const { anchor, head } = await liveSelection(page);
+  expect(anchor).toBe(head);
+});
+
+const paintedTableText = (page: Page) =>
+  page.evaluate(() =>
+    Array.from(CSS.highlights.get("catalex-table-selection") ?? [], (r) =>
+      r.toString(),
+    ),
+  );
+
+test("Live paints table text as the mouse crosses the grid in either direction", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  const point = (word: string, prefix: string) =>
+    afterText(page, pane.getByText(word, { exact: true }), prefix);
+  const before = await point("Before", "Bef");
+  const after = await point("After", "Aft");
+  const wet = await point("Wetland", "Wet");
+  const north = await point("North ridge", "Nor");
+  const move = ({ x, y }: { x: number; y: number }) =>
+    page.mouse.move(x, y, { steps: 6 });
+  const release = async () => {
+    const runs = await paintedTableText(page);
+    const top = (await point("After", "Aft")).y;
+    await page.mouse.up();
+    // Wait through the deferred Markdown reveal and the resulting layout.
+    await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
+    await expect(pane.getByRole("table")).toBeVisible();
+    expect(await paintedTableText(page)).toEqual(runs);
+    expect((await point("After", "Aft")).y).toBeCloseTo(top, 0);
+  };
+  await move(before);
+  await page.mouse.down();
+  await move(north);
+  expect(await paintedTableText(page)).toEqual([
+    "Station",
+    "Habitat",
+    "Count",
+    "Nor",
+  ]);
+  await move(wet);
+  const throughWet = [
+    "Station",
+    "Habitat",
+    "Count",
+    "North ridge",
+    "Woodland",
+    "14",
+    "East bank",
+    "Wet",
+  ];
+  expect(await paintedTableText(page)).toEqual(throughWet);
+  if (step3Shots)
+    await pane.screenshot({ path: `${step3Shots}/drag-table.png` });
+  await move(after);
+  expect(await paintedTableText(page)).toHaveLength(9);
+  await release();
+  if (step3Shots)
+    await pane.screenshot({ path: `${step3Shots}/released-table.png` });
+  await page.mouse.click(after.x, after.y);
+  await page.mouse.down();
+  await move(wet);
+  expect(await paintedTableText(page)).toEqual(["land", "23"]);
+  await release();
+  await page.mouse.click(before.x, before.y);
+  await pane.getByText("Wetland", { exact: true }).click();
+  const inner = page.getByLabel("Table cell", { exact: true });
+  await expect(inner).toBeFocused();
+  await move(await afterText(page, inner, "Wet"));
+  await page.mouse.down();
+  await move(before);
+  expect(await paintedTableText(page)).toEqual(throughWet);
+  await expect(pane.locator(".md-live-selected-cell")).toHaveCount(0);
+  await release();
+  await expect
+    .poll(() => liveSelection(page))
+    .toEqual({ anchor: habitatTable.indexOf("Wetland") + 3, head: 3 });
+});
+
+test("Live anchors the selection toolbar to cell text throughout a drag", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  const toolbar = page.locator("[data-selection-toolbar]");
+  const cell = page.getByLabel("Table cell", { exact: true });
+  const wetland = pane.getByText("Wetland", { exact: true });
+  const word = await wordBox(page, wetland, "Wetland");
+  const y = word.y + word.height / 2;
+  const measure = async () => {
+    await expect(toolbar).toBeVisible();
+    return (await toolbar.boundingBox())!;
+  };
+  await page.mouse.move(word.x + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(word.x + word.width - 1, y, { steps: 8 });
+  const during = await measure();
+  const original = await toolbar.elementHandle();
+  if (step3Shots)
+    await pane.screenshot({ path: `${step3Shots}/toolbar-drag.png` });
+  await page.mouse.up();
+  await expect(cell).toBeFocused();
+  const after = await measure();
+  if (step3Shots)
+    await pane.screenshot({ path: `${step3Shots}/toolbar-release.png` });
+  const text = await wordBox(page, cell, "Wetland");
+  expect(
+    await toolbar.evaluate((el, previous) => el === previous, original),
+  ).toBe(true);
+  expect(Math.abs(after.y - text.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(during.y - word.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(after.y - during.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(after.x - during.x)).toBeLessThanOrEqual(2);
+
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+ArrowRight");
+  expect(Math.abs((await measure()).y - text.y)).toBeLessThanOrEqual(2);
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(pane.locator(".md-live-selected-cell")).toHaveCount(2);
+  await expect(toolbar).toHaveCount(0);
+
+  const afterLine = pane.getByText("After", { exact: true });
+  const normal = await wordBox(page, afterLine, "After");
+  await afterLine.dblclick();
+  expect(Math.abs((await measure()).y - normal.y)).toBeLessThanOrEqual(2);
+  await afterLine.click();
+  await wetland.dblclick();
+  await expect(cell).toBeFocused();
+  expect(Math.abs((await measure()).y - text.y)).toBeLessThanOrEqual(2);
+
+  await afterLine.click();
+  await expect(cell).toHaveCount(0);
+  await page.mouse.move(
+    normal.x + normal.width / 2,
+    normal.y + normal.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(word.x + word.width / 2, y, { steps: 8 });
+  expect(Math.abs((await measure()).y - word.y)).toBeLessThanOrEqual(2);
+  await page.mouse.up();
+  await expect(cell).toHaveCount(0);
+  expect(Math.abs((await measure()).y - word.y)).toBeLessThanOrEqual(2);
+});
+
+test("Live keeps the selection toolbar through cell focus and re-entry", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  const toolbar = page.locator("[data-selection-toolbar]");
+  const cell = page.getByLabel("Table cell", { exact: true });
+  const wetland = pane.getByText("Wetland", { exact: true });
+  const normal = pane.getByText("After", { exact: true });
+  const drag = async (target: Locator, word: string, steps: number) => {
+    const box = await wordBox(page, target, word);
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 1, y, { steps });
+    await page.mouse.up();
+    await expect(cell).toBeFocused();
+    await expect.poll(() => selectionText(page)).toBe(word);
+    await expect(toolbar).toBeVisible();
+  };
+  await drag(wetland, "Wetland", 1);
+  await page.keyboard.press("Escape");
+  await expect(toolbar).toHaveCount(0);
+  await normal.click();
+  await pane.getByText("North ridge", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await drag(cell, "North", 6);
+  await drag(wetland, "Wetland", 1);
+  await normal.click();
+  await wetland.click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(toolbar).toBeVisible();
+  await toolbar.getByRole("button", { name: "Highlight", exact: true }).click();
+  await normal.click();
+  const mark = pane.locator("table .cm-inlineCommentMark");
+  await expect(mark).toHaveText("Wetland");
+  await drag(mark, "Wetland", 8);
+  await expect(
+    page.locator("[data-selection-toolbar]:not([data-comment-toolbar])"),
+  ).toBeVisible();
+});
+
+test("Live keeps the grid for extended selections and copies and cuts Markdown", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  const before = await afterText(
+    page,
+    pane.getByText("Before", { exact: true }),
+    "Bef",
+  );
+  await page.mouse.click(before.x, before.y);
+  await pane
+    .getByText("Wetland", { exact: true })
+    .click({ modifiers: ["Shift"] });
+  await expect.poll(() => paintedTableText(page)).toContain("Woodland");
+  await page.keyboard.press("ControlOrMeta+c");
+  const { anchor, head } = await liveSelection(page);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    habitatTable.slice(anchor, head),
+  );
+  await page.mouse.click(before.x, before.y);
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(pane.getByRole("table")).toBeVisible();
+  expect(await paintedTableText(page)).toHaveLength(9);
+  await page.keyboard.press("ControlOrMeta+x");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    habitatTable,
+  );
+  await expect.poll(() => readSource(page)).toBe("");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(pane.getByRole("table")).toBeVisible();
+  await expect.poll(() => readSource(page)).toBe(habitatTable);
+});
+
+test("Shift+Left and Right select text until the head reaches a cell edge", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  const selected = pane.locator(".md-live-selected-cell");
+  await pane.getByText("North ridge", { exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  const start = habitatTable.indexOf("North ridge");
+  for (let i = 1; i <= "North ridge".length; i++) {
+    await page.keyboard.press("Shift+ArrowRight");
+    expect(await liveSelection(page)).toEqual({
+      anchor: start,
+      head: start + i,
+    });
+  }
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(selected).toHaveText(["North ridge", "Woodland"]);
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(selected).toHaveText(["North ridge", "Woodland", "14"]);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(selected).toHaveText(["North ridge", "Woodland"]);
+  await page.keyboard.press("Escape");
+  await page
+    .getByLabel("Table cell", { exact: true })
+    .press("ControlOrMeta+End");
+  const end = habitatTable.indexOf("**Woodland**") + "**Woodland**".length;
+  for (let i = 1; i <= "**Woodland**".length; i++) {
+    await page.keyboard.press("Shift+ArrowLeft");
+    expect(await liveSelection(page)).toEqual({ anchor: end, head: end - i });
+  }
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(selected).toHaveText(["North ridge", "Woodland"]);
+});
+
+for (const down of [true, false]) {
+  const arrow = down ? "Shift+ArrowDown" : "Shift+ArrowUp";
+  test(`${arrow} selects a wrapped line before starting a cell block`, async ({
+    page,
+  }) => {
+    await openLive(page);
+    await setSource(page, habitatTable);
+    const pane = livePane(page);
+    await pane.getByText("Woodland", { exact: true }).click();
+    await page.keyboard.press(
+      down ? "ControlOrMeta+Home" : "ControlOrMeta+End",
+    );
+    const start = habitatTable.indexOf("**Woodland**");
+    const end = start + "**Woodland**".length;
+    await page.keyboard.press(arrow);
+    const range = await liveSelection(page);
+    expect(range.anchor).toBe(down ? start : end);
+    expect(range.head).toBeGreaterThanOrEqual(start);
+    expect(range.head).toBeLessThanOrEqual(end);
+    expect(range.head).not.toBe(range.anchor);
+    await page.keyboard.press(arrow);
+    await expect(pane.locator(".md-live-selected-cell")).toHaveText(
+      down ? ["Woodland", "Wetland"] : ["Habitat", "Woodland"],
+    );
+  });
+}
+
+test("moves through a wrapped cell before crossing rows and table edges", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  await expectDocuments(page, habitatTable);
+  const pane = livePane(page);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await pane.getByText("Woodland", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Home");
+  const start = habitatTable.indexOf("**Woodland**");
+  expect((await liveSelection(page)).head).toBe(start);
+  await page.keyboard.press("ArrowDown");
+  await expect(cell).toHaveText("**Woodland**");
+  expect((await liveSelection(page)).head).toBeGreaterThan(start);
+  await page.keyboard.press("ArrowUp");
+  await expect(cell).toHaveText("**Woodland**");
+  await page.keyboard.press("ArrowUp");
+  await expect(cell).toHaveText("Habitat");
+  await page.keyboard.press("ArrowUp");
+  await expect(cell).toHaveCount(0);
+  expect((await liveSelection(page)).head).toBe("Before\n".length);
+  await pane.getByText("Woodland", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(cell).toHaveText("Wetland");
+  await page.keyboard.press("ArrowDown");
+  await expect(cell).toHaveCount(0);
+  expect((await liveSelection(page)).head).toBe(
+    habitatTable.indexOf("\n\nAfter") + 1,
+  );
+});
+
+test("groups cell word deletion and typing in undo history like the editor", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  await expectDocuments(page, habitatTable);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await livePane(page).getByText("Wetland", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("Home");
+  expect((await liveSelection(page)).head).toBe(
+    habitatTable.indexOf("Wetland"),
+  );
+  await page.keyboard.press("End");
+  expect((await liveSelection(page)).head).toBe(
+    habitatTable.indexOf("Wetland") + 7,
+  );
+  await page.keyboard.press(
+    process.platform === "darwin" ? "Alt+Backspace" : "Control+Backspace",
+  );
+  await page.keyboard.type("Fen");
+  await expect(cell).toHaveText("Fen");
+  // CodeMirror joins an adjacent word deletion and typing into one step.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expectDocuments(page, habitatTable);
+});
+
+const tableItem = (page: Page, name: string) =>
+  page.getByRole("menuitem", { name, exact: true });
+const alignmentItem = (page: Page, name: string) =>
+  page.getByRole("menuitemcheckbox", { name, exact: true });
+const tableEvidence = process.env.CATALEX_TABLE_MENU_SCREENSHOTS;
+for (const theme of ["light", "dark"]) {
+  test(`Live table menu reveals the clicked source and returns in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 850 });
+    await openLive(page);
+    if (theme === "dark")
+      await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    await setSource(page, habitatTable);
+    await expectDocuments(page, habitatTable);
+    const pane = livePane(page);
+    const table = pane.getByRole("table");
+    const before = pane.getByText("Before", { exact: true });
+    const y = (await before.boundingBox())!.y;
+    await table.getByText("Wetland").click({ button: "right" });
+    const items = page.getByRole("menuitem");
+    await expect(items).toHaveText([
+      "Insert row above",
+      "Insert row below",
+      "Delete row",
+      "Insert column left",
+      "Insert column right",
+      "Delete column",
+      "Align column",
+      "Show table source",
+      "Delete table",
+    ]);
+    await expect(items.locator("svg:first-child")).toHaveCount(9);
+    await expect(
+      tableItem(page, "Show table source").locator("svg.lucide-code-xml"),
+    ).toBeVisible();
+    await tableItem(page, "Align column").hover();
+    const choices = page
+      .locator('[data-slot="context-menu-sub-content"]')
+      .getByRole("menuitemcheckbox");
+    await expect(choices).toHaveText(["Left", "Center", "Right", "Default"]);
+    await expect(choices.locator(":scope > svg")).toHaveCount(4);
+    await expect(alignmentItem(page, "Center")).toBeChecked();
+    if (tableEvidence)
+      await page.screenshot({
+        path: `${tableEvidence}/table-menu3-${theme}.png`,
+        animations: "disabled",
+      });
+    await tableItem(page, "Show table source").click();
+    await expect(table).toHaveCount(0);
+    await expect(liveContent(page)).toBeFocused();
+    expect((await liveSelection(page)).head).toBe(
+      habitatTable.indexOf("Wetland"),
+    );
+    await expect(
+      pane.locator(".cm-line").filter({ hasText: "Wetland" }),
+    ).toBeInViewport();
+    expect(Math.abs((await before.boundingBox())!.y - y)).toBeLessThan(2);
+    if (tableEvidence)
+      await page.screenshot({
+        path: `${tableEvidence}/table-source-${theme}.png`,
+        animations: "disabled",
+      });
+    await page.keyboard.type("New ");
+    await expectDocuments(page, habitatTable.replace("Wetland", "New Wetland"));
+    await before.click();
+    await expect(table.getByText("New Wetland")).toBeVisible();
+    await table.getByText("Station").click({ button: "right" });
+    for (const label of ["Delete row", "Insert row above"])
+      await expect(tableItem(page, label)).toBeDisabled();
+    await tableItem(page, "Show table source").click();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Home");
+    await page.keyboard.insertText("broken");
+    await before.click();
+    await expect(table).toHaveCount(0);
+    await expect(pane.getByText(/broken.*---/)).toBeVisible();
+  });
+}
+
+test("Live table menu edits the clicked cell with shared undo and clipboard actions", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openLive(page);
+  await setSource(page, habitatTable);
+  await expectDocuments(page, habitatTable);
+  const pane = livePane(page);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  const wetland = pane.getByText("Wetland", { exact: true }).first();
+  await wetland.click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await cell.click({ button: "right" });
+  await expect(page.getByRole("menuitem").allTextContents()).resolves.toEqual(
+    expect.arrayContaining(["Copy", "Cut", "Paste"]),
+  );
+  await tableItem(page, "Copy").click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("Wetland");
+  await cell.click({ button: "right" });
+  await page.keyboard.press("Escape");
+  await expect(cell).toBeFocused();
+  await cell.click({ button: "right" });
+  await tableItem(page, "Insert row above").click();
+  await expect(cell).toBeFocused();
+  await expect(cell).toHaveText("");
+  await page.keyboard.type("Fen");
+  await expect(cell).toHaveText("Fen");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(cell).toHaveText("");
+  await selectMarkdownView(page, "Source");
+  await source(page).locator(".cm-line").first().click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => readSource(page)).toBe(habitatTable);
+  await selectMarkdownView(page, "Live");
+  await wetland.click({ button: "right" });
+  await tableItem(page, "Align column").hover();
+  await alignmentItem(page, "Right").click();
+  await expect(cell).toBeFocused();
+  await expect(cell).toHaveText("Wetland");
+  await expect.poll(() => readSource(page)).toMatch(/\n\| -+ \| -+: \|/);
+  await cell.click({ button: "right" });
+  await tableItem(page, "Delete table").click();
+  await expectDocuments(page, "Before\n\n\nAfter");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(pane.locator("table")).toBeVisible();
+});
+
+test("Live table checks the current alignment and skips redundant edits", async ({
+  page,
+}) => {
+  await openLive(page);
+  const doc = "Before\n\n| A | B |\n| ---: | :-----: |\n| x | y |\n\nAfter";
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  await livePane(page).getByRole("cell", { name: "y" }).click();
+  const cell = page.getByLabel("Table cell", { exact: true });
+  for (const [current, next, rule] of [
+    ["Center", "Center", ":-----:"],
+    ["Center", "Left", ":---"],
+    ["Left", "Default", "---"],
+    ["Default", "Right", "---:"],
+    ["Right", "Right", "---:"],
+  ]) {
+    await cell.click({ button: "right" });
+    await tableItem(page, "Align column").hover();
+    await expect(alignmentItem(page, current)).toBeChecked();
+    await expect(
+      alignmentItem(page, current).locator("svg.lucide-check"),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitemcheckbox", { checked: true }),
+    ).toHaveCount(1);
+    await alignmentItem(page, next).click();
+    await expect(cell).toBeFocused();
+    await expect.poll(() => readSource(page)).toContain(`| ---: | ${rule} |`);
+    if (next === "Center") await expectDocuments(page, doc);
+  }
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => readSource(page)).toContain("| ---: | --- |");
+});
+
+test("Live table alignment supports keyboard navigation and restores cell focus", async ({
+  page,
+}) => {
+  await openLive(page);
+  await setSource(page, habitatTable);
+  await expectDocuments(page, habitatTable);
+  await livePane(page).getByText("Wetland", { exact: true }).first().click();
+  const cell = page.getByLabel("Table cell", { exact: true });
+  const align = tableItem(page, "Align column");
+  for (const key of ["Escape", "Enter"]) {
+    await cell.click({ button: "right" });
+    await page.keyboard.press("End");
+    await expect(tableItem(page, "Delete table")).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(tableItem(page, "Show table source")).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(align).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(alignmentItem(page, "Left")).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(align).toBeFocused();
+    await expect(align).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press("Enter");
+    await expect(alignmentItem(page, "Left")).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(cell).toBeFocused();
+    await expect
+      .poll(() => readSource(page))
+      .toMatch(key === "Escape" ? /\| :---: \|/ : /\| :-+ \|/);
+  }
+});
+
+test("Live table menu keeps a tall table source caret visible", async ({
+  page,
+}) => {
+  await openLive(page);
+  const doc = [
+    "Before",
+    "",
+    "| Key | Value |",
+    "| --- | --- |",
+    ...Array.from({ length: 75 }, (_, i) => `| Row ${i} | Value |`),
+    "",
+    "After",
+  ].join("\n");
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  const pane = livePane(page);
+  await pane.getByText("Row 59", { exact: true }).click({ button: "right" });
+  await tableItem(page, "Show table source").click();
+  await expect(liveContent(page)).toBeFocused();
+  await expect(
+    pane.locator(".cm-line").filter({ hasText: "Row 59" }),
+  ).toBeInViewport({ ratio: 1 });
+  expect((await liveSelection(page)).head).toBe(doc.indexOf("Row 59"));
+  await page.keyboard.press("ControlOrMeta+End");
+  await expect(pane.getByRole("table")).toBeVisible();
+});
+
+test("Live table menu targets the active editor and respects a single column", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await openLive(page);
+  const doc =
+    "| Key |\n| --- |\n| First |\n\nBetween\n\n| Key |\n| --- |\n| Second |\n\nAfter";
+  await setSource(page, doc);
+  await expectDocuments(page, doc);
+  const pane = livePane(page);
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await pane.getByText("Second", { exact: true }).click();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await cell.click({ button: "right" });
+  await expect(tableItem(page, "Delete column")).toBeDisabled();
+  await expect(tableItem(page, "Copy")).toHaveCount(0);
+  await tableItem(page, "Show table source").click();
+  await expect(liveContent(page)).toBeFocused();
+  expect((await liveSelection(page)).head).toBe(doc.indexOf("Second") + 1);
+  await expect(pane.getByRole("table")).toHaveCount(1);
+  await expect(pane.getByRole("cell", { name: "First" })).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(pane.getByRole("table")).toHaveCount(2);
+  await selectMarkdownView(page, "Source");
+  await sourceLine(page, "Second").click({ button: "right" });
+  await expect(tableItem(page, "Undo")).toBeVisible();
+  await expect(tableItem(page, "Delete table")).toHaveCount(0);
+});
+
+const step3Shots = process.env.CATALEX_STEP3_SHOTS;
+for (const theme of ["light", "dark"]) {
+  test(`Live annotates cell selections in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1500, height: 880 });
+    await openLive(page);
+    if (theme === "dark")
+      await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    const doc = `# Spring survey\n\n${habitatTable.replace("North ridge", "Meadow")}`;
+    await setSource(page, doc);
+    const pane = livePane(page);
+    const table = pane.locator("table");
+    const cell = page.getByLabel("Table cell", { exact: true });
+    const menu = page.locator("[data-selection-toolbar]");
+    await table.getByText("Wetland", { exact: true }).click();
+    await expect(cell).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+a");
+    await menu.getByRole("button", { name: "Comment", exact: true }).click();
+    await pane.locator("textarea").fill("Confirm the habitat classification.");
+    await pane
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    await pane.getByText("Before", { exact: true }).click();
+    await expect(table.locator(".cm-inlineCommentMark")).toHaveText("Wetland");
+    const card = pane.locator(".cm-inlineCommentCard");
+    await expect(card).toBeVisible();
+    const box = (await table.boundingBox())!;
+    expect((await card.boundingBox())!.y).toBeGreaterThanOrEqual(
+      box.y + box.height - 1,
+    );
+    await table.getByText("Meadow", { exact: true }).click();
+    await expect(cell).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+a");
+    await menu.getByRole("button", { name: "Highlight", exact: true }).click();
+    await pane.getByText("Before", { exact: true }).click();
+    await expect(table.locator(".cm-inlineCommentMark")).toHaveText([
+      "Meadow",
+      "Wetland",
+    ]);
+    await expect(table.locator(".cm-inlineCommentSuperscript")).toHaveCount(2);
+    if (step3Shots)
+      await pane.screenshot({
+        path: `${step3Shots}/annotations-${theme}.png`,
+        animations: "disabled",
+      });
+    await table.locator(".cm-inlineCommentMark").last().click();
+    await expect(
+      page.locator("[data-comment-toolbar][data-selection-toolbar]"),
+    ).toBeVisible();
+    await expect(cell.locator(".cm-inlineCommentMark")).toHaveText("Wetland");
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect(
+      page.locator("[data-selection-toolbar]:not([data-comment-toolbar])"),
+    ).toBeVisible();
+    const mark = (await cell.locator(".cm-inlineCommentMark").boundingBox())!;
+    const badge = (await cell
+      .locator(".cm-inlineCommentSuperscript")
+      .boundingBox())!;
+    expect(badge.x).toBeGreaterThanOrEqual(mark.x + mark.width);
+    expect(badge.y).toBeLessThan(mark.y + mark.height);
+    expect((await table.boundingBox())!.height).toBe(box.height);
+    if (step3Shots)
+      await pane.screenshot({
+        path: `${step3Shots}/active-badge-${theme}.png`,
+        animations: "disabled",
+      });
+    await pane.getByText("Before", { exact: true }).click();
+    await table.locator(".cm-inlineCommentMark").first().click();
+    await expect(
+      page.locator("[data-comment-toolbar][data-selection-toolbar]"),
+    ).toBeVisible();
+    expect(await readSource(page)).toBe(doc);
+  });
+}
+
+test("Live splits a source comment across formatted cells with one badge and card", async ({
+  page,
+}) => {
+  await page.goto(url);
+  await expect(previewHeading(page)).toBeVisible();
+  await setSource(page, habitatTable);
+  const line = sourceLine(page, "North ridge");
+  const start = await wordBox(page, line, "ridge");
+  const end = await wordBox(page, line, "Wood");
+  await page.mouse.move(start.x + 1, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width - 1, end.y + end.height / 2, {
+    steps: 8,
+  });
+  await page.mouse.up();
+  await page
+    .locator("[data-selection-toolbar]")
+    .getByRole("button", { name: "Comment", exact: true })
+    .click();
+  await source(page).locator("textarea").fill("Compare the two cells.");
+  await source(page)
+    .getByRole("button", { name: "Save comment", exact: true })
+    .click();
+  await sourceLine(page, "Before").click();
+  await page.keyboard.press("ArrowLeft");
+  await selectMarkdownView(page, "Live");
+  const pane = livePane(page);
+  await expect(liveContent(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(pane.locator("table .cm-inlineCommentMark")).toHaveText([
+    "ridge",
+    "Wood",
+  ]);
+  await expect(pane.locator(".cm-inlineCommentSuperscript")).toHaveCount(1);
+  await expect(pane.locator(".cm-inlineCommentCard")).toHaveCount(1);
+  await pane.getByRole("button", { name: "Edit comment", exact: true }).click();
+  await pane.locator("textarea").fill("Updated note");
+  await pane.getByRole("button", { name: "Save comment", exact: true }).click();
+  await expect(pane.locator(".cm-inlineCommentCard")).toContainText(
+    "Updated note",
+  );
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`Live copies and clears rectangular cells in ${theme}`, async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.setViewportSize({ width: 1500, height: 880 });
+    await openLive(page);
+    if (theme === "dark")
+      await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    await setSource(page, habitatTable);
+    const pane = livePane(page);
+    const selected = pane.locator(".md-live-selected-cell");
+    const cell = page.getByLabel("Table cell", { exact: true });
+    await pane.getByText("Wetland", { exact: true }).click();
+    await expect(cell).toBeFocused();
+    await page.keyboard.press("Shift+ArrowUp");
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(selected).toHaveText(["Woodland", "14", "Wetland", "23"]);
+    await expect(cell).toHaveCount(0);
+    if (step3Shots)
+      await pane.screenshot({
+        path: `${step3Shots}/block-${theme}.png`,
+        animations: "disabled",
+      });
+    const formats = await liveContent(page).evaluate((el) => {
+      const clipboardData = new DataTransfer();
+      el.dispatchEvent(
+        new ClipboardEvent("copy", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      return [
+        clipboardData.getData("text/plain"),
+        clipboardData.getData("text/markdown"),
+      ];
+    });
+    expect(formats).toEqual([
+      "**Woodland**\t14\nWetland\t23",
+      "| **Woodland** | 14 |\n| :---: | ---: |\n| Wetland | 23 |",
+    ]);
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      formats[0],
+    );
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(() => readSource(page)).not.toContain("Wetland");
+    expect(await readSource(page)).toContain("East bank");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expectDocuments(page, habitatTable);
+    await pane.getByText("Before", { exact: true }).click();
+    await pane
+      .getByText("North ridge", { exact: true })
+      .dragTo(pane.getByText("Wetland", { exact: true }));
+    await expect(selected).toHaveCount(4);
+    await page.keyboard.press("Escape");
+    await expect(cell).toBeFocused();
+    await expect(cell).toHaveText("Wetland");
+    await cell.dragTo(pane.getByText("14", { exact: true }));
+    await expect(selected).toHaveCount(4);
+    await page.keyboard.press("Escape");
+    await expect(cell).toHaveText("14");
+    await pane
+      .getByText("Wetland", { exact: true })
+      .click({ modifiers: ["Shift"] });
+    await expect(selected).toHaveCount(4);
+    await page.keyboard.press("Delete");
+    await expect.poll(() => readSource(page)).not.toContain("Woodland");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expectDocuments(page, habitatTable);
+  });
+}
+
+test("Live pastes spreadsheet rows from an active cell with one shared undo", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openLive(page);
+  await setSource(page, habitatTable);
+  const pane = livePane(page);
+  await pane.getByText("23", { exact: true }).click();
+  const cell = page.getByLabel("Table cell", { exact: true });
+  await expect(cell).toBeFocused();
+  await page.evaluate(() => navigator.clipboard.writeText("42\tA|B\n35\tRain"));
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(pane.locator("tr")).toHaveCount(4);
+  await expect(pane.locator("th")).toHaveCount(4);
+  await expect(pane.locator("tr").last().locator("td")).toHaveText([
+    "",
+    "",
+    "35",
+    "Rain",
+  ]);
+  expect(await readSource(page)).toContain("A\\|B");
+  await selectMarkdownView(page, "Source");
+  await sourceLine(page, "Rain").click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => readSource(page)).toBe(habitatTable);
+});

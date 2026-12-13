@@ -1,3 +1,5 @@
+import { tableEditor } from "./markdown-live-table-editor";
+import { tableAt } from "./markdown-live-table";
 import {
   EditorSelection,
   type SelectionRange,
@@ -122,6 +124,11 @@ function widgetSourcePosition(
       : undefined;
   };
   if (kind === "table") {
+    const td = hit?.closest("td,th") as HTMLTableCellElement | null;
+    const row = td?.parentElement as HTMLTableRowElement | null;
+    const sourceRow = row && tableAt(view.state, from)?.rows[row.rowIndex];
+    const cell = td && sourceRow?.cells[td.cellIndex];
+    if (td && sourceRow && !cell) return sourceRow.to;
     const math = hit?.closest<HTMLElement>("[data-markdown-math-from]");
     if (math) {
       const start = sourceOffset(Number(math.dataset.markdownMathFrom));
@@ -138,6 +145,10 @@ function widgetSourcePosition(
         if (position !== undefined) return position;
       }
     }
+    if (cell && td)
+      return point.x < td.getBoundingClientRect().left + td.clientWidth / 2
+        ? cell.from
+        : cell.to;
   } else if (kind === "code") {
     const code = element.querySelector<HTMLElement>("pre > code");
     if (code && segments?.length) {
@@ -256,6 +267,11 @@ export const markdownMouseSelection = EditorView.mouseSelectionStyle.of(
   (view, event) => {
     if (event.button !== 0) return null;
     const doc = view.dom.ownerDocument;
+    const editor = view.plugin(tableEditor);
+    if (editor)
+      editor.column = (event.target as Element)?.closest<HTMLTableCellElement>(
+        "td,th",
+      )?.cellIndex;
     const locate = (mouse: MouseEvent, initial = false) => {
       const { clientX: x, clientY: y } = mouse;
       const target = mouse.target as Element | null;
@@ -342,7 +358,13 @@ export function freezeMarkdownDuringPointer(view: EditorView) {
   let pointer: number | null = null;
   let releaseFrame = 0;
   const begin = (event: PointerEvent) => {
-    if (event.button !== 0 || event.pointerType === "touch") return;
+    if (
+      event.button !== 0 ||
+      event.pointerType === "touch" ||
+      (!view.contentDOM.contains(event.target as Node) &&
+        !view.plugin(tableEditor)?.inner?.dom.contains(event.target as Node))
+    )
+      return;
     win.cancelAnimationFrame(releaseFrame);
     pointer = event.pointerId;
     view.dispatch({

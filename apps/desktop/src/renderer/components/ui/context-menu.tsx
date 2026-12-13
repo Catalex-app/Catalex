@@ -1,3 +1,4 @@
+import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import * as React from "react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 
@@ -44,6 +45,12 @@ function ContextMenuTrigger({
   );
 }
 
+type MenuHost = Pick<
+  React.ComponentProps<typeof ContextMenuPrimitive.Content>,
+  "onEscapeKeyDown"
+> & { portalContainer?: HTMLElement };
+const ContextMenuHost = React.createContext<MenuHost>({});
+
 function ContextMenuContent({
   portalContainer,
   className,
@@ -68,33 +75,92 @@ function ContextMenuContent({
     release.current = cleanup;
     return cleanup;
   }, [open, portalContainer, content]);
+  const handleEscape: NonNullable<MenuHost["onEscapeKeyDown"]> = (event) => {
+    // Restore background focusability before the caller restores focus.
+    release.current?.();
+    onEscapeKeyDown?.(event);
+  };
+  return (
+    <ContextMenuHost.Provider
+      value={{ portalContainer, onEscapeKeyDown: handleEscape }}
+    >
+      <ContextMenuPrimitive.Portal container={portalContainer}>
+        <ContextMenuPrimitive.Content
+          ref={setContent}
+          data-slot="context-menu-content"
+          collisionPadding={14}
+          className={cn(contextMenuContentClassName, className)}
+          {...props}
+          onEscapeKeyDown={handleEscape}
+          onKeyDown={(event) => {
+            onKeyDown?.(event);
+            event.stopPropagation();
+          }}
+          onKeyUp={(event) => {
+            onKeyUp?.(event);
+            event.stopPropagation();
+          }}
+        />
+      </ContextMenuPrimitive.Portal>
+    </ContextMenuHost.Provider>
+  );
+}
+
+function ContextMenuSub({
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.Sub>) {
+  return <ContextMenuPrimitive.Sub data-slot="context-menu-sub" {...props} />;
+}
+
+function ContextMenuSubTrigger({
+  className,
+  inset,
+  children,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & {
+  inset?: boolean;
+}) {
+  return (
+    <ContextMenuPrimitive.SubTrigger
+      data-slot="context-menu-sub-trigger"
+      data-inset={inset}
+      className={cn(
+        contextMenuItemClassName,
+        "data-[state=open]:bg-accent data-[state=open]:text-accent-foreground",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+      <ChevronRightIcon className="ml-auto size-4" />
+    </ContextMenuPrimitive.SubTrigger>
+  );
+}
+
+function ContextMenuSubContent({
+  className,
+  // Clear the parent menu’s 4px padding and 1px border, then leave a 4px gap.
+  sideOffset = 9,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
+  const { portalContainer, onEscapeKeyDown } =
+    React.useContext(ContextMenuHost);
   return (
     <ContextMenuPrimitive.Portal container={portalContainer}>
-      <ContextMenuPrimitive.Content
-        ref={setContent}
-        data-slot="context-menu-content"
+      <ContextMenuPrimitive.SubContent
+        data-slot="context-menu-sub-content"
+        sideOffset={sideOffset}
         collisionPadding={14}
+        onEscapeKeyDown={onEscapeKeyDown}
         className={cn(contextMenuContentClassName, className)}
         {...props}
-        onEscapeKeyDown={(event) => {
-          // Restore background focusability before the caller restores focus.
-          release.current?.();
-          onEscapeKeyDown?.(event);
-        }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          event.stopPropagation();
-        }}
-        onKeyUp={(event) => {
-          onKeyUp?.(event);
-          event.stopPropagation();
-        }}
       />
     </ContextMenuPrimitive.Portal>
   );
 }
 
 function ContextMenuItem({
+  checked,
   className,
   inset,
   variant = "default",
@@ -104,18 +170,39 @@ function ContextMenuItem({
 }: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
   inset?: boolean;
   variant?: "default" | "destructive";
+  checked?: boolean;
   disabledReason?: string;
 }) {
+  const Item =
+    checked === undefined
+      ? ContextMenuPrimitive.Item
+      : ContextMenuPrimitive.CheckboxItem;
   const item = (
-    <ContextMenuPrimitive.Item
+    <Item
+      checked={checked}
       data-slot="context-menu-item"
       data-inset={inset}
       data-variant={variant}
       disabled={disabled || !!disabledReason}
       aria-description={disabledReason}
-      className={cn(contextMenuItemClassName, className)}
+      className={cn(
+        contextMenuItemClassName,
+        checked !== undefined && "pr-8",
+        className,
+      )}
       {...props}
-    />
+    >
+      {checked === undefined ? (
+        props.children
+      ) : (
+        <>
+          {props.children}
+          <ContextMenuPrimitive.ItemIndicator className="pointer-events-none absolute right-2 flex size-3.5 items-center justify-center">
+            <CheckIcon className="size-4" />
+          </ContextMenuPrimitive.ItemIndicator>
+        </>
+      )}
+    </Item>
   );
   return disabledReason ? (
     <Hint content={disabledReason}>
@@ -201,6 +288,9 @@ function ContextMenuSeparator({
 export {
   ContextMenu,
   ContextMenuTrigger,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,

@@ -4,6 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import {
   freezeMarkdownReveal,
+  showTableSource,
   liveMarkdownLanguage,
   markdownLiveDecorations,
   markdownWidgetRenderer,
@@ -150,6 +151,7 @@ function richEditor(doc: string) {
   return EditorState.create({
     doc,
     extensions: [
+      search(),
       liveMarkdownLanguage,
       markdownLiveDecorations,
       markdownWidgetRenderer.of(new MarkdownWidgetRenderer((url) => url)),
@@ -303,4 +305,44 @@ describe("rendered widgets use source ranges", () => {
     expect(widgets(selected).map(({ kind }) => kind)).toEqual(["table"]);
     expect(ranges(selected, "hljs-keyword")).toEqual(["const"]);
   });
+});
+
+it("keeps the grid for cell and cross-block selections but reveals source for Find", () => {
+  const doc = "Before\n\n| Key | Value |\n| --- | --- |\n| A | B |";
+  const state = richEditor(doc);
+  const start = doc.indexOf("Value");
+  expect(widgets(select(state, start, start + 5))).toHaveLength(1);
+  expect(widgets(select(state, 0, start))).toHaveLength(1);
+  expect(widgets(select(state, start, 0))).toHaveLength(1);
+  expect(widgets(select(state, 0, doc.length))).toHaveLength(1);
+  const query = state.update({
+    effects: setSearchQuery.of(new SearchQuery({ search: "Value" })),
+  }).state;
+  expect(widgets(query)).toHaveLength(0);
+});
+
+it("maps temporary table source through edits and forgets it on exit", () => {
+  const table = "| A | B |\n| --- | --- |\n| x | y |";
+  const doc = `${table}\n\nAfter\n\n${table}`;
+  const pos = doc.indexOf("x");
+  const initial = select(richEditor(doc), pos);
+  expect(widgets(initial)).toHaveLength(2);
+  const raw = initial.update({
+    effects: showTableSource.of({ from: 0, to: table.length }),
+  }).state;
+  expect(widgets(raw)).toHaveLength(1);
+  const newline = raw.update({
+    changes: { from: table.length, insert: "\n" },
+    selection: { anchor: table.length + 1 },
+  }).state;
+  expect(widgets(newline)).toHaveLength(2);
+  const edited = raw.update({ changes: { from: pos, insert: "longer" } }).state;
+  expect(widgets(select(edited, table.length + 5))).toHaveLength(1);
+  const outside = select(edited, edited.doc.length - 2);
+  expect(widgets(outside)).toHaveLength(2);
+  expect(widgets(select(outside, pos))).toHaveLength(2);
+  const broken = raw.update({
+    changes: { from: doc.indexOf("---"), insert: "x" },
+  }).state;
+  expect(widgets(select(broken, doc.indexOf("After")))).toHaveLength(1);
 });

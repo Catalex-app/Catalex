@@ -1,4 +1,21 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+async function expectEditingMenu(page: Page) {
+  const items = page.getByRole("menuitem");
+  await expect(items).toHaveText([
+    "Undo",
+    "Redo",
+    "Cut",
+    "Copy",
+    "Paste",
+    "Select All",
+  ]);
+  await expect(items.locator("svg")).toHaveCount(6);
+  await expect(items.locator("svg.lucide-copy")).toHaveCount(1);
+  await expect(
+    page.locator('[data-slot="context-menu-sub-trigger"]'),
+  ).toHaveCount(0);
+}
 
 test.beforeEach(async ({ context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -15,6 +32,7 @@ test("editor menu preserves selection and uses undoable model edits", async ({
   for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
   await page.keyboard.up("Shift");
   await editor.click({ button: "right" });
+  await expectEditingMenu(page);
   await expect(
     page.getByRole("menuitem", { name: "Copy", exact: true }),
   ).toBeEnabled();
@@ -61,6 +79,7 @@ test("input menus preserve native undo, protect passwords, and respect readonly"
   const input = page.getByRole("textbox", { name: "Text input", exact: true });
   await input.selectText();
   await input.click({ button: "right" });
+  await expectEditingMenu(page);
   await page.getByRole("menuitem", { name: "Cut", exact: true }).click();
   await expect(input).toHaveValue("");
   await input.click({ button: "right" });

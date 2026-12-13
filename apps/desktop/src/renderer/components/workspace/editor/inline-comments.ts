@@ -1800,6 +1800,63 @@ const commentDocument = Facet.define<CommentState, CommentState | null>({
   combine: (values) => values[0] ?? null,
 });
 
+// Only actual replacements participate. Source and revealed tables keep
+// the original line decorations, including during a mode switch.
+export const commentTableRanges = Facet.define<
+  readonly { from: number; to: number }[],
+  readonly { from: number; to: number }[]
+>({ combine: (values) => values[0] ?? [] });
+
+export function selectCellComment(state: EditorState, id: string) {
+  state.facet(commentDocument)?.actions.onSelect?.(id);
+}
+
+export function cellCommentDecorations(
+  state: EditorState,
+  start: number,
+  end: number,
+) {
+  const decorations = state.facet(commentDocument)?.decorations;
+  if (!decorations) return Decoration.none;
+  const local: ReturnType<Decoration["range"]>[] = [];
+  decorations.between(start, end, (from, to, value) => {
+    if (value.spec.widget instanceof InlineCommentCardWidget) return;
+    if (
+      from === to
+        ? from >= start && from <= end
+        : from < end && to > start && start < end
+    )
+      local.push(
+        value.range(Math.max(from - start, 0), Math.min(to, end) - start),
+      );
+  });
+  return Decoration.set(local, true);
+}
+
+function placeCommentCards(state: EditorState, decorations: DecorationSet) {
+  const tables = state.facet(commentTableRanges);
+  if (!tables.length || !decorations.size) return decorations;
+  const add: ReturnType<Decoration["range"]>[] = [];
+  const filtered = decorations.update({
+    filter(from, _to, value) {
+      const widget = value.spec.widget;
+      if (!widget) return true;
+      const table = tables.find((t) => from >= t.from && from <= t.to);
+      if (!table) return true;
+      if (widget instanceof InlineCommentCardWidget)
+        add.push(
+          Decoration.widget({
+            widget,
+            block: true,
+            side: 10 + add.length,
+          }).range(table.to),
+        );
+      return false;
+    },
+  });
+  return filtered.update({ add, sort: true });
+}
+
 export function readCommentDocument(state: EditorState) {
   return state.facet(commentDocument)?.document ?? null;
 }
@@ -1968,7 +2025,9 @@ export function createInlineCommentExtension(
         : { document, actions, decorations };
     },
     provide: (field) => [
-      EditorView.decorations.from(field, (value) => value.decorations),
+      EditorView.decorations.compute([field, commentTableRanges], (state) =>
+        placeCommentCards(state, state.field(field).decorations),
+      ),
       commentDocument.from(field),
     ],
   });

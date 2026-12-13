@@ -1,3 +1,4 @@
+import { cellEditor, selectionCoords } from "./markdown-live-table-editor";
 import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import {
   markdownLiveDecorations,
@@ -75,7 +76,7 @@ export const markdownMathPreview = ViewPlugin.fromClass(
       const renderer = state.facet(markdownWidgetRenderer);
       const { head } = revealedSelection.main;
       const formula =
-        revealedFocus && renderer
+        (revealedFocus || cellEditor(this.view)?.hasFocus) && renderer
           ? plan.formulas.find(({ from, to }) => from <= head && head <= to)
           : undefined;
       this.formula = formula || undefined;
@@ -106,8 +107,8 @@ export const markdownMathPreview = ViewPlugin.fromClass(
         read: (view) => {
           const formula = this.formula;
           if (!formula) return null;
-          const start = view.coordsAtPos(formula.from, 1);
-          const end = view.coordsAtPos(formula.to, -1);
+          const start = selectionCoords(view, formula.from, 1);
+          const end = selectionCoords(view, formula.to, -1);
           if (!start || !end) return null;
           const bounds = view.scrollDOM.getBoundingClientRect();
           const host = view.dom.getBoundingClientRect();

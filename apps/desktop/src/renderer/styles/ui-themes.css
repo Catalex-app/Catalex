@@ -747,7 +747,7 @@
   border-color: var(--dialog-surface-border);
 }
 
-:root:not([data-ui-theme="classic"]) [data-slot="context-menu-content"] {
+:root:not([data-ui-theme="classic"]) :is([data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]) {
   border-radius: 12px;
 }
 
