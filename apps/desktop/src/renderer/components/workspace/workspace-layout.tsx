@@ -1,3 +1,4 @@
+import { SidebarMotion } from "./sidebar-motion";
 import { useScrollSyncChannel } from "@/lib/scroll-sync";
 import {
   getWorkspaceViewOptions,
@@ -61,6 +62,7 @@ import {
 } from "./use-workspace-git-conflicts";
 import { GitFileConflictView } from "./editor/git-file-conflict-view";
 import {
+  createContext,
   type CSSProperties,
   type MouseEvent,
   useCallback,
@@ -266,9 +268,44 @@ function anchorsEqual(left: DrawerHostAnchor, right: DrawerHostAnchor) {
   );
 }
 
+const SidebarControls = createContext({
+  collapsed: false,
+  transitioning: false,
+  toggle: () => {},
+  settle: () => {},
+});
+
 export function WorkspaceLayout() {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
-  return <ProjectWorkspaceLayout key={projectRoot} />;
+  const [collapsed, setCollapsed] = useState(false);
+  const [transitioning, setTransitioning] = useState(false);
+  useEffect(() => {
+    setCollapsed(false);
+    setTransitioning(false);
+  }, [projectRoot]);
+  // Keep the project tree stable. Only sidebar controls and motion subscribers
+  // need the toggle, not the chat, file review or workspace layout.
+  const workspace = useMemo(
+    () => <ProjectWorkspaceLayout key={projectRoot} />,
+    [projectRoot],
+  );
+  const controls = useMemo(
+    () => ({
+      collapsed,
+      transitioning,
+      toggle: () => {
+        setCollapsed((value) => !value);
+        setTransitioning(true);
+      },
+      settle: () => setTransitioning(false),
+    }),
+    [collapsed, transitioning],
+  );
+  return (
+    <SidebarControls value={controls}>
+      <SidebarMotion value={transitioning}>{workspace}</SidebarMotion>
+    </SidebarControls>
+  );
 }
 
 function ProjectWorkspaceLayout() {
@@ -474,13 +511,7 @@ function ProjectWorkspaceLayout() {
 
   const [globalHeaderHost, setGlobalHeaderHost] =
     useState<HTMLDivElement | null>(null);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
-  const [isSidebarTransitioning, setIsSidebarTransitioning] = useState(false);
   const trafficLightInset = useTrafficLightInset();
-  const sidebarToggleLabel = isSidebarCollapsed
-    ? "Show sidebar"
-    : "Hide sidebar";
-
   const modeContentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const contentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
@@ -595,8 +626,7 @@ function ProjectWorkspaceLayout() {
   });
 
   const [dividerDragging, setDividerDragging] = useState(false);
-  const isWorkspacePaneResizing =
-    isColumnLayoutAnimating || isSidebarTransitioning || dividerDragging;
+  const isWorkspacePaneResizing = isColumnLayoutAnimating || dividerDragging;
   const isRenderableLatex = activeFileType === "tex";
   const isMarkdownDocument = isMarkdownPath(activeFileRelativePath);
   const isCsvDocument = activeFileType === "csv";
@@ -801,26 +831,30 @@ function ProjectWorkspaceLayout() {
     rowWidth: 0,
     workspaceWidth: 0,
   });
+  const measureWorkspace = useCallback(() => {
+    if (sidebarTransitionTimerRef.current != null) return;
+    const row = workspaceRowRef.current;
+    const workspace = modeAreaRef.current;
+    if (!row || !workspace) return;
+    const rowWidth = row.clientWidth;
+    const workspaceWidth = workspace.clientWidth;
+    setWorkspaceWidths((previous) =>
+      previous.rowWidth === rowWidth &&
+      previous.workspaceWidth === workspaceWidth
+        ? previous
+        : { rowWidth, workspaceWidth },
+    );
+  }, []);
   useLayoutEffect(() => {
     const row = workspaceRowRef.current;
     const workspace = modeAreaRef.current;
     if (!row || !workspace) return;
-    const measure = () => {
-      const rowWidth = row.clientWidth;
-      const workspaceWidth = workspace.clientWidth;
-      setWorkspaceWidths((previous) =>
-        previous.rowWidth === rowWidth &&
-        previous.workspaceWidth === workspaceWidth
-          ? previous
-          : { rowWidth, workspaceWidth },
-      );
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
+    measureWorkspace();
+    const observer = new ResizeObserver(measureWorkspace);
     observer.observe(row);
     observer.observe(workspace);
     return () => observer.disconnect();
-  }, [initialized]);
+  }, [initialized, measureWorkspace]);
 
   const splitWidth =
     visibleColumnCount === 2 ? WORKSPACE_SPLIT_HANDLE_WIDTH : 0;
@@ -1157,6 +1191,17 @@ function ProjectWorkspaceLayout() {
     const next = getDrawerAnchorSnapshot();
     if (!next) return;
 
+    // Only the horizontal extent changes during a sidebar toggle. Let the
+    // drawer follow its pane without committing transient widths to React.
+    const shell = drawerTransitionShellRef.current;
+    if (sidebarTransitionTimerRef.current != null && shell) {
+      shell.style.transitionProperty = "none";
+      shell.style.setProperty("--sidebar-drawer-width", `${next.shellWidth}px`);
+      return;
+    }
+    if (shell?.style.transitionProperty === "none")
+      shell.style.removeProperty("transition-property");
+    shell?.style.removeProperty("--sidebar-drawer-width");
     setDrawerAnchor((prev) => {
       if (
         prev &&
@@ -1173,27 +1218,31 @@ function ProjectWorkspaceLayout() {
     });
   }, [getDrawerAnchorSnapshot]);
 
-  const beginSidebarTransition = useCallback(() => {
-    if (sidebarTransitionTimerRef.current != null) {
+  const settleSidebar = (
+    controls: React.ContextType<typeof SidebarControls>,
+  ) => {
+    if (sidebarTransitionTimerRef.current == null) return;
+    clearTimeout(sidebarTransitionTimerRef.current);
+    sidebarTransitionTimerRef.current = null;
+    controls.settle();
+    measureWorkspace();
+    updateDrawerAnchor();
+  };
+  const toggleSidebar = (
+    controls: React.ContextType<typeof SidebarControls>,
+  ) => {
+    if (sidebarTransitionTimerRef.current != null)
       clearTimeout(sidebarTransitionTimerRef.current);
-      sidebarTransitionTimerRef.current = null;
-    }
     inlinePdfAnchorRef.current?.beginLayout();
     previewPdfAnchorRef.current?.beginLayout();
-    setIsSidebarTransitioning(true);
+    controls.toggle();
+    // Prefer the actual transition end. A hidden panel or a rapid reversal
+    // can skip the event, and reduced motion has no transition at all.
     sidebarTransitionTimerRef.current = setTimeout(
-      () => {
-        setIsSidebarTransitioning(false);
-        sidebarTransitionTimerRef.current = null;
-      },
-      workspaceMotionEnabled() ? SIDEBAR_TOGGLE_ANIMATION_MS + 40 : 0,
+      () => settleSidebar(controls),
+      workspaceMotionEnabled() ? SIDEBAR_TOGGLE_ANIMATION_MS * 2 : 0,
     );
-  }, []);
-
-  const toggleSidebar = useCallback(() => {
-    beginSidebarTransition();
-    setIsSidebarCollapsed((collapsed) => !collapsed);
-  }, [beginSidebarTransition]);
+  };
 
   // PanelGroup also calls onLayout for constraint updates and setLayout.
   // Only an explicit divider gesture can change the preferred split.
@@ -2585,55 +2634,69 @@ function ProjectWorkspaceLayout() {
   return (
     <div className="h-full pt-0 pr-2 pl-3">
       <div ref={workspaceRowRef} className="relative flex h-full">
-        <div
-          ref={headerControlsRef}
-          className="pointer-events-none absolute top-0 left-0 z-10 flex h-10 items-center pl-2"
-        >
-          <div
-            className="shrink-0"
-            style={{ width: trafficLightInset }}
-            aria-hidden="true"
-          />
-          <div className="pointer-events-auto -ml-1 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-            <ProjectHomeButton onClick={closeProject} />
-            <Hint content={sidebarToggleLabel}>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6"
-                onClick={toggleSidebar}
-                aria-label={sidebarToggleLabel}
-                aria-expanded={!isSidebarCollapsed}
-                aria-controls="project-sidebar"
-              >
-                <SidebarIcon className="size-3.5" />
-              </Button>
-            </Hint>
-            <ExternalAppSelector size="compact" />
-          </div>
-        </div>
-        <ProjectSidebarPanel
-          key={projectRoot}
-          projectRoot={projectRoot}
-          collapsed={isSidebarCollapsed}
-          transitioning={isSidebarTransitioning}
-          maxWidth={sidebarMaxWidth}
-          onToggle={toggleSidebar}
-        >
-          <Sidebar
-            trafficLightInset={`var(--workspace-controls-end, ${trafficLightInset}px)`}
-            assistantMode={sidebarTarget?.mode ?? workspaceMode}
-            onAssistantModeChange={requestWorkspaceMode}
-            contentMode={
-              (sidebarTarget ?? workspacePreferences).mode === "duet" &&
-              (sidebarTarget ?? workspacePreferences).chatLayout === "workspace"
-                ? "sessions"
-                : "files"
-            }
-            sessionPanel={sidebarSessionPanel}
-            onOutlineNavigate={handleOutlineNavigate}
-          />
-        </ProjectSidebarPanel>
+        <SidebarControls.Consumer>
+          {(controls) => {
+            const sidebarToggleLabel = controls.collapsed
+              ? "Show sidebar"
+              : "Hide sidebar";
+            const toggle = () => toggleSidebar(controls);
+            return (
+              <>
+                <div
+                  ref={headerControlsRef}
+                  className="pointer-events-none absolute top-0 left-0 z-10 flex h-10 items-center pl-2"
+                >
+                  <div
+                    className="shrink-0"
+                    style={{ width: trafficLightInset }}
+                    aria-hidden="true"
+                  />
+                  <div className="pointer-events-auto -ml-1 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+                    <ProjectHomeButton onClick={closeProject} />
+                    <Hint content={sidebarToggleLabel}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-6"
+                        onClick={toggle}
+                        aria-label={sidebarToggleLabel}
+                        aria-expanded={!controls.collapsed}
+                        aria-controls="project-sidebar"
+                      >
+                        <SidebarIcon className="size-3.5" />
+                      </Button>
+                    </Hint>
+                    <ExternalAppSelector size="compact" />
+                  </div>
+                </div>
+                <ProjectSidebarPanel
+                  key={projectRoot}
+                  projectRoot={projectRoot}
+                  collapsed={controls.collapsed}
+                  transitioning={controls.transitioning}
+                  maxWidth={sidebarMaxWidth}
+                  onToggle={toggle}
+                  onSettled={() => settleSidebar(controls)}
+                >
+                  <Sidebar
+                    trafficLightInset={`var(--workspace-controls-end, ${trafficLightInset}px)`}
+                    assistantMode={sidebarTarget?.mode ?? workspaceMode}
+                    onAssistantModeChange={requestWorkspaceMode}
+                    contentMode={
+                      (sidebarTarget ?? workspacePreferences).mode === "duet" &&
+                      (sidebarTarget ?? workspacePreferences).chatLayout ===
+                        "workspace"
+                        ? "sessions"
+                        : "files"
+                    }
+                    sessionPanel={sidebarSessionPanel}
+                    onOutlineNavigate={handleOutlineNavigate}
+                  />
+                </ProjectSidebarPanel>
+              </>
+            );
+          }}
+        </SidebarControls.Consumer>
         <div className="min-w-0 flex-1 pb-2">
           <div className="flex h-full min-h-0 flex-col">
             <WorkspaceTitlebar
@@ -3164,7 +3227,7 @@ function ProjectWorkspaceLayout() {
                           ? {
                               top: `${renderedDrawerAnchor.shellTop}px`,
                               left: `${renderedDrawerAnchor.shellLeft}px`,
-                              width: `${renderedDrawerAnchor.shellWidth}px`,
+                              width: `var(--sidebar-drawer-width, ${renderedDrawerAnchor.shellWidth}px)`,
                               height: `${renderedDrawerAnchor.shellHeight}px`,
                             }
                           : { inset: 0 }),

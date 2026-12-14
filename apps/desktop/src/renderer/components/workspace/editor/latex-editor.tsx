@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import type { ScrollSyncChannel } from "@/lib/scroll-sync";
 import {
   editorInset,
@@ -785,12 +786,15 @@ export function LatexEditor({
   suppressToolbar = false,
   debugInlineCommentsByFile,
   scrollSyncEnabled = false,
-  scrollSyncPaused = false,
-  outlineTrackingEnabled = true,
+  scrollSyncPaused: syncPaused = false,
+  outlineTrackingEnabled: trackOutline = true,
   scrollSyncTarget = null,
   onScrollPositionChange,
   onLocateInPreview,
 }: LatexEditorProps = {}) {
+  const sidebarMoving = useSidebarMotion();
+  const scrollSyncPaused = syncPaused || sidebarMoving;
+  const outlineTrackingEnabled = trackOutline && !sidebarMoving;
   const selectionAiEnabled =
     requestedSelectionAiEnabled && !isReferencePanelWindow();
   const renderReviewToolbar = (bar: ReactNode) =>

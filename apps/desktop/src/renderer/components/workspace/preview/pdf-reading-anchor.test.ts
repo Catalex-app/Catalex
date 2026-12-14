@@ -9,6 +9,12 @@ it("reads and aligns a deep page with logarithmic geometry work", () => {
   const content = document.createElement("div");
   content.setAttribute("data-pdf-scroll-content", "");
   container.append(content);
+  container.scrollTo = (options?: ScrollToOptions | number) => {
+    if (typeof options === "object") {
+      container.scrollTop = options.top ?? container.scrollTop;
+      container.scrollLeft = options.left ?? container.scrollLeft;
+    }
+  };
   Object.defineProperties(container, {
     clientWidth: { value: 100 },
     clientHeight: { value: 100 },

@@ -128,32 +128,35 @@ export function usePdfLayoutAnchor(
     }
     // Read the resting paper before switching its dimensions to container units.
     control.current.beginLayout();
-    // PanelGroup can commit a new flex size between animation frames.
-    // Correct that change in the same turn. The frame loop below follows
-    // CSS transitions, which don't mutate the panel's inline style.
+    // CSS transitions can advance before ResizeObserver delivers the next
+    // size. Panel drags can also change flex between frames. Share one guard
+    // so a style notification and the next frame never align the same size.
     const panel = layoutAnimating && container.closest("[data-panel]");
-    const observer = panel
-      ? new MutationObserver(control.current.restore)
-      : null;
-    if (panel) observer?.observe(panel, { attributeFilter: ["style"] });
+    let previousWidth = -1;
+    let previousHeight = -1;
     let frame = 0;
-    let previousGeometry = "";
     let stableFrames = 0;
     const restore = () => {
       if (!preserving.current) return;
-      const rect = anchor.current
-        ? alignPdfReadingAnchor(container, sizes, anchor.current)
-        : null;
-      pending.current = anchor.current !== null && !rect;
-      const geometry = `${container.clientWidth}:${container.clientHeight}:${rect?.width}:${rect?.height}:${scale}`;
-      stableFrames = geometry === previousGeometry ? stableFrames + 1 : 0;
-      previousGeometry = geometry;
+      const { width, height } = container.getBoundingClientRect();
+      if (width === previousWidth && height === previousHeight) return;
+      previousWidth = width;
+      previousHeight = height;
+      stableFrames = 0;
+      control.current.restore();
+    };
+    const tick = () => {
+      if (!preserving.current) return;
+      stableFrames++;
+      restore();
       if (!layoutAnimating && stableFrames >= 3) {
         preserving.current = false;
         setCaptured(false);
-      } else frame = requestAnimationFrame(restore);
+      } else frame = requestAnimationFrame(tick);
     };
-    restore();
+    const observer = panel ? new MutationObserver(restore) : null;
+    if (panel) observer?.observe(panel, { attributeFilter: ["style"] });
+    tick();
     return () => {
       observer?.disconnect();
       cancelAnimationFrame(frame);

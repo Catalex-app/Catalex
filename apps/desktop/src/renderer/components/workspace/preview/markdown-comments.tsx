@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import { useAppAction } from "@/hooks/use-app-actions";
 import { useActionTarget } from "@/hooks/use-action-target";
 import { canHandleEscape, consumeKey } from "@/lib/keyboard-events";
@@ -334,7 +335,9 @@ export function MarkdownComments({
     };
   }, [frameDocument, source, filePath, commentRoot, draftSessionId]);
 
+  const sidebarMoving = useSidebarMotion();
   useEffect(() => {
+    if (sidebarMoving) return;
     const update = () => {
       const scroll = frameDocument.scrollingElement;
       const scrollTop = scroll?.scrollTop ?? 0;
@@ -456,7 +459,7 @@ export function MarkdownComments({
       frameDocument.removeEventListener("scroll", schedule, true);
       frameDocument.defaultView?.removeEventListener("resize", schedule);
     };
-  }, [targets, frameDocument, source, rangePreview]);
+  }, [targets, frameDocument, source, rangePreview, sidebarMoving]);
 
   const actionsFor = useCallback(
     (target: PdfCommentTarget): InlineCommentActions => {

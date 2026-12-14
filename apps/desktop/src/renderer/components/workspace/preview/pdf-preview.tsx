@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import type { ScrollSyncChannel, ScrollSyncTarget } from "@/lib/scroll-sync";
 import { fitClientHeight, fitClientWidth } from "@/lib/fit-size";
 import { locateReviewEvidence } from "@/lib/reviewer-evidence";
@@ -342,7 +343,9 @@ export function PdfPreview({
   onScrollSyncToEditor?: (position: number, lineFraction?: number) => void;
 }) {
   const panelAnimating = useWorkspacePanelAnimating();
-  const layoutAnimating = columnLayoutAnimating || panelAnimating;
+  const sidebarMoving = useSidebarMotion();
+  const layoutAnimating =
+    columnLayoutAnimating || panelAnimating || sidebarMoving;
   const sourceSyncDisabled = isolatedSnapshot || !!reviewer;
   const guided = reviewer?.guided ?? false;
   const scopedSelection = !!reviewer;

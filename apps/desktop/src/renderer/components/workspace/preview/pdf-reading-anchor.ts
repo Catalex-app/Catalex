@@ -124,8 +124,7 @@ export function alignPdfReadingAnchor(
     );
   } else {
     cancelNavigationScroll(container);
-    container.scrollTop = top;
-    container.scrollLeft = left;
+    container.scrollTo({ top, left, behavior: "instant" });
   }
   return rect;
 }

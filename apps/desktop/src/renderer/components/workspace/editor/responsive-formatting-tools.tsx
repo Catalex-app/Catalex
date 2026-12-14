@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import { Hint } from "@/components/ui/tooltip";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDownIcon, TypeIcon } from "lucide-react";
@@ -25,7 +26,9 @@ export function ResponsiveFormattingTools({
   const [open, setOpen] = useState(false);
   const animating = useWorkspacePanelAnimating();
 
+  const sidebarMoving = useSidebarMotion();
   useLayoutEffect(() => {
+    if (sidebarMoving) return;
     const available = availableRef.current;
     const tools = toolsRef.current;
     if (!available || !tools) return;
@@ -49,7 +52,7 @@ export function ResponsiveFormattingTools({
     observer.observe(available);
     observer.observe(tools);
     return () => observer.disconnect();
-  }, [animating, open, forceCollapsed]);
+  }, [animating, open, forceCollapsed, sidebarMoving]);
 
   return (
     <div

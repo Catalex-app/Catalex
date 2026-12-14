@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "./sidebar-motion";
 import {
   type Dispatch,
   type SetStateAction,
@@ -29,9 +30,11 @@ export function useToolbarOverflow({
   animating?: boolean;
   extraWidth?: number;
 }) {
+  const sidebarMoving = useSidebarMotion();
   const probesRef = useRef<HTMLDivElement>(null);
   const scheduleMeasure = useCallback(() => {
     const frame = requestAnimationFrame(() => {
+      if (sidebarMoving) return;
       const widths = readWidths(
         (index) => probesRef.current?.children.item(index)?.scrollWidth ?? 0,
       );
@@ -56,9 +59,10 @@ export function useToolbarOverflow({
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [readWidths, setLayout, lastLevel, animating, extraWidth]);
+  }, [readWidths, setLayout, lastLevel, animating, extraWidth, sidebarMoving]);
 
   useEffect(() => {
+    if (sidebarMoving) return;
     const targets = resizeTargets(probesRef.current).filter(
       (target) => target !== null,
     );
@@ -66,7 +70,7 @@ export function useToolbarOverflow({
     const observer = new ResizeObserver(scheduleMeasure);
     for (const target of targets) observer.observe(target);
     return () => observer.disconnect();
-  }, [resizeTargets, scheduleMeasure]);
+  }, [resizeTargets, scheduleMeasure, sidebarMoving]);
 
   return { probesRef, scheduleMeasure };
 }

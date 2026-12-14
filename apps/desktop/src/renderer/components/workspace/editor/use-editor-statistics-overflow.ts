@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import { useLayoutEffect, useRef, useState } from "react";
 import { documentBarFindControlWidth } from "../document-navigation-styles";
 import { useWorkspacePanelAnimating } from "../workspace-panel";
@@ -14,7 +15,9 @@ export function useEditorStatisticsOverflow(showFind = false) {
   const [actionsOpen, setActionsOpen] = useState(false);
   const animating = useWorkspacePanelAnimating();
 
+  const sidebarMoving = useSidebarMotion();
   useLayoutEffect(() => {
+    if (sidebarMoving) return;
     const header = headerRef.current;
     const statistics = statisticsRef.current;
     const other = otherControlsRef.current;
@@ -73,7 +76,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [actionsOpen, animating, showFind]);
+  }, [actionsOpen, animating, showFind, sidebarMoving]);
 
   return {
     headerRef,

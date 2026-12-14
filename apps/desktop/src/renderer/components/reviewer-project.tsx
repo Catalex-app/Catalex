@@ -1,3 +1,4 @@
+import { SidebarMotion } from "./workspace/sidebar-motion";
 import {
   REVIEWER_REFERENCE_EVENT,
   type ReviewerReferenceRequest,
@@ -234,7 +235,7 @@ export function ReviewerProjectScreen({
       setSidebarTransitioning(true);
       sidebarTimer.current = window.setTimeout(
         () => setSidebarTransitioning(false),
-        SIDEBAR_TOGGLE_ANIMATION_MS + 40,
+        SIDEBAR_TOGGLE_ANIMATION_MS * 2,
       );
     }
     setSidebarCollapsed((value) => !value);
@@ -779,10 +780,25 @@ export function ReviewerProjectScreen({
           width: rect?.width ?? 0,
         };
       });
+      const homeEnd = home.getBoundingClientRect().right - bounds.left;
       positionSwitch(bounds);
+      if (sidebarTransitioning) {
+        // Follow the panel tracks without updating the entire review screen.
+        for (const title of titlebar.querySelectorAll<HTMLElement>(
+          "[data-reviewer-track]",
+        )) {
+          const { left, width } =
+            positions[Number(title.dataset.reviewerTrack)];
+          const start = Math.max(gitOperation ? 0 : left, homeEnd + 8);
+          title.style.left = `${start}px`;
+          if (!gitOperation)
+            title.style.maxWidth = `${Math.max(0, left + width - start)}px`;
+        }
+        return;
+      }
       setHeaderLayout({
         body: bounds.width,
-        homeEnd: home.getBoundingClientRect().right - bounds.left,
+        homeEnd,
         tracks: positions,
       });
       const git = controls.querySelector<HTMLElement>(".git-actions-control");
@@ -836,7 +852,13 @@ export function ReviewerProjectScreen({
       observer.disconnect();
       titles.disconnect();
     };
-  }, [animatedPanels, choosingFiles, sidebarTransitioning, trafficLightInset]);
+  }, [
+    animatedPanels,
+    choosingFiles,
+    sidebarTransitioning,
+    trafficLightInset,
+    gitOperation,
+  ]);
   useWorkspaceTheme(appearanceMode);
   useEffect(() => {
     let cancelled = false;
@@ -1377,6 +1399,7 @@ export function ReviewerProjectScreen({
             return (
               <div
                 key={index}
+                data-reviewer-track={index}
                 ref={index === 3 ? setHeaderTarget : undefined}
                 className="@container/file-switcher absolute inset-y-0 flex min-w-0 items-center overflow-hidden has-[[data-review-file-navigation]]:gap-2"
                 style={{
@@ -1659,6 +1682,10 @@ export function ReviewerProjectScreen({
             collapsed={sidebarCollapsed}
             transitioning={sidebarTransitioning}
             onToggle={toggleSidebar}
+            onSettled={() => {
+              clearTimeout(sidebarTimer.current);
+              setSidebarTransitioning(false);
+            }}
           >
             <aside
               ref={sidebar}
@@ -1831,7 +1858,9 @@ export function ReviewerProjectScreen({
         onSave={saveReviewFiles}
         onClose={() => setFilesDialogOpen(false)}
       />
-      {renderWorkspace()}
+      <SidebarMotion value={sidebarTransitioning}>
+        {renderWorkspace()}
+      </SidebarMotion>
       <ReviewerStageProposalContext.Provider value={stageProposals}>
         <ReviewerRound
           key={reviewId}

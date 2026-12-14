@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import {
   useContext,
   useEffect,
@@ -129,7 +130,9 @@ export function PdfMinimap({
     last: 1,
     positions: new Map(),
   });
+  const sidebarMoving = useSidebarMotion();
   useEffect(() => {
+    if (sidebarMoving) return;
     const viewport = viewportRef.current;
     const track = trackRef.current;
     const content = contentRef.current;
@@ -196,7 +199,7 @@ export function PdfMinimap({
       viewport.removeEventListener("scroll", measure);
       cancelAnimationFrame(frame);
     };
-  }, [viewportRef, contentRef, pageSizes, locations]);
+  }, [viewportRef, contentRef, pageSizes, locations, sidebarMoving]);
   const clusters = useMemo(() => {
     const markers: MinimapMarker[] = locations.map(
       ({ target, page }, index) => ({

@@ -20,6 +20,7 @@ export function ProjectSidebarPanel({
   transitioning,
   maxWidth = MAX_PROJECT_SIDEBAR_WIDTH,
   onToggle,
+  onSettled,
   side = "left",
   children,
 }: {
@@ -29,6 +30,7 @@ export function ProjectSidebarPanel({
   /** Largest width that keeps the neighbouring panes usable. */
   maxWidth?: number;
   onToggle?: () => void;
+  onSettled?: () => void;
   side?: "left" | "right";
   children: ReactNode;
 }) {
@@ -134,11 +136,25 @@ export function ProjectSidebarPanel({
         data-project-sidebar
         data-sidebar-side={side}
         className={cn(
-          "h-full shrink-0 overflow-hidden",
+          // Clip the full-width child without reflowing its contents.
+          "h-full shrink-0 overflow-hidden [&>.bg-background]:w-[var(--sidebar-content-width)]",
+          collapsed && !transitioning && "invisible",
           transitioning &&
             "transition-[width] duration-[320ms] ease-out motion-reduce:transition-none",
         )}
-        style={{ width: collapsed ? 0 : width }}
+        style={
+          {
+            width: collapsed ? 0 : width,
+            "--sidebar-content-width": `${width}px`,
+          } as React.CSSProperties
+        }
+        onTransitionEnd={(event) => {
+          if (
+            event.target === event.currentTarget &&
+            event.propertyName === "width"
+          )
+            onSettled?.();
+        }}
         inert={collapsed}
       >
         {children}

@@ -144,6 +144,14 @@ for (const mode of ["Split", "PDF"] as const) {
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.route("**/workspace-layout.tsx*", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        "function ProjectWorkspaceLayout() {",
+        "$& window.workspaceRenders = (window.workspaceRenders ?? 0) + 1;",
+      );
+      await route.fulfill({ response, body });
+    });
     await useBook(page);
     await page.goto("/?debug=comment-workspace&pdf");
     await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
@@ -182,11 +190,34 @@ for (const mode of ["Split", "PDF"] as const) {
           const point = (center - start.top) / start.height;
           let verticalError = 0;
           let canvasError = 0;
+          const renders = () =>
+            (window as Window & { workspaceRenders: number }).workspaceRenders;
+          const sidebar = document.querySelector("#project-sidebar")!;
+          let startRenders = -1;
+          let end = -1;
+          const track = (event: Event) => {
+            if (event.target !== sidebar) return;
+            if (event.type === "transitionstart") startRenders = renders();
+            else end = renders();
+          };
+          sidebar.addEventListener("transitionstart", track);
+          sidebar.addEventListener("transitionend", track);
+          let corrections = 0;
+          let frames = 0;
+          const scrollTo = el.scrollTo.bind(el);
+          el.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
+            corrections++;
+            if (typeof options === "number") scrollTo(options, y ?? 0);
+            else scrollTo(options);
+          };
           const began = performance.now();
           button.click();
           do {
             await new Promise<void>((resolve) =>
-              requestAnimationFrame(() => setTimeout(resolve, 0)),
+              requestAnimationFrame(() => {
+                frames++;
+                setTimeout(resolve, 0);
+              }),
             );
             const rect = paper.getBoundingClientRect();
             const middle = el.getBoundingClientRect().top + el.clientHeight / 2;
@@ -199,7 +230,14 @@ for (const mode of ["Split", "PDF"] as const) {
               Math.abs(canvas.getBoundingClientRect().width - rect.width),
             );
           } while (performance.now() - began < 675);
+          sidebar.removeEventListener("transitionstart", track);
+          sidebar.removeEventListener("transitionend", track);
+          el.scrollTo = scrollTo;
           return {
+            start: startRenders,
+            end,
+            corrections,
+            frames,
             verticalError,
             canvasError,
             sizeChange: Math.abs(
@@ -208,7 +246,11 @@ for (const mode of ["Split", "PDF"] as const) {
           };
         });
       expect(motion.sizeChange, action).toBeGreaterThan(50);
-      expect(motion.verticalError, action).toBeLessThan(3);
+      expect(motion.start, action).toBeGreaterThan(0);
+      expect(motion.end, action).toBe(motion.start);
+      expect(motion.corrections, action).toBeGreaterThan(0);
+      expect(motion.corrections, action).toBeLessThanOrEqual(motion.frames + 2);
+      expect(motion.verticalError, action).toBeLessThan(1);
       expect(motion.canvasError, action).toBeLessThan(2);
     }
   });

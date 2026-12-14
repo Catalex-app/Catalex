@@ -1,3 +1,4 @@
+import { useSidebarMotion } from "../sidebar-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { DocumentMinimap } from "./document-minimap";
@@ -79,7 +80,9 @@ export function EditorMinimap({
   });
   const layers = useSettingsStore((state) => state.editorMinimapLayers);
 
+  const sidebarMoving = useSidebarMotion();
   useEffect(() => {
+    if (sidebarMoving) return;
     let disposed = false;
     let frame = 0;
     let layoutChanged = false;
@@ -178,7 +181,7 @@ export function EditorMinimap({
       view.dom.removeEventListener(UPDATE_EVENT, measureLayout);
       view.scrollDOM.removeEventListener("scroll", measure);
     };
-  }, [view]);
+  }, [view, sidebarMoving]);
 
   const isReview = snapshot.chunks !== undefined || isConflict;
   const markers = useMemo<MinimapMarker[]>(
