@@ -138,8 +138,13 @@ test("Duet preserves the PDF center through split and preview-only resizing", as
   });
 });
 
-for (const mode of ["Split", "PDF"] as const) {
-  test(`sidebar motion preserves the visible PDF position in ${mode}`, async ({
+for (const [mode, role] of [
+  ["Split", "Duet"],
+  ["PDF", "Duet"],
+  ["Split", "Artisan"],
+  ["PDF", "Artisan"],
+] as const) {
+  test(`sidebar motion preserves the visible PDF position in ${mode} (${role})`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -155,6 +160,9 @@ for (const mode of ["Split", "PDF"] as const) {
     await useBook(page);
     await page.goto("/?debug=comment-workspace&pdf");
     await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+    await page.getByRole("tab", { name: role, exact: true }).click();
+    if (role === "Artisan")
+      await expect(page.locator("[data-chat-drawer-overlay]")).toHaveCount(0);
     await page.getByRole("tab", { name: mode, exact: true }).click();
     await expect(
       page.locator("[data-workspace-layout-animating]"),
@@ -247,7 +255,8 @@ for (const mode of ["Split", "PDF"] as const) {
         });
       expect(motion.sizeChange, action).toBeGreaterThan(50);
       expect(motion.start, action).toBeGreaterThan(0);
-      expect(motion.end, action).toBe(motion.start);
+      // Duet publishes measured drawer geometry as the pane resizes.
+      if (role === "Artisan") expect(motion.end, action).toBe(motion.start);
       expect(motion.corrections, action).toBeGreaterThan(0);
       expect(motion.corrections, action).toBeLessThanOrEqual(motion.frames + 2);
       expect(motion.verticalError, action).toBeLessThan(1);

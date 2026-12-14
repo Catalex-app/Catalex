@@ -1191,17 +1191,6 @@ function ProjectWorkspaceLayout() {
     const next = getDrawerAnchorSnapshot();
     if (!next) return;
 
-    // Only the horizontal extent changes during a sidebar toggle. Let the
-    // drawer follow its pane without committing transient widths to React.
-    const shell = drawerTransitionShellRef.current;
-    if (sidebarTransitionTimerRef.current != null && shell) {
-      shell.style.transitionProperty = "none";
-      shell.style.setProperty("--sidebar-drawer-width", `${next.shellWidth}px`);
-      return;
-    }
-    if (shell?.style.transitionProperty === "none")
-      shell.style.removeProperty("transition-property");
-    shell?.style.removeProperty("--sidebar-drawer-width");
     setDrawerAnchor((prev) => {
       if (
         prev &&
@@ -1226,7 +1215,6 @@ function ProjectWorkspaceLayout() {
     sidebarTransitionTimerRef.current = null;
     controls.settle();
     measureWorkspace();
-    updateDrawerAnchor();
   };
   const toggleSidebar = (
     controls: React.ContextType<typeof SidebarControls>,
@@ -3227,7 +3215,7 @@ function ProjectWorkspaceLayout() {
                           ? {
                               top: `${renderedDrawerAnchor.shellTop}px`,
                               left: `${renderedDrawerAnchor.shellLeft}px`,
-                              width: `var(--sidebar-drawer-width, ${renderedDrawerAnchor.shellWidth}px)`,
+                              width: `${renderedDrawerAnchor.shellWidth}px`,
                               height: `${renderedDrawerAnchor.shellHeight}px`,
                             }
                           : { inset: 0 }),

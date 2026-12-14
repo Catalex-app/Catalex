@@ -72,3 +72,102 @@ for (const width of [1440, 1024]) {
     }
   });
 }
+
+test("sidebar toggles never pull the drawer back to its previous pane width", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/?debug=comment-workspace&pdf");
+  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  const drawer = page.locator("[data-chat-drawer-transition-shell]");
+  await expect(drawer).toBeVisible();
+
+  for (const mode of ["Split", "Editor", "PDF"] as const) {
+    await page.getByRole("tab", { name: mode, exact: true }).click();
+    await expect(
+      page.locator("[data-workspace-layout-animating]"),
+    ).toHaveAttribute("data-workspace-layout-animating", "false");
+    const pane =
+      mode === "Split"
+        ? "[data-drawer-shell]"
+        : mode === "PDF"
+          ? '[data-workspace-column="preview"]'
+          : "[data-workspace-mode-area]";
+    await expect
+      .poll(() =>
+        drawer.evaluate(
+          (shell, selector) =>
+            Math.abs(
+              shell.getBoundingClientRect().width -
+                document.querySelector(selector)!.getBoundingClientRect().width,
+            ),
+          pane,
+        ),
+      )
+      .toBeLessThan(1);
+    for (const hide of [true, false]) {
+      const result = await drawer.evaluate(
+        async (shell, { pane, hide }) => {
+          const host = document.querySelector(pane)!;
+          const sidebar = document.querySelector("#project-sidebar")!;
+          const button = document.querySelector<HTMLButtonElement>(
+            'button[aria-controls="project-sidebar"]',
+          )!;
+          const initial = host.getBoundingClientRect().width;
+          let previous = initial;
+          let reversal = 0;
+          let edgeError = 0;
+          let settledError = 0;
+          let ended = 0;
+          const finish = (event: Event) => {
+            if (event.target === sidebar) ended = performance.now();
+          };
+          sidebar.addEventListener("transitionend", finish);
+          const start = performance.now();
+          button.click();
+          // Read in rAF, before ResizeObserver can conceal a one-frame fallback.
+          // A measured drawer may trail its pane but must never move backwards.
+          do {
+            await new Promise(requestAnimationFrame);
+            const target = host.getBoundingClientRect();
+            const rect = shell.getBoundingClientRect();
+            reversal = Math.max(
+              reversal,
+              (previous - rect.width) * (hide ? 1 : -1),
+            );
+            previous = rect.width;
+            edgeError = Math.max(
+              edgeError,
+              Math.abs(rect.left - target.left),
+              Math.abs(rect.top - target.top),
+              Math.abs(rect.height - target.height),
+            );
+            if (ended)
+              settledError = Math.max(
+                settledError,
+                Math.abs(rect.width - target.width),
+              );
+          } while (
+            performance.now() - start < 3000 &&
+            (!ended || performance.now() - ended < 500)
+          );
+          sidebar.removeEventListener("transitionend", finish);
+          return {
+            reversal,
+            edgeError,
+            settledError,
+            ended,
+            travel: Math.abs(previous - initial),
+          };
+        },
+        { pane, hide },
+      );
+      expect(result.ended, mode).toBeGreaterThan(0);
+      expect(result.travel, mode).toBeGreaterThan(100);
+      expect(result.edgeError, mode).toBeLessThanOrEqual(1);
+      expect(result.reversal, mode).toBeLessThanOrEqual(1);
+      expect(result.settledError, mode).toBeLessThanOrEqual(1);
+    }
+  }
+});
