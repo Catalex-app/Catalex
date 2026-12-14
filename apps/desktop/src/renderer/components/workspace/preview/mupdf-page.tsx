@@ -29,6 +29,7 @@ interface MupdfPageProps {
   docId: number;
   pageIndex: number;
   scale: number;
+  fitForLayout?: boolean;
   renderScale?: number;
   disableZoomTransition?: boolean;
   pageWidth: number;
@@ -68,6 +69,7 @@ export const MupdfPage = memo(function MupdfPage({
   docId,
   pageIndex,
   scale,
+  fitForLayout = false,
   renderScale = scale,
   disableZoomTransition = false,
   pageWidth,
@@ -116,8 +118,12 @@ export const MupdfPage = memo(function MupdfPage({
     };
   }, [canvasCache]);
 
-  const cssW = pageWidth * scale;
-  const cssH = pageHeight * scale;
+  const dimension = (points: number) =>
+    fitForLayout
+      ? `calc(var(--pdf-layout-unit) * ${points})`
+      : `${points * scale}px`;
+  const cssW = dimension(pageWidth);
+  const cssH = dimension(pageHeight);
   const zoomTransition = disableZoomTransition
     ? "none"
     : "width 180ms ease-out, height 180ms ease-out";
@@ -344,8 +350,9 @@ export const MupdfPage = memo(function MupdfPage({
       style={{
         width: cssW,
         height: cssH,
+        overflow: fitForLayout ? "clip" : undefined,
         // Match shadow-lg at 100%, scaling its geometry with the paper.
-        boxShadow: `0 ${10 * scale}px ${15 * scale}px ${-3 * scale}px rgb(0 0 0 / 0.1), 0 ${4 * scale}px ${6 * scale}px ${-4 * scale}px rgb(0 0 0 / 0.1)`,
+        boxShadow: `0 ${dimension(10)} ${dimension(15)} ${dimension(-3)} rgb(0 0 0 / 0.1), 0 ${dimension(4)} ${dimension(6)} ${dimension(-4)} rgb(0 0 0 / 0.1)`,
         transition: disableZoomTransition
           ? "none"
           : `${zoomTransition}, box-shadow 180ms ease-out`,
@@ -355,10 +362,18 @@ export const MupdfPage = memo(function MupdfPage({
         ref={canvasRef}
         data-pdf-page-canvas
         style={{
-          width: cssW,
-          height: cssH,
           display: "block",
-          transition: zoomTransition,
+          ...(fitForLayout
+            ? {
+                position: "absolute",
+                inset: 0,
+                width: pageWidth * scale,
+                height: pageHeight * scale,
+                transform: `scale(calc(var(--pdf-layout-unit) / ${scale}px))`,
+                transformOrigin: "top left",
+                willChange: "transform",
+              }
+            : { width: cssW, height: cssH, transition: zoomTransition }),
         }}
       />
 

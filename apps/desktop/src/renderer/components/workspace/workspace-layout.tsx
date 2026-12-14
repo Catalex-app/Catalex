@@ -102,7 +102,10 @@ import {
   AgentChatDrawer,
   ChatDisplayControl,
 } from "@/components/agent-chat/agent-chat-drawer";
-import { afterDrawerMotion } from "@/components/agent-chat/drawer-motion";
+import {
+  afterDrawerMotion,
+  workspaceMotionEnabled,
+} from "@/components/agent-chat/drawer-motion";
 import { ChatWorkspacePane } from "@/components/agent-chat/chat-workspace-pane";
 import { Button } from "@/components/ui/button";
 import { APP_VISIBILITY_RESTORED } from "@/lib/debug/log-store";
@@ -554,7 +557,7 @@ function ProjectWorkspaceLayout() {
   const {
     targets: pdfLayoutTargets,
     start: startPdfMotion,
-    frame: updatePdfMotion,
+    clear: clearPdfMotion,
   } = useWorkspacePdfLayoutTargets({
     editor: { index: getColumnIndex("editor"), ref: editorPanelRef },
     pdf: { index: getColumnIndex("pdf"), ref: pdfPanelRef },
@@ -567,15 +570,14 @@ function ProjectWorkspaceLayout() {
     [startPdfMotion, showIncoming],
   );
   const handlePanelAnimationFrame = useCallback(
-    (layout: number[], progress: number) => {
+    (_layout: number[], progress: number) => {
       setDrawerViewMotion((current) =>
         current
           ? { ...current, progress: progress * progress * (3 - 2 * progress) }
           : current,
       );
-      updatePdfMotion(layout);
     },
-    [updatePdfMotion],
+    [],
   );
   const handlePanelAnimationComplete = useCallback(
     (layout: number[]) => {
@@ -595,9 +597,13 @@ function ProjectWorkspaceLayout() {
     panels: animatedPanels,
     onStart: handlePanelAnimationStart,
     onFrame: handlePanelAnimationFrame,
+    onStop: clearPdfMotion,
     onComplete: handlePanelAnimationComplete,
   });
 
+  const [dividerDragging, setDividerDragging] = useState(false);
+  const isWorkspacePaneResizing =
+    isColumnLayoutAnimating || isSidebarTransitioning || dividerDragging;
   const isRenderableLatex = activeFileType === "tex";
   const isMarkdownDocument = isMarkdownPath(activeFileRelativePath);
   const isCsvDocument = activeFileType === "csv";
@@ -779,13 +785,11 @@ function ProjectWorkspaceLayout() {
     useState<WorkspaceColumnId[]>(initialOpenColumns);
   const initialColumnSize = (column: WorkspaceColumnId) =>
     initialOpenColumns.includes(column) ? 100 / initialOpenColumns.length : 0;
-  const [pairRatioByKey, setPairRatioByKey] = useState<Record<string, number>>({
+  const pairRatioByKeyRef = useRef<Record<string, number>>({
     "chat|editor": 50,
     "chat|pdf": 50,
     "editor|pdf": 50,
   });
-  const pairRatioByKeyRef = useRef(pairRatioByKey);
-  pairRatioByKeyRef.current = pairRatioByKey;
   const openColumnsRef = useRef(openColumns);
   openColumnsRef.current = openColumns;
   const assistLayoutSnapshotRef = useRef<{
@@ -1183,11 +1187,16 @@ function ProjectWorkspaceLayout() {
       clearTimeout(sidebarTransitionTimerRef.current);
       sidebarTransitionTimerRef.current = null;
     }
+    inlinePdfAnchorRef.current?.beginLayout();
+    previewPdfAnchorRef.current?.beginLayout();
     setIsSidebarTransitioning(true);
-    sidebarTransitionTimerRef.current = setTimeout(() => {
-      setIsSidebarTransitioning(false);
-      sidebarTransitionTimerRef.current = null;
-    }, SIDEBAR_TOGGLE_ANIMATION_MS + 40);
+    sidebarTransitionTimerRef.current = setTimeout(
+      () => {
+        setIsSidebarTransitioning(false);
+        sidebarTransitionTimerRef.current = null;
+      },
+      workspaceMotionEnabled() ? SIDEBAR_TOGGLE_ANIMATION_MS + 40 : 0,
+    );
   }, []);
 
   const toggleSidebar = useCallback(() => {
@@ -1195,20 +1204,55 @@ function ProjectWorkspaceLayout() {
     setIsSidebarCollapsed((collapsed) => !collapsed);
   }, [beginSidebarTransition]);
 
-  const resetWorkspaceSplit = useCallback((event: MouseEvent<unknown>) => {
-    // Navigation buttons inside the divider keep their own double-click behavior.
-    if (event.target !== event.currentTarget) return;
-    const group = contentGroupRef.current;
-    const columns = openColumnsRef.current;
-    if (!group || columns.length !== 2 || isAnimatingColumnLayoutRef.current) {
+  // PanelGroup also calls onLayout for constraint updates and setLayout.
+  // Only an explicit divider gesture can change the preferred split.
+  const rememberWorkspaceSplit = useCallback(() => {
+    const layout = contentGroupRef.current?.getLayout();
+    const [left, right] = openColumnsRef.current;
+    if (!layout || !right || fileConflict || isAnimatingColumnLayoutRef.current)
       return;
-    }
-    group.setLayout(
-      WORKSPACE_COLUMN_ORDER.map((column) =>
-        columns.includes(column) ? WORKSPACE_EVEN_SPLIT : 0,
-      ),
-    );
-  }, []);
+    const key =
+      right === "incoming" ? "editor|pdf" : getOrderedPairKey(left, right);
+    const first = layout[getColumnIndex(left)];
+    const second = layout[getColumnIndex(right)];
+    if (first > 0 && second > 0)
+      pairRatioByKeyRef.current[key] = (first / (first + second)) * 100;
+  }, [fileConflict]);
+  const handleWorkspaceDividerDragging = useCallback(
+    (dragging: boolean) => {
+      isWorkspaceSeamDraggingRef.current = dragging;
+      if (dragging && isRenderableLatex) {
+        setLatexPdfScrollTarget(null);
+        setEditorScrollSyncTarget(null);
+      }
+      setDividerDragging(dragging);
+      if (!dragging) rememberWorkspaceSplit();
+    },
+    [rememberWorkspaceSplit, isRenderableLatex],
+  );
+
+  const resetWorkspaceSplit = useCallback(
+    (event: MouseEvent<unknown>) => {
+      // Navigation buttons inside the divider keep their own double-click behavior.
+      if (event.target !== event.currentTarget) return;
+      const group = contentGroupRef.current;
+      const columns = openColumnsRef.current;
+      if (
+        !group ||
+        columns.length !== 2 ||
+        isAnimatingColumnLayoutRef.current
+      ) {
+        return;
+      }
+      group.setLayout(
+        WORKSPACE_COLUMN_ORDER.map((column) =>
+          columns.includes(column) ? WORKSPACE_EVEN_SPLIT : 0,
+        ),
+      );
+      rememberWorkspaceSplit();
+    },
+    [rememberWorkspaceSplit],
+  );
 
   const clearModeTransitionGuardTimer = useCallback(() => {
     if (modeTransitionGuardTimerRef.current == null) return;
@@ -1612,7 +1656,11 @@ function ProjectWorkspaceLayout() {
           applyWorkspacePanelOpacity(target);
         } else {
           const current = group.getLayout();
-          animateWorkspaceLayout(current, target);
+          animateWorkspaceLayout(
+            current,
+            target,
+            workspaceMotionEnabled() ? undefined : 0,
+          );
         }
 
         if (normalized.includes("chat")) {
@@ -2075,31 +2123,6 @@ function ProjectWorkspaceLayout() {
         setOpenColumns(visibleColumns);
       }
 
-      if (!fileConflict && visibleColumns.length === 2) {
-        const [left, right] = visibleColumns as [
-          WorkspaceColumnId,
-          WorkspaceColumnId,
-        ];
-        const leftValue = normalizedLayout[getColumnIndex(left)];
-        const rightValue = normalizedLayout[getColumnIndex(right)];
-        const total = leftValue + rightValue;
-        if (total > 0.01 && (right !== "incoming" || hasWholeFileComparison)) {
-          const ratio = (leftValue / total) * 100;
-          const key =
-            right === "incoming"
-              ? "editor|pdf"
-              : getOrderedPairKey(left, right);
-          setPairRatioByKey((current) => {
-            const existing = current[key] ?? 50;
-            if (Math.abs(existing - ratio) < 0.5) return current;
-            return {
-              ...current,
-              [key]: ratio,
-            };
-          });
-        }
-      }
-
       if (
         !hasWholeFileComparison &&
         normalizedLayout[getColumnIndex("editor")] > 0.5 &&
@@ -2340,6 +2363,9 @@ function ProjectWorkspaceLayout() {
           : drawerAnchor;
   const changeViewMode = (nextMode: WorkspaceViewMode) => {
     if (nextMode === viewMode) return;
+    // Changing the mode can resize the viewport before panel motion starts.
+    if (viewMode !== "editor" && nextMode !== "editor")
+      previewPdfAnchorRef.current?.beginLayout();
     // Leaving Split changes the anchor policy immediately. Retain its current
     // geometry and move to the new anchor with the pane's own animation frames.
     setDrawerViewMotion(
@@ -2809,6 +2835,8 @@ function ProjectWorkspaceLayout() {
                                 collapsed={!showChatEditorHandle}
                                 tabIndex={showChatEditorHandle ? 0 : -1}
                                 aria-label="Resize workspace panes"
+                                onDragging={handleWorkspaceDividerDragging}
+                                onKeyDown={rememberWorkspaceSplit}
                                 onDoubleClick={
                                   showChatEditorHandle
                                     ? resetWorkspaceSplit
@@ -2834,7 +2862,11 @@ function ProjectWorkspaceLayout() {
                                   }
                                   pdfAnchorRef={inlinePdfAnchorRef}
                                   searchAvailable={editorPaneVisible}
-                                  layoutAnimating={isColumnLayoutAnimating}
+                                  layoutAnimating={
+                                    isMarkdownDocument
+                                      ? isColumnLayoutAnimating
+                                      : isWorkspacePaneResizing
+                                  }
                                   layoutTarget={pdfLayoutTargets?.editor}
                                   expansion={panelExpansion(
                                     "editor",
@@ -2865,7 +2897,9 @@ function ProjectWorkspaceLayout() {
                                   scrollSyncPaused={
                                     fullChatReading.switching ||
                                     !isEditorVisible ||
-                                    isColumnLayoutAnimating
+                                    (isRenderableLatex
+                                      ? isWorkspacePaneResizing
+                                      : isColumnLayoutAnimating)
                                   }
                                   outlineTrackingEnabled={
                                     isEditorVisible && !isColumnLayoutAnimating
@@ -2917,9 +2951,8 @@ function ProjectWorkspaceLayout() {
                               fixedGap={!!fileConflict}
                               seamRef={workspaceResizeSeamRef}
                               resize={{
-                                onDragging: (dragging) => {
-                                  isWorkspaceSeamDraggingRef.current = dragging;
-                                },
+                                onDragging: handleWorkspaceDividerDragging,
+                                onKeyDown: rememberWorkspaceSplit,
                                 onDoubleClick: resetWorkspaceSplit,
                                 disabled: isSyncResizeAreaHovered,
                                 "aria-label": hasWholeFileComparison
@@ -3108,7 +3141,7 @@ function ProjectWorkspaceLayout() {
                                         }}
                                         editorVisible={editorPaneVisible}
                                         layoutAnimating={
-                                          isColumnLayoutAnimating
+                                          isWorkspacePaneResizing
                                         }
                                         syncNavigationRequest={
                                           syncNavigationRequest &&

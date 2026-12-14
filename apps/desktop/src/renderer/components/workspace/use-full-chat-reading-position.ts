@@ -1,4 +1,6 @@
+import type { EditorView } from "@codemirror/view";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { cancelNavigationScroll } from "@/lib/navigation-scroll";
 import { captureCompileContext } from "@/lib/workspace-compile";
 import { useDocumentStore } from "@/stores/document-store";
 import { highlightEditorPosition } from "./editor/editor-navigation";
@@ -91,7 +93,7 @@ export function useFullChatReadingPosition({
   };
 
   const finish = () => {
-    if (editor.current) editor.current.style.visibility = "";
+    if (editor.current) editor.current.style.clipPath = "";
     clearSyncTargets();
     pending.current = null;
     setPhase("idle");
@@ -105,7 +107,7 @@ export function useFullChatReadingPosition({
     if (!enabled) saved.current.clear();
     if (editor.current) {
       editor.current.style.width = "";
-      editor.current.style.visibility = "";
+      editor.current.style.clipPath = "";
     }
     if (preview.current) preview.current.style.width = "";
   }, [enabled, fileId, editor, preview]);
@@ -176,7 +178,7 @@ export function useFullChatReadingPosition({
       return;
     }
 
-    if (editor.current) editor.current.style.visibility = "";
+    if (editor.current) editor.current.style.clipPath = "";
     const request: Switch = { mode: next, fileId };
     pending.current = request;
     setPhase("preparing");
@@ -224,6 +226,7 @@ export function useFullChatReadingPosition({
         mode === "pdf" ? preview.current.clientWidth : paneWidth("pdf");
       preview.current.style.width = `${width}px`;
     }
+    let coldEditor: EditorView | null = null;
     if (next === "editor") {
       let position: EditorScrollPosition | number | undefined = moved
         ? undefined
@@ -251,15 +254,19 @@ export function useFullChatReadingPosition({
       if (!stillCurrent()) return;
       const view = editorViewInPanel(editor.current);
       if (view && position !== undefined) {
+        // On a quick return the previous highlight can still be visible.
+        cancelNavigationScroll(view.scrollDOM);
         if (typeof position === "number") request.highlight = position;
-        // The first visible measurement replaces the clipped editor's height estimates.
+        // Hide the unpositioned source until CodeMirror measures the opening
+        // pane. Clipping leaves it focusable for immediate keyboard commands.
         if (
           editorPanel &&
           typeof position === "number" &&
           !saved.current.get(request.fileId)?.editor
-        )
-          editorPanel.style.visibility = "hidden";
-        else restoreEditorPosition(view, position);
+        ) {
+          coldEditor = view;
+          editorPanel.style.clipPath = "inset(50%)";
+        } else restoreEditorPosition(view, position);
       }
     } else {
       const view = editorViewInPanel(editor.current);
@@ -288,9 +295,6 @@ export function useFullChatReadingPosition({
         request.highlight = point;
       }
     }
-    const coldEditor =
-      editorPanel?.style.visibility === "hidden" &&
-      editorViewInPanel(editorPanel);
     if (!coldEditor) {
       // Let the existing placement settle before starting the slide.
       await nextFrame();
@@ -313,7 +317,7 @@ export function useFullChatReadingPosition({
       await measured();
       if (!stillCurrent()) return;
     }
-    editorPanel?.style.removeProperty("visibility");
+    editorPanel?.style.removeProperty("clip-path");
     setPhase("opening");
   };
 

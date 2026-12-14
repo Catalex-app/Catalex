@@ -26,10 +26,10 @@ type AnimatedPanel = {
 const pdfPaneWidth = (total: number, percent: number) =>
   Math.max(0, (total * percent) / 100 - 2);
 
-/** Fit standalone and compiled PDFs in panes that are changing size. */
+/** Opening PDF panes reveal the destination zoom while their slot grows. */
 export function useWorkspacePdfLayoutTargets({
   pdf,
-  editor: { index: editorIndex, ref: editor } = pdf,
+  editor: { index: editorIndex } = pdf,
 }: {
   editor?: AnimatedPanel;
   pdf: AnimatedPanel;
@@ -46,48 +46,24 @@ export function useWorkspacePdfLayoutTargets({
   const start = useCallback(
     (from: number[], to: number[]) => {
       const width = measureWidth();
-      const target = (
-        index: number,
-        element: HTMLElement | null,
-      ): PdfLayoutTarget | undefined =>
+      const target = (index: number): PdfLayoutTarget | undefined =>
         from[index] === to[index]
           ? undefined
           : {
               from: from[index],
               to: to[index],
               width: pdfPaneWidth(width, to[index]),
-              currentWidth: element?.clientWidth ?? 0,
             };
       const next = {
-        editor: target(editorIndex, editor.current),
-        pdf: target(pdfIndex, preview.current),
+        editor: target(editorIndex),
+        pdf: target(pdfIndex),
       };
       setTargets(next.editor || next.pdf ? next : undefined);
     },
-    [editor, editorIndex, measureWidth, pdfIndex, preview],
-  );
-  const frame = useCallback(
-    (layout: number[], width = measureWidth()) => {
-      setTargets((current) => {
-        if (!current) return current;
-        const target = (
-          previous: PdfLayoutTarget | undefined,
-          index: number,
-        ): PdfLayoutTarget | undefined =>
-          previous && {
-            ...previous,
-            width: pdfPaneWidth(width, previous.to),
-            currentWidth: pdfPaneWidth(width, layout[index]),
-          };
-        return {
-          editor: target(current.editor, editorIndex),
-          pdf: target(current.pdf, pdfIndex),
-        };
-      });
-    },
     [editorIndex, measureWidth, pdfIndex],
   );
-  return { targets, measureWidth, start, frame };
+  const clear = useCallback(() => setTargets(undefined), []);
+  return { targets, start, clear };
 }
 
 /** Shared panel motion; layout selection and pane-specific effects stay with the caller. */
@@ -174,7 +150,9 @@ export function useWorkspaceLayoutAnimation({
         if (previousFrame !== null)
           elapsed += Math.min(32, Math.max(0, now - previousFrame));
         previousFrame = now;
-        const progress = Math.min(1, elapsed / duration);
+        // A zero-duration change still needs the pre-layout capture and one
+        // commit with outgoing minimum sizes disabled before setting the layout.
+        const progress = duration > 0 ? Math.min(1, elapsed / duration) : 1;
         const eased = 1 - (1 - progress) ** 3;
         const layout = from.map(
           (value, index) => value + (to[index] - value) * eased,

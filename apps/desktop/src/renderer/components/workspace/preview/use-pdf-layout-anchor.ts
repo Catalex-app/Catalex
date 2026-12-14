@@ -1,4 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import type { PageSize } from "@/lib/mupdf/types";
 import { cancelNavigationScroll } from "@/lib/navigation-scroll";
 import {
@@ -17,7 +23,7 @@ export function usePdfLayoutAnchor(
   scale: number,
   sizes: PageSize[],
   documentIdentity: string | Uint8Array,
-): PdfReadingAnchorControl {
+) {
   const interpolate = useMemo(
     () => createPdfAnchorInterpolator(sizes),
     [sizes],
@@ -26,6 +32,7 @@ export function usePdfLayoutAnchor(
   interpolateRef.current = interpolate;
   const anchor = useRef<PdfReadingAnchor | null>(null);
   const preserving = useRef(false);
+  const [captured, setCaptured] = useState(false);
   const pending = useRef(false);
   const sizesRef = useRef(sizes);
   sizesRef.current = sizes;
@@ -66,6 +73,17 @@ export function usePdfLayoutAnchor(
       }
     },
     preserving: () => preserving.current,
+    beginLayout: () => {
+      if (preserving.current) return;
+      control.current.read();
+      preserving.current = true;
+      setCaptured(true);
+    },
+    releaseForScroll: () => {
+      preserving.current = false;
+      pending.current = false;
+      setCaptured(false);
+    },
   });
 
   useLayoutEffect(() => {
@@ -73,6 +91,7 @@ export function usePdfLayoutAnchor(
     anchor.current = null;
     pending.current = false;
     preserving.current = false;
+    setCaptured(false);
     return () => {
       if (containerRef.current) cancelNavigationScroll(containerRef.current);
     };
@@ -91,17 +110,21 @@ export function usePdfLayoutAnchor(
       }
       return;
     }
-    if (!preserving.current) {
-      if (!pending.current) {
-        anchor.current =
-          readPdfReadingAnchor(container, sizes) ?? anchor.current;
-      }
-      preserving.current = true;
-    }
+    // Read the resting paper before switching its dimensions to container units.
+    control.current.beginLayout();
+    // PanelGroup can commit a new flex size between animation frames.
+    // Correct that change in the same turn. The frame loop below follows
+    // CSS transitions, which don't mutate the panel's inline style.
+    const panel = layoutAnimating && container.closest("[data-panel]");
+    const observer = panel
+      ? new MutationObserver(control.current.restore)
+      : null;
+    if (panel) observer?.observe(panel, { attributeFilter: ["style"] });
     let frame = 0;
     let previousGeometry = "";
     let stableFrames = 0;
     const restore = () => {
+      if (!preserving.current) return;
       const rect = anchor.current
         ? alignPdfReadingAnchor(container, sizes, anchor.current)
         : null;
@@ -111,11 +134,15 @@ export function usePdfLayoutAnchor(
       previousGeometry = geometry;
       if (!layoutAnimating && stableFrames >= 3) {
         preserving.current = false;
+        setCaptured(false);
       } else frame = requestAnimationFrame(restore);
     };
     restore();
-    return () => cancelAnimationFrame(frame);
-  }, [containerRef, layoutAnimating, scale, sizes, documentIdentity]);
+    return () => {
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [containerRef, layoutAnimating, captured, scale, sizes, documentIdentity]);
 
-  return control.current;
+  return { control: control.current, preserving: captured };
 }

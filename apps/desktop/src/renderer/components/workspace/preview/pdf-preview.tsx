@@ -15,7 +15,12 @@ import { pdfSelectionKey, pdfSelectionLabel } from "@/lib/chat-context";
 import { CoalescedScrollTask } from "@/lib/coalesced-scroll-task";
 import { createSourceLineIndex } from "@/lib/source-line-index";
 import { createCompiledPdfMap } from "./pdf-source-map";
-import { clampPdfScale, MIN_PDF_SCALE, MAX_PDF_SCALE } from "./pdf-zoom";
+import {
+  PDF_FIT_GUTTER,
+  clampPdfScale,
+  MIN_PDF_SCALE,
+  MAX_PDF_SCALE,
+} from "./pdf-zoom";
 import {
   captureCompileContext,
   captureAutomaticCompileContext,
@@ -215,7 +220,6 @@ export interface PdfLayoutTarget {
   from: number;
   to: number;
   width: number;
-  currentWidth: number;
 }
 
 export { synctexEdit as lookupPdfSource };
@@ -446,6 +450,8 @@ export function PdfPreview({
   const [actionsOpen, setActionsOpen] = useState(false);
   const [fitMode, setFitMode] = useState<FitMode>(DEFAULT_FIT_MODE);
   const fitViewportRef = useRef<HTMLDivElement | null>(null);
+  const layoutAnimatingRef = useRef(layoutAnimating);
+  layoutAnimatingRef.current = layoutAnimating;
   const viewportWidthInset = useRef(0);
   const [containerSize, setContainerSize] = useState<{
     width: number;
@@ -454,6 +460,7 @@ export function PdfPreview({
   const handleContainerResize = useCallback(
     (_width: number, _height: number, viewport: HTMLDivElement) => {
       fitViewportRef.current = viewport;
+      if (layoutAnimatingRef.current) return;
       const minimapInset =
         Number.parseFloat(
           getComputedStyle(viewport).getPropertyValue("--pdf-minimap-inset"),
@@ -467,21 +474,19 @@ export function PdfPreview({
         );
       const width = fitClientWidth(viewport) - minimapInset;
       const height = fitClientHeight(viewport);
-      const update = () =>
-        setContainerSize((previous) =>
-          previous?.width === width && previous.height === height
-            ? previous
-            : { width, height },
-        );
-      update();
+      setContainerSize((previous) =>
+        previous?.width === width && previous.height === height
+          ? previous
+          : { width, height },
+      );
     },
     [],
   );
-  // Read this frame's viewport before paint so PDF geometry shares the panel's clock.
+  // Flush the final viewport once, even if its last resize arrived during motion.
   useLayoutEffect(() => {
     const viewport = fitViewportRef.current;
-    if (viewport && panelAnimating) handleContainerResize(0, 0, viewport);
-  }, [panelAnimating, handleContainerResize]);
+    if (viewport && !layoutAnimating) handleContainerResize(0, 0, viewport);
+  }, [layoutAnimating, handleContainerResize]);
   const [firstPageSize, setFirstPageSize] = useState<{
     width: number;
     height: number;
@@ -1887,8 +1892,8 @@ export function PdfPreview({
       if (!fitMode || !firstPageSize) return scale;
       const fitScale =
         fitMode === "fit-width"
-          ? Math.round(width - 32) / firstPageSize.width
-          : Math.round(height - 32) / firstPageSize.height;
+          ? Math.round(width - PDF_FIT_GUTTER) / firstPageSize.width
+          : Math.round(height - PDF_FIT_GUTTER) / firstPageSize.height;
       // Three version panels can be narrower than a PDF at the manual zoom minimum.
       if (isVersionPanel && fitMode === "fit-width" && fitScale < MIN_PDF_SCALE)
         return Math.max(fitScale, 0.05);
@@ -1903,39 +1908,21 @@ export function PdfPreview({
     layoutTarget.to > 0.5;
   const closingPdf =
     columnLayoutAnimating && layoutTarget && layoutTarget.to <= 0.5;
-  const motionScale =
-    fitMode &&
-    containerSize &&
-    (openingPdf || containerSize.width > 1) &&
-    !closingPdf
+  const fitDuringLayout =
+    layoutAnimating && !openingPdf && !closingPdf ? fitMode : null;
+  const renderScale =
+    openingPdf && containerSize
       ? fittedScale(
-          columnLayoutAnimating && layoutTarget
-            ? (openingPdf ? layoutTarget.width : layoutTarget.currentWidth) -
-                viewportWidthInset.current
-            : containerSize.width,
+          layoutTarget.width - viewportWidthInset.current,
           containerSize.height,
         )
       : scale;
-  const renderScale = openingPdf ? motionScale : scale;
 
   // Panel motion changes only CSS geometry. Commit the sharp raster at the end.
   useLayoutEffect(() => {
     if (layoutAnimating || !fitMode || !containerSize || !firstPageSize) return;
-    const viewport = fitViewportRef.current;
-    if (viewport && viewport.clientWidth <= 1) return;
-    setScale(
-      fittedScale(
-        viewport
-          ? fitClientWidth(viewport) -
-              (Number.parseFloat(
-                getComputedStyle(viewport).getPropertyValue(
-                  "--pdf-minimap-inset",
-                ),
-              ) || 0)
-          : containerSize.width,
-        viewport ? fitClientHeight(viewport) : containerSize.height,
-      ),
-    );
+    if (containerSize.width <= 1) return;
+    setScale(fittedScale(containerSize.width, containerSize.height));
   }, [fitMode, containerSize, firstPageSize, layoutAnimating, fittedScale]);
 
   const selectFitMode = (mode: FitMode) => setFitMode(mode);
@@ -2953,8 +2940,13 @@ export function PdfPreview({
                   <PdfViewer
                     dataSource={dataSource}
                     scale={renderScale}
-                    displayScale={motionScale}
                     layoutAnimating={layoutAnimating}
+                    fitDuringLayout={isActive ? fitDuringLayout : null}
+                    minimumFitScale={
+                      isVersionPanel && fitDuringLayout === "fit-width"
+                        ? 0.05
+                        : undefined
+                    }
                     rootFileId={rootId}
                     isolatedSelection={isolatedSnapshot}
                     scopedSelection={scopedSelection}

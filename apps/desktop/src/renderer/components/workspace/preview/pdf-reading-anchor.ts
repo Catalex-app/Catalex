@@ -26,6 +26,8 @@ export interface PdfReadingAnchorControl {
   highlight: (anchor: PdfReadingAnchor) => void;
   restore: () => void;
   preserving: () => boolean;
+  beginLayout: () => void;
+  releaseForScroll: () => void;
 }
 
 export function readPdfReadingAnchor(

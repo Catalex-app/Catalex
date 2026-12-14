@@ -2,6 +2,7 @@ import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { useEditorStatisticsOverflow } from "./use-editor-statistics-overflow";
 import { Hint } from "@/components/ui/tooltip";
 import { getFileType, type ProjectFileType } from "@/lib/project-files";
+import { cn } from "@/lib/utils";
 import {
   Fragment,
   type ReactNode,
@@ -324,7 +325,13 @@ export function FilePanelHeader({
         as="header"
         role="toolbar"
         aria-label={label}
-        className={`[&_[data-panel-control-separator]]:mx-1 ${level === lastLevel ? "[&>[data-panel-header-space]]:shrink" : ""}`}
+        className={cn(
+          "[&_[data-panel-control-separator]]:mx-1",
+          // Keep the gesture space beside the moving controls even after
+          // the file label and its auto margin move into the overflow menu.
+          level >= 2 && "justify-end [&>[data-panel-header-trailing]]:ml-0",
+          level === lastLevel && "[&>[data-panel-header-space]]:shrink",
+        )}
       >
         {level < 2 &&
           (toolbarContent ?? (

@@ -81,7 +81,11 @@ test("Split keeps the reading PDF at the same scale in both mode switches", asyn
         };
         layoutAnimating?: boolean;
       },
-      zoom: {} as { scale?: number; displayScale?: number },
+      zoom: {} as {
+        scale?: number;
+        displayScale?: number;
+        fitDuringLayout?: string | null;
+      },
       renders: { preview: 0, viewer: 0, pages: 0, mounts: 0 },
     };
     Object.assign(window, {
@@ -157,7 +161,8 @@ test("Split keeps the reading PDF at the same scale in both mode switches", asyn
       canvasHeight: canvas.style.height,
       rasterScale: canvas.dataset.pdfRenderedScale,
       scale: state.zoom.scale as number,
-      displayScale: state.zoom.displayScale as number,
+      displayScale: state.zoom.displayScale ?? state.zoom.scale,
+      fittingDuringLayout: Boolean(state.zoom.fitDuringLayout),
       layoutAnimating: state.preview.layoutAnimating ?? false,
       target: state.preview.layoutTarget ?? null,
       renders: { ...state.renders },
@@ -223,6 +228,12 @@ test("Split keeps the reading PDF at the same scale in both mode switches", asyn
         direction,
       )
       .toEqual([first.displayScale]);
+    expect
+      .soft(
+        frames.some((frame) => frame.fittingDuringLayout),
+        direction,
+      )
+      .toBe(false);
     expect
       .soft(frames.filter(({ target }) => target).length, direction)
       .toBe(0);

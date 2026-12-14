@@ -1,3 +1,5 @@
+// The scroll content has 16px padding on either side of the paper.
+export const PDF_FIT_GUTTER = 32;
 export const MIN_PDF_SCALE = 0.25;
 export const MAX_PDF_SCALE = 12;
 
