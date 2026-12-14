@@ -309,7 +309,8 @@ export function DocumentMinimap({
       behavior: "instant",
     });
     // Keep the handle attached to the pointer while the document measures its viewport.
-    if (viewportRef.current) viewportRef.current.style.top = `${top}px`;
+    if (viewportRef.current)
+      viewportRef.current.style.transform = `translateY(${top}px)`;
   };
   return (
     <aside
@@ -428,7 +429,10 @@ export function DocumentMinimap({
           className="editor-minimap-viewport"
           data-minimap-viewport="true"
           aria-hidden="true"
-          style={{ top: viewportTop, height: viewportHeight }}
+          style={{
+            transform: `translateY(${viewportTop}px)`,
+            height: viewportHeight,
+          }}
         />
         {clusters.map((cluster, index) => (
           <MinimapMark

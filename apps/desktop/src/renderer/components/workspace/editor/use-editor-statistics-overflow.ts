@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { documentBarFindControlWidth } from "../document-navigation-styles";
-import { useWorkspacePanelMotion } from "../workspace-panel";
+import { useWorkspacePanelAnimating } from "../workspace-panel";
 
 /** Keep counts inline until even the compact formatting menu needs their space. */
 export function useEditorStatisticsOverflow(showFind = false) {
@@ -12,7 +12,7 @@ export function useEditorStatisticsOverflow(showFind = false) {
   const [findInOverflow, setFindInOverflow] = useState(false);
   const [otherControlsVisible, setOtherControlsVisible] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const animating = useWorkspacePanelMotion()?.animating ?? false;
+  const animating = useWorkspacePanelAnimating();
 
   useLayoutEffect(() => {
     const header = headerRef.current;

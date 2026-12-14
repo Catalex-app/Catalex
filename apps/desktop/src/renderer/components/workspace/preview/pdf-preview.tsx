@@ -56,7 +56,7 @@ import { isReferencePanelWindow } from "@/lib/panel-window-runtime";
 import { Hint } from "@/components/ui/tooltip";
 import {
   WorkspacePanelHeader,
-  useWorkspacePanelMotion,
+  useWorkspacePanelAnimating,
 } from "../workspace-panel";
 import { CommentsPanel, CommentsSummaryButton } from "../editor/comments-panel";
 import { ProblemsMotion } from "../editor/problems-motion";
@@ -336,8 +336,8 @@ export function PdfPreview({
   scrollSyncSourceTarget?: { id: number; position: number } | null;
   onScrollSyncToEditor?: (position: number) => void;
 }) {
-  const panelMotion = useWorkspacePanelMotion();
-  const layoutAnimating = columnLayoutAnimating || !!panelMotion?.animating;
+  const panelAnimating = useWorkspacePanelAnimating();
+  const layoutAnimating = columnLayoutAnimating || panelAnimating;
   const sourceSyncDisabled = isolatedSnapshot || !!reviewer;
   const guided = reviewer?.guided ?? false;
   const scopedSelection = !!reviewer;
@@ -480,8 +480,8 @@ export function PdfPreview({
   // Read this frame's viewport before paint so PDF geometry shares the panel's clock.
   useLayoutEffect(() => {
     const viewport = fitViewportRef.current;
-    if (viewport && panelMotion) handleContainerResize(0, 0, viewport);
-  }, [panelMotion, handleContainerResize]);
+    if (viewport && panelAnimating) handleContainerResize(0, 0, viewport);
+  }, [panelAnimating, handleContainerResize]);
   const [firstPageSize, setFirstPageSize] = useState<{
     width: number;
     height: number;

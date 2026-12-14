@@ -1,4 +1,11 @@
-import { useContext, useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useSettingsStore } from "@/stores/settings-store";
 import type { PageSize } from "@/lib/mupdf/types";
 import {
@@ -23,6 +30,7 @@ const layerGroups: { label: string; layers: MinimapLayer[] }[] = [
   { label: "Agent comments", layers: ["agent"] },
 ];
 type Location = { target: PdfCommentTarget; page: number; y: number };
+const noLocations: Location[] = [];
 
 /** Use the existing immutable anchors or current SyncTeX map, never page rasters. */
 export async function locatePdfMinimapComments(
@@ -105,7 +113,7 @@ export function PdfMinimap({
   const locations =
     located?.context === context && located?.pages === pageSizes
       ? located.locations
-      : [];
+      : noLocations;
   const [geometry, setGeometry] = useState<
     MinimapGeometry & {
       first: number;
@@ -127,38 +135,43 @@ export function PdfMinimap({
     const content = contentRef.current;
     if (!viewport || !track || !content) return;
     let frame = 0;
+    let positions = new Map<string, { top: number; bottom: number }>();
+    let measurePositions = true;
     const measure = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         const height = track.clientHeight;
         const { scrollTop, scrollHeight, clientHeight } = viewport;
-        const handle = Math.min(
-          height,
-          Math.max(12, (height * clientHeight) / Math.max(1, scrollHeight)),
-        );
-        const maxScroll = scrollHeight - clientHeight;
-        const scale =
-          maxScroll > 0
-            ? (height - handle) / maxScroll
-            : height / Math.max(1, scrollHeight);
-        const inset = maxScroll > 0 ? (handle - clientHeight * scale) / 2 : 0;
         const rect = viewport.getBoundingClientRect();
-        const positions = new Map<string, { top: number; bottom: number }>();
-        for (const location of locations) {
-          const page = viewport.querySelector<HTMLElement>(
-            `[data-page-number="${location.page}"]`,
+        if (measurePositions) {
+          measurePositions = false;
+          const handle = Math.min(
+            height,
+            Math.max(12, (height * clientHeight) / Math.max(1, scrollHeight)),
           );
-          if (!page) continue;
-          const pageRect = page.getBoundingClientRect();
-          const y =
-            pageRect.top -
-            rect.top +
-            scrollTop +
-            (location.y * pageRect.height) /
-              pageSizes[location.page - 1].height;
-          const top = inset + y * scale;
-          positions.set(location.target.comment.id, { top, bottom: top });
+          const maxScroll = scrollHeight - clientHeight;
+          const scale =
+            maxScroll > 0
+              ? (height - handle) / maxScroll
+              : height / Math.max(1, scrollHeight);
+          const inset = maxScroll > 0 ? (handle - clientHeight * scale) / 2 : 0;
+          positions = new Map();
+          for (const location of locations) {
+            const page = viewport.querySelector<HTMLElement>(
+              `[data-page-number="${location.page}"]`,
+            );
+            if (!page) continue;
+            const pageRect = page.getBoundingClientRect();
+            const y =
+              pageRect.top -
+              rect.top +
+              scrollTop +
+              (location.y * pageRect.height) /
+                pageSizes[location.page - 1].height;
+            const top = inset + y * scale;
+            positions.set(location.target.comment.id, { top, bottom: top });
+          }
         }
         setGeometry({
           height,
@@ -171,7 +184,10 @@ export function PdfMinimap({
         });
       });
     };
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(() => {
+      measurePositions = true;
+      measure();
+    });
     for (const element of [viewport, content, track]) resize.observe(element);
     viewport.addEventListener("scroll", measure, { passive: true });
     measure();
@@ -180,20 +196,37 @@ export function PdfMinimap({
       viewport.removeEventListener("scroll", measure);
       cancelAnimationFrame(frame);
     };
-  }, [viewportRef, contentRef, pageSizes, located, context]);
-  const markers: MinimapMarker[] = locations.map(({ target, page }, index) => ({
-    id: target.comment.id,
-    commentId: target.comment.id,
-    layer: target.comment.origin ? "agent" : "human",
-    kind: target.comment.origin ? "agent" : "human",
-    line: page,
-    endLine: page,
-    from: index,
-    title: `Comment ${commentLabel(target.comment)}`,
-    detail: isCommentHighlight(target.comment)
-      ? "Highlight"
-      : target.comment.text.trim().slice(0, 260),
-  }));
+  }, [viewportRef, contentRef, pageSizes, locations]);
+  const clusters = useMemo(() => {
+    const markers: MinimapMarker[] = locations.map(
+      ({ target, page }, index) => ({
+        id: target.comment.id,
+        commentId: target.comment.id,
+        layer: target.comment.origin ? "agent" : "human",
+        kind: target.comment.origin ? "agent" : "human",
+        line: page,
+        endLine: page,
+        from: index,
+        title: `Comment ${commentLabel(target.comment)}`,
+        detail: isCommentHighlight(target.comment)
+          ? "Highlight"
+          : target.comment.text.trim().slice(0, 260),
+      }),
+    );
+    return clusterMinimapMarkers(
+      markers,
+      pageSizes.length,
+      geometry.height,
+      layers,
+      geometry.positions,
+    );
+  }, [
+    locations,
+    pageSizes.length,
+    geometry.height,
+    layers,
+    geometry.positions,
+  ]);
   return (
     <DocumentMinimap
       kind="pdf"
@@ -201,13 +234,7 @@ export function PdfMinimap({
       scrollElement={viewportRef.current}
       geometry={geometry}
       layerGroups={layerGroups}
-      clusters={clusterMinimapMarkers(
-        markers,
-        pageSizes.length,
-        geometry.height,
-        layers,
-        geometry.positions,
-      )}
+      clusters={clusters}
       navigationLabel={`Navigate PDF, visible pages ${geometry.first} to ${geometry.last} of ${pageSizes.length}`}
       locationLabel={(marker) => `Page ${marker.line}`}
       onScrollIntent={onScrollIntent}
