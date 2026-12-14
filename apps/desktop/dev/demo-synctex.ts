@@ -83,7 +83,7 @@ export function demoSourceMap(data: string, file: string): SynctexSourceMap {
         });
       } else stack.push(null);
     } else {
-      const index = stack.at(-1);
+      const index = stack[stack.length - 1];
       if (index != null && Number.isFinite(tag) && Number.isFinite(line)) {
         const sources = map.boxes[index].sources;
         if (!sources.some((s) => s.tag === tag && s.line === line))

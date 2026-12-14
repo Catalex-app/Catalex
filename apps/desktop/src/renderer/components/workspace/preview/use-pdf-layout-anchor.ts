@@ -6,7 +6,10 @@ import {
   type RefObject,
 } from "react";
 import type { PageSize } from "@/lib/mupdf/types";
-import { cancelNavigationScroll } from "@/lib/navigation-scroll";
+import {
+  cancelNavigationScroll,
+  isNavigationScrolling,
+} from "@/lib/navigation-scroll";
 import {
   alignPdfReadingAnchor,
   createPdfAnchorInterpolator,
@@ -41,19 +44,32 @@ export function usePdfLayoutAnchor(
       const container = containerRef.current;
       if (!preserving.current && !pending.current && container) {
         anchor.current =
-          readPdfReadingAnchor(container, sizesRef.current) ?? anchor.current;
+          readPdfReadingAnchor(
+            container,
+            sizesRef.current,
+            interpolateRef.current,
+          ) ?? anchor.current;
       }
       return anchor.current;
     },
-    align: (point, animate = false) => {
-      anchor.current = point;
+    get interpolate() {
+      return interpolateRef.current;
+    },
+    align: (point, animate, live) => {
       const container = containerRef.current;
+      if (animate === false && container && isNavigationScrolling(container))
+        return;
+      anchor.current = point;
       pending.current =
         !container ||
-        !alignPdfReadingAnchor(container, sizesRef.current, point, animate);
+        !alignPdfReadingAnchor(
+          container,
+          sizesRef.current,
+          point,
+          animate,
+          live ? interpolateRef.current : undefined,
+        );
     },
-    interpolate: (from, to, fraction) =>
-      interpolateRef.current(from, to, fraction),
     highlight: (point) => {
       const container = containerRef.current;
       if (container) highlightPdfPosition(container, sizesRef.current, point);

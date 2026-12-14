@@ -1,3 +1,4 @@
+import type { ScrollSyncChannel } from "@/lib/scroll-sync";
 import {
   restoreMarkdownPosition,
   sourceElementForPosition,
@@ -39,6 +40,7 @@ import {
   type CSSProperties,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -454,7 +456,7 @@ export function MarkdownPreview({
   scrollSyncEnabled?: boolean;
   scrollSyncPaused?: boolean;
   outlineTrackingEnabled?: boolean;
-  scrollSyncTarget?: { id: number; position: number } | null;
+  scrollSyncTarget?: ScrollSyncChannel | null;
   onScrollSyncToEditor?: (position: number) => void;
 } = {}) {
   const searchScope = useRef<HTMLDivElement>(null);
@@ -1103,62 +1105,72 @@ export function MarkdownPreview({
       onScrollSyncToEditorRef.current?.(position);
     };
 
-    // Observe iframe scrolling consistently while preview content and themes change.
-    const previewScrollPollTimer = window.setInterval(syncPreviewPosition, 40);
-    return () => window.clearInterval(previewScrollPollTimer);
+    const resume = () => {
+      ignorePreviewScrollUntilRef.current = 0;
+    };
+    frameDocument.addEventListener("scroll", syncPreviewPosition);
+    const inputs = ["wheel", "pointerdown", "touchstart"];
+    for (const event of inputs)
+      frameDocument.addEventListener(event, resume, { passive: true });
+    return () => {
+      frameDocument.removeEventListener("scroll", syncPreviewPosition);
+      for (const event of inputs)
+        frameDocument.removeEventListener(event, resume);
+    };
   }, [frameDocument]);
 
-  useEffect(() => {
-    if (
-      !frameDocument ||
-      !scrollSyncEnabled ||
-      scrollSyncPaused ||
-      !scrollSyncTarget
-    )
-      return;
+  useLayoutEffect(
+    () =>
+      scrollSyncTarget?.subscribe((target) => {
+        if (!frameDocument || !scrollSyncEnabled || scrollSyncPaused || !target)
+          return;
 
-    const frame = requestAnimationFrame(() => {
-      const element = sourceElementForPosition(
-        frameDocument,
-        scrollSyncTarget.position,
-      );
-      const scrollingElement = frameDocument.scrollingElement;
-      if (!element || !scrollingElement) return;
-      const rect = element.getBoundingClientRect();
-      const viewportHeight = frameDocument.documentElement.clientHeight;
-      const maxScrollTop = Math.max(
-        0,
-        scrollingElement.scrollHeight - viewportHeight,
-      );
-      const targetScrollTop =
-        scrollSyncTarget.position <= 0
-          ? 0
-          : scrollSyncTarget.position >= markdownSource.length
-            ? maxScrollTop
-            : Math.max(
-                0,
-                Math.min(
-                  maxScrollTop,
-                  scrollingElement.scrollTop +
-                    rect.top +
-                    rect.height / 2 -
-                    viewportHeight / 2,
-                ),
-              );
-      lastPreviewScrollPositionRef.current =
-        sourceRangeFromElement(element)?.start ?? scrollSyncTarget.position;
-      ignorePreviewScrollUntilRef.current = performance.now() + 120;
-      scrollingElement.scrollTop = targetScrollTop;
-    });
-
-    return () => cancelAnimationFrame(frame);
-  }, [
-    frameDocument,
-    markdownSource.length,
-    scrollSyncEnabled,
-    scrollSyncTarget,
-    scrollSyncPaused,
-  ]);
+        const element = sourceElementForPosition(
+          frameDocument,
+          target.position,
+        );
+        const scrollingElement = frameDocument.scrollingElement;
+        if (
+          !element ||
+          !scrollingElement ||
+          isNavigationScrolling(scrollingElement as HTMLElement)
+        )
+          return;
+        const rect = element.getBoundingClientRect();
+        const viewportHeight = frameDocument.documentElement.clientHeight;
+        const maxScrollTop = Math.max(
+          0,
+          scrollingElement.scrollHeight - viewportHeight,
+        );
+        const targetScrollTop =
+          target.position <= 0
+            ? 0
+            : target.position >= markdownSource.length
+              ? maxScrollTop
+              : Math.max(
+                  0,
+                  Math.min(
+                    maxScrollTop,
+                    scrollingElement.scrollTop +
+                      rect.top +
+                      rect.height / 2 -
+                      viewportHeight / 2,
+                  ),
+                );
+        lastPreviewScrollPositionRef.current =
+          sourceRangeFromElement(element)?.start ?? target.position;
+        ignorePreviewScrollUntilRef.current = performance.now() + 120;
+        scrollingElement.scrollTop = targetScrollTop;
+        lastPreviewScrollTopRef.current = scrollingElement.scrollTop;
+      }),
+    [
+      frameDocument,
+      markdownSource.length,
+      scrollSyncEnabled,
+      scrollSyncTarget,
+      scrollSyncPaused,
+    ],
+  );
 
   useEffect(() => {
     if (!frameDocument) return;

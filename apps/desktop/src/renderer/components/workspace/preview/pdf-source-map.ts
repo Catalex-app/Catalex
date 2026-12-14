@@ -3,7 +3,7 @@ import {
   type PublishedCompilation,
   type SynctexSourceMap,
 } from "@/lib/latex-compiler";
-import type { PdfReadingAnchor } from "./pdf-reading-anchor";
+import type { PdfReadingAnchor, PdfPaper } from "./pdf-reading-anchor";
 
 type Sample = { source: number; pdf: PdfReadingAnchor };
 export type PdfMapSpan = {
@@ -25,6 +25,60 @@ function upperBound<T>(items: T[], value: number, key: (item: T) => number) {
     else high = mid;
   }
   return low;
+}
+
+// Source is already strictly ordered. For each chain length keep the least
+// paper endpoint, then follow predecessors to recover a longest chain.
+// Never reorder or rewrite the precise samples shared with navigation.
+async function scrollChain(source: Sample[]) {
+  const tails: number[] = [];
+  const previous = new Int32Array(source.length);
+  for (let i = 0; i < source.length; i++) {
+    if (i && i % 4096 === 0)
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    const { pdf } = source[i];
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (pdfOrder(source[tails[mid]].pdf, pdf) < 0) low = mid + 1;
+      else high = mid;
+    }
+    if (low < tails.length && pdfOrder(source[tails[low]].pdf, pdf) === 0)
+      continue;
+    previous[i] = tails[low - 1] ?? -1;
+    tails[low] = i;
+  }
+  const chain = new Array<Sample>(tails.length);
+  let at = tails[tails.length - 1];
+  for (let i = chain.length - 1; i >= 0; i--) {
+    chain[i] = source[at];
+    at = previous[at];
+  }
+  return chain;
+}
+
+// Both directions use identical segments, including the unprinted prefix
+// and suffix between the text samples and the document edges.
+function scrollSpan(
+  chain: Sample[] | undefined,
+  sourceEnd: number,
+  paper: PdfPaper,
+  value: number,
+  key: (sample: Sample) => number,
+) {
+  if (!chain || chain.length < 2) return null;
+  const at = upperBound(chain, value, key);
+  const from = chain[at - 1] ?? {
+    source: 1,
+    pdf: { page: 1, pdfX: chain[0].pdf.pdfX, pdfY: 0 },
+  };
+  const to = chain[at] ?? { source: sourceEnd, pdf: paper.end };
+  const start = key(from);
+  const distance = key(to) - start;
+  const fraction =
+    distance > 0 ? Math.max(0, Math.min(1, (value - start) / distance)) : 0;
+  return { from, to, fraction };
 }
 
 export async function indexPdfSourceMap(map: SynctexSourceMap) {
@@ -52,7 +106,7 @@ export async function indexPdfSourceMap(map: SynctexSourceMap) {
   }
   const files = new Map<
     string,
-    { source: Sample[]; pages: Map<number, Sample[]> }
+    { source: Sample[]; chain: Sample[]; pages: Map<number, Sample[]> }
   >();
   for (const [file, lines] of rows) {
     const source: Sample[] = [];
@@ -79,9 +133,49 @@ export async function indexPdfSourceMap(map: SynctexSourceMap) {
     source.sort((a, b) => a.source - b.source);
     for (const page of pages.values())
       page.sort((a, b) => a.pdf.pdfY - b.pdf.pdfY || a.pdf.pdfX - b.pdf.pdfX);
-    files.set(file, { source, pages });
+    files.set(file, { source, pages, chain: await scrollChain(source) });
   }
   return {
+    scrollForward(
+      file: string,
+      coordinate: number,
+      sourceEnd: number,
+      paper: PdfPaper,
+    ): PdfMapSpan | null {
+      const span = scrollSpan(
+        files.get(normalize(file))?.chain,
+        sourceEnd,
+        paper,
+        coordinate,
+        (s) => s.source,
+      );
+      return (
+        span && {
+          from: span.from.pdf,
+          to: span.to.pdf,
+          fraction: span.fraction,
+        }
+      );
+    },
+    scrollInverse(
+      file: string,
+      point: PdfReadingAnchor,
+      sourceEnd: number,
+      paper: PdfPaper,
+    ): number | null {
+      const span = scrollSpan(
+        files.get(normalize(file))?.chain,
+        sourceEnd,
+        paper,
+        point.scrollOffset ?? paper.offset(point),
+        (s) => paper.offset(s.pdf),
+      );
+      if (!span) return null;
+      if (point.atTop) return 1;
+
+      const { from, to, fraction } = span;
+      return from.source + (to.source - from.source) * fraction;
+    },
     forward(file: string, coordinate: number): PdfMapSpan | null {
       const points = files.get(normalize(file))?.source;
       if (!points?.length) return null;

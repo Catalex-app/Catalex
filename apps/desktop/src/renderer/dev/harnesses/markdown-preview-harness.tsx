@@ -1,6 +1,7 @@
+import { useScrollSyncChannel } from "@/lib/scroll-sync";
 import { Hint } from "@/components/ui/tooltip";
 import { useAgentEvents } from "@/hooks/use-agent-events";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { FileCodeIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LatexEditor } from "@/components/workspace/editor/latex-editor";
@@ -141,16 +142,8 @@ function MarkdownPreviewHarnessContent() {
     direction: "to-editor" | "to-preview";
   } | null>(null);
   const [scrollSyncLocked, setScrollSyncLocked] = useState(true);
-  const [previewScrollTarget, setPreviewScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>(null);
-  const [editorScrollTarget, setEditorScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>(null);
-  const previewScrollRequestIdRef = useRef(0);
-  const editorScrollRequestIdRef = useRef(0);
+  const previewScrollTarget = useScrollSyncChannel();
+  const editorScrollTarget = useScrollSyncChannel();
   const cursorPosition = useDocumentStore((state) => state.cursorPosition);
   const separateMarkdownThemes = useSettingsStore(
     (state) => state.markdownSeparateLightDarkThemes,
@@ -266,9 +259,7 @@ function MarkdownPreviewHarnessContent() {
             scrollSyncTarget={editorScrollTarget}
             onScrollPositionChange={(position) => {
               if (!scrollSyncLocked) return;
-              previewScrollRequestIdRef.current += 1;
-              setPreviewScrollTarget({
-                id: previewScrollRequestIdRef.current,
+              previewScrollTarget.send({
                 position,
               });
             }}
@@ -279,12 +270,10 @@ function MarkdownPreviewHarnessContent() {
             previewLabel="preview"
             onScrollSyncEnabledChange={(enabled) => {
               setScrollSyncLocked(enabled);
-              setPreviewScrollTarget(null);
-              setEditorScrollTarget(null);
+              previewScrollTarget.send(null);
+              editorScrollTarget.send(null);
               if (!enabled) return;
-              previewScrollRequestIdRef.current += 1;
-              setPreviewScrollTarget({
-                id: previewScrollRequestIdRef.current,
+              previewScrollTarget.send({
                 position:
                   useDocumentStore.getState().selectionRange?.start ??
                   useDocumentStore.getState().cursorPosition,
@@ -322,9 +311,7 @@ function MarkdownPreviewHarnessContent() {
             scrollSyncEnabled={scrollSyncLocked}
             scrollSyncTarget={previewScrollTarget}
             onScrollSyncToEditor={(position) => {
-              editorScrollRequestIdRef.current += 1;
-              setEditorScrollTarget({
-                id: editorScrollRequestIdRef.current,
+              editorScrollTarget.send({
                 position,
               });
             }}

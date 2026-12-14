@@ -20,6 +20,9 @@ export function createSourceLineIndex(content: string) {
     );
   };
   return {
+    get endCoordinate() {
+      return getStarts().length + 1;
+    },
     coordinate(position: number) {
       const starts = getStarts();
       const offset = Math.max(0, Math.min(content.length, position));

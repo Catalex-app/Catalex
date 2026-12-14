@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { demoSourceMap } from "../../../../../dev/demo-synctex";
 import { expect, it, vi } from "vitest";
 import { getSynctexSourceMap } from "@/lib/latex-compiler";
 import { createCompiledPdfMap, indexPdfSourceMap } from "./pdf-source-map";
@@ -134,7 +139,14 @@ it("indexes a large compiled map once; subsequent queries never rescan its boxes
       throw new Error("mapping rescanned during scrolling");
     },
   });
+  const paper = createPdfAnchorInterpolator(
+    Array.from({ length: 1000 }, () => ({ width: 612, height: 792 })),
+  );
   for (let line = 100; line < count; line += 31) {
+    const span = index.scrollForward("main.tex", line + 0.5, count + 1, paper)!;
+    expect(index.scrollInverse("main.tex", span.from, count + 1, paper)).toBe(
+      line + 0.5,
+    );
     expect(index.forward("main.tex", line + 0.5)?.fraction).toBe(0);
     expect(
       index.inverse("main.tex", {
@@ -144,4 +156,97 @@ it("indexes a large compiled map once; subsequent queries never rescan its boxes
       }),
     ).toBe(line + 0.5);
   }
+});
+
+function sample(page: number, y: number, line: number, tag = 1) {
+  return {
+    page,
+    x: 0,
+    y: y - 1,
+    width: 10,
+    height: 2,
+    sources: [{ tag, line }],
+  };
+}
+
+it("keeps precise inverse lookup on the requested page at a seam", async () => {
+  const index = await indexPdfSourceMap({
+    inputs: { 1: "main.tex" },
+    boxes: [sample(1, 190, 4), sample(2, 10, 5)],
+  });
+  expect(index.inverse("main.tex", { page: 1, pdfX: 5, pdfY: 200 })).toBe(4.5);
+  expect(index.inverse("main.tex", { page: 2, pdfX: 5, pdfY: 0 })).toBe(5.5);
+});
+
+it("scrolls in both orders across a footer, a float, two empty pages and a long source gap", async () => {
+  const paper = createPdfAnchorInterpolator(
+    [200, 300, 400, 500].map((height) => ({ width: 100, height })),
+  );
+  const index = await indexPdfSourceMap({
+    inputs: { 1: "main.tex", 2: "sparse.tex" },
+    boxes: [
+      sample(1, 20, 3),
+      sample(1, 40, 4),
+      sample(1, 80, 12),
+      sample(1, 130, 5),
+      sample(1, 150, 6),
+      sample(1, 195, 998),
+      sample(4, 30, 400),
+      sample(4, 50, 401),
+      sample(4, 60, 402),
+      sample(2, 50, 1, 2),
+      sample(2, 50, 2, 2),
+    ],
+  });
+  const end = 1001;
+  expect(index.forward("main.tex", 200)).toBeNull();
+  expect(index.inverse("main.tex", { page: 1, pdfX: 5, pdfY: 100 })).toBeNull();
+  expect(index.scrollForward("sparse.tex", 1, 3, paper)).toBeNull();
+  expect(index.scrollInverse("missing.tex", paper.end, end, paper)).toBeNull();
+  expect(index.scrollForward("main.tex", 5.5, end, paper)?.from.pdfY).toBe(130);
+  let last = -1;
+  for (let i = 0; i <= 2000; i++) {
+    const source = 1 + i / 2;
+    const span = index.scrollForward("main.tex", source, end, paper)!;
+    const point = paper(span.from, span.to, span.fraction);
+    expect(paper.offset(point)).toBeGreaterThan(last);
+    expect(index.scrollInverse("main.tex", point, end, paper)).toBeCloseTo(
+      source,
+      8,
+    );
+    last = paper.offset(point);
+  }
+  expect(last).toBe(1436);
+  expect(
+    index.scrollInverse("main.tex", { page: 1, pdfX: 5, pdfY: 0 }, end, paper),
+  ).toBe(1);
+});
+
+// SHA-256 of the complete serialized precise responses from dev 7d671d9, including nulls for ambiguous and out-of-order positions.
+it.each([
+  [
+    "comment-workspace",
+    "5e61076815e47503f6140dda0351af8606905f546b73b0ce9a246a107d500c7b",
+  ],
+  [
+    "scroll-figures",
+    "fe2ad93721367367fe2f53f4ba46e042ec06c01bc38a558723de07cc544c7428",
+  ],
+])("preserves precise lookup bytes on %s", async (name, expected) => {
+  const data = readFileSync(
+    resolve(__dirname, "../../../../../e2e/fixtures", `${name}-synctex.gz`),
+  );
+  const map = demoSourceMap(gunzipSync(data).toString(), "sample.tex");
+  const index = await indexPdfSourceMap(map);
+  const results = [];
+  for (const box of map.boxes) {
+    for (const source of box.sources)
+      results.push(index.forward("sample.tex", source.line + 0.25));
+    results.push(
+      index.inverse("sample.tex", { page: box.page, pdfX: box.x, pdfY: box.y }),
+    );
+  }
+  expect(
+    createHash("sha256").update(JSON.stringify(results)).digest("hex"),
+  ).toBe(expected);
 });

@@ -192,7 +192,15 @@ export function scrollForNavigation(
       Math.min(1, (now - began) / NAVIGATION_SCROLL_DURATION_MS),
     );
     const eased = 1 - (1 - progress) ** 3;
-    element.scrollTop = startTop + (target.top - startTop) * eased;
+    // Run the same curve over two screens, cutting out the middle at half distance.
+    const distance = target.top - startTop;
+    const travel =
+      Math.sign(distance) *
+      Math.min(Math.abs(distance), 2 * element.clientHeight);
+    element.scrollTop =
+      eased < 0.5
+        ? startTop + travel * eased
+        : target.top - travel * (1 - eased);
     element.scrollLeft = startLeft + (target.left - startLeft) * eased;
     if (progress < 1) frame = win.requestAnimationFrame(step);
     else {

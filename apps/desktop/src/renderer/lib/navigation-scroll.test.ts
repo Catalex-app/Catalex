@@ -121,3 +121,29 @@ it("respects reduced motion without scheduling frames", () => {
     h.destroy();
   }
 });
+
+it("skips the middle of a long explicit jump in either direction", () => {
+  const h = harness();
+  try {
+    for (const top of [2000, 0]) {
+      const start = h.element.scrollTop;
+      scrollForNavigation(h.element, { top });
+      const positions = [];
+      for (let ms = 10; ms <= 180; ms += 10) {
+        h.tick(ms);
+        const distance = Math.abs(h.element.scrollTop - start);
+        positions.push(distance);
+        expect(
+          Math.min(distance, Math.abs(top - h.element.scrollTop)),
+        ).toBeLessThanOrEqual(h.element.clientHeight);
+      }
+      expect(positions[0]).toBeGreaterThan(0);
+      expect(positions[0]).toBeLessThan(200);
+      expect(positions[8]).toBeGreaterThan(1800);
+      expect(positions[8]).toBeLessThan(2000);
+      expect(h.element.scrollTop).toBe(top);
+    }
+  } finally {
+    h.destroy();
+  }
+});

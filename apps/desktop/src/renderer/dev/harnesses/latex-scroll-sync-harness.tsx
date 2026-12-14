@@ -1,3 +1,4 @@
+import { useScrollSyncChannel } from "@/lib/scroll-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LatexEditor } from "@/components/workspace/editor/latex-editor";
 import { PdfPreview } from "@/components/workspace/preview/pdf-preview";
@@ -27,14 +28,9 @@ const CHAPTER_TEX = Array.from(
 function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
   ensureDesktopBrowserMocks();
   const [ready, setReady] = useState(false);
-  const [pdfScrollTarget, setPdfScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>({ id: 1, position: 0 });
-  const [editorScrollTarget, setEditorScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>(null);
+  const targetLabel = useRef<HTMLElement>(null);
+  const pdfScrollTarget = useScrollSyncChannel({ position: 0 });
+  const editorScrollTarget = useScrollSyncChannel();
   const [syncNavigationRequest, setSyncNavigationRequest] = useState<{
     id: number;
     direction: "to-editor" | "to-pdf";
@@ -43,8 +39,6 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
   const nativeWorkRef = useRef({ running: 0, max: 0 });
   const [viewCalls, setViewCalls] = useState(0);
   const [editCalls, setEditCalls] = useState(0);
-  const targetIdRef = useRef(1);
-  const editorTargetIdRef = useRef(0);
   const navigationIdRef = useRef(0);
   const samplePdfRef = useRef<Uint8Array | null>(null);
   const cursorPosition = useDocumentStore((state) => state.cursorPosition);
@@ -213,11 +207,9 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
 
   const syncCurrentEditorPosition = () => {
     const state = useDocumentStore.getState();
-    targetIdRef.current += 1;
-    setPdfScrollTarget({
-      id: targetIdRef.current,
-      position: state.selectionRange?.start ?? state.cursorPosition,
-    });
+    const position = state.selectionRange?.start ?? state.cursorPosition;
+    if (targetLabel.current) targetLabel.current.textContent = String(position);
+    pdfScrollTarget.send({ position });
   };
 
   const simulateRecompile = () => {
@@ -262,8 +254,8 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
         </span>
         <span>
           PDF target:{" "}
-          <b data-testid="latex-pdf-scroll-target">
-            {pdfScrollTarget?.position ?? -1}
+          <b ref={targetLabel} data-testid="latex-pdf-scroll-target">
+            0
           </b>
         </span>
         <button
@@ -282,10 +274,14 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
             suppressToolbar
             scrollSyncEnabled={scrollSyncEnabled}
             scrollSyncTarget={editorScrollTarget}
-            onScrollPositionChange={(position) => {
+            onScrollPositionChange={(position, sourceCoordinate) => {
               if (!scrollSyncEnabled) return;
-              targetIdRef.current += 1;
-              setPdfScrollTarget({ id: targetIdRef.current, position });
+              if (targetLabel.current)
+                targetLabel.current.textContent = String(position);
+              pdfScrollTarget.send({
+                sourceCoordinate,
+                position,
+              });
             }}
           />
         </div>
@@ -297,8 +293,9 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
               useSettingsStore
                 .getState()
                 .setFileScrollSync(projectRoot, activeFileId, enabled);
-              setPdfScrollTarget(null);
-              setEditorScrollTarget(null);
+              if (targetLabel.current) targetLabel.current.textContent = "-1";
+              pdfScrollTarget.send(null);
+              editorScrollTarget.send(null);
               if (enabled) syncCurrentEditorPosition();
             }}
             scrollSyncMuted={scrollSyncMuted}
@@ -329,10 +326,9 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
             }}
             scrollSyncEnabled={scrollSyncEnabled}
             scrollSyncSourceTarget={pdfScrollTarget}
-            onScrollSyncToEditor={(position) => {
-              editorTargetIdRef.current += 1;
-              setEditorScrollTarget({
-                id: editorTargetIdRef.current,
+            onScrollSyncToEditor={(position, lineFraction) => {
+              editorScrollTarget.send({
+                lineFraction,
                 position,
               });
             }}

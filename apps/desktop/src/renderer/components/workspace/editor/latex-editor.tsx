@@ -1,3 +1,4 @@
+import type { ScrollSyncChannel } from "@/lib/scroll-sync";
 import {
   editorInset,
   observeDrawer,
@@ -84,6 +85,7 @@ import {
 } from "@/lib/navigation-scroll";
 import { scrollToEditorPosition } from "./editor-navigation";
 import {
+  scrollAxis,
   captureEditorScroll,
   editorViewportCenter,
   restoreEditorPosition,
@@ -132,6 +134,7 @@ import {
   type Extension,
 } from "@codemirror/state";
 import {
+  BlockType,
   EditorView,
   GutterMarker,
   ViewPlugin,
@@ -659,6 +662,18 @@ export function clearEditorStateCache(): void {
   clearCommentDraftHistory();
 }
 
+function editorScrollAxis(view: EditorView) {
+  const scroll = view.scrollDOM;
+  return scrollAxis(
+    scroll,
+    scroll.getBoundingClientRect().top +
+      scroll.clientHeight / 2 -
+      view.documentTop -
+      scroll.scrollTop,
+    view.lineBlockAt(view.state.doc.length).bottom,
+  );
+}
+
 interface LatexEditorProps {
   drawerRef?: React.RefObject<HTMLElement | null>;
   markdownView?: MarkdownView | null;
@@ -684,8 +699,11 @@ interface LatexEditorProps {
   scrollSyncEnabled?: boolean;
   scrollSyncPaused?: boolean;
   outlineTrackingEnabled?: boolean;
-  scrollSyncTarget?: { id: number; position: number } | null;
-  onScrollPositionChange?: (position: number) => void;
+  scrollSyncTarget?: ScrollSyncChannel | null;
+  onScrollPositionChange?: (
+    position: number,
+    sourceCoordinate?: number,
+  ) => void;
   onLocateInPreview?: () => void;
 }
 
@@ -2994,9 +3012,27 @@ export function LatexEditor({
         const { scrollTop, scrollHeight, clientHeight } = view.scrollDOM;
         const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
         let position = 0;
+        // A fractional coordinate marks a live LaTeX viewport. Find and
+        // other explicit locations send a character position alone.
+        let sourceCoordinate = isLatexDocument ? 1 : undefined;
         if (scrollTop > 1) {
           if (maxScrollTop - scrollTop <= 1) {
             position = view.state.doc.length;
+            if (isLatexDocument) sourceCoordinate = view.state.doc.lines + 1;
+          } else if (isLatexDocument) {
+            const axis = editorScrollAxis(view);
+            const y = axis.read(scrollTop);
+            const block = view.elementAtHeight(y);
+            const fraction =
+              block.type === BlockType.Text && block.height > 0
+                ? Math.max(0, Math.min(1, (y - block.top) / block.height))
+                : 0;
+            sourceCoordinate =
+              view.state.doc.lineAt(block.from).number + fraction;
+            // Native lookup and recompile still use the real viewport center.
+            const center = scrollTop + axis.centerAtTop;
+            position =
+              center === y ? block.from : view.elementAtHeight(center).from;
           } else {
             let offset: number | null = null;
             try {
@@ -3020,9 +3056,13 @@ export function LatexEditor({
             );
           }
         }
-        if (lastScrollSyncPositionRef.current === position) return;
+        if (
+          sourceCoordinate === undefined &&
+          lastScrollSyncPositionRef.current === position
+        )
+          return;
         lastScrollSyncPositionRef.current = position;
-        onScrollPositionChangeRef.current?.(position);
+        onScrollPositionChangeRef.current?.(position, sourceCoordinate);
       });
     };
     view.scrollDOM.addEventListener("scroll", handleScrollSync, {
@@ -3172,6 +3212,7 @@ export function LatexEditor({
   }, [
     activeFileId,
     editorCacheKey,
+    isLatexDocument,
     isTextFile,
     reviewerSource,
     activeGitFileConflict,
@@ -3829,20 +3870,52 @@ export function LatexEditor({
     return () => cancelAnimationFrame(frame);
   }, [outlineTrackingEnabled]);
 
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view || !scrollSyncEnabled || scrollSyncPaused || !scrollSyncTarget)
-      return;
-    const position = Math.max(
-      0,
-      Math.min(scrollSyncTarget.position, view.state.doc.length),
-    );
-    lastScrollSyncPositionRef.current = position;
-    ignoreScrollSyncUntilRef.current = performance.now() + 250;
-    view.dispatch({
-      effects: EditorView.scrollIntoView(position, { y: "center" }),
-    });
-  }, [scrollSyncEnabled, scrollSyncPaused, scrollSyncTarget]);
+  useLayoutEffect(
+    () =>
+      scrollSyncTarget?.subscribe((target) => {
+        const view = viewRef.current;
+        if (
+          !view ||
+          !scrollSyncEnabled ||
+          scrollSyncPaused ||
+          !target ||
+          isNavigationScrolling(view.scrollDOM)
+        )
+          return;
+        const position = Math.max(
+          0,
+          Math.min(target.position, view.state.doc.length),
+        );
+        lastScrollSyncPositionRef.current = position;
+        ignoreScrollSyncUntilRef.current = performance.now() + 250;
+        if (target.lineFraction === undefined) {
+          view.dispatch({
+            effects: EditorView.scrollIntoView(position, { y: "center" }),
+          });
+        } else if (
+          position === view.state.doc.length &&
+          target.lineFraction === 1
+        ) {
+          // Include CodeMirror's scroll-past-end space.
+          view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
+        } else {
+          // Follow wrapped text, excluding block widgets for deleted lines and comments.
+          const line = view.lineBlockAt(position);
+          const block = Array.isArray(line.type)
+            ? (line.type.find(
+                (part) =>
+                  part.type === BlockType.Text &&
+                  part.from <= position &&
+                  part.to >= position,
+              ) ?? line)
+            : line;
+          view.scrollDOM.scrollTop = editorScrollAxis(view).top(
+            block.top + block.height * target.lineFraction,
+          );
+        }
+      }),
+    [scrollSyncEnabled, scrollSyncPaused, scrollSyncTarget],
+  );
 
   useEffect(() => {
     const view = viewRef.current;

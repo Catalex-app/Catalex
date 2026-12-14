@@ -1,3 +1,4 @@
+import { useScrollSyncChannel } from "@/lib/scroll-sync";
 import {
   getWorkspaceViewOptions,
   WorkspaceChatTitle,
@@ -417,24 +418,19 @@ function ProjectWorkspaceLayout() {
         ? state.scrollSyncByProject[projectRoot]?.[activeFileId]
         : undefined) ?? true,
   );
-  const [markdownPreviewScrollTarget, setMarkdownPreviewScrollTarget] =
-    useState<{
-      id: number;
-      position: number;
-    } | null>(null);
-  const [latexPdfScrollTarget, setLatexPdfScrollTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>(null);
-  const [editorScrollSyncTarget, setEditorScrollSyncTarget] = useState<{
-    id: number;
-    position: number;
-  } | null>(null);
-  useEffect(() => {
-    setMarkdownPreviewScrollTarget(null);
-    setLatexPdfScrollTarget(null);
-    setEditorScrollSyncTarget(null);
-  }, [projectRoot, activeFileId]);
+  const markdownPreviewScrollTarget = useScrollSyncChannel();
+  const latexPdfScrollTarget = useScrollSyncChannel();
+  const editorScrollSyncTarget = useScrollSyncChannel();
+  const clearSyncTargets = useCallback(() => {
+    markdownPreviewScrollTarget.send(null);
+    latexPdfScrollTarget.send(null);
+    editorScrollSyncTarget.send(null);
+  }, [
+    markdownPreviewScrollTarget,
+    latexPdfScrollTarget,
+    editorScrollSyncTarget,
+  ]);
+  useEffect(clearSyncTargets, [clearSyncTargets, projectRoot, activeFileId]);
   const [isSyncResizeAreaHovered, setIsSyncResizeAreaHovered] = useState(false);
   const workspaceResizeSeamRef = useRef<HTMLDivElement>(null);
   const syncNavigationControlRef = useRef<HTMLDivElement>(null);
@@ -484,9 +480,6 @@ function ProjectWorkspaceLayout() {
   const sidebarToggleLabel = isSidebarCollapsed
     ? "Show sidebar"
     : "Hide sidebar";
-  const markdownPreviewScrollRequestIdRef = useRef(0);
-  const latexPdfScrollRequestIdRef = useRef(0);
-  const editorScrollSyncRequestIdRef = useRef(0);
 
   const modeContentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const contentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
@@ -635,14 +628,12 @@ function ProjectWorkspaceLayout() {
   useEffect(() => {
     if (!isRenderableLatex) return;
     if (!isLatexScrollSyncEnabled) {
-      setLatexPdfScrollTarget(null);
-      setEditorScrollSyncTarget(null);
+      latexPdfScrollTarget.send(null);
+      editorScrollSyncTarget.send(null);
       return;
     }
     const documentState = useDocumentStore.getState();
-    latexPdfScrollRequestIdRef.current += 1;
-    setLatexPdfScrollTarget({
-      id: latexPdfScrollRequestIdRef.current,
+    latexPdfScrollTarget.send({
       position:
         documentState.selectionRange?.start ?? documentState.cursorPosition,
     });
@@ -1222,8 +1213,8 @@ function ProjectWorkspaceLayout() {
     (dragging: boolean) => {
       isWorkspaceSeamDraggingRef.current = dragging;
       if (dragging && isRenderableLatex) {
-        setLatexPdfScrollTarget(null);
-        setEditorScrollSyncTarget(null);
+        latexPdfScrollTarget.send(null);
+        editorScrollSyncTarget.send(null);
       }
       setDividerDragging(dragging);
       if (!dragging) rememberWorkspaceSplit();
@@ -2411,12 +2402,25 @@ function ProjectWorkspaceLayout() {
       );
     },
     selectMode: updateWorkspaceContentMode,
-    clearSyncTargets: () => {
-      setMarkdownPreviewScrollTarget(null);
-      setLatexPdfScrollTarget(null);
-      setEditorScrollSyncTarget(null);
-    },
+    clearSyncTargets,
   });
+  const previewScrollTarget = isMarkdownDocument
+    ? markdownPreviewScrollTarget
+    : latexPdfScrollTarget;
+  const editorSyncEnabled = isMarkdownDocument
+    ? isScrollSyncLocked
+    : isRenderableLatex && isLatexScrollSyncEnabled;
+  const previewSyncPaused =
+    fullChatReading.switching ||
+    (isWorkspaceChat && (!isPdfVisible || isColumnLayoutAnimating));
+  const syncEditorFromPreview = (position: number, lineFraction?: number) => {
+    if (fullChatReading.muted()) return;
+    if (isPreviewOnly)
+      useDocumentStore.setState({ outlineScrollPosition: position });
+    if (!isMarkdownDocument && !isLatexScrollSyncEnabled) return;
+    previewScrollTarget.send(null);
+    editorScrollSyncTarget.send({ position, lineFraction });
+  };
   const workspaceActions = useAppActions(
     (isPreviewableFile ? workspaceViewOptions : [])
       .filter((option) => !isWorkspaceChat || option.value !== "split")
@@ -2559,15 +2563,11 @@ function ProjectWorkspaceLayout() {
     }
     useDocumentStore.setState({ outlineScrollPosition: position });
     if (isMarkdownDocument) {
-      markdownPreviewScrollRequestIdRef.current += 1;
-      setMarkdownPreviewScrollTarget({
-        id: markdownPreviewScrollRequestIdRef.current,
+      markdownPreviewScrollTarget.send({
         position,
       });
     } else if (isRenderableLatex) {
-      latexPdfScrollRequestIdRef.current += 1;
-      setLatexPdfScrollTarget({
-        id: latexPdfScrollRequestIdRef.current,
+      latexPdfScrollTarget.send({
         position,
       });
     }
@@ -2888,12 +2888,7 @@ function ProjectWorkspaceLayout() {
                                   selectionAiEnabled={
                                     workspaceMode !== "artisan"
                                   }
-                                  scrollSyncEnabled={
-                                    isMarkdownDocument
-                                      ? isScrollSyncLocked
-                                      : isRenderableLatex &&
-                                        isLatexScrollSyncEnabled
-                                  }
+                                  scrollSyncEnabled={editorSyncEnabled}
                                   scrollSyncPaused={
                                     fullChatReading.switching ||
                                     !isEditorVisible ||
@@ -2918,28 +2913,19 @@ function ProjectWorkspaceLayout() {
                                       ? null
                                       : editorScrollSyncTarget
                                   }
-                                  onScrollPositionChange={(position) => {
-                                    if (fullChatReading.muted()) return;
-                                    setEditorScrollSyncTarget(null);
-                                    if (isMarkdownDocument) {
-                                      if (!isScrollSyncLocked) return;
-                                      markdownPreviewScrollRequestIdRef.current += 1;
-                                      setMarkdownPreviewScrollTarget({
-                                        id: markdownPreviewScrollRequestIdRef.current,
-                                        position,
-                                      });
-                                      return;
-                                    }
+                                  onScrollPositionChange={(
+                                    position,
+                                    sourceCoordinate,
+                                  ) => {
                                     if (
-                                      !isRenderableLatex ||
-                                      !isLatexScrollSyncEnabled
-                                    ) {
+                                      fullChatReading.muted() ||
+                                      !editorSyncEnabled
+                                    )
                                       return;
-                                    }
-                                    latexPdfScrollRequestIdRef.current += 1;
-                                    setLatexPdfScrollTarget({
-                                      id: latexPdfScrollRequestIdRef.current,
+                                    editorScrollSyncTarget.send(null);
+                                    previewScrollTarget.send({
                                       position,
+                                      sourceCoordinate,
                                     });
                                   }}
                                 />
@@ -2981,33 +2967,18 @@ function ProjectWorkspaceLayout() {
                                             activeFileId,
                                             enabled,
                                           );
-                                        if (isMarkdownDocument) {
-                                          setMarkdownPreviewScrollTarget(null);
-                                          setEditorScrollSyncTarget(null);
-                                          if (!enabled) return;
-                                          const documentState =
-                                            useDocumentStore.getState();
-                                          markdownPreviewScrollRequestIdRef.current += 1;
-                                          setMarkdownPreviewScrollTarget({
-                                            id: markdownPreviewScrollRequestIdRef.current,
+                                        previewScrollTarget.send(null);
+                                        editorScrollSyncTarget.send(null);
+                                        // LaTeX aligns in its enable/file-change effect.
+                                        if (enabled && isMarkdownDocument) {
+                                          const {
+                                            selectionRange,
+                                            cursorPosition,
+                                          } = useDocumentStore.getState();
+                                          previewScrollTarget.send({
                                             position:
-                                              documentState.selectionRange
-                                                ?.start ??
-                                              documentState.cursorPosition,
-                                          });
-                                        } else {
-                                          setLatexPdfScrollTarget(null);
-                                          setEditorScrollSyncTarget(null);
-                                          if (!enabled) return;
-                                          const documentState =
-                                            useDocumentStore.getState();
-                                          latexPdfScrollRequestIdRef.current += 1;
-                                          setLatexPdfScrollTarget({
-                                            id: latexPdfScrollRequestIdRef.current,
-                                            position:
-                                              documentState.selectionRange
-                                                ?.start ??
-                                              documentState.cursorPosition,
+                                              selectionRange?.start ??
+                                              cursorPosition,
                                           });
                                         }
                                       }}
@@ -3095,32 +3066,16 @@ function ProjectWorkspaceLayout() {
                                           isPreviewOnly &&
                                           !isColumnLayoutAnimating
                                         }
-                                        scrollSyncPaused={
-                                          fullChatReading.switching ||
-                                          (isWorkspaceChat &&
-                                            (!isPdfVisible ||
-                                              isColumnLayoutAnimating))
-                                        }
+                                        scrollSyncPaused={previewSyncPaused}
                                         scrollSyncEnabled={
                                           isScrollSyncLocked || isPreviewOnly
                                         }
                                         scrollSyncTarget={
                                           markdownPreviewScrollTarget
                                         }
-                                        onScrollSyncToEditor={(position) => {
-                                          if (fullChatReading.muted()) return;
-                                          if (isPreviewOnly)
-                                            useDocumentStore.setState({
-                                              outlineScrollPosition: position,
-                                            });
-                                          setMarkdownPreviewScrollTarget(null);
-                                          setLatexPdfScrollTarget(null);
-                                          editorScrollSyncRequestIdRef.current += 1;
-                                          setEditorScrollSyncTarget({
-                                            id: editorScrollSyncRequestIdRef.current,
-                                            position,
-                                          });
-                                        }}
+                                        onScrollSyncToEditor={
+                                          syncEditorFromPreview
+                                        }
                                       />
                                     ) : (
                                       <PdfPreview
@@ -3163,33 +3118,16 @@ function ProjectWorkspaceLayout() {
                                           isPreviewOnly &&
                                           !isColumnLayoutAnimating
                                         }
-                                        scrollSyncPaused={
-                                          fullChatReading.switching ||
-                                          (isWorkspaceChat &&
-                                            (!isPdfVisible ||
-                                              isColumnLayoutAnimating))
-                                        }
+                                        scrollSyncPaused={previewSyncPaused}
                                         scrollSyncEnabled={
                                           isLatexScrollSyncEnabled
                                         }
                                         scrollSyncSourceTarget={
                                           latexPdfScrollTarget
                                         }
-                                        onScrollSyncToEditor={(position) => {
-                                          if (fullChatReading.muted()) return;
-                                          if (isPreviewOnly)
-                                            useDocumentStore.setState({
-                                              outlineScrollPosition: position,
-                                            });
-                                          if (!isLatexScrollSyncEnabled) return;
-                                          setMarkdownPreviewScrollTarget(null);
-                                          setLatexPdfScrollTarget(null);
-                                          editorScrollSyncRequestIdRef.current += 1;
-                                          setEditorScrollSyncTarget({
-                                            id: editorScrollSyncRequestIdRef.current,
-                                            position,
-                                          });
-                                        }}
+                                        onScrollSyncToEditor={
+                                          syncEditorFromPreview
+                                        }
                                       />
                                     )}
                                   </div>

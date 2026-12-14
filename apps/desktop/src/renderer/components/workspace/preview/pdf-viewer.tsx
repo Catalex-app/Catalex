@@ -128,7 +128,7 @@ interface PdfViewerProps {
   searchAvailable?: boolean;
   infoBarProjectKey?: string;
   onSearchChange?: (search: PdfViewerSearch | null) => void;
-  onScrollPositionChange?: (position: PdfScrollPosition) => void;
+  onScrollPositionChange?: (position: PdfScrollPosition, live: boolean) => void;
   readingAnchorRef?: React.RefObject<PdfReadingAnchorControl | null>;
   scrollToPageRef?: React.RefObject<
     ((page: number, pdfY?: number) => void) | null
@@ -345,6 +345,7 @@ export function PdfViewer({
     };
   }, [readingAnchorRef, readingAnchor]);
 
+  const preciseScrollTop = useRef<number | null>(null);
   /** Scroll the container so the given page or PDF y-position is visible. */
   function scrollToPage(
     container: HTMLElement,
@@ -363,6 +364,7 @@ export function PdfViewer({
           containerRect.height * 0.35
         : -16;
     container.scrollTop += pageRect.top - containerRect.top + yOffset;
+    preciseScrollTop.current = container.scrollTop;
     return true;
   }
 
@@ -1042,7 +1044,9 @@ export function PdfViewer({
     if (!container || !isActive) return;
 
     let rafId = 0;
-    const handleScroll = () => {
+    const handleScroll = (event?: Event) => {
+      if (event?.type === NAVIGATION_SCROLL_END)
+        preciseScrollTop.current = container.scrollTop;
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         if (isNavigationScrolling(container)) return;
@@ -1051,7 +1055,12 @@ export function PdfViewer({
         if (readingAnchor.preserving()) return;
         const scrollPosition = getScrollPosition();
         if (scrollPosition) {
-          scrollPositionChangeRef.current?.(scrollPosition);
+          // Find, page navigation and explicit arrivals keep exact mapping.
+          const live =
+            event?.type === "scroll" &&
+            container.scrollTop !== preciseScrollTop.current;
+          preciseScrollTop.current = null;
+          scrollPositionChangeRef.current?.(scrollPosition, live);
         }
       });
     };

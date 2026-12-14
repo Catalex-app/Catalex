@@ -1,3 +1,4 @@
+import type { ScrollSyncChannel, ScrollSyncTarget } from "@/lib/scroll-sync";
 import { fitClientHeight, fitClientWidth } from "@/lib/fit-size";
 import { locateReviewEvidence } from "@/lib/reviewer-evidence";
 import type { ReviewerReferenceRequest } from "@/lib/reviewer-references";
@@ -337,8 +338,8 @@ export function PdfPreview({
   scrollSyncEnabled?: boolean;
   scrollSyncPaused?: boolean;
   outlineTrackingEnabled?: boolean;
-  scrollSyncSourceTarget?: { id: number; position: number } | null;
-  onScrollSyncToEditor?: (position: number) => void;
+  scrollSyncSourceTarget?: ScrollSyncChannel | null;
+  onScrollSyncToEditor?: (position: number, lineFraction?: number) => void;
 }) {
   const panelAnimating = useWorkspacePanelAnimating();
   const layoutAnimating = columnLayoutAnimating || panelAnimating;
@@ -355,9 +356,7 @@ export function PdfPreview({
     !isolatedSnapshot &&
     !isReferencePanelWindow();
   const scrollSyncEnabled = requestedScrollSyncEnabled && !sourceSyncDisabled;
-  const scrollSyncSourceTarget = sourceSyncDisabled
-    ? null
-    : requestedScrollSyncTarget;
+  const sourceChannel = sourceSyncDisabled ? null : requestedScrollSyncTarget;
   const syncNavigationRequest = sourceSyncDisabled
     ? null
     : requestedSyncNavigation;
@@ -402,10 +401,11 @@ export function PdfPreview({
   const localReadingAnchorRef = useRef<PdfReadingAnchorControl | null>(null);
   const readingAnchorRef = panelReadingAnchorRef ?? localReadingAnchorRef;
   const linkedReadingAnchorRef = useRef<{
+    scrollOnly?: boolean;
     source: { fileId: string; content: string; position: number };
     pdf: PdfReadingAnchor;
     revision: number;
-    sourceRequestId: number | undefined;
+    sourceTarget?: ScrollSyncTarget | null;
   } | null>(null);
   useLayoutEffect(() => {
     linkedReadingAnchorRef.current = null;
@@ -414,16 +414,19 @@ export function PdfPreview({
     syncedReadingAnchorRef,
     () => () => {
       const linked = linkedReadingAnchorRef.current;
+      const scrollSyncSourceTarget = sourceChannel?.current;
       if (
         scrollSyncEnabled &&
         scrollSyncSourceTarget &&
         linked?.revision === pdfRevision &&
-        linked.sourceRequestId === scrollSyncSourceTarget.id &&
+        linked.sourceTarget === scrollSyncSourceTarget &&
         linked.source.position === scrollSyncSourceTarget.position
       )
-        return linked.pdf;
+        return linked.scrollOnly
+          ? (readingAnchorRef.current?.read() ?? linked.pdf)
+          : linked.pdf;
     },
-    [scrollSyncEnabled, scrollSyncSourceTarget, pdfRevision],
+    [scrollSyncEnabled, sourceChannel, pdfRevision],
   );
   const scrollToPageRef = useRef<
     ((page: number, pdfY?: number) => void) | null
@@ -503,9 +506,7 @@ export function PdfPreview({
   const postCompileSyncFrameRef = useRef<number | null>(null);
   const postCompileReleaseFrameRef = useRef<number | null>(null);
   const scrollSyncEnabledRef = useRef(scrollSyncEnabled);
-  const scrollSyncSourceTargetRef = useRef(scrollSyncSourceTarget);
   scrollSyncEnabledRef.current = scrollSyncEnabled;
-  scrollSyncSourceTargetRef.current = scrollSyncSourceTarget;
   const toolbarRowRef = useRef<HTMLDivElement>(null);
   const toolbarLeftControlsRef = useRef<HTMLDivElement>(null);
   const toolbarRightControlsRef = useRef<HTMLDivElement>(null);
@@ -2028,10 +2029,11 @@ export function PdfPreview({
       if (!currentFile || currentFile.type !== "tex") return;
 
       const content = currentFile.content ?? "";
-      const sourceRequestId = scrollSyncSourceTargetRef.current?.id;
+      const sourceTarget = sourceChannel?.current;
       const clampedPosition = Math.max(0, Math.min(position, content.length));
       const linked = linkedReadingAnchorRef.current;
       if (
+        !linked?.scrollOnly &&
         linked?.source.fileId === currentFile.id &&
         linked.revision === state.pdfRevision &&
         linked.source.content === content &&
@@ -2068,11 +2070,11 @@ export function PdfPreview({
         source: { fileId: currentFile.id, content, position: clampedPosition },
         pdf,
         revision: state.pdfRevision,
-        sourceRequestId,
+        sourceTarget,
       };
       readingAnchorRef.current?.align(pdf, animate);
     },
-    [sourceSyncDisabled, projectRoot],
+    [sourceSyncDisabled, projectRoot, sourceChannel],
   );
 
   const navigateEditorToPdf = useCallback(async () => {
@@ -2096,84 +2098,97 @@ export function PdfPreview({
       ),
     [],
   );
-  const processedSourceTargetRef = useRef<typeof scrollSyncSourceTarget>(null);
-  const sourceFallback = useMemo(
-    () => ({
-      push: (request: { position: number; epoch: number }) =>
-        nativeScrollTask.push({ ...request, kind: "source" }),
-      clear: () => nativeScrollTask.clear(),
-    }),
-    [nativeScrollTask],
+  const processedSourceTargetRef = useRef<ScrollSyncTarget | null>(null);
+  useLayoutEffect(
+    () =>
+      sourceChannel?.subscribe((scrollSyncSourceTarget) => {
+        if (
+          !scrollSyncEnabled ||
+          isCompiling ||
+          !Number.isFinite(ignorePdfScrollSyncUntilRef.current) ||
+          !scrollSyncSourceTarget ||
+          !hasCurrentPdfData
+        )
+          return;
+        if (processedSourceTargetRef.current === scrollSyncSourceTarget) return;
+        processedSourceTargetRef.current = scrollSyncSourceTarget;
+        if (syncDriverRef.current !== "editor") {
+          syncDriverRef.current = "editor";
+          sourceScrollSyncRequestIdRef.current += 1;
+        }
+        scrollSyncRequestIdRef.current += 1;
+        const { position, sourceCoordinate } = scrollSyncSourceTarget;
+        const live = sourceCoordinate !== undefined;
+        const anchor = readingAnchorRef.current;
+        const index =
+          compiledGeneration === contentGeneration ? compiledMap?.index : null;
+        let mapped = null;
+        if (index && activeFile && anchor) {
+          mapped =
+            sourceCoordinate === undefined
+              ? index.forward(
+                  activeFile.relativePath,
+                  sourceLines.coordinate(position),
+                )
+              : index.scrollForward(
+                  activeFile.relativePath,
+                  sourceCoordinate,
+                  sourceLines.endCoordinate,
+                  anchor.interpolate,
+                );
+        }
+        if (mapped && anchor) {
+          nativeScrollTask.clear();
+          // A valid compiled mapping owns this position through idle as well.
+          // Switching to a native box origin after release causes a visible jump.
+          sourceScrollSyncRequestIdRef.current += 1;
+          const pdf = anchor.interpolate(
+            mapped.from,
+            mapped.to,
+            mapped.fraction,
+          );
+          ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
+          linkedReadingAnchorRef.current = {
+            scrollOnly: live,
+            source: {
+              fileId: activeFile!.id,
+              content: activeFile!.content ?? "",
+              position,
+            },
+            pdf,
+            revision: pdfRevision,
+            sourceTarget: scrollSyncSourceTarget,
+          };
+          anchor.align(pdf, false, live);
+        } else
+          nativeScrollTask.push({
+            kind: "source",
+            position,
+            epoch: sourceScrollSyncRequestIdRef.current,
+          });
+      }),
+    [
+      hasCurrentPdfData,
+      nativeScrollTask,
+      scrollSyncEnabled,
+      sourceChannel,
+      isCompiling,
+      compiledGeneration,
+      contentGeneration,
+      compiledMap,
+      activeFile,
+      sourceLines,
+      pdfRevision,
+    ],
   );
-
-  useEffect(() => {
-    if (
-      !scrollSyncEnabled ||
-      isCompiling ||
-      !Number.isFinite(ignorePdfScrollSyncUntilRef.current) ||
-      !scrollSyncSourceTarget ||
-      !hasCurrentPdfData
-    )
-      return;
-    if (processedSourceTargetRef.current === scrollSyncSourceTarget) return;
-    processedSourceTargetRef.current = scrollSyncSourceTarget;
-    if (syncDriverRef.current !== "editor") {
-      syncDriverRef.current = "editor";
-      sourceScrollSyncRequestIdRef.current += 1;
-    }
-    scrollSyncRequestIdRef.current += 1;
-    const position = scrollSyncSourceTarget.position;
-    const mapped =
-      compiledGeneration === contentGeneration && activeFile
-        ? compiledMap?.index?.forward(
-            activeFile.relativePath,
-            sourceLines.coordinate(position),
-          )
-        : null;
-    const anchor = readingAnchorRef.current;
-    if (mapped && anchor) {
-      sourceFallback.clear();
-      // A valid compiled mapping owns this position through idle as well.
-      // Switching to a native box origin after release causes a visible jump.
-      sourceScrollSyncRequestIdRef.current += 1;
-      const pdf = anchor.interpolate(mapped.from, mapped.to, mapped.fraction);
-      ignorePdfScrollSyncUntilRef.current = performance.now() + 400;
-      linkedReadingAnchorRef.current = {
-        source: {
-          fileId: activeFile!.id,
-          content: activeFile!.content ?? "",
-          position,
-        },
-        pdf,
-        revision: pdfRevision,
-        sourceRequestId: scrollSyncSourceTarget.id,
-      };
-      anchor.align(pdf);
-    } else
-      sourceFallback.push({
-        position,
-        epoch: sourceScrollSyncRequestIdRef.current,
-      });
-  }, [
-    hasCurrentPdfData,
-    sourceFallback,
-    scrollSyncEnabled,
-    scrollSyncSourceTarget,
-    isCompiling,
-    compiledGeneration,
-    contentGeneration,
-    compiledMap,
-    activeFile,
-    sourceLines,
-    pdfRevision,
-  ]);
 
   useEffect(
     () => () => {
-      sourceFallback.clear();
+      nativeScrollTask.clear();
+      scrollSyncRequestIdRef.current += 1;
       sourceScrollSyncRequestIdRef.current += 1;
     },
-    [sourceFallback],
+    [nativeScrollTask],
   );
 
   useLayoutEffect(() => {
@@ -2185,14 +2200,6 @@ export function PdfPreview({
   inverseNavigationRef.current = navigateSynctexResultToSource;
   const onScrollSyncToEditorRef = useRef(onScrollSyncToEditor);
   onScrollSyncToEditorRef.current = onScrollSyncToEditor;
-  const pdfFallback = useMemo(
-    () => ({
-      push: (request: { position: PdfScrollPosition; epoch: number }) =>
-        nativeScrollTask.push({ ...request, kind: "pdf" }),
-      clear: () => nativeScrollTask.clear(),
-    }),
-    [nativeScrollTask],
-  );
   nativeScrollRunRef.current = async (request) => {
     if (request.kind === "source")
       return navigateSourcePositionToPdf(
@@ -2215,26 +2222,18 @@ export function PdfPreview({
         source,
         pdf: position,
         revision: pdfRevision,
-        sourceRequestId: scrollSyncSourceTargetRef.current?.id,
+        sourceTarget: sourceChannel?.current,
       };
   };
-
-  useEffect(
-    () => () => {
-      pdfFallback.clear();
-      scrollSyncRequestIdRef.current += 1;
-    },
-    [pdfFallback],
-  );
 
   const handlePdfScrollIntent = useCallback(() => {
     ignorePdfScrollSyncUntilRef.current = 0;
     sourceScrollSyncRequestIdRef.current += 1;
-    sourceFallback.clear();
-  }, [sourceFallback]);
+    nativeScrollTask.clear();
+  }, [nativeScrollTask]);
 
   const handlePdfScrollPositionChange = useCallback(
-    (position: PdfScrollPosition) => {
+    (position: PdfScrollPosition, live = false) => {
       if (
         (!scrollSyncEnabled && !outlineTrackingEnabled) ||
         scrollSyncPaused ||
@@ -2251,7 +2250,11 @@ export function PdfPreview({
         linked.revision === pdfRevision &&
         linked.pdf.page === position.page &&
         Math.abs(linked.pdf.pdfX - position.pdfX) < 1 &&
-        Math.abs(linked.pdf.pdfY - position.pdfY) < 1
+        (live &&
+        linked.pdf.scrollOffset !== undefined &&
+        position.scrollOffset !== undefined
+          ? Math.abs(linked.pdf.scrollOffset - position.scrollOffset) < 0.01
+          : Math.abs(linked.pdf.pdfY - position.pdfY) < (live ? 0.01 : 1))
       )
         return;
       if (syncDriverRef.current !== "pdf") {
@@ -2259,17 +2262,35 @@ export function PdfPreview({
         scrollSyncRequestIdRef.current += 1;
       }
       sourceScrollSyncRequestIdRef.current += 1;
-      sourceFallback.clear();
-      const coordinate =
-        compiledGeneration === contentGeneration && activeFile
-          ? compiledMap?.index?.inverse(activeFile.relativePath, position)
-          : null;
+      nativeScrollTask.clear();
+      const anchor = readingAnchorRef.current;
+      const index =
+        compiledGeneration === contentGeneration ? compiledMap?.index : null;
+      let coordinate = null;
+      if (index && activeFile && anchor) {
+        // A preview-only outline tracks the actual center, even at scrollTop 0.
+        if (!live || outlineTrackingEnabled)
+          coordinate = index.inverse(activeFile.relativePath, position);
+        if (live && coordinate == null)
+          coordinate = index.scrollInverse(
+            activeFile.relativePath,
+            position,
+            sourceLines.endCoordinate,
+            anchor.interpolate,
+          );
+      }
       if (coordinate != null && activeFile) {
-        pdfFallback.clear();
         scrollSyncRequestIdRef.current += 1;
-        const offset = sourceLines.offset(coordinate);
-        onScrollSyncToEditorRef.current?.(offset);
+        const atEnd = live && coordinate === sourceLines.endCoordinate;
+        const offset = atEnd
+          ? (activeFile.content ?? "").length
+          : sourceLines.offset(coordinate);
+        onScrollSyncToEditorRef.current?.(
+          offset,
+          live ? (atEnd ? 1 : coordinate - Math.floor(coordinate)) : undefined,
+        );
         linkedReadingAnchorRef.current = {
+          scrollOnly: live,
           source: {
             fileId: activeFile.id,
             content: activeFile.content ?? "",
@@ -2277,10 +2298,14 @@ export function PdfPreview({
           },
           pdf: position,
           revision: pdfRevision,
-          sourceRequestId: scrollSyncSourceTargetRef.current?.id,
+          sourceTarget: sourceChannel?.current,
         };
       } else
-        pdfFallback.push({ position, epoch: scrollSyncRequestIdRef.current });
+        nativeScrollTask.push({
+          kind: "pdf",
+          position,
+          epoch: scrollSyncRequestIdRef.current,
+        });
     },
     [
       scrollSyncEnabled,
@@ -2289,8 +2314,8 @@ export function PdfPreview({
       layoutAnimating,
       isStandalonePdf,
       projectRoot,
-      sourceFallback,
-      pdfFallback,
+      nativeScrollTask,
+      sourceChannel,
       compiledGeneration,
       contentGeneration,
       activeFile,
@@ -2304,8 +2329,7 @@ export function PdfPreview({
     syncDriverRef.current = null;
     sourceScrollSyncRequestIdRef.current += 1;
     scrollSyncRequestIdRef.current += 1;
-    sourceFallback.clear();
-    pdfFallback.clear();
+    nativeScrollTask.clear();
   }, [
     projectRoot,
     activeFile?.id,
@@ -2315,8 +2339,7 @@ export function PdfPreview({
     scrollSyncPaused,
     isCompiling,
     layoutAnimating,
-    sourceFallback,
-    pdfFallback,
+    nativeScrollTask,
   ]);
 
   useEffect(() => {
@@ -2364,8 +2387,7 @@ export function PdfPreview({
 
   useEffect(() => {
     if (!syncNavigationRequest) return;
-    sourceFallback.clear();
-    pdfFallback.clear();
+    nativeScrollTask.clear();
     if (lastHandledSyncNavigationIdRef.current === syncNavigationRequest.id)
       return;
     lastHandledSyncNavigationIdRef.current = syncNavigationRequest.id;
@@ -2377,8 +2399,7 @@ export function PdfPreview({
     onSyncNavigationHandled?.(syncNavigationRequest.id);
   }, [
     syncNavigationRequest,
-    sourceFallback,
-    pdfFallback,
+    nativeScrollTask,
     navigateEditorToPdf,
     navigateCurrentPageToSource,
     onSyncNavigationHandled,
@@ -2425,10 +2446,10 @@ export function PdfPreview({
         // Use the latest editor viewport target, not the cursor captured when
         // compilation started. The editor may have scrolled while compiling.
         const state = useDocumentStore.getState();
-        const sourceTarget = scrollSyncSourceTargetRef.current;
+        const sourceTarget = sourceChannel?.current;
         const linked = linkedReadingAnchorRef.current;
         const position =
-          (sourceTarget && sourceTarget.id !== linked?.sourceRequestId
+          (sourceTarget && sourceTarget !== linked?.sourceTarget
             ? sourceTarget.position
             : (linked?.source.position ?? sourceTarget?.position)) ??
           state.selectionRange?.start ??
@@ -2466,7 +2487,7 @@ export function PdfPreview({
         );
       });
     },
-    [navigateSourcePositionToPdf],
+    [navigateSourcePositionToPdf, sourceChannel],
   );
   const handleScaleChange = (newScale: number) => {
     setFitMode(null);
@@ -2995,10 +3016,10 @@ export function PdfPreview({
                     }
                     onScrollPositionChange={
                       isActive
-                        ? (position) => {
+                        ? (position, live) => {
                             onReadingPositionChange?.(position);
                             if (!sourceSyncDisabled)
-                              handlePdfScrollPositionChange(position);
+                              handlePdfScrollPositionChange(position, live);
                           }
                         : undefined
                     }

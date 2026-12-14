@@ -209,3 +209,36 @@ export function restorePdfPosition(
 ) {
   control?.align(position);
 }
+
+// The map spans entire documents, including unprinted source and margins.
+// A viewport center cannot reach the document edges. Join each edge to
+// the first reachable interior screen by a straight line in both directions.
+export function scrollAxis(
+  scroll: HTMLElement,
+  centerAtTop: number,
+  length: number,
+) {
+  const max = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+  const inset = Math.min(scroll.clientHeight, length / 3);
+  const first = inset - centerAtTop;
+  const last = length - inset - centerAtTop;
+  const short = first <= 0 || last >= max;
+  return {
+    centerAtTop,
+    read(top: number) {
+      if (max === 0) return 0;
+      if (short) return (top / max) * length;
+      if (top < first) return (top / first) * inset;
+      if (top > last) return length - ((max - top) / (max - last)) * inset;
+      return top + centerAtTop;
+    },
+    top(y: number) {
+      if (length === 0) return 0;
+      if (short) return (y / length) * max;
+      if (y < inset) return (y / inset) * first;
+      if (y > length - inset)
+        return max - ((length - y) / inset) * (max - last);
+      return y - centerAtTop;
+    },
+  };
+}
