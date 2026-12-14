@@ -1354,7 +1354,6 @@ export function ReviewerProjectScreen({
         data-reviewer-mode-transition={modeMotion}
       >
         <WorkspaceTitlebar
-          workspaceChat={false}
           dragRegion
           data-reviewer-layout-controls
           data-git-actions-compact-root

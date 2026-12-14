@@ -477,9 +477,10 @@ function ProjectWorkspaceLayout() {
     useState<HTMLDivElement | null>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSidebarTransitioning, setIsSidebarTransitioning] = useState(false);
-  const collapsedHeaderInset = useTrafficLightInset();
-  const [collapsedHeaderControlsWidth, setCollapsedHeaderControlsWidth] =
-    useState(0);
+  const trafficLightInset = useTrafficLightInset();
+  const sidebarToggleLabel = isSidebarCollapsed
+    ? "Show sidebar"
+    : "Hide sidebar";
   const markdownPreviewScrollRequestIdRef = useRef(0);
   const latexPdfScrollRequestIdRef = useRef(0);
   const editorScrollSyncRequestIdRef = useRef(0);
@@ -489,7 +490,7 @@ function ProjectWorkspaceLayout() {
   const headerRowRef = useRef<HTMLDivElement | null>(null);
   const workspaceRowRef = useRef<HTMLDivElement | null>(null);
   const modeAreaRef = useRef<HTMLDivElement | null>(null);
-  const collapsedHeaderControlsRef = useRef<HTMLDivElement | null>(null);
+  const headerControlsRef = useRef<HTMLDivElement | null>(null);
   const contentAreaRef = useRef<HTMLDivElement | null>(null);
   const editorPanelRef = useRef<HTMLDivElement | null>(null);
   const pdfPanelRef = useRef<HTMLDivElement | null>(null);
@@ -2462,30 +2463,40 @@ function ProjectWorkspaceLayout() {
     return () => observer.disconnect();
   }, [showGlobalChatDrawer, updateDrawerAnchor]);
 
-  useEffect(() => {
-    if (!isSidebarCollapsed) {
-      setCollapsedHeaderControlsWidth(0);
-      return;
-    }
-    const controls = collapsedHeaderControlsRef.current;
+  useLayoutEffect(() => {
+    const controls = headerControlsRef.current;
     const headerRow = headerRowRef.current;
-    if (!controls || !headerRow) return;
+    const workspaceRow = workspaceRowRef.current;
+    if (!controls || !headerRow || !workspaceRow) return;
 
-    const syncWidth = () => {
-      const controlsRect = controls.getBoundingClientRect();
-      const headerRect = headerRow.getBoundingClientRect();
-      setCollapsedHeaderControlsWidth(
-        Math.max(0, controlsRect.right - headerRect.left),
-      );
+    // Keep the native window drag regions clear of the anchored controls.
+    const syncInset = () => {
+      const controlsEnd = controls.offsetLeft + controls.offsetWidth;
+      const sidebarInset = `${controlsEnd}px`;
+      if (
+        workspaceRow.style.getPropertyValue("--workspace-controls-end") !==
+        sidebarInset
+      )
+        workspaceRow.style.setProperty(
+          "--workspace-controls-end",
+          sidebarInset,
+        );
+
+      const inset = `${Math.max(0, controlsEnd + 8 - headerRow.offsetLeft)}px`;
+      if (
+        headerRow.style.getPropertyValue("--workspace-controls-inset") !== inset
+      )
+        headerRow.style.setProperty("--workspace-controls-inset", inset);
     };
 
-    syncWidth();
+    syncInset();
 
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(syncWidth);
-    observer.observe(controls);
+    const observer = new ResizeObserver(syncInset);
+    observer.observe(controls, { box: "border-box" });
+    observer.observe(headerRow, { box: "border-box" });
     return () => observer.disconnect();
-  }, [isSidebarCollapsed, collapsedHeaderInset, isWorkspaceChat]);
+  }, [initialized]);
 
   useEffect(() => {
     return () => {
@@ -2547,7 +2558,34 @@ function ProjectWorkspaceLayout() {
 
   return (
     <div className="h-full pt-0 pr-2 pl-3">
-      <div ref={workspaceRowRef} className="flex h-full">
+      <div ref={workspaceRowRef} className="relative flex h-full">
+        <div
+          ref={headerControlsRef}
+          className="pointer-events-none absolute top-0 left-0 z-10 flex h-10 items-center pl-2"
+        >
+          <div
+            className="shrink-0"
+            style={{ width: trafficLightInset }}
+            aria-hidden="true"
+          />
+          <div className="pointer-events-auto -ml-1 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+            <ProjectHomeButton onClick={closeProject} />
+            <Hint content={sidebarToggleLabel}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                onClick={toggleSidebar}
+                aria-label={sidebarToggleLabel}
+                aria-expanded={!isSidebarCollapsed}
+                aria-controls="project-sidebar"
+              >
+                <SidebarIcon className="size-3.5" />
+              </Button>
+            </Hint>
+            <ExternalAppSelector size="compact" />
+          </div>
+        </div>
         <ProjectSidebarPanel
           key={projectRoot}
           projectRoot={projectRoot}
@@ -2557,10 +2595,7 @@ function ProjectWorkspaceLayout() {
           onToggle={toggleSidebar}
         >
           <Sidebar
-            showHeaderActions={!isSidebarCollapsed}
-            onToggleSidebar={toggleSidebar}
-            onCloseProject={closeProject}
-            trafficLightInset={collapsedHeaderInset}
+            trafficLightInset={`var(--workspace-controls-end, ${trafficLightInset}px)`}
             assistantMode={sidebarTarget?.mode ?? workspaceMode}
             onAssistantModeChange={requestWorkspaceMode}
             contentMode={
@@ -2577,43 +2612,12 @@ function ProjectWorkspaceLayout() {
           <div className="flex h-full min-h-0 flex-col">
             <WorkspaceTitlebar
               ref={headerRowRef}
-              workspaceChat={isWorkspaceChat}
               className={
-                isSidebarCollapsed && !isWorkspaceChat ? "pl-2" : undefined
+                isWorkspaceChat
+                  ? undefined
+                  : "pl-[var(--workspace-controls-inset,0px)]"
               }
             >
-              {isSidebarCollapsed ? (
-                <div
-                  ref={collapsedHeaderControlsRef}
-                  className={cn(
-                    "items-center",
-                    isWorkspaceChat
-                      ? "absolute inset-y-0 left-2 z-10 flex"
-                      : "flex shrink-0",
-                  )}
-                >
-                  <div
-                    className="shrink-0"
-                    style={{ width: `${collapsedHeaderInset}px` }}
-                    aria-hidden="true"
-                  />
-                  <div className="relative -ml-1 flex shrink-0 items-center gap-0.5">
-                    <ProjectHomeButton onClick={closeProject} />
-                    <Hint content="Show sidebar">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        onClick={toggleSidebar}
-                        aria-label="Show sidebar"
-                      >
-                        <SidebarIcon className="size-3.5" />
-                      </Button>
-                    </Hint>
-                    <ExternalAppSelector size="compact" />
-                  </div>
-                </div>
-              ) : null}
               <WorkspaceHeaderColumns
                 chatSide="left"
                 chatWidth={
@@ -2621,10 +2625,8 @@ function ProjectWorkspaceLayout() {
                 }
                 documentWidth={workspaceChatHeaderLayout[1]}
                 chatInset={
-                  isWorkspaceChat &&
-                  isSidebarCollapsed &&
-                  collapsedHeaderControlsWidth > 0
-                    ? Math.round(collapsedHeaderControlsWidth + 8)
+                  isWorkspaceChat
+                    ? "var(--workspace-controls-inset,0px)"
                     : undefined
                 }
                 chat={
@@ -2638,6 +2640,7 @@ function ProjectWorkspaceLayout() {
                 document={
                   <div
                     data-git-actions-compact-root
+                    data-window-drag-region={isWorkspaceChat ? "" : undefined}
                     data-git-actions-compact-threshold={
                       isWorkspaceChat ? "760" : "620"
                     }

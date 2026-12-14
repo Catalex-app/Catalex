@@ -41,11 +41,9 @@ import type { ChatProvider } from "@/stores/agent-chat-store";
 
 export function WorkspaceTitlebar({
   className,
-  workspaceChat,
-  dragRegion = workspaceChat,
+  dragRegion = false,
   ...props
 }: ComponentPropsWithRef<"div"> & {
-  workspaceChat: boolean;
   dragRegion?: boolean;
 }) {
   return (
@@ -74,7 +72,7 @@ export function WorkspaceHeaderColumns({
   chatSide: "left" | "right";
   chatWidth?: number;
   documentWidth?: number;
-  chatInset?: number;
+  chatInset?: React.CSSProperties["paddingLeft"];
 }) {
   const chatVisible = chatWidth !== undefined;
   const chatColumn = (
@@ -119,7 +117,8 @@ export function WorkspaceChatTitle({
   return (
     <span
       data-workspace-chat-title=""
-      className="flex min-w-0 items-center gap-2 px-2 font-medium text-sm"
+      data-window-drag-region
+      className="flex h-full min-w-0 flex-1 items-center gap-2 px-2 font-medium text-sm"
       title={title}
     >
       <MessagesSquareIcon

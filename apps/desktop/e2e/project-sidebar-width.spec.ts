@@ -78,6 +78,97 @@ test("sidebar width is capped by the workspace and preserves its project prefere
   });
 });
 
+test("Home and sidebar controls stay anchored during sidebar motion", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/?debug=input-transfer");
+  await page
+    .locator("[data-input-transfer-harness-overlay]")
+    .evaluate((element) => element.remove());
+  const sidebar = page.locator("[data-project-sidebar]");
+  await expect(sidebar).toHaveCSS("width", "240px");
+  const report = await sidebar.evaluate(async (panel) => {
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-controls="project-sidebar"]',
+    )!;
+    const home = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close project"]',
+    )!;
+    const buttons = [home, toggle];
+    const dragRegions = [
+      ...document.querySelectorAll("[data-window-drag-region]"),
+    ];
+    const original = buttons.map((button) => button.getBoundingClientRect());
+    const expandedWidth = panel.getBoundingClientRect().width;
+    let widestDisplacement = 0;
+    let allFramesClickable = true;
+    let nativeDragOverlap = false;
+    let sawMovingSidebar = false;
+    const waitForWidth = async (reached: (width: number) => boolean) => {
+      const deadline = performance.now() + 2000;
+      do {
+        await new Promise(requestAnimationFrame);
+        const width = panel.getBoundingClientRect().width;
+        sawMovingSidebar ||= width > 1 && width < expandedWidth - 1;
+        for (const [index, button] of buttons.entries()) {
+          const rect = button.getBoundingClientRect();
+          widestDisplacement = Math.max(
+            widestDisplacement,
+            Math.abs(rect.left - original[index].left),
+            Math.abs(rect.top - original[index].top),
+          );
+          allFramesClickable &&= button.contains(
+            document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            ),
+          );
+          nativeDragOverlap ||= dragRegions.some((region) => {
+            if (getComputedStyle(region).visibility !== "visible") return false;
+            const drag = region.getBoundingClientRect();
+            return (
+              drag.width > 0 &&
+              drag.height > 0 &&
+              drag.left < rect.right &&
+              drag.right > rect.left &&
+              drag.top < rect.bottom &&
+              drag.bottom > rect.top
+            );
+          });
+        }
+        if (reached(width)) return;
+      } while (performance.now() < deadline);
+      throw new Error("Sidebar transition did not reach the expected width");
+    };
+    toggle.focus();
+    toggle.click();
+    await waitForWidth((width) => width < expandedWidth - 1);
+    toggle.click();
+    await waitForWidth((width) => width >= expandedWidth - 0.5);
+    toggle.click();
+    await waitForWidth((width) => width <= 0.5);
+    toggle.click();
+    await waitForWidth((width) => width >= expandedWidth - 0.5);
+    return {
+      widestDisplacement,
+      allFramesClickable,
+      nativeDragOverlap,
+      sawMovingSidebar,
+      retainedFocus: document.activeElement === toggle,
+    };
+  });
+  expect(report.widestDisplacement).toBeLessThan(1);
+  expect(report.allFramesClickable).toBe(true);
+  expect(report.nativeDragOverlap).toBe(false);
+  expect(report.sawMovingSidebar).toBe(true);
+  expect(report.retainedFocus).toBe(true);
+  await expect(
+    page.getByRole("button", { name: "Hide sidebar" }),
+  ).toHaveAttribute("aria-expanded", "true");
+});
+
 test("Half and Full share the same pane minimum with a wide saved sidebar", async ({
   page,
 }) => {
@@ -173,4 +264,61 @@ test("Half and Full share the same pane minimum with a wide saved sidebar", asyn
   await dragDivider(100);
   await expect.poll(panelWidths).toEqual([300, 280]);
   expect(pageErrors).toEqual([]);
+});
+
+test("Full chat keeps inherited drag regions clear of Home and the sidebar toggle", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=input-transfer");
+  await page
+    .locator("[data-input-transfer-harness-overlay]")
+    .evaluate((el) => el.remove());
+  await page
+    .getByRole("button", { name: "Toggle drawer", exact: true })
+    .locator("..")
+    .hover();
+  await page.getByRole("button", { name: "Full", exact: true }).click();
+  const title = page.locator("[data-workspace-chat-title]");
+  await expect(title).toBeVisible();
+  const home = page.getByRole("button", { name: "Close project", exact: true });
+  for (const action of ["Hide sidebar", "Show sidebar"]) {
+    const toggle = page.getByRole("button", { name: action, exact: true });
+    await home.click({ trial: true });
+    // Chromium collects inherited app regions in layout order, even for
+    // clipped boxes behind the absolute controls. DOM hit testing misses these.
+    const overlaps = await home.evaluate((button) => {
+      const controls = button.parentElement!.getBoundingClientRect();
+      return Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[data-workspace-titlebar], [data-workspace-titlebar] *",
+        ),
+      )
+        .filter((el) => {
+          const style = getComputedStyle(el);
+          if (
+            style.getPropertyValue("-webkit-app-region") !== "drag" ||
+            style.visibility !== "visible"
+          )
+            return false;
+          const rect = el.getBoundingClientRect();
+          return (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            rect.left < controls.right &&
+            rect.right > controls.left &&
+            rect.top < controls.bottom &&
+            rect.bottom > controls.top
+          );
+        })
+        .map((el) => el.tagName);
+    });
+    expect(overlaps).toEqual([]);
+    await expect(title).toHaveCSS("-webkit-app-region", "drag");
+    await toggle.click();
+    await expect(page.locator("[data-project-sidebar]")).toHaveCSS(
+      "width",
+      action === "Hide sidebar" ? "0px" : "240px",
+    );
+  }
 });

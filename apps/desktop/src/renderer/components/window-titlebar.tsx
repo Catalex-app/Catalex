@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import { HomeIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/ui/tooltip";
@@ -25,7 +25,7 @@ interface TrafficLightSafeHeaderProps {
   children?: ReactNode;
   trailing?: ReactNode;
   className?: string;
-  trafficLightInset?: number;
+  trafficLightInset?: CSSProperties["width"];
 }
 
 export function TrafficLightSafeHeader({
@@ -42,7 +42,7 @@ export function TrafficLightSafeHeader({
         className="w-[var(--traffic-light-width)] shrink-0"
         style={
           trafficLightInset !== undefined
-            ? { width: `${trafficLightInset}px` }
+            ? { width: trafficLightInset }
             : undefined
         }
         aria-hidden="true"
