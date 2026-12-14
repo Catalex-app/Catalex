@@ -62,7 +62,6 @@ import {
 } from "./use-workspace-git-conflicts";
 import { GitFileConflictView } from "./editor/git-file-conflict-view";
 import {
-  createContext,
   type CSSProperties,
   type MouseEvent,
   useCallback,
@@ -268,44 +267,9 @@ function anchorsEqual(left: DrawerHostAnchor, right: DrawerHostAnchor) {
   );
 }
 
-const SidebarControls = createContext({
-  collapsed: false,
-  transitioning: false,
-  toggle: () => {},
-  settle: () => {},
-});
-
 export function WorkspaceLayout() {
   const projectRoot = useDocumentStore((s) => s.projectRoot);
-  const [collapsed, setCollapsed] = useState(false);
-  const [transitioning, setTransitioning] = useState(false);
-  useEffect(() => {
-    setCollapsed(false);
-    setTransitioning(false);
-  }, [projectRoot]);
-  // Keep the project tree stable. Only sidebar controls and motion subscribers
-  // need the toggle, not the chat, file review or workspace layout.
-  const workspace = useMemo(
-    () => <ProjectWorkspaceLayout key={projectRoot} />,
-    [projectRoot],
-  );
-  const controls = useMemo(
-    () => ({
-      collapsed,
-      transitioning,
-      toggle: () => {
-        setCollapsed((value) => !value);
-        setTransitioning(true);
-      },
-      settle: () => setTransitioning(false),
-    }),
-    [collapsed, transitioning],
-  );
-  return (
-    <SidebarControls value={controls}>
-      <SidebarMotion value={transitioning}>{workspace}</SidebarMotion>
-    </SidebarControls>
-  );
+  return <ProjectWorkspaceLayout key={projectRoot} />;
 }
 
 function ProjectWorkspaceLayout() {
@@ -511,7 +475,13 @@ function ProjectWorkspaceLayout() {
 
   const [globalHeaderHost, setGlobalHeaderHost] =
     useState<HTMLDivElement | null>(null);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarTransitioning, setIsSidebarTransitioning] = useState(false);
   const trafficLightInset = useTrafficLightInset();
+  const sidebarToggleLabel = isSidebarCollapsed
+    ? "Show sidebar"
+    : "Hide sidebar";
+
   const modeContentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const contentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
@@ -1207,27 +1177,24 @@ function ProjectWorkspaceLayout() {
     });
   }, [getDrawerAnchorSnapshot]);
 
-  const settleSidebar = (
-    controls: React.ContextType<typeof SidebarControls>,
-  ) => {
+  const settleSidebar = () => {
     if (sidebarTransitionTimerRef.current == null) return;
     clearTimeout(sidebarTransitionTimerRef.current);
     sidebarTransitionTimerRef.current = null;
-    controls.settle();
+    setIsSidebarTransitioning(false);
     measureWorkspace();
   };
-  const toggleSidebar = (
-    controls: React.ContextType<typeof SidebarControls>,
-  ) => {
+  const toggleSidebar = () => {
     if (sidebarTransitionTimerRef.current != null)
       clearTimeout(sidebarTransitionTimerRef.current);
     inlinePdfAnchorRef.current?.beginLayout();
     previewPdfAnchorRef.current?.beginLayout();
-    controls.toggle();
+    setIsSidebarTransitioning(true);
+    setIsSidebarCollapsed((collapsed) => !collapsed);
     // Prefer the actual transition end. A hidden panel or a rapid reversal
     // can skip the event, and reduced motion has no transition at all.
     sidebarTransitionTimerRef.current = setTimeout(
-      () => settleSidebar(controls),
+      settleSidebar,
       workspaceMotionEnabled() ? SIDEBAR_TOGGLE_ANIMATION_MS * 2 : 0,
     );
   };
@@ -2619,72 +2586,59 @@ function ProjectWorkspaceLayout() {
     );
   }
 
-  return (
+  const workspace = (
     <div className="h-full pt-0 pr-2 pl-3">
       <div ref={workspaceRowRef} className="relative flex h-full">
-        <SidebarControls.Consumer>
-          {(controls) => {
-            const sidebarToggleLabel = controls.collapsed
-              ? "Show sidebar"
-              : "Hide sidebar";
-            const toggle = () => toggleSidebar(controls);
-            return (
-              <>
-                <div
-                  ref={headerControlsRef}
-                  className="pointer-events-none absolute top-0 left-0 z-10 flex h-10 items-center pl-2"
-                >
-                  <div
-                    className="shrink-0"
-                    style={{ width: trafficLightInset }}
-                    aria-hidden="true"
-                  />
-                  <div className="pointer-events-auto -ml-1 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-                    <ProjectHomeButton onClick={closeProject} />
-                    <Hint content={sidebarToggleLabel}>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-6"
-                        onClick={toggle}
-                        aria-label={sidebarToggleLabel}
-                        aria-expanded={!controls.collapsed}
-                        aria-controls="project-sidebar"
-                      >
-                        <SidebarIcon className="size-3.5" />
-                      </Button>
-                    </Hint>
-                    <ExternalAppSelector size="compact" />
-                  </div>
-                </div>
-                <ProjectSidebarPanel
-                  key={projectRoot}
-                  projectRoot={projectRoot}
-                  collapsed={controls.collapsed}
-                  transitioning={controls.transitioning}
-                  maxWidth={sidebarMaxWidth}
-                  onToggle={toggle}
-                  onSettled={() => settleSidebar(controls)}
-                >
-                  <Sidebar
-                    trafficLightInset={`var(--workspace-controls-end, ${trafficLightInset}px)`}
-                    assistantMode={sidebarTarget?.mode ?? workspaceMode}
-                    onAssistantModeChange={requestWorkspaceMode}
-                    contentMode={
-                      (sidebarTarget ?? workspacePreferences).mode === "duet" &&
-                      (sidebarTarget ?? workspacePreferences).chatLayout ===
-                        "workspace"
-                        ? "sessions"
-                        : "files"
-                    }
-                    sessionPanel={sidebarSessionPanel}
-                    onOutlineNavigate={handleOutlineNavigate}
-                  />
-                </ProjectSidebarPanel>
-              </>
-            );
-          }}
-        </SidebarControls.Consumer>
+        <div
+          ref={headerControlsRef}
+          className="pointer-events-none absolute top-0 left-0 z-10 flex h-10 items-center pl-2"
+        >
+          <div
+            className="shrink-0"
+            style={{ width: trafficLightInset }}
+            aria-hidden="true"
+          />
+          <div className="pointer-events-auto -ml-1 flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+            <ProjectHomeButton onClick={closeProject} />
+            <Hint content={sidebarToggleLabel}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                onClick={toggleSidebar}
+                aria-label={sidebarToggleLabel}
+                aria-expanded={!isSidebarCollapsed}
+                aria-controls="project-sidebar"
+              >
+                <SidebarIcon className="size-3.5" />
+              </Button>
+            </Hint>
+            <ExternalAppSelector size="compact" />
+          </div>
+        </div>
+        <ProjectSidebarPanel
+          key={projectRoot}
+          projectRoot={projectRoot}
+          collapsed={isSidebarCollapsed}
+          transitioning={isSidebarTransitioning}
+          maxWidth={sidebarMaxWidth}
+          onToggle={toggleSidebar}
+          onSettled={settleSidebar}
+        >
+          <Sidebar
+            trafficLightInset={`var(--workspace-controls-end, ${trafficLightInset}px)`}
+            assistantMode={sidebarTarget?.mode ?? workspaceMode}
+            onAssistantModeChange={requestWorkspaceMode}
+            contentMode={
+              (sidebarTarget ?? workspacePreferences).mode === "duet" &&
+              (sidebarTarget ?? workspacePreferences).chatLayout === "workspace"
+                ? "sessions"
+                : "files"
+            }
+            sessionPanel={sidebarSessionPanel}
+            onOutlineNavigate={handleOutlineNavigate}
+          />
+        </ProjectSidebarPanel>
         <div className="min-w-0 flex-1 pb-2">
           <div className="flex h-full min-h-0 flex-col">
             <WorkspaceTitlebar
@@ -3299,5 +3253,8 @@ function ProjectWorkspaceLayout() {
         </div>
       </div>
     </div>
+  );
+  return (
+    <SidebarMotion value={isSidebarTransitioning}>{workspace}</SidebarMotion>
   );
 }

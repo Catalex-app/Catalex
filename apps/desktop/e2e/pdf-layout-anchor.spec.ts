@@ -153,7 +153,7 @@ for (const [mode, role] of [
       const response = await route.fetch();
       const body = (await response.text()).replace(
         "function ProjectWorkspaceLayout() {",
-        "$& window.workspaceRenders = (window.workspaceRenders ?? 0) + 1;",
+        "$& useLayoutEffect(() => { window.workspaceCommits = (window.workspaceCommits ?? 0) + 1; });",
       );
       await route.fulfill({ response, body });
     });
@@ -198,15 +198,16 @@ for (const [mode, role] of [
           const point = (center - start.top) / start.height;
           let verticalError = 0;
           let canvasError = 0;
-          const renders = () =>
-            (window as Window & { workspaceRenders: number }).workspaceRenders;
+          const commits = () =>
+            (window as Window & { workspaceCommits: number }).workspaceCommits;
+          const before = commits();
           const sidebar = document.querySelector("#project-sidebar")!;
-          let startRenders = -1;
+          let startCommits = -1;
           let end = -1;
           const track = (event: Event) => {
             if (event.target !== sidebar) return;
-            if (event.type === "transitionstart") startRenders = renders();
-            else end = renders();
+            if (event.type === "transitionstart") startCommits = commits();
+            else end = commits();
           };
           sidebar.addEventListener("transitionstart", track);
           sidebar.addEventListener("transitionend", track);
@@ -242,7 +243,8 @@ for (const [mode, role] of [
           sidebar.removeEventListener("transitionend", track);
           el.scrollTo = scrollTo;
           return {
-            start: startRenders,
+            total: commits() - before,
+            start: startCommits,
             end,
             corrections,
             frames,
@@ -256,7 +258,11 @@ for (const [mode, role] of [
       expect(motion.sizeChange, action).toBeGreaterThan(50);
       expect(motion.start, action).toBeGreaterThan(0);
       // Duet publishes measured drawer geometry as the pane resizes.
-      if (role === "Artisan") expect(motion.end, action).toBe(motion.start);
+      if (role === "Artisan") {
+        // Only toggle and settle should commit, never the intermediate widths.
+        expect(motion.end, action).toBe(motion.start);
+        expect(motion.total, action).toBeLessThanOrEqual(2);
+      }
       expect(motion.corrections, action).toBeGreaterThan(0);
       expect(motion.corrections, action).toBeLessThanOrEqual(motion.frames + 2);
       expect(motion.verticalError, action).toBeLessThan(1);
