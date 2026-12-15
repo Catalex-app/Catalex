@@ -47,18 +47,38 @@ for (const theme of ["light", "dark"]) {
     await expect(select).toHaveCSS("backdrop-filter", finish.filter);
     await expect(select).toHaveCSS("box-shadow", finish.shadow);
     await page.keyboard.press("Escape");
-    await page
-      .getByRole("button", { name: "Open dialog", exact: true })
-      .click();
+    const openDialog = page.getByRole("button", {
+      name: "Open dialog",
+      exact: true,
+    });
+    await openDialog.click();
     const dialog = page.locator('[data-slot="dialog-content"]');
-    await expect(dialog).toHaveCSS("background-color", finish.background);
-    await expect(dialog).toHaveCSS("border-color", finish.border);
-    await expect(dialog).toHaveCSS("box-shadow", finish.shadow);
+    // Modern dialogs use a solid surface and a larger shadow than popovers.
+    const surface = await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.className = "bg-muted dark:bg-background shadow-2xl";
+      document.body.append(probe);
+      const style = getComputedStyle(probe);
+      const result = {
+        background: style.backgroundColor,
+        shadow: style.boxShadow,
+      };
+      probe.remove();
+      return result;
+    });
+    await expect(dialog).toHaveCSS("background-color", surface.background);
+    await expect(dialog).toHaveCSS(
+      "border-color",
+      theme === "dark" ? "rgba(255, 255, 255, 0.14)" : finish.border,
+    );
+    await expect(dialog).toHaveCSS("box-shadow", surface.shadow);
+    await expect(dialog).toHaveCSS("backdrop-filter", "none");
     await page.screenshot({
       path: `test-results/glass-dialog-${theme}.png`,
       animations: "disabled",
     });
     await page.keyboard.press("Escape");
+    await expect(openDialog).toBeFocused();
     await page
       .getByRole("button", { name: "Glass tooltip", exact: true })
       .hover();
