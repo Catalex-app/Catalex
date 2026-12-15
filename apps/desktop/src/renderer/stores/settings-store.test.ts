@@ -1148,6 +1148,16 @@ describe("saved Pi paths", () => {
   });
 });
 
+it("undoes only the selected update skip and persists the remaining versions", async () => {
+  const { skipUpdateVersion, unskipUpdateVersion } =
+    useSettingsStore.getState();
+  skipUpdateVersion("1.1.0");
+  skipUpdateVersion("1.2.0");
+  unskipUpdateVersion("1.2.0");
+  await useSettingsStore.persist.rehydrate();
+  expect(useSettingsStore.getState().skippedUpdateVersions).toEqual(["1.1.0"]);
+});
+
 it("preserves a previously saved skip and normalizes per-version skip lists", () => {
   const merge = useSettingsStore.persist.getOptions().merge!;
   const state = useSettingsStore.getState();

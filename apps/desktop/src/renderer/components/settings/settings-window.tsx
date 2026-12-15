@@ -1,3 +1,5 @@
+import { UpdateButton } from "@/components/update-button";
+import { Toaster } from "@/components/ui/sonner";
 import type { ProjectRole } from "../../../project-role";
 import { PromptLibrarySettings } from "./prompt-library-settings";
 import { Kbd } from "@/components/ui/kbd";
@@ -76,7 +78,6 @@ import {
   CodeXmlIcon,
   ExternalLinkIcon,
   FolderOpenIcon,
-  CircleArrowUpIcon,
   HardDriveIcon,
   KeyboardIcon,
   type LucideIcon,
@@ -790,12 +791,13 @@ export function SettingsWindow() {
       ? section
       : "appearance";
   });
+  const unskipUpdateVersion = useSettingsStore((s) => s.unskipUpdateVersion);
   const autoDownloadUpdates = useSettingsStore((s) => s.autoDownloadUpdates);
   const {
     status: updateStatus,
+    version: updateVersion,
     checking: checkingUpdate,
     checkForUpdate,
-    installUpdate,
     skipUpdate,
     openRelease,
   } = useUpdater();
@@ -1838,6 +1840,7 @@ export function SettingsWindow() {
           "Download updates automatically",
           "Restart to update",
           "Skip this version",
+          "Undo skip",
         ],
       },
       {
@@ -3395,47 +3398,55 @@ export function SettingsWindow() {
                       >
                         <div className="py-3">
                           <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div
-                              role="status"
-                              className="min-w-0 break-words text-sm"
-                            >
-                              {updateStatus.state === "available"
-                                ? `${updateStatus.version} available`
-                                : updateStatus.state === "skipped"
-                                  ? `Skipped ${updateStatus.version}`
-                                  : updateStatus.state === "up-to-date"
-                                    ? "Catalex is up to date."
-                                    : updateStatus.state === "error" ||
-                                        updateStatus.state === "unavailable"
-                                      ? updateStatus.message
-                                      : updateStatus.state === "downloading"
-                                        ? `Downloading… ${updateStatus.percent}%`
-                                        : updateStatus.state === "ready"
-                                          ? "Ready to install"
-                                          : "Checking for updates…"}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div
+                                role="status"
+                                className="min-w-0 break-words text-sm"
+                              >
+                                {updateStatus.state === "available"
+                                  ? updateStatus.version
+                                  : updateStatus.state === "skipped"
+                                    ? `Skipped ${updateStatus.version}`
+                                    : updateStatus.state === "up-to-date"
+                                      ? "Catalex is up to date."
+                                      : updateStatus.state === "error" ||
+                                          updateStatus.state === "unavailable"
+                                        ? updateStatus.message
+                                        : updateStatus.state === "downloading"
+                                          ? updateVersion
+                                          : updateStatus.state === "ready"
+                                            ? "Ready to install"
+                                            : "Checking for updates…"}
+                              </div>
+                              {(updateStatus.state === "skipped" ||
+                                updateStatus.state === "available") && (
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  size="sm"
+                                  className="h-7 gap-1 px-0 font-normal text-muted-foreground text-xs has-[>svg]:px-0"
+                                  onClick={() => void openRelease()}
+                                >
+                                  View release{" "}
+                                  <ExternalLinkIcon className="size-3.5" />
+                                </Button>
+                              )}
+                              {updateStatus.state === "skipped" && (
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  size="sm"
+                                  className="h-7 px-0 font-normal text-muted-foreground text-xs"
+                                  onClick={() =>
+                                    unskipUpdateVersion(updateStatus.version)
+                                  }
+                                >
+                                  Undo skip
+                                </Button>
+                              )}
                             </div>
-                            {updateStatus.state === "ready" && (
-                              <Button
-                                size="sm"
-                                onClick={() => void installUpdate()}
-                              >
-                                Restart to update
-                              </Button>
-                            )}
-                            {updateStatus.state === "skipped" && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 gap-1.5 px-2 font-normal text-xs"
-                                onClick={() => void openRelease()}
-                              >
-                                <ExternalLinkIcon className="size-3.5" />
-                                View release
-                              </Button>
-                            )}
-                            {updateStatus.state === "available" && (
-                              <div className="flex shrink-0 items-center gap-2">
+                            <div className="flex shrink-0 items-center gap-2">
+                              {updateStatus.state === "available" && (
                                 <Button
                                   type="button"
                                   variant="ghost"
@@ -3445,35 +3456,20 @@ export function SettingsWindow() {
                                 >
                                   Skip this version
                                 </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-7 gap-2 bg-[#d96b17] px-2 text-white text-xs hover:bg-[#c55d10]"
-                                  onClick={() => void installUpdate()}
-                                >
-                                  <CircleArrowUpIcon className="size-4" />
-                                  {updateStatus.mode === "automatic"
-                                    ? "Download"
-                                    : "Install update"}
-                                </Button>
-                              </div>
-                            )}
+                              )}
+                              <UpdateButton
+                                status={updateStatus}
+                                className="w-40"
+                              />
+                            </div>
                           </div>
                           {updateStatus.state === "available" &&
-                            updateStatus.mode === "automatic" && (
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span role="alert" className="text-destructive">
-                                  {updateStatus.error}
-                                </span>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-7 gap-1.5 px-2 text-xs"
-                                  onClick={() => void openRelease()}
-                                >
-                                  <ExternalLinkIcon className="size-3.5" />
-                                  View release
-                                </Button>
+                            updateStatus.error && (
+                              <div
+                                role="alert"
+                                className="mt-2 text-destructive text-xs"
+                              >
+                                {updateStatus.error}
                               </div>
                             )}
                         </div>
@@ -3486,6 +3482,7 @@ export function SettingsWindow() {
           </div>
         </main>
       </div>
+      <Toaster />
     </TooltipProvider>
   );
 }

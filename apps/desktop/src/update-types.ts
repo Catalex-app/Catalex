@@ -28,10 +28,16 @@ export type UpdateCheckResult =
   | { unavailable: true; message: string }
   | null;
 
+export interface DownloadProgress {
+  percent: number;
+  quiet: boolean;
+  remainingSeconds?: number;
+}
+
 export interface UpdateSnapshot {
   revision: number;
   status: "idle" | "ready" | "error" | "unavailable";
-  download?: { percent: number; quiet: boolean } | "downloaded";
+  download?: DownloadProgress | "downloaded";
   downloadError?: string;
   update: ReleaseUpdate | null;
   checking: boolean;

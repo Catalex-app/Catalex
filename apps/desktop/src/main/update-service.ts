@@ -31,15 +31,18 @@ export class UpdateService {
     private readonly now = () => Date.now(),
     private readonly transfer?: (
       update: ReleaseUpdate,
-      progress: (percent: number) => void,
+      progress: (percent: number, remainingSeconds?: number) => void,
     ) => Promise<void>,
   ) {}
 
   configure(automatic: boolean, skipped: string[]) {
-    this.skipped = skipped;
+    const version = this.snapshot.update?.version;
+    const unskipped =
+      version && this.skipped.includes(version) && !skipped.includes(version);
     const enabled = automatic && !this.automatic;
+    this.skipped = skipped;
     this.automatic = automatic;
-    if (enabled) void this.download(true);
+    if (enabled || (automatic && unskipped)) void this.download(true);
   }
 
   async download(quiet = false) {
@@ -54,7 +57,7 @@ export class UpdateService {
     )
       return;
     clearTimeout(this.timer);
-    const progress = (percent: number) => {
+    const progress = (percent: number, remainingSeconds?: number) => {
       if (this.stopped) return;
       this.publish({
         ...this.snapshot,
@@ -62,6 +65,7 @@ export class UpdateService {
         downloadError: undefined,
         download: {
           quiet,
+          remainingSeconds,
           percent: Math.max(0, Math.min(100, Math.round(percent))),
         },
       });
@@ -80,6 +84,7 @@ export class UpdateService {
       });
       if (this.started) this.armTimer();
     }
+    return this.snapshot;
   }
 
   requestRestart(quit: () => void) {

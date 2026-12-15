@@ -35,14 +35,15 @@ test("welcome sidebar update opens About before the manual release action", asyn
   await update.click();
   const settings = await popupPromise;
   await expect(settings).toHaveURL(/section=about/);
-  await expect(settings.getByRole("status")).toContainText(
-    "0.1.1-beta available",
-  );
+  await expect(settings.getByRole("status")).toContainText("0.1.1-beta");
   expect(
     await page.evaluate(() => window.__updaterHarness!.openedUrls),
   ).toEqual([]);
   await settings
-    .getByRole("button", { name: "Install update", exact: true })
+    .getByRole("button", {
+      name: "Update available: Catalex 0.1.1-beta",
+      exact: true,
+    })
     .click();
   await expect
     .poll(() => settings.evaluate(() => window.__updaterHarness!.openedUrls))
@@ -82,9 +83,7 @@ for (const project of [false, true]) {
       await update.click();
       const settings = await popupPromise;
       await expect(settings).toHaveURL(/section=about/);
-      await expect(settings.getByRole("status")).toContainText(
-        "0.1.1-beta available",
-      );
+      await expect(settings.getByRole("status")).toContainText("0.1.1-beta");
       await settings.close();
     }
     await page.goto(`${route}${project ? "=current" : "&scenario=current"}`);
@@ -371,7 +370,7 @@ test("full-app demo switches update states live in the workspace, welcome screen
   const popupPromise = page.waitForEvent("popup");
   await update.click();
   const settings = await popupPromise;
-  await expect(settings.getByRole("status")).toHaveText("0.1.1-beta available");
+  await expect(settings.getByRole("status")).toHaveText("0.1.1-beta");
   await selector.selectOption("current");
   await expect(update).toHaveCount(0);
   await expect(settings.getByRole("status")).toHaveText(
@@ -381,7 +380,10 @@ test("full-app demo switches update states live in the workspace, welcome screen
   await selector.selectOption("available");
   await expect(update).toBeVisible();
   await expect(
-    settings.getByRole("button", { name: "Install update", exact: true }),
+    settings.getByRole("button", {
+      name: "Update available: Catalex 0.1.1-beta",
+      exact: true,
+    }),
   ).toBeVisible();
   await settings
     .getByRole("button", { name: "Skip this version", exact: true })
@@ -413,9 +415,7 @@ test("About keeps a version skipped across windows, reloads, and explicit refres
   const popupPromise = page.waitForEvent("popup");
   await update.click();
   const settings = await popupPromise;
-  await expect(settings.getByRole("status")).toContainText(
-    "0.1.1-beta available",
-  );
+  await expect(settings.getByRole("status")).toContainText("0.1.1-beta");
   await expect(
     settings.locator('[data-settings-row-id="about-source"]'),
   ).toHaveCount(0);
@@ -449,7 +449,10 @@ test("About keeps a version skipped across windows, reloads, and explicit refres
     .click();
   await expect(settings.getByRole("status")).toHaveText("Skipped 0.1.1-beta");
   await expect(
-    settings.getByRole("button", { name: "Install update", exact: true }),
+    settings.getByRole("button", {
+      name: "Update available: Catalex 0.1.1-beta",
+      exact: true,
+    }),
   ).toHaveCount(0);
   await expect(
     settings.getByText("Newer versions will still be shown.", { exact: true }),
@@ -489,9 +492,7 @@ for (const width of [720, 900, 1280]) {
     await page
       .getByRole("button", { name: "Check for updates", exact: true })
       .click();
-    await expect(page.getByRole("status")).toContainText(
-      "0.1.1-beta available",
-    );
+    await expect(page.getByRole("status")).toContainText("0.1.1-beta");
     await expect(
       page.getByText("GitHub Releases", { exact: true }),
     ).toBeVisible();
@@ -501,14 +502,20 @@ for (const width of [720, 900, 1280]) {
         .getByRole("button", { name: "Skip this version", exact: true })
         .boundingBox(),
       page
-        .getByRole("button", { name: "Install update", exact: true })
+        .getByRole("button", {
+          name: "Update available: Catalex 0.1.1-beta",
+          exact: true,
+        })
         .boundingBox(),
     ]);
     const centers = rowItems.map((bounds) => bounds!.y + bounds!.height / 2);
     expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: `../../output/updater-about-${width}.png` });
     await page
-      .getByRole("button", { name: "Install update", exact: true })
+      .getByRole("button", {
+        name: "Update available: Catalex 0.1.1-beta",
+        exact: true,
+      })
       .click();
     expect(
       await page.evaluate(() => window.__updaterHarness!.openedUrls),
@@ -523,7 +530,9 @@ for (const width of [720, 900, 1280]) {
       .click();
     await expect(page.getByRole("status")).toHaveText("Catalex is up to date.");
     await expect(
-      page.getByRole("button", { name: "Install update" }),
+      page.getByRole("button", {
+        name: "Update available: Catalex 0.1.1-beta",
+      }),
     ).toHaveCount(0);
     expect(
       await page.evaluate(
@@ -551,12 +560,15 @@ test("failed update checks can be retried without a false up-to-date message @co
     .getByRole("button", { name: "Check for updates", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Install update", exact: true }),
+    page.getByRole("button", {
+      name: "Update available: Catalex 0.1.1-beta",
+      exact: true,
+    }),
   ).toBeVisible();
 });
 
 for (const width of [148, 200, 260]) {
-  test(`automatic update folds and returns at ${width}px`, async ({ page }) => {
+  test(`automatic update stays wide at ${width}px`, async ({ page }) => {
     await page.goto("/?debug=updater&scenario=automatic");
     const footer = page.locator(".sidebar-utility-controls");
     const button = footer.locator(".sidebar-update-slot button");
@@ -577,7 +589,7 @@ for (const width of [148, 200, 260]) {
         animations: "disabled",
       });
     await capture("available");
-    await expect(button.locator("svg")).toBeVisible({ visible: width !== 148 });
+    await expect(button.locator("svg")).toBeVisible();
     await page.evaluate(() => window.__updaterHarness!.transition("quiet"));
     await expect(footer.locator(".sidebar-update-slot")).toHaveCSS(
       "opacity",
@@ -587,23 +599,35 @@ for (const width of [148, 200, 260]) {
     await page.evaluate(() => window.__updaterHarness!.transition("error"));
     await expect(button).toHaveAccessibleName(/Update available/);
     await capture("error");
-    for (const folding of [true, false]) {
-      const frames = await footer.evaluate(async (element, fold) => {
-        const slot = element.querySelector(".sidebar-update-slot")!;
-        const settings = element.querySelector(".sidebar-settings-button")!;
-        const appearance = element.querySelector('[aria-label="Appearance"]')!;
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+    for (const stage of ["downloading", "downloaded"]) {
+      const frames = await footer.evaluate(async (element, stage) => {
         const sample = () => {
-          const s = settings.getBoundingClientRect(),
-            u = slot.getBoundingClientRect(),
-            a = appearance.getBoundingClientRect();
-          return {
-            width: u.width,
-            x: a.left,
-            overlap: Math.max(s.right - u.left, u.right - a.left),
-          };
+          const button = element.querySelector(".sidebar-update-slot button")!;
+          const settings = element.querySelector(".sidebar-settings-button")!;
+          const range = document.createRange();
+          range.selectNodeContents(button.querySelector("span:last-child")!);
+          const text = range.getBoundingClientRect();
+          const b = button.getBoundingClientRect();
+          const s = settings.getBoundingClientRect();
+          return [
+            s.x,
+            s.y,
+            s.width,
+            b.x,
+            b.y,
+            b.width,
+            button.querySelector("svg")!.getBoundingClientRect().x,
+            text.left >= b.left &&
+              text.right <= b.right &&
+              button.scrollWidth <= button.clientWidth,
+          ];
         };
         const frames = [sample()];
-        if (fold) slot.querySelector("button")!.click();
+        if (stage === "downloading")
+          element
+            .querySelector<HTMLButtonElement>(".sidebar-update-slot button")!
+            .click();
         else window.__updaterHarness!.transition("ready");
         const start = performance.now();
         while (performance.now() - start < 360) {
@@ -611,23 +635,20 @@ for (const width of [148, 200, 260]) {
           frames.push(sample());
         }
         return frames;
-      }, folding);
-      expect(
-        new Set(frames.map((f) => Math.round(f.width))).size,
-      ).toBeGreaterThan(3);
-      for (const [i, f] of frames.entries()) {
-        expect(Math.abs(f.x - frames[0].x)).toBeLessThan(1);
-        expect(f.overlap).toBeLessThan(1);
-        if (i)
-          expect(
-            (f.width - frames[i - 1].width) * (folding ? 1 : -1),
-          ).toBeLessThan(1);
-      }
-      if (folding) {
-        await expect(button).toHaveAccessibleName("Downloading update 42%");
-        await expect(footer.locator("span[data-settings-detail]")).toBeVisible({
-          visible: width >= 200,
-        });
+      }, stage);
+      expect(Number(frames[0][6]) - Number(frames[0][3])).toBe(8);
+      expect(frames[0].at(-1)).toBe(true);
+      for (const frame of frames) expect(frame).toEqual(frames[0]);
+      await expect(footer.locator("span[data-settings-detail]")).toBeHidden();
+      if (stage === "downloading") {
+        await expect(button).toBeDisabled();
+        await expect(button).toHaveAccessibleName(
+          "Downloading update, 42%, 2 minutes left",
+        );
+        await expect(button).toHaveText(
+          width === 260 ? "42% · 2 min left" : "42%",
+          { useInnerText: true },
+        );
       } else {
         await expect(button).toHaveAccessibleName("Restart to update");
         await expect(button).toHaveText(
@@ -635,17 +656,10 @@ for (const width of [148, 200, 260]) {
           { useInnerText: true },
         );
       }
-      const distance = Math.abs(frames.at(-1)!.width - frames[0].width);
-      for (const [i, frame] of frames.entries()) {
-        if (i)
-          expect(Math.abs(frame.width - frames[i - 1].width)).toBeLessThan(
-            distance * 0.65,
-          );
-      }
-      await expect(button.locator("svg")).toBeVisible({
-        visible: folding || width !== 148,
-      });
-      await capture(folding ? "downloading" : "downloaded");
+      await expect(button.locator("svg")).toBeVisible();
+      await button.dispatchEvent("contextmenu");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await capture(stage);
     }
     await button.click();
     expect(await page.evaluate(() => window.__updaterHarness!.calls)).toContain(
@@ -653,33 +667,139 @@ for (const width of [148, 200, 260]) {
     );
   });
 }
-test("About downloads, retries and offers restart", async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 520 });
-  await page.goto(
-    "/?debug=updater&view=settings&scenario=automatic&section=about",
-  );
-  const toggle = page.getByRole("switch", {
-    name: "Download updates automatically",
-  });
-  await expect(toggle).not.toBeChecked();
-  await toggle.click();
-  await page.reload();
-  await expect(toggle).toBeChecked();
-  const download = page.getByRole("button", { name: "Download", exact: true });
-  await download.click();
-  await expect(page.getByRole("status")).toContainText("42%");
+test("only clicked downloads toast once, even across repeated snapshots and reload", async ({
+  page,
+}) => {
+  await page.goto("/?debug=updater&scenario=automatic");
+  const update = page.getByRole("button", { name: /Update available/ });
+  await update.click();
+  const toast = page.locator("[data-sonner-toast]");
   await page.evaluate(() => window.__updaterHarness!.transition("error"));
-  await expect(page.getByText(/Download failed/)).toBeVisible();
-  await page.getByRole("button", { name: "View release" }).click();
+  await expect(toast).toHaveText(/Update download failed. Try again later./);
+  await expect(toast).toHaveAttribute("data-type", "info");
+  await toast.locator("[data-close-button]").click();
+  await expect(toast).toHaveCount(0);
+  await page.evaluate(() => window.__updaterHarness!.transition("error"));
+  await expect(update).toBeVisible();
+  await expect(toast).toHaveCount(0);
+  await page.reload();
+  await expect(update).toBeVisible();
+  await page.evaluate(() => {
+    window.__updaterHarness!.transition("quiet");
+    window.__updaterHarness!.transition("error");
+  });
+  await expect(update).toBeVisible();
+  await expect(toast).toHaveCount(0);
+});
+for (const width of [720, 1280]) {
+  test(`About downloads, retries and offers restart at ${width}px`, async ({
+    page,
+  }) => {
+    const capture = (stage: string) =>
+      page.screenshot({
+        path: `../../output/automatic-about-${width}-${stage}.png`,
+        animations: "disabled",
+      });
+    await page.setViewportSize({ width, height: 640 });
+    await page.goto(
+      "/?debug=updater&view=settings&scenario=automatic&section=about",
+    );
+    const toggle = page.getByRole("switch", {
+      name: "Download updates automatically",
+    });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await page.reload();
+    await expect(toggle).toBeChecked();
+    const download = page.getByRole("button", {
+      name: "Update available: Catalex 0.1.1-beta",
+      exact: true,
+    });
+    const link = page.getByRole("button", { name: "View release" });
+    await expect(link).toBeVisible();
+    await expect(download).toBeVisible();
+    await capture("available");
+    const bounds = await download.boundingBox();
+    const icon = await download.locator("svg").boundingBox();
+    expect(icon!.x - bounds!.x).toBe(8);
+    await download.click();
+    const progress = page.getByRole("button", {
+      name: "Downloading update, 42%, 2 minutes left",
+    });
+    await expect(progress).toBeDisabled();
+    await expect(progress).toHaveText("42% · 2 min left", {
+      useInnerText: true,
+    });
+    await expect(progress.locator("svg")).toBeVisible();
+    await capture("downloading");
+    expect(await progress.boundingBox()).toEqual(bounds);
+    expect(await progress.locator("svg").boundingBox()).toEqual(icon);
+    await page.evaluate(() => window.__updaterHarness!.transition("error"));
+    await expect(page.getByText(/Download failed/)).toBeVisible();
+    await page.getByRole("button", { name: "View release" }).click();
+    expect(
+      await page.evaluate(() => window.__updaterHarness!.openedUrls),
+    ).toHaveLength(1);
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(1);
+    await capture("error");
+    await download.click();
+    await expect(progress).toBeDisabled();
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+    await page.evaluate(() => window.__updaterHarness!.transition("ready"));
+    const restart = page.getByRole("button", { name: "Restart to update" });
+    await expect(restart).toBeVisible();
+    await capture("downloaded");
+    expect(await restart.boundingBox()).toEqual(bounds);
+    expect(await restart.locator("svg").boundingBox()).toEqual(icon);
+    await page.getByRole("button", { name: "Restart to update" }).click();
+    expect(await page.evaluate(() => window.__updaterHarness!.calls)).toContain(
+      "desktop:updater:restart",
+    );
+  });
+}
+
+test("update menu opens the release and About undoes a skip across windows and reloads", async ({
+  page,
+}) => {
+  await page.goto("/?debug=updater&scenario=automatic");
+  const update = page.getByRole("button", { name: /Update available:/ });
+  await update.click({ button: "right" });
+  await expect(page.getByRole("menuitem")).toHaveText([
+    "Skip this version",
+    "View release",
+  ]);
+  await page.screenshot({
+    path: "../../output/automatic-menu.png",
+    animations: "disabled",
+  });
+  await page.getByRole("menuitem", { name: "View release" }).click();
   expect(
     await page.evaluate(() => window.__updaterHarness!.openedUrls),
-  ).toHaveLength(1);
-  await page.screenshot({ path: "../../output/automatic-error.png" });
-  await download.click();
-  await page.evaluate(() => window.__updaterHarness!.transition("ready"));
-  await page.screenshot({ path: "../../output/automatic-ready.png" });
-  await page.getByRole("button", { name: "Restart to update" }).click();
-  expect(await page.evaluate(() => window.__updaterHarness!.calls)).toContain(
-    "desktop:updater:restart",
+  ).toEqual([
+    "https://github.com/Catalex-app/Catalex/releases/tag/v0.1.1-beta",
+  ]);
+  await update.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Skip this version" }).click();
+  await expect(update).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.__updaterHarness!.calls),
+  ).not.toContain("desktop:updater:download");
+  const about = await page.context().newPage();
+  await about.goto(
+    "/?debug=updater&scenario=automatic&view=settings&section=about",
   );
+  const aboutUpdate = about.getByRole("button", { name: /Update available:/ });
+  await expect(about.getByRole("status")).toHaveText("Skipped 0.1.1-beta");
+  await expect(aboutUpdate).toHaveCount(0);
+  await about.screenshot({
+    path: "../../output/automatic-about-skipped.png",
+    animations: "disabled",
+  });
+  await about.getByRole("button", { name: "Undo skip" }).click();
+  await expect(aboutUpdate).toBeVisible();
+  await expect(update).toBeVisible();
+  await expect(about.locator("[data-sonner-toast]")).toHaveCount(0);
+  await Promise.all([page.reload(), about.reload()]);
+  await expect(aboutUpdate).toBeVisible();
+  await expect(update).toBeVisible();
 });

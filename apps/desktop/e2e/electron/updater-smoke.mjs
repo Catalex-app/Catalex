@@ -122,7 +122,7 @@ try {
   await update.click();
   const settings = await opening;
   await settings.waitForURL(/section=about/, { timeout: 20_000 });
-  await expect(settings.getByRole("status")).toContainText("99.1.10 available");
+  await expect(settings.getByRole("status")).toContainText("99.1.10");
   await settings
     .getByRole("button", { name: "Appearance", exact: true })
     .click();
@@ -130,7 +130,7 @@ try {
   await update.click();
   await expect.poll(() => app.windows().length).toBe(2);
   await expect(settings.getByPlaceholder("Search settings")).toHaveValue("");
-  await expect(settings.getByRole("status")).toContainText("99.1.10 available");
+  await expect(settings.getByRole("status")).toContainText("99.1.10");
   await app.evaluate(({ powerMonitor }) => {
     powerMonitor.emit("resume");
   });
@@ -155,13 +155,16 @@ try {
   await settings
     .getByRole("button", { name: "Check for updates", exact: true })
     .click();
-  await expect(settings.getByRole("status")).toHaveText("99.1.10 available");
+  await expect(settings.getByRole("status")).toHaveText("99.1.10");
   await expect(update).toBeVisible();
   await settings.screenshot({
     path: path.join(artifacts, "electron-about.png"),
   });
   await settings
-    .getByRole("button", { name: "Install update", exact: true })
+    .getByRole("button", {
+      name: "Update available: Catalex 99.1.10",
+      exact: true,
+    })
     .click();
   const automatic = settings.getByRole("switch", {
     name: "Download updates automatically",
@@ -227,7 +230,10 @@ try {
     .click();
   await expect(afterRestart.getByRole("status")).toHaveText("Skipped 99.1.10");
   await expect(
-    afterRestart.getByRole("button", { name: "Install update", exact: true }),
+    afterRestart.getByRole("button", {
+      name: "Update available: Catalex 99.1.10",
+      exact: true,
+    }),
   ).toHaveCount(0);
   await afterRestart
     .getByRole("button", { name: "View release", exact: true })
@@ -244,6 +250,11 @@ try {
     ),
     ["99.1.10"],
   );
+  await afterRestart.getByRole("button", { name: "Undo skip" }).click();
+  for (const view of [restarted, afterRestart])
+    await expect(
+      view.getByRole("button", { name: /Update available:/ }),
+    ).toBeVisible();
   console.log(
     "App-wide snapshot reads, cross-window scheduled-state broadcasts, manual release opening, native window navigation, skip persistence through restart, and refresh retaining the skip passed.",
   );

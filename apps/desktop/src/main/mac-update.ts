@@ -2,7 +2,11 @@ import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import { app, autoUpdater as nativeUpdater } from "electron";
-import { autoUpdater } from "electron-updater";
+import {
+  autoUpdater,
+  CancellationToken,
+  type ProgressInfo,
+} from "electron-updater";
 import { gt, valid } from "semver";
 import { RELEASES, macArtifact } from "./release-updates";
 import type { ReleaseUpdate } from "../update-types";
@@ -34,7 +38,7 @@ export function signedMacBuild() {
 
 export async function downloadMacUpdate(
   update: ReleaseUpdate,
-  progress: (percent: number) => void,
+  progress: (percent: number, remainingSeconds?: number) => void,
 ) {
   if (
     update.mode !== "automatic" ||
@@ -47,7 +51,9 @@ export async function downloadMacUpdate(
     throw new Error("Invalid tag");
   autoUpdater.logger = null;
   autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // Let downloadUpdate resolve when the ZIP proxy is ready. Otherwise it
+  // holds a shared promise until Squirrel fetches it, blocking retries on stalls.
+  autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowDowngrade = false;
   autoUpdater.setFeedURL({
     provider: "generic",
@@ -75,18 +81,58 @@ export async function downloadMacUpdate(
   )
     throw new Error("Unexpected update files");
 
-  const onProgress = ({ percent }: { percent: number }) => progress(percent);
+  const token = new CancellationToken();
+  const started = Date.now();
+  let remaining: number | undefined;
+  const timer = setTimeout(() => token.cancel(), 60_000);
+  const onProgress = ({
+    percent,
+    total,
+    transferred,
+    bytesPerSecond,
+  }: ProgressInfo) => {
+    timer.refresh();
+    const estimate = (total - transferred) / bytesPerSecond;
+    if (
+      Date.now() - started < 1000 ||
+      !Number.isFinite(estimate) ||
+      estimate <= 0
+    )
+      remaining = undefined;
+    else if (
+      remaining === undefined ||
+      estimate < remaining ||
+      estimate >= remaining + 60
+    )
+      remaining = estimate;
+    progress(percent, remaining);
+  };
   autoUpdater.on("download-progress", onProgress);
-  // electron-updater emits update-downloaded when its proxy is ready.
-  // Squirrel still has to fetch and verify the signed application.
-  const controller = new AbortController();
-  const verified = once(nativeUpdater, "update-downloaded", {
-    signal: controller.signal,
-  });
   try {
-    await Promise.all([autoUpdater.downloadUpdate(), verified]);
+    // Bound the wait even if the underlying download is slow to acknowledge cancellation.
+    await token.createPromise((resolve, reject) => {
+      autoUpdater.downloadUpdate(token).then(resolve, reject);
+    });
   } finally {
+    clearTimeout(timer);
     autoUpdater.removeListener("download-progress", onProgress);
+  }
+
+  // Squirrel has no cancellation token or progress events. Allow five minutes
+  // for the local copy, unpack and signature check on slow disks.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5 * 60_000);
+  try {
+    const verified = once(nativeUpdater, "update-downloaded", {
+      signal: controller.signal,
+    });
+    await Promise.all([
+      verified,
+      Promise.resolve().then(() => nativeUpdater.checkForUpdates()),
+    ]);
+    autoUpdater.autoInstallOnAppQuit = true;
+  } finally {
+    clearTimeout(timeout);
     controller.abort();
   }
 }

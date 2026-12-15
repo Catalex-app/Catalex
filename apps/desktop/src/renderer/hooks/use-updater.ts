@@ -43,6 +43,7 @@ export function useUpdater() {
           }
       : visibleStatus;
   return {
+    version: update?.version,
     status: visibleStatus,
     notice,
     checking,

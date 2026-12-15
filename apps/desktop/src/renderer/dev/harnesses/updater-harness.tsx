@@ -1,3 +1,4 @@
+import { Toaster } from "@/components/ui/sonner";
 import { useUpdaterStore } from "@/stores/updater-store";
 import { ThemeProvider } from "next-themes";
 import { ProjectPicker } from "@/components/project-picker";
@@ -13,7 +14,7 @@ declare global {
       openedUrls: string[];
       calls: string[];
       scenario: string;
-      transition: (stage: Stage) => void;
+      transition: (stage: Stage, percent?: number) => void;
     };
   }
 }
@@ -24,8 +25,11 @@ function prepare() {
     enabledProviders: { claude: false, codex: false, pi: false },
   });
   const params = new URLSearchParams(location.search);
+  let finish:
+    | ((snapshot: import("../../../update-types").UpdateSnapshot) => void)
+    | undefined;
   const state = {
-    transition(stage: Stage) {
+    transition(stage: Stage, percent = 42) {
       const store = useUpdaterStore.getState();
       const snapshot = {
         revision: store.revision + 1,
@@ -36,7 +40,11 @@ function prepare() {
           stage === "ready"
             ? ("downloaded" as const)
             : stage === "downloading" || stage === "quiet"
-              ? { percent: 42, quiet: stage === "quiet" }
+              ? {
+                  percent,
+                  remainingSeconds: percent ? (100 - percent) * 2 : undefined,
+                  quiet: stage === "quiet",
+                }
               : undefined,
         downloadError:
           stage === "error"
@@ -44,7 +52,10 @@ function prepare() {
             : undefined,
       };
       store.acceptSnapshot(snapshot);
-      return snapshot;
+      if (stage === "ready" || stage === "error") {
+        finish?.(snapshot);
+        finish = undefined;
+      }
     },
     openedUrls: [] as string[],
     calls: [] as string[],
@@ -55,8 +66,24 @@ function prepare() {
   const fallback = harness.invoke.bind(harness);
   harness.invoke = async (command, args, options) => {
     state.calls.push(command);
-    if (command === "desktop:updater:download")
-      return state.transition("downloading");
+    if (command === "desktop:updater:download") {
+      // `&play` walks a download to the end, for checking the motion by eye.
+      if (params.has("play")) {
+        let percent = 0;
+        const timer = setInterval(() => {
+          percent += 4;
+          if (percent < 100) state.transition("downloading", percent);
+          else {
+            clearInterval(timer);
+            state.transition("ready");
+          }
+        }, 200);
+      }
+      state.transition("downloading", params.has("play") ? 0 : 42);
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }
     if (command === "desktop:updater:restart") return;
     if (command === "desktop:updater:check") {
       await new Promise((resolve) =>
@@ -113,7 +140,14 @@ export function UpdaterHarness() {
   return (
     <ThemeProvider attribute="class" defaultTheme="light">
       <div className="h-screen">
-        {settings ? <SettingsWindow /> : <ProjectPicker />}
+        {settings ? (
+          <SettingsWindow />
+        ) : (
+          <>
+            <ProjectPicker />
+            <Toaster />
+          </>
+        )}
       </div>
     </ThemeProvider>
   );

@@ -1,3 +1,4 @@
+import { UpdateButton } from "@/components/update-button";
 import { SidebarOutline } from "./sidebar-outline";
 import {
   PENDING_AI_REVIEW_SELECTED_CLASS,
@@ -66,7 +67,6 @@ import {
 } from "react";
 import {
   FileTextIcon,
-  CircleArrowUpIcon,
   TriangleAlertIcon,
   CircleXIcon,
   FolderIcon,
@@ -211,11 +211,11 @@ export function SidebarUtilityControls({
 }: {
   mode?: WorkspaceAssistantMode;
 }) {
-  const { notice: updateStatus, installUpdate } = useUpdater();
-  const downloading =
-    updateStatus.state === "downloading" && !updateStatus.quiet;
-  const ready = updateStatus.state === "ready";
-  const hasUpdate = updateStatus.state === "available" || ready;
+  const { notice: updateStatus } = useUpdater();
+  const hasUpdate =
+    updateStatus.state === "available" ||
+    updateStatus.state === "ready" ||
+    (updateStatus.state === "downloading" && !updateStatus.quiet);
   const { theme, setTheme } = useAppTheme();
   const ThemeIcon =
     theme === "system" ? MonitorIcon : theme === "dark" ? MoonIcon : SunIcon;
@@ -247,7 +247,6 @@ export function SidebarUtilityControls({
     <div
       className="sidebar-utility-controls flex shrink-0 items-center gap-2 border-sidebar-border border-t py-2"
       data-update-available={hasUpdate}
-      data-downloading={downloading}
     >
       <Hint content={shortcut ? `Settings (${shortcut})` : "Settings"}>
         <SidebarRow asChild className="sidebar-settings-button h-7 text-xs">
@@ -278,69 +277,16 @@ export function SidebarUtilityControls({
       </Hint>
       <div
         className="sidebar-update-slot"
-        aria-hidden={!hasUpdate && !downloading}
-        inert={!hasUpdate && !downloading}
+        aria-hidden={!hasUpdate}
+        inert={!hasUpdate}
       >
-        <Button
-          type="button"
-          className="@container/sidebar-update h-7 w-full min-w-0 gap-2 bg-[#d96b17] px-2 text-white text-xs hover:bg-[#c55d10]"
-          aria-label={
-            downloading
-              ? `Downloading update ${updateStatus.percent}%`
-              : ready
-                ? "Restart to update"
-                : updateStatus.state === "available"
-                  ? `Update available: Catalex ${updateStatus.version}`
-                  : "Update"
-          }
-          aria-disabled={downloading}
-          onClick={() => {
-            if (downloading) return;
-            if (
-              ready ||
-              (updateStatus.state === "available" &&
-                updateStatus.mode === "automatic")
-            )
-              void installUpdate();
-            else openSettingsWindow("about");
-          }}
-        >
-          <SidebarRowIcon
-            className={
-              downloading ? undefined : "@[76px]/sidebar-update:flex hidden"
-            }
-          >
-            {downloading ? (
-              <svg
-                viewBox="0 0 16 16"
-                className="size-4 -rotate-90"
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <circle cx="8" cy="8" r="6" opacity=".35" />
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="6"
-                  pathLength="100"
-                  strokeDasharray={`${updateStatus.percent} 100`}
-                />
-              </svg>
-            ) : (
-              <CircleArrowUpIcon className="size-4" />
-            )}
-          </SidebarRowIcon>
-          {!downloading && (
-            <span>
-              {ready ? "Restart" : "Update"}
-              <span className="@[120px]/sidebar-update:inline hidden">
-                {ready ? " to update" : " available"}
-              </span>
-            </span>
-          )}
-        </Button>
+        {hasUpdate && (
+          <UpdateButton
+            status={updateStatus}
+            className="w-full"
+            onManual={() => openSettingsWindow("about")}
+          />
+        )}
       </div>
       <Popover open={appearanceOpen} onOpenChange={setAppearanceOpen}>
         <Hint content={`Appearance (${themeLabel})`}>

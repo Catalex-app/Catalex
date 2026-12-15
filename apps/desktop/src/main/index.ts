@@ -1495,8 +1495,11 @@ async function hostCommand(
       await refreshUpdateSettings();
       return { result: null };
     case "desktop:updater:download":
-      if (await refreshUpdateSettings()) void updateService.download();
-      return { result: updateService.getState() };
+      return {
+        result: (await refreshUpdateSettings())
+          ? await updateService.download()
+          : undefined,
+      };
     case "desktop:updater:restart":
       updateService.requestRestart(() => app.quit());
       return { result: null };

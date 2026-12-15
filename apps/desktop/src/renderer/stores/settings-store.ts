@@ -176,6 +176,7 @@ export interface SettingsState {
   autoDownloadUpdates: boolean;
   skippedUpdateVersions: string[];
   skipUpdateVersion: (version: string) => void;
+  unskipUpdateVersion: (version: string) => void;
   showAnswerCompletionTime: boolean;
   toggleAnswerTimeDisplay: () => void;
   workspacePreferencesByProject: Record<string, ProjectWorkspacePreferences>;
@@ -906,6 +907,12 @@ export const useSettingsStore = create<SettingsState>()(
                 ],
               },
         ),
+      unskipUpdateVersion: (version) =>
+        set((state) => ({
+          skippedUpdateVersions: state.skippedUpdateVersions.filter(
+            (v) => v !== version,
+          ),
+        })),
       showAnswerCompletionTime: false,
       toggleAnswerTimeDisplay: () =>
         set((state) => ({

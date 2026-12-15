@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { create } from "zustand";
 import { useSettingsStore } from "./settings-store";
 import {
@@ -11,7 +12,7 @@ import {
 } from "@/lib/desktop/updater";
 import { open } from "@/lib/desktop/shell";
 
-import type { UpdateSnapshot } from "../../update-types";
+import type { DownloadProgress, UpdateSnapshot } from "../../update-types";
 
 export type UpdateStatus =
   | { state: "idle" }
@@ -26,7 +27,7 @@ export type UpdateStatus =
       notes?: string;
       error?: string;
     }
-  | { state: "downloading"; percent: number; quiet: boolean }
+  | ({ state: "downloading" } & DownloadProgress)
   | { state: "ready" }
   | { state: "error"; message: string };
 
@@ -43,6 +44,8 @@ interface UpdaterState {
   openRelease: () => Promise<void>;
   installUpdate: () => Promise<void>;
 }
+
+let downloadToast: ReturnType<typeof toast.info> | undefined;
 
 // Renderer mirror of the main-process service. Views only observe this state.
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
@@ -168,7 +171,15 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         return;
       }
       if (get().status.state === "ready") await restartForUpdate();
-      else get().acceptSnapshot(await downloadUpdate());
+      else {
+        // Only the initiating window receives the result. Snapshots also replay on startup.
+        if (downloadToast !== undefined) toast.dismiss(downloadToast);
+        const result = await downloadUpdate();
+        if (result?.downloadError)
+          downloadToast = toast.info(
+            "Update download failed. Try again later.",
+          );
+      }
     } catch (error) {
       set({
         status: {

@@ -40,9 +40,10 @@ async function run() {
     Date.now,
     async (update, progress) => {
       try {
-        await downloadMacUpdate(update, (percent) => {
-          if (percent > 0 && percent < 100) intermediate = true;
-          progress(percent);
+        await downloadMacUpdate(update, (percent, remainingSeconds) => {
+          if (percent > 0 && percent < 100 && remainingSeconds > 0)
+            intermediate = true;
+          progress(percent, remainingSeconds);
         });
       } catch (e) {
         refused = /code signature.*did not pass validation/i.test(e.message);
@@ -54,7 +55,7 @@ async function run() {
   await service.check();
   assert.equal(service.getState().update?.mode, "automatic");
   await service.download();
-  assert.ok(intermediate, "Missing progress event");
+  assert.ok(intermediate, "Missing progress with time remaining");
   assert.ok(verified, "ZIP verification failed");
   if (refused) {
     assert.ok(service.getState().downloadError);

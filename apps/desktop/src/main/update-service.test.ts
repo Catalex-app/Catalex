@@ -154,8 +154,11 @@ it("stops its timer and never publishes a late result after shutdown", async () 
 const automatic = { ...update, mode: "automatic" as const };
 function downloads() {
   const transfer = vi.fn(
-    async (_update: ReleaseUpdate, progress: (percent: number) => void) => {
-      progress(42);
+    async (
+      _update: ReleaseUpdate,
+      progress: (percent: number, remainingSeconds?: number) => void,
+    ) => {
+      progress(42, 116);
     },
   );
   const changed = vi.fn();
@@ -173,7 +176,11 @@ it("downloads once on request, locks the release and waits for an explicit resta
   await service.check();
   expect(transfer).not.toHaveBeenCalled();
   const pending = service.download();
-  expect(service.getState().download).toEqual({ percent: 42, quiet: false });
+  expect(service.getState().download).toEqual({
+    percent: 42,
+    remainingSeconds: 116,
+    quiet: false,
+  });
   await service.download();
   await pending;
   await service.check();
@@ -199,9 +206,12 @@ it("downloads quietly when enabled and respects skipped versions even on explici
   await service.download();
   expect(transfer).not.toHaveBeenCalled();
   service.configure(true, []);
-  await service.check();
+  expect(transfer).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
   expect(changed).toHaveBeenCalledWith(
-    expect.objectContaining({ download: { percent: 42, quiet: true } }),
+    expect.objectContaining({
+      download: { percent: 42, remainingSeconds: 116, quiet: true },
+    }),
   );
   expect(service.getState().download).toBe("downloaded");
 });
@@ -219,4 +229,14 @@ it("recovers from failed downloads without exposing raw errors or dropping the r
   await service.download();
   expect(service.getState().download).toBe("downloaded");
   expect(service.getState().downloadError).toBeUndefined();
+});
+
+it("restores the current version without starting a download when automatic downloads are off", async () => {
+  const { service, transfer } = downloads();
+  service.configure(false, [automatic.version]);
+  await service.check();
+  service.configure(false, []);
+  expect(transfer).not.toHaveBeenCalled();
+  await service.download();
+  expect(service.getState().download).toBe("downloaded");
 });

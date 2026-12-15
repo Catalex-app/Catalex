@@ -8,7 +8,7 @@ import type {
 export type Update = ReleaseUpdate;
 
 export function downloadUpdate() {
-  return hostInvoke<UpdateSnapshot>(
+  return hostInvoke<UpdateSnapshot | undefined>(
     "desktop:updater:download",
     undefined,
     "desktop:updater:download",
