@@ -2057,7 +2057,9 @@ test("previews the sidebar file insertion caret without editing, and clears it o
   const editor = page.locator(".cm-content");
   await expect(editor).toBeVisible();
   const original = `alpha beta gamma\nsecond line\n${"Wrapped text ".repeat(120)}\nlast line`;
-  await editor.fill(original);
+  // Use CodeMirror's select-all command so a redraw cannot reset a DOM-only selection.
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText(original);
   await page.locator(".cm-scroller").evaluate((element) => {
     element.scrollTop = 0;
   });
@@ -2076,6 +2078,7 @@ test("previews the sidebar file insertion caret without editing, and clears it o
       };
     });
   const before = await readDocument();
+  expect(before.content).toBe(original);
   const caret = page.locator(".cm-markdown-file-drop-caret");
   const start = await file.boundingBox();
   const target = await editor
