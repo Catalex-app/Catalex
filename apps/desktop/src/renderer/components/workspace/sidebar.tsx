@@ -211,8 +211,11 @@ export function SidebarUtilityControls({
 }: {
   mode?: WorkspaceAssistantMode;
 }) {
-  const { notice: updateStatus } = useUpdater();
-  const hasUpdate = updateStatus.state === "available";
+  const { notice: updateStatus, installUpdate } = useUpdater();
+  const downloading =
+    updateStatus.state === "downloading" && !updateStatus.quiet;
+  const ready = updateStatus.state === "ready";
+  const hasUpdate = updateStatus.state === "available" || ready;
   const { theme, setTheme } = useAppTheme();
   const ThemeIcon =
     theme === "system" ? MonitorIcon : theme === "dark" ? MoonIcon : SunIcon;
@@ -244,6 +247,7 @@ export function SidebarUtilityControls({
     <div
       className="sidebar-utility-controls flex shrink-0 items-center gap-2 border-sidebar-border border-t py-2"
       data-update-available={hasUpdate}
+      data-downloading={downloading}
     >
       <Hint content={shortcut ? `Settings (${shortcut})` : "Settings"}>
         <SidebarRow asChild className="sidebar-settings-button h-7 text-xs">
@@ -274,29 +278,68 @@ export function SidebarUtilityControls({
       </Hint>
       <div
         className="sidebar-update-slot"
-        aria-hidden={!hasUpdate}
-        inert={!hasUpdate}
+        aria-hidden={!hasUpdate && !downloading}
+        inert={!hasUpdate && !downloading}
       >
         <Button
           type="button"
           className="@container/sidebar-update h-7 w-full min-w-0 gap-2 bg-[#d96b17] px-2 text-white text-xs hover:bg-[#c55d10]"
           aria-label={
-            hasUpdate
-              ? `Update available: Catalex ${updateStatus.version}`
-              : "Update"
+            downloading
+              ? `Downloading update ${updateStatus.percent}%`
+              : ready
+                ? "Restart to update"
+                : updateStatus.state === "available"
+                  ? `Update available: Catalex ${updateStatus.version}`
+                  : "Update"
           }
-          onClick={() => openSettingsWindow("about")}
+          aria-disabled={downloading}
+          onClick={() => {
+            if (downloading) return;
+            if (
+              ready ||
+              (updateStatus.state === "available" &&
+                updateStatus.mode === "automatic")
+            )
+              void installUpdate();
+            else openSettingsWindow("about");
+          }}
         >
-          <SidebarRowIcon>
-            <CircleArrowUpIcon className="size-4" />
+          <SidebarRowIcon
+            className={
+              downloading ? undefined : "@[76px]/sidebar-update:flex hidden"
+            }
+          >
+            {downloading ? (
+              <svg
+                viewBox="0 0 16 16"
+                className="size-4 -rotate-90"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+              >
+                <circle cx="8" cy="8" r="6" opacity=".35" />
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="6"
+                  pathLength="100"
+                  strokeDasharray={`${updateStatus.percent} 100`}
+                />
+              </svg>
+            ) : (
+              <CircleArrowUpIcon className="size-4" />
+            )}
           </SidebarRowIcon>
-          <span>
-            Update
-            <span className="@[120px]/sidebar-update:inline hidden">
-              {" "}
-              available
+          {!downloading && (
+            <span>
+              {ready ? "Restart" : "Update"}
+              <span className="@[120px]/sidebar-update:inline hidden">
+                {ready ? " to update" : " available"}
+              </span>
             </span>
-          </span>
+          )}
         </Button>
       </div>
       <Popover open={appearanceOpen} onOpenChange={setAppearanceOpen}>

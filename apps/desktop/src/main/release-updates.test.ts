@@ -244,3 +244,28 @@ describe("GitHub release update checks", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+it("requires a signed client and both uploaded updater files on the selected release", async () => {
+  const candidate = release("1.0.0");
+  const fetcher = async () => response([candidate]);
+  const check = (signed = true) =>
+    new ReleaseUpdates(
+      "0.5.0",
+      "darwin",
+      "arm64",
+      fetcher,
+      15000,
+      signed,
+    ).check();
+  candidate.assets.push({ name: "latest-mac.yml", state: "uploaded", size: 1 });
+  await expect(check()).resolves.toMatchObject({ mode: "manual" });
+  candidate.assets.push({
+    name: "Catalex-1.0.0-arm64.zip",
+    state: "uploaded",
+    size: 2,
+  });
+  await expect(check(false)).resolves.toMatchObject({ mode: "manual" });
+  await expect(check()).resolves.toMatchObject({ mode: "automatic" });
+  candidate.assets[1].size = 0;
+  await expect(check()).resolves.toMatchObject({ mode: "manual" });
+});

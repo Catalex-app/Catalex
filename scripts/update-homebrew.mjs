@@ -144,9 +144,12 @@ export async function updateHomebrewTap({
     log(`Homebrew already contains ${tag}; no commit needed.`);
     return "unchanged";
   }
-  const updated = content
+  let updated = content
     .replace(versions[0][0], `  version "${version}"`)
     .replace(checksums[0][0], `  sha256 "${checksum}"`);
+  updated = /^ {2}auto_updates /m.test(updated)
+    ? updated.replace(/^ {2}auto_updates .*$/m, "  auto_updates true")
+    : updated.replace(/^ {2}sha256 .*$/m, "$&\n\n  auto_updates true");
   if (dryRun) {
     log(`Would update ${tap}/Casks/catalex.rb to ${version} (${checksum}).`);
     return "dry-run";

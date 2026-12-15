@@ -53,6 +53,12 @@ import {
 import { WorkspaceStateStorage } from "./workspace-state-storage";
 import { PdfSnapshots } from "./pdf-snapshots";
 import { RENDERER_CSP } from "./security";
+import {
+  signedMacBuild,
+  downloadMacUpdate,
+  installAndRestart,
+} from "./mac-update";
+import { skippedVersions } from "../update-types";
 import { ReleaseUpdates } from "./release-updates";
 import { UpdateService } from "./update-service";
 import { projectKey, projectRole } from "../project-role";
@@ -93,6 +99,8 @@ const releaseUpdates = new ReleaseUpdates(
   process.platform,
   process.arch,
   (url, init) => net.fetch(url, init),
+  undefined,
+  signedMacBuild(),
 );
 function environmentDirectory(value: string | undefined, fallback: string) {
   return value && path.isAbsolute(value) ? value : fallback;
@@ -223,10 +231,10 @@ function activeContents(win: BrowserWindow) {
   return win.webContents;
 }
 
-let lastAgentPreferencesSource: Electron.WebContents | undefined;
+let lastSettingsSource: Electron.WebContents | undefined;
 const readCanonicalSettings = async () => {
   const canonical = [
-    lastAgentPreferencesSource,
+    lastSettingsSource,
     ...[...windows.values()].map((win) => win.webContents),
   ].find((contents) => {
     if (
@@ -281,7 +289,24 @@ const updateService = new UpdateService(
     for (const win of windows.values())
       send(win, "desktop:updater:changed", state);
   },
+  undefined,
+  downloadMacUpdate,
 );
+
+async function refreshUpdateSettings() {
+  try {
+    const raw = await readCanonicalSettings();
+    const settings = raw && JSON.parse(raw)?.state;
+    updateService.configure(
+      settings?.autoDownloadUpdates === true,
+      skippedVersions(settings),
+    );
+    return true;
+  } catch {
+    // Keep the last known skip list if a window is still loading.
+    return false;
+  }
+}
 
 function trustedSender(
   event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent,
@@ -783,7 +808,7 @@ async function hostCommand(
     case "desktop:agent-preferences:changed":
       // Read the writer's synchronous storage view before another renderer's
       // asynchronous Chromium storage notification has necessarily arrived.
-      lastAgentPreferencesSource = contents;
+      lastSettingsSource = contents;
       await agentPreferences.read();
       return { result: null };
     case "desktop:project:context":
@@ -1465,6 +1490,19 @@ async function hostCommand(
       app.relaunch();
       app.quit();
       return { result: null };
+    case "desktop:updater:preferences":
+      lastSettingsSource = contents;
+      await refreshUpdateSettings();
+      return { result: null };
+    case "desktop:updater:download":
+      if (await refreshUpdateSettings()) void updateService.download();
+      return { result: updateService.getState() };
+    case "desktop:updater:restart":
+      updateService.requestRestart(() => app.quit());
+      return { result: null };
+    case "desktop:window:cancelClose":
+      updateService.cancelRestart();
+      return { result: null };
     case "desktop:updater:state":
       return { result: updateService.getState() };
     case "desktop:updater:check":
@@ -1905,9 +1943,11 @@ async function start() {
     void updateService.checkIfDue();
     for (const win of windows.values()) send(win, "window-focus-restored");
   });
-  updateService.start();
+
   app.once("will-quit", () => updateService.stop());
   await createWindow("main", process.env.CATALEX_TEST_QUERY ?? "");
+  await refreshUpdateSettings();
+  updateService.start();
   const cleanupCaches = () => {
     void managedStorage
       .cleanupUnusedCaches()
@@ -1942,7 +1982,13 @@ let serviceStopped = false;
 app.on("will-quit", (event) => {
   // Renderer close handlers have finished their final chat/settings writes.
   if (app.isReady()) session.defaultSession.flushStorageData();
-  if (!service || serviceStopped) return;
+  if (!service || serviceStopped) {
+    updateService.finishRestart(windows.size, () => {
+      event.preventDefault();
+      setImmediate(installAndRestart);
+    });
+    return;
+  }
   event.preventDefault();
   void service.close().finally(() => {
     serviceStopped = true;

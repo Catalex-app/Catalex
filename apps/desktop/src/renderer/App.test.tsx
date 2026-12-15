@@ -153,6 +153,20 @@ describe("window close after a save failure", () => {
     expect(mocks.close).toHaveBeenCalledOnce();
   });
 
+  it("cancels a pending update restart when a failed save is declined", async () => {
+    const invoke = vi.fn();
+    const previous = window.catalex;
+    window.catalex = { invoke } as unknown as typeof window.catalex;
+    try {
+      mocks.prepare.mockRejectedValueOnce(new Error("Save failed"));
+      await act(async () => requestClose());
+      expect(invoke).toHaveBeenCalledWith("desktop:window:cancelClose");
+      expect(mocks.close).not.toHaveBeenCalled();
+    } finally {
+      window.catalex = previous;
+    }
+  });
+
   it("closes after explicit discard without retrying the failed save", async () => {
     mocks.prepare.mockRejectedValueOnce(
       new Error("Native service is unavailable"),

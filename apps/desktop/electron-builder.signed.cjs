@@ -1,3 +1,4 @@
+const updates = require("./electron-builder.updates.cjs");
 const preview = require("./electron-builder.cjs");
 
 // A missing profile must fail rather than silently skip notarization in v26.
@@ -14,11 +15,13 @@ if (process.env.CSC_NAME === "-") {
 
 module.exports = {
   ...preview,
+  publish: updates.publish,
   forceCodeSigning: true,
   directories: { ...preview.directories, output: "release/signed" },
   mac: {
     ...preview.mac,
     identity: undefined,
+    ...updates.mac,
     type: "distribution",
     notarize: true,
   },

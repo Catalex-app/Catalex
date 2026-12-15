@@ -146,6 +146,7 @@ export function App({ onReady }: { onReady?: () => void }) {
         closeApproved = false;
         useAgentChatStore.setState({ isLeavingProject: false });
         if (error instanceof ProjectExitCanceled) {
+          void window.catalex?.invoke("desktop:window:cancelClose");
           setCloseFailure(null);
         } else if (error instanceof CommentSaveExitError) {
           setCloseFailure({
@@ -173,6 +174,8 @@ export function App({ onReady }: { onReady?: () => void }) {
             closeApproved = false;
             toast.error(`Could not close the window: ${String(closeError)}`);
           }
+          if (!closeApproved)
+            void window.catalex?.invoke("desktop:window:cancelClose");
         }
       } finally {
         closing = false;
@@ -228,7 +231,10 @@ export function App({ onReady }: { onReady?: () => void }) {
             waiting={closeFailure?.waiting}
             onCancel={() => {
               if (closeFailure?.cancel) closeFailure.cancel();
-              else setCloseFailure(null);
+              else {
+                void window.catalex?.invoke("desktop:window:cancelClose");
+                setCloseFailure(null);
+              }
             }}
             onRetry={() => closeFailure?.retry()}
             onDiscard={() => closeFailure?.discard()}

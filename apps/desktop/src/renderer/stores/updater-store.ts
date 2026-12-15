@@ -6,9 +6,11 @@ import {
   type Update,
   getUpdateState,
   requestUpdateCheck,
+  downloadUpdate,
+  restartForUpdate,
 } from "@/lib/desktop/updater";
 import { open } from "@/lib/desktop/shell";
-import { relaunch } from "@/lib/desktop/process";
+
 import type { UpdateSnapshot } from "../../update-types";
 
 export type UpdateStatus =
@@ -22,9 +24,9 @@ export type UpdateStatus =
       mode: Update["mode"];
       version: string;
       notes?: string;
+      error?: string;
     }
-  | { state: "downloading"; percent: number }
-  | { state: "installing" }
+  | { state: "downloading"; percent: number; quiet: boolean }
   | { state: "ready" }
   | { state: "error"; message: string };
 
@@ -54,21 +56,26 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     if (snapshot.revision < get().revision) return;
     const update = snapshot.update;
     const status: UpdateStatus =
-      snapshot.status === "ready"
-        ? update
-          ? {
-              state: "available",
-              mode: update.mode,
-              version: update.version,
-              notes: update.body,
-            }
-          : { state: "up-to-date" }
-        : snapshot.status === "idle"
-          ? { state: snapshot.checking ? "checking" : "idle" }
-          : {
-              state: snapshot.status,
-              message: snapshot.message ?? "Could not check for updates.",
-            };
+      snapshot.download === "downloaded"
+        ? { state: "ready" }
+        : snapshot.download
+          ? { state: "downloading", ...snapshot.download }
+          : snapshot.status === "ready"
+            ? update
+              ? {
+                  state: "available",
+                  mode: update.mode,
+                  version: update.version,
+                  notes: update.body,
+                  error: snapshot.downloadError,
+                }
+              : { state: "up-to-date" }
+            : snapshot.status === "idle"
+              ? { state: snapshot.checking ? "checking" : "idle" }
+              : {
+                  state: snapshot.status,
+                  message: snapshot.message ?? "Could not check for updates.",
+                };
     set({
       status,
       update,
@@ -78,8 +85,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   },
   async checkForUpdate(force = true) {
     const previous = get();
-    if (["downloading", "installing", "ready"].includes(previous.status.state))
-      return;
+    if (["downloading", "ready"].includes(previous.status.state)) return;
     if (window.catalex) {
       set({ checking: true });
       try {
@@ -161,31 +167,8 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         await open(update.releaseUrl);
         return;
       }
-      let downloaded = 0;
-      let contentLength = 0;
-      await update.downloadAndInstall((event) => {
-        switch (event.event) {
-          case "Started":
-            contentLength = event.data.contentLength ?? 0;
-            set({ status: { state: "downloading", percent: 0 } });
-            break;
-          case "Progress":
-            downloaded += event.data.chunkLength;
-            if (contentLength > 0)
-              set({
-                status: {
-                  state: "downloading",
-                  percent: Math.round((downloaded / contentLength) * 100),
-                },
-              });
-            break;
-          case "Finished":
-            set({ status: { state: "installing" } });
-            break;
-        }
-      });
-      set({ status: { state: "ready" } });
-      setTimeout(() => relaunch(), 1500);
+      if (get().status.state === "ready") await restartForUpdate();
+      else get().acceptSnapshot(await downloadUpdate());
     } catch (error) {
       set({
         status: {
@@ -204,9 +187,23 @@ let unlisten: (() => void) | undefined;
 export function initializeUpdater(): Promise<void> {
   if (!window.catalex) return Promise.resolve();
   if (connection) return connection;
-  unlisten = window.catalex.listen("desktop:updater:changed", (snapshot) => {
-    useUpdaterStore.getState().acceptSnapshot(snapshot as UpdateSnapshot);
+  const stopUpdates = window.catalex.listen(
+    "desktop:updater:changed",
+    (snapshot) => {
+      useUpdaterStore.getState().acceptSnapshot(snapshot as UpdateSnapshot);
+    },
+  );
+  const stopSettings = useSettingsStore.subscribe((next, previous) => {
+    if (
+      next.autoDownloadUpdates !== previous.autoDownloadUpdates ||
+      next.skippedUpdateVersions !== previous.skippedUpdateVersions
+    )
+      void window.catalex?.invoke("desktop:updater:preferences");
   });
+  unlisten = () => {
+    stopSettings();
+    stopUpdates();
+  };
   connection = getUpdateState()
     .then((snapshot) => {
       useUpdaterStore.getState().acceptSnapshot(snapshot);

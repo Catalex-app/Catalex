@@ -6,12 +6,14 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 
+type Stage = "downloading" | "ready" | "error" | "quiet";
 declare global {
   interface Window {
     __updaterHarness?: {
       openedUrls: string[];
       calls: string[];
       scenario: string;
+      transition: (stage: Stage) => void;
     };
   }
 }
@@ -23,6 +25,27 @@ function prepare() {
   });
   const params = new URLSearchParams(location.search);
   const state = {
+    transition(stage: Stage) {
+      const store = useUpdaterStore.getState();
+      const snapshot = {
+        revision: store.revision + 1,
+        checking: false,
+        update: store.update,
+        status: "ready" as const,
+        download:
+          stage === "ready"
+            ? ("downloaded" as const)
+            : stage === "downloading" || stage === "quiet"
+              ? { percent: 42, quiet: stage === "quiet" }
+              : undefined,
+        downloadError:
+          stage === "error"
+            ? "Download failed. Try again or view the release."
+            : undefined,
+      };
+      store.acceptSnapshot(snapshot);
+      return snapshot;
+    },
     openedUrls: [] as string[],
     calls: [] as string[],
     scenario: params.get("scenario") || "available",
@@ -32,6 +55,9 @@ function prepare() {
   const fallback = harness.invoke.bind(harness);
   harness.invoke = async (command, args, options) => {
     state.calls.push(command);
+    if (command === "desktop:updater:download")
+      return state.transition("downloading");
+    if (command === "desktop:updater:restart") return;
     if (command === "desktop:updater:check") {
       await new Promise((resolve) =>
         setTimeout(
@@ -53,7 +79,7 @@ function prepare() {
         };
       if (state.scenario === "current") return null;
       return {
-        mode: "manual",
+        mode: state.scenario === "automatic" ? "automatic" : "manual",
         version: "0.1.1-beta",
         body: "A beta update",
         releaseUrl:

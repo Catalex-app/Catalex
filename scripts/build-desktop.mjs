@@ -55,7 +55,7 @@ if (mode === "dev") {
     signed ? "electron-builder.signed.cjs" : "electron-builder.cjs",
     "--publish",
     "never",
-    ...(signed ? ["--mac", "dmg"] : []),
+    ...(signed ? ["--mac", "--arm64"] : []),
     ...(mode === "build" ? ["--dir"] : []),
   );
 }

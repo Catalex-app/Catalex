@@ -32,7 +32,7 @@ export function useUpdater() {
       : status;
   // A recheck or network error must not retract an already-known update notice.
   const notice: UpdateStatus =
-    update && !["downloading", "installing", "ready"].includes(status.state)
+    update && !["downloading", "ready"].includes(status.state)
       ? skippedVersions.includes(update.version)
         ? { state: "skipped", version: update.version }
         : {

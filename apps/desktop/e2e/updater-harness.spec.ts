@@ -554,3 +554,132 @@ test("failed update checks can be retried without a false up-to-date message @co
     page.getByRole("button", { name: "Install update", exact: true }),
   ).toBeVisible();
 });
+
+for (const width of [148, 200, 260]) {
+  test(`automatic update folds and returns at ${width}px`, async ({ page }) => {
+    await page.goto("/?debug=updater&scenario=automatic");
+    const footer = page.locator(".sidebar-utility-controls");
+    const button = footer.locator(".sidebar-update-slot button");
+    await expect(button).toHaveAccessibleName(/Update available/);
+    await footer.evaluate((element, w) => {
+      const sidebar = element.closest<HTMLElement>("[data-welcome-sidebar]")!;
+      sidebar.style.width =
+        sidebar.offsetWidth + w - element.offsetWidth + "px";
+    }, width);
+    await expect(footer).toHaveCSS("width", width + "px");
+    await expect(footer.locator(".sidebar-settings-button")).toHaveCSS(
+      "flex-grow",
+      "0",
+    );
+    const capture = (stage: string) =>
+      footer.screenshot({
+        path: `../../output/automatic-${width}-${stage}.png`,
+        animations: "disabled",
+      });
+    await capture("available");
+    await expect(button.locator("svg")).toBeVisible({ visible: width !== 148 });
+    await page.evaluate(() => window.__updaterHarness!.transition("quiet"));
+    await expect(footer.locator(".sidebar-update-slot")).toHaveCSS(
+      "opacity",
+      "0",
+    );
+    await capture("quiet");
+    await page.evaluate(() => window.__updaterHarness!.transition("error"));
+    await expect(button).toHaveAccessibleName(/Update available/);
+    await capture("error");
+    for (const folding of [true, false]) {
+      const frames = await footer.evaluate(async (element, fold) => {
+        const slot = element.querySelector(".sidebar-update-slot")!;
+        const settings = element.querySelector(".sidebar-settings-button")!;
+        const appearance = element.querySelector('[aria-label="Appearance"]')!;
+        const sample = () => {
+          const s = settings.getBoundingClientRect(),
+            u = slot.getBoundingClientRect(),
+            a = appearance.getBoundingClientRect();
+          return {
+            width: u.width,
+            x: a.left,
+            overlap: Math.max(s.right - u.left, u.right - a.left),
+          };
+        };
+        const frames = [sample()];
+        if (fold) slot.querySelector("button")!.click();
+        else window.__updaterHarness!.transition("ready");
+        const start = performance.now();
+        while (performance.now() - start < 360) {
+          await new Promise(requestAnimationFrame);
+          frames.push(sample());
+        }
+        return frames;
+      }, folding);
+      expect(
+        new Set(frames.map((f) => Math.round(f.width))).size,
+      ).toBeGreaterThan(3);
+      for (const [i, f] of frames.entries()) {
+        expect(Math.abs(f.x - frames[0].x)).toBeLessThan(1);
+        expect(f.overlap).toBeLessThan(1);
+        if (i)
+          expect(
+            (f.width - frames[i - 1].width) * (folding ? 1 : -1),
+          ).toBeLessThan(1);
+      }
+      if (folding) {
+        await expect(button).toHaveAccessibleName("Downloading update 42%");
+        await expect(footer.locator("span[data-settings-detail]")).toBeVisible({
+          visible: width >= 200,
+        });
+      } else {
+        await expect(button).toHaveAccessibleName("Restart to update");
+        await expect(button).toHaveText(
+          width === 260 ? "Restart to update" : "Restart",
+          { useInnerText: true },
+        );
+      }
+      const distance = Math.abs(frames.at(-1)!.width - frames[0].width);
+      for (const [i, frame] of frames.entries()) {
+        if (i)
+          expect(Math.abs(frame.width - frames[i - 1].width)).toBeLessThan(
+            distance * 0.65,
+          );
+      }
+      await expect(button.locator("svg")).toBeVisible({
+        visible: folding || width !== 148,
+      });
+      await capture(folding ? "downloading" : "downloaded");
+    }
+    await button.click();
+    expect(await page.evaluate(() => window.__updaterHarness!.calls)).toContain(
+      "desktop:updater:restart",
+    );
+  });
+}
+test("About downloads, retries and offers restart", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 520 });
+  await page.goto(
+    "/?debug=updater&view=settings&scenario=automatic&section=about",
+  );
+  const toggle = page.getByRole("switch", {
+    name: "Download updates automatically",
+  });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await page.reload();
+  await expect(toggle).toBeChecked();
+  const download = page.getByRole("button", { name: "Download", exact: true });
+  await download.click();
+  await expect(page.getByRole("status")).toContainText("42%");
+  await page.evaluate(() => window.__updaterHarness!.transition("error"));
+  await expect(page.getByText(/Download failed/)).toBeVisible();
+  await page.getByRole("button", { name: "View release" }).click();
+  expect(
+    await page.evaluate(() => window.__updaterHarness!.openedUrls),
+  ).toHaveLength(1);
+  await page.screenshot({ path: "../../output/automatic-error.png" });
+  await download.click();
+  await page.evaluate(() => window.__updaterHarness!.transition("ready"));
+  await page.screenshot({ path: "../../output/automatic-ready.png" });
+  await page.getByRole("button", { name: "Restart to update" }).click();
+  expect(await page.evaluate(() => window.__updaterHarness!.calls)).toContain(
+    "desktop:updater:restart",
+  );
+});

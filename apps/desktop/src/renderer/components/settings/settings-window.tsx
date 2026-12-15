@@ -790,6 +790,7 @@ export function SettingsWindow() {
       ? section
       : "appearance";
   });
+  const autoDownloadUpdates = useSettingsStore((s) => s.autoDownloadUpdates);
   const {
     status: updateStatus,
     checking: checkingUpdate,
@@ -1834,6 +1835,8 @@ export function SettingsWindow() {
           "GitHub",
           "Manual installation",
           "Install update",
+          "Download updates automatically",
+          "Restart to update",
           "Skip this version",
         ],
       },
@@ -3345,6 +3348,21 @@ export function SettingsWindow() {
                       >
                         <span>GitHub Releases</span>
                       </SettingsRow>
+                      <SettingsRow
+                        id="about-download"
+                        title="Download updates automatically"
+                      >
+                        <SettingsSwitch
+                          label="Download updates automatically"
+                          checked={autoDownloadUpdates}
+                          onCheckedChange={(value) => {
+                            useSettingsStore.setState({
+                              autoDownloadUpdates: value,
+                            });
+                            broadcastSettingsChanged();
+                          }}
+                        />
+                      </SettingsRow>
                     </div>
                     <div
                       data-settings-row-id="about-updates"
@@ -3362,7 +3380,6 @@ export function SettingsWindow() {
                             disabled={
                               checkingUpdate ||
                               updateStatus.state === "downloading" ||
-                              updateStatus.state === "installing" ||
                               updateStatus.state === "ready"
                             }
                             onClick={() => void checkForUpdate()}
@@ -3393,12 +3410,18 @@ export function SettingsWindow() {
                                       ? updateStatus.message
                                       : updateStatus.state === "downloading"
                                         ? `Downloading… ${updateStatus.percent}%`
-                                        : updateStatus.state === "installing"
-                                          ? "Installing…"
-                                          : updateStatus.state === "ready"
-                                            ? "Restarting…"
-                                            : "Checking for updates…"}
+                                        : updateStatus.state === "ready"
+                                          ? "Ready to install"
+                                          : "Checking for updates…"}
                             </div>
+                            {updateStatus.state === "ready" && (
+                              <Button
+                                size="sm"
+                                onClick={() => void installUpdate()}
+                              >
+                                Restart to update
+                              </Button>
+                            )}
                             {updateStatus.state === "skipped" && (
                               <Button
                                 type="button"
@@ -3429,11 +3452,30 @@ export function SettingsWindow() {
                                   onClick={() => void installUpdate()}
                                 >
                                   <CircleArrowUpIcon className="size-4" />
-                                  Install update
+                                  {updateStatus.mode === "automatic"
+                                    ? "Download"
+                                    : "Install update"}
                                 </Button>
                               </div>
                             )}
                           </div>
+                          {updateStatus.state === "available" &&
+                            updateStatus.mode === "automatic" && (
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span role="alert" className="text-destructive">
+                                  {updateStatus.error}
+                                </span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 gap-1.5 px-2 text-xs"
+                                  onClick={() => void openRelease()}
+                                >
+                                  <ExternalLinkIcon className="size-3.5" />
+                                  View release
+                                </Button>
+                              </div>
+                            )}
                         </div>
                       </SettingsGroup>
                     </div>

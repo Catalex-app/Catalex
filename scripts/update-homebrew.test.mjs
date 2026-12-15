@@ -83,7 +83,7 @@ function fixture(options = {}) {
   };
 }
 
-test("updates only version and checksum, using separate tokens and optimistic concurrency", async () => {
+test("updates version, checksum and auto_updates, using separate tokens and optimistic concurrency", async () => {
   const f = fixture();
   assert.equal(await f.run(), "updated");
   const writes = f.calls.filter((call) => call.method === "PUT");
@@ -96,7 +96,8 @@ test("updates only version and checksum, using separate tokens and optimistic co
     Buffer.from(payload.content, "base64").toString(),
     f.content
       .replace('version "0.1.0"', 'version "0.2.0"')
-      .replace("a".repeat(64), checksum),
+      .replace("a".repeat(64), checksum)
+      .replace("  app ", "  auto_updates true\n\n  app "),
   );
   for (const call of f.calls) {
     if (call.url === assetUrl) assert.equal(call.headers, undefined);

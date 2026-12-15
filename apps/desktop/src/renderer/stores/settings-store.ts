@@ -1,3 +1,4 @@
+import { skippedVersions } from "../../update-types";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import {
   ShieldEllipsisIcon,
@@ -172,6 +173,7 @@ export interface RootCompilerChoice {
 }
 
 export interface SettingsState {
+  autoDownloadUpdates: boolean;
   skippedUpdateVersions: string[];
   skipUpdateVersion: (version: string) => void;
   showAnswerCompletionTime: boolean;
@@ -891,6 +893,7 @@ const create = createPanelStore("settings");
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, get) => ({
+      autoDownloadUpdates: false,
       skippedUpdateVersions: [],
       skipUpdateVersion: (version) =>
         set((state) =>
@@ -1395,9 +1398,6 @@ export const useSettingsStore = create<SettingsState>()(
         const saved = (persisted ?? {}) as Partial<SettingsState> & {
           skippedUpdateVersion?: unknown;
         };
-        const skippedVersions = Array.isArray(saved?.skippedUpdateVersions)
-          ? saved.skippedUpdateVersions
-          : [saved?.skippedUpdateVersion];
         return {
           ...current,
           ...saved,
@@ -1427,14 +1427,11 @@ export const useSettingsStore = create<SettingsState>()(
             saved?.keepMiniPromptsOpen,
             false,
           ),
-          skippedUpdateVersions: [
-            ...new Set(
-              skippedVersions.filter(
-                (version): version is string =>
-                  typeof version === "string" && version.length > 0,
-              ),
-            ),
-          ],
+          autoDownloadUpdates: normalizeBoolean(
+            saved?.autoDownloadUpdates,
+            false,
+          ),
+          skippedUpdateVersions: skippedVersions(saved),
           piBinaryPaths: normalizePiPaths(
             saved?.piBinaryPaths,
             saved?.piBinaryPath,

@@ -72,10 +72,9 @@ Never move an existing release tag.
 GitHub supplies the release token automatically; no personal token is required.
 Repository Actions policies must allow the release job's `contents: write`
 permission. Preview workflow installers lack publisher signing/notarization. Stable releases
-use the signed local build described below. In-app automatic updates
-remain disabled. Publishing downloads does not enable automatic updates.
+use the signed local build described below.
 
-The app checks the public GitHub Releases API without authentication. It selects the highest newer semantic version with a matching uploaded macOS ARM64 installer, ignoring drafts and unsupported prerelease channels. Stable builds only offer stable releases; beta builds can offer newer beta or stable releases. One Electron main-process service checks once on app launch, every 24 hours while running, and after wake only when a check is due. Failed checks retry quietly after one hour. Manual refresh checks immediately and resets the daily deadline; simultaneous requests join a single in-flight check. Windows subscribe to revisioned snapshots and read the latest state on startup. Opening About and navigating between Welcome and projects never initiate a check. Known notices remain visible during checks and temporary failures. Install update opens the corresponding GitHub release page for manual installation. Skip this version saves each skipped version in shared application settings and keeps it skipped across windows, restarts, and explicit refreshes. Other versions remain eligible. View release opens a skipped release’s page while preserving its skip. This does not use an updater feed, download installers, or restart the app.
+The app checks the public GitHub Releases API without authentication. It selects the highest newer semantic version with a matching uploaded macOS ARM64 installer, ignoring drafts and unsupported prerelease channels. Stable builds only offer stable releases; beta builds can offer newer beta or stable releases. One Electron main-process service checks once on app launch, every 24 hours while running, and after wake only when a check is due. Failed checks retry quietly after one hour. Manual refresh checks immediately and resets the daily deadline; simultaneous requests join a single in-flight check. Windows subscribe to revisioned snapshots and read the latest state on startup. Opening About and navigating between Welcome and projects never initiate a check. Known notices remain visible during checks and temporary failures. For development and preview builds, or releases without both update files, Install update opens the corresponding GitHub release page for manual installation. Skip this version saves each skipped version in shared application settings and keeps it skipped across windows, restarts, and explicit refreshes. Other versions remain eligible. View release opens a skipped release’s page while preserving its skip.
 
 Preview builds use ad-hoc macOS signatures for bundle integrity, with notarization
 explicitly disabled. They do not identify a publisher. The workflow verifies the
@@ -94,7 +93,7 @@ xcrun notarytool store-credentials "catalex-notary"
 
 Build on a Mac with `pnpm package:mac:signed`. This command enables certificate
 discovery, requires Developer ID signing, and notarizes and staples the app before
-creating the DMG in `apps/desktop/release/signed/`. It never publishes a release.
+creating the DMG and ZIP in `apps/desktop/release/signed/`. It never publishes a release.
 Set `CSC_NAME` to choose an identity if multiple certificates are installed, or
 `APPLE_KEYCHAIN_PROFILE` to use a different saved notarization profile. Passwords
 and private keys must stay outside the repository.
@@ -105,4 +104,34 @@ Gatekeeper should report `Notarized Developer ID`. Also mount the final DMG and
 test the app it contains before distributing it.
 
 Regular build commands and the GitHub workflow still use preview signing; this
-local setup does not configure GitHub Actions credentials or automatic updates.
+local setup does not configure GitHub Actions credentials.
+
+## Signed update files
+
+Upload these five files from the same signed ARM64 build to the same GitHub
+release under `Catalex-app/Catalex`. Substitute the version without the tag's
+leading `v`. Keep the filenames unchanged.
+
+- `Catalex-<version>-arm64.dmg`
+- `Catalex-<version>-arm64.dmg.blockmap`
+- `Catalex-<version>-arm64.zip`
+- `Catalex-<version>-arm64.zip.blockmap`
+- `latest-mac.yml`
+
+Check the ZIP and DMG names, sizes and SHA-512 values against the YAML before
+publishing. The ZIP contains the signed app used by Squirrel.Mac. The DMG is
+also the Homebrew installer. Keep previous releases available for differential
+downloads. Never replace published binaries.
+
+Packaged Developer ID builds use the selected tag's download directory for
+metadata and downloads. Download updates automatically in About defaults to
+off. When enabled, unskipped updates download quietly. Restart to update uses
+the usual save and pause sequence. A normal quit also installs a verified
+update without relaunching.
+
+For the first live upgrade, install the first updater-enabled signed build
+manually and test a newer signed release. Check the release selection, progress
+and restart across windows, cancel a failed save and retry, then verify the
+new version, saved files, paused chats and settings after relaunch. Also test
+ordinary quit and next launch, skipped versions and background download.
+Verify the installed signature and Gatekeeper assessment again.

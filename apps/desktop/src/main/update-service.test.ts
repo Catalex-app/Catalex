@@ -4,7 +4,7 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_RETRY_INTERVAL_MS,
 } from "./update-service";
-import type { UpdateCheckResult } from "../update-types";
+import type { ReleaseUpdate, UpdateCheckResult } from "../update-types";
 
 const update = {
   mode: "manual" as const,
@@ -149,4 +149,74 @@ it("stops its timer and never publishes a late result after shutdown", async () 
   expect(changed).toHaveBeenCalledTimes(1);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+const automatic = { ...update, mode: "automatic" as const };
+function downloads() {
+  const transfer = vi.fn(
+    async (_update: ReleaseUpdate, progress: (percent: number) => void) => {
+      progress(42);
+    },
+  );
+  const changed = vi.fn();
+  const service = new UpdateService(
+    async () => automatic,
+    changed,
+    Date.now,
+    transfer,
+  );
+  services.push(service);
+  return { service, changed, transfer };
+}
+it("downloads once on request, locks the release and waits for an explicit restart", async () => {
+  const { service, transfer } = downloads();
+  await service.check();
+  expect(transfer).not.toHaveBeenCalled();
+  const pending = service.download();
+  expect(service.getState().download).toEqual({ percent: 42, quiet: false });
+  await service.download();
+  await pending;
+  await service.check();
+  expect(transfer).toHaveBeenCalledOnce();
+  expect(service.getState().download).toBe("downloaded");
+  const quit = vi.fn(),
+    install = vi.fn();
+  expect(service.finishRestart(0, install)).toBe(false);
+  service.requestRestart(quit);
+  expect(quit).toHaveBeenCalledOnce();
+  expect(service.finishRestart(1, install)).toBe(false);
+  service.cancelRestart();
+  expect(service.finishRestart(0, install)).toBe(false);
+  expect(service.getState().download).toBe("downloaded");
+  service.requestRestart(quit);
+  expect(service.finishRestart(0, install)).toBe(true);
+  expect(install).toHaveBeenCalledOnce();
+});
+it("downloads quietly when enabled and respects skipped versions even on explicit requests", async () => {
+  const { service, transfer, changed } = downloads();
+  service.configure(true, [automatic.version]);
+  await service.check();
+  await service.download();
+  expect(transfer).not.toHaveBeenCalled();
+  service.configure(true, []);
+  await service.check();
+  expect(changed).toHaveBeenCalledWith(
+    expect.objectContaining({ download: { percent: 42, quiet: true } }),
+  );
+  expect(service.getState().download).toBe("downloaded");
+});
+it("recovers from failed downloads without exposing raw errors or dropping the release", async () => {
+  const { service, transfer } = downloads();
+  await service.check();
+  transfer.mockRejectedValueOnce(new Error("private transport details"));
+  service.configure(true, []);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(service.getState()).toMatchObject({
+    update: automatic,
+    download: undefined,
+    downloadError: expect.stringContaining("Download failed"),
+  });
+  await service.download();
+  expect(service.getState().download).toBe("downloaded");
+  expect(service.getState().downloadError).toBeUndefined();
 });

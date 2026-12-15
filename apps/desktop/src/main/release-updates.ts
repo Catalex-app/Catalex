@@ -1,8 +1,9 @@
 import { parse, rcompare, gt } from "semver";
-import type { ManualUpdate, UpdateCheckResult } from "../update-types";
+import type { ReleaseUpdate, UpdateCheckResult } from "../update-types";
 
 const API = "https://api.github.com/repos/Catalex-app/Catalex/releases";
-const RELEASES = "https://github.com/Catalex-app/Catalex/releases/tag/";
+export const RELEASES = "https://github.com/Catalex-app/Catalex/releases/";
+export const macArtifact = (version: string) => `Catalex-${version}-arm64`;
 const CACHE_MS = 5 * 60_000;
 
 interface GitHubRelease {
@@ -28,6 +29,7 @@ export class ReleaseUpdates {
       init: RequestInit,
     ) => Promise<Response>,
     private readonly timeoutMs = 15_000,
+    private readonly signed = false,
   ) {}
 
   check(force = false): Promise<UpdateCheckResult> {
@@ -64,7 +66,7 @@ export class ReleaseUpdates {
           "Downloads are currently available for Apple Silicon Macs only.",
       };
     const includeBeta = current.prerelease.length > 0;
-    const candidates: ManualUpdate[] = [];
+    const candidates: ReleaseUpdate[] = [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let url: string | null = `${API}?per_page=100`;
@@ -109,23 +111,27 @@ export class ReleaseUpdates {
             continue;
           if (version.prerelease.length && version.prerelease[0] !== "beta")
             continue;
-          if (
-            !Array.isArray(release.assets) ||
-            !release.assets.some(
+          const uploaded = (name: string) =>
+            Array.isArray(release.assets) &&
+            release.assets.some(
               (asset) =>
-                asset &&
-                asset.name === `Catalex-${version.version}-arm64.dmg` &&
+                asset?.name === name &&
                 asset.state === "uploaded" &&
                 typeof asset.size === "number" &&
                 asset.size > 0,
-            )
-          )
-            continue;
+            );
+          const base = macArtifact(version.version);
+          if (!uploaded(`${base}.dmg`)) continue;
           candidates.push({
-            mode: "manual",
+            mode:
+              this.signed &&
+              uploaded(`${base}.zip`) &&
+              uploaded("latest-mac.yml")
+                ? "automatic"
+                : "manual",
             version: version.version,
             body: typeof release.body === "string" ? release.body : undefined,
-            releaseUrl: `${RELEASES}${encodeURIComponent(release.tag_name)}`,
+            releaseUrl: `${RELEASES}tag/${encodeURIComponent(release.tag_name)}`,
           });
         }
         const next: string | undefined = response.headers

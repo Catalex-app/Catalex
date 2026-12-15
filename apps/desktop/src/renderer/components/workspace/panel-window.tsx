@@ -142,6 +142,7 @@ function PanelContent() {
         else window.close();
       } catch (error) {
         closing = false;
+        void window.catalex?.invoke("desktop:window:cancelClose");
         toast.error(`Could not save: ${String(error)}`);
       }
     };

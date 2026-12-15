@@ -252,6 +252,7 @@ html.solar-mode body::after {
 }
 
 .sidebar-settings-button {
+  container: settings-button / inline-size;
   flex: 1 1 32px;
   min-width: 32px;
   overflow: hidden;
@@ -270,6 +271,7 @@ html.solar-mode body::after {
   opacity: 0;
   transition:
     flex-grow 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    flex-basis 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
     margin-left 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
     opacity 160ms ease-out;
 }
@@ -288,6 +290,23 @@ html.solar-mode body::after {
   flex-grow: 1;
   margin-left: 0;
   opacity: 1;
+}
+
+.sidebar-utility-controls[data-downloading="true"] .sidebar-update-slot {
+  flex-basis: 32px;
+  margin-left: 0;
+  opacity: 1;
+}
+
+@container settings-button (max-width: 100px) {
+  kbd[data-settings-detail] {
+    display: none;
+  }
+}
+@container settings-button (max-width: 74px) {
+  [data-settings-detail] {
+    display: none;
+  }
 }
 
 .sidebar-utility-controls[data-update-available="true"] [data-settings-detail] {

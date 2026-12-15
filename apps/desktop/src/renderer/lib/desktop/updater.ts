@@ -1,26 +1,27 @@
 import { hostInvoke } from "./bridge";
 import type {
-  ManualUpdate,
+  ReleaseUpdate,
   UpdateCheckResult,
   UpdateSnapshot,
 } from "../../../update-types";
 
-export type DownloadEvent =
-  | { event: "Started"; data: { contentLength?: number } }
-  | { event: "Progress"; data: { chunkLength: number } }
-  | { event: "Finished" };
+export type Update = ReleaseUpdate;
 
-interface AutomaticUpdate {
-  mode: "automatic";
-  version: string;
-  releaseUrl: string;
-  body?: string;
-  downloadAndInstall(callback: (event: DownloadEvent) => void): Promise<void>;
+export function downloadUpdate() {
+  return hostInvoke<UpdateSnapshot>(
+    "desktop:updater:download",
+    undefined,
+    "desktop:updater:download",
+  );
+}
+export function restartForUpdate() {
+  return hostInvoke<void>(
+    "desktop:updater:restart",
+    undefined,
+    "desktop:updater:restart",
+  );
 }
 
-// A signed installer adapter can use the same UI later. Current checks return
-// manual releases only; a signature alone never enables automatic installation.
-export type Update = ManualUpdate | AutomaticUpdate;
 export class UpdateUnavailableError extends Error {}
 
 export async function getUpdateState(): Promise<UpdateSnapshot> {

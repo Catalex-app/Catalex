@@ -45,6 +45,12 @@ async function installReleaseFixtures(app) {
         draft,
         prerelease: version.includes("-"),
         assets: [
+          { name: "latest-mac.yml", state: "uploaded", size: 123 },
+          {
+            name: `Catalex-${version}-arm64.zip`,
+            state: "uploaded",
+            size: 123,
+          },
           {
             name: `Catalex-${version}-arm64.dmg`,
             state: "uploaded",
@@ -57,9 +63,9 @@ async function installReleaseFixtures(app) {
           globalThis.updaterSmoke.noUpdate
             ? []
             : [
-                release("0.1.1-beta"),
-                release("0.1.10-beta"),
-                release("0.1.2-beta"),
+                release("99.1.1"),
+                release("99.1.10"),
+                release("99.1.2"),
                 release("9.0.0-beta", true),
                 release("9.0.0-alpha"),
               ],
@@ -82,47 +88,41 @@ try {
   const page = await app.firstWindow();
   await page.waitForFunction(() => !!window.catalex);
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
+  // Observe the scheduled startup check without triggering another request.
   await expect
     .poll(
       async () =>
         (
           await page.evaluate(() =>
-            window.catalex.invoke("desktop:updater:check"),
+            window.catalex.invoke("desktop:updater:state"),
           )
         ).result?.update?.version,
       { timeout: 30_000 },
     )
-    .toBe("0.1.10-beta");
+    .toBe("99.1.10");
   const reply = await page.evaluate(() =>
     window.catalex.invoke("desktop:updater:state"),
   );
   assert.deepEqual(reply.result.update, {
     mode: "manual",
-    version: "0.1.10-beta",
+    version: "99.1.10",
     body: undefined,
-    releaseUrl:
-      "https://github.com/Catalex-app/Catalex/releases/tag/v0.1.10-beta",
+    releaseUrl: "https://github.com/Catalex-app/Catalex/releases/tag/v99.1.10",
   });
-  const afterInitialCheck = await app.evaluate(
-    () => globalThis.updaterSmoke.requests.length,
-  );
-  await page.evaluate(() =>
-    localStorage.setItem(
-      "catalex-onboarding",
-      JSON.stringify({ state: { completed: true, step: 3 }, version: 0 }),
-    ),
-  );
-  await page.reload();
+
+  await page
+    .getByRole("button", { name: "Let’s get started", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Skip for now", exact: true }).click();
   const update = page.getByRole("button", {
-    name: "Update available: Catalex 0.1.10-beta",
+    name: "Update available: Catalex 99.1.10",
   });
   await expect(update).toBeVisible();
+  const opening = app.waitForEvent("window", { timeout: 20_000 });
   await update.click();
-  await expect.poll(() => app.windows().length).toBe(2);
-  const settings = app.windows().find((window) => window !== page);
-  await expect(settings.getByRole("status")).toContainText(
-    "0.1.10-beta available",
-  );
+  const settings = await opening;
+  await settings.waitForURL(/section=about/, { timeout: 20_000 });
+  await expect(settings.getByRole("status")).toContainText("99.1.10 available");
   await settings
     .getByRole("button", { name: "Appearance", exact: true })
     .click();
@@ -130,16 +130,14 @@ try {
   await update.click();
   await expect.poll(() => app.windows().length).toBe(2);
   await expect(settings.getByPlaceholder("Search settings")).toHaveValue("");
-  await expect(settings.getByRole("status")).toContainText(
-    "0.1.10-beta available",
-  );
+  await expect(settings.getByRole("status")).toContainText("99.1.10 available");
   await app.evaluate(({ powerMonitor }) => {
     powerMonitor.emit("resume");
   });
   assert.equal(
     await app.evaluate(() => globalThis.updaterSmoke.requests.length),
-    afterInitialCheck,
-    "Opening/reloading views must only read the app-wide result",
+    1,
+    "Opening views must only read the app-wide result",
   );
   await app.evaluate(() => {
     globalThis.updaterSmoke.noUpdate = true;
@@ -157,9 +155,7 @@ try {
   await settings
     .getByRole("button", { name: "Check for updates", exact: true })
     .click();
-  await expect(settings.getByRole("status")).toHaveText(
-    "0.1.10-beta available",
-  );
+  await expect(settings.getByRole("status")).toHaveText("99.1.10 available");
   await expect(update).toBeVisible();
   await settings.screenshot({
     path: path.join(artifacts, "electron-about.png"),
@@ -167,9 +163,15 @@ try {
   await settings
     .getByRole("button", { name: "Install update", exact: true })
     .click();
+  const automatic = settings.getByRole("switch", {
+    name: "Download updates automatically",
+  });
+  await expect(automatic).not.toBeChecked();
+  await automatic.click();
+  await expect(automatic).toBeChecked();
   const state = await app.evaluate(() => globalThis.updaterSmoke);
   assert.deepEqual(state.opened, [
-    "https://github.com/Catalex-app/Catalex/releases/tag/v0.1.10-beta",
+    "https://github.com/Catalex-app/Catalex/releases/tag/v99.1.10",
   ]);
   assert.equal(state.relaunches, 0);
   assert.ok(state.requests.length >= 1);
@@ -178,7 +180,7 @@ try {
   await settings
     .getByRole("button", { name: "Skip this version", exact: true })
     .click();
-  await expect(settings.getByRole("status")).toHaveText("Skipped 0.1.10-beta");
+  await expect(settings.getByRole("status")).toHaveText("Skipped 99.1.10");
   await expect(update).toHaveCount(0);
   await expect
     .poll(() =>
@@ -188,23 +190,23 @@ try {
             ?.skippedUpdateVersions,
       ),
     )
-    .toEqual(["0.1.10-beta"]);
+    .toEqual(["99.1.10"]);
   await app.close();
   app = await electron.launch({ ...launch, env, timeout: 30_000 });
   await installReleaseFixtures(app);
   const restarted = await app.firstWindow();
   await restarted.waitForFunction(() => !!window.catalex);
+  await restarted.locator("#loading-screen").waitFor({ state: "hidden" });
   await expect
     .poll(
       async () =>
         (
           await restarted.evaluate(() =>
-            window.catalex.invoke("desktop:updater:check", { force: true }),
+            window.catalex.invoke("desktop:updater:state"),
           )
         ).result?.update?.version,
     )
-    .toBe("0.1.10-beta");
-  await restarted.reload();
+    .toBe("99.1.10");
   await expect(restarted.locator(".sidebar-utility-controls")).toBeVisible();
   await expect(
     restarted.getByRole("button", { name: /Update available:/ }),
@@ -214,15 +216,16 @@ try {
   );
   await expect.poll(() => app.windows().length).toBe(2);
   const afterRestart = app.windows().find((window) => window !== restarted);
-  await expect(afterRestart.getByRole("status")).toHaveText(
-    "Skipped 0.1.10-beta",
-  );
+  await expect(
+    afterRestart.getByRole("switch", {
+      name: "Download updates automatically",
+    }),
+  ).toBeChecked();
+  await expect(afterRestart.getByRole("status")).toHaveText("Skipped 99.1.10");
   await afterRestart
     .getByRole("button", { name: "Check for updates", exact: true })
     .click();
-  await expect(afterRestart.getByRole("status")).toHaveText(
-    "Skipped 0.1.10-beta",
-  );
+  await expect(afterRestart.getByRole("status")).toHaveText("Skipped 99.1.10");
   await expect(
     afterRestart.getByRole("button", { name: "Install update", exact: true }),
   ).toHaveCount(0);
@@ -230,18 +233,16 @@ try {
     .getByRole("button", { name: "View release", exact: true })
     .click();
   assert.deepEqual(await app.evaluate(() => globalThis.updaterSmoke.opened), [
-    "https://github.com/Catalex-app/Catalex/releases/tag/v0.1.10-beta",
+    "https://github.com/Catalex-app/Catalex/releases/tag/v99.1.10",
   ]);
-  await expect(afterRestart.getByRole("status")).toHaveText(
-    "Skipped 0.1.10-beta",
-  );
+  await expect(afterRestart.getByRole("status")).toHaveText("Skipped 99.1.10");
   assert.deepEqual(
     await afterRestart.evaluate(
       () =>
         JSON.parse(localStorage.getItem("catalex-settings")).state
           .skippedUpdateVersions,
     ),
-    ["0.1.10-beta"],
+    ["99.1.10"],
   );
   console.log(
     "App-wide snapshot reads, cross-window scheduled-state broadcasts, manual release opening, native window navigation, skip persistence through restart, and refresh retaining the skip passed.",

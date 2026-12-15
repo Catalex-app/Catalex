@@ -1,3 +1,4 @@
+import { UpdateService } from "../../main/update-service";
 import { registerReviewerWorkflowFlush } from "@/lib/reviewer-workflow";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import { saveProjectInlineComments } from "@/components/workspace/editor/inline-comment-storage";
@@ -277,12 +278,34 @@ describe("project chat lifecycle", () => {
     expect(checkpoints.get("/one")).toMatchObject({ tabs });
   });
 
-  it("pauses every provider and waits for completion before saving", async () => {
+  it.each([
+    "quit",
+    "restart",
+  ])("%s pauses every provider and waits for completion before saving", async (action) => {
     runningTabs();
     let saved = false;
-    const leaving = prepareProjectExit().then(() => {
-      saved = true;
-    });
+    let leaving!: Promise<void>;
+    const quit = () => {
+      leaving = prepareProjectExit().then(() => {
+        saved = true;
+      });
+    };
+    if (action === "restart") {
+      const updates = new UpdateService(
+        async () => ({
+          mode: "automatic",
+          version: "1.0.0",
+          releaseUrl:
+            "https://github.com/Catalex-app/Catalex/releases/tag/v1.0.0",
+        }),
+        () => {},
+        Date.now,
+        async () => {},
+      );
+      await updates.check();
+      await updates.download();
+      updates.requestRestart(quit);
+    } else quit();
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("cancel_codex_execution", {
         tabId: "codex",
