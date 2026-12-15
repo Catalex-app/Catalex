@@ -91,7 +91,8 @@ test(
       "electron-builder.signed.cjs",
     );
     assert.equal(packaging[packaging.indexOf("--publish") + 1], "never");
-    assert.equal(packaging[packaging.indexOf("--mac") + 1], "dmg");
+    // No target on the command line: the config builds the DMG and the update ZIP.
+    assert.equal(packaging[packaging.indexOf("--mac") + 1], "--arm64");
     assert.equal(packaging.includes("--dir"), false);
   },
 );
