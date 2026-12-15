@@ -1,9 +1,8 @@
 name: Release Tests
 
+# Started by hand only: on every tag it took the macOS runners a release needs.
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

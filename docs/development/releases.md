@@ -33,8 +33,14 @@ notes, including when they open **Settings → About → What's new**.
    changelog entry, then publish it after approval.
 
 **Release Tests** (the full browser suite and Electron smoke tests on macOS) is
-optional and not a gate until it passes reliably. When it becomes a gate again,
-run it before step 6, so a fix never forces re-signing.
+optional and not a gate until it passes reliably. It starts by hand only
+(`gh workflow run release-tests.yml --ref <branch>`), never on a tag. When it
+becomes a gate again, run it before step 6, so a fix never forces re-signing.
+
+Before a stable release that changes the update path, test a real update:
+install the previous signed build, publish the new signed build as a
+pre-release with a `-beta.N` version and all five update files, and update
+through the app. Stable builds are never offered pre-releases.
 
 Use annotated release tags, not lightweight tags. Never recreate a tag that has
 already reached GitHub just to change its type.
