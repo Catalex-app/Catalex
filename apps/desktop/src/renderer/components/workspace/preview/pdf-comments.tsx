@@ -448,7 +448,8 @@ export function PdfCommentInteraction({
         setActiveComment(requestedCommentId);
         if (isCommentHighlight(target.comment) && !searchRequest?.fromSearch)
           setToolbarCommentId(requestedCommentId);
-        if (centerRequested) setLayoutRequest({ editorVisible });
+        if (centerRequested)
+          setLayoutRequest({ commentId: requestedCommentId, editorVisible });
         setFocus({
           target,
           anchor,
@@ -490,6 +491,7 @@ export function PdfCommentInteraction({
     context,
   ]);
   const [layoutRequest, setLayoutRequest] = useState<{
+    commentId: string;
     editorVisible: boolean;
   } | null>(null);
   const selected =
@@ -531,8 +533,9 @@ export function PdfCommentInteraction({
   }, [selected, focus?.target.comment.id]);
   useEffect(() => {
     const prepare = (event: Event) => {
+      // Recompiling temporarily removes PDF targets while source focus survives.
       if (
-        !selected ||
+        !activeCommentId ||
         !(event.target instanceof HTMLElement) ||
         !event.target.contains(surface.current)
       )
@@ -544,18 +547,22 @@ export function PdfCommentInteraction({
           ? 0
           : 140;
       }
-      setLayoutRequest({ editorVisible: detail.editorVisible });
+      setLayoutRequest({
+        commentId: activeCommentId,
+        editorVisible: detail.editorVisible,
+      });
     };
     window.addEventListener(PDF_COMMENT_LAYOUT_EVENT, prepare);
     return () => window.removeEventListener(PDF_COMMENT_LAYOUT_EVENT, prepare);
-  }, [selected, editorVisible]);
+  }, [activeCommentId, editorVisible]);
   useEffect(() => {
     if (
       !layoutRequest ||
       layoutAnimating ||
       editorVisible !== layoutRequest.editorVisible ||
       !selected ||
-      !focus
+      !focus ||
+      focus.target.comment.id !== layoutRequest.commentId
     )
       return;
     let frame = 0;
@@ -637,11 +644,9 @@ export function PdfCommentInteraction({
     scrollElement,
   ]);
   useEffect(() => {
-    if (!selected) {
-      setFocus(null);
+    if (layoutRequest && layoutRequest.commentId !== activeCommentId)
       setLayoutRequest(null);
-    }
-  }, [selected]);
+  }, [activeCommentId, layoutRequest]);
   useEffect(() => {
     const dismiss = (event: KeyboardEvent) => {
       if (canHandleEscape(event) && (selected || focus)) {
