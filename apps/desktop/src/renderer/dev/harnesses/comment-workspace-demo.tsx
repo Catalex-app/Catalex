@@ -697,7 +697,14 @@ function DemoWorkspace() {
         mode: "duet",
         chatLayout: "workspace",
       });
-    if (new URLSearchParams(window.location.search).has("markers")) {
+    // The mounted TeX preview schedules its own initial compile. A second
+    // result would restore the source position after the reader has scrolled.
+    const params = new URLSearchParams(window.location.search);
+    if (
+      params.has("markers") ||
+      (params.has("pdf") &&
+        useSettingsStore.getState().getProjectAutoCompile(projectRoot))
+    ) {
       setReady(true);
       return;
     }

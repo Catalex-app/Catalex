@@ -94,6 +94,7 @@ test("Duet preserves the PDF center through split and preview-only resizing", as
       };
     });
   const initial = await point();
+  expect(Number(initial.page)).toBeGreaterThan(1);
   const modes = page.getByRole("tablist", { name: "Workspace view mode" });
   for (const name of ["PDF", "Split", "PDF", "Split"]) {
     const widths = recordMotion(scroller);
