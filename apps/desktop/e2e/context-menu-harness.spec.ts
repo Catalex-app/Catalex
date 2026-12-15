@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 
 test.beforeEach(async ({ context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -339,6 +339,8 @@ test("editor selection popup uses the same stationary fade", async ({
 }) => {
   await page.goto("/?debug=context-menu");
   await page.evaluate(() => {
+    // Clicking the trigger scrolls it into view. Finish that scroll before measuring the fade.
+    document.documentElement.style.scrollBehavior = "auto";
     const animate = HTMLElement.prototype.animate;
     HTMLElement.prototype.animate = function (...args) {
       const animation = animate.apply(this, args);
@@ -352,13 +354,12 @@ test("editor selection popup uses the same stationary fade", async ({
     };
   });
   await page.getByRole("button", { name: "Show selection popup" }).click();
-  const toolbar = page.locator(
-    "[data-selection-toolbar], [data-selection-toolbar-exit]",
-  );
+  const toolbar = page.locator("[data-selection-toolbar]");
   await expect(toolbar).toBeVisible();
+  await toolbar.getByRole("button", { name: "Copy" }).focus();
   const before = await toolbar.boundingBox();
-  const checkFade = async () => {
-    const state = await toolbar.evaluate((element) => {
+  const checkFade = async (popup: Locator) => {
+    const state = await popup.evaluate((element) => {
       const animation = element.getAnimations()[0];
       return {
         opacity: Number(getComputedStyle(element).opacity),
@@ -371,10 +372,11 @@ test("editor selection popup uses the same stationary fade", async ({
     expect(state.duration).toBe(200);
     expect(state.frames.every((frame) => !("transform" in frame))).toBe(true);
   };
-  await checkFade();
+  await checkFade(toolbar);
   await page.keyboard.press("Escape");
-  await checkFade();
-  expect(await toolbar.boundingBox()).toEqual(before);
+  const exit = page.locator("[data-selection-toolbar-exit]");
+  await checkFade(exit);
+  expect(await exit.boundingBox()).toEqual(before);
   await page.screenshot({ path: "test-results/selection-popup-fade.png" });
 });
 
