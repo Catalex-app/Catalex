@@ -20,6 +20,10 @@ test("instruction rows follow enabled providers without Global controls", async 
   page,
 }) => {
   const section = await promptsSection(page);
+  // Keep a handle so provider changes run synchronously in Chromium.
+  const settings = await page.evaluateHandle(
+    () => import("/src/renderer/stores/settings-store.ts"),
+  );
   for (const providers of [
     { claude: true, codex: false, pi: false },
     { claude: false, codex: true, pi: false },
@@ -27,10 +31,7 @@ test("instruction rows follow enabled providers without Global controls", async 
     { claude: true, codex: true, pi: true },
     { claude: false, codex: false, pi: false },
   ]) {
-    await page.evaluate(async (enabledProviders) => {
-      const { useSettingsStore } = await import(
-        "/src/renderer/stores/settings-store.ts"
-      );
+    await settings.evaluate(({ useSettingsStore }, enabledProviders) => {
       useSettingsStore.setState({ enabledProviders });
     }, providers);
     await expect(
