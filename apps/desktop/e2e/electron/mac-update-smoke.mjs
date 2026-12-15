@@ -55,6 +55,7 @@ for (const target of ["release", "client"]) {
       name: "catalex-updater-test",
       ...(target === "client" ? { version: "0.0.1" } : {}),
     },
+    detectUpdateChannel: updates.detectUpdateChannel,
     publish: updates.publish,
   };
   writeFileSync(

@@ -15,6 +15,7 @@ if (process.env.CSC_NAME === "-") {
 
 module.exports = {
   ...preview,
+  detectUpdateChannel: updates.detectUpdateChannel,
   publish: updates.publish,
   forceCodeSigning: true,
   directories: { ...preview.directories, output: "release/signed" },
