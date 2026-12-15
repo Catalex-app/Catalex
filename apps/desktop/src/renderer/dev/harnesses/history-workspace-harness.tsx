@@ -117,6 +117,7 @@ const SNAPSHOTS: SnapshotInfo[] = [
   },
 ];
 
+const letterPdf = "/examples/letter-formal/main.pdf";
 const pdfFixtures = new Map<string, Promise<Uint8Array>>();
 function loadPdfFixture(url: string) {
   let fixture = pdfFixtures.get(url);
@@ -464,7 +465,7 @@ ${
           `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240"><rect width="400" height="240" fill="${color}"/><text x="30" y="130" fill="white" font-size="28">${args.snapshotId} figure</text></svg>`,
         );
       }
-      const bytes = await loadPdfFixture("letter-formal");
+      const bytes = await loadPdfFixture(letterPdf);
       return btoa(
         Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""),
       );
@@ -499,9 +500,7 @@ ${
           );
         }
         const bytes = await loadPdfFixture(
-          isReport
-            ? "/e2e/fixtures/rewind-report.pdf"
-            : "/examples/letter-formal/main.pdf",
+          isReport ? "/e2e/fixtures/rewind-report.pdf" : letterPdf,
         );
         request.status = "succeeded";
         return bytes;
@@ -597,7 +596,7 @@ function HistoryWorkspaceHarnessContent() {
 
   useEffect(() => {
     let canceled = false;
-    void loadPdfFixture("letter-formal").then(() => {
+    void loadPdfFixture(letterPdf).then(() => {
       if (canceled) return;
       useHistoryStore.getState().reset();
       useDocumentStore.setState({
