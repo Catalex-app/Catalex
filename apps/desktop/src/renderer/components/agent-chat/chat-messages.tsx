@@ -252,7 +252,10 @@ const StreamingIndicator: FC = memo(() => {
 
 // ─── Chat Messages (main component) ───
 
-type ChatMessageSearch = {
+type ChatMessagesProps = {
+  defaultItemHeight?: number;
+  revealHistory?: boolean;
+  reservePromptSpace?: boolean;
   search?: ReturnType<typeof usePreviewSearch>;
   searchHost?: HTMLElement | null;
 };
@@ -297,12 +300,10 @@ function useChatHistoryReveal(
   return { fadeClass, reveal };
 }
 
-export const ChatMessages: FC<
-  ChatMessageSearch & {
-    revealHistory?: boolean;
-    reservePromptSpace?: boolean;
-  }
-> = ({ revealHistory, reservePromptSpace = false, search, searchHost }) => {
+export const ChatMessages: FC<ChatMessagesProps> = ({
+  reservePromptSpace = false,
+  ...props
+}) => {
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
   const projectRoot = useAgentChatStore((s) => s.chatProjectRoot);
   const activeTab = useAgentChatStore((s) =>
@@ -313,21 +314,20 @@ export const ChatMessages: FC<
   return (
     <ChatMessagesForTab
       key={`${projectRoot}:${activeTabId}`}
-      revealHistory={revealHistory}
-      search={search}
-      searchHost={searchHost}
+      {...props}
       reservePromptSpace={reservePromptSpace && promptsFolded}
     />
   );
 };
 
 // Keep pending page requests and scroll observers scoped to the displayed chat.
-const ChatMessagesForTab: FC<
-  ChatMessageSearch & {
-    revealHistory?: boolean;
-    reservePromptSpace: boolean;
-  }
-> = ({ revealHistory, reservePromptSpace, search, searchHost }) => {
+const ChatMessagesForTab: FC<ChatMessagesProps> = ({
+  defaultItemHeight,
+  revealHistory,
+  reservePromptSpace,
+  search,
+  searchHost,
+}) => {
   const activeTabId = useAgentChatStore((s) => s.activeTabId);
   const conversationMessages = useAgentChatStore((s) => s.messages);
   const isStreaming = useAgentChatStore((s) => s.isStreaming);
@@ -848,6 +848,7 @@ const ChatMessagesForTab: FC<
       computeItemKey={(_, row) =>
         row.message.uuid ?? `${row.message.type}-${row.messageIndex}`
       }
+      defaultItemHeight={defaultItemHeight}
       initialTopMostItemIndex={initialPosition}
       onWheel={(event) => {
         initialPopOutPosition.current = undefined;

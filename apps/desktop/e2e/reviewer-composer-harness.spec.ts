@@ -1990,6 +1990,8 @@ for (const theme of ["light", "dark"]) {
         drawer.getByRole("group", { name: "Suggested prompts" }),
       ).toHaveCSS("border-top-width", "1px");
       if (viewport.width === 1440) {
+        // Separate boundingBox calls can span frames of the drawer's rise.
+        await expect(drawer).toHaveCSS("animation-name", "none");
         const boxes = await Promise.all(
           [check, rewrite, permission, model].map((button) =>
             button.boundingBox(),

@@ -289,6 +289,9 @@ export function ChatWorkspacePane({
       )),
     messages: messages ?? (
       <ChatMessages
+        // A collapsed pane can be zero pixels wide. Seed unmeasured rows with
+        // a short message height so a wrapped probe cannot skew distant jumps.
+        defaultItemHeight={80}
         reservePromptSpace
         search={search}
         searchHost={searchHost}
