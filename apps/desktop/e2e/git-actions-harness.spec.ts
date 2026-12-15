@@ -562,34 +562,38 @@ test("rebase opens a selectable commit graph and runs only after Continue", asyn
     dialog.getByText("Overleaf updates", { exact: true }),
   ).toBeVisible();
   const selectedTargetAuthor = dialog.getByTestId("selected-rebase-author");
-  // The focused Overleaf tooltip can intercept clicks on the neighboring node.
+  // Moving focus off a node dismisses its tooltip and can restart the
+  // dialog resize. Wait for the replacement animation too.
+  const continueButton = dialog.getByRole("button", {
+    name: "Continue",
+    exact: true,
+  });
   await page.mouse.move(0, 0);
-  await dialog.getByRole("button", { name: "Continue", exact: true }).focus();
+  await continueButton.focus();
   await expect(
     page
       .locator('[data-slot="tooltip-content"]')
       .filter({ hasText: "Overleaf updates" }),
   ).toBeHidden();
-  await dialog.evaluate(async (element) => {
-    await Promise.all(
-      element
-        .getAnimations()
-        .map((animation) => animation.finished.catch(() => {})),
-    );
-  });
+  await expect
+    .poll(() => dialog.evaluate((element) => element.getAnimations().length))
+    .toBe(0);
   const badgedAuthorBox = await selectedTargetAuthor.boundingBox();
   const sharedBase = dialog.getByRole("button", {
     name: "Select aaaaaaa: Shared base",
   });
   await sharedBase.click();
   await expect(sharedBase).toHaveAttribute("aria-pressed", "true");
-  await dialog.evaluate(async (element) => {
-    await Promise.all(
-      element
-        .getAnimations()
-        .map((animation) => animation.finished.catch(() => {})),
-    );
-  });
+  await page.mouse.move(0, 0);
+  await continueButton.focus();
+  await expect(
+    page
+      .locator('[data-slot="tooltip-content"]')
+      .filter({ hasText: "Shared base" }),
+  ).toBeHidden();
+  await expect
+    .poll(() => dialog.evaluate((element) => element.getAnimations().length))
+    .toBe(0);
   const unbadgedAuthorBox = await selectedTargetAuthor.boundingBox();
   expect(unbadgedAuthorBox?.y).toBe(badgedAuthorBox?.y);
   await target.click();
@@ -622,7 +626,7 @@ test("rebase opens a selectable commit graph and runs only after Continue", asyn
     fullPage: true,
   });
 
-  await dialog.getByRole("button", { name: "Continue" }).click();
+  await continueButton.click();
   await expect(dialog).toHaveCount(0);
   commands = await page.evaluate(() => window.__gitSetupCommands ?? []);
   expect(commands).toContainEqual({
