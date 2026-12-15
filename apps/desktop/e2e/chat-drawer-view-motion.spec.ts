@@ -118,7 +118,7 @@ test("sidebar toggles never pull the drawer back to its previous pane width", as
           let previous = initial;
           let reversal = 0;
           let edgeError = 0;
-          let settledError = 0;
+          let settledError: number | undefined;
           let ended = 0;
           const finish = (event: Event) => {
             if (event.target === sidebar) ended = performance.now();
@@ -129,6 +129,9 @@ test("sidebar toggles never pull the drawer back to its previous pane width", as
           // Read in rAF, before ResizeObserver can conceal a one-frame fallback.
           // A measured drawer may trail its pane but must never move backwards.
           do {
+            // transitionend precedes rAF and the pane's final ResizeObserver
+            // delivery. Check settled width starting with the following frame.
+            const settled = ended > 0;
             await new Promise(requestAnimationFrame);
             const target = host.getBoundingClientRect();
             const rect = shell.getBoundingClientRect();
@@ -143,9 +146,9 @@ test("sidebar toggles never pull the drawer back to its previous pane width", as
               Math.abs(rect.top - target.top),
               Math.abs(rect.height - target.height),
             );
-            if (ended)
+            if (settled)
               settledError = Math.max(
-                settledError,
+                settledError ?? 0,
                 Math.abs(rect.width - target.width),
               );
           } while (
