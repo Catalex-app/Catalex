@@ -5,10 +5,11 @@ async function openStandalonePdf(page: Page) {
   await expect(page.locator(".mupdf-text-layer").first()).toBeVisible({
     timeout: 30_000,
   });
-  await page.evaluate(async () => {
-    const { useDocumentStore: doc, getPdfBytes } = await import(
-      /* @vite-ignore */ "/src/renderer/stores/document-store.ts"
-    );
+  // Keep the module alive and switch files synchronously during PDF setup.
+  const documentStore = await page.evaluateHandle(
+    () => import("/src/renderer/stores/document-store.ts"),
+  );
+  await documentStore.evaluate(({ useDocumentStore: doc, getPdfBytes }) => {
     const bytes = getPdfBytes("sample.tex");
     const host = (window as any).__TAURI_INTERNALS__;
     const invoke = host.invoke.bind(host);
