@@ -7,6 +7,14 @@ import type {
 
 export type Update = ReleaseUpdate;
 
+export function getReleaseNotes(launch = false) {
+  return hostInvoke<string | null | undefined>(
+    "desktop:updater:notes",
+    { launch },
+    "desktop:updater:notes",
+  );
+}
+
 export function downloadUpdate() {
   return hostInvoke<UpdateSnapshot | undefined>(
     "desktop:updater:download",

@@ -174,6 +174,7 @@ export interface RootCompilerChoice {
 
 export interface SettingsState {
   autoDownloadUpdates: boolean;
+  lastSeenVersion?: string;
   skippedUpdateVersions: string[];
   skipUpdateVersion: (version: string) => void;
   unskipUpdateVersion: (version: string) => void;

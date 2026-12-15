@@ -94,6 +94,7 @@ const closingReviewers = new Map<string, Promise<void>>();
 const switchingReviewerRounds = new Set<string>();
 
 const exec = promisify(execFile);
+let attemptedLaunchNotes = false;
 const releaseUpdates = new ReleaseUpdates(
   app.getVersion(),
   process.platform,
@@ -1508,6 +1509,21 @@ async function hostCommand(
       return { result: null };
     case "desktop:updater:state":
       return { result: updateService.getState() };
+    case "desktop:updater:notes":
+      if (args.launch) {
+        if (win !== windows.get("main") || attemptedLaunchNotes)
+          return { result: undefined };
+        attemptedLaunchNotes = true;
+      }
+      return {
+        result:
+          app.isPackaged &&
+          !developmentUrl &&
+          !backgroundTestWindows &&
+          !process.env.CATALEX_TEST_QUERY
+            ? await releaseUpdates.currentNotes()
+            : null,
+      };
     case "desktop:updater:check":
       return { result: await updateService.check() };
     case "rerun_setup": {

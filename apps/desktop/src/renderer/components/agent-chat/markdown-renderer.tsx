@@ -42,6 +42,7 @@ import { ChatImagePreview } from "./chat-image-preview";
 
 interface MarkdownRendererProps {
   content: string;
+  onExternalLink?: (url: string) => void;
   className?: string;
   reviewerReferences?: ParsedReviewerReferences;
   referenceResponseKey?: string;
@@ -378,91 +379,129 @@ export function ReviewerReferencePanel({
   );
 }
 
+// Remote notes use plain GFM without chat actions, project assets or embedded media.
+function remoteComponents(open: (url: string) => void): Components {
+  return {
+    img: ({ alt }) => <>{alt}</>,
+    a({ href, children, title }) {
+      if (!href || !/^https?:\/\//i.test(href) || !URL.canParse(href))
+        return <>{children}</>;
+      return (
+        <a
+          href={href}
+          title={title}
+          onClick={(event) => {
+            event.preventDefault();
+            open(href);
+          }}
+        >
+          {children}
+        </a>
+      );
+    },
+  };
+}
+
 export const MarkdownRenderer: FC<MarkdownRendererProps> = memo(
-  ({ content, className, reviewerReferences, referenceResponseKey = "" }) => {
+  ({
+    content,
+    className,
+    onExternalLink,
+    reviewerReferences,
+    referenceResponseKey = "",
+  }) => {
     const files = useDocumentStore(
       useShallow((s) => s.files.filter((file) => file.type === "image")),
     );
 
     const markdown = (
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        skipHtml={!!onExternalLink}
+        remarkPlugins={onExternalLink ? [remarkGfm] : [remarkGfm, remarkMath]}
         rehypePlugins={
-          reviewerReferences?.references.length
-            ? [
-                () => insertReferenceNodes(reviewerReferences.marker),
-                rehypeKatex,
-              ]
-            : [rehypeKatex]
+          onExternalLink
+            ? []
+            : reviewerReferences?.references.length
+              ? [
+                  () => insertReferenceNodes(reviewerReferences.marker),
+                  rehypeKatex,
+                ]
+              : [rehypeKatex]
         }
         className={`selectable-content ${className ?? "chat-markdown"}`}
-        components={{
-          ...(reviewerReferences?.references.length && { span: ReferenceSpan }),
-          a({ children, href, title }) {
-            return (
-              <a
-                href={href}
-                title={title}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {children}
-              </a>
-            );
-          },
-          pre({ children }) {
-            return <>{children}</>;
-          },
-          img({ src, alt }) {
-            if (!src) return null;
+        components={
+          onExternalLink
+            ? remoteComponents(onExternalLink)
+            : {
+                ...(reviewerReferences?.references.length && {
+                  span: ReferenceSpan,
+                }),
+                a({ children, href, title }) {
+                  return (
+                    <a
+                      href={href}
+                      title={title}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {children}
+                    </a>
+                  );
+                },
+                pre({ children }) {
+                  return <>{children}</>;
+                },
+                img({ src, alt }) {
+                  if (!src) return null;
 
-            const isDirectSrc =
-              src.startsWith("data:") ||
-              src.startsWith("blob:") ||
-              src.startsWith("asset:") ||
-              src.startsWith("http://") ||
-              src.startsWith("https://");
-            const imageFile = isDirectSrc
-              ? null
-              : files.find(
-                  (file) =>
-                    file.type === "image" &&
-                    file.relativePath.replace(/\\/g, "/") ===
-                      normalizeMarkdownImagePath(src),
-                );
-            const resolvedSrc = imageFile
-              ? getAssetUrl(imageFile.absolutePath)
-              : src;
+                  const isDirectSrc =
+                    src.startsWith("data:") ||
+                    src.startsWith("blob:") ||
+                    src.startsWith("asset:") ||
+                    src.startsWith("http://") ||
+                    src.startsWith("https://");
+                  const imageFile = isDirectSrc
+                    ? null
+                    : files.find(
+                        (file) =>
+                          file.type === "image" &&
+                          file.relativePath.replace(/\\/g, "/") ===
+                            normalizeMarkdownImagePath(src),
+                      );
+                  const resolvedSrc = imageFile
+                    ? getAssetUrl(imageFile.absolutePath)
+                    : src;
 
-            return (
-              <ChatImagePreview
-                src={resolvedSrc}
-                alt={alt ?? ""}
-                thumbnailClassName="my-2 max-h-80"
-              />
-            );
-          },
-          code({ className: codeClassName, children, node, ...props }) {
-            const match = /language-(\w+)/.exec(codeClassName || "");
-            const language = match?.[1];
-            const code = String(children).replace(/\n$/, "");
-            const isBlock =
-              node?.position &&
-              node.position.start.line !== node.position.end.line;
+                  return (
+                    <ChatImagePreview
+                      src={resolvedSrc}
+                      alt={alt ?? ""}
+                      thumbnailClassName="my-2 max-h-80"
+                    />
+                  );
+                },
+                code({ className: codeClassName, children, node, ...props }) {
+                  const match = /language-(\w+)/.exec(codeClassName || "");
+                  const language = match?.[1];
+                  const code = String(children).replace(/\n$/, "");
+                  const isBlock =
+                    node?.position &&
+                    node.position.start.line !== node.position.end.line;
 
-            if (!match && !isBlock) {
-              return (
-                <code className={codeClassName} {...props}>
-                  {children}
-                </code>
-              );
-            }
+                  if (!match && !isBlock) {
+                    return (
+                      <code className={codeClassName} {...props}>
+                        {children}
+                      </code>
+                    );
+                  }
 
-            return <CodeBlock language={language || ""} code={code} />;
-          },
-        }}
+                  return <CodeBlock language={language || ""} code={code} />;
+                },
+              }
+        }
       >
-        {normalizeChatMath(content)}
+        {onExternalLink ? content : normalizeChatMath(content)}
       </ReactMarkdown>
     );
     return reviewerReferences?.references.length ? (

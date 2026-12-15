@@ -9,6 +9,7 @@ const CACHE_MS = 5 * 60_000;
 interface GitHubRelease {
   tag_name?: unknown;
   draft?: unknown;
+  published_at?: unknown;
   prerelease?: unknown;
   body?: unknown;
   assets?: Array<{ name?: unknown; state?: unknown; size?: unknown }>;
@@ -52,6 +53,48 @@ export class ReleaseUpdates {
     return this.pending;
   }
 
+  private request(url: string, signal: AbortSignal) {
+    return this.fetcher(url, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": `Catalex/${this.version}`,
+      },
+      credentials: "omit",
+      redirect: "error",
+      signal,
+    });
+  }
+
+  // Missing notes are final. Let transport failures reject so the next launch can retry.
+  async currentNotes(): Promise<string | null> {
+    if (!parse(this.version)) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const tag = `v${this.version}`;
+      const response = await this.request(
+        `${API}/tags/${encodeURIComponent(tag)}`,
+        controller.signal,
+      );
+      if (response.status === 404) return null;
+      if (!response.ok)
+        throw new ReleaseCheckError("Could not load release notes.");
+      const release: GitHubRelease = await response.json();
+      if (
+        release.tag_name !== tag ||
+        release.published_at === null ||
+        release.draft !== false ||
+        typeof release.body !== "string" ||
+        !release.body.trim() ||
+        Buffer.byteLength(release.body) > 100_000
+      )
+        return null;
+      return release.body;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async load(): Promise<UpdateCheckResult> {
     const current = parse(this.version);
     if (!current)
@@ -72,15 +115,7 @@ export class ReleaseUpdates {
     let url: string | null = `${API}?per_page=100`;
     try {
       for (let page = 0; url && page < 10; page++) {
-        const response: Response = await this.fetcher(url, {
-          headers: {
-            Accept: "application/vnd.github+json",
-            "User-Agent": `Catalex/${this.version}`,
-          },
-          credentials: "omit",
-          redirect: "error",
-          signal: controller.signal,
-        });
+        const response: Response = await this.request(url, controller.signal);
         if (response.status === 404)
           return {
             unavailable: true,

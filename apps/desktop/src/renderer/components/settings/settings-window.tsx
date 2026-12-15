@@ -1,3 +1,4 @@
+import { useWhatsNew } from "@/hooks/use-whats-new";
 import { UpdateButton } from "@/components/update-button";
 import { Toaster } from "@/components/ui/sonner";
 import type { ProjectRole } from "../../../project-role";
@@ -784,6 +785,7 @@ export function AppZoomControl() {
 }
 
 export function SettingsWindow() {
+  const whatsNew = useWhatsNew();
   useAppZoomShortcuts();
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     const section = new URLSearchParams(window.location.search).get("section");
@@ -1824,7 +1826,7 @@ export function SettingsWindow() {
         section: "about",
         label: "Version",
         valueLabel: version || "Unknown",
-        searchText: ["Version", version || "Unknown"],
+        searchText: ["Version", "What's new", version || "Unknown"],
       },
       {
         id: "about-updates",
@@ -3343,7 +3345,18 @@ export function SettingsWindow() {
                   <section className="space-y-4">
                     <div>
                       <SettingsRow id="about-version" title="Version">
-                        <span>{version || "Unknown"}</span>
+                        <div className="flex items-center gap-2">
+                          <span>{version || "Unknown"}</span>
+                          {version && (
+                            <button
+                              type="button"
+                              className="text-muted-foreground text-xs hover:text-foreground hover:underline"
+                              onClick={() => void whatsNew.load(version)}
+                            >
+                              What's new
+                            </button>
+                          )}
+                        </div>
                       </SettingsRow>
                       <SettingsRow
                         id="about-update-channel"
@@ -3479,6 +3492,7 @@ export function SettingsWindow() {
           </div>
         </main>
       </div>
+      {whatsNew.dialog}
       <Toaster />
     </TooltipProvider>
   );

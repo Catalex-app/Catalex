@@ -1,5 +1,9 @@
 # Releases
 
+Catalex shows the published GitHub release body for the installed version in
+**What's new**. Edits on GitHub reach users the next time Catalex fetches the
+notes, including when they open **Settings → About → What's new**.
+
 1. Complete the parent checks (see `AGENTS.md`) on `dev`.
 2. Run `pnpm version:set <version>` with the approved version.
 3. Add `## [<version>]` at the top of `CHANGELOG.md` and write the user-facing

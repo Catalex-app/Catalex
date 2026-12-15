@@ -1,3 +1,4 @@
+import { useWhatsNew } from "@/hooks/use-whats-new";
 import { startSubscriptionUsage } from "@/stores/subscription-usage-store";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { PRODUCT_NAME } from "../branding";
@@ -85,6 +86,7 @@ function WorkspaceWithAgent() {
 }
 
 export function App({ onReady }: { onReady?: () => void }) {
+  const whatsNew = useWhatsNew(window.catalex?.windowId === "main");
   useProjectFileWatch();
   useEffect(startSubscriptionUsage, []);
   const projectRoot = useDocumentStore((s) => s.projectRoot);
@@ -289,6 +291,7 @@ export function App({ onReady }: { onReady?: () => void }) {
           )}
           {onboardingCompleted && <NewProjectDialog />}
           <GitCredentialRecovery />
+          {whatsNew.dialog}
           <Toaster />
         </TooltipProvider>
       </ThemeProvider>

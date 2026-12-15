@@ -225,6 +225,7 @@ describe("GitHub release update checks", () => {
       10,
     );
     await expect(updates.check()).rejects.toThrow("timed out");
+    await expect(updates.currentNotes()).rejects.toThrow("Aborted");
     fetcher.mockImplementation(async () => response([]));
     expect(await updates.check()).toBeNull();
   });
@@ -268,4 +269,41 @@ it("requires a signed client and both uploaded updater files on the selected rel
   await expect(check()).resolves.toMatchObject({ mode: "automatic" });
   candidate.assets[1].size = 0;
   await expect(check()).resolves.toMatchObject({ mode: "manual" });
+});
+
+describe("installed release notes", () => {
+  it("reads only the installed tag with the update request policy", async () => {
+    const { updates, fetcher } = setup(release("0.5.0"), "0.5.0");
+    expect(await updates.currentNotes()).toBe("Release notes");
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      "https://api.github.com/repos/Catalex-app/Catalex/releases/tags/v0.5.0",
+      {
+        credentials: "omit",
+        redirect: "error",
+        signal: expect.any(AbortSignal),
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "Catalex/0.5.0",
+        },
+      },
+    );
+  });
+  it.each([
+    { draft: true },
+    { published_at: null },
+    { body: "   " },
+    { body: null },
+    { tag_name: "v1.0.0" },
+    { body: "界".repeat(34000) },
+  ])("ignores unusable release %#", async (fields) => {
+    expect(
+      await setup(release("0.5.0", fields), "0.5.0").updates.currentNotes(),
+    ).toBeNull();
+  });
+  it.each([404, 403, 429, 500])("handles HTTP %i", async (status) => {
+    const { updates, fetcher } = setup(null);
+    fetcher.mockResolvedValueOnce(new Response(null, { status }));
+    if (status === 404) expect(await updates.currentNotes()).toBeNull();
+    else await expect(updates.currentNotes()).rejects.toThrow();
+  });
 });

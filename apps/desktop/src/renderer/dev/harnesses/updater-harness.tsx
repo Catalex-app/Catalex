@@ -1,3 +1,4 @@
+import { useWhatsNew } from "@/hooks/use-whats-new";
 import { Toaster } from "@/components/ui/sonner";
 import { useUpdaterStore } from "@/stores/updater-store";
 import { ThemeProvider } from "next-themes";
@@ -25,6 +26,8 @@ function prepare() {
     enabledProviders: { claude: false, codex: false, pi: false },
   });
   const params = new URLSearchParams(location.search);
+  if (params.get("notes") === "demo")
+    useSettingsStore.setState({ lastSeenVersion: "0.4.0" });
   let finish:
     | ((snapshot: import("../../../update-types").UpdateSnapshot) => void)
     | undefined;
@@ -124,7 +127,19 @@ function prepare() {
       window.open(url.href, "catalex-updater-settings");
       return;
     }
-    if (command === "plugin:app|version") return "0.1.0-beta";
+    if (command === "plugin:app|version")
+      return params.has("notes") ? "0.5.0" : "0.1.0-beta";
+    if (command === "desktop:updater:notes") {
+      if (params.get("notes") === "error") throw new Error("Offline");
+      // `notes=demo` shows the real 0.5.0 entry, for checking the look by eye.
+      if (params.get("notes") === "demo") {
+        const { default: changelog } = await import(
+          "../../../../../../CHANGELOG.md?raw"
+        );
+        return changelog.split("## [0.5.0]")[1].split("\n## [")[0].trim();
+      }
+      return sessionStorage.getItem("releaseBody");
+    }
     if (command === "plugin:shell|open") {
       state.openedUrls.push((args as { path: string }).path);
       return;
@@ -137,6 +152,9 @@ export function UpdaterHarness() {
   prepare();
   const settings =
     new URLSearchParams(location.search).get("view") === "settings";
+  const whatsNew = useWhatsNew(
+    !settings && new URLSearchParams(location.search).has("notes"),
+  );
   return (
     <ThemeProvider attribute="class" defaultTheme="light">
       <div className="h-screen">
@@ -145,6 +163,7 @@ export function UpdaterHarness() {
         ) : (
           <>
             <ProjectPicker />
+            {whatsNew.dialog}
             <Toaster />
           </>
         )}
