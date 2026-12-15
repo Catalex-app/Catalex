@@ -57,13 +57,15 @@ test("the comment card and its actions fit beside the minimap at minimum pane wi
   ).toHaveAttribute("aria-pressed", "true");
 
   await card.getByRole("button", { name: "Edit comment", exact: true }).click();
-  await expect(
-    card.getByRole("textbox", { name: "Comment text" }),
-  ).toBeVisible();
+  const editor = card.getByRole("textbox", { name: "Comment text" });
+  await expect(editor).toBeVisible();
+  await expect(editor).toBeFocused();
 
   const humanBadge = page.locator(
     '.cm-inlineCommentCard[data-inline-comment-id="H-1"] .cm-inlineCommentBadge',
   );
+  // A key completes the editor's reveal before hovering scrolls to H-1.
+  await editor.press("End");
   await humanBadge.hover();
   await expect(tooltip).toHaveText("Just now");
 });
