@@ -3431,30 +3431,27 @@ export function SettingsWindow() {
                                   <ExternalLinkIcon className="size-3.5" />
                                 </Button>
                               )}
-                              {updateStatus.state === "skipped" && (
-                                <Button
-                                  type="button"
-                                  variant="link"
-                                  size="sm"
-                                  className="h-7 px-0 font-normal text-muted-foreground text-xs"
-                                  onClick={() =>
-                                    unskipUpdateVersion(updateStatus.version)
-                                  }
-                                >
-                                  Undo skip
-                                </Button>
-                              )}
                             </div>
                             <div className="flex shrink-0 items-center gap-2">
-                              {updateStatus.state === "available" && (
+                              {(updateStatus.state === "available" ||
+                                updateStatus.state === "skipped") && (
                                 <Button
                                   type="button"
                                   variant="ghost"
                                   size="sm"
                                   className="h-7 px-2 font-normal text-xs"
-                                  onClick={skipUpdate}
+                                  onClick={
+                                    updateStatus.state === "skipped"
+                                      ? () =>
+                                          unskipUpdateVersion(
+                                            updateStatus.version,
+                                          )
+                                      : skipUpdate
+                                  }
                                 >
-                                  Skip this version
+                                  {updateStatus.state === "skipped"
+                                    ? "Undo skip"
+                                    : "Skip this version"}
                                 </Button>
                               )}
                               <UpdateButton
