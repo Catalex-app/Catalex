@@ -22,6 +22,8 @@ async function git(...args: string[]) {
         ...process.env,
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
+        // Background status reads after a save must not lock the index against git add.
+        GIT_OPTIONAL_LOCKS: "0",
         GIT_TERMINAL_PROMPT: "0",
       },
     })
