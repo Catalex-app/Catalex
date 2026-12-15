@@ -818,6 +818,7 @@ export function LatexEditor({
   const onScrollPositionChangeRef = useRef(onScrollPositionChange);
   const onLocateInPreviewRef = useRef(onLocateInPreview);
   const scrollSyncFrameRef = useRef<number | null>(null);
+  const followingPdfRef = useRef(false);
   const ignoreScrollSyncUntilRef = useRef(0);
   const lastScrollSyncPositionRef = useRef<number | null>(null);
 
@@ -2256,6 +2257,7 @@ export function LatexEditor({
         savedSelection.selection = savedSelection.selection.map(update.changes);
       }
       if (update.selectionSet || update.docChanged) {
+        followingPdfRef.current = false;
         const { from, to } = update.state.selection.main;
         setEditorSelectedText(update.state.sliceDoc(from, to));
       }
@@ -2976,6 +2978,7 @@ export function LatexEditor({
     };
     view.contentDOM.addEventListener("dblclick", handleLocateDoubleClick);
     const resumeOutlineScroll = () => {
+      followingPdfRef.current = false;
       ignoreScrollSyncUntilRef.current = 0;
       outlineClickOwnsHighlight = false;
     };
@@ -2996,6 +2999,7 @@ export function LatexEditor({
     const handleScrollSync = () => {
       if (
         !scrollSyncEnabledRef.current ||
+        followingPdfRef.current ||
         isViewportCorrection(view) ||
         isNavigationScrolling(view.scrollDOM) ||
         performance.now() < ignoreScrollSyncUntilRef.current ||
@@ -3007,6 +3011,7 @@ export function LatexEditor({
         scrollSyncFrameRef.current = null;
         if (
           !scrollSyncEnabledRef.current ||
+          followingPdfRef.current ||
           isViewportCorrection(view) ||
           isNavigationScrolling(view.scrollDOM) ||
           performance.now() < ignoreScrollSyncUntilRef.current
@@ -3877,6 +3882,7 @@ export function LatexEditor({
   useLayoutEffect(
     () =>
       scrollSyncTarget?.subscribe((target) => {
+        followingPdfRef.current = false;
         const view = viewRef.current;
         if (
           !view ||
@@ -3893,6 +3899,9 @@ export function LatexEditor({
         lastScrollSyncPositionRef.current = position;
         ignoreScrollSyncUntilRef.current = performance.now() + 250;
         if (target.lineFraction === undefined) {
+          // Reopening Split can rewrap the editor over several measurements.
+          // Keep the PDF in control until the user scrolls or edits the source.
+          followingPdfRef.current = isLatexDocument;
           view.dispatch({
             effects: EditorView.scrollIntoView(position, { y: "center" }),
           });
@@ -3918,7 +3927,7 @@ export function LatexEditor({
           );
         }
       }),
-    [scrollSyncEnabled, scrollSyncPaused, scrollSyncTarget],
+    [isLatexDocument, scrollSyncEnabled, scrollSyncPaused, scrollSyncTarget],
   );
 
   useEffect(() => {
@@ -5162,6 +5171,11 @@ export function LatexEditor({
     searchState.findInSelection || canEnableFindInSelection;
   const canReplace =
     !!searchState.findText && searchQueryObject.valid && matchCount > 0;
+  // The minimap and search controls sit outside CodeMirror's scroller.
+  const resumeEditorSync = () => {
+    if (followingPdfRef.current) ignoreScrollSyncUntilRef.current = 0;
+    followingPdfRef.current = false;
+  };
   const showToolbar = !suppressToolbar;
   const toolbarNode = showToolbar ? <EditorToolbar /> : null;
   const shouldRenderInlineToolbar =
@@ -5170,6 +5184,8 @@ export function LatexEditor({
   return (
     <div
       data-workspace-editor-shell=""
+      onPointerDownCapture={resumeEditorSync}
+      onKeyDownCapture={resumeEditorSync}
       className="flex h-full min-h-0 flex-col bg-background"
       style={
         separateConflictPanels ? { backgroundColor: "transparent" } : undefined
