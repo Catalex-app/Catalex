@@ -1510,11 +1510,10 @@ async function hostCommand(
     case "desktop:updater:state":
       return { result: updateService.getState() };
     case "desktop:updater:notes":
-      if (args.launch) {
-        if (win !== windows.get("main") || attemptedLaunchNotes)
-          return { result: undefined };
-        attemptedLaunchNotes = true;
-      }
+      // One attempt per launch, from the main window only.
+      if (win !== windows.get("main") || attemptedLaunchNotes)
+        return { result: undefined };
+      attemptedLaunchNotes = true;
       return {
         result:
           app.isPackaged &&

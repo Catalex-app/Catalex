@@ -163,7 +163,7 @@ export function UpdaterHarness() {
         ) : (
           <>
             <ProjectPicker />
-            {whatsNew.dialog}
+            {whatsNew}
             <Toaster />
           </>
         )}

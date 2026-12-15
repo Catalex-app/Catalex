@@ -47,8 +47,9 @@ for (const theme of ["light", "dark"]) {
     await page.getByRole("button", { name: action }).click();
     const dialog = page.getByRole("dialog");
     await expect(
-      dialog.getByRole("heading", { name: "What's new in Catalex 0.5.0" }),
+      dialog.getByRole("heading", { name: "What's new", exact: true }),
     ).toBeVisible();
+    await expect(dialog).toContainText("0.5.0");
     await expect(dialog.getByRole("heading", { name: "TL;DR" })).toBeVisible();
     await expect(dialog.locator("li strong").first()).toHaveText("Reviewer");
     expect(await calls(page)).toBe(1);
@@ -89,14 +90,14 @@ for (const scenario of ["fresh", "missing", "error"]) {
   });
 }
 
-test("About reloads safely, closes on Escape and outside click, and offers a fallback", async ({
+test("remote notes render as plain Markdown and close on Escape and outside click", async ({
   page,
 }) => {
-  await page.goto("/?debug=updater&view=settings&section=about&notes=found");
-  const button = page.getByRole("button", { name: action });
-  await expect(button).toBeVisible();
-  expect(await calls(page)).toBe(0);
-  await page.evaluate(() =>
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "catalex-settings",
+      JSON.stringify({ version: 27, state: { lastSeenVersion: "0.4.0" } }),
+    );
     sessionStorage.setItem(
       "releaseBody",
       `### Safe
@@ -108,8 +109,10 @@ test("About reloads safely, closes on Escape and outside click, and offers a fal
 <b>markup</b>
 
 ![image](https://example.org/img) [file](file:///tmp) [email](mailto:test@example.org) [local](/test)`,
-    ),
-  );
+    );
+  });
+  await page.goto("/?debug=updater&scenario=current&notes=found");
+  const button = page.getByRole("button", { name: action });
   await button.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Safe" })).toBeVisible();
@@ -117,16 +120,15 @@ test("About reloads safely, closes on Escape and outside click, and offers a fal
   expect(await page.title()).not.toBe("injected");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
-  await page.evaluate(() => sessionStorage.removeItem("releaseBody"));
-  await button.click();
-  await expect(dialog).toContainText("Couldn't load the release notes.");
-  await page.mouse.click(5, 5);
-  await expect(dialog).toBeHidden();
-  await page.goto("/?debug=updater&view=settings&section=about&notes=error");
-  await button.click();
-  await expect(dialog).toContainText("Couldn't load the release notes.");
-  await dialog.getByText("View on GitHub").click();
-  expect(
-    await page.evaluate(() => window.__updaterHarness!.openedUrls),
-  ).toEqual(["https://github.com/Catalex-app/Catalex/releases/tag/v0.5.0"]);
+});
+
+test("About links the installed version to its release page", async ({
+  page,
+}) => {
+  await page.goto("/?debug=updater&view=settings&section=about&notes=found");
+  await page.getByRole("button", { name: "Catalex 0.5.0 on GitHub" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__updaterHarness!.openedUrls))
+    .toEqual(["https://github.com/Catalex-app/Catalex/releases/tag/v0.5.0"]);
+  expect(await calls(page)).toBe(0);
 });

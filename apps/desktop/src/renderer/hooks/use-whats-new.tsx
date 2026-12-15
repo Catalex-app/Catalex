@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { NewspaperIcon } from "lucide-react";
+import { ExternalLinkIcon, NewspaperIcon } from "lucide-react";
 import { toast } from "sonner";
 import { MarkdownRenderer } from "@/components/agent-chat/markdown-renderer";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -16,8 +17,6 @@ import { getReleaseNotes } from "@/lib/desktop/updater";
 import { useSettingsStore } from "@/stores/settings-store";
 
 const releases = "https://github.com/Catalex-app/Catalex/releases";
-const linkStyle =
-  "text-muted-foreground text-xs hover:text-foreground hover:underline";
 
 export async function announceVersion(
   version: string,
@@ -26,7 +25,7 @@ export async function announceVersion(
   const previous = useSettingsStore.getState().lastSeenVersion;
   if (previous === version) return;
   if (previous) {
-    const body = await getReleaseNotes(true);
+    const body = await getReleaseNotes();
     // Main already attempted this launch, possibly before a renderer reload.
     if (body === undefined) return;
     if (body) {
@@ -42,7 +41,7 @@ export function useWhatsNew(announce = false) {
   const [visible, setVisible] = useState(false);
   const [notes, setNotes] = useState<{
     version: string;
-    body?: string | null;
+    body: string;
   } | null>(null);
   const show = useCallback((version: string, body: string) => {
     setNotes({ version, body });
@@ -61,64 +60,36 @@ export function useWhatsNew(announce = false) {
     };
   }, [announce, show]);
 
-  async function load(version: string) {
-    const pending = { version };
-    setNotes(pending);
-    setVisible(true);
-    const body = await getReleaseNotes().catch(() => null);
-    setNotes((current) =>
-      current === pending ? { version, body: body ?? null } : current,
-    );
-  }
-
-  return {
-    load,
-    dialog: (
-      <Dialog open={visible} onOpenChange={setVisible}>
-        <DialogContent
-          size="wide"
-          aria-describedby={undefined}
-          className="max-h-[80svh] grid-rows-[auto_minmax(0,1fr)_auto]"
-        >
-          <DialogHeader className="space-y-3">
-            <DialogIconHeader>
-              <NewspaperIcon />
-            </DialogIconHeader>
-            <DialogTitle>What's new in Catalex {notes?.version}</DialogTitle>
-          </DialogHeader>
-          <div className="min-w-0 overflow-auto text-sm">
-            {notes?.body === undefined ? (
-              "Loading…"
-            ) : notes.body === null ? (
-              <>
-                Couldn't load the release notes.{" "}
-                <button
-                  type="button"
-                  className={linkStyle}
-                  onClick={() =>
-                    void open(
-                      `${releases}/tag/v${encodeURIComponent(notes.version)}`,
-                    )
-                  }
-                >
-                  View on GitHub
-                </button>
-              </>
-            ) : (
-              <MarkdownRenderer content={notes.body} onExternalLink={open} />
-            )}
-          </div>
-          <DialogFooter>
-            <button
-              type="button"
-              className={linkStyle}
-              onClick={() => void open(releases)}
-            >
-              All releases
-            </button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    ),
-  };
+  return (
+    <Dialog open={visible} onOpenChange={setVisible}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="max-h-[min(40rem,calc(100svh-2rem))] grid-rows-[auto_minmax(0,1fr)_auto]"
+      >
+        <DialogHeader className="space-y-3">
+          <DialogIconHeader>
+            <NewspaperIcon />
+            <span className="font-medium text-foreground text-sm">
+              {notes?.version}
+            </span>
+          </DialogIconHeader>
+          <DialogTitle>What's new</DialogTitle>
+        </DialogHeader>
+        <div className="app-scrollbar min-h-0 min-w-0 overflow-y-auto rounded-xl border border-border/70 bg-background px-3 py-2 text-sm dark:bg-muted">
+          <MarkdownRenderer content={notes?.body ?? ""} onExternalLink={open} />
+        </div>
+        <DialogFooter className="gap-2 sm:justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            className="rounded-lg"
+            onClick={() => void open(releases)}
+          >
+            All releases
+            <ExternalLinkIcon />
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }

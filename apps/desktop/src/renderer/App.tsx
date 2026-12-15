@@ -291,7 +291,7 @@ export function App({ onReady }: { onReady?: () => void }) {
           )}
           {onboardingCompleted && <NewProjectDialog />}
           <GitCredentialRecovery />
-          {whatsNew.dialog}
+          {whatsNew}
           <Toaster />
         </TooltipProvider>
       </ThemeProvider>

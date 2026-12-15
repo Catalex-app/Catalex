@@ -7,10 +7,10 @@ import type {
 
 export type Update = ReleaseUpdate;
 
-export function getReleaseNotes(launch = false) {
+export function getReleaseNotes() {
   return hostInvoke<string | null | undefined>(
     "desktop:updater:notes",
-    { launch },
+    undefined,
     "desktop:updater:notes",
   );
 }

@@ -1,4 +1,3 @@
-import { useWhatsNew } from "@/hooks/use-whats-new";
 import { UpdateButton } from "@/components/update-button";
 import { Toaster } from "@/components/ui/sonner";
 import type { ProjectRole } from "../../../project-role";
@@ -95,6 +94,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { open } from "@/lib/desktop/dialog";
+import { open as openExternal } from "@/lib/desktop/shell";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { useAppTheme } from "@/lib/app-theme";
 import {
@@ -785,7 +785,6 @@ export function AppZoomControl() {
 }
 
 export function SettingsWindow() {
-  const whatsNew = useWhatsNew();
   useAppZoomShortcuts();
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     const section = new URLSearchParams(window.location.search).get("section");
@@ -1826,7 +1825,7 @@ export function SettingsWindow() {
         section: "about",
         label: "Version",
         valueLabel: version || "Unknown",
-        searchText: ["Version", "What's new", version || "Unknown"],
+        searchText: ["Version", version || "Unknown"],
       },
       {
         id: "about-updates",
@@ -3345,18 +3344,23 @@ export function SettingsWindow() {
                   <section className="space-y-4">
                     <div>
                       <SettingsRow id="about-version" title="Version">
-                        <div className="flex items-center gap-2">
-                          <span>{version || "Unknown"}</span>
-                          {version && (
-                            <button
-                              type="button"
-                              className="text-muted-foreground text-xs hover:text-foreground hover:underline"
-                              onClick={() => void whatsNew.load(version)}
-                            >
-                              What's new
-                            </button>
-                          )}
-                        </div>
+                        {version ? (
+                          <button
+                            type="button"
+                            aria-label={`Catalex ${version} on GitHub`}
+                            className="inline-flex items-center gap-1 hover:underline"
+                            onClick={() =>
+                              void openExternal(
+                                `https://github.com/Catalex-app/Catalex/releases/tag/v${encodeURIComponent(version)}`,
+                              )
+                            }
+                          >
+                            {version}
+                            <ExternalLinkIcon className="size-3.5 text-muted-foreground" />
+                          </button>
+                        ) : (
+                          <span>Unknown</span>
+                        )}
                       </SettingsRow>
                       <SettingsRow
                         id="about-update-channel"
@@ -3492,7 +3496,6 @@ export function SettingsWindow() {
           </div>
         </main>
       </div>
-      {whatsNew.dialog}
       <Toaster />
     </TooltipProvider>
   );
