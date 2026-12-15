@@ -928,6 +928,28 @@ describe("inline editor comments", () => {
     );
   });
 
+  it("keeps a point draggable between comment updates and the next frame", () => {
+    const point = { id: "point", from: 2, to: 2, line: 1, text: "Lost" };
+    const editor = createView("alpha", [point]);
+    const marker = editor.dom.querySelector<HTMLButtonElement>(
+      '[data-comment-range-handle="point"]',
+    )!;
+    // Stand in for the initial layout in jsdom.
+    marker.style.visibility = "visible";
+    editor.dispatch({
+      effects: updateInlineCommentsEffect.of({
+        comments: [{ ...point, color: "blue" }],
+      }),
+    });
+    expect(marker.isConnected).toBe(true);
+    expect(marker.style.visibility).toBe("visible");
+    expect(marker.style.color).toBe("rgb(69, 159, 227)");
+    editor.dispatch({
+      effects: updateInlineCommentsEffect.of({ comments: [] }),
+    });
+    expect(marker.isConnected).toBe(false);
+  });
+
   it("calls edit and requires confirmation to delete a saved comment", () => {
     const onEdit = vi.fn();
     const onDelete = vi.fn();

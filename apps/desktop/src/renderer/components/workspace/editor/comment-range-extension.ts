@@ -29,6 +29,7 @@ export function commentRangeExtension(
     class {
       destroyed = false;
       overlay = document.createElement("div");
+      handles = new Map<string, HTMLButtonElement>();
       frame = 0;
       measure?: () => void;
       scheduleMeasure = () => {
@@ -108,7 +109,10 @@ export function commentRangeExtension(
           return;
         }
         this.measure = undefined;
-        this.overlay.replaceChildren();
+        // Effects can arrive between hover and pointerdown. Keep existing
+        // targets hittable until the next frame measures their new positions.
+        const previous = this.handles;
+        this.handles = new Map();
         const { comments, actions } = read();
         const handles: {
           handle: HTMLButtonElement;
@@ -130,22 +134,30 @@ export function commentRangeExtension(
           for (const edge of point
             ? (["from"] as const)
             : (["from", "to"] as const)) {
-            const handle = document.createElement("button");
-            styleCommentRangeHandle(
-              handle,
-              edge,
-              commentRangeHandleColor(comment),
-            );
-            if (point) {
-              handle.dataset.commentRangeHandle = "point";
-              handle.setAttribute(
-                "aria-label",
-                "Expand point comment selection",
-              );
-              handle.title =
-                "Drag left or right to select text for this comment";
+            const key = `${point ? "point" : edge}:${comment.id}`;
+            const color = commentRangeHandleColor(comment);
+            let handle = previous.get(key);
+            if (handle) {
+              previous.delete(key);
+              handle.style.color = color;
+            } else {
+              handle = document.createElement("button");
+              styleCommentRangeHandle(handle, edge, color);
+              if (point) {
+                handle.dataset.commentRangeHandle = "point";
+                const tip = handle.firstElementChild as HTMLElement;
+                tip.style.width = "1px";
+                handle.setAttribute(
+                  "aria-label",
+                  "Expand point comment selection",
+                );
+                handle.title =
+                  "Drag left or right to select text for this comment";
+              }
+              handle.style.visibility = "hidden";
+              this.overlay.append(handle);
             }
-            handle.style.visibility = "hidden";
+            this.handles.set(key, handle);
             handle.onpointerdown = (event) => {
               if (event.button !== 0) return;
               if (!actions.onResize || this.view.state.doc.length === 0) {
@@ -213,10 +225,10 @@ export function commentRangeExtension(
               );
               setActiveComment(comment.id);
             };
-            this.overlay.append(handle);
             handles.push({ handle, comment, edge, point });
           }
         }
+        for (const handle of previous.values()) handle.remove();
         if (!handles.length) return;
         this.measure = () => {
           const origin = this.view.dom.getBoundingClientRect();
