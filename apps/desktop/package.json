@@ -1,6 +1,6 @@
 {
   "name": "@catalex/desktop",
-  "version": "0.5.0",
+  "version": "0.5.1-beta.2",
   "private": true,
   "type": "module",
   "scripts": {

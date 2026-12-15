@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.5.1-beta.2]
+
+### TL;DR
+
+A test build for the new in-app updater.
+
+- **Update in the app**: when a new version is out, download it from the sidebar or **Settings → About** and restart to install. No more trips to the download page.
+- **Download updates automatically**: an optional setting in **About** that fetches updates in the background, so all you see is **Restart to update**.
+- **What's new**: after an update, a short note links to the release notes for the version you are on.
+
+### Full Changelog
+
+**Updates**
+
+- In-app updates: The **Update available** button now downloads the update, shows progress and the time left, and turns into **Restart to update**. Restarting saves your work and pauses running agents, like quitting does. A downloaded update also installs the next time you quit.
+- Automatic downloads: **Download updates automatically** in **Settings → About** is off by default.
+- Skipping: Right-click the update button to skip a version or view its release. **Undo skip** in **About** brings a skipped version back.
+- What's new: After an update, a note offers the release notes of the installed version. The version number in **About** opens its release page.
+
 ## [0.5.0]
 
 ### TL;DR
