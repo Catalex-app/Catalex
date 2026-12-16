@@ -36,7 +36,8 @@ export function usePdfLayoutAnchor(
   const anchor = useRef<PdfReadingAnchor | null>(null);
   const preserving = useRef(false);
   const [captured, setCaptured] = useState(false);
-  const pending = useRef(false);
+  // A Locate requested before page sizes arrive still needs its arrival highlight.
+  const pending = useRef<false | "locate" | "restore">(false);
   const sizesRef = useRef(sizes);
   sizesRef.current = sizes;
   const control = useRef<PdfReadingAnchorControl>({
@@ -60,31 +61,26 @@ export function usePdfLayoutAnchor(
       if (animate === false && container && isNavigationScrolling(container))
         return;
       anchor.current = point;
-      pending.current =
-        !container ||
-        !alignPdfReadingAnchor(
+      const aligned =
+        container &&
+        alignPdfReadingAnchor(
           container,
           sizesRef.current,
           point,
           animate,
           live ? interpolateRef.current : undefined,
         );
+      pending.current = aligned ? false : animate ? "locate" : "restore";
     },
     highlight: (point) => {
       const container = containerRef.current;
       if (container) highlightPdfPosition(container, sizesRef.current, point);
     },
     restore: () => {
-      const container = containerRef.current;
-      if (
-        (preserving.current || pending.current) &&
-        anchor.current &&
-        container
-      ) {
-        pending.current = !alignPdfReadingAnchor(
-          container,
-          sizesRef.current,
+      if ((preserving.current || pending.current) && anchor.current) {
+        control.current.align(
           anchor.current,
+          pending.current === "locate" ? true : undefined,
         );
       }
     },
@@ -117,13 +113,7 @@ export function usePdfLayoutAnchor(
     const container = containerRef.current;
     if (!container) return;
     if (!layoutAnimating && !preserving.current) {
-      if (pending.current && anchor.current) {
-        pending.current = !alignPdfReadingAnchor(
-          container,
-          sizes,
-          anchor.current,
-        );
-      }
+      control.current.restore();
       return;
     }
     // Read the resting paper before switching its dimensions to container units.
