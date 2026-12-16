@@ -4618,6 +4618,10 @@ for (const theme of ["light", "dark"]) {
     expect(await bottomGap()).toBe(narrowGap);
     const narrowMini = await card.boundingBox();
     await checkPlacement();
+    // Hover retries can scroll the clipped card sideways while Mini is moving.
+    await expect
+      .poll(() => drawer.evaluate((panel) => panel.getAnimations().length))
+      .toBe(0);
     await drawer
       .getByRole("button", { name: "Toggle drawer" })
       .locator("..")
