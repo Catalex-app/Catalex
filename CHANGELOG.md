@@ -1,23 +1,47 @@
 # Changelog
 
-## [0.5.1-beta.2]
+## [0.5.1]
 
 ### TL;DR
 
-A test build for the new in-app updater.
+Enough big leaps in features for now. From here on, the focus is on polishing details and performance.
 
-- **Update in the app**: when a new version is out, download it from the sidebar or **Settings → About** and restart to install. No more trips to the download page.
-- **Download updates automatically**: an optional setting in **About** that fetches updates in the background, so all you see is **Restart to update**.
-- **What's new**: after an update, a short note links to the release notes for the version you are on.
+- **Antigravity** is much better supported: it shows your usage limits, and it no longer asks you to approve Catalex's own tools again and again.
+- Several fixes ported from [PR #3](https://github.com/Catalex-app/Catalex/pull/3) make synced scrolling smoother and the sidebar buttons more robust.
+- **Math previews** as you type in Markdown.
+- Catalex can now **update itself**. After 0.5.1, you no longer need to download new versions from GitHub Releases.
+
+By the way, GPUI is getting a lot of attention, but after some pilot comparisons I'm staying with Electron for now. Catalex's editor, PDF view and math rendering are built on web technology, which GPUI can't host well, and the heavy work already runs in Rust. Electron still has plenty of headroom, so expect performance improvements in the coming updates.
 
 ### Full Changelog
 
 **Updates**
 
+- From 0.5.0: Install 0.5.1 by hand one last time. After that, updates arrive in the app.
 - In-app updates: The **Update available** button now downloads the update, shows progress and the time left, and turns into **Restart to update**. Restarting saves your work and pauses running agents, like quitting does. A downloaded update also installs the next time you quit.
 - Automatic downloads: **Download updates automatically** in **Settings → About** is off by default.
 - Skipping: Right-click the update button to skip a version or view its release. **Undo skip** in **About** brings a skipped version back.
 - What's new: After an update, a note offers the release notes of the installed version. The version number in **About** opens its release page.
+- Homebrew: The cask now leaves updating to the app.
+
+**Editor and comments**
+
+- Math preview: Editing a formula in Markdown source shows a rendered preview of it.
+- Opening a comment: The editor no longer jumps. The selected text stays where it is, and the editor glides only when the comment box would be hidden, for example under the chat drawer.
+- Comment badges: Clicking a badge glides to its card.
+- Find: Stepping through matches in long documents is faster.
+
+**PDF and layout**
+
+- Reading position: The PDF keeps its place when the sidebar opens or closes and when you drag the divider.
+- Scroll sync: The editor and the PDF stay in step while scrolling.
+- Sidebar: The workspace stays still while the sidebar slides, and the Home and sidebar buttons stay in one place.
+- Chat Find: Finding in a chat that opens from collapsed now lands on the match.
+
+**Agents**
+
+- Antigravity: Works with the current Antigravity CLI and supports `/compact`. It no longer asks for approval of Catalex's MCP tools every time.
+- Usage: Antigravity usage limits appear in the model selector. Usage is remembered between launches and refreshed only when needed, and its groups can be folded.
 
 ## [0.5.0]
 
