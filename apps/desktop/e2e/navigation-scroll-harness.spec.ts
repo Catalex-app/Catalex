@@ -229,6 +229,7 @@ test("a 100,000-line editor stays virtualized during navigation", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.clock.install();
   await page.goto("/?debug=editor-scroll");
   await expect(page.locator(".cm-editor")).toBeVisible();
   await page.evaluate(async () => {
@@ -244,6 +245,8 @@ test("a 100,000-line editor stays virtualized during navigation", async ({
     "Long editor row 000001",
   );
   const editor = page.locator(".cm-scroller");
+  // Drive the glide and sampler on the same clock so slow frames can't skip steps.
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
   const samples = await observeScroll(page, editor);
   await page.evaluate(async () => {
     const path = "/src/renderer/stores/document-store.ts";
@@ -253,6 +256,8 @@ test("a 100,000-line editor stays virtualized during navigation", async ({
       store.files[0].content.indexOf("Long editor row 090000"),
     );
   });
+  await page.clock.runFor(650);
+  await page.clock.resume();
   await samples();
   await expect(page.locator(".cm-content")).toContainText(
     "Long editor row 090000",
