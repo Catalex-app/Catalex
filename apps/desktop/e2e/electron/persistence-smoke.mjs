@@ -459,15 +459,22 @@ try {
     "width",
     "330px",
   );
-  // Idle conversations now reopen as metadata with a fresh composer. Select
-  // the saved review explicitly and load the inactive transcript for this check.
-  await page.evaluate(async ({ firstTab, secondTab }) => {
-    const { useAgentChatStore } = await import(
-      "/src/renderer/stores/agent-chat-store.ts"
-    );
-    useAgentChatStore.getState().setActiveTab(secondTab);
-    await useAgentChatStore.getState().loadHistory(firstTab, 0, 200);
-  }, created);
+  // Read the inactive transcript as soon as it loads. A checkpoint can
+  // evict it from memory before the next Playwright call.
+  const restoredMessageIds = await page.evaluate(
+    async ({ firstTab, secondTab }) => {
+      const { useAgentChatStore } = await import(
+        "/src/renderer/stores/agent-chat-store.ts"
+      );
+      useAgentChatStore.getState().setActiveTab(secondTab);
+      await useAgentChatStore.getState().loadHistory(firstTab, 0, 200);
+      return useAgentChatStore
+        .getState()
+        .tabs.find((tab) => tab.id === firstTab)
+        .messages.map((message) => message.uuid);
+    },
+    created,
+  );
   const restored = await readState(page);
   assert.deepEqual(
     restored.tabs
@@ -478,7 +485,10 @@ try {
     [created.firstTab, created.secondTab],
   );
   assert.equal(restored.tabs[0].draft.input, "First unsent draft α");
-  assert.equal(restored.tabs[0].messages.length, 2);
+  assert.deepEqual(restoredMessageIds, [
+    "persistence-user",
+    "persistence-assistant",
+  ]);
   assert.equal(restored.tabs[1].draft.input, "Second unsent draft 测试");
   assert.equal(
     restored.tabs[1].draft.pinnedContexts[0].selectedText,
