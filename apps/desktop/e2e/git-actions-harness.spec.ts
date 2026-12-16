@@ -292,7 +292,9 @@ test("push recovery can pull into the normal merge conflict workflow", async ({
     .getByRole("button", { name: "Finish merge & push", exact: true })
     .click();
   await finish.getByTestId("git-commit-submit").click();
-  await expect(finish).toHaveCount(0);
+  // The dialog title changes when the merge clears, before the push runs.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("merge completed. Push complete")).toBeVisible();
   commands = await page.evaluate(() => window.__gitSetupCommands ?? []);
   expect(
     commands
