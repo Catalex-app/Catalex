@@ -81,13 +81,21 @@ try {
   await page.locator("#loading-screen").waitFor({ state: "hidden" });
   // Let welcome-screen detection save its installation before leaving the
   // screen; otherwise the restart can legitimately populate this setting.
-  await page.waitForFunction(
-    () =>
-      JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
-        ?.latexInstallation,
-    undefined,
-    { timeout: 30_000 },
-  );
+  // A machine without LaTeX has nothing to save, so there is nothing to wait for.
+  const hasLatex = await page.evaluate(async () => {
+    const response = await window.catalex.invoke("detect_texlive");
+    if ("error" in response) throw response.error;
+    return (response.result.installations?.length ?? 0) > 0;
+  });
+  if (hasLatex)
+    await page.waitForFunction(
+      () =>
+        JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
+          ?.latexInstallation,
+      undefined,
+      { timeout: 30_000 },
+    );
+  else console.log("No LaTeX installation on this machine.");
   await page.screenshot({ path: path.join(artifacts, "startup.png") });
   console.log("Welcome screen ready.");
   console.log(
