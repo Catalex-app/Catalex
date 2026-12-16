@@ -4067,6 +4067,13 @@ test("Guided composer sizes content after drawer and width changes", async ({
     5,
   );
   await input.fill(message);
+  // The Mini grid grows upward as the controls wrap, moving the handle
+  // out from under a stationary pointer before the size buttons appear.
+  await expect
+    .poll(() =>
+      input.locator("..").evaluate((grid) => grid.getAnimations().length),
+    )
+    .toBe(0);
   await change("half");
   await expect(input).toHaveValue(message);
   await expect.poll(sizingError).toBeLessThanOrEqual(1);
