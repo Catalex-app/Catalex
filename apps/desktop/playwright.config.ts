@@ -7,6 +7,7 @@ const pnpm = process.env.CI ? "pnpm" : "npx --yes corepack pnpm";
 
 export default defineConfig({
   testDir: "./e2e",
+  globalSetup: "./e2e/warmup.ts",
   forbidOnly: !!process.env.CI,
   testIgnore: [
     "production-startup.spec.ts",

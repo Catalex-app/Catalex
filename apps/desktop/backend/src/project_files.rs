@@ -400,12 +400,17 @@ mod tests {
     }
 
     fn expect_paths(root: &Path, rx: &Receiver<Value>, expected: &[&str]) {
-        // The OS can split a burst across batches or report a path again in a later batch.
+        // The OS can split a burst across batches, report a path again in a
+        // later batch, or deliver a root-directory creation event ("") on a
+        // freshly created tempdir (macOS 15 FSEvents).
         let deadline = Instant::now() + DEADLINE;
         let mut seen = BTreeSet::new();
         while seen.len() < expected.len() {
             let (paths, _) = next_change(root, rx, deadline);
             for path in paths {
+                if path.is_empty() {
+                    continue;
+                }
                 assert!(expected.contains(&path.as_str()), "unexpected path: {path}");
                 seen.insert(path);
             }
@@ -433,11 +438,23 @@ mod tests {
         for file in ["main.aux", "note.tmp", ".catalex/settings.json"] {
             fs::write(root.path().join(file), "ignored").unwrap();
         }
-        // Check silence before a visible write can leave a second notification pending.
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(1)),
-            Err(RecvTimeoutError::Timeout)
-        );
+        // Check silence for ignored paths before a visible write, allowing only
+        // root-directory creation notifications ("") from freshly created tempdirs.
+        let quiet_until = Instant::now() + Duration::from_secs(1);
+        while let Some(remaining) = quiet_until.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(remaining) {
+                Ok(event) => {
+                    let paths: Vec<String> =
+                        serde_json::from_value(event["payload"]["paths"].clone()).unwrap();
+                    assert!(
+                        paths.iter().all(|path| path.is_empty()),
+                        "ignored writes should not report file paths: {paths:?}"
+                    );
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(error) => panic!("watcher stopped unexpectedly: {error:?}"),
+            }
+        }
         fs::write(root.path().join("main.aux"), "updated").unwrap();
         fs::write(root.path().join("note.md"), "visible").unwrap();
         expect_paths(root.path(), &rx, &["note.md"]);
@@ -471,8 +488,7 @@ mod tests {
         unwatch_project_files(window.clone(), "previous".into()).unwrap();
         let file = root.path().join("paper.tex");
         fs::write(&file, "first").unwrap();
-        let event = rx.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(event["payload"]["paths"], json!(["paper.tex"]));
+        expect_paths(root.path(), &rx, &["paper.tex"]);
 
         fs::write(&file, "pending").unwrap();
         unwatch_project_files(window.clone(), "current".into()).unwrap();
