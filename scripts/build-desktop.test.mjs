@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -31,7 +37,9 @@ if (args[0] === process.env.TEST_FAIL_COMMAND) process.exit(7);
       TEST_FAIL_COMMAND: fail,
     },
   });
-  const entries = readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+  const entries = existsSync(log)
+    ? readFileSync(log, "utf8").trim().split("\n").map(JSON.parse)
+    : [];
   return {
     result,
     commands: entries.map((entry) => entry.args),
@@ -92,6 +100,13 @@ test("package --skip-prepare reuses a fresh build and keeps preflight checks", (
       "never",
     ],
   ]);
+});
+
+test("signed packaging rejects --skip-prepare before running any commands", (t) => {
+  const { result, commands } = runBuild(t, ["signed", "--skip-prepare"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /signed.*--skip-prepare/i);
+  assert.deepEqual(commands, []);
 });
 
 test(

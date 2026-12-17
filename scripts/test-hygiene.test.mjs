@@ -61,8 +61,11 @@ test("the eight packaged journeys and PR pair have direct scripts and use no dev
       new URL(`../apps/desktop/e2e/electron/${file}`, import.meta.url),
       "utf8",
     );
+    // Only the duplicate process probes dev mode. It must exit before loading a renderer.
     assert.doesNotMatch(
-      source,
+      file === "profile-persistence-smoke.mjs"
+        ? source.replace('CATALEX_DEV_URL: "http://127.0.0.1:1"', "")
+        : source,
       /CATALEX_DEV_URL|\/src\/renderer\/|from ["']vite["']/,
     );
     if (file === "launch-and-profile.mjs") {
@@ -116,6 +119,25 @@ test("the sleep ceiling covers all occurrences across specs", (t) => {
   writeFileSync(path.join(dir, "b.spec.ts"), "await page.waitForTimeout(3);");
   assert.deepEqual(checkHygiene(dir, 3), []);
   assert.match(checkHygiene(dir, 2).join(), /3 .*ceiling 2/);
+});
+
+test("nested specs count toward screenshot and sleep checks outside node_modules", (t) => {
+  const dir = fixture(t);
+  const nested = path.join("workspace", "editor");
+  for (const folder of [
+    nested,
+    path.join("workspace", "node_modules", "lib"),
+  ]) {
+    mkdirSync(path.join(dir, folder), { recursive: true });
+    writeFileSync(
+      path.join(dir, folder, "edit.spec.ts"),
+      "await page.screenshot({ path }); await page.waitForTimeout(1);",
+    );
+  }
+  assert.deepEqual(checkHygiene(dir, 0), [
+    `${path.join(nested, "edit.spec.ts")}: use saveEvidence for unasserted screenshots.`,
+    "waitForTimeout calls: 1 (ceiling 0). Wait for an observable condition instead.",
+  ]);
 });
 
 test("browser limits count loops and inherited tags, counting overlaps once", (t) => {

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Ratchet for e2e/*.spec.ts. Lower this when removing sleeps. Never raise it.
+// Ratchet for e2e/**/*.spec.ts. Lower this when removing sleeps. Never raise it.
 const maxTimeouts = 75;
 const maxCoreCases = 40;
 const maxReleaseCases = 120;
@@ -99,15 +99,25 @@ function hasRawScreenshot(source) {
   return false;
 }
 
+function* browserSpecs(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name === "node_modules") continue;
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) yield* browserSpecs(file);
+    else if (entry.isFile() && entry.name.endsWith(".spec.ts")) yield file;
+  }
+}
+
 export function checkHygiene(e2e, ceiling = maxTimeouts) {
   const errors = [];
   checkManifest(path.join(e2e, "electron"), errors);
   let timeouts = 0;
-  for (const file of readdirSync(e2e)) {
-    if (!file.endsWith(".spec.ts")) continue;
-    const source = readFileSync(path.join(e2e, file), "utf8");
+  for (const file of browserSpecs(e2e)) {
+    const source = readFileSync(file, "utf8");
     if (hasRawScreenshot(source)) {
-      errors.push(`${file}: use saveEvidence for unasserted screenshots.`);
+      errors.push(
+        `${path.relative(e2e, file)}: use saveEvidence for unasserted screenshots.`,
+      );
     }
     timeouts += source.match(/\.waitForTimeout\s*\(/g)?.length ?? 0;
   }

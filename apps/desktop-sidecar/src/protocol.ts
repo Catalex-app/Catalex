@@ -39,6 +39,39 @@ interface StartTurnCommand {
   continueSession?: boolean;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateStartTurn(
+  command: Partial<StartTurnCommand>,
+): asserts command is StartTurnCommand {
+  for (const field of [
+    "requestId",
+    "conversationKey",
+    "prompt",
+    "cwd",
+    "sourceRoot",
+    "pluginRoot",
+    "claudeCliPath",
+    "clientVersion",
+    "systemPrompt",
+  ] as const) {
+    if (typeof command[field] !== "string")
+      throw new Error(`Expected start_turn.${field} to be a string`);
+  }
+  const { tools, mcp } = command;
+  if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string"))
+    throw new Error("Expected start_turn.tools to be an array of strings");
+  if (
+    !isRecord(mcp) ||
+    typeof mcp.url !== "string" ||
+    !isRecord(mcp.headers) ||
+    Object.values(mcp.headers).some((value) => typeof value !== "string")
+  )
+    throw new Error("Expected start_turn.mcp to have a URL and string headers");
+}
+
 interface QueryConfiguration {
   mcpUrl: string;
   conversationKey: string;
@@ -465,14 +498,13 @@ export function createProtocol({
   }
 
   async function handleCommand(command: unknown) {
-    if (!command || typeof command !== "object" || Array.isArray(command))
-      throw new Error("Expected a command object");
-    if ("type" in command) {
-      if (command.type === "start_turn")
-        return startTurn(command as StartTurnCommand);
-      if (command.type === "cancel_turn") return cancelTurn();
-      if (command.type === "dispose") return dispose();
+    if (!isRecord(command)) throw new Error("Expected a command object");
+    if (command.type === "start_turn") {
+      validateStartTurn(command);
+      return startTurn(command);
     }
+    if (command.type === "cancel_turn") return cancelTurn();
+    if (command.type === "dispose") return dispose();
     throw new Error("Unknown sidecar command");
   }
 

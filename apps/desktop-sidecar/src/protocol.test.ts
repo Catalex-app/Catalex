@@ -149,6 +149,44 @@ test.each([
   });
 });
 
+test("malformed start_turn commands leave the live query reusable", async () => {
+  const { command, messages, queries } = harness();
+  await command(start);
+  const [query] = queries;
+  await query.input.next();
+  await query.message(init);
+  await query.message(result);
+
+  for (const invalid of [
+    { mcp: undefined },
+    { mcp: null },
+    { mcp: { ...start.mcp, url: 42 } },
+    { mcp: { url: start.mcp.url } },
+    { mcp: { ...start.mcp, headers: [] } },
+    { mcp: { ...start.mcp, headers: { Authorization: false } } },
+    { requestId: 42 },
+    { cwd: undefined },
+    { tools: "Read" },
+    { tools: ["Read", null] },
+  ]) {
+    const before = messages.length;
+    await command({ ...start, ...invalid });
+    expect(messages.slice(before)).toEqual([
+      { type: "protocol_error", message: expect.any(String) },
+    ]);
+  }
+
+  await command({ ...start, requestId: "next", prompt: "Continue" });
+  expect(queries).toHaveLength(1);
+  expect(query.close).not.toHaveBeenCalled();
+  expect((await query.input.next()).value).toMatchObject({
+    session_id: "live",
+    message: { content: "Continue" },
+  });
+  await query.message(result);
+  expect(messages.at(-1)).toMatchObject({ requestId: "next", success: true });
+});
+
 test.each([
   "success",
   "error",

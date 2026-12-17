@@ -43,12 +43,17 @@ await runPackaged("profile", async ({ root, bundle, launch, quit }) => {
   ).toBeVisible();
   // The same profile must exit before opening storage. A different one can
   // run concurrently and may not see the remembered project.
-  await promisify(execFile)(bundle.executablePath, [], {
+  for (const duplicateEnv of [
     env,
-    timeout: 15_000,
-    killSignal: "SIGKILL",
-  });
-  assert.equal(app.windows().length, 1);
+    { ...env, CATALEX_DEV_URL: "http://127.0.0.1:1" },
+  ]) {
+    await promisify(execFile)(bundle.executablePath, [], {
+      env: duplicateEnv,
+      timeout: 15_000,
+      killSignal: "SIGKILL",
+    });
+    assert.equal(app.windows().length, 1);
+  }
   const independent = await launch({
     userData: path.join(root, "independent"),
   });
@@ -73,6 +78,6 @@ await runPackaged("profile", async ({ root, bundle, launch, quit }) => {
     await quit(app);
   }
   console.log(
-    "Profile isolation, duplicate launch, recents and settings survived window close and full quit.",
+    "Profile isolation, installed and dev duplicate launches, recents and settings passed.",
   );
 });

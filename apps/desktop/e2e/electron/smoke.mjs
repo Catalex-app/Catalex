@@ -67,15 +67,26 @@ await runPackaged("launch", async ({ root, launch, quit }) => {
   await expect
     .poll(() => fs.readFile(file, "utf8"))
     .toBe(`% Saved through the editor\n${initial}`);
-  const note = path.join(project, "native-save.txt");
+  const note = path.join(project, "notes.md");
+  const noteContents = "Saved by Electron";
   await invoke(page, "desktop:fs:writeTextFile", {
     path: note,
-    contents: "Saved by Electron",
+    contents: noteContents,
   });
   assert.equal(
     await invoke(page, "desktop:fs:readTextFile", { path: note }),
-    "Saved by Electron",
+    noteContents,
   );
+  const expectNotesActive = async (page) => {
+    await expect(
+      page.locator('[data-editor-file-tab][data-active="true"]'),
+    ).toContainText("notes.md");
+    await expect(page.locator(".cm-content").first()).toContainText(
+      noteContents,
+    );
+  };
+  await page.locator('[data-sidebar-file-id="notes.md"]').click();
+  await expectNotesActive(page);
   const id = await invoke(page, "prepare_project_storage", {
     projectRoot: project,
   });
@@ -199,6 +210,8 @@ await runPackaged("launch", async ({ root, launch, quit }) => {
   const restoredVibrancy = restored.locator("html[data-workspace-vibrancy]");
   await expect(restoredVibrancy).toHaveCount(expectsVibrancy ? 1 : 0);
   await reopen(restored, project);
+  await expectNotesActive(restored);
+  await restored.locator('[data-sidebar-file-id="main.tex"]').click();
   await expect(restored.locator(".cm-content").first()).toContainText(
     "Saved through the editor",
   );
@@ -219,6 +232,6 @@ await runPackaged("launch", async ({ root, launch, quit }) => {
     id,
   );
   console.log(
-    "First launch, isolation, native themes, project creation, editor save and restart passed.",
+    "First launch, isolation, native themes, project creation, editor save and active file restoration passed.",
   );
 });

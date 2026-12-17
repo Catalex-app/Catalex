@@ -5,14 +5,18 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const [mode = "build", flag] = process.argv.slice(2);
 const skipPrepare = flag === "--skip-prepare";
+if (mode === "signed" && skipPrepare) {
+  throw new Error(
+    "Signed packaging requires a fresh build. Remove --skip-prepare.",
+  );
+}
 if (
   process.argv.length > 4 ||
   !["build", "dev", "package", "signed"].includes(mode) ||
-  (flag !== undefined &&
-    (!skipPrepare || !["package", "signed"].includes(mode)))
+  (flag !== undefined && (!skipPrepare || mode !== "package"))
 ) {
   throw new Error(
-    "Usage: build-desktop.mjs [build|dev|package|signed] [--skip-prepare (package/signed only)]",
+    "Usage: build-desktop.mjs [build|dev|package|signed] [--skip-prepare (package only)]",
   );
 }
 const signed = mode === "signed";

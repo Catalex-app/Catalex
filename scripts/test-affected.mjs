@@ -156,7 +156,10 @@ export function affectedChecks(files) {
     );
   const commands = [];
   const releaseWorkflow = changed(".github/workflows/release-tests.yml");
-  if (changed("apps/desktop/backend/**"))
+  const ipcContracts = changed(
+    "apps/desktop/src/shared/ipc-contracts.{ts,fixtures.json}",
+  );
+  if (ipcContracts || changed("apps/desktop/backend/**"))
     commands.push(["pnpm", "build:native", "--test"]);
   if (changed("packages/document-core/**", "scripts/*document-core.mjs")) {
     commands.push([
@@ -170,9 +173,12 @@ export function affectedChecks(files) {
   }
   if (changed("apps/desktop-sidecar/**"))
     commands.push(["pnpm", "--filter", "@catalex/desktop-sidecar", "test"]);
-  if (changed("apps/desktop/src/{main,preload}/**", "apps/desktop/src/*.ts"))
+  if (
+    ipcContracts ||
+    changed("apps/desktop/src/{main,preload}/**", "apps/desktop/src/*.ts")
+  )
     commands.push([...desktop, "test:electron"]);
-  if (changed("apps/desktop/src/renderer/**"))
+  if (ipcContracts || changed("apps/desktop/src/renderer/**"))
     commands.push([...desktop, "test"]);
   if (
     releaseWorkflow ||

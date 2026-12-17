@@ -382,6 +382,36 @@ mod tests {
         (window, rx)
     }
 
+    fn next_change(root: &Path, rx: &Receiver<Value>, deadline: Instant) -> (Vec<String>, bool) {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("watch deadline reached");
+        let event = rx.recv_timeout(remaining).expect("expected a file change");
+        assert_eq!(event["event"], "project-files-changed");
+        let payload = &event["payload"];
+        assert_eq!(payload["projectRoot"], json!(root));
+        assert_eq!(payload["watchId"], "current");
+        let paths: Vec<String> = serde_json::from_value(payload["paths"].clone()).unwrap();
+        assert!(
+            paths.windows(2).all(|pair| pair[0] < pair[1]),
+            "expected sorted, unique paths: {paths:?}"
+        );
+        (paths, payload["rescan"].as_bool().unwrap())
+    }
+
+    fn expect_paths(root: &Path, rx: &Receiver<Value>, expected: &[&str]) {
+        // The OS can split a burst across batches or report a path again in a later batch.
+        let deadline = Instant::now() + DEADLINE;
+        let mut seen = BTreeSet::new();
+        while seen.len() < expected.len() {
+            let (paths, _) = next_change(root, rx, deadline);
+            for path in paths {
+                assert!(expected.contains(&path.as_str()), "unexpected path: {path}");
+                seen.insert(path);
+            }
+        }
+    }
+
     #[test]
     fn watch_batches_writes_and_reports_unique_relative_paths() {
         let root = tempfile::tempdir().unwrap();
@@ -392,12 +422,7 @@ mod tests {
         fs::write(chapter.join("intro.tex"), "first").unwrap();
         fs::write(chapter.join("intro.tex"), "second").unwrap();
 
-        let event = rx.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(event["event"], "project-files-changed");
-        let payload = &event["payload"];
-        assert_eq!(payload["projectRoot"], json!(root.path()));
-        assert_eq!(payload["watchId"], "current");
-        assert_eq!(payload["paths"], json!(["chapters/intro.tex", "comments.json"]));
+        expect_paths(root.path(), &rx, &["chapters/intro.tex", "comments.json"]);
     }
 
     #[test]
@@ -408,31 +433,35 @@ mod tests {
         for file in ["main.aux", "note.tmp", ".catalex/settings.json"] {
             fs::write(root.path().join(file), "ignored").unwrap();
         }
-        // A visible write proves the watcher was running and the batch drained.
-        fs::write(root.path().join("note.md"), "visible").unwrap();
-        let event = rx.recv_timeout(DEADLINE).unwrap();
-        assert_eq!(event["payload"]["paths"], json!(["note.md"]));
-        fs::write(root.path().join("main.aux"), "updated").unwrap();
+        // Check silence before a visible write can leave a second notification pending.
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(1)),
             Err(RecvTimeoutError::Timeout)
         );
+        fs::write(root.path().join("main.aux"), "updated").unwrap();
+        fs::write(root.path().join("note.md"), "visible").unwrap();
+        expect_paths(root.path(), &rx, &["note.md"]);
     }
 
     #[test]
     fn watch_rescans_on_git_head_and_index_changes() {
-        let root = tempfile::tempdir().unwrap();
-        let repo = git2::Repository::init(root.path()).unwrap();
-        let (_window, rx) = watch(root.path());
-        let rescan = || {
-            let event = rx.recv_timeout(DEADLINE).unwrap();
-            assert_eq!(event["payload"]["rescan"], true);
-            assert_eq!(event["payload"]["paths"], json!([]));
-        };
-        repo.set_head("refs/heads/next").unwrap();
-        rescan();
-        repo.index().unwrap().write().unwrap();
-        rescan();
+        // A second HEAD notification must not satisfy the index check.
+        fn expect_rescan(change: impl FnOnce(&git2::Repository)) {
+            let root = tempfile::tempdir().unwrap();
+            let repo = git2::Repository::init(root.path()).unwrap();
+            let (_window, rx) = watch(root.path());
+            change(&repo);
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let (paths, rescan) = next_change(root.path(), &rx, deadline);
+                assert!(paths.iter().all(|path| !Path::new(path).starts_with(".git")));
+                if rescan && paths.is_empty() {
+                    break;
+                }
+            }
+        }
+        expect_rescan(|repo| repo.set_head("refs/heads/next").unwrap());
+        expect_rescan(|repo| repo.index().unwrap().write().unwrap());
     }
 
     #[test]

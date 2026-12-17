@@ -29,6 +29,16 @@ test("native and document-core changes select locked tests once per package", ()
   );
 });
 
+test("each shared IPC contract change selects Rust, Electron and renderer tests", () => {
+  for (const file of ["ipc-contracts.ts", "ipc-contracts.fixtures.json"]) {
+    assert.deepEqual(affectedChecks([`apps/desktop/src/shared/${file}`]), [
+      ["pnpm", "build:native", "--test"],
+      ["pnpm", "-C", "apps/desktop", "test:electron"],
+      ["pnpm", "-C", "apps/desktop", "test"],
+    ]);
+  }
+});
+
 test("renderer and changed specs share one focused browser command", () => {
   const checks = affectedChecks([
     "apps/desktop/src/renderer/components/workspace/sidebar.tsx",
