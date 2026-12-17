@@ -1,3 +1,7 @@
+import type {
+  CheckpointTab as Tab,
+  ChatCheckpoint as Checkpoint,
+} from "../shared/ipc-contracts";
 import {
   collectChatMatches,
   type ChatSearchMessage,
@@ -10,18 +14,6 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 const PAGE_SIZE = 100;
-interface Tab {
-  id: string;
-  messages?: unknown[];
-  history?: { total: number; start: number };
-  checkpointPatch?: { start: number; total: number };
-  [key: string]: unknown;
-}
-interface Checkpoint {
-  version: 1;
-  tabs: Tab[];
-  [key: string]: unknown;
-}
 interface StoredTab {
   tab: Tab;
   chunks: string[];

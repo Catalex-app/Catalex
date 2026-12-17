@@ -1,13 +1,8 @@
 import { invoke } from "@/lib/desktop/core";
 import { readFile, writeFile } from "@/lib/desktop/fs";
 
-export interface PdfFileSource {
-  kind: "file";
-  id: string;
-  url: string;
-  byteLength: number;
-  fingerprint?: string;
-}
+import type { PdfFileSource } from "../../../shared/ipc-contracts";
+export type { PdfFileSource } from "../../../shared/ipc-contracts";
 export type PdfSource = Uint8Array | PdfFileSource;
 
 // Sources can be shared by live/history viewers, the document cache and undo

@@ -1,0 +1,41 @@
+{
+  "save": {
+    "command": "save_file_if_unchanged",
+    "args": {
+      "filePath": "draft/main.tex",
+      "expected": "Hello\n",
+      "content": "Hello π.\n"
+    },
+    "result": { "written": true, "current": "Hello π.\n" }
+  },
+  "rename": {
+    "command": "rename_project_path",
+    "args": {
+      "change": { "oldPath": "draft", "newPath": "paper", "folder": true }
+    },
+    "result": {
+      "pathChanges": [
+        { "oldPath": "draft", "newPath": "paper", "folder": true }
+      ],
+      "commentWarning": null
+    }
+  },
+  "compile": {
+    "command": "compile_latex_snapshot",
+    "args": {
+      "mainFile": "paper/main.tex",
+      "rootFolder": "paper",
+      "compilationId": "build-1",
+      "backend": "latexmk",
+      "engine": null,
+      "diagnostics": { "__channel": 12 },
+      "installation": null
+    },
+    "error": {
+      "code": "compile_failed",
+      "actual_engine": null,
+      "message": "Invalid compilation root folder",
+      "diagnostics": []
+    }
+  }
+}

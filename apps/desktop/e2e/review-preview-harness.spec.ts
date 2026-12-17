@@ -136,7 +136,7 @@ test("Reviewer opens Markdown, LaTeX and CSV as editable source in Artisan", asy
       const testWindow = window as Window & { reviewerCompileCalls: number };
       testWindow.reviewerCompileCalls = 0;
       harness.invoke = (command: string, args: unknown, options: unknown) => {
-        if (command === "compile_latex") {
+        if (command === "compile_latex_snapshot") {
           testWindow.reviewerCompileCalls++;
           throw new Error("Unexpected Reviewer compilation");
         }

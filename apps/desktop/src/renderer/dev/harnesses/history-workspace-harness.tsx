@@ -513,7 +513,7 @@ ${
     }
     if (
       [
-        "compile_latex",
+        "compile_latex_snapshot",
         "history_compile_pdf",
         "plugin:fs|write_file",
         "plugin:fs|write_text_file",

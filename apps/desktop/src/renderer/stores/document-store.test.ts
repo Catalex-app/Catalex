@@ -8,7 +8,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import { rename, writeTextFile } from "@/lib/desktop/fs";
+import { writeTextFile } from "@/lib/desktop/fs";
 import * as fsLib from "@/lib/project-files";
 import { useProjectStore } from "@/stores/project-store";
 import {
@@ -18,6 +18,8 @@ import {
   resolveTexRoot,
   type ProjectFile,
 } from "@/stores/document-store";
+
+const renameProjectPath = vi.fn<(args: unknown) => Promise<void>>();
 
 const historyMock = vi.hoisted(() => ({
   init: vi.fn(async () => {}),
@@ -258,9 +260,14 @@ describe("useDocumentStore", () => {
     historyMock.init.mockReset().mockResolvedValue(undefined);
     historyMock.createSnapshot.mockReset().mockResolvedValue(undefined);
     vi.mocked(writeTextFile).mockClear();
+    renameProjectPath.mockReset().mockResolvedValue(undefined);
     // The guarded backend command replaces the raw write. Keep the existing
     // slow-write/error fixtures at the I/O boundary for ordering tests.
     vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "rename_project_path") {
+        await renameProjectPath(args);
+        return { pathChanges: [args!.change], commentWarning: null };
+      }
       if (command !== "save_file_if_unchanged") return undefined;
       const save = args as {
         projectRoot: string;
@@ -1271,7 +1278,6 @@ describe("useDocumentStore", () => {
       ["main.md", "other", "main.tex", "tex"],
       ["main.tex", "tex", "main.txt", "other"],
     ] as const)("reclassifies %s (%s) when renamed to %s", async (from, oldType, to, type) => {
-      vi.spyOn(fsLib, "renameFileOnDisk").mockResolvedValue();
       useDocumentStore.setState({
         files: [
           makeFile({
@@ -1299,7 +1305,6 @@ describe("useDocumentStore", () => {
     });
 
     it("keeps descendant types and the LaTeX main file when renaming a folder", async () => {
-      vi.spyOn(fsLib, "renameFileOnDisk").mockResolvedValue();
       const tex = "draft/main.tex";
       const markdown = "draft/nested/notes.md";
       useDocumentStore.setState({
@@ -1341,7 +1346,6 @@ describe("useDocumentStore", () => {
     });
 
     it("resets the configured main file to Automatic when it becomes Markdown", async () => {
-      vi.spyOn(fsLib, "renameFileOnDisk").mockResolvedValue();
       const main = "paper/main.tex";
       useDocumentStore.setState({
         files: [
@@ -1378,7 +1382,7 @@ describe("useDocumentStore", () => {
       vi.spyOn(fsLib, "getUniqueTargetName").mockResolvedValue(
         kind === "file" ? moved : "target/draft (1)",
       );
-      vi.spyOn(fsLib, "renameFileOnDisk").mockImplementation(async () => {
+      renameProjectPath.mockImplementation(async () => {
         useDocumentStore.setState((state) => ({
           files: state.files.map((file) =>
             file.id === original
@@ -1440,9 +1444,6 @@ describe("useDocumentStore", () => {
             finishSave = resolve;
           }),
       );
-      const renameOnDisk = vi
-        .spyOn(fsLib, "renameFileOnDisk")
-        .mockResolvedValue();
       vi.spyOn(fsLib, "getUniqueTargetName").mockResolvedValue(
         "target/main.tex",
       );
@@ -1451,14 +1452,18 @@ describe("useDocumentStore", () => {
       await vi.waitFor(() => expect(finishSave).toBeDefined());
       const moving = useDocumentStore.getState().moveFile("main.tex", "target");
       await Promise.resolve();
-      expect(renameOnDisk).not.toHaveBeenCalled();
+      expect(renameProjectPath).not.toHaveBeenCalled();
       finishSave({ written: true, current: null });
       await saving;
       await moving;
-      expect(renameOnDisk).toHaveBeenCalledWith(
-        "/project/main.tex",
-        "/project/target/main.tex",
-      );
+      expect(renameProjectPath).toHaveBeenCalledWith({
+        projectRoot: "/project",
+        change: {
+          oldPath: "main.tex",
+          newPath: "target/main.tex",
+          folder: false,
+        },
+      });
       expect(useDocumentStore.getState().files[0].isDirty).toBe(false);
     });
 
@@ -1466,7 +1471,7 @@ describe("useDocumentStore", () => {
       vi.spyOn(fsLib, "getUniqueTargetName").mockResolvedValue(
         "target/main.tex",
       );
-      vi.spyOn(fsLib, "renameFileOnDisk").mockImplementation(async () => {
+      renameProjectPath.mockImplementation(async () => {
         useDocumentStore.setState({
           projectRoot: "/other",
           files: [makeFile({ content: "other project" })],
@@ -1485,9 +1490,7 @@ describe("useDocumentStore", () => {
       vi.spyOn(fsLib, "getUniqueTargetName").mockResolvedValue(
         "target/main.tex",
       );
-      vi.spyOn(fsLib, "renameFileOnDisk").mockRejectedValue(
-        new Error("permission denied"),
-      );
+      renameProjectPath.mockRejectedValue(new Error("permission denied"));
       const files = useDocumentStore.getState().files;
       await expect(
         useDocumentStore.getState().moveFile("main.tex", "target"),
@@ -1506,9 +1509,7 @@ describe("useDocumentStore", () => {
     const target = "draft/note.tex";
     let started: Promise<void>;
     let release: () => void;
-    let diskOperation: MockInstance<
-      typeof fsLib.renameFileOnDisk | typeof fsLib.deleteFileFromDisk
-    >;
+    let diskOperation: MockInstance;
     const run = () => {
       const store = useDocumentStore.getState();
       switch (operation) {
@@ -1543,16 +1544,20 @@ describe("useDocumentStore", () => {
       const pending = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const method =
-        operation === "delete file"
-          ? "deleteFileFromDisk"
-          : operation === "delete folder"
-            ? "deleteFolderFromDisk"
-            : "renameFileOnDisk";
-      diskOperation = vi.spyOn(fsLib, method).mockImplementation(async () => {
+      const delay = async () => {
         notify();
         await pending;
-      });
+      };
+      diskOperation = operation.startsWith("rename")
+        ? renameProjectPath.mockImplementation(delay)
+        : vi
+            .spyOn(
+              fsLib,
+              operation === "delete file"
+                ? "deleteFileFromDisk"
+                : "deleteFolderFromDisk",
+            )
+            .mockImplementation(delay);
     });
     it("preserves edits, selection, and caches arriving during disk I/O", async () => {
       const pending = run();
@@ -1672,11 +1677,6 @@ describe("useDocumentStore", () => {
   });
 
   describe("renameFolder", () => {
-    beforeEach(() => {
-      vi.mocked(rename).mockClear();
-      vi.mocked(rename).mockResolvedValue(undefined);
-    });
-
     afterEach(() => {
       vi.restoreAllMocks();
     });
@@ -1724,10 +1724,10 @@ describe("useDocumentStore", () => {
         .renameFolder("chapters", "sections");
 
       expect(newFolderPath).toBe("sections");
-      expect(rename).toHaveBeenCalledWith(
-        "/project/chapters",
-        "/project/sections",
-      );
+      expect(invoke).toHaveBeenCalledWith("rename_project_path", {
+        projectRoot: "/project",
+        change: { oldPath: "chapters", newPath: "sections", folder: true },
+      });
       expect(scanProjectFolder).not.toHaveBeenCalled();
 
       const state = useDocumentStore.getState();

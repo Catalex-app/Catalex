@@ -66,7 +66,7 @@ export function AgentPauseHarness() {
     internal.invoke = async (cmd, args = {}) => {
       if (cmd === "inspect_paused_workspace")
         return { changed: false, revision: "unchanged", changes: [] };
-      if (cmd.startsWith("cancel_")) {
+      if (cmd === `cancel_${provider}_execution`) {
         setCalls((current) => [...current, `${cmd} (${String(args.tabId)})`]);
         setTimeout(() => {
           void original("plugin:event|emit", {
@@ -74,7 +74,7 @@ export function AgentPauseHarness() {
             payload: { tab_id: args.tabId, success: false },
           });
         }, 800);
-        return;
+        return null;
       }
       if (/^(execute|resume)_(claude|codex)_code$/.test(cmd)) {
         setCalls((current) => [
@@ -85,10 +85,17 @@ export function AgentPauseHarness() {
         return;
       }
       if (cmd === "save_shared_session")
-        return { shared_session_id: "pause-shared" };
+        return { shared_session_id: "pause-shared", last_modified: 1 };
       if (cmd === "prepare_agent_workspace") return workspace;
       if (cmd === "reconcile_agent_workspace")
         return { session: { ...workspace, status: "cancelled" }, changes: [] };
+      // Stopping a draft with no edits discards only this in-memory session.
+      if (
+        cmd === "discard_agent_workspace" &&
+        args.projectRoot === workspace.projectRoot &&
+        args.sessionId === workspace.sessionId
+      )
+        return null;
       return original(cmd, args);
     };
     useDocumentStore.setState({

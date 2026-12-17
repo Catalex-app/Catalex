@@ -1,3 +1,5 @@
+import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
+import { browserHarness } from "@/lib/desktop/bridge";
 import { useEffect } from "react";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
 import { ChatMessages } from "@/components/agent-chat/chat-messages";
@@ -54,85 +56,34 @@ const HARNESS_MODELS: CodexModelInfo[] = [
   },
 ];
 
-function ensureAgentActivityHarnessTauriMocks() {
-  if (typeof window === "undefined") return;
-  const win = window as Window & {
-    __TAURI_INTERNALS__?: {
-      invoke?: (cmd: string) => Promise<unknown>;
-      transformCallback?: (
-        callback: (...args: unknown[]) => void,
-        once?: boolean,
-      ) => number;
-      unregisterCallback?: (id: number) => void;
-      metadata?: {
-        currentWindow?: { label: string };
-        currentWebview?: { label: string };
-      };
-      plugins?: {
-        path?: { sep?: string; delimiter?: string };
-      };
+ensureDesktopBrowserMocks();
+const harness = browserHarness()!;
+const originalInvoke = harness.invoke;
+harness.invoke = async (cmd, raw, options) => {
+  if (cmd === "check_claude_status") {
+    return {
+      installed: true,
+      authenticated: true,
+      missing_git: false,
+      version: "2.1.0",
+      account_email: "harness@example.com",
     };
-    __TAURI_EVENT_PLUGIN_INTERNALS__?: {
-      unregisterListener: (event: string, eventId: number) => void;
+  }
+  if (cmd === "check_codex_status") {
+    return {
+      installed: true,
+      authenticated: true,
+      binary_path: "/usr/local/bin/codex",
+      version: "0.144.5",
+      account_label: "Harness Account",
     };
-  };
-
-  win.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= {
-    unregisterListener: () => {},
-  };
-
-  let callbackId = 0;
-  let listenerId = 0;
-  const callbacks = new Map<number, (...args: unknown[]) => void>();
-  win.__TAURI_INTERNALS__ = {
-    metadata: {
-      currentWindow: { label: "agent-activity-harness" },
-      currentWebview: { label: "agent-activity-harness" },
-    },
-    transformCallback: (callback, once = false) => {
-      callbackId += 1;
-      const id = callbackId;
-      callbacks.set(id, (...args) => {
-        callback(...args);
-        if (once) callbacks.delete(id);
-      });
-      return id;
-    },
-    unregisterCallback: (id) => callbacks.delete(id),
-    invoke: async (cmd) => {
-      if (cmd === "check_claude_status") {
-        return {
-          installed: true,
-          authenticated: true,
-          missing_git: false,
-          version: "2.1.0",
-          account_email: "harness@example.com",
-        };
-      }
-      if (cmd === "check_codex_status") {
-        return {
-          installed: true,
-          authenticated: true,
-          binary_path: "/usr/local/bin/codex",
-          version: "0.144.5",
-          account_label: "Harness Account",
-        };
-      }
-      if (cmd === "list_codex_models") return HARNESS_MODELS;
-      if (cmd === "slash_commands_list") return [];
-      if (cmd.includes("listen")) {
-        listenerId += 1;
-        return listenerId;
-      }
-      return null;
-    },
-    plugins: { path: { sep: "/", delimiter: ":" } },
-  };
-}
+  }
+  if (cmd === "list_codex_models") return HARNESS_MODELS;
+  if (cmd === "slash_commands_list") return [];
+  return originalInvoke(cmd, raw, options);
+};
 
 export function AgentActivityHarness() {
-  ensureAgentActivityHarnessTauriMocks();
-
   useEffect(() => {
     const userMessage: AgentStreamMessage = {
       type: "user",

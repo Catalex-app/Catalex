@@ -1,3 +1,5 @@
+import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
+import { browserHarness } from "@/lib/desktop/bridge";
 import { useEffect } from "react";
 import { ChatMessages } from "@/components/agent-chat/chat-messages";
 import {
@@ -6,27 +8,18 @@ import {
 } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 
-function ensureChatBranchingHarnessTauriMocks() {
-  if (typeof window === "undefined") return;
-  const win = window as Window & {
-    __TAURI_INTERNALS__?: {
-      invoke?: (cmd: string) => Promise<unknown>;
+ensureDesktopBrowserMocks();
+const harness = browserHarness()!;
+const originalInvoke = harness.invoke;
+harness.invoke = async (cmd, raw, options) => {
+  if (cmd === "save_shared_session") {
+    return {
+      shared_session_id: "chat-branching-harness-fork",
+      last_modified: 1,
     };
-  };
-
-  win.__TAURI_INTERNALS__ = {
-    ...win.__TAURI_INTERNALS__,
-    invoke: async (cmd) => {
-      if (cmd === "save_shared_session") {
-        return {
-          shared_session_id: "chat-branching-harness-fork",
-          last_modified: 1,
-        };
-      }
-      return null;
-    },
-  };
-}
+  }
+  return originalInvoke(cmd, raw, options);
+};
 
 const HARNESS_MESSAGES: AgentStreamMessage[] = [
   {
@@ -66,8 +59,6 @@ const HARNESS_MESSAGES: AgentStreamMessage[] = [
 ];
 
 export function ChatBranchingHarness() {
-  ensureChatBranchingHarnessTauriMocks();
-
   useEffect(() => {
     useDocumentStore.setState({
       projectRoot: "/tmp/chat-branching-harness",

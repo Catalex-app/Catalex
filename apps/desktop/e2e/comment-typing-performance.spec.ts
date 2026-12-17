@@ -88,7 +88,8 @@ for (const visible of [true, false]) {
           ].includes(cmd)
         )
           win.__typingMetrics.commentWrites++;
-        if (cmd === "compile_latex") win.__typingMetrics.compileCalls++;
+        if (cmd === "compile_latex_snapshot")
+          win.__typingMetrics.compileCalls++;
         return original(cmd, ...args);
       };
       document.addEventListener("keydown", () => {

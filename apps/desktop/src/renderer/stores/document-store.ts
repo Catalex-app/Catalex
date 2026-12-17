@@ -1,3 +1,4 @@
+import type { RenameResult, SaveResult } from "../../shared/ipc-contracts";
 import {
   beginProjectOpen,
   updateProjectScreen,
@@ -28,7 +29,6 @@ import {
   copyFileToProject,
   deleteFileFromDisk,
   deleteFolderFromDisk,
-  renameFileOnDisk,
   getUniqueTargetName,
   createDirectory,
   join,
@@ -676,11 +676,7 @@ function persistDocumentFile(file: ProjectFile): Promise<void> {
         file.content!,
         current.diskContent ?? file.diskContent ?? "",
       );
-      const result = await invoke<{
-        written: boolean;
-        current: string | null;
-        commentWarning?: string;
-      }>("save_file_if_unchanged", {
+      const result = await invoke<SaveResult>("save_file_if_unchanged", {
         projectRoot: state.projectRoot,
         filePath: file.relativePath,
         expected: current.diskContent ?? file.diskContent ?? file.content,
@@ -754,7 +750,6 @@ async function moveDocumentPath(
     const newPath = uniqueTarget
       ? await getUniqueTargetName(root, desiredPath)
       : desiredPath;
-    const oldAbsolutePath = await join(root, oldPath);
     const newAbsolutePath = await join(root, newPath);
     assertWorkspace();
     const { withCommentPathMutation } = await import(
@@ -764,17 +759,10 @@ async function moveDocumentPath(
     const change = { oldPath, newPath, folder };
     await withCommentPathMutation(root, async () => {
       assertWorkspace();
-      if (window.catalex)
-        return invoke<{
-          pathChanges: (typeof change)[];
-          commentWarning?: string;
-        }>("rename_project_path", { projectRoot: root, change });
-      await renameFileOnDisk(oldAbsolutePath, newAbsolutePath);
-      await invoke("remap_project_comment_paths", {
+      return invoke<RenameResult>("rename_project_path", {
         projectRoot: root,
-        changes: [change],
+        change,
       });
-      return { pathChanges: [change] };
     });
     // Disk completion does not authorize publication into a later workspace,
     // including a second visit to the same project.
@@ -2064,11 +2052,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     // An instruction file may have appeared since the missing row rendered.
     // Creating against a missing baseline preserves that version rather than
     // truncating it, and returns its text to the ordinary project editor.
-    const result = await invoke<{
-      written: boolean;
-      current: string | null;
-      commentWarning?: string;
-    }>("save_file_if_unchanged", {
+    const result = await invoke<SaveResult>("save_file_if_unchanged", {
       projectRoot: root,
       filePath: fileName,
       expected: null,
@@ -2399,11 +2383,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       content,
       conflict.disk ?? file.diskContent ?? "",
     );
-    const result = await invoke<{
-      written: boolean;
-      current: string | null;
-      commentWarning?: string;
-    }>("save_file_if_unchanged", {
+    const result = await invoke<SaveResult>("save_file_if_unchanged", {
       projectRoot: state.projectRoot,
       filePath: file.relativePath,
       expected: conflict.disk,

@@ -1,3 +1,4 @@
+import { dispatchMockDefault } from "../strict-mock-dispatcher";
 import { useEffect, useRef, useState } from "react";
 import { emit } from "@/lib/desktop/event";
 import { PdfPreview } from "@/components/workspace/preview/pdf-preview";
@@ -80,7 +81,7 @@ export function PdfPreviewHarness() {
     const previousInvoke = win.__TAURI_INTERNALS__?.invoke;
     if (win.__TAURI_INTERNALS__) {
       win.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
-        if (cmd === "compile_latex") {
+        if (cmd === "compile_latex_snapshot") {
           compileRequestCountRef.current += 1;
           compileChoicesRef.current.push({
             backend: args?.backend,
@@ -158,7 +159,9 @@ export function PdfPreviewHarness() {
           }
           return null;
         }
-        return previousInvoke?.(cmd, args, options) ?? null;
+        return previousInvoke
+          ? previousInvoke(cmd, args, options)
+          : dispatchMockDefault(cmd, args);
       };
     }
 

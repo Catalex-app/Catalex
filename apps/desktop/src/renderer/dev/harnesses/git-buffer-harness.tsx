@@ -49,7 +49,10 @@ internals.invoke = async (command, args = {}, options) => {
             content: new TextDecoder().decode(args as Uint8Array),
           }
         : (args as Record<string, unknown>);
-    return window.__gitBufferInvoke(command, payload);
+    // The repository fixture returns undefined for commands it doesn't own.
+    // Keep explicit null replies and let the strict dispatcher handle misses.
+    const reply = await window.__gitBufferInvoke(command, payload);
+    if (reply !== undefined) return reply;
   }
   return fallback(command, args as Record<string, unknown>, options);
 };

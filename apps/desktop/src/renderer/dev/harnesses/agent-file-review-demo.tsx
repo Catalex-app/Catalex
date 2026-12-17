@@ -6,7 +6,11 @@ import { ComposerErrorPreviewContext } from "@/components/agent-chat/composer-er
 import { ChatErrorInputPreview } from "./chat-error-input-preview";
 import compileSource from "../fixtures/compile-review/source/main.tex?raw";
 import compileDraft from "../fixtures/compile-review/draft/main.tex?raw";
-import { compileLatex, formatCompileError } from "@/lib/latex-compiler";
+import {
+  compileLatex,
+  formatCompileError,
+  type SynctexSourceMap,
+} from "@/lib/latex-compiler";
 import { ChatErrorOptions, type ErrorOption } from "./chat-error-options";
 import { useAgentEvents } from "@/hooks/use-agent-events";
 import { emit } from "@/lib/desktop/event";
@@ -28,7 +32,10 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useHistoryStore } from "@/stores/history-store";
-import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
+import {
+  demoSynctexPosition,
+  ensureDesktopBrowserMocks,
+} from "../desktop-browser-mocks";
 
 const acceptanceDemo = new URLSearchParams(location.search).has(
   "acceptanceDemo",
@@ -338,7 +345,7 @@ Publish the current figure and close the experiment.
       );
     return urls.get(path)!;
   };
-  let acceptanceSourceMap: unknown = null;
+  let acceptanceSourceMap: SynctexSourceMap | null = null;
   bridge.invoke = async (command, raw, options) => {
     if (
       new URLSearchParams(location.search).get("error") === "claude-auth" &&
@@ -376,9 +383,18 @@ Publish the current figure and close the experiment.
       args.filePath === "manuscript.md"
     )
       return { repo_found: true, head_content: oldText, ignored: false };
-    if (acceptanceDemo && command === "get_synctex_source_map")
-      return acceptanceSourceMap;
-    if (acceptanceDemo && command === "compile_latex") {
+    // The demo owns a single in-memory chat. Reuse its ID on later saves.
+    if (command === "save_shared_session")
+      return {
+        shared_session_id: args.sharedSessionId ?? session.sessionId,
+        last_modified: args.lastActivityAt ?? 1,
+      };
+    if (acceptanceDemo || compileCase) {
+      if (command === "get_synctex_source_map") return acceptanceSourceMap;
+      if (command === "synctex_view" || command === "synctex_edit")
+        return demoSynctexPosition(command, args, acceptanceSourceMap);
+    }
+    if (acceptanceDemo && command === "compile_latex_snapshot") {
       const source = new TextDecoder().decode(
         disk.get(`${args.projectDir}/main.tex`),
       );
@@ -399,7 +415,7 @@ Publish the current figure and close the experiment.
       return Uint8Array.from(atob(result.pdf), (char) => char.charCodeAt(0))
         .buffer;
     }
-    if (compileCase && command === "compile_latex") {
+    if (compileCase && command === "compile_latex_snapshot") {
       const content = new TextDecoder().decode(
         disk.get(`${candidate}/main.tex`),
       );

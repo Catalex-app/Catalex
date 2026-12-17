@@ -1,3 +1,5 @@
+import { dispatchMockDefault } from "../strict-mock-dispatcher";
+import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
 import { NewProjectDialog } from "@/components/new-project-dialog";
 import { ProjectPicker } from "@/components/project-picker";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
@@ -62,7 +64,8 @@ function ensureNewProjectHarnessMocks() {
       },
     ],
   });
-  const existing = win.__TAURI_INTERNALS__ ?? {};
+  ensureDesktopBrowserMocks();
+  const existing = win.__TAURI_INTERNALS__!;
   const existingInvoke = existing.invoke;
   const openedUrls: string[] = [];
   const harness = {
@@ -126,7 +129,9 @@ function ensureNewProjectHarnessMocks() {
         );
         return { status: "moved" };
       }
-      return (await existingInvoke?.(cmd, args, options)) ?? null;
+      return existingInvoke
+        ? existingInvoke(cmd, args, options)
+        : dispatchMockDefault(cmd, args);
     },
   };
 }

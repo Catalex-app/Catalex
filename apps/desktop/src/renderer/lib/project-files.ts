@@ -6,7 +6,6 @@ import {
   mkdir,
   readFile,
   copyFile,
-  rename,
   stat,
 } from "@/lib/desktop/fs";
 import { join } from "@/lib/desktop/path";
@@ -318,14 +317,6 @@ export async function deleteFolderFromDisk(
 ): Promise<void> {
   log.debug(`Moving folder to Trash: ${absolutePath}`);
   await invoke("desktop:shell:trash", { path: absolutePath });
-}
-
-export async function renameFileOnDisk(
-  oldPath: string,
-  newPath: string,
-): Promise<void> {
-  log.debug(`Renaming: ${oldPath} → ${newPath}`);
-  await rename(oldPath, newPath);
 }
 
 export async function createDirectory(absolutePath: string): Promise<void> {

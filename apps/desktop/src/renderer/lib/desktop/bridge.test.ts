@@ -47,7 +47,7 @@ describe("desktop preload boundary", () => {
       ],
     };
     hostInvoke.mockResolvedValue({ error: failure });
-    await expect(invoke("compile_latex")).rejects.toEqual(failure);
+    await expect(invoke("compile_latex_snapshot")).rejects.toEqual(failure);
   });
 
   it("serializes diagnostics channels and releases their event subscriptions", async () => {
@@ -60,9 +60,9 @@ describe("desktop preload boundary", () => {
       return { result: [37, 80, 68, 70] };
     });
     await expect(
-      invoke("compile_latex", { projectDir: "/project", diagnostics }),
+      invoke("compile_latex_snapshot", { projectDir: "/project", diagnostics }),
     ).resolves.toEqual([37, 80, 68, 70]);
-    expect(hostInvoke).toHaveBeenCalledWith("compile_latex", {
+    expect(hostInvoke).toHaveBeenCalledWith("compile_latex_snapshot", {
       projectDir: "/project",
       diagnostics: { __channel: diagnostics.id },
     });

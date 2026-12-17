@@ -1,8 +1,11 @@
-import { collectChatMatches } from "../../chat-message-search";
+import { dispatchMockDefault } from "./strict-mock-dispatcher";
 import {
-  remapCommentFiles,
-  type CommentPathChange,
-} from "@/components/workspace/editor/comment-paths";
+  type CompileFailure,
+  isProjectPathChange,
+  type RenameResult,
+} from "../../shared/ipc-contracts";
+import { collectChatMatches } from "../../chat-message-search";
+import { remapCommentFiles } from "@/components/workspace/editor/comment-paths";
 import {
   minimapDemoName,
   minimapDemoBaseline,
@@ -17,6 +20,15 @@ import {
   resolveCompileTarget,
   type SynctexSourceMap,
 } from "@/lib/latex-compiler";
+import {
+  applyCommentPatch,
+  applyCommentPatches,
+  commentPatches,
+  type CommentPatch,
+  type InlineCommentsByFile,
+} from "@/components/workspace/editor/inline-comment-storage";
+import { useDocumentStore } from "@/stores/document-store";
+
 const demoSynctexMaps = new Map<string, SynctexSourceMap>();
 function getDemoSourceMap(projectDir: unknown) {
   const state = useDocumentStore.getState();
@@ -26,14 +38,37 @@ function getDemoSourceMap(projectDir: unknown) {
     null
   );
 }
-import {
-  applyCommentPatch,
-  applyCommentPatches,
-  commentPatches,
-  type CommentPatch,
-  type InlineCommentsByFile,
-} from "@/components/workspace/editor/inline-comment-storage";
-import { useDocumentStore } from "@/stores/document-store";
+export function demoSynctexPosition(
+  cmd: "synctex_view" | "synctex_edit",
+  args: Record<string, unknown>,
+  map: SynctexSourceMap | null,
+) {
+  if (!map) return null;
+  if (cmd === "synctex_view") {
+    const line = Number(args.line ?? 1);
+    const boxes = map.boxes.filter((box) => box.sources.length > 0);
+    const distance = (box: (typeof boxes)[number]) =>
+      Math.min(...box.sources.map((source) => Math.abs(source.line - line)));
+    const box = boxes.reduce<(typeof boxes)[number] | undefined>(
+      (best, next) => (!best || distance(next) < distance(best) ? next : best),
+      undefined,
+    );
+    return box ? { page: box.page, x: box.x, y: box.y } : null;
+  }
+  const boxes = map.boxes.filter(
+    (box) => box.page === Number(args.page) && box.sources.length > 0,
+  );
+  const distance = (box: (typeof boxes)[number]) =>
+    Math.abs(box.y - Number(args.y ?? 0));
+  const box = boxes.reduce<(typeof boxes)[number] | undefined>(
+    (best, next) => (!best || distance(next) < distance(best) ? next : best),
+    undefined,
+  );
+  const source = box?.sources[0];
+  return source
+    ? { file: map.inputs[source.tag], line: source.line, column: 1 }
+    : null;
+}
 
 // Browser demos emulate the host API in memory; production persists on disk.
 const chatCheckpoints = new Map<string, any>();
@@ -197,9 +232,11 @@ export function ensureDesktopBrowserMocks() {
   }
 
   const existing = win.__TAURI_INTERNALS__ ?? {};
+  if (existing.invoke) return;
   let callbackId = 1;
   const callbacks = new Map<number, (...args: unknown[]) => void>();
   const eventListeners = new Map<string, Set<number>>();
+  const projectIds = new Map<string, string>();
   const resolvedGitConflicts = new Set<string>();
   let demoGitDirty = true;
   let threeWayGitResolution: Record<string, unknown> | null = null;
@@ -272,6 +309,25 @@ export function ensureDesktopBrowserMocks() {
         return { success: true, message: "Demo changes committed" };
       }
     }
+    if (cmd === "prepare_project_storage") {
+      if (typeof args.projectRoot !== "string")
+        throw new Error("Missing project root.");
+      const id = projectIds.get(args.projectRoot) ?? crypto.randomUUID();
+      projectIds.set(args.projectRoot, id);
+      return id;
+    }
+    // Preserve the cache key even when the demo has no usage reading.
+    if (cmd === "subscription_usage")
+      return {
+        provider: args.provider,
+        binaryPath: args.binaryPath ?? "",
+        usage: null,
+        readAt: null,
+        refreshing: false,
+        stale: false,
+        error: false,
+        revision: 0,
+      };
     if (cmd === "agent_app_instructions")
       return args?.role === "reviewer"
         ? `Demo Reviewer app instructions for ${String(args.provider)}.`
@@ -430,16 +486,49 @@ export function ensureDesktopBrowserMocks() {
       }
       return { newPath, unplaced, cleared };
     }
-    if (cmd === "remap_project_comment_paths") {
-      const key = `catalex-harness-comments:${args.projectRoot}`;
+    if (cmd === "rename_project_path") {
+      const { projectRoot, change } = args;
+      const state = useDocumentStore.getState();
+      if (
+        !isProjectPathChange(change) ||
+        typeof projectRoot !== "string" ||
+        projectRoot !== state.projectRoot
+      )
+        throw new Error("Invalid project rename request.");
+      const { oldPath, newPath, folder } = change;
+      // The service rejects traversal and reserved paths before moving anything.
+      const validPath = (path: string) =>
+        !/[\\:]/.test(path) &&
+        path
+          .split("/")
+          .every((part) => !["", ".", "..", ".git", ".catalex"].includes(part));
+      const parent = newPath.split("/").slice(0, -1).join("/");
+      const hasFile = (path: string) =>
+        state.files.some((file) => file.relativePath === path);
+      if (
+        !(folder ? state.folders.includes(oldPath) : hasFile(oldPath)) ||
+        hasFile(newPath) ||
+        state.folders.includes(newPath) ||
+        !validPath(oldPath) ||
+        !validPath(newPath) ||
+        (parent && !state.folders.includes(parent)) ||
+        (folder && newPath.startsWith(`${oldPath}/`))
+      )
+        throw new Error(
+          "Rename must stay inside the project and use an unused target path",
+        );
+      // The document store publishes the new tree only after this single
+      // operation has committed the corresponding comment paths.
+      const key = `catalex-harness-comments:${projectRoot}`;
       const files = JSON.parse(localStorage.getItem(key) ?? "{}");
       localStorage.setItem(
         key,
-        JSON.stringify(
-          remapCommentFiles(files, args.changes as CommentPathChange[]),
-        ),
+        JSON.stringify(remapCommentFiles(files, [change])),
       );
-      return null;
+      return {
+        pathChanges: [change],
+        commentWarning: null,
+      } satisfies RenameResult;
     }
     if (cmd === "read_project_comments_anchored") {
       const files = JSON.parse(
@@ -608,11 +697,34 @@ export function ensureDesktopBrowserMocks() {
     if (cmd === "plugin:path|resolve_directory" && args.directory === 3) {
       return "/tmp/typora-config";
     }
+    if (cmd === "plugin:path|join")
+      return (args.paths as string[]).join("/").replace(/\/+/g, "/");
     if (cmd === "plugin:fs|exists") {
+      const { projectRoot, files, folders } = useDocumentStore.getState();
       return (
-        !win.__CATALEX_TYPORA_THEME_FOLDER_MISSING__ &&
-        args.path === defaultTyporaThemeDirectory
+        files.some((file) => file.absolutePath === args.path) ||
+        folders.some((folder) => `${projectRoot}/${folder}` === args.path) ||
+        (!win.__CATALEX_TYPORA_THEME_FOLDER_MISSING__ &&
+          args.path === defaultTyporaThemeDirectory)
       );
+    }
+    if (cmd === "plugin:fs|stat") {
+      const { projectRoot, files, folders } = useDocumentStore.getState();
+      const file = files.find((entry) => entry.absolutePath === args.path);
+      const isDirectory =
+        args.path === projectRoot ||
+        folders.some((folder) => `${projectRoot}/${folder}` === args.path);
+      if (!file && !isDirectory)
+        throw new Error("Browser fixture path not found.");
+      return {
+        isDirectory,
+        isFile: !!file,
+        isSymlink: false,
+        size:
+          file?.fileSize ??
+          new TextEncoder().encode(file?.content ?? "").byteLength,
+        mtime: file?.diskModifiedAt ?? null,
+      };
     }
     if (cmd === "plugin:dialog|open") {
       return "/tmp/typora-themes";
@@ -654,8 +766,9 @@ export function ensureDesktopBrowserMocks() {
       const file = useDocumentStore
         .getState()
         .files.find((file) => file.absolutePath === args.path);
-      if (file?.content !== undefined)
-        return Array.from(new TextEncoder().encode(file.content));
+      if (file?.content === undefined)
+        throw new Error("Browser fixture file not found.");
+      return Array.from(new TextEncoder().encode(file.content));
     }
     // Generic demos keep their files in the document store. Repository-backed
     // harnesses override this command to exercise real conditional writes.
@@ -822,41 +935,11 @@ Making some problems
       return { success: true, message: "Conflict reopened" };
     }
     // The browser demo has no native SyncTeX process; use its compiled map.
-    if ((cmd === "synctex_view" || cmd === "synctex_edit") && latexDemo) {
-      const map = getDemoSourceMap(args.projectDir);
-      if (!map) return null;
-      if (cmd === "synctex_view") {
-        const line = Number(args.line ?? 1);
-        const boxes = map.boxes.filter((box) => box.sources.length > 0);
-        const distance = (box: (typeof boxes)[number]) =>
-          Math.min(
-            ...box.sources.map((source) => Math.abs(source.line - line)),
-          );
-        const box = boxes.reduce<(typeof boxes)[number] | undefined>(
-          (best, next) =>
-            !best || distance(next) < distance(best) ? next : best,
-          undefined,
-        );
-        return box ? { page: box.page, x: box.x, y: box.y } : null;
-      }
-      const boxes = map.boxes.filter(
-        (box) => box.page === Number(args.page) && box.sources.length > 0,
-      );
-      const distance = (box: (typeof boxes)[number]) =>
-        Math.abs(box.y - Number(args.y ?? 0));
-      const box = boxes.reduce<(typeof boxes)[number] | undefined>(
-        (best, next) =>
-          !best || distance(next) < distance(best) ? next : best,
-        undefined,
-      );
-      const source = box?.sources[0];
-      return source
-        ? { file: map.inputs[source.tag], line: source.line, column: 1 }
-        : null;
-    }
+    if ((cmd === "synctex_view" || cmd === "synctex_edit") && latexDemo)
+      return demoSynctexPosition(cmd, args, getDemoSourceMap(args.projectDir));
     if (cmd === "get_synctex_source_map" && latexDemo)
       return getDemoSourceMap(args.projectDir);
-    if (cmd === "compile_latex" && latexDemo) {
+    if (cmd === "compile_latex_snapshot" && latexDemo) {
       const file = useDocumentStore
         .getState()
         .files.find((file) => file.relativePath === args.mainFile);
@@ -899,7 +982,7 @@ Making some problems
         .buffer;
     }
     if (
-      cmd === "compile_latex" &&
+      cmd === "compile_latex_snapshot" &&
       new URLSearchParams(window.location.search).has("withPdf")
     ) {
       const activeFile = useDocumentStore
@@ -917,12 +1000,14 @@ Making some problems
       )?.onmessage([]);
       return response.arrayBuffer();
     }
-    if (cmd === "detect_editors" || cmd === "list_shared_sessions") {
-      return [];
-    }
-    if (cmd === "get_claude_setup_status" || cmd === "get_codex_setup_status") {
-      return { status: "ready" };
-    }
+    // Automatic preview requests also run in editor-only demos without TeX.
+    if (cmd === "compile_latex_snapshot")
+      throw {
+        code: "compile_failed",
+        actual_engine: null,
+        message: "LaTeX compilation is unavailable in this browser demo.",
+        diagnostics: [],
+      } satisfies CompileFailure;
     if (cmd === "plugin:event|listen") {
       const event = String(args.event ?? "");
       const handler = Number(args.handler);
@@ -953,9 +1038,7 @@ Making some problems
     if (cmd === "plugin:webview|unlisten" || cmd === "plugin:window|unlisten") {
       return null;
     }
-    if (cmd.startsWith("list_")) return [];
-    if (cmd.startsWith("get_")) return {};
-    return null;
+    return dispatchMockDefault(cmd, args);
   };
 
   win.__TAURI_INTERNALS__ = {
@@ -979,7 +1062,7 @@ Making some problems
       ((id) => {
         callbacks.delete(id);
       }),
-    invoke: async (cmd, args = {}, options) => {
+    invoke: async (cmd, args = {}) => {
       if (
         [
           "desktop:chat:checkpoint-load",
@@ -994,7 +1077,7 @@ Making some problems
         ].includes(cmd)
       )
         return chatCheckpointCommand(cmd, args);
-      return (existing.invoke ?? invokeFallback)(cmd, args, options);
+      return invokeFallback(cmd, args);
     },
     convertFileSrc: existing.convertFileSrc ?? ((filePath) => filePath),
     plugins: {

@@ -10,12 +10,8 @@ import { toast } from "sonner";
 import { useDocumentStore } from "@/stores/document-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 
-interface FileChanges {
-  projectRoot: string;
-  watchId: string;
-  paths: string[];
-  rescan: boolean;
-}
+import type { DesktopEvents } from "../../shared/ipc-contracts";
+type FileChanges = DesktopEvents["project-files-changed"];
 
 export function useProjectFileWatch() {
   const root = useDocumentStore((state) => state.projectRoot);

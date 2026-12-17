@@ -1,3 +1,4 @@
+import { dispatchMockDefault } from "../strict-mock-dispatcher";
 import { Hint } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { useAgentEvents } from "@/hooks/use-agent-events";
@@ -582,7 +583,9 @@ function ensureGitActionsHarnessTauriMocks() {
         win.__gitSetupCommands?.push({ command: cmd, args });
         return null;
       }
-      return existing.invoke ? existing.invoke(cmd, args) : null;
+      return existing.invoke
+        ? existing.invoke(cmd, args)
+        : dispatchMockDefault(cmd, args);
     },
   };
 }

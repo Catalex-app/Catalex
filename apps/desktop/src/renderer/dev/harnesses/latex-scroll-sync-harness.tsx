@@ -1,3 +1,4 @@
+import { dispatchMockDefault } from "../strict-mock-dispatcher";
 import { useScrollSyncChannel } from "@/lib/scroll-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LatexEditor } from "@/components/workspace/editor/latex-editor";
@@ -134,7 +135,9 @@ function LatexScrollSyncHarnessContent({ multiFile }: { multiFile: boolean }) {
             column: 1,
           };
         }
-        return previousInvoke?.(cmd, args, options) ?? null;
+        return previousInvoke
+          ? previousInvoke(cmd, args, options)
+          : dispatchMockDefault(cmd, args);
       };
     }
 

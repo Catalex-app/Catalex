@@ -1,3 +1,4 @@
+import { dispatchMockDefault } from "../strict-mock-dispatcher";
 import listsPdf from "../fixtures/pdf-comments/lists.pdf?url";
 import listsSource from "../fixtures/pdf-comments/lists.tex?raw";
 import { Toaster } from "@/components/ui/sonner";
@@ -226,8 +227,15 @@ export function PdfCommentsHarness() {
             ? null
             : { file: "chapter.tex", line: 81 + index, column: 0 };
         }
-        if (cmd === "compile_latex") return pdf.buffer;
-        return original?.(cmd, args, options) ?? null;
+        if (cmd === "compile_latex_snapshot") {
+          (
+            args?.diagnostics as { onmessage: (value: unknown[]) => void }
+          )?.onmessage([]);
+          return pdf.buffer;
+        }
+        return original
+          ? original(cmd, args, options)
+          : dispatchMockDefault(cmd, args);
       };
       useSettingsStore.setState({
         editorCommentsPanelOpenByProject: {},

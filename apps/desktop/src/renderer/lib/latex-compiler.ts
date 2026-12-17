@@ -1,3 +1,4 @@
+import type { CompileDiagnostic } from "../../shared/ipc-contracts";
 import { getPanelWindowSession } from "./panel-window-runtime";
 import {
   trackPdfSource,
@@ -113,13 +114,7 @@ export function formatCompileError(error: unknown): string {
       : "Compilation failed";
 }
 
-export interface CompileDiagnostic {
-  severity: "warning" | "error";
-  message: string;
-  file?: string | null;
-  line?: number | null;
-  end_line?: number | null;
-}
+export type { CompileDiagnostic } from "../../shared/ipc-contracts";
 
 export function compileErrorDiagnostics(error: unknown): CompileDiagnostic[] {
   if (
@@ -162,7 +157,7 @@ export async function compileLatex(
   try {
     const buffer = await invoke<
       ArrayBuffer | Uint8Array | number[] | PdfFileSource
-    >(window.catalex ? "compile_latex_snapshot" : "compile_latex", {
+    >("compile_latex_snapshot", {
       projectDir,
       mainFile,
       rootFolder,

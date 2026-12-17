@@ -3,23 +3,19 @@ name: Tests
 on:
   push:
     branches: [dev, main]
-    paths-ignore:
-      - "**/*.md"
-      - ".agents/**"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE/**"
   pull_request:
     branches: [dev, main]
-    paths-ignore:
-      - "**/*.md"
-      - ".agents/**"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE/**"
+  workflow_dispatch:
+    inputs:
+      force_native:
+        description: Force native verification (manual runs always include it)
+        type: boolean
+        required: false
+        default: true
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+# Each dev push checks its own before..after range. Branch-wide concurrency
+# can replace even a pending native run with a UI-only push, so let every
+# range finish independently, including while the macOS runner is busy.
 permissions:
   contents: read
 
@@ -28,6 +24,24 @@ env:
   HUSKY: "0"
 
 jobs:
+  changes:
+    name: Classify desktop changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_native: ${{ steps.paths.outputs.run_native }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: paths
+        env:
+          BASE_SHA: ${{ github.event.before || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.after || github.event.pull_request.head.sha }}
+          FORCE_NATIVE: ${{ inputs.force_native }}
+        run: node scripts/ci-paths.mjs
+
   lint:
     name: Lint and script tests
     runs-on: ubuntu-24.04
@@ -73,11 +87,16 @@ jobs:
       - run: pnpm --filter @catalex/desktop-sidecar typecheck
       - run: pnpm --filter @catalex/desktop-sidecar test
 
-  rust:
-    name: Rust tests
-    runs-on: macos-latest
-    timeout-minutes: 30
+  desktop-integration:
+    name: Rust and packaged Electron tests
+    needs: changes
+    if: needs.changes.outputs.run_native == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
     env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: ""
+      CATALEX_TEST_BACKGROUND_WINDOWS: "1"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
       TECTONIC_DEP_BACKEND: pkg-config
       CXXFLAGS: -std=c++17
       CARGO_INCREMENTAL: "0"
@@ -87,9 +106,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add wasm32-unknown-unknown
       - run: node --test scripts/build-desktop.test.mjs scripts/build-native.test.mjs
       - name: Install macOS native dependencies
         run: brew install pkg-config icu4c harfbuzz graphite2 freetype fontconfig
@@ -108,6 +131,8 @@ jobs:
           done
           cargo test --locked --manifest-path apps/desktop/backend/Cargo.toml
       - run: cargo test --locked --manifest-path packages/document-core/Cargo.toml
+      - name: Build and smoke-test the packaged desktop app
+        run: pnpm verify:desktop
 
   browser-core:
     name: Core browser tests (shard ${{ matrix.shard }}/3)

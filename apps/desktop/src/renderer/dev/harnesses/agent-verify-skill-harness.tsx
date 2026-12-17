@@ -1,3 +1,5 @@
+import { ensureDesktopBrowserMocks } from "../desktop-browser-mocks";
+import { browserHarness } from "@/lib/desktop/bridge";
 import { useEffect } from "react";
 import { AgentChatDrawer } from "@/components/agent-chat/agent-chat-drawer";
 import { ChatComposer } from "@/components/agent-chat/chat-composer";
@@ -196,177 +198,141 @@ const REVIEW_SKILL: SlashCommand = {
     "Review documents and leave exact-passage comments without rewriting.",
 };
 
-function ensureHarnessTauriMocks() {
-  const win = window as Window & {
-    __TAURI_INTERNALS__?: {
-      invoke?: (
-        cmd: string,
-        args?: {
-          provider?: string;
-          answer?: string;
-          tabId?: string;
-          messages?: unknown[];
-          pendingQuestion?: unknown;
-          title?: string;
-          lastProvider?: string;
-          projectRoot?: string;
-          mode?: string;
-          prompt?: string;
-        },
-      ) => Promise<unknown>;
-      transformCallback?: (callback: (...args: unknown[]) => void) => number;
-      unregisterCallback?: (id: number) => void;
-      metadata?: {
-        currentWindow?: { label: string };
-        currentWebview?: { label: string };
-      };
-      plugins?: { path?: { sep?: string; delimiter?: string } };
+ensureDesktopBrowserMocks();
+const harness = browserHarness()!;
+const originalInvoke = harness.invoke;
+harness.invoke = async (cmd, raw, options) => {
+  const args = raw as
+    | {
+        provider?: string;
+        answer?: string;
+        tabId?: string;
+        messages?: unknown[];
+        pendingQuestion?: unknown;
+        title?: string;
+        lastProvider?: string;
+        projectRoot?: string;
+        mode?: string;
+        prompt?: string;
+      }
+    | undefined;
+  if (cmd === "answer_agent_question") {
+    document.documentElement.dataset.agentAnswer = args?.answer;
+    useAgentChatStore.getState()._applyActivity(args?.tabId ?? "", {
+      kind: "text_delta",
+      id: "question-continuation",
+      text: "Your answer was received. Continuing the review.",
+    });
+    return null;
+  }
+  if (cmd === "save_shared_session") {
+    document.documentElement.dataset.savedMessages = JSON.stringify(
+      args?.messages,
+    );
+    sessionStorage.setItem("catalex-question-harness", JSON.stringify(args));
+    return { shared_session_id: "harness-chat", last_modified: 1 };
+  }
+  if (cmd === "load_shared_session") {
+    const saved = JSON.parse(
+      sessionStorage.getItem("catalex-question-harness") ?? "{}",
+    );
+    return {
+      shared_session_id: "harness-chat",
+      title: saved.title,
+      last_provider: saved.lastProvider,
+      provider_session_ids: {},
+      messages: saved.messages ?? [],
+      pending_question: saved.pendingQuestion ?? null,
     };
-    __TAURI_EVENT_PLUGIN_INTERNALS__?: {
-      unregisterListener: (event: string, eventId: number) => void;
+  }
+  if (cmd === "plugin:fs|read_text_file") return "";
+  if (cmd === "prepare_agent_workspace")
+    return {
+      sessionId: "harness-draft",
+      projectRoot: args?.projectRoot,
+      tabId: args?.tabId,
+      mode: args?.mode,
+      status: "active",
+      candidateRoot: "/tmp/harness-draft",
     };
-  };
-
-  win.__TAURI_EVENT_PLUGIN_INTERNALS__ ??= { unregisterListener: () => {} };
-  let callbackId = 0;
-  win.__TAURI_INTERNALS__ = {
-    metadata: {
-      currentWindow: { label: "agent-verify-skill-harness" },
-      currentWebview: { label: "agent-verify-skill-harness" },
-    },
-    transformCallback: () => {
-      callbackId += 1;
-      return callbackId;
-    },
-    unregisterCallback: () => {},
-    invoke: async (cmd, args) => {
-      if (cmd === "answer_agent_question") {
-        document.documentElement.dataset.agentAnswer = args?.answer;
-        useAgentChatStore.getState()._applyActivity(args?.tabId ?? "", {
-          kind: "text_delta",
-          id: "question-continuation",
-          text: "Your answer was received. Continuing the review.",
-        });
-        return null;
-      }
-      if (cmd === "save_shared_session") {
-        document.documentElement.dataset.savedMessages = JSON.stringify(
-          args?.messages,
-        );
-        sessionStorage.setItem(
-          "catalex-question-harness",
-          JSON.stringify(args),
-        );
-        return { shared_session_id: "harness-chat" };
-      }
-      if (cmd === "load_shared_session") {
-        const saved = JSON.parse(
-          sessionStorage.getItem("catalex-question-harness") ?? "{}",
-        );
-        return {
-          shared_session_id: "harness-chat",
-          title: saved.title,
-          last_provider: saved.lastProvider,
-          provider_session_ids: {},
-          messages: saved.messages ?? [],
-          pending_question: saved.pendingQuestion ?? null,
-        };
-      }
-      if (cmd === "plugin:fs|read_text_file") return "";
-      if (cmd === "prepare_agent_workspace")
-        return {
-          sessionId: "harness-draft",
-          projectRoot: args?.projectRoot,
-          tabId: args?.tabId,
-          mode: args?.mode,
-          status: "active",
-          candidateRoot: "/tmp/harness-draft",
-        };
-      if (/^(execute|resume)_(claude|codex)_code$/.test(cmd)) {
-        document.documentElement.dataset.resumedPrompt = args?.prompt;
-        const chat = useAgentChatStore.getState();
-        chat._appendMessage(args?.tabId ?? "", {
-          type: "assistant",
-          message: {
-            content: [
-              {
-                type: "text",
-                text: "Continuing from your saved question and answer.",
-              },
-            ],
-          },
-        });
-        chat._setStreaming(args?.tabId ?? "", false);
-        return null;
-      }
-      if (cmd === "slash_commands_list") {
-        return [BUILT_IN_SKILL, REVIEW_SKILL].map((skill) =>
-          args?.provider === "claude"
-            ? {
-                ...skill,
-                full_command: `/catalex:${skill.name}`,
-                namespace: "catalex",
-              }
-            : skill,
-        );
-      }
-      if (cmd === "check_codex_status") {
-        return {
-          installed: true,
-          authenticated: true,
-          binary_path: "/usr/local/bin/codex",
-          version: "0.144.5",
-          account_label: "Harness Account",
-        };
-      }
-      if (cmd === "check_claude_status") {
-        return {
-          installed: true,
-          authenticated: true,
-          binary_path: "/usr/local/bin/claude",
-          version: "harness",
-          account_email: "harness@example.test",
-          missing_git: false,
-        };
-      }
-      if (cmd === "list_claude_models")
-        return [
+  if (/^(execute|resume)_(claude|codex)_code$/.test(cmd)) {
+    document.documentElement.dataset.resumedPrompt = args?.prompt;
+    const chat = useAgentChatStore.getState();
+    chat._appendMessage(args?.tabId ?? "", {
+      type: "assistant",
+      message: {
+        content: [
           {
-            value: "default",
-            displayName: "Demo",
-            description: "Browser harness",
-            supportsEffort: false,
+            type: "text",
+            text: "Continuing from your saved question and answer.",
           },
-        ];
-      if (cmd === "list_codex_models") {
-        const scenario = new URLSearchParams(window.location.search).get(
-          "models",
-        );
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        if (scenario === "empty") return [];
-        if (scenario === "error") {
-          throw new Error(
-            "Codex did not discover Catalex's built-in review-document skill.",
-          );
-        }
-        return [
-          {
-            model: "gpt-6-astra",
-            display_name: "GPT-6 Astra",
-            description: "Available from Codex",
-            supported_reasoning_efforts: [
-              { value: "high", description: "High" },
-            ],
-            default_reasoning_effort: "high",
-            is_default: true,
-          },
-        ];
-      }
-      return null;
-    },
-    plugins: { path: { sep: "/", delimiter: ":" } },
-  };
-}
+        ],
+      },
+    });
+    chat._setStreaming(args?.tabId ?? "", false);
+    return null;
+  }
+  if (cmd === "slash_commands_list") {
+    return [BUILT_IN_SKILL, REVIEW_SKILL].map((skill) =>
+      args?.provider === "claude"
+        ? {
+            ...skill,
+            full_command: `/catalex:${skill.name}`,
+            namespace: "catalex",
+          }
+        : skill,
+    );
+  }
+  if (cmd === "check_codex_status") {
+    return {
+      installed: true,
+      authenticated: true,
+      binary_path: "/usr/local/bin/codex",
+      version: "0.144.5",
+      account_label: "Harness Account",
+    };
+  }
+  if (cmd === "check_claude_status") {
+    return {
+      installed: true,
+      authenticated: true,
+      binary_path: "/usr/local/bin/claude",
+      version: "harness",
+      account_email: "harness@example.test",
+      missing_git: false,
+    };
+  }
+  if (cmd === "list_claude_models")
+    return [
+      {
+        value: "default",
+        displayName: "Demo",
+        description: "Browser harness",
+        supportsEffort: false,
+      },
+    ];
+  if (cmd === "list_codex_models") {
+    const scenario = new URLSearchParams(window.location.search).get("models");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (scenario === "empty") return [];
+    if (scenario === "error") {
+      throw new Error(
+        "Codex did not discover Catalex's built-in review-document skill.",
+      );
+    }
+    return [
+      {
+        model: "gpt-6-astra",
+        display_name: "GPT-6 Astra",
+        description: "Available from Codex",
+        supported_reasoning_efforts: [{ value: "high", description: "High" }],
+        default_reasoning_effort: "high",
+        is_default: true,
+      },
+    ];
+  }
+  return originalInvoke(cmd, raw, options);
+};
 
 function scenarioFromLocation(): ScenarioId {
   const value = new URLSearchParams(window.location.search).get("scenario");
@@ -381,7 +347,6 @@ const STATUS_CLASSES: Record<TraceStatus, string> = {
 };
 
 export function AgentVerifySkillHarness() {
-  ensureHarnessTauriMocks();
   const questionMode = new URLSearchParams(window.location.search).has(
     "question",
   );

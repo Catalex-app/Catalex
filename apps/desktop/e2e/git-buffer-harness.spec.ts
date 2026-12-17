@@ -93,6 +93,8 @@ async function openHarness(page: Page, initialText = "80%") {
           can_push: false,
         };
       }
+      // The fixture exercises branch selection without displaying commit rows.
+      if (command === "git_panel_history") return [];
       if (command === "git_panel_branches") {
         const current = await git("branch", "--show-current");
         return ["draft", "reviewed"].map((name) => ({
@@ -133,7 +135,7 @@ async function openHarness(page: Page, initialText = "80%") {
           "--",
           ...(args.selectedFiles as string[]),
         );
-      } else return [];
+      } else return undefined;
       return { success: true, message: "Git operation completed" };
     },
   );

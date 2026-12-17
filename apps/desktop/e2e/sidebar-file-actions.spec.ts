@@ -55,6 +55,51 @@ async function drag(
   }
 }
 
+test("renaming a file moves its saved comments with the sidebar entry", async ({
+  page,
+}) => {
+  await page.goto("/?debug=sidebar-animation&trash-confirmation");
+  const file = page.locator('[data-sidebar-file-id="main.tex"]');
+  await expect(file).toBeVisible();
+  const key = "catalex-harness-comments:/tmp/harness";
+  const comments = [{ id: "note", text: "Keep this", from: 0, to: 1, line: 1 }];
+  await page.evaluate(
+    async ({ key, comments }) => {
+      const mockPath = "/src/renderer/dev/desktop-browser-mocks.ts";
+      const storePath = "/src/renderer/stores/document-store.ts";
+      (await import(mockPath)).ensureDesktopBrowserMocks();
+      window.__setSidebarPendingReview?.(false);
+      localStorage.setItem(key, JSON.stringify({ "main.tex": comments }));
+      (await import(storePath)).useDocumentStore.setState({
+        projectRoot: "/tmp/harness",
+      });
+    },
+    { key, comments },
+  );
+  await file.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename" });
+  await dialog.getByRole("textbox").fill("paper.tex");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(
+    page.locator('[data-sidebar-file-id="paper.tex"]'),
+  ).toBeVisible();
+  await expect(file).toHaveCount(0);
+  expect(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), key),
+  ).toEqual({
+    "paper.tex": [
+      {
+        ...comments[0],
+        anchorRevision: expect.stringMatching(/^[a-f0-9]{40}$/),
+      },
+    ],
+  });
+  expect(
+    await page.evaluate(() => window.__catalexUnhandledCommands ?? []),
+  ).toEqual([]);
+});
+
 test("expanded nested folder wins drop and confirmed move reveals the actual destination", async ({
   page,
 }) => {

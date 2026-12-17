@@ -91,6 +91,8 @@ async function installProjectMocks(
         openedProjects: [] as string[],
       };
       win.__newProjectFlow = harness;
+      const reviewerProjectId = crypto.randomUUID();
+      const reviewId = crypto.randomUUID();
 
       win.__TAURI_INTERNALS__.invoke = async (command, args, invokeOptions) => {
         const record = (args ?? {}) as Record<string, unknown>;
@@ -150,8 +152,23 @@ async function installProjectMocks(
           harness.openedProjects.push(
             String(record.projectRoot ?? record.projectPath ?? ""),
           );
-          return null;
+          return originalInvoke(command, args, invokeOptions);
         }
+        if (command === "desktop:reviewer:context") {
+          const projectRoot = harness.openedProjects.at(-1);
+          if (!projectRoot) throw new Error("No active review project");
+          return {
+            projectRoot,
+            agentProjectRoot: `/tmp/reviews/${reviewId}/project`,
+            project: {
+              id: reviewerProjectId,
+              role: "reviewer",
+              review: { version: 1, id: reviewId, reviewerProjectId },
+              reviewFiles: { revision: 0, paths: [] },
+            },
+          };
+        }
+        if (command === "desktop:reviewer:leave") return null;
         if (command === "plugin:fs|read_dir") {
           return [
             {

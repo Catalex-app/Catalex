@@ -114,14 +114,14 @@ describe("compileLatex diagnostic transport", () => {
       true,
     ).catch(() => {});
     expect(invoke).toHaveBeenLastCalledWith(
-      "compile_latex",
+      "compile_latex_snapshot",
       expect.objectContaining({ engine: null }),
     );
     await compileLatex("/project", "main.tex", "latexmk", "pdflatex").catch(
       () => {},
     );
     expect(invoke).toHaveBeenLastCalledWith(
-      "compile_latex",
+      "compile_latex_snapshot",
       expect.objectContaining({ engine: "pdflatex" }),
     );
   });
