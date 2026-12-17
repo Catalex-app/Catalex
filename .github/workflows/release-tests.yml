@@ -43,7 +43,7 @@ jobs:
 
   desktop-release:
     name: Packaged Electron journeys (macOS ARM64)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       CATALEX_TEST_BACKGROUND_WINDOWS: "1"

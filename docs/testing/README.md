@@ -42,7 +42,7 @@ Playwright starts Vite on port 4173. See [browser demos](browser-demos.md), [age
 Dispatch [Release Tests](../../.github/workflows/release-tests.yml) on the candidate ref. Tags never start it. A newer dispatch on the same ref cancels the older run. Two jobs run in parallel with an overall target under 20 minutes. Keep local parent checks in place while remote reliability is verified.
 
 - Ubuntu 24.04 has 15 minutes for the combined browser set and a production renderer build. Chromium checks onboarding, settings, diagnostics, offline MathJax rendering and opening a real PDF in the bundled MuPDF worker via Vite preview.
-- One macOS 26 ARM64 runner has 20 minutes to build the desktop app once, check the executable and bundled resources, and run all eight journeys. Each job uploads its own evidence only on failure.
+- One macOS 15 ARM64 runner has 20 minutes to build the desktop app once, check the executable and bundled resources, and run all eight journeys. Each job uploads its own evidence only on failure.
 
 Use `@release` to extend the portable `@core` set with high-risk regression cases. Aim for 90–115 combined cases covering editing, review, comments, PDF sync, Markdown, CSV, agents, Git, history and settings. Hygiene enforces a maximum of 120 discovered cases in the union and counts a case carrying both tags once.
 
