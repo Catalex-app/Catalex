@@ -67,7 +67,9 @@ test("reviews A first, then asks B about its conflicting draft @core", async ({
   await expect(page.getByTestId("review-queue")).toHaveText("");
 });
 
-test("rejecting A allows B to review unchanged source", async ({ page }) => {
+test("rejecting A allows B to review unchanged source @release", async ({
+  page,
+}) => {
   await page.goto("/?debug=agent-concurrency");
   await page.getByRole("button", { name: "Finish Agent A" }).click();
   await page.getByRole("button", { name: "Finish Agent B" }).click();
@@ -205,7 +207,9 @@ for (const provider of ["codex", "claude"]) {
   });
 }
 
-test("Edit pauses for conflicts and apply errors", async ({ page }) => {
+test("Edit pauses for conflicts and apply errors @release", async ({
+  page,
+}) => {
   await page.goto("/?debug=agent-concurrency&mode=edit");
   await page.getByRole("button", { name: "Finish Agent A" }).click();
   await expect(page.getByTestId("source-content")).toHaveText("Accepted A");

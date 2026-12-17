@@ -126,7 +126,7 @@ test("text and direct comment changes share undo/redo without review UI", async 
   await saveEvidence(page, "test-results/comment-direct-undo.png");
 });
 
-test("human comment controls undo edit, resolve and deletion with attribution intact", async ({
+test("human comment controls undo edit, resolve and deletion with attribution intact @release", async ({
   page,
 }) => {
   await page.goto("/?debug=comment-workspace");

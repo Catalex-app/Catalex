@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { saveEvidence } from "./evidence";
 
-test("Artisan comments follow text and share the Reviewer comment store", async ({
+test("Artisan comments follow text and share the Reviewer comment store @release", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1304,7 +1304,7 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
   await expect(page.locator("[data-git-actions-control]")).toHaveCount(0);
 });
 
-test("Git refresh alone reloads the reviewed PDF after checkout and reset", async ({
+test("Git refresh alone reloads the reviewed PDF after checkout and reset @release", async ({
   page,
 }, testInfo) => {
   const source = testInfo.outputPath("review-repo");

@@ -1,43 +1,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { _electron as electron, expect } from "@playwright/test";
-
-const desktopRoot = fileURLToPath(new URL("../..", import.meta.url));
-const profile = await fs.mkdtemp(
-  path.join(os.tmpdir(), "catalex-electron-smoke-"),
-);
-const artifacts = path.resolve(desktopRoot, "../../output/playwright/electron");
-await fs.mkdir(artifacts, { recursive: true });
-const env = { ...process.env, CATALEX_USER_DATA_DIR: profile };
-delete env.ELECTRON_RUN_AS_NODE;
-delete env.CATALEX_DEV_URL;
-const launch = process.env.CATALEX_SMOKE_EXECUTABLE
-  ? { executablePath: process.env.CATALEX_SMOKE_EXECUTABLE, args: [] }
-  : { args: [desktopRoot] };
-const project = path.join(profile, "Smoke project");
-await fs.mkdir(project);
-await fs.writeFile(
-  path.join(project, "main.tex"),
-  "\\documentclass{article}\n\\begin{document}\nElectron migration smoke test.\n\\end{document}\n",
-);
-await fs.writeFile(
-  path.join(project, "notes.md"),
-  "# Electron migration\n\nNative file access works.\n",
-);
-await fs.copyFile(
-  path.join(
-    desktopRoot,
-    "src/renderer/dev/fixtures/pdf-comments/multipage.pdf",
-  ),
-  path.join(project, "reference.pdf"),
-);
-// Exercise the real OS appearance instead of Playwright's default light emulation.
-const launchOptions = { ...launch, env, timeout: 30_000, colorScheme: null };
-let app = await electron.launch(launchOptions);
-app.process().stderr.on("data", (chunk) => process.stderr.write(chunk));
+import {
+  expect,
+  invoke,
+  ready,
+  reopen,
+  returningUser,
+  runPackaged,
+} from "./packaged-harness.mjs";
 
 function readBackgroundToken(page) {
   return page.locator("html").evaluate((html) =>
@@ -49,178 +20,70 @@ function readBackgroundToken(page) {
   );
 }
 
-function readNativeThemeSource() {
-  return app.evaluate(({ nativeTheme }) => nativeTheme.themeSource);
-}
-
-try {
-  const page = await app.firstWindow();
+await runPackaged("launch", async ({ root, launch, quit }) => {
+  const { app, page } = await launch({ firstRun: true });
   const window = await app.browserWindow(page);
-  await window.evaluate((window) => {
-    window.unmaximize();
-    window.setSize(1440, 1000);
-    window.show();
-    window.focus();
+  await window.evaluate((win) => {
+    win.unmaximize();
+    win.setSize(1440, 1000);
   });
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.waitForFunction(
-    () =>
-      !!window.catalex && document.querySelector("#root")?.children.length > 0,
-  );
-  await page.locator("#loading-screen").waitFor({ state: "hidden" });
-  await expect.poll(readNativeThemeSource).toBe("light");
-  // This suite exercises workspace I/O; the setup wizard has its own coverage.
-  await page.evaluate(() =>
-    localStorage.setItem(
-      "catalex-onboarding",
-      JSON.stringify({ state: { completed: true, step: 3 }, version: 0 }),
+  const readNativeThemeSource = () =>
+    app.evaluate(({ nativeTheme }) => nativeTheme.themeSource);
+  await expect(page.getByTestId("onboarding")).toBeVisible();
+  assert.equal(
+    await window.evaluate(
+      (win) => win.webContents.getLastWebPreferences().contextIsolation,
     ),
+    true,
   );
-  await page.reload();
-  await page.locator("#loading-screen").waitFor({ state: "hidden" });
-  // Let welcome-screen detection save its installation before leaving the
-  // screen; otherwise the restart can legitimately populate this setting.
-  // A machine without LaTeX has nothing to save, so there is nothing to wait for.
-  const hasLatex = await page.evaluate(async () => {
-    const response = await window.catalex.invoke("detect_texlive");
-    if ("error" in response) throw response.error;
-    return (response.result.installations?.length ?? 0) > 0;
-  });
-  if (hasLatex)
-    await page.waitForFunction(
-      () =>
-        JSON.parse(localStorage.getItem("catalex-settings") ?? "{}").state
-          ?.latexInstallation,
-      undefined,
-      { timeout: 30_000 },
-    );
-  else console.log("No LaTeX installation on this machine.");
-  await page.screenshot({ path: path.join(artifacts, "startup.png") });
-  console.log("Welcome screen ready.");
-  console.log(
-    "Isolation:",
-    await page.evaluate(() => ({
-      node: typeof window.require,
-      electron: typeof window.process,
-      bridge: !!window.catalex,
-    })),
+  assert.deepEqual(
+    await page.evaluate(() => [typeof window.require, typeof window.process]),
+    ["undefined", "undefined"],
   );
-  const reply = await page.evaluate(() =>
-    window.catalex.invoke("get_system_info"),
-  );
-  assert.ok(reply.result?.app_version);
-  console.log("System bridge passed:", reply.result);
-  await app.evaluate(({ dialog }, projectPath) => {
-    dialog.showOpenDialog = async () => ({
-      canceled: false,
-      filePaths: [projectPath],
-    });
-  }, project);
+  assert.ok((await invoke(page, "get_system_info")).app_version);
+  await expect.poll(readNativeThemeSource).toBe("light");
+  await returningUser(page);
+
+  const name = "Smoke project";
+  const project = path.join(root, name);
+  const file = path.join(project, "main.tex");
   await page.getByTestId("welcome-new-project-trigger").click();
-  await page
-    .getByTestId("new-project-folder-box")
-    .getByRole("button", { name: "Add Folder", exact: true })
+  const dialog = page.getByTestId("new-project-dialog");
+  await dialog
+    .getByRole("button", { name: "Blank Document", exact: true })
     .click();
-  await page
-    .getByRole("dialog", { name: "New Project" })
-    .getByRole("button", { name: "Open Project", exact: true })
+  await dialog.getByLabel("Name", { exact: true }).fill(name);
+  await dialog.getByLabel("Local Path").fill(root);
+  await dialog
+    .getByRole("button", { name: "Create Project", exact: true })
     .click();
-  await page.locator(".cm-content").first().waitFor();
-  await page.screenshot({ path: path.join(artifacts, "workspace.png") });
   const editor = page.locator(".cm-content").first();
-  await editor.click();
-  await page.keyboard.press(
-    process.platform === "darwin" ? "Meta+End" : "Control+End",
-  );
-  await page.keyboard.insertText("\n% Saved through the editor\n");
-  await page.keyboard.press(
-    process.platform === "darwin" ? "Meta+s" : "Control+s",
-  );
+  await expect(editor).toContainText("documentclass");
+  const initial = await fs.readFile(file, "utf8");
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.insertText("% Saved through the editor\n");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect
-    .poll(() => fs.readFile(path.join(project, "main.tex"), "utf8"))
-    .toContain("Saved through the editor");
-  await page.evaluate(() => {
-    window.__smokeFileChanged = false;
-    window.__stopSmokeWatch = window.catalex.listen(
-      "project-files-changed",
-      () => {
-        window.__smokeFileChanged = true;
-      },
-    );
+    .poll(() => fs.readFile(file, "utf8"))
+    .toBe(`% Saved through the editor\n${initial}`);
+  const note = path.join(project, "native-save.txt");
+  await invoke(page, "desktop:fs:writeTextFile", {
+    path: note,
+    contents: "Saved by Electron",
   });
-  await fs.writeFile(
-    path.join(project, "notes.md"),
-    "# Electron migration\n\nExternal edit detected.\n",
+  assert.equal(
+    await invoke(page, "desktop:fs:readTextFile", { path: note }),
+    "Saved by Electron",
   );
-  await page.waitForFunction(() => window.__smokeFileChanged === true);
-  await page.evaluate(() => window.__stopSmokeWatch());
-  console.log("Editor save and native file watcher passed.");
-  const io = await page.evaluate(async (projectPath) => {
-    const invoke = async (command, args) => {
-      const value = await window.catalex.invoke(command, args);
-      if ("error" in value) throw new Error(JSON.stringify(value.error));
-      return value.result;
-    };
-    const filePath = `${projectPath}/native-save.txt`;
-    await invoke("desktop:fs:writeTextFile", {
-      path: filePath,
-      contents: "Saved by Electron",
-    });
-    return invoke("desktop:fs:readTextFile", { path: filePath });
-  }, project);
-  assert.equal(io, "Saved by Electron");
-  await page.getByText("reference.pdf", { exact: true }).first().click();
-  await page.waitForFunction(() =>
-    [...document.querySelectorAll("canvas")].some((canvas) => {
-      if (canvas.width < 100 || canvas.height < 100) return false;
-      const pixels = canvas
-        .getContext("2d")
-        ?.getImageData(0, 0, canvas.width, canvas.height).data;
-      if (!pixels) return false;
-      for (let index = 0; index < pixels.length; index += 4) {
-        if (
-          pixels[index + 3] > 0 &&
-          pixels[index] < 180 &&
-          pixels[index + 1] < 180 &&
-          pixels[index + 2] < 180
-        )
-          return true;
-      }
-      return false;
-    }),
-  );
-  await page.screenshot({ path: path.join(artifacts, "pdf.png") });
-  console.log("Native file save/read and MuPDF canvas passed.");
-  await page.getByText("notes.md", { exact: true }).first().click();
-  const exportButton = page.getByRole("button", {
-    name: "Export Markdown as PDF",
+  const id = await invoke(page, "prepare_project_storage", {
+    projectRoot: project,
   });
-  await exportButton.waitFor();
-  const markdownPdf = path.join(profile, "markdown.pdf");
-  await app.evaluate(({ dialog }, filePath) => {
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-  }, markdownPdf);
-  await exportButton.click();
-  await expect
-    .poll(
-      async () =>
-        (await fs.readFile(markdownPdf).catch(() => Buffer.alloc(0)))
-          .subarray(0, 5)
-          .toString(),
-      { timeout: 30_000 },
-    )
-    .toBe("%PDF-");
-  await fs.copyFile(markdownPdf, path.join(artifacts, "markdown.pdf"));
-  await page.screenshot({ path: path.join(artifacts, "markdown.png") });
-  console.log("Native Markdown PDF export passed.");
-  const settingsReady = app.waitForEvent("window");
-  await page.evaluate(() => window.catalex.invoke("open_settings_window", {}));
-  const settings = await settingsReady;
-  if (settings)
-    await settings.locator("#loading-screen").waitFor({ state: "hidden" });
+  assert.ok(id);
+  const settingsReady = app.waitForEvent("window", { timeout: 15_000 });
+  await invoke(page, "open_settings_window");
+  const settings = await ready(await settingsReady);
   assert.equal(app.windows().length, 2);
-  console.log("Settings window passed.");
 
   const settingsWindow = await app.browserWindow(settings);
   const workspace = page.locator("html");
@@ -291,21 +154,14 @@ try {
   await expect
     .poll(() => window.evaluate((win) => win.getBackgroundColor()))
     .toBe(darkBackground);
-  const resize = await window.evaluate(async (win) => {
-    const backgrounds = [];
-    win.focus();
-    for (const width of [1280, 1120, 960, 800]) {
-      win.setSize(width, 750);
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      backgrounds.push(win.getBackgroundColor());
-    }
-    return { width: win.getSize()[0], backgrounds };
-  });
-  assert.equal(resize.width, 800);
-  assert.deepEqual(resize.backgrounds, Array(4).fill(darkBackground));
-  await page.screenshot({
-    path: path.join(artifacts, "dark-minimum-width.png"),
-  });
+  for (const width of [1280, 1120, 960, 800]) {
+    await window.evaluate((win, width) => win.setSize(width, 750), width);
+    await expect
+      .poll(() =>
+        window.evaluate((win) => [win.getSize()[0], win.getBackgroundColor()]),
+      )
+      .toEqual([width, darkBackground]);
+  }
   await window.evaluate((win) => win.setSize(1440, 1000));
 
   await page.getByRole("button", { name: "Appearance", exact: true }).click();
@@ -331,38 +187,25 @@ try {
         .evaluate((element) => getComputedStyle(element).fontSize),
     )
     .toBe("18px");
-  const storageBefore = await page.evaluate(() => ({
-    settings: localStorage.getItem("catalex-settings"),
-    projects: localStorage.getItem("catalex-projects"),
-    theme: localStorage.getItem("theme"),
-  }));
-  const projectStorageBefore = await page.evaluate(
-    async (projectRoot) =>
-      window.catalex.invoke("prepare_project_storage", { projectRoot }),
-    project,
-  );
-  await app.close();
-  app = await electron.launch(launchOptions);
-  const restored = await app.firstWindow();
-  await restored.locator("#loading-screen").waitFor({ state: "hidden" });
-  assert.equal(new URL(restored.url()).protocol, "catalex:");
-  assert.deepEqual(
-    await restored.evaluate(() => ({
-      settings: localStorage.getItem("catalex-settings"),
-      projects: localStorage.getItem("catalex-projects"),
-      theme: localStorage.getItem("theme"),
-    })),
-    storageBefore,
-    "Production browser state survives a full process restart",
-  );
+  await quit(app);
+  const { app: restarted, page: restored } = await launch();
   await expect(restored.locator("html")).toHaveClass(/dark/);
-  await expect.poll(readNativeThemeSource).toBe("dark");
-  const restoredWindow = await app.browserWindow(restored);
+  await expect
+    .poll(() =>
+      restarted.evaluate(({ nativeTheme }) => nativeTheme.themeSource),
+    )
+    .toBe("dark");
+  const restoredWindow = await restarted.browserWindow(restored);
   const restoredVibrancy = restored.locator("html[data-workspace-vibrancy]");
-  await expect(restored.getByTestId("welcome-layout")).toBeVisible();
   await expect(restoredVibrancy).toHaveCount(expectsVibrancy ? 1 : 0);
-  await restored.getByText("Smoke project", { exact: true }).first().click();
-  await restored.locator(".cm-content").first().waitFor();
+  await reopen(restored, project);
+  await expect(restored.locator(".cm-content").first()).toContainText(
+    "Saved through the editor",
+  );
+  await expect(restored.locator(".cm-content").first()).toHaveCSS(
+    "font-size",
+    "18px",
+  );
   await expect(restored.locator("html")).toHaveAttribute(
     "data-ui-theme",
     "classic",
@@ -371,32 +214,11 @@ try {
   await expect
     .poll(() => restoredWindow.evaluate((win) => win.getBackgroundColor()))
     .toBe(await readBackgroundToken(restored));
-  await expect(restored.locator(".cm-content").first()).toContainText(
-    "External edit detected",
+  assert.equal(
+    await invoke(restored, "prepare_project_storage", { projectRoot: project }),
+    id,
   );
-  assert.deepEqual(
-    await restored.evaluate(
-      async (projectRoot) =>
-        window.catalex.invoke("prepare_project_storage", { projectRoot }),
-      project,
-    ),
-    projectStorageBefore,
-    "Native project identity survives restart",
-  );
-  await restored.screenshot({
-    path: path.join(artifacts, "restored-workspace.png"),
-  });
   console.log(
-    "Production restart restored theme, editor settings, recent project, focused file, and native project identity.",
+    "First launch, isolation, native themes, project creation, editor save and restart passed.",
   );
-  assert.deepEqual(errors, [], "No renderer exceptions");
-} catch (error) {
-  await app
-    .windows()[0]
-    ?.screenshot({ path: path.join(artifacts, "failure.png") })
-    .catch(() => {});
-  throw error;
-} finally {
-  await app.close();
-  await fs.rm(profile, { recursive: true, force: true });
-}
+});

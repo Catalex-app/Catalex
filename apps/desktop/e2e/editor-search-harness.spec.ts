@@ -383,7 +383,7 @@ async function openSearchDocument(page: Page, text: string) {
   return editor;
 }
 
-test("Find refreshes the count and marks on edit and undo", async ({
+test("Find refreshes the count and marks on edit and undo @release", async ({
   page,
 }) => {
   const editor = await openSearchDocument(page, "alpha beta alpha");

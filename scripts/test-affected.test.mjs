@@ -4,6 +4,9 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { affectedChecks } from "./test-affected.mjs";
+import electron from "../apps/desktop/e2e/electron/manifest.json" with {
+  type: "json",
+};
 
 test("native and document-core changes select locked tests once per package", () => {
   assert.deepEqual(
@@ -35,7 +38,12 @@ test("renderer and changed specs share one focused browser command", () => {
     "apps/desktop/e2e/production-startup.spec.ts",
   ]);
   const browsers = checks.filter((args) => args.includes("playwright"));
-  assert.equal(browsers.length, 1);
+  assert.equal(browsers.length, 2);
+  assert.deepEqual(checks.at(-2), ["pnpm", "-C", "apps/desktop", "build"]);
+  assert.deepEqual(browsers[1].slice(-2), [
+    "playwright.production.config.ts",
+    "--project=chromium",
+  ]);
   assert.deepEqual(
     browsers[0].filter((arg) => arg.endsWith(".spec.ts")),
     [
@@ -45,6 +53,66 @@ test("renderer and changed specs share one focused browser command", () => {
       "e2e/sidebar-trash-confirmation.spec.ts",
     ],
   );
+});
+
+test("release checks share one desktop build, including production preview", () => {
+  for (const file of [
+    ...electron.core,
+    "manifest.json",
+    "packaged-harness.mjs",
+  ]) {
+    const checks = affectedChecks([
+      `apps/desktop/e2e/electron/${file}`,
+      "apps/desktop/src/main/index.ts",
+      "apps/desktop/playwright.production.config.ts",
+    ]);
+    assert.deepEqual(
+      checks.filter((args) =>
+        args.some((arg) => arg.startsWith("verify:") || arg === "build"),
+      ),
+      [["pnpm", "verify:release-desktop"]],
+    );
+    assert.ok(checks.at(-1).includes("playwright.production.config.ts"));
+  }
+  const workflow = affectedChecks([".github/workflows/release-tests.yml"]);
+  assert.deepEqual(workflow[1].slice(-3), [
+    "--grep",
+    "@core\\b|@release\\b",
+    "--workers=2",
+  ]);
+  assert.deepEqual(workflow[2], ["pnpm", "verify:release-desktop"]);
+  assert.ok(workflow[3].includes("playwright.production.config.ts"));
+  const combined = affectedChecks([
+    ".github/workflows/release-tests.yml",
+    "apps/desktop/e2e/reviewer-rounds.spec.ts",
+  ]);
+  assert.deepEqual(combined[1], workflow[1]);
+  assert.deepEqual(combined[2].slice(-5), [
+    "e2e/reviewer-rounds.spec.ts",
+    "--grep-invert",
+    "@core\\b|@release\\b",
+    "--pass-with-no-tests",
+    "--workers=2",
+  ]);
+});
+
+test("launch and profile checks stay fast and canary edits run only unit tests", () => {
+  assert.deepEqual(
+    affectedChecks([
+      "apps/desktop/e2e/electron/smoke.mjs",
+      "apps/desktop/e2e/electron/profile-persistence-smoke.mjs",
+    ]),
+    [
+      ["pnpm", "test:hygiene"],
+      ["pnpm", "verify:desktop"],
+    ],
+  );
+  assert.deepEqual(affectedChecks(["scripts/local-canary.mjs"]), [
+    ["node", "--test", "scripts/local-canary.test.mjs"],
+  ]);
+  assert.deepEqual(affectedChecks([".github/workflows/build-desktop.yml"]), [
+    ["pnpm", "verify:desktop"],
+  ]);
 });
 
 test("host changes select Electron, live probes are never launched automatically", () => {
@@ -71,6 +139,10 @@ test("shared browser changes fall back to core and script tests run once", () =>
   ]);
   assert.equal(checks.length, 3);
   assert.deepEqual(checks[2].slice(-3), ["--grep", "@core\\b", "--workers=2"]);
+  const vite = affectedChecks(["apps/desktop/vite.config.ts"]);
+  assert.deepEqual(vite[0], checks[2]);
+  assert.deepEqual(vite[1], ["pnpm", "-C", "apps/desktop", "build"]);
+  assert.ok(vite[2].includes("playwright.production.config.ts"));
 });
 
 test("dry-run honors explicit files instead of the current checkout", () => {
@@ -81,6 +153,12 @@ test("dry-run honors explicit files instead of the current checkout", () => {
     { encoding: "utf8" },
   );
   assert.equal(output.trim(), "pnpm build:native --test");
+  const release = execFileSync(
+    process.execPath,
+    [script, "--files", ".github/workflows/release-tests.yml", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.ok(release.includes("--grep '@core\\b|@release\\b' --workers=2"));
 });
 
 function browserSpecs(files) {

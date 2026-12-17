@@ -2,7 +2,11 @@ import { expect, type Locator, test, type Page } from "@playwright/test";
 import path from "node:path";
 import { saveEvidence } from "./evidence";
 
-import { waitForLayout, waitForMotion } from "./workspace-layout";
+import {
+  openWorkspace,
+  waitForLayout,
+  waitForMotion,
+} from "./workspace-layout";
 
 const modes = [
   { id: "artisan", label: "Artisan" },
@@ -175,7 +179,7 @@ for (const appearance of ["light", "dark"] as const) {
   }
 }
 
-test("theme assignments survive reload and follow changes from another window", async ({
+test("theme assignments survive reload and follow changes from another window @release", async ({
   page,
   context,
 }) => {
@@ -751,15 +755,18 @@ test("Classic keeps file-review navigation compact above a standard review row",
 test("Classic keeps the standard whole-file review header and control heights", async ({
   page,
 }) => {
-  await page.goto("/?debug=git-actions&recovery=binary&workspace=1");
-  await page.getByText("figure.png", { exact: true }).first().click();
+  // Startup recovery can interrupt the conflict split and leave the incoming
+  // pane narrow enough to move its zoom controls into the overflow menu.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWorkspace(page, "/?debug=git-actions&recovery=binary&workspace=1");
+  await waitForLayout(page);
+  await page.locator('[data-sidebar-file-id="figure.png"]').click();
   const headers = page.locator(
     "[data-workspace-review-surface] [data-workspace-panel-header]",
   );
   await expect(headers).toHaveCount(2);
-  await page.evaluate(() => {
-    document.documentElement.dataset.uiTheme = "classic";
-  });
+  await waitForLayout(page);
+  await assignTheme(page, "duet", "classic");
 
   for (const header of await headers.all()) {
     await expect(header).toHaveCSS("height", "48px");

@@ -155,7 +155,7 @@ test("reduced motion applies nested comment filters and expansion immediately", 
   ).toBe(false);
 });
 
-test("file groups preview conflicts, relink, and stay open with updated results", async ({
+test("file groups preview conflicts, relink, and stay open with updated results @release", async ({
   page,
 }) => {
   const dialog = await openManager(page);
@@ -241,7 +241,7 @@ test("file groups preview conflicts, relink, and stay open with updated results"
   ).toHaveAttribute("aria-selected", "true");
 });
 
-test("relink rechecks a target occupied after successful preview", async ({
+test("relink rechecks a target occupied after successful preview @release", async ({
   page,
 }) => {
   const dialog = await openManager(page);

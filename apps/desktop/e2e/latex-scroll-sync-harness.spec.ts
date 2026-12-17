@@ -94,7 +94,7 @@ test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core
   await expect(page.getByTestId("latex-character-count")).toContainText("4/");
 });
 
-test("makes the PDF follow the editor after recompilation without reverse feedback", async ({
+test("makes the PDF follow the editor after recompilation without reverse feedback @release", async ({
   page,
 }) => {
   await page.clock.install();
@@ -147,7 +147,7 @@ test("makes the PDF follow the editor after recompilation without reverse feedba
   );
 });
 
-test("keeps the PDF-led reading position after recompilation without moving the cursor", async ({
+test("keeps the PDF-led reading position after recompilation without moving the cursor @release", async ({
   page,
 }) => {
   await page.clock.install();

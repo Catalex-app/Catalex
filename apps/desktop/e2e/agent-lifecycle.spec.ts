@@ -67,7 +67,7 @@ for (const provider of ["claude", "codex"] as const) {
     ).toBeVisible();
   });
 
-  test(`closing running ${provider} work restores a paused chat and explicit Continue`, async ({
+  test(`closing running ${provider} work restores a paused chat and explicit Continue @release`, async ({
     page,
   }) => {
     await page.goto(url);

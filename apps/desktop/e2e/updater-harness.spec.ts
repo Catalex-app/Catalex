@@ -694,11 +694,11 @@ test("only clicked downloads toast once, even across repeated snapshots and relo
   await expect(toast).toHaveCount(0);
 });
 for (const width of [720, 1280]) {
-  test(`About downloads, retries and offers restart at ${width}px`, async ({
+  test(`About downloads, retries and offers restart at ${width}px @release`, async ({
     page,
   }) => {
     const capture = (stage: string) =>
-      page.screenshot({
+      saveEvidence(page, {
         path: `../../output/automatic-about-${width}-${stage}.png`,
         animations: "disabled",
       });

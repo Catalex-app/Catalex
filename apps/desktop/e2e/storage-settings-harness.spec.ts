@@ -212,7 +212,7 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
-test("unavailable projects can be removed after explicit confirmation, with failures visible", async ({
+test("unavailable projects can be removed after explicit confirmation, with failures visible @release", async ({
   page,
 }) => {
   await page.goto("/?debug=storage-settings&section=storage&clearFailure");
@@ -276,7 +276,7 @@ test("Storage supports empty inventory, errors, search, and project budget chang
   await expect(page.getByText("No matching projects.")).toBeVisible();
 });
 
-test("browser cache cleanup preserves local data and project history", async ({
+test("browser cache cleanup preserves local data and project history @release", async ({
   page,
 }) => {
   await page.goto("/?debug=storage-settings&section=storage");

@@ -3,6 +3,9 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import electron from "../apps/desktop/e2e/electron/manifest.json" with {
+  type: "json",
+};
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const desktop = ["pnpm", "-C", "apps/desktop"];
@@ -152,6 +155,7 @@ export function affectedChecks(files) {
       paths.some((file) => path.posix.matchesGlob(file, pattern)),
     );
   const commands = [];
+  const releaseWorkflow = changed(".github/workflows/release-tests.yml");
   if (changed("apps/desktop/backend/**"))
     commands.push(["pnpm", "build:native", "--test"]);
   if (changed("packages/document-core/**", "scripts/*document-core.mjs")) {
@@ -170,7 +174,10 @@ export function affectedChecks(files) {
     commands.push([...desktop, "test:electron"]);
   if (changed("apps/desktop/src/renderer/**"))
     commands.push([...desktop, "test"]);
-  if (changed("apps/desktop/e2e/**", "scripts/test-hygiene.mjs"))
+  if (
+    releaseWorkflow ||
+    changed("apps/desktop/e2e/**", "scripts/test-hygiene.mjs")
+  )
     commands.push(["pnpm", "test:hygiene"]);
 
   const scriptTests = new Set();
@@ -222,28 +229,74 @@ export function affectedChecks(files) {
     "-c",
     "playwright.config.ts",
   ];
+  const releaseGrep = "@core\\b|@release\\b";
+  if (releaseWorkflow) {
+    commands.push([...browser, "--grep", releaseGrep, "--workers=2"]);
+  }
   if (specs.size) {
-    commands.push([...browser, ...[...specs].sort(), "--workers=2"]);
+    // A workflow edit already covered tagged cases, including whole specs.
+    const remaining = releaseWorkflow
+      ? ["--grep-invert", releaseGrep, "--pass-with-no-tests"]
+      : [];
+    commands.push([
+      ...browser,
+      ...[...specs].sort(),
+      ...remaining,
+      "--workers=2",
+    ]);
   } else if (
+    !releaseWorkflow &&
     changed(
       "apps/desktop/{src/renderer,dev,e2e/fixtures}/**",
-      "apps/desktop/{playwright.config,e2e/evidence}.ts",
+      "apps/desktop/{playwright.config,vite.config,e2e/evidence}.ts",
     )
   ) {
     commands.push([...browser, "--grep", "@core\\b", "--workers=2"]);
   }
 
-  // Only run the packaged pair unattended. Specialist and live scripts have local prerequisites.
-  if (
+  // Reuse the renderer built by either packaged command for production checks.
+  // Specialist scripts and the local canary never run unattended.
+  const release =
+    releaseWorkflow ||
+    changed(
+      "apps/desktop/e2e/electron/{manifest.json,packaged-harness.mjs}",
+      "scripts/verify-desktop.mjs",
+      ...electron.core.map((file) => `apps/desktop/e2e/electron/${file}`),
+    );
+  const packaged =
+    release ||
     changed(
       "apps/desktop/src/{main/index.ts,preload/**}",
       "apps/desktop/electron-builder*.cjs",
       "apps/desktop/scripts/build-electron.mjs",
       "apps/desktop/e2e/electron/{smoke,profile-persistence-smoke}.mjs",
-      "scripts/{build-desktop,verify-desktop}.mjs",
+      ".github/workflows/build-desktop.yml",
+      "scripts/build-desktop.mjs",
+    );
+  if (packaged) {
+    commands.push([
+      "pnpm",
+      release ? "verify:release-desktop" : "verify:desktop",
+    ]);
+  }
+  if (
+    releaseWorkflow ||
+    changed(
+      "apps/desktop/e2e/production-startup.spec.ts",
+      "apps/desktop/playwright.production.config.ts",
+      "apps/desktop/vite.config.ts",
     )
   ) {
-    commands.push(["pnpm", "verify:desktop"]);
+    if (!packaged) commands.push([...desktop, "build"]);
+    commands.push([
+      ...desktop,
+      "exec",
+      "playwright",
+      "test",
+      "-c",
+      "playwright.production.config.ts",
+      "--project=chromium",
+    ]);
   }
   return commands;
 }
@@ -270,7 +323,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const checks = affectedChecks(values.files ? positionals : changedFiles());
   if (!checks.length) console.log("No affected checks.");
   for (const [command, ...args] of checks) {
-    console.log([command, ...args].join(" "));
+    // Preserve the regexp boundaries and alternation when a preview is pasted into a shell.
+    console.log(
+      [command, ...args]
+        .map((arg) => (arg.includes("\\") ? `'${arg}'` : arg))
+        .join(" "),
+    );
     if (values["dry-run"]) continue;
     const pnpm = command === "pnpm" && process.env.npm_execpath;
     execFileSync(

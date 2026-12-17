@@ -607,7 +607,7 @@ test("queue folding is remembered independently per mode and shared across chats
   await expect(newHeader).toHaveAttribute("aria-expanded", "true");
 });
 
-test("Antigravity shows context and dispatches a queued prompt after completion", async ({
+test("Antigravity shows context and dispatches a queued prompt after completion @release", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1500, height: 1000 });
@@ -646,7 +646,7 @@ test("Antigravity shows context and dispatches a queued prompt after completion"
   await expect(queue).toHaveCount(0);
 });
 
-test("Antigravity keeps duplicate permission names and submits the selected position", async ({
+test("Antigravity keeps duplicate permission names and submits the selected position @release", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-file-review&textReview&queueDemo=antigravity");

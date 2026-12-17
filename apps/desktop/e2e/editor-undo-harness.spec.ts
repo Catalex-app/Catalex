@@ -59,7 +59,7 @@ test("each file keeps its own typing undo and redo when switching @core", async 
   await expect(editor).toContainText("FIRST EDIT");
 });
 
-test("review decisions share undo with typing and survive a file switch", async ({
+test("review decisions share undo with typing and survive a file switch @release", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-diff&deferDiff=1");

@@ -139,7 +139,7 @@ test("pending comment controls stay local, preserve typing, and recover after fa
   await expect(other).toBeVisible();
 });
 
-test("deleting and resolving immediately after typing survive autosave", async ({
+test("deleting and resolving immediately after typing survive autosave @release", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-comments");

@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -11,7 +12,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { saveEvidence } from "../apps/desktop/e2e/evidence.ts";
-import { checkCoreLimit, checkHygiene } from "./test-hygiene.mjs";
+import manifest from "../apps/desktop/e2e/electron/manifest.json" with {
+  type: "json",
+};
+import desktop from "../apps/desktop/package.json" with { type: "json" };
+import { checkBrowserLimits, checkHygiene } from "./test-hygiene.mjs";
 
 function fixture(t, overrides = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "catalex-hygiene-"));
@@ -40,6 +45,32 @@ test("manifest reports orphans, stale files and duplicates across groups", (t) =
     "Missing Electron file: missing.mjs",
     "Unregistered Electron file: orphan.mjs",
   ]);
+});
+
+test("the eight packaged journeys and PR pair have direct scripts and use no dev renderer", () => {
+  assert.equal(manifest.core.length, 8);
+  assert.ok(manifest.core.includes("launch-and-profile.mjs"));
+  assert.ok(manifest.support.includes("packaged-harness.mjs"));
+  const pair = ["smoke.mjs", "profile-persistence-smoke.mjs"];
+  for (const file of [...manifest.core, ...pair]) {
+    assert.ok(
+      Object.values(desktop.scripts).includes(`node e2e/electron/${file}`),
+      file,
+    );
+    const source = readFileSync(
+      new URL(`../apps/desktop/e2e/electron/${file}`, import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      source,
+      /CATALEX_DEV_URL|\/src\/renderer\/|from ["']vite["']/,
+    );
+    if (file === "launch-and-profile.mjs") {
+      for (const check of pair) assert.ok(source.includes(check));
+    } else {
+      assert.match(source, /packaged-harness\.mjs/);
+    }
+  }
 });
 
 test("standalone path captures must use saveEvidence, buffer checks may use screenshot", (t) => {
@@ -87,7 +118,7 @@ test("the sleep ceiling covers all occurrences across specs", (t) => {
   assert.match(checkHygiene(dir, 2).join(), /3 .*ceiling 2/);
 });
 
-test("core counts discovered cases, including loops, suite tags and individual tags", (t) => {
+test("browser limits count loops and inherited tags, counting overlaps once", (t) => {
   const dir = fixture(t);
   const require = createRequire(
     new URL("../apps/desktop/package.json", import.meta.url),
@@ -100,13 +131,23 @@ test("core counts discovered cases, including loops, suite tags and individual t
     test.describe("editor @core", () => {
       for (let i = 0; i < 39; i++) test("edit " + i, () => {});
     });
-    test("one explicit tag", { tag: "@core" }, () => {});
-    test("unrelated @coreography", () => {});
+    test("both tags", { tag: ["@core", "@release"] }, () => {});
+    test.describe("regression", { tag: "@release" }, () => {
+      for (let i = 0; i < 80; i++) test("release " + i, () => {});
+    });
+    test("unrelated @coreography @releases", () => {});
   `;
   writeFileSync(spec, cases);
-  assert.deepEqual(checkCoreLimit(dir), []);
+  assert.deepEqual(checkBrowserLimits(dir), []);
   writeFileSync(spec, `${cases} test("one too many @core", () => {});`);
-  assert.match(checkCoreLimit(dir).join(), /@core cases: 41 .*ceiling 40/);
+  const errors = checkBrowserLimits(dir);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /@core cases: 41 .*ceiling 40/);
+  assert.match(errors[1], /@core\|@release cases: 121 .*ceiling 120/);
+  writeFileSync(spec, `${cases} test("extra @release", () => {});`);
+  const releaseOnly = checkBrowserLimits(dir);
+  assert.equal(releaseOnly.length, 1);
+  assert.match(releaseOnly[0], /@core\|@release cases: 121 .*ceiling 120/);
 });
 
 test("evidence capture is opt-in and forwards options after creating directories", async (t) => {

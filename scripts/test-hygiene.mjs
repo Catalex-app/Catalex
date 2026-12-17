@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 // Ratchet for e2e/*.spec.ts. Lower this when removing sleeps. Never raise it.
 const maxTimeouts = 75;
 const maxCoreCases = 40;
+const maxReleaseCases = 120;
 const groups = ["core", "specialist", "localCanary", "support"];
 
 // Use CI's discovery and grep so loops, describe tags and per-case tags count
 // exactly as they do on the runner. --list launches neither Vite nor Chromium.
-export function checkCoreLimit(desktop) {
+function countDiscovered(desktop, grep) {
   const require = createRequire(
     new URL("../apps/desktop/package.json", import.meta.url),
   );
@@ -26,7 +27,7 @@ export function checkCoreLimit(desktop) {
         "playwright.config.ts",
         "--list",
         "--grep",
-        "@core\\b",
+        grep,
         "--reporter=json",
       ],
       { cwd: desktop, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
@@ -38,12 +39,23 @@ export function checkCoreLimit(desktop) {
     for (const child of suite.suites ?? []) total += count(child);
     return total;
   }
-  const cases = count(report);
-  return cases > maxCoreCases
-    ? [
-        `@core cases: ${cases} (ceiling ${maxCoreCases}). Replace a journey before adding one.`,
-      ]
-    : [];
+  return count(report);
+}
+
+export function checkBrowserLimits(desktop) {
+  const errors = [];
+  for (const [label, grep, ceiling] of [
+    ["@core", "@core\\b", maxCoreCases],
+    ["@core|@release", "@core\\b|@release\\b", maxReleaseCases],
+  ]) {
+    const cases = countDiscovered(desktop, grep);
+    if (cases > ceiling) {
+      errors.push(
+        `${label} cases: ${cases} (ceiling ${ceiling}). Replace a journey before adding one.`,
+      );
+    }
+  }
+  return errors;
 }
 
 function checkManifest(directory, errors) {
@@ -111,7 +123,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const desktop = fileURLToPath(new URL("../apps/desktop/", import.meta.url));
   const errors = [
     ...checkHygiene(path.join(desktop, "e2e")),
-    ...checkCoreLimit(desktop),
+    ...checkBrowserLimits(desktop),
   ];
   if (errors.length) {
     console.error(errors.join("\n"));

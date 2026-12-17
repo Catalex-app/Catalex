@@ -16,9 +16,15 @@
     "electron:pack": "electron-builder --dir --config electron-builder.cjs",
     "test:electron": "vitest run -c vitest.electron.config.ts",
     "test:electron-smoke": "node e2e/electron/smoke.mjs",
-    "test:electron-persistence": "node e2e/electron/persistence-smoke.mjs",
     "test:electron-profile": "node e2e/electron/profile-persistence-smoke.mjs",
-    "test:electron-windows": "node e2e/electron/multi-window-smoke.mjs"
+    "test:electron-launch": "node e2e/electron/launch-and-profile.mjs",
+    "test:electron-persistence": "node e2e/electron/external-recovery.mjs",
+    "test:electron-comments": "node e2e/electron/comment-rename.mjs",
+    "test:electron-draft": "node e2e/electron/draft-review.mjs",
+    "test:electron-reviewer": "node e2e/electron/reviewer-stage.mjs",
+    "test:electron-windows": "node e2e/electron/window-sync.mjs",
+    "test:electron-pdf": "node e2e/electron/pdf-export.mjs",
+    "test:electron-service": "node e2e/electron/service-failure.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.10.1",

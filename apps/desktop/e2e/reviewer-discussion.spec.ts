@@ -203,7 +203,7 @@ test("a missing PDF reference opens its page and shows a toast", async ({
   await expect(pdf.locator("[data-pdf-reference-highlight]")).toHaveCount(0);
 });
 
-test("Free Discussion keeps live paper selections through chat focus and sends them", async ({
+test("Free Discussion keeps live paper selections through chat focus and sends them @release", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -496,7 +496,7 @@ test("Reviewer paper toolbar sends from the pop-out but auto-attaches from Duet"
   await expectAnnotationsOnly();
 });
 
-test("Free Discussion works before Summary", async ({ page }) => {
+test("Free Discussion works before Summary @release", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await page.goto("/?debug=reviewer-workspace");
@@ -1011,7 +1011,7 @@ test("Guided nano sends only the full draft and preserves selections for chat", 
   ).toHaveAttribute("data-selection-pinned", "false");
 });
 
-test("Guided stage selection uses shared badges and sends the unsaved range", async ({
+test("Guided stage selection uses shared badges and sends the unsaved range @release", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1505,7 +1505,7 @@ async function verifyInlineReferences(page: Page, reply: Locator) {
   await expect(highlight).toHaveCount(0);
 }
 
-test("Guided reply references open temporary PDF highlights", async ({
+test("Guided reply references open temporary PDF highlights @release", async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -1535,7 +1535,7 @@ test("Guided reply references open temporary PDF highlights", async ({
   await verifyInlineReferences(page, reply);
 });
 
-test("Guided stage chats keep separate history and drafts", async ({
+test("Guided stage chats keep separate history and drafts @release", async ({
   page,
 }) => {
   test.setTimeout(60_000);

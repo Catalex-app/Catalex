@@ -165,7 +165,7 @@ test("git command disclosure stays synchronized across action dialogs", async ({
   ).toHaveAttribute("aria-expanded", "false");
 });
 
-test("a rejected push opens concise recovery actions with predicted conflicts", async ({
+test("a rejected push opens concise recovery actions with predicted conflicts @release", async ({
   page,
 }) => {
   await page.goto("/?debug=git-actions&push=rejected", {
@@ -320,7 +320,9 @@ test("push recovery can pull into the normal merge conflict workflow", async ({
   ]);
 });
 
-test("clean push recovery pulls, merges, and pushes once", async ({ page }) => {
+test("clean push recovery pulls, merges, and pushes once @release", async ({
+  page,
+}) => {
   await page.goto("/?debug=git-actions&push=rejected&pull=clean");
   await page.getByRole("button", { name: "Push", exact: true }).click();
   const dialog = page.getByTestId("push-recovery-dialog");
@@ -383,7 +385,7 @@ test("an unavailable conflict preview offers only pull and merge", async ({
   ).toHaveLength(1);
 });
 
-test("a clean preview never pushes if the actual pull discovers conflicts", async ({
+test("a clean preview never pushes if the actual pull discovers conflicts @release", async ({
   page,
 }) => {
   await page.goto("/?debug=git-actions&push=rejected&preview=clean");
@@ -782,7 +784,7 @@ test("rebase recommends a red force push only when normal push will fail", async
   ]);
 });
 
-test("a conflicted rebase surfaces Abort then Continue rebase", async ({
+test("a conflicted rebase surfaces Abort then Continue rebase @release", async ({
   page,
 }) => {
   await page.goto("/?debug=git-actions&rebase=conflict", {

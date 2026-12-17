@@ -41,7 +41,7 @@ test("Full Review omits empty Other Comments and includes the draft when written
   await expect(review).toContainText(comment);
 });
 
-test("Trace prints the output with folded details expanded", async ({
+test("Trace prints the output with folded details expanded @release", async ({
   page,
 }) => {
   let printCalls = 0;
@@ -154,7 +154,7 @@ test("Empty review rounds export Trace and enable Full Review when text exists",
   expect(exports[2].content).toContain(summaryDraft);
 });
 
-test("Guided Full Review and Trace stay live", async ({ page }) => {
+test("Guided Full Review and Trace stay live @release", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await page.goto("/?debug=reviewer-workspace&demo=all");
@@ -599,7 +599,7 @@ test("Guided Trace shows zero in a round without settled suggestions", async ({
   await expect(trace.getByText("0 of 0", { exact: true })).toBeVisible();
 });
 
-test("Guided Assessment edits scales together", async ({ page }) => {
+test("Guided Assessment edits scales together @release", async ({ page }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1440, height: 900 });
 

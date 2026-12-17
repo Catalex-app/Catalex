@@ -9,8 +9,10 @@ Start in the repository root after [desktop setup](../development/setup.md). Use
 | `pnpm check` | Every change | Branding, versions, guide, Biome, test hygiene, script tests, document-core, renderer and Electron type checks and Vitest, sidecar types and tests |
 | `pnpm test:affected` | Before finishing a change | Checks selected from the working tree, including untracked files. Preview with `--dry-run`. Pass `--files path ...` for committed changes. Add any checks the selection misses. |
 | `pnpm verify:desktop` | Parent or standalone completion on macOS, or when selected by affected checks | Builds the app directory once, then tests launch and profile persistence against that executable. Reuse a passing run on the same candidate. |
+| `pnpm verify:release-desktop` | Release candidate on macOS | Builds the app directory once and runs all eight packaged journeys. |
+| `pnpm canary:local` | Manual pre-release check on a developer Mac | Compares local and bundled TeX output and checks installed agent command lines. |
 
-Ordinary changes need no installer. Follow the [release guide](../development/releases.md) for signing and packaging. GitHub **Tests** runs source checks, unit tests and a single Ubuntu browser job. Changes to native or packaging paths can also trigger macOS Rust and packaged-app checks. **Release Tests** is an optional manual workflow.
+Ordinary changes need no installer. Follow the [release guide](../development/releases.md) for signing and packaging. GitHub **Tests** runs source checks, unit tests and a single Ubuntu browser job. Changes to native or packaging paths can also trigger macOS Rust and packaged-app checks. On pull requests to `main`, **Tests** owns those checks and **Build and Prepare Electron Release** builds the macOS distributable and verifies its signature. Manual builds and prerelease tags retain full validation.
 
 ## Put a regression with its owner
 
@@ -35,20 +37,57 @@ For a focused run, replace the grep argument with one or more spec paths. Use `e
 
 Playwright starts Vite on port 4173. See [browser demos](browser-demos.md), [agent pause](agent-pause-harness.md) and [sidebar motion](sidebar-animation-harness.md). Use `saveEvidence` for optional screenshots and set `CATALEX_SAVE_SHOTS=1` to collect them. Set `CATALEX_PW_TRACE=1` or `CATALEX_PW_VIDEO=1` for failure diagnostics. Keep artifacts out of source control. Run [PDF](pdf-performance.md) and [long-project](long-paper-performance.md) measurements separately without competing builds or tests.
 
+## Manual release gate
+
+Dispatch [Release Tests](../../.github/workflows/release-tests.yml) on the candidate ref. Tags never start it. A newer dispatch on the same ref cancels the older run. Two jobs run in parallel with an overall target under 20 minutes. Keep local parent checks in place while remote reliability is verified.
+
+- Ubuntu 24.04 has 15 minutes for the combined browser set and a production renderer build. Chromium checks onboarding, settings, diagnostics, offline MathJax rendering and opening a real PDF in the bundled MuPDF worker via Vite preview.
+- One macOS 26 ARM64 runner has 20 minutes to build the desktop app once, check the executable and bundled resources, and run all eight journeys. Each job uploads its own evidence only on failure.
+
+Use `@release` to extend the portable `@core` set with high-risk regression cases. Aim for 90–115 combined cases covering editing, review, comments, PDF sync, Markdown, CSV, agents, Git, history and settings. Hygiene enforces a maximum of 120 discovered cases in the union and counts a case carrying both tags once.
+
+```sh
+pnpm -C apps/desktop exec playwright test -c playwright.config.ts --grep '@core\b|@release\b' --workers=2
+pnpm -C apps/desktop build
+pnpm -C apps/desktop exec playwright test -c playwright.production.config.ts --project=chromium
+```
+
 ## Electron checks
 
 Set `CATALEX_TEST_BACKGROUND_WINDOWS=1` when launching the real app. It uses a secondary display when available and avoids taking focus. Focus-specific checks can still bring a window forward.
 
 ```sh
 export CATALEX_TEST_BACKGROUND_WINDOWS=1
+pnpm verify:release-desktop
+# Reuse the same candidate for focused checks.
 pnpm -C apps/desktop test:electron-persistence
 pnpm -C apps/desktop test:electron-windows
-node apps/desktop/e2e/electron/project-preferences-smoke.mjs
 ```
 
-Reuse built desktop resources for the same candidate. The first two scripts complement the packaged launch and profile checks with workspace recovery and concurrent windows. The manifest separates those four `core` checks from `specialist`, `localCanary` and `support` files. Read prerequisites before selecting a specialist or a local canary. Only the packaged pair runs automatically via `verify:desktop`. See [agent harnesses](../development/agent-harnesses.md) and [private draft snapshots](private-draft-snapshots.md) for provider and draft boundaries.
+Both verification commands accept `--skip-build` to reuse an existing candidate. The shared harness opens the packaged `catalex://app` renderer with disposable profiles and projects. It accepts `CATALEX_TEST_EXECUTABLE` or `CATALEX_SMOKE_EXECUTABLE` for an existing build. Failure screenshots go to `output/playwright/electron/`. Set `CATALEX_SAVE_SHOTS=1` for successful runs too.
+
+The [manifest](../../apps/desktop/e2e/electron/manifest.json) lists the eight `core` journeys. The fast `verify:desktop` command runs only the launch and profile pair in the first row.
+
+| Desktop script | What it verifies |
+| --- | --- |
+| `test:electron-launch` | First launch, project creation, typing, save, restart, profile persistence and single-instance behavior |
+| `test:electron-persistence` | External file reload, dirty conflicts and unsaved edits across restart |
+| `test:electron-comments` | Inline comment anchors after a rename and restart |
+| `test:electron-draft` | Accept and reject local agent drafts while preserving concurrent human edits |
+| `test:electron-reviewer` | Read-only paper isolation and saved review stages after reopening |
+| `test:electron-windows` | Exclusive project ownership, settings, workspace and pop-out synchronization |
+| `test:electron-pdf` | Native PDF loading, worker rendering, menu export and print title restoration |
+| `test:electron-service` | Unsaved content and safe close after the isolated native helper fails |
+
+Read prerequisites before selecting a `specialist` or `localCanary` entry. See [agent harnesses](../development/agent-harnesses.md) and [private draft snapshots](private-draft-snapshots.md) for provider and draft boundaries.
 
 Ubuntu Chromium coverage does not establish Linux desktop support. Report actual runtime and installer coverage separately for each platform.
+
+## Local Mac canary
+
+Run `pnpm canary:local` by hand after `pnpm build:native` or a desktop build of the candidate. It refuses to run in CI. It uses a temporary home and compiles the same one-page document with local `latexmk` (or `pdflatex`) and the native helper's embedded Tectonic. It checks the SyncTeX source mapping and compares the text MuPDF extracts from both PDFs. A cold Tectonic cache may require a network download.
+
+The report records macOS, Node, pnpm, TeX and agent versions. It checks the command-line interfaces for Claude, Codex, Pi and Antigravity (`agy`). Missing optional tools and disabled live inference show `SKIP`. Broken tools or mismatched outputs show `FAIL` and return a nonzero exit code. Review skips before claiming coverage. Only `pnpm canary:local --paid-inference` sends a small prompt to each compatible agent and may incur charges. It uses provider keys from the environment and a disposable profile.
 
 ## macOS permission prompts
 

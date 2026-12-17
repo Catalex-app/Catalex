@@ -241,7 +241,7 @@ test("three-way controls retain independent selections and support undo/redo", a
   expect(text).toContain("The expanded study");
 });
 
-test("inline three-way acceptance stays applied when the remaining draft is refined", async ({
+test("inline three-way acceptance stays applied when the remaining draft is refined @release", async ({
   page,
 }) => {
   await open(page);
@@ -279,7 +279,7 @@ test("inline three-way acceptance stays applied when the remaining draft is refi
   );
 });
 
-test("applying a clean file keeps conflicts open and permits agent refinement", async ({
+test("applying a clean file keeps conflicts open and permits agent refinement @release", async ({
   page,
 }) => {
   await open(page);

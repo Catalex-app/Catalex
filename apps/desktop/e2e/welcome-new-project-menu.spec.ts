@@ -460,7 +460,7 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("creates only main.tex and initializes Git for a blank project", async ({
+test("creates only main.tex and initializes Git for a blank project @release", async ({
   page,
 }) => {
   await openWelcome(page);
@@ -650,7 +650,7 @@ test("clones any Git repository without asking for a token", async ({
 });
 
 for (const role of ["Author", "Reviewer"] as const) {
-  test(`opens a chosen folder with a custom name as ${role}`, async ({
+  test(`opens a chosen folder with a custom name as ${role} @release`, async ({
     page,
   }) => {
     await openWelcome(page);

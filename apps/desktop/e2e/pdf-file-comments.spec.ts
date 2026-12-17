@@ -335,7 +335,7 @@ for (const theme of ["modern", "classic"]) {
   }
 }
 
-test("Reviewer keeps both PDFs live and scopes selections and comments to each file", async ({
+test("Reviewer keeps both PDFs live and scopes selections and comments to each file @release", async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -856,7 +856,7 @@ test("a saved PDF highlight with overlapping rectangles requires shared text", a
   await expect(comment).toHaveCount(0);
 });
 
-test("standalone PDF comments share saved geometry and edits across main and pop-out views", async ({
+test("standalone PDF comments share saved geometry and edits across main and pop-out views @release", async ({
   page,
 }) => {
   test.setTimeout(60_000);

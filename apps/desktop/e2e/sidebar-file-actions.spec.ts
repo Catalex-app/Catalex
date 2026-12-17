@@ -55,7 +55,7 @@ async function drag(
   }
 }
 
-test("renaming a file moves its saved comments with the sidebar entry", async ({
+test("renaming a file moves its saved comments with the sidebar entry @release", async ({
   page,
 }) => {
   await page.goto("/?debug=sidebar-animation&trash-confirmation");

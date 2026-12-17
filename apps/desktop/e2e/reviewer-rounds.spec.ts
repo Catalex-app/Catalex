@@ -170,7 +170,7 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
   ).toBeVisible();
 });
 
-test("an outgoing assistant reply and citation cannot change the new round", async ({
+test("an outgoing assistant reply and citation cannot change the new round @release", async ({
   page,
 }) => {
   await page.goto("/?debug=reviewer-workspace&demo=all");
@@ -223,7 +223,7 @@ test("an outgoing assistant reply and citation cannot change the new round", asy
   await expect(page.locator("[data-pdf-reference-highlight]")).toHaveCount(0);
 });
 
-test("manages review rounds", async ({ page }) => {
+test("manages review rounds @release", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await page.goto("/?debug=reviewer-workspace&demo=all");
@@ -523,7 +523,9 @@ test("Guided header arrows follow saved files and Review stages", async ({
   }
 });
 
-test("Guided refreshes review files from the dialog", async ({ page }) => {
+test("Guided refreshes review files from the dialog @release", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await page.goto("/?debug=reviewer-workspace");
@@ -794,7 +796,7 @@ test("Guided stages stay enabled during pending updates", async ({ page }) => {
 });
 
 for (const input of ["paste", "typing"]) {
-  test(`Guided stages unlock and keep one document per text stage with ${input}`, async ({
+  test(`Guided stages unlock and keep one document per text stage with ${input} @release`, async ({
     page,
     context,
   }) => {
@@ -1033,9 +1035,9 @@ for (const input of ["paste", "typing"]) {
     await expect(title).toHaveText("Summary");
     await expect(editor).toHaveAttribute("contenteditable", "true");
     await expect(editor).toContainText("It also reports evaluation results.");
-    // Use CodeMirror’s selection so a view update cannot replace a DOM-only range.
-    await editor.press("ControlOrMeta+a");
-    await editor.press("Backspace");
+    // Clear in one operation. A stage refresh between Select All and Backspace
+    // can collapse the selection, leaving the Summary unchanged.
+    await editor.fill("");
     await expect(editor.locator(".cm-placeholder")).toBeVisible();
     await expect(chip).toHaveText("Not started");
     for (const name of stages.slice(1)) {

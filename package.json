@@ -26,6 +26,8 @@
     "test:affected": "node scripts/test-affected.mjs",
     "check": "pnpm branding:check && pnpm version:check && pnpm guide:check && pnpm exec biome ci && pnpm test:hygiene && node --test scripts/*.test.mjs && pnpm test:document-core && pnpm -C apps/desktop exec tsc --noEmit && pnpm -C apps/desktop electron:typecheck && pnpm -C apps/desktop test && pnpm -C apps/desktop test:electron && pnpm --filter @catalex/desktop-sidecar typecheck && pnpm --filter @catalex/desktop-sidecar test",
     "verify:desktop": "node scripts/verify-desktop.mjs",
+    "verify:release-desktop": "node scripts/verify-desktop.mjs --release",
+    "canary:local": "node scripts/local-canary.mjs",
     "lint": "pnpm version:sync && pnpm exec biome check",
     "lint:fix": "pnpm version:sync && pnpm exec biome check --fix",
     "release": "pnpm package:desktop",

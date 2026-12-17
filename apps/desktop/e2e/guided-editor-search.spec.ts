@@ -276,7 +276,7 @@ test("Find stays accessible above the drawer and follows the active review edito
   await openEditorFind(output, "evaluation");
 });
 
-test("a pending draft supports editing and search without offering completion, and Freeform notes remain editable", async ({
+test("a pending draft supports editing and search without offering completion, and Freeform notes remain editable @release", async ({
   page,
 }) => {
   await page.addInitScript(() =>

@@ -449,7 +449,7 @@ test("Duet stage proposals navigate several waiting stages in sidebar order", as
   await expect(view.navigator).toHaveCSS("color", "rgb(54, 173, 94)");
 });
 
-test("Duet stage proposals accept and reject wording in place as the count drops", async ({
+test("Duet stage proposals accept and reject wording in place as the count drops @release", async ({
   page,
 }) => {
   const view = await setupStageDraftDemo(page, "summary,weakPoints,questions");
@@ -786,7 +786,7 @@ test("Duet live stage draft refreshes Summary after automatic apply", async ({
   await expect(view.accept).toHaveCount(0);
 });
 
-test("Duet stage saves use Author's external change review", async ({
+test("Duet stage saves use Author's external change review @release", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -866,7 +866,7 @@ const stageReviewControl = (page: Page, decision: "accept" | "reject") =>
     `[data-review-card="editor"] .cm-deletedChunk button[name="${decision}"]`,
   );
 
-test("Duet chunks navigate, undo, and settle a mixed decision with edited wording", async ({
+test("Duet chunks navigate, undo, and settle a mixed decision with edited wording @release", async ({
   page,
 }) => {
   const view = await setupStageDraftDemo(page, "summary&chunks");
@@ -951,7 +951,7 @@ test("Duet chunks settle as declined after every chunk is rejected", async ({
 });
 
 for (const accept of [true, false]) {
-  test(`Duet conflict ${accept ? "acceptance keeps non-overlapping typing" : "rejection keeps the current stage"}`, async ({
+  test(`Duet conflict ${accept ? "acceptance keeps non-overlapping typing" : "rejection keeps the current stage"} @release`, async ({
     page,
   }) => {
     const view = await setupStageDraftDemo(page, "summary&conflict");

@@ -248,7 +248,7 @@ test("image tab opens fixed workspace panes with text conflict button styling", 
   await expect(view).toBeVisible();
 });
 
-test("image and binary tabs resolve their own files and normal Git controls finish merge", async ({
+test("image and binary tabs resolve their own files and normal Git controls finish merge @release", async ({
   page,
 }) => {
   const view = await openImage(page, "nontext");
@@ -363,7 +363,7 @@ test("ordinary text tabs keep the existing inline merge editor", async ({
   await expect(panel).not.toBeVisible();
 });
 
-test("image resolution errors stay in the file tab and allow retry", async ({
+test("image resolution errors stay in the file tab and allow retry @release", async ({
   page,
 }) => {
   const view = await openImage(page, "fail");

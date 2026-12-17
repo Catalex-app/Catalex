@@ -18,6 +18,8 @@ concurrency:
 jobs:
   validate:
     name: Validate release and source
+    # Tests already validates every pull request to main.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -30,8 +32,8 @@ jobs:
       - run: pnpm branding:check
       - run: pnpm version:check
       - run: pnpm guide:check
-      - if: github.event_name != 'pull_request'
-        run: pnpm exec biome ci
+      - run: pnpm exec biome ci
+      - run: pnpm test:hygiene
       - run: node --test scripts/*.test.mjs
       - name: Check release tag and changelog
         if: github.ref_type == 'tag'
@@ -42,6 +44,9 @@ jobs:
   build:
     name: Build ${{ matrix.platform }} (${{ matrix.arch }})
     needs: validate
+    if: >-
+      !cancelled() && (needs.validate.result == 'success' ||
+      (github.event_name == 'pull_request' && needs.validate.result == 'skipped'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -74,12 +79,12 @@ jobs:
         run: brew install pkg-config icu4c harfbuzz graphite2 freetype fontconfig
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm branding:check
-      - run: pnpm version:check
-      - run: pnpm guide:check
-      - run: pnpm --filter @catalex/desktop-sidecar typecheck
-      - run: pnpm --filter @catalex/desktop-sidecar test
-      - run: pnpm --filter @catalex/desktop electron:typecheck
+
+      - name: Check and test the sidecar
+        if: github.event_name != 'pull_request'
+        run: |
+          pnpm --filter @catalex/desktop-sidecar typecheck
+          pnpm --filter @catalex/desktop-sidecar test
 
       - name: Build distributable
         run: pnpm package:desktop
@@ -89,13 +94,15 @@ jobs:
           product_name=$(node -p "require('./branding.json').productName")
           codesign --verify --deep --strict --verbose=2 "apps/desktop/release/mac-arm64/$product_name.app"
 
-      - name: Test frontend
-        run: pnpm --filter @catalex/desktop test
-
-      - name: Test Electron host
-        run: pnpm --filter @catalex/desktop test:electron
+      - name: Test document-core, frontend and Electron host
+        if: github.event_name != 'pull_request'
+        run: |
+          pnpm test:document-core
+          pnpm --filter @catalex/desktop test
+          pnpm --filter @catalex/desktop test:electron
 
       - name: Test native service and integration lifecycle
+        if: github.event_name != 'pull_request'
         # Reuse build-native's macOS pkg-config environment.
         # This runs the full Cargo suite, including integration tests.
         run: pnpm build:native --test

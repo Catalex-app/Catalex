@@ -275,7 +275,7 @@ test("Rewind restores the initial manuscript and keeps later versions readable @
   await expect(card.getByTestId("history-file-obsolete.tex")).toBeVisible();
 });
 
-test("rapid timeline navigation never replaces the selected snapshot with a stale response", async ({
+test("rapid timeline navigation never replaces the selected snapshot with a stale response @release", async ({
   page,
 }) => {
   const dialog = await openHistory(page, "&delayDiff");
@@ -313,7 +313,7 @@ test("rapid timeline navigation never replaces the selected snapshot with a stal
   );
 });
 
-test("unreadable history reports the failure and prevents restoration", async ({
+test("unreadable history reports the failure and prevents restoration @release", async ({
   page,
 }) => {
   const dialog = await openHistory(page, "&diffFailure");
@@ -366,7 +366,7 @@ test("Escape closes the label dialog while keeping project history open", async 
   );
 });
 
-test("restoration stays blocked when a background agent starts during review", async ({
+test("restoration stays blocked when a background agent starts during review @release", async ({
   page,
 }) => {
   const dialog = await openHistory(page);
@@ -855,7 +855,7 @@ test("stale asynchronous media reads cannot replace a newly selected source or P
   expect(await liveWorkspaceState(page)).toEqual(before);
 });
 
-test("Now previews current unsaved files in place and Back to present exits", async ({
+test("Now previews current unsaved files in place and Back to present exits @release", async ({
   page,
 }) => {
   const dialog = await openHistory(page);

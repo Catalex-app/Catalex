@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1440, height: 1000 } });
-test("file undo includes grouped unsaved comment typing, save, and source edits", async ({
+test("file undo includes grouped unsaved comment typing, save, and source edits @release", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -81,7 +81,7 @@ test("preview shortcuts use the file history and new typing clears redo", async 
   await expect(input).toHaveValue("Explain the evaluation challenge.");
 });
 
-test("unsaved comment history stays with its file across tab switches", async ({
+test("unsaved comment history stays with its file across tab switches @release", async ({
   page,
 }) => {
   await page.goto("/?debug=comment-workspace");

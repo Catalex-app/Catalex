@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { saveEvidence } from "./evidence";
-test("files and pathless screenshots attach while viewing a draft", async ({
+test("files and pathless screenshots attach while viewing a draft @release", async ({
   page,
 }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));

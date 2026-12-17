@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("sets the default Markdown math engine without replacing file choices", async ({
+test("sets the default Markdown math engine without replacing file choices @release", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-settings");

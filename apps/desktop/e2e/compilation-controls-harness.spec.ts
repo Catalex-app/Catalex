@@ -220,7 +220,7 @@ test("automatic compilation handles edits for both backends and can be disabled 
   ).toBeEnabled();
 });
 
-test("auto off skips the initial compile and manual retry recovers an error", async ({
+test("auto off skips the initial compile and manual retry recovers an error @release", async ({
   page,
 }) => {
   await page.addInitScript(() => {

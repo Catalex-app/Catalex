@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("typing preserves dirty indicators, file switching, and tab close actions", async ({
+test("typing preserves dirty indicators, file switching, and tab close actions @release", async ({
   page,
 }) => {
   await page.goto("/?debug=input-transfer");

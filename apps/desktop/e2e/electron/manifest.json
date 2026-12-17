@@ -1,9 +1,13 @@
 {
   "core": [
-    "smoke.mjs",
-    "persistence-smoke.mjs",
-    "profile-persistence-smoke.mjs",
-    "multi-window-smoke.mjs"
+    "launch-and-profile.mjs",
+    "external-recovery.mjs",
+    "comment-rename.mjs",
+    "draft-review.mjs",
+    "reviewer-stage.mjs",
+    "window-sync.mjs",
+    "pdf-export.mjs",
+    "service-failure.mjs"
   ],
   "specialist": [
     "agent-worktree-smoke.mjs",
@@ -43,10 +47,12 @@
     "menu-comments-smoke.mjs",
     "menu-updates-smoke.mjs",
     "menu-views-smoke.mjs",
+    "multi-window-smoke.mjs",
     "overleaf-credential-smoke.mjs",
     "panel-review-smoke.mjs",
     "pdf-file-comments-smoke.mjs",
     "pdf-performance-smoke.mjs",
+    "persistence-smoke.mjs",
     "project-changed-review-smoke.mjs",
     "project-preferences-smoke.mjs",
     "project-relocate-smoke.mjs",
@@ -92,7 +98,10 @@
   "support": [
     "comment-fixture.mjs",
     "comment-manager-memory.mjs",
+    "packaged-harness.mjs",
+    "profile-persistence-smoke.mjs",
     "reviewer-smoke-helpers.mjs",
+    "smoke.mjs",
     "updater-entry.mjs"
   ]
 }

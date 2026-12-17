@@ -224,7 +224,7 @@ test("a clean branch switch reloads the reviewed content", async ({ page }) => {
   expect(commands).toEqual(["checkout"]);
 });
 
-test("a failed save cancels checkout and leaves the edit available", async ({
+test("a failed save cancels checkout and leaves the edit available @release", async ({
   page,
 }) => {
   await openHarness(page);
@@ -263,7 +263,7 @@ test("a failed save cancels checkout and leaves the edit available", async ({
 });
 
 for (const failed of [false, true]) {
-  test(`commit ${failed ? "stops on a failed save" : "includes the newest editor content"}`, async ({
+  test(`commit ${failed ? "stops on a failed save" : "includes the newest editor content"} @release`, async ({
     page,
   }) => {
     await writeFile(join(root, "main.tex"), "The accuracy is 81%.\n");

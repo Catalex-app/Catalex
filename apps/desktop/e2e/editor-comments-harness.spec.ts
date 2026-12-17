@@ -207,7 +207,7 @@ test("highlights keep their number and color when adding or clearing comment tex
   ).toBeVisible();
 });
 
-test("comment creation waits for the initial native snapshot without losing the selection", async ({
+test("comment creation waits for the initial native snapshot without losing the selection @release", async ({
   page,
 }) => {
   await page.route("**/desktop-browser-mocks.ts*", async (route) => {
@@ -256,7 +256,7 @@ test("comment creation waits for the initial native snapshot without losing the 
   await expect(page.locator(".cm-inlineCommentMark")).toHaveText("line 20");
 });
 
-test("clean disk refresh waits for native anchor recovery while dirty store edits map locally", async ({
+test("clean disk refresh waits for native anchor recovery while dirty store edits map locally @release", async ({
   page,
 }) => {
   const key = "catalex-harness-comments:/tmp/comment-harness";
@@ -446,7 +446,7 @@ test("editor comments harness keeps the selected line in place when opening a co
   expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
 });
 
-test("editor comments harness adds an inline comment from selected text", async ({
+test("editor comments harness adds an inline comment from selected text @release", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-comments", {

@@ -57,6 +57,8 @@ export default defineConfig({
     port: 14220,
     strictPort: true,
     host: "127.0.0.1",
+    // Changes to test files can trigger a full page reload during a journey.
+    hmr: process.env.CATALEX_TEST_DISABLE_HMR === "1" ? false : undefined,
     watch: {
       ignored: ["**/backend/**", "**/dist/**", "**/release/**"],
     },

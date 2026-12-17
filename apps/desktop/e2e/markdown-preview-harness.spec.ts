@@ -578,7 +578,7 @@ test("live Markdown scrolls wide MathJax, recovers invalid math and sanitizes li
   ).toHaveCount(0);
 });
 
-test("selects and persists the math engine independently of themes, with a second-level Typora menu", async ({
+test("selects and persists the math engine independently of themes, with a second-level Typora menu @release", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-preview");
@@ -719,7 +719,7 @@ test("selects and persists the math engine independently of themes, with a secon
   await expect(preview.locator("mjx-container")).toHaveCount(0);
 });
 
-test("highlights fenced code across preview themes while preserving text and plain fallbacks", async ({
+test("highlights fenced code across preview themes while preserving text and plain fallbacks @release", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-preview");
@@ -1953,7 +1953,7 @@ test("outline follows editor scrolling without moving the cursor", async ({
   );
 });
 
-test("follows heading, HTML anchor and line links while rendering HTML snippets", async ({
+test("follows heading, HTML anchor and line links while rendering HTML snippets @release", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-preview");
