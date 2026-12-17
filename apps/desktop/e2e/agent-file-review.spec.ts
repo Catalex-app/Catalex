@@ -13,7 +13,9 @@ for (const anotherFile of [false, true]) {
       .getByRole("group", { name: "Change navigation" })
       .getByRole("status");
     await expect(counter).toHaveText(/\/6$/);
-    await page.waitForTimeout(900);
+    await expect(
+      page.locator("[data-workspace-layout-animating]"),
+    ).toHaveAttribute("data-workspace-layout-animating", "false");
     await chunks.first().locator('button[name="accept"]').click();
     await expect(counter).toHaveText(/\/5$/);
     await chunks.first().locator('button[name="reject"]').click();
@@ -143,11 +145,25 @@ test("review new and replaced figures alongside text; preserve unsent feedback",
   const divider = review.getByRole("separator", {
     name: "Resize conflict panes",
   });
-  const bounds = (await divider.boundingBox())!;
   const currentPane = review.getByRole("region", { name: "Current file" });
+  const proposedPane = review.getByRole("region", { name: "Proposed file" });
+  // The two images can load before the single-pane view begins to split.
+  const expectEvenSplit = () =>
+    expect
+      .poll(async () =>
+        Math.abs(
+          (await currentPane.boundingBox())!.width -
+            (await proposedPane.boundingBox())!.width,
+        ),
+      )
+      .toBeLessThan(1);
+  await expectEvenSplit();
+  const bounds = (await divider.boundingBox())!;
   const originalWidth = (await currentPane.boundingBox())!.width;
   const dragY = bounds.y + bounds.height / 5;
-  await page.mouse.move(bounds.x + bounds.width / 2, dragY);
+  await divider.hover({
+    position: { x: bounds.width / 2, y: bounds.height / 5 },
+  });
   await page.mouse.down();
   await page.mouse.move(bounds.x + bounds.width / 2 + 80, dragY, { steps: 8 });
   await page.mouse.up();
@@ -155,6 +171,7 @@ test("review new and replaced figures alongside text; preserve unsent feedback",
     .poll(async () => (await currentPane.boundingBox())!.width)
     .toBeGreaterThan(originalWidth + 40);
   await divider.dblclick({ position: { x: 2, y: bounds.height / 5 } });
+  await expectEvenSplit();
   await expect(review).toHaveAttribute(
     "data-workspace-layout-animating",
     "false",
@@ -166,19 +183,21 @@ test("review new and replaced figures alongside text; preserve unsent feedback",
   await page.getByText("manuscript.md", { exact: true }).first().click();
   await expect(page.locator("[data-proposed-changes-panel]")).toBeVisible();
   await saveEvidence(page, test.info().outputPath("text-change.png"));
-  expect(await readSource()).toEqual({ ...before, added: true });
+  await expect.poll(readSource).toEqual({ ...before, added: true });
   await page.getByRole("button", { name: "Accept All", exact: false }).click();
   await expect(page.locator("[data-proposed-changes-panel]")).toHaveCount(0);
-  const after = await readSource();
-  expect(after.original).toEqual(before.original);
-  expect(after.added).toBe(true);
-  expect(after.text).toContain("revised experiment");
+  // The panel can close before the accepted draft is readable.
+  await expect.poll(readSource).toEqual({
+    ...before,
+    added: true,
+    text: expect.stringContaining("revised experiment"),
+  });
   await expect(input).toHaveValue(
     "Keep this message while I review the figures",
   );
 });
 
-test("deleted and unpreviewable files remain reviewable after refresh @core", async ({
+test("deleted and unpreviewable files remain reviewable after refresh", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-file-review&extras");
@@ -209,7 +228,7 @@ test("deleted and unpreviewable files remain reviewable after refresh @core", as
   await review.getByRole("button", { name: "Reject", exact: true }).click();
 });
 
-test("refine the same draft twice, preserving approvals and manual edits", async ({
+test("refine the same draft twice, preserving approvals and manual edits @core", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 960 });

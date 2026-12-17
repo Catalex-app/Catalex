@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+import { settleLayout } from "./pdf-workspace";
 
 type ScrollSyncProbeWindow = Window & {
   __TAURI_INTERNALS__: {
@@ -182,9 +183,7 @@ test("Duet workspace expands a live panel and restores the split and chat draft"
   const chat = page.locator('[data-workspace-chat-pane="true"]');
   const input = chat.locator("textarea");
   await expect(input).toBeVisible();
-  await expect(
-    page.locator("[data-workspace-layout-animating]"),
-  ).toHaveAttribute("data-workspace-layout-animating", "false");
+  await settleLayout(page);
   await expect(chat.locator("[data-chat-composer-shell]")).toHaveAttribute(
     "data-composer-transfer-phase",
     "idle",
@@ -278,7 +277,12 @@ test("Full chat follows PDF reading points and restores both sides without drift
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=comment-workspace&pdf");
-  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  const layer = page.locator(".mupdf-text-layer").first();
+  await expect(layer).toBeVisible();
+  const pageHeight = await layer.evaluate(
+    (el) => (el as SVGSVGElement).viewBox.baseVal.height,
+  );
+  expect(pageHeight).toBeGreaterThan(0);
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
@@ -287,14 +291,8 @@ test("Full chat follows PDF reading points and restores both sides without drift
   const mode = page.getByRole("tablist", { name: "Chat workspace content" });
   const editor = page.locator(".cm-scroller");
   const pdf = page.getByTestId("pdf-scroll-container");
-  const settle = async () => {
-    await expect(
-      page.locator("[data-workspace-layout-animating]"),
-    ).toHaveAttribute("data-workspace-layout-animating", "false");
-    await page.waitForTimeout(600);
-  };
   await mode.getByRole("tab", { name: "Editor", exact: true }).click();
-  await settle();
+  await settleLayout(page, page.locator(".cm-scroller"));
   await page.evaluate(() => {
     const win = window as ScrollSyncProbeWindow;
     const invoke = win.__TAURI_INTERNALS__.invoke;
@@ -364,8 +362,8 @@ test("Full chat follows PDF reading points and restores both sides without drift
   expect(lines).toEqual([readingLine]);
   expect(inverse).toHaveLength(1);
   expect(inverse?.[0].page).toBe(3);
-  // The demo is Letter size. The selected reading point is one fifth down the page.
-  expect(Math.abs(inverse![0].y - 792 / 5)).toBeLessThan(2);
+  // Compare in PDF points, independent of the fixture's paper size and zoom.
+  expect(Math.abs(inverse![0].y - pageHeight / 5)).toBeLessThan(2);
   await saveEvidence(page, test.info().outputPath("vibe-scroll-sync.png"));
 });
 
@@ -449,14 +447,8 @@ test("Full chat ignores an old PDF Locate result after switching again", async (
   await page.getByRole("button", { name: "Full", exact: true }).click();
   const mode = page.getByRole("tablist", { name: "Chat workspace content" });
   const pdf = page.getByTestId("pdf-scroll-container");
-  const settle = async () => {
-    await expect(
-      page.locator("[data-workspace-layout-animating]"),
-    ).toHaveAttribute("data-workspace-layout-animating", "false");
-    await page.waitForTimeout(600);
-  };
   await mode.getByRole("tab", { name: "Editor", exact: true }).click();
-  await settle();
+  await settleLayout(page, page.locator(".cm-scroller"));
   await page.evaluate(() => {
     const win = window as ScrollSyncProbeWindow;
     const invoke = win.__TAURI_INTERNALS__.invoke;
@@ -489,10 +481,10 @@ test("Full chat ignores an old PDF Locate result after switching again", async (
 
   // Leave while the first native lookup is still pending, then scroll elsewhere.
   await mode.getByRole("tab", { name: "Editor", exact: true }).click();
-  await settle();
+  await settleLayout(page, page.locator(".cm-scroller"));
   await setLocateSourceLine(page, 85);
   await mode.getByRole("tab", { name: "PDF", exact: true }).click();
-  await settle();
+  await settleLayout(page);
   await expect
     .poll(() => pdf.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(500);

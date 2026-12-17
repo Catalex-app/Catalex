@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
+import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import { saveEvidence } from "./evidence";
 
 const state = (page: import("@playwright/test").Page) =>
@@ -6,6 +7,20 @@ const state = (page: import("@playwright/test").Page) =>
     const path = "/src/renderer/lib/desktop/bridge.ts";
     return (await import(path)).browserHarness().invoke("demo_state");
   });
+
+async function chooseQueueAction(
+  row: Locator,
+  name: "Edit queued prompt" | "Remove queued prompt",
+) {
+  const button = row.getByRole("button", { name, exact: true });
+  // Inserting a row can move the hovered prompt out from under the pointer.
+  // Reacquire hover until the action accepts pointer input, then click once.
+  await expect(async () => {
+    await row.hover();
+    await button.click({ trial: true, timeout: 1000 });
+  }).toPass({ timeout: 5000 });
+  await button.click();
+}
 
 test("queue prompts with Enter, drag to reorder, edit, remove, and dispatch in order", async ({
   page,
@@ -39,20 +54,12 @@ test("queue prompts with Enter, drag to reorder, edit, remove, and dispatch in o
   await page.mouse.move(handle.x + 12, destination.y + 8, { steps: 8 });
   await page.mouse.up();
   await expect(rows.first()).toContainText("Check citations last.");
-  await rows.first().hover();
-  await rows
-    .first()
-    .getByRole("button", { name: "Edit queued prompt", exact: true })
-    .click();
+  await chooseQueueAction(rows.first(), "Edit queued prompt");
   await expect(input).toHaveValue("Check citations last.");
   await input.fill("Check citations first.");
   await input.press("Enter");
   await expect(rows.last()).toContainText("Check citations first.");
-  await rows.nth(1).hover();
-  await rows
-    .nth(1)
-    .getByRole("button", { name: "Remove queued prompt", exact: true })
-    .click();
+  await chooseQueueAction(rows.nth(1), "Remove queued prompt");
   await expect(rows).toHaveCount(2);
   await saveEvidence(page, test.info().outputPath("prompt-queue.png"));
 
@@ -262,11 +269,7 @@ test("withdrawing a prompt leaves the remaining queue running and sending requeu
     .getByRole("button", { name: "Move queued prompt 2", exact: true })
     .press("ArrowUp");
   await expect(rows.first()).toContainText("Check the limitations section.");
-  await rows.first().hover();
-  await rows
-    .first()
-    .getByRole("button", { name: "Edit queued prompt", exact: true })
-    .click();
+  await chooseQueueAction(rows.first(), "Edit queued prompt");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Summarize the main findings.");
   const input = page
@@ -292,7 +295,7 @@ test("withdrawing a prompt leaves the remaining queue running and sending requeu
   await expect(input).toHaveValue("");
 });
 
-test("an error holds pending prompts until recovery and explicit queue resume", async ({
+test("an error preserves the draft and holds queued prompts until explicit resume @core", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-file-review&textReview&queueDemo");
@@ -300,6 +303,13 @@ test("an error holds pending prompts until recovery and explicit queue resume", 
     '[data-chat-drawer-panel="true"] [data-chat-prompt-queue="true"]',
   );
   await expect(queue.locator("li")).toHaveCount(2);
+  const input = page
+    .locator(
+      '[data-chat-drawer-panel="true"] textarea[data-chat-composer-input]:visible',
+    )
+    .last();
+  const draft = "Keep this separate from the queue";
+  await input.fill(draft);
   await page.evaluate(async () => {
     const path = "/src/renderer/stores/agent-chat-store.ts";
     const store = (await import(path)).useAgentChatStore.getState();
@@ -315,15 +325,26 @@ test("an error holds pending prompts until recovery and explicit queue resume", 
     const store = (await import(path)).useAgentChatStore.getState();
     store._setError(store.activeTabId, null);
   });
+  await expect(input).toHaveValue(draft);
+  await expect(queue.locator("li")).toHaveCount(2);
+  expect((await state(page)).submittedPrompts).toEqual([]);
   await queue
     .getByRole("button", { name: "Resume queue", exact: true })
     .click();
   await expect
     .poll(async () => (await state(page)).submittedPrompts.length)
     .toBe(1);
+  const submitted = (await state(page)).submittedPrompts[0];
+  expect(submitted).toContain("Summarize the main findings.");
+  expect(submitted).not.toContain(draft);
+  await expect(input).toHaveValue(draft);
+  await expect(queue.locator("li")).toHaveCount(1);
+  await expect(queue.locator("li")).toContainText(
+    "Check the limitations section.",
+  );
 });
 
-test("edit replaces the normal composer draft without a cancel mode or previous draft restoration @core", async ({
+test("edit replaces the normal composer draft without a cancel mode or previous draft restoration", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-file-review&textReview&queueDemo");
@@ -355,12 +376,7 @@ test("edit replaces the normal composer draft without a cancel mode or previous 
   await expect
     .poll(async () => (await snapshot()).draft.pinnedContexts.length)
     .toBe(1);
-  await queue.locator("li").first().hover();
-  await queue
-    .locator("li")
-    .first()
-    .getByRole("button", { name: "Edit queued prompt", exact: true })
-    .click();
+  await chooseQueueAction(queue.locator("li").first(), "Edit queued prompt");
   await expect(input).toHaveValue("Summarize the main findings.");
   await expect(queue.locator("li")).toHaveCount(1);
   await expect(queue).not.toContainText("Summarize the main findings.");
@@ -383,20 +399,10 @@ test("edit replaces the normal composer draft without a cancel mode or previous 
     .poll(async () => (await snapshot()).draft)
     .toEqual({ input: "", pinnedContexts: [] });
   expect((await snapshot()).queuedPrompts.at(-1).context).toEqual([]);
-  await queue.locator("li").first().hover();
-  await queue
-    .locator("li")
-    .first()
-    .getByRole("button", { name: "Edit queued prompt", exact: true })
-    .click();
+  await chooseQueueAction(queue.locator("li").first(), "Edit queued prompt");
   await expect(input).toHaveValue("Check the limitations section.");
   // Editing another item replaces the input directly; Escape does not restore it.
-  await queue.locator("li").first().hover();
-  await queue
-    .locator("li")
-    .first()
-    .getByRole("button", { name: "Edit queued prompt", exact: true })
-    .click();
+  await chooseQueueAction(queue.locator("li").first(), "Edit queued prompt");
   await expect(queue).toHaveCount(0);
   await expect(input).toHaveValue("Edited findings");
   await input.press("Escape");
@@ -482,7 +488,7 @@ test("queue uses two-and-a-half or one-and-a-half rows based only on window heig
   await page.setViewportSize({ width: 1280, height: 650 });
   await expect.poll(async () => (await geometry(list)).height).toBe(44);
   await page.setViewportSize({ width: 1280, height: 600 });
-  await page.waitForTimeout(350);
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBe(600);
   await expect.poll(async () => (await geometry(list)).height).toBe(44);
   const small = await geometry(list);
   expect(small.height).toBeGreaterThan(small.rowHeight);
@@ -694,3 +700,95 @@ test("Antigravity keeps duplicate permission names and submits the selected posi
   );
   await expect(drawer.getByText("Allow", { exact: true })).toBeVisible();
 });
+
+for (const provider of ["claude", "pi", "antigravity"] as const) {
+  test(`${provider} compact appears as a built-in command and queues its follow-up`, async ({
+    page,
+  }, testInfo) => {
+    await page.goto(
+      provider === "antigravity"
+        ? "/?debug=claude-models&agyUsage"
+        : "/?debug=claude-models",
+    );
+    await expect(page.getByRole("button", { name: /Opus 4.8/ })).toBeVisible();
+    const fixture = await page.evaluateHandle(async (provider) => {
+      const chatPath = "/src/renderer/stores/agent-chat-store.ts";
+      const documentPath = "/src/renderer/stores/document-store.ts";
+      const bridgePath = "/src/renderer/lib/desktop/bridge.ts";
+      const { useAgentChatStore } = await import(chatPath);
+      const { useDocumentStore } = await import(documentPath);
+      const bridge: BrowserHarness = (
+        await import(bridgePath)
+      ).browserHarness();
+      const invoke = bridge.invoke.bind(bridge);
+      // Only acknowledge the expected provider request. Completion is a separate
+      // event, so the follow-up must stay queued on the original tab.
+      const requests: unknown[] = [];
+      bridge.invoke = async (command, args, options) => {
+        if (command !== `compact_${provider}_session`)
+          return invoke(command, args, options);
+        requests.push(args);
+        return null;
+      };
+      useDocumentStore.setState({ projectRoot: "/fixture" });
+      if (provider === "pi") {
+        const { useSettingsStore } = await import(
+          "/src/renderer/stores/settings-store.ts"
+        );
+        const { usePiSetupStore } = await import(
+          "/src/renderer/stores/pi-setup-store.ts"
+        );
+        useSettingsStore.getState().setProviderEnabled("pi", true);
+        await usePiSetupStore.getState().checkStatus();
+      }
+      useAgentChatStore.setState((state) => ({
+        chatProjectRoot: "/fixture",
+        selectedProvider: provider,
+        selectedPiModel: JSON.stringify(["provider-a", "reasoning-model"]),
+        tabs: state.tabs.map((tab) => ({
+          ...tab,
+          provider,
+          sessionId: "fixture-session",
+          providerSessionIds: { [provider]: "fixture-session" },
+        })),
+      }));
+      return { requests, tab: () => useAgentChatStore.getState().tabs[0] };
+    }, provider);
+    const input = page.locator("textarea").first();
+    await input.fill("/comp");
+    await expect(
+      page.getByText("Built-in command", { exact: true }),
+    ).toBeVisible();
+    await saveEvidence(page, testInfo.outputPath("compact-menu.png"));
+    await page
+      .getByRole("button", { name: /\/compact.*Compact context/ })
+      .click();
+    await expect(input).toHaveValue("/compact ");
+    await input.fill("/compact Fix the tests");
+    await input.press("Escape");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const { requests, tab } = await fixture.evaluate(({ requests, tab }) => ({
+      requests,
+      tab: tab(),
+    }));
+    expect(requests).toEqual([
+      expect.objectContaining({
+        tabId: tab.id,
+        sessionId: "fixture-session",
+        projectPath: "/fixture",
+        sourceProjectPath: "/fixture",
+      }),
+    ]);
+    expect(tab.error).toBeNull();
+    expect(tab.compacting).toBe(true);
+    expect(tab.queuedPrompts).toMatchObject([
+      { provider, prompt: "Fix the tests" },
+    ]);
+    await fixture.dispose();
+    await expect(input).toHaveValue("");
+    await expect(
+      page.getByText("Fix the tests", { exact: true }),
+    ).toBeVisible();
+    await saveEvidence(page, testInfo.outputPath("compact-queued.png"));
+  });
+}

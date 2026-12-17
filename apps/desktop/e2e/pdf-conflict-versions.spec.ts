@@ -51,6 +51,10 @@ test("three conflict PDFs render their own pages and keep independent zoom and s
   );
   const scrollTop = (index: number) =>
     scrollers[index].evaluate((el) => el.scrollTop);
+  // The input updates before the zoom transition and rerasterization finish.
+  await expect(
+    scrollers[1].locator(`${firstPage} [data-pdf-page-canvas]`),
+  ).toHaveAttribute("data-pdf-rendered-scale", "1.5");
   await scrollers[1].hover();
   await page.mouse.wheel(0, 360);
   await expect.poll(() => scrollTop(1)).toBeGreaterThan(0);

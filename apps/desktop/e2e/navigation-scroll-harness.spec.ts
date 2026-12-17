@@ -42,14 +42,20 @@ async function observeScroll(page: Page, scroller: Locator) {
   };
 }
 
-test("Locate PDF/editor uses short scrolling without per-frame native mappings", async ({
+test("delayed Locate highlights the destination once without per-frame native mappings @core", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto("/?debug=latex-scroll-sync");
+  await page.clock.install();
+  await page.goto("/?debug=latex-scroll-sync&slow-native");
   await expect(
     page.getByTestId("latex-scroll-sync-harness-shell"),
   ).toHaveAttribute("data-ready", "true");
+  // The harness has bytes before the PDF viewport and initial source map
+  // are ready. Let that layout finish before positioning the caret.
+  await expect(page.locator(".mupdf-page")).toHaveCount(8);
+  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  await expect(page.getByTestId("synctex-map-calls")).toHaveText("1");
   await page
     .getByRole("button", {
       name: "Disable synchronized scrolling",
@@ -60,7 +66,16 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
   const pdf = page.getByTestId("pdf-scroll-container");
   await page.locator(".cm-content").click();
   await page.locator(".cm-content").press("ControlOrMeta+End");
-  await page.waitForTimeout(500);
+  await expect
+    .poll(async () =>
+      Number(await page.getByTestId("latex-editor-cursor").textContent()),
+    )
+    .toBeGreaterThan(10_000);
+  await expect
+    .poll(() => editor.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(100);
+  // The fixture defers SyncTeX for 220 ms. Control the response and glide together.
+  await page.clock.pauseAt(new Date(Date.now() + 500));
   await pdf.evaluate((element) => {
     element.scrollTop = 0;
   });
@@ -98,6 +113,10 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
   await page
     .getByRole("button", { name: "Locate PDF position", exact: true })
     .click();
+  await page.clock.runFor(100);
+  await expect(page.locator("[data-navigation-highlight]")).toHaveCount(0);
+  expect(await pdf.evaluate((element) => element.scrollTop)).toBe(0);
+  await page.clock.runFor(600);
   await pdfSamples();
   await expect(
     page.locator('[data-navigation-highlight="pdf"]'),
@@ -125,7 +144,7 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
   await editor.evaluate((element) => {
     element.scrollTop = 0;
   });
-  await page.waitForTimeout(200);
+  await expect.poll(() => editor.evaluate((el) => el.scrollTop)).toBe(0);
   const editsBefore = Number(
     await page.getByTestId("synctex-edit-calls").textContent(),
   );
@@ -133,7 +152,9 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
   await page
     .getByRole("button", { name: "Locate editor position", exact: true })
     .click();
+  await page.clock.runFor(700);
   await editorSamples();
+  await page.clock.resume();
   await expect(
     page.locator('[data-navigation-highlight="editor"]'),
   ).toBeInViewport();
@@ -196,8 +217,8 @@ test("reduced motion locates the PDF immediately", async ({ page }) => {
 test("PDF highlight clicks animate the source comment into view", async ({
   page,
 }) => {
-  test.fixme(true, "https://github.com/Catalex-app/Catalex-tasks/issues/455");
   await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.clock.install();
   await page.goto("/?debug=comment-workspace&pdf");
   const highlight = page.locator('[data-pdf-comment-id="A-9"]').first();
   await expect(highlight).toBeAttached();
@@ -208,10 +229,13 @@ test("PDF highlight clicks animate the source comment into view", async ({
   await editor.evaluate((element) => {
     element.scrollTop = 0;
   });
+  await page.clock.pauseAt(new Date(Date.now() + 500));
   const samples = await observeScroll(page, editor);
   const bounds = (await highlight.boundingBox())!;
   await page.mouse.click(bounds.x + 3, bounds.y + bounds.height / 2);
   await expect(highlight).toHaveAttribute("aria-pressed", "true");
+  await page.clock.runFor(700);
+  await page.clock.resume();
   await samples();
   const card = page.locator(
     '.cm-editor .cm-inlineCommentCard[data-inline-comment-id="A-9"]',

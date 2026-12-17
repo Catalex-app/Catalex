@@ -30,70 +30,76 @@ async function selectFormattedText(page: Page, backwards = false) {
 }
 
 for (const backwards of [false, true]) {
-  test(`creates an exact comment across formatting with delayed source lookup (${backwards ? "backward" : "forward"})`, async ({
-    page,
-  }) => {
-    await page.goto("/?debug=pdf-comments&formatted&delayed-source");
-    await page
-      .getByRole("button", { name: "Toggle editor", exact: true })
-      .click();
-    await selectFormattedText(page, backwards);
-    const commentButton = page.getByRole("button", {
-      name: "Comment",
-      exact: true,
-    });
-    await expect(commentButton).toBeDisabled();
-    await expect(commentButton).toHaveAttribute("aria-busy", "true");
-    await expect(commentButton).toBeEnabled();
-    await page.getByRole("button", { name: "Comment", exact: true }).click();
-    const card = page.getByRole("dialog", { name: "PDF comment", exact: true });
-    const editor = card.getByRole("textbox", {
-      name: "Comment text",
-      exact: true,
-    });
-    await expect(editor).toBeVisible();
-    await editor.fill("Selection mapping verified");
-    await card
-      .getByRole("button", { name: "Save comment", exact: true })
-      .click();
-    await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const stored = JSON.parse(
-            localStorage.getItem(
-              "catalex-harness-comments:/tmp/catalex-pdf-comments-harness",
-            ) ?? "{}",
-          );
-          return stored["chapter.tex"]?.filter(
-            (comment: { text: string }) =>
-              comment.text === "Selection mapping verified",
-          );
-        }),
-      )
-      .toMatchObject([
-        {
-          from: Array.from(
-            { length: 80 },
-            (_, i) => `% Source context ${i}\n`,
-          ).join("").length,
-          to:
-            Array.from(
+  test(
+    `creates an exact comment across formatting with delayed source lookup (${backwards ? "backward" : "forward"})`,
+    { tag: backwards ? [] : ["@core"] },
+    async ({ page }) => {
+      await page.goto("/?debug=pdf-comments&formatted&delayed-source");
+      await page
+        .getByRole("button", { name: "Toggle editor", exact: true })
+        .click();
+      await selectFormattedText(page, backwards);
+      const commentButton = page.getByRole("button", {
+        name: "Comment",
+        exact: true,
+      });
+      await expect(commentButton).toBeDisabled();
+      await expect(commentButton).toHaveAttribute("aria-busy", "true");
+      await expect(commentButton).toBeEnabled();
+      await page.getByRole("button", { name: "Comment", exact: true }).click();
+      const card = page.getByRole("dialog", {
+        name: "PDF comment",
+        exact: true,
+      });
+      const editor = card.getByRole("textbox", {
+        name: "Comment text",
+        exact: true,
+      });
+      await expect(editor).toBeVisible();
+      await editor.fill("Selection mapping verified");
+      await card
+        .getByRole("button", { name: "Save comment", exact: true })
+        .click();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const stored = JSON.parse(
+              localStorage.getItem(
+                "catalex-harness-comments:/tmp/catalex-pdf-comments-harness",
+              ) ?? "{}",
+            );
+            return stored["chapter.tex"]?.filter(
+              (comment: { text: string }) =>
+                comment.text === "Selection mapping verified",
+            );
+          }),
+        )
+        .toMatchObject([
+          {
+            from: Array.from(
               { length: 80 },
               (_, i) => `% Source context ${i}\n`,
-            ).join("").length + String.raw`Your \emph{abstract}`.length,
-          line: 81,
-        },
-      ]);
-    await expect(
-      page.getByText("Could not confidently match this selection", {
-        exact: false,
-      }),
-    ).toHaveCount(0);
-    await saveEvidence(page, test.info().outputPath("formatted-comment.png"));
-  });
+            ).join("").length,
+            to:
+              Array.from(
+                { length: 80 },
+                (_, i) => `% Source context ${i}\n`,
+              ).join("").length + String.raw`Your \emph{abstract}`.length,
+            line: 81,
+          },
+        ]);
+      await expect(
+        page.getByText("Could not confidently match this selection", {
+          exact: false,
+        }),
+      ).toHaveCount(0);
+      await saveEvidence(page, test.info().outputPath("formatted-comment.png"));
+    },
+  );
 }
 
 test("dismissal cancels a pending comment lookup", async ({ page }) => {
+  await page.clock.install();
   await page.goto("/?debug=pdf-comments&formatted&delayed-source");
   await page
     .getByRole("button", { name: "Toggle editor", exact: true })
@@ -103,7 +109,8 @@ test("dismissal cancels a pending comment lookup", async ({ page }) => {
     page.getByRole("button", { name: "Comment", exact: true }),
   ).toBeDisabled();
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(1500);
+  // Deliver the outstanding 1.2 s source result after Escape.
+  await page.clock.runFor(1500);
   await expect(
     page.getByRole("dialog", { name: "PDF comment", exact: true }),
   ).toHaveCount(0);
@@ -112,7 +119,6 @@ test("dismissal cancels a pending comment lookup", async ({ page }) => {
 test("automatically chooses a tied match and reveals its source from the notice", async ({
   page,
 }) => {
-  test.fixme(true, "https://github.com/Catalex-app/Catalex-tasks/issues/455");
   await page.goto("/?debug=pdf-comments&formatted&auto-match");
   await page
     .getByRole("button", { name: "Toggle editor", exact: true })
@@ -132,6 +138,21 @@ test("automatically chooses a tied match and reveals its source from the notice"
   ).toBeVisible();
   await editor.fill("Auto-picked source verified");
   await card.getByRole("button", { name: "Save comment", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const comments = JSON.parse(
+          localStorage.getItem(
+            "catalex-harness-comments:/tmp/catalex-pdf-comments-harness",
+          ) ?? "{}",
+        );
+        return comments["chapter.tex"]?.find(
+          (comment: { text: string }) =>
+            comment.text === "Auto-picked source verified",
+        )?.line;
+      }),
+    )
+    .toBe(81);
   await page.getByRole("button", { name: "Show source", exact: true }).click();
   const sourceEditor = page.locator(".cm-editor").first();
   await expect(sourceEditor).toContainText("Your ");
@@ -293,7 +314,6 @@ test("returning focus to the editor dismisses the PDF toolbar", async ({
     page.getByRole("button", { name: "Comment", exact: true }),
   ).toHaveCount(0);
   await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
-  await page.waitForTimeout(300); // Allow WebKit to paint the removed portal.
   await saveEvidence(page, test.info().outputPath("editor-focus.png"));
 });
 
@@ -409,9 +429,7 @@ test("chat badge follows PDF and editor selections without requiring a source ma
   ).toBeVisible();
 });
 
-test("PDF chat context reuses the matched source range @core", async ({
-  page,
-}) => {
+test("PDF chat context reuses the matched source range", async ({ page }) => {
   await page.goto("/?debug=pdf-comments&formatted&mode=duet");
   await page
     .getByRole("button", { name: "Toggle chat drawer", exact: true })
@@ -469,7 +487,6 @@ test("new selections clear the other pane, while focus alone preserves them", as
   await pdf.focus();
   await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
-  await page.waitForTimeout(300);
   await saveEvidence(page, test.info().outputPath("exclusive-selection.png"));
 });
 
@@ -494,7 +511,6 @@ test("first click back into PDF restores selection; the next click clears it", a
   await expect(
     page.getByRole("button", { name: "Comment", exact: true }),
   ).toBeVisible();
-  await page.waitForTimeout(300);
   await saveEvidence(page, test.info().outputPath("pdf-click-refocus.png"));
   await page.mouse.click(box!.x + 4, box!.y + box!.height / 2);
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
@@ -505,6 +521,7 @@ for (const pane of ["editor", "pdf"] as const) {
   test(`removing the ${pane} badge clears selection permanently across refocus`, async ({
     page,
   }) => {
+    await page.clock.install();
     await page.goto("/?debug=pdf-comments&unmatched-source&mode=duet");
     await page
       .getByRole("button", { name: "Toggle chat drawer", exact: true })
@@ -549,7 +566,7 @@ for (const pane of ["editor", "pdf"] as const) {
     await other.focus();
     await source.focus();
     // Let the PDF's debounced selection callback run before checking restoration.
-    await page.waitForTimeout(400);
+    await page.clock.runFor(400);
     await expect(chip).toHaveCount(0);
     await expect.poll(editorEmpty).toBe(true);
     await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
@@ -597,6 +614,7 @@ test("PDF live context clears on deselection while pinned context survives", asy
 test("pinning PDF text before source lookup finishes does not duplicate context", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=pdf-comments&formatted&delayed-source&mode=duet");
   await page
     .getByRole("button", { name: "Toggle chat drawer", exact: true })
@@ -610,7 +628,7 @@ test("pinning PDF text before source lookup finishes does not duplicate context"
     .getByRole("button", { name: "Pin selection", exact: true })
     .click();
   // The harness deliberately delays source resolution by 1200 ms.
-  await page.waitForTimeout(1600);
+  await page.clock.runFor(1600);
   await expect(chips).toHaveCount(1);
   await expect(chips).toHaveAttribute("data-selection-pinned", "true");
 });

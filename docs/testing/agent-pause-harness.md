@@ -16,4 +16,4 @@ Claude uses the SDK's persistent query interrupt, as does [Claudian's persistent
 
 Codex uses `turn/interrupt` and waits for `turn/completed`, following the [official app-server lifecycle](https://developers.openai.com/codex/app-server). If completion never arrives, Catalex closes the runtime after a bounded wait. A completion claim prevents the shutdown fallback and old listener from both completing the turn. Transport closure explicitly wakes pending listeners.
 
-Regression coverage: `agent-stop-harness.spec.ts`, `project-chat-lifecycle.test.ts`, `agent-workspace.test.ts`, `multi-tab-merge.test.ts`, `use-agent-events.test.tsx`, sidecar `interrupt-turn.test.ts`, and the Codex completion/timeout tests in `codex.rs`.
+Regression coverage: `agent-lifecycle.spec.ts`, `project-chat-lifecycle.test.ts`, `agent-workspace.test.ts`, `multi-tab-merge.test.ts`, `use-agent-events.test.tsx`, sidecar `interrupt-turn.test.ts`, and the Codex completion/timeout tests in `codex.rs`.

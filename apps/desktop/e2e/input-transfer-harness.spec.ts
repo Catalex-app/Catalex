@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+import {
+  openWorkspace,
+  waitForLayout,
+  waitForMotion,
+} from "./workspace-layout";
 
 interface TransferCheck {
   name: "drawer_to_workspace" | "workspace_to_drawer";
@@ -41,9 +46,7 @@ declare global {
 test("removing a hovered selection chip clears its editor highlight", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer", {
-    waitUntil: "domcontentloaded",
-  });
+  await openWorkspace(page, "/?debug=input-transfer");
 
   await expect(page.locator(".cm-editor")).toBeVisible();
   const selected = await page.evaluate(() => {
@@ -91,7 +94,7 @@ test("removing a hovered selection chip clears its editor highlight", async ({
 test("Artisan defaults to Classic without changing its editor workflow", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   await page.getByRole("tab", { name: "Artisan", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute(
     "data-ui-theme",
@@ -126,13 +129,7 @@ test("drawer/workspace input transfer harness validates composer handoff", async
     consoleMessages.push(`${message.type()}: ${message.text()}`);
   });
 
-  await page.goto("/?debug=input-transfer", {
-    waitUntil: "domcontentloaded",
-  });
-
-  // Wait for startup/pageshow recovery before measuring a user transition.
-  // That recovery deliberately cancels any animations already in flight.
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
+  await openWorkspace(page, "/?debug=input-transfer");
 
   const hasHarnessFn = await page
     .waitForFunction(
@@ -176,9 +173,8 @@ test("drawer/workspace input transfer harness validates composer handoff", async
 test("layout switches and new chats share one default permission", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   await expect(page.locator(".cm-editor")).toBeVisible();
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
   const expectWritingPermission = async (
     panel: string,
     selected: "Need approval" | "Auto-apply",
@@ -209,7 +205,7 @@ test("layout switches and new chats share one default permission", async ({
     "Need approval",
     "Auto-apply",
   );
-  await page.waitForTimeout(800);
+  await waitForLayout(page);
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
@@ -232,10 +228,10 @@ test("layout switches and new chats share one default permission", async ({
   await expectWritingPermission("[data-chat-drawer-panel]", "Auto-apply");
 });
 
-test("removing a badge while typing preserves chat focus and caret @core", async ({
+test("removing a badge while typing preserves chat focus and caret", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   await expect(page.locator(".cm-editor")).toBeVisible();
   await page.evaluate(() =>
     window.__selectInputTransferHarnessText?.("Hello harness"),
@@ -271,9 +267,9 @@ test("removing a badge while typing preserves chat focus and caret @core", async
 test("one header retains independent Git and rewind controls across all modes", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   await expect(page.locator(".cm-editor")).toBeVisible();
-  await page.waitForTimeout(500); // Fixture project/mode initialization.
+  await waitForLayout(page);
   const git = page.locator("[data-workspace-header-git]");
   const rewind = page.getByRole("button", { name: "Rewind", exact: true });
   await expect(git).toHaveCount(1);
@@ -298,7 +294,7 @@ test("one header retains independent Git and rewind controls across all modes", 
         exact: true,
       }),
     ).toHaveAttribute("aria-selected", "true");
-    await page.waitForTimeout(900);
+    await waitForLayout(page);
     expect(
       await originalGit!.evaluate(
         (node) =>
@@ -370,9 +366,9 @@ test("one header retains independent Git and rewind controls across all modes", 
 test("sidebar changes with composer exit before workspace panels switch", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   await expect(page.locator(".cm-editor")).toBeVisible();
-  await page.waitForTimeout(500);
+  await waitForLayout(page);
   for (const [target, source, sidebar, phase] of [
     ["Full", "drawer", "sessions", "drawer_exit"],
     ["Half", "workspace", "files", "panel_exit"],
@@ -404,7 +400,7 @@ test("sidebar changes with composer exit before workspace panels switch", async 
     expect(start.workspace).toBe(source);
     expect(start.phases).toContain(phase);
     expect(start.moving).toBe("false");
-    await page.waitForTimeout(950);
+    await waitForLayout(page);
     await expect(page.locator("[data-workspace-mode-area]")).toHaveAttribute(
       "data-chat-layout",
       target === "Full" ? "workspace" : "drawer",
@@ -415,9 +411,8 @@ test("sidebar changes with composer exit before workspace panels switch", async 
 test("chat layout preserves a running session, model, permission, and draft", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(800);
+  await openWorkspace(page, "/?debug=input-transfer");
+  await waitForLayout(page);
   const before = await page.evaluate(async () => {
     const path = "/src/renderer/stores/agent-chat-store.ts";
     const { useAgentChatStore } = await import(path);
@@ -487,9 +482,8 @@ for (const provider of ["claude", "codex"] as const) {
   test(`layout switches preserve a non-default ${provider} agent in an idle chat`, async ({
     page,
   }) => {
-    await page.goto("/?debug=input-transfer");
-    await expect(page.locator("#loading-screen")).toHaveCount(0);
-    await page.waitForTimeout(800);
+    await openWorkspace(page, "/?debug=input-transfer");
+    await waitForLayout(page);
     await page
       .getByRole("button", { name: "Toggle drawer", exact: true })
       .locator("..")
@@ -499,7 +493,7 @@ for (const provider of ["claude", "codex"] as const) {
       "data-chat-layout",
       "workspace",
     );
-    await page.waitForTimeout(600);
+    await waitForLayout(page);
     await page.evaluate(async (selected) => {
       const settingsPath = "/src/renderer/stores/settings-store.ts";
       const chatPath = "/src/renderer/stores/agent-chat-store.ts";
@@ -548,7 +542,7 @@ for (const provider of ["claude", "codex"] as const) {
         "data-chat-layout",
         display === "Full" ? "workspace" : "drawer",
       );
-      await page.waitForTimeout(600);
+      await waitForLayout(page);
       expect(await snapshot()).toEqual(before);
     }
   });
@@ -557,7 +551,7 @@ for (const provider of ["claude", "codex"] as const) {
 test("switching chat displays preserves a focused caret or selection", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   const drawer = page.locator("[data-chat-drawer-panel]");
   const drawerInput = drawer.locator("[data-chat-composer-input]");
   const fullInput = page.locator(
@@ -621,15 +615,14 @@ test("switching chat displays preserves a focused caret or selection", async ({
 test("Full to Half keeps the drawer stationary when showing a chat with history", async ({
   page,
 }) => {
-  await page.goto("/?onboarding-demo&project&chats");
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(800);
+  await openWorkspace(page, "/?onboarding-demo&project&chats");
+  await waitForLayout(page);
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
     .hover();
   await page.getByRole("button", { name: "Full", exact: true }).click();
-  await page.waitForTimeout(800);
+  await waitForLayout(page);
   await expect(
     page.getByText("Here is a possible opening:").filter({ visible: true }),
   ).toBeVisible();
@@ -680,9 +673,8 @@ test("Full to Half keeps the drawer stationary when showing a chat with history"
 test("Duet remembers expanded and collapsed drawer states across mode switches", async ({
   page,
 }) => {
-  await page.goto("/?onboarding-demo&project&chats");
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(800);
+  await openWorkspace(page, "/?onboarding-demo&project&chats");
+  await waitForLayout(page);
   const drawer = page.locator('[data-chat-drawer-panel="true"]');
   await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
   for (const expanded of [true, false]) {
@@ -694,30 +686,36 @@ test("Duet remembers expanded and collapsed drawer states across mode switches",
       await page.getByRole("button", { name: "Mini", exact: true }).click();
       await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
     }
-    for (const mode of ["Artisan"]) {
-      await page.getByRole("tab", { name: mode, exact: true }).click();
-      await page.waitForTimeout(800);
-      await page.getByRole("tab", { name: "Duet", exact: true }).click();
-      await page.waitForTimeout(900);
-      if (expanded)
-        await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
-      else await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
-    }
+    await page.getByRole("tab", { name: "Artisan", exact: true }).click();
+    await expect(drawer).toHaveCount(0);
+    await waitForLayout(page);
+    await page.getByRole("tab", { name: "Duet", exact: true }).click();
+    await expect(drawer).toHaveAttribute(
+      "data-chat-drawer-mode",
+      expanded ? "half" : "mini",
+    );
+    await waitForLayout(page);
+    if (expanded)
+      await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
+    else await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
   }
 });
 
 test("drawer history shares its reveal fade across expansion and chat selection", async ({
   page,
 }) => {
-  await page.goto("/?onboarding-demo&project&chats");
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(800);
+  await openWorkspace(page, "/?onboarding-demo&project&chats");
+  await waitForLayout(page);
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
     .hover();
   await page.getByRole("button", { name: "Mini", exact: true }).click();
-  await page.waitForTimeout(250);
+  await expect(page.locator("[data-chat-drawer-panel]")).toHaveAttribute(
+    "data-chat-drawer-mode",
+    "mini",
+  );
+  await waitForMotion(page.locator("[data-chat-drawer-panel]"));
   for (const action of ["expand", "switch"]) {
     const samples = await page.evaluate(async (action) => {
       const panel = document.querySelector<HTMLElement>(
@@ -757,9 +755,8 @@ test("drawer history shares its reveal fade across expansion and chat selection"
 test("Half keeps navigation and header actions together while Mini reveals controls upward and Half still resizes", async ({
   page,
 }) => {
-  await page.goto("/?onboarding-demo&project&chats");
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(800);
+  await openWorkspace(page, "/?onboarding-demo&project&chats");
+  await waitForLayout(page);
   const drawer = page.locator("[data-chat-drawer-panel]");
   const handle = page.getByRole("button", {
     name: "Toggle drawer",
@@ -815,7 +812,7 @@ test("Half keeps navigation and header actions together while Mini reveals contr
   );
   await page.getByRole("button", { name: "Mini", exact: true }).click();
   await page.mouse.move(100, 200);
-  await page.waitForTimeout(350);
+  await waitForMotion(drawer);
   const controls = drawer
     .locator('[data-chat-display="Expanded"]')
     .locator("..")
@@ -826,15 +823,16 @@ test("Half keeps navigation and header actions together while Mini reveals contr
   const composer = drawer.locator("[data-chat-composer-shell]");
   const inputBefore = (await composer.boundingBox())!;
   await handle.locator("..").hover();
-  await page.waitForTimeout(350);
+  await expect(controls).toHaveCSS("opacity", "1");
+  await waitForMotion(drawer);
   const revealed = (await drawer.boundingBox())!;
   expect(revealed.y).toBeLessThan(before.y - 20);
   expect(revealed.y + revealed.height).toBeCloseTo(before.y + before.height, 0);
   expect((await composer.boundingBox())!.y).toBeCloseTo(inputBefore.y, 0);
   await page.getByRole("button", { name: "Half", exact: true }).click();
-  await page.waitForTimeout(350);
+  await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "half");
   await page.mouse.move(100, 200);
-  await page.waitForTimeout(350);
+  await waitForMotion(drawer);
   await expect(
     page.getByRole("button", { name: "Half", exact: true }),
   ).toBeVisible();
@@ -848,10 +846,9 @@ test("Half keeps navigation and header actions together while Mini reveals contr
   await page.mouse.down();
   await page.mouse.move(x, y + 40, { steps: 8 });
   await page.mouse.up();
-  await page.waitForTimeout(350);
-  expect((await drawer.boundingBox())!.height).toBeLessThan(
-    dragBefore.height - 20,
-  );
+  await expect
+    .poll(async () => (await drawer.boundingBox())!.height)
+    .toBeLessThan(dragBefore.height - 20);
   await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
   await page.setViewportSize({ width: 800, height: 800 });
   await expect
@@ -878,3 +875,43 @@ test("Half keeps navigation and header actions together while Mini reveals contr
     test.info().outputPath("half-sessions-narrow.png"),
   );
 });
+
+for (const reduced of [false, true]) {
+  test(`Artisan returns to a usable Duet draft with ${reduced ? "reduced motion" : "a throttled CPU"}`, async ({
+    page,
+  }) => {
+    if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize(
+      reduced ? { width: 1024, height: 640 } : { width: 1280, height: 800 },
+    );
+    await openWorkspace(page, "/?debug=input-transfer");
+    const overlay = page.locator("[data-chat-drawer-overlay]");
+    const input = overlay.locator("[data-chat-composer-input]");
+    await expect(overlay).toHaveAttribute(
+      "data-composer-transfer-phase",
+      "idle",
+    );
+    await input.fill("Check my draft");
+    await page.getByRole("tab", { name: "Artisan", exact: true }).click();
+    await expect(overlay).toHaveCount(0);
+    await waitForLayout(page);
+    const session = await page.context().newCDPSession(page);
+    try {
+      if (!reduced)
+        await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+      await page.getByRole("tab", { name: "Duet", exact: true }).click();
+      await expect(overlay).toHaveAttribute("data-drawer-presence", "visible");
+      await expect(overlay).toHaveAttribute(
+        "data-composer-transfer-phase",
+        "idle",
+      );
+      await expect(input).toHaveValue("Check my draft");
+      await input.click();
+      await expect(input).toBeFocused();
+    } finally {
+      if (!reduced)
+        await session.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+      await session.detach();
+    }
+  });
+}

@@ -1,5 +1,17 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+
+async function settleSidebar(sidebar: Locator) {
+  await sidebar.evaluate(async (element) => {
+    await new Promise(requestAnimationFrame);
+    const transitions = element
+      .getAnimations({ subtree: true })
+      .filter((animation) => animation instanceof CSSTransition);
+    await Promise.allSettled(
+      transitions.map((animation) => animation.finished),
+    );
+  });
+}
 
 interface TransitionCheck {
   name: string;
@@ -126,7 +138,7 @@ test("assistant modes retain their default themes and feature visibility", async
         return { width: rect.width, height: rect.height };
       }),
     ).toEqual(initialModeSwitchSize);
-    await page.waitForTimeout(220);
+    await settleSidebar(sidebar);
 
     expect(
       await sidebar.evaluate(
@@ -167,7 +179,7 @@ test("assistant modes retain their default themes and feature visibility", async
   }
 
   await page.getByRole("tab", { name: "Artisan", exact: true }).click();
-  await page.waitForTimeout(220);
+  await settleSidebar(sidebar);
   expect(
     await modeSwitch.evaluate((element) => getComputedStyle(element).padding),
   ).toBe("4px");
@@ -252,7 +264,7 @@ test("assistant modes retain their default themes and feature visibility", async
     ),
   ).toBe("0");
   await duetModeTab.hover();
-  await page.waitForTimeout(180);
+  await settleSidebar(sidebar);
   expect(
     await duetModeTab.evaluate(
       (element) => getComputedStyle(element).boxShadow,
@@ -306,7 +318,7 @@ test("assistant modes retain their default themes and feature visibility", async
   expect(lightContrastRatio).toBeGreaterThanOrEqual(4.5);
 
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  await page.waitForTimeout(220);
+  await settleSidebar(sidebar);
   const artisanTab = page.getByRole("tab", {
     name: "Artisan",
     exact: true,
@@ -398,7 +410,9 @@ test("sidebar sections align their rows and keep header actions separate", async
   const sidebar = page.locator("[data-workspace-assistant-mode]");
   await expect(sidebar).toBeVisible();
   await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(250); // Finish fixture effects before injecting section data.
+  await expect(
+    page.locator('[data-sidebar-file-id="references.bib"]'),
+  ).toBeVisible();
   await page.evaluate(async () => {
     const zoteroModule = "/src/renderer/stores/zotero-store.ts";
     const { useZoteroStore } = await import(zoteroModule);
@@ -497,7 +511,7 @@ test("sidebar sections align their rows and keep header actions separate", async
           },
           { theme, dark },
         );
-        await page.waitForTimeout(230);
+        await settleSidebar(sidebar);
         const geometry = await sidebar.evaluate((root) => {
           const iconLeft = (selector: string) =>
             root
@@ -550,7 +564,7 @@ test("sidebar sections align their rows and keep header actions separate", async
   }
 });
 
-test("LaTeX outline uses fixed-width numbers with independent folding and navigation @core", async ({
+test("LaTeX outline uses fixed-width numbers with independent folding and navigation", async ({
   page,
 }) => {
   await page.goto("/?debug=sidebar-animation", {
@@ -558,7 +572,9 @@ test("LaTeX outline uses fixed-width numbers with independent folding and naviga
   });
   await expect(page.locator('[data-sidebar-file-id="main.tex"]')).toBeVisible();
   await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.waitForTimeout(250); // Allow fixture effects to finish before replacing its content.
+  await expect(
+    page.locator('[data-sidebar-file-id="references.bib"]'),
+  ).toBeVisible();
   await page.evaluate(async () => {
     const modulePath = "/src/renderer/stores/document-store.ts";
     const { useDocumentStore } = await import(modulePath);
@@ -673,3 +689,201 @@ test("LaTeX outline uses fixed-width numbers with independent folding and naviga
   ).toHaveAttribute("aria-current", "location");
   await saveEvidence(outline, "test-results/latex-outline.png");
 });
+
+async function openFileIndicators(page: Page, interactive: boolean) {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto(
+    `/?debug=sidebar-animation${interactive ? "&trash-confirmation" : ""}`,
+  );
+  await page.locator('[data-sidebar-file-id="main.tex"]').waitFor();
+  await page.evaluate(async () => {
+    const mocksPath = "/src/renderer/dev/desktop-browser-mocks.ts";
+    const { ensureDesktopBrowserMocks } = await import(mocksPath);
+    ensureDesktopBrowserMocks();
+    const storePath = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore: store } = await import(storePath);
+    const note = (id: string, agent = false) => ({
+      id,
+      text: "Review this passage",
+      from: 0,
+      to: 1,
+      createdAt: 1,
+      ...(agent ? { origin: "agent" } : {}),
+    });
+    const projectRoot = "/tmp/sidebar-status-harness";
+    localStorage.setItem(
+      `catalex-harness-comments:${projectRoot}`,
+      JSON.stringify({
+        "main.tex": [
+          note("human"),
+          note("agent", true),
+          { ...note("resolved"), resolved: true },
+          { ...note("empty"), text: "" },
+        ],
+        "references.bib": [note("human-bib"), note("agent-bib", true)],
+        "template.pdf": [note("agent-pdf", true)],
+      }),
+    );
+    store.setState({
+      projectRoot,
+      activeFileId: "template.pdf",
+      compileDiagnosticsCache: new Map([
+        [
+          "main.tex",
+          [
+            {
+              file: "main.tex",
+              severity: "warning",
+              message: "Example warning",
+            },
+            { file: "main.tex", severity: "error", message: "Example error" },
+          ],
+        ],
+      ]),
+    });
+  });
+  await expect(
+    page.locator('[data-sidebar-file-id="main.tex"]').getByRole("img"),
+  ).toHaveCount(4);
+}
+
+async function activeFile(page: Page) {
+  return page.evaluate(async () => {
+    const storePath = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(storePath);
+    return useDocumentStore.getState().activeFileId;
+  });
+}
+
+async function setSidebarWidth(page: Page, width: number) {
+  await page
+    .locator('[data-sidebar-file-id="main.tex"]')
+    .evaluate((row, width) => {
+      const sidebar = row.closest<HTMLElement>(
+        "[data-workspace-assistant-mode]",
+      )!;
+      sidebar.style.width = `${width}px`;
+    }, width);
+}
+
+for (const interactive of [false, true]) {
+  test(`${interactive ? "interactive" : "static"} file indicators follow the sidebar width`, async ({
+    page,
+  }) => {
+    await openFileIndicators(page, interactive);
+    const main = page.locator('[data-sidebar-file-id="main.tex"]');
+    const pair = page.locator('[data-sidebar-file-id="references.bib"]');
+    const single = page.locator('[data-sidebar-file-id="template.pdf"]');
+    await expect(
+      page.getByRole("button", { name: /file indicators/ }),
+    ).toHaveCount(0);
+    for (const width of [229, 230, 240, 200]) {
+      await setSidebarWidth(page, width);
+      const step = width >= 230 ? 16 : 8;
+      await expect(main.locator(".file-status-strip")).toHaveCSS(
+        "width",
+        `${14 + step * 3}px`,
+      );
+      await expect(pair.locator(".file-status-strip")).toHaveCSS(
+        "width",
+        `${14 + step}px`,
+      );
+      await expect(single.locator(".file-status-strip")).toHaveCSS(
+        "width",
+        "14px",
+      );
+      const positions = await main
+        .getByRole("img")
+        .evaluateAll((icons) =>
+          icons.map((icon) => icon.getBoundingClientRect().x),
+        );
+      expect(
+        positions.slice(1).map((x, index) => x - positions[index]),
+      ).toEqual([step, step, step]);
+    }
+    expect(await activeFile(page)).toBe("template.pdf");
+    await main.getByRole("button", { name: "main.tex", exact: true }).click();
+    await expect.poll(() => activeFile(page)).toBe("main.tex");
+  });
+}
+
+async function setMainDiagnostics(
+  page: Page,
+  severities: ("warning" | "error")[],
+) {
+  await page.evaluate(async (values) => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    useDocumentStore.setState({
+      compileDiagnosticsCache: new Map([
+        [
+          "main.tex",
+          values.map((severity) => ({
+            file: "main.tex",
+            severity,
+            message: `Example ${severity}`,
+          })),
+        ],
+      ]),
+    });
+  }, severities);
+}
+
+for (const mode of ["separate", "stacked", "reduced"] as const) {
+  test(`diagnostic changes and resolved comments update file indicators in ${mode} mode`, async ({
+    page,
+  }) => {
+    if (mode === "reduced")
+      await page.emulateMedia({ reducedMotion: "reduce" });
+    await openFileIndicators(page, true);
+    const main = page.locator('[data-sidebar-file-id="main.tex"]');
+    await setSidebarWidth(page, mode === "stacked" ? 200 : 320);
+    await page.mouse.move(800, 600);
+    await setMainDiagnostics(page, ["error"]);
+    await expect(main.getByRole("img")).toHaveCount(3);
+    await setMainDiagnostics(page, ["warning", "error"]);
+    await expect(main.getByRole("img")).toHaveCount(4);
+    // Resolving comments exercises the same presence path as diagnostic updates.
+    await page.evaluate(() => {
+      const key = "catalex-harness-comments:/tmp/sidebar-status-harness";
+      const comments = JSON.parse(localStorage.getItem(key) ?? "{}");
+      comments["main.tex"] = comments["main.tex"].map((comment: object) => ({
+        ...comment,
+        resolved: true,
+      }));
+      localStorage.setItem(key, JSON.stringify(comments));
+      window.dispatchEvent(
+        new CustomEvent("catalex:project-comments-refresh", {
+          detail: { projectRoot: "/tmp/sidebar-status-harness" },
+        }),
+      );
+    });
+    await expect(main.getByRole("img")).toHaveCount(2);
+    await expect(main.locator('[data-exiting="true"]')).toHaveCount(0);
+    await page.mouse.move(800, 600);
+    await setMainDiagnostics(page, []);
+    await expect(main.getByRole("img")).toHaveCount(0);
+    await expect(
+      main.getByRole("button", { name: /file indicators/ }),
+    ).toHaveCount(0);
+    await expect(main.locator(".file-status-strip")).toHaveCount(0);
+    await setMainDiagnostics(page, ["warning"]);
+    await expect(main.getByRole("img")).toHaveCount(1);
+    await expect(
+      main.getByRole("button", { name: /file indicators/ }),
+    ).toHaveCount(0);
+    // Reappearing during an exit must cancel removal, without replaying neighbors.
+    await setMainDiagnostics(page, ["warning", "error"]);
+    await expect(main.getByRole("img")).toHaveCount(2);
+    await setMainDiagnostics(page, ["warning"]);
+    await expect(main.getByRole("img")).toHaveCount(1);
+    await setMainDiagnostics(page, ["warning", "error"]);
+    await expect(main.getByRole("img")).toHaveCount(2);
+    await expect(main.locator('[data-exiting="true"]')).toHaveCount(0);
+    await expect(main.locator(".file-status-strip")).toHaveCSS(
+      "width",
+      mode === "stacked" ? "22px" : "30px",
+    );
+    expect(await activeFile(page)).toBe("template.pdf");
+  });
+}

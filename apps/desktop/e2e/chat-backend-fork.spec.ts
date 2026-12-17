@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { saveEvidence } from "./evidence";
-test("forks a long saved chat without transferring its complete history @core", async ({
+test("forks a long saved chat without transferring its complete history", async ({
   page,
 }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));

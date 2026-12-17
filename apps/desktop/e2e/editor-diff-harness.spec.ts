@@ -410,7 +410,7 @@ test("Git conflicts can use all incoming content", async ({ page }) => {
   );
 });
 
-test("Cmd+Z reopens the last resolved conflict before finishing the merge", async ({
+test("Undo reopens the last resolved conflict before finishing the merge", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-diff&gitConflict=1", {
@@ -439,7 +439,7 @@ test("Cmd+Z reopens the last resolved conflict before finishing the merge", asyn
   });
 });
 
-test("Cmd+Z restores Git conflict choices one action at a time", async ({
+test("Undo restores Git conflict choices one action at a time", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-diff&gitConflict=multi", {
@@ -769,7 +769,7 @@ test("first-line fallback merge controls fit inside the editor", async ({
   await expect(file).not.toHaveAttribute("data-git-conflicted", "true");
 });
 
-test("editor diff harness centers the first AI change when entering diff mode @core", async ({
+test("editor diff harness centers the first AI change when entering diff mode", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-diff&deferDiff=1", {
@@ -956,4 +956,152 @@ test("proposal originals remain selectable and read-only with Git indicators", a
   await expect(
     page.locator(".cm-gitChangeGutter .cm-gitLineAdd").first(),
   ).toBeVisible();
+});
+
+for (const firstChange of ["grows", "shrinks"] as const) {
+  test(`remaining original blocks stay aligned after an accepted change ${firstChange}`, async ({
+    page,
+  }) => {
+    await page.goto("/?debug=editor-diff&deferDiff=1");
+    await expect(page.locator(".cm-content")).toBeVisible();
+    await expect(page.locator("#loading-screen")).toHaveCount(0);
+    const oldBlocks = Array.from(
+      { length: 5 },
+      (_, index) => `BLOCK_${index + 1}: original wording.`,
+    );
+    const newBlocks = oldBlocks.map((block) =>
+      block.replace("original", "revised"),
+    );
+    if (firstChange === "grows")
+      newBlocks[0] += "\nAn extra line accepted into the baseline.";
+    else
+      oldBlocks[0] +=
+        " This longer sentence is removed by the first acceptance.";
+    const separator = (index: number) =>
+      Array.from(
+        { length: 50 },
+        (_, line) => `Section ${index} stable line ${line}: unchanged text.\n`,
+      ).join("");
+    const document = (blocks: string[]) =>
+      "Document introduction.\n".repeat(12) +
+      blocks.map((block, index) => `${block}\n${separator(index)}`).join("");
+    const oldContent = document(oldBlocks);
+    const newContent = document(newBlocks);
+    await page.evaluate(
+      async ({ oldContent, newContent }) => {
+        const docPath = "/src/renderer/stores/document-store.ts";
+        const proposalPath = "/src/renderer/stores/proposed-changes-store.ts";
+        const { useDocumentStore } = await import(docPath);
+        const { useProposedChangesStore } = await import(proposalPath);
+        useDocumentStore.getState().updateFileContent("main.tex", oldContent);
+        useProposedChangesStore.getState().addChange({
+          id: "five-block-review",
+          filePath: "main.tex",
+          absolutePath: "/tmp/harness/main.tex",
+          oldContent,
+          newContent,
+          toolName: "Edit",
+        });
+      },
+      { oldContent, newContent },
+    );
+    await expect(page.locator(".cm-deletedLine").first()).toHaveText(
+      oldBlocks[0],
+    );
+    // Later widgets must not have been rendered before the baseline changes.
+    expect(
+      await page.locator(".cm-deletedLine").allTextContents(),
+    ).not.toContain(oldBlocks[4]);
+    const decisions = ["accept", "reject", "accept", "reject", "accept"];
+    for (let index = 0; index < oldBlocks.length; index++) {
+      await page.evaluate(
+        (needle) => window.__editorDiffHarness?.selectText?.(needle),
+        `BLOCK_${index + 1}: revised`,
+      );
+      const block = page
+        .locator(".cm-deletedChunk")
+        .filter({ hasText: oldBlocks[index] });
+      await expect(block.locator(".cm-deletedLine")).toHaveText([
+        oldBlocks[index],
+      ]);
+      await block.locator(`button[name="${decisions[index]}"]`).click();
+    }
+    await expect(page.locator("[data-proposed-changes-panel]")).toHaveCount(0);
+    const expected = document(
+      oldBlocks.map((block, index) =>
+        decisions[index] === "accept" ? newBlocks[index] : block,
+      ),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const docPath = "/src/renderer/stores/document-store.ts";
+          const { useDocumentStore } = await import(docPath);
+          return useDocumentStore
+            .getState()
+            .files.find((file: any) => file.relativePath === "main.tex")
+            ?.content;
+        }),
+      )
+      .toBe(expected);
+  });
+}
+
+test("wrapped before and after paragraphs remain readable and selectable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.goto("/?debug=editor-diff&deferDiff=1");
+  const editor = page.locator(".cm-editor");
+  await expect(editor).toBeVisible();
+  const oldParagraph = "Original records were reviewed at each site. "
+    .repeat(9)
+    .trim();
+  const newParagraph = "Revised observations use a different protocol. "
+    .repeat(9)
+    .trim();
+  await page.evaluate(
+    async ({ oldParagraph, newParagraph }) => {
+      const docPath = "/src/renderer/stores/document-store.ts";
+      const proposalPath = "/src/renderer/stores/proposed-changes-store.ts";
+      const { useDocumentStore } = await import(docPath);
+      const { useProposedChangesStore } = await import(proposalPath);
+      const original = `\\begin{abstract}\n${oldParagraph}\n\\end{abstract}\n`;
+      const proposed = `\\begin{abstract}\n${newParagraph}\n\\end{abstract}\n`;
+      useDocumentStore.getState().updateFileContent("main.tex", original);
+      useProposedChangesStore.getState().addChange({
+        id: "wrapped-review",
+        filePath: "main.tex",
+        absolutePath: "/tmp/harness/main.tex",
+        oldContent: original,
+        newContent: proposed,
+        toolName: "Edit",
+      });
+    },
+    { oldParagraph, newParagraph },
+  );
+
+  const removed = editor.locator(".cm-deletedChunk");
+  const added = editor.locator(".cm-changedLine");
+  await expect(removed).toContainText(oldParagraph);
+  await expect(added).toHaveText(newParagraph);
+  for (const mark of [".cm-deletedText", ".cm-changedText"]) {
+    expect(
+      await editor
+        .locator(mark)
+        .first()
+        .evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          return range.getClientRects().length;
+        }),
+    ).toBeGreaterThan(1);
+  }
+  await page.evaluate((text) => {
+    window.__editorDiffHarness?.selectText?.(text);
+  }, newParagraph);
+  await expect(added).toHaveClass(/cm-activeLine/);
+  await removed.locator('button[name="reject"]').click();
+  await expect(editor.locator(".cm-content")).toContainText(oldParagraph);
+  await expect(editor.locator(".cm-content")).not.toContainText(newParagraph);
 });

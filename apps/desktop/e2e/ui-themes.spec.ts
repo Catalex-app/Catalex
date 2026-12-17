@@ -2,6 +2,8 @@ import { expect, type Locator, test, type Page } from "@playwright/test";
 import path from "node:path";
 import { saveEvidence } from "./evidence";
 
+import { waitForLayout, waitForMotion } from "./workspace-layout";
+
 const modes = [
   { id: "artisan", label: "Artisan" },
   { id: "duet", label: "Duet" },
@@ -38,7 +40,7 @@ for (const appearance of ["light", "dark"] as const) {
       ).toBeVisible();
       await expect(page.locator(".cm-editor")).toBeVisible();
       // Allow the initial Duet drawer entrance to settle before switching modes.
-      await page.waitForTimeout(900);
+      await waitForLayout(page);
       await page.getByRole("tab", { name: mode.label, exact: true }).click();
       await expect(
         page.getByRole("tab", { name: mode.label, exact: true }),
@@ -48,9 +50,9 @@ for (const appearance of ["light", "dark"] as const) {
         (dark) => document.documentElement.classList.toggle("dark", dark),
         appearance === "dark",
       );
-      await page.waitForTimeout(900);
+      await waitForLayout(page);
       await assignTheme(page, mode.id, "modern");
-      await page.waitForTimeout(200);
+      await waitForMotion(page.locator("[data-workspace-mode-area]"));
       const geometry = await workspaceGeometry(page);
       const systemPrompts = await page
         .getByText("System Prompts", { exact: true })
@@ -83,7 +85,7 @@ for (const appearance of ["light", "dark"] as const) {
           button.evaluate((el) => getComputedStyle(el).backgroundImage),
         )
         .not.toBe(modernGradient);
-      await page.waitForTimeout(200);
+      await waitForMotion(page.locator("[data-workspace-mode-area]"));
       expect(await workspaceGeometry(page)).toEqual(geometry);
       expect(await controls.boundingBox()).toEqual(controlsBox);
       await expect(button).toHaveAttribute("aria-selected", "true");
@@ -173,7 +175,7 @@ for (const appearance of ["light", "dark"] as const) {
   }
 }
 
-test("theme assignments survive reload and follow changes from another window @core", async ({
+test("theme assignments survive reload and follow changes from another window", async ({
   page,
   context,
 }) => {

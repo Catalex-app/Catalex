@@ -1,10 +1,50 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Ratchet for e2e/*.spec.ts. Lower this when removing sleeps. Never raise it.
-const maxTimeouts = 243;
+const maxTimeouts = 75;
+const maxCoreCases = 40;
 const groups = ["core", "specialist", "localCanary", "support"];
+
+// Use CI's discovery and grep so loops, describe tags and per-case tags count
+// exactly as they do on the runner. --list launches neither Vite nor Chromium.
+export function checkCoreLimit(desktop) {
+  const require = createRequire(
+    new URL("../apps/desktop/package.json", import.meta.url),
+  );
+  const cli = require.resolve("@playwright/test/cli");
+  const report = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        cli,
+        "test",
+        "-c",
+        "playwright.config.ts",
+        "--list",
+        "--grep",
+        "@core\\b",
+        "--reporter=json",
+      ],
+      { cwd: desktop, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+    ),
+  );
+  function count(suite) {
+    let total = 0;
+    for (const spec of suite.specs ?? []) total += spec.tests.length;
+    for (const child of suite.suites ?? []) total += count(child);
+    return total;
+  }
+  const cases = count(report);
+  return cases > maxCoreCases
+    ? [
+        `@core cases: ${cases} (ceiling ${maxCoreCases}). Replace a journey before adding one.`,
+      ]
+    : [];
+}
 
 function checkManifest(directory, errors) {
   const manifest = JSON.parse(
@@ -68,9 +108,11 @@ export function checkHygiene(e2e, ceiling = maxTimeouts) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const errors = checkHygiene(
-    fileURLToPath(new URL("../apps/desktop/e2e/", import.meta.url)),
-  );
+  const desktop = fileURLToPath(new URL("../apps/desktop/", import.meta.url));
+  const errors = [
+    ...checkHygiene(path.join(desktop, "e2e")),
+    ...checkCoreLimit(desktop),
+  ];
   if (errors.length) {
     console.error(errors.join("\n"));
     process.exitCode = 1;

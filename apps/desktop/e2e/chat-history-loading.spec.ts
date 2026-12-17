@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("large saved chats load bounded windows and virtualize their messages @core", async ({
+test("large saved chats load bounded windows and virtualize their messages", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-file-review");
@@ -277,4 +277,53 @@ test("Find jumps from saved history to the live reply using one bounded window",
   expect(await page.evaluate(() => (window as any).historyReads)).toEqual([
     { start: 50, limit: 600 },
   ]);
+});
+
+test("expanding a long chat opens at the latest message and allows scrolling to the first", async ({
+  page,
+}) => {
+  await page.goto("/?debug=agent-file-review");
+  const toggle = page.getByRole("button", {
+    name: "Toggle drawer",
+    exact: true,
+  });
+  await toggle.waitFor();
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/agent-chat-store.ts";
+    const { useAgentChatStore } = await import(path);
+    const messages = Array.from({ length: 100 }, (_, i) => ({
+      type: "user",
+      message: {
+        content: [
+          {
+            type: "text",
+            text: `Message ${i}: ${"Long conversation content. ".repeat(10)}`,
+          },
+        ],
+      },
+    }));
+    useAgentChatStore.setState({ messages, isStreaming: false });
+  });
+  const viewport = page.locator(
+    "[data-chat-drawer-panel] [data-chat-messages] > div",
+  );
+  if (await viewport.count()) {
+    await page.getByRole("button", { name: "Mini", exact: true }).click();
+    await expect(viewport).toHaveCount(0);
+  }
+  await toggle.click();
+  await expect(viewport).toBeVisible();
+  await expect(viewport.getByText(/^Message 99:/)).toBeInViewport();
+  await expect
+    .poll(() =>
+      viewport.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    )
+    .toBeLessThan(3);
+  // A wheel event tells the virtual list to stop following the latest message.
+  await viewport.hover();
+  await page.mouse.wheel(0, -100_000);
+  await expect(viewport.getByText(/^Message 0:/)).toBeInViewport();
 });

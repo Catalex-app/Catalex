@@ -482,7 +482,7 @@ test("Git deletion resolution opens the next pending file after removing the sel
   await saveEvidence(page, test.info().outputPath("after-git-deletion.png"));
 });
 
-test("agent deletion resolution opens the next pending file after removing the selected file @core", async ({
+test("agent deletion resolution opens the next pending file after removing the selected file", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });

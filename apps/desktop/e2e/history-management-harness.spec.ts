@@ -21,7 +21,6 @@ test("automatic history management shows usage, limits, and clearing", async ({
   await expect(dialog).toContainText(
     "Recent and labeled snapshots may exceed this limit",
   );
-  await page.waitForTimeout(300);
 
   await saveEvidence(page, {
     path: "test-results/automatic-history-management.png",
@@ -48,7 +47,7 @@ test("automatic history management shows usage, limits, and clearing", async ({
   await dialog
     .getByRole("button", { name: "Clear history", exact: true })
     .click();
-  await page.waitForTimeout(200);
+
   await saveEvidence(page, {
     path: "test-results/automatic-history-clear-confirmation.png",
     fullPage: true,
@@ -87,7 +86,7 @@ test("automatic history cleanup failures remain inside the management dialog", a
   await expect(page.getByText("Submission")).toBeVisible();
 });
 
-test("restoring history does not hide intermediate versions @core", async ({
+test("the history panel keeps intermediate versions visible after a restore", async ({
   page,
 }) => {
   await page.goto("/?debug=history-management");

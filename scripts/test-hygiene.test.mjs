@@ -6,11 +6,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { saveEvidence } from "../apps/desktop/e2e/evidence.ts";
-import { checkHygiene } from "./test-hygiene.mjs";
+import { checkCoreLimit, checkHygiene } from "./test-hygiene.mjs";
 
 function fixture(t, overrides = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "catalex-hygiene-"));
@@ -84,6 +85,28 @@ test("the sleep ceiling covers all occurrences across specs", (t) => {
   writeFileSync(path.join(dir, "b.spec.ts"), "await page.waitForTimeout(3);");
   assert.deepEqual(checkHygiene(dir, 3), []);
   assert.match(checkHygiene(dir, 2).join(), /3 .*ceiling 2/);
+});
+
+test("core counts discovered cases, including loops, suite tags and individual tags", (t) => {
+  const dir = fixture(t);
+  const require = createRequire(
+    new URL("../apps/desktop/package.json", import.meta.url),
+  );
+  const playwright = JSON.stringify(require.resolve("@playwright/test"));
+  writeFileSync(path.join(dir, "playwright.config.ts"), "export default {};");
+  const spec = path.join(dir, "journeys.spec.ts");
+  const cases = `
+    const { test } = require(${playwright});
+    test.describe("editor @core", () => {
+      for (let i = 0; i < 39; i++) test("edit " + i, () => {});
+    });
+    test("one explicit tag", { tag: "@core" }, () => {});
+    test("unrelated @coreography", () => {});
+  `;
+  writeFileSync(spec, cases);
+  assert.deepEqual(checkCoreLimit(dir), []);
+  writeFileSync(spec, `${cases} test("one too many @core", () => {});`);
+  assert.match(checkCoreLimit(dir).join(), /@core cases: 41 .*ceiling 40/);
 });
 
 test("evidence capture is opt-in and forwards options after creating directories", async (t) => {

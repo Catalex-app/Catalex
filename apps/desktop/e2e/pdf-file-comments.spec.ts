@@ -1,39 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { saveEvidence } from "./evidence";
-
-async function openStandalonePdf(page: Page) {
-  await page.goto("/?debug=comment-workspace&pdf");
-  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.evaluate(async () => {
-    const { useDocumentStore: doc, getPdfBytes } = await import(
-      /* @vite-ignore */ "/src/renderer/stores/document-store.ts"
-    );
-    const bytes = getPdfBytes("sample.tex");
-    const host = (window as any).__TAURI_INTERNALS__;
-    const invoke = host.invoke.bind(host);
-    host.invoke = (command: string, args: any, ...rest: any[]) =>
-      command === "plugin:fs|read_file" && args.path.endsWith("/paper.pdf")
-        ? Promise.resolve(bytes)
-        : invoke(command, args, ...rest);
-    const file = {
-      ...doc.getState().files.find((file: any) => file.id === "sample.tex"),
-      id: "paper.pdf",
-      name: "paper.pdf",
-      relativePath: "paper.pdf",
-      absolutePath: "/demo/paper.pdf",
-      type: "pdf",
-      content: "",
-    };
-    doc.setState({ files: [...doc.getState().files, file] });
-    doc.getState().setActiveFile(file.id);
-  });
-  await expect(page.getByTestId("pdf-scroll-container")).toHaveCount(1);
-  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
-  await page.waitForTimeout(700);
-}
+import { openStandalonePdf } from "./pdf-workspace";
 
 async function selectPdfText(
   page: Page | Locator,
@@ -641,7 +609,8 @@ test("standalone PDF handles resize a multiline highlight and keep its comment",
     .locator(".mupdf-text-layer text")
     .filter({ hasText: "can compare learning methods" })
     .first();
-  await first.scrollIntoViewIfNeeded();
+  // Leave room for both handles when the comment toolbar opens.
+  await first.evaluate((line) => line.scrollIntoView({ block: "center" }));
   await page.getByTestId("pdf-scroll-container").focus();
   await first.evaluate((element) => {
     const selection = window.getSelection()!;
@@ -669,8 +638,8 @@ test("standalone PDF handles resize a multiline highlight and keep its comment",
   const [original] = await read();
   expect(original.pdf.regions).toHaveLength(2);
   const grab = async (handle: typeof start) => {
+    await handle.hover();
     const box = (await handle.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     return box;
   };

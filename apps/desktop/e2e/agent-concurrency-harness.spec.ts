@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("reviews A first, then asks B about its conflicting draft", async ({
+test("reviews A first, then asks B about its conflicting draft @core", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-concurrency");
@@ -87,7 +87,7 @@ test("rejecting A allows B to review unchanged source", async ({ page }) => {
   });
 });
 
-test("keeps A's review visible while focusing working agent B @core", async ({
+test("keeps A's review visible while focusing working agent B", async ({
   page,
 }) => {
   await page.goto("/?debug=agent-concurrency");
@@ -116,9 +116,7 @@ test("collapsed chat shares the review link without requesting drawer collapse",
   await saveEvidence(page, "/tmp/catalex-unified-review-link.png");
 });
 
-test("collapsed pending link focuses the earlier review @core", async ({
-  page,
-}) => {
+test("collapsed pending link focuses the earlier review", async ({ page }) => {
   await page.goto("/?debug=agent-concurrency&compact=true");
   await page.getByRole("button", { name: "Finish Agent A" }).click();
   await page.getByRole("button", { name: "Finish Agent B" }).click();

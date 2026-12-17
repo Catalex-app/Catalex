@@ -19,7 +19,9 @@ Open a starting point at `http://127.0.0.1:4173`:
 | Agent workflow — proposals, review, and revision | `/?debug=agent-file-review&textReview` | Add `&queueDemo` to start with an agent working |
 | Onboarding — setup and first project | `/?onboarding-demo` | |
 
-Use the existing app controls to continue each workflow.
+Use the existing app controls to continue each workflow. For New Project,
+open `/?onboarding-demo&welcome`. Use `/?debug=agent-pause&provider=claude`
+for chat attachments.
 
 <details>
 <summary>Specialized test screens</summary>
@@ -28,14 +30,14 @@ These support focused regression tests. Most development work can start with
 one of the three demos above. For a longer Markdown/LaTeX review project, use
 `/?debug=agent-file-review&acceptanceDemo`.
 
-Each name below opens at `/?debug=<name>`. There are 40 debug routes, plus the
-onboarding demo above and the typing-performance page below. Variants in the
-same route are not counted as separate demos.
+Each name below opens at `/?debug=<name>`. The onboarding demo and the
+typing-performance page use separate entry points.
 
 ### Workspace and documents
 
 | Name | Purpose |
 | --- | --- |
+| `reviewer-workspace` | Reviewer rounds, proposals, Free Discussion, and Freeform notes. Add `&demo=all` for a populated round |
 | `comment-workspace` | Full workspace with comments and editor/preview layouts |
 | `markdown-workspace` | Full workspace with Markdown files and a theme fixture |
 | `markdown-preview` | Focused Markdown rendering, themes, and scroll synchronization |
@@ -59,9 +61,7 @@ same route are not counted as separate demos.
 | `agent-three-way` | Conflicts between source edits and agent changes |
 | `agent-pause` | Agent pause, stop, and continuation |
 | `agent-concurrency` | Concurrent agent work |
-| `agent-activity` | Agent activity display |
 | `agent-verify-skill` | Agent skill verification |
-| `chat-images` | Images in chat |
 | `chat-branching` | Conversation branching |
 | `session-navigation` | Switching chat sessions |
 | `input-transfer` | Composer transfer between drawer and workspace |
@@ -71,7 +71,6 @@ same route are not counted as separate demos.
 
 | Name | Purpose |
 | --- | --- |
-| `new-project` | New-project flow |
 | `project-navigation` | Project switching through the app |
 | `history-workspace` | History inside the workspace |
 | `history-management` | History management controls |

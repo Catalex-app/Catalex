@@ -1146,7 +1146,7 @@ test("provider and writing permissions share one menu and a paused draft shows i
   await saveEvidence(page, test.info().outputPath("permission-menu.png"));
 });
 
-test("the composer overlaps permission icons at both widths and lists Pi last @core", async ({
+test("the composer overlaps permission icons at both widths and lists Pi last", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

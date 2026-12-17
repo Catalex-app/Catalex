@@ -28,8 +28,68 @@ async function launch() {
       { command, args: { projectRoot: project, ...args } },
     );
 }
+// Keep the timestamp fixtures separate from the long transcript.
+const projectPath = path.join(profile, "timestamps");
+const payload = (provider) => ({
+  projectPath,
+  sharedSessionId: `time-${provider}`,
+  title: `${provider} history`,
+  lastProvider: provider,
+  lastClaudeModel: "sonnet",
+  lastCodexModel: "gpt-5.4",
+  providerSessionIds: {},
+  providerSyncCursors: {},
+  messages: [{ type: "user", message: { content: "Earlier question" } }],
+  pendingQuestion: null,
+});
+async function seedHistory(invoke) {
+  await fs.mkdir(projectPath);
+  for (const provider of ["claude", "codex"]) {
+    await invoke("save_shared_session", payload(provider));
+  }
+  // Age only our generated fixture records, so this check never needs sleeps.
+  const entries = await fs.readdir(profile, { recursive: true });
+  for (const provider of ["claude", "codex"]) {
+    const entry = entries.find(
+      (entry) => path.basename(entry) === `time-${provider}.json`,
+    );
+    assert.ok(entry, "fixture session was written by the native service");
+    const file = path.join(profile, entry);
+    const session = JSON.parse(await fs.readFile(file, "utf8"));
+    session.created_at = 100;
+    session.updated_at = 200;
+    await fs.writeFile(file, JSON.stringify(session));
+    const saved = await invoke("save_shared_session", payload(provider));
+    assert.equal(saved.last_modified, 200);
+  }
+}
+
+async function checkHistory(invoke) {
+  const listed = await invoke("list_shared_sessions", { projectPath });
+  assert.equal(listed.length, 2);
+  assert.ok(listed.every((session) => session.last_modified === 200));
+  for (const provider of ["claude", "codex"]) {
+    const loaded = await invoke("load_shared_session", {
+      projectPath,
+      sharedSessionId: `time-${provider}`,
+    });
+    assert.equal(loaded.last_modified, 200);
+    const next = payload(provider);
+    next.messages.push({
+      type: "assistant",
+      message: { content: "New answer" },
+    });
+    next.lastActivityAt = Math.floor(Date.now() / 1000);
+    const saved = await invoke("save_shared_session", next);
+    assert.ok(saved.last_modified > 200);
+    const checkpoint = await invoke("save_shared_session", next);
+    assert.equal(checkpoint.last_modified, saved.last_modified);
+  }
+}
+
 try {
   let invoke = await launch();
+  await seedHistory(invoke);
   const messages = Array.from({ length: 2000 }, (_, index) => ({
     index,
     type: "assistant",
@@ -75,6 +135,7 @@ try {
   await app.close();
   app = null;
   invoke = await launch();
+  await checkHistory(invoke);
   const checkpoint = await invoke("desktop:chat:checkpoint-load");
   assert.equal(checkpoint.tabs[0].messages.length, 0);
   assert.equal(checkpoint.tabs[0].history.total, 2001);
@@ -149,7 +210,7 @@ try {
   });
   assert.deepEqual(await fs.readdir(project), []);
   console.log(
-    "Electron restart, bounded native-session preparation, backend shared save, and independent fork passed on an 8 MB history.",
+    "Electron restart, shared history timestamps, bounded native-session preparation, backend shared save, and independent fork passed on an 8 MB history.",
   );
 } finally {
   await app?.close();

@@ -149,6 +149,7 @@ declare global {
       anyAgentRunning: () => boolean;
       seedLiveSelection: () => void;
       setCurrentMainText: (text: string) => void;
+      seedUnsavedMainText: (text: string) => void;
       switchProject: () => void;
     };
   }
@@ -211,6 +212,22 @@ function installHistoryWorkspaceMocks() {
     },
     anyAgentRunning: () =>
       useAgentChatStore.getState().tabs.some((tab) => tab.isStreaming),
+    // Previewing Now must leave the buffer dirty. A regular edit arms an
+    // unrelated two-second autosave that can race slower timeline navigation.
+    seedUnsavedMainText: (content) =>
+      useDocumentStore.setState((state) => ({
+        files: state.files.map((file) =>
+          file.id === "main.tex"
+            ? {
+                ...file,
+                diskContent: file.diskContent ?? file.content,
+                content,
+                isDirty: true,
+              }
+            : file,
+        ),
+        contentGeneration: state.contentGeneration + 1,
+      })),
     setCurrentMainText: (text) =>
       useDocumentStore.getState().updateFileContent("main.tex", text),
     switchProject: () =>
@@ -344,6 +361,7 @@ ${
     ).length,
   });
   let labelFailed = false;
+  let restoredFiles: Record<string, string> | undefined;
   internals.invoke = async (command, args = {}) => {
     if (
       [
@@ -532,7 +550,49 @@ ${
     }
     if (command === "history_restore") {
       harnessState.restoreRequests += 1;
-      throw new Error("Restoration is disabled in the browser harness");
+      if (!params.has("allowRestore"))
+        throw new Error("Restoration is disabled in the browser harness");
+      const target = labelSnapshots.find(({ id }) => id === args.snapshotId);
+      if (args.projectRoot !== PROJECT_ROOT || !target || !CONTENTS[target.id])
+        throw new Error("Unknown project or checkpoint");
+      const restored: SnapshotInfo = {
+        ...target,
+        id: `restored-${labelSnapshots.length}`,
+        message: `[restore] Restored to ${target.id}`,
+        timestamp: Math.floor(Date.now() / 1000),
+        labels: [],
+      };
+      restoredFiles = CONTENTS[target.id];
+      CONTENTS[restored.id] = restoredFiles;
+      labelSnapshots.unshift(restored);
+      return restored;
+    }
+    // Let the real document store rescan the restored files before Rewind closes.
+    if (restoredFiles && command === "plugin:fs|read_dir") {
+      const directory = `${args.path}/`;
+      const entries = new Map<string, boolean>();
+      for (const file of Object.keys(restoredFiles)) {
+        const path = `${PROJECT_ROOT}/${file}`;
+        if (!path.startsWith(directory)) continue;
+        const [name, ...children] = path.slice(directory.length).split("/");
+        entries.set(name, children.length > 0);
+      }
+      return Array.from(entries, ([name, isDirectory]) => ({
+        name,
+        isDirectory,
+        isFile: !isDirectory,
+        isSymlink: false,
+      }));
+    }
+    if (
+      restoredFiles &&
+      command === "plugin:fs|read_text_file" &&
+      String(args.path).startsWith(`${PROJECT_ROOT}/`)
+    ) {
+      const path = String(args.path).slice(PROJECT_ROOT.length + 1);
+      if (!Object.prototype.hasOwnProperty.call(restoredFiles, path))
+        throw new Error("File not in restored snapshot");
+      return restoredFiles[path];
     }
     if (command === "history_storage_info") return storageInfo();
     if (command === "history_set_storage_limit") {

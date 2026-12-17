@@ -59,6 +59,41 @@ const supplement =
 const panelSelector = '[role="group"][aria-label="References"]';
 const { useAgentChatStore } = agentChatStore;
 
+it("expands and collapses completed Bash output in the chat", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const before = useAgentChatStore.getState();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    const { activeTabId, _applyActivity } = before;
+    _applyActivity(activeTabId, {
+      kind: "tool_started",
+      id: "command-1",
+      name: "Bash",
+      input: { command: "git status" },
+    });
+    _applyActivity(activeTabId, {
+      kind: "tool_completed",
+      id: "command-1",
+      content: "Working tree clean",
+      isError: false,
+    });
+    await act(async () => root.render(<ChatMessages />));
+    const widget = container.querySelector('[data-testid="bash-tool-widget"]')!;
+    const button = widget.querySelector("button")!;
+    expect(button.textContent).toContain("git status");
+    expect(widget.querySelector("pre")).toBeNull();
+    await act(async () => button.click());
+    expect(widget.querySelector("pre")?.textContent).toBe("Working tree clean");
+    await act(async () => button.click());
+    expect(widget.querySelector("pre")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    useAgentChatStore.setState(before, true);
+    vi.unstubAllGlobals();
+  }
+});
+
 describe("Reviewer reply references", () => {
   it("renders number-only inline markers and one chip per reference in first-use order", async () => {
     const reply = await renderReply(

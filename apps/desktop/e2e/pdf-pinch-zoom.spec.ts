@@ -3,7 +3,7 @@ import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1200, height: 750 } });
 
-test("trackpad zoom previews existing pixels and preserves its PDF anchor @core", async ({
+test("trackpad zoom previews existing pixels and preserves its PDF anchor", async ({
   page,
 }) => {
   await page.goto("/?debug=pdf-comments&performance");

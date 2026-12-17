@@ -135,29 +135,21 @@ jobs:
         run: pnpm verify:desktop
 
   browser-core:
-    name: Core browser tests (shard ${{ matrix.shard }}/3)
-    runs-on: macos-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
+    name: Core browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-playwright
-      - name: Run core browser shard
-        env:
-          SHARD: ${{ matrix.shard }}
+      - name: Run core browser journeys
         run: |
           pnpm -C apps/desktop exec playwright test -c playwright.config.ts \
-            --grep '@core\b' --shard="$SHARD/3" --workers=1 --reporter=line,github
+            --grep '@core\b' --workers=2 --reporter=line,github
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
-          name: browser-core-shard-${{ matrix.shard }}-failures
+          name: browser-core-failures
           path: apps/desktop/test-results/
           retention-days: 7

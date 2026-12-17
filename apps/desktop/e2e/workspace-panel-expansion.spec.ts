@@ -814,7 +814,7 @@ test("expanded window controls reveal their full icon and label together", async
   }
 });
 
-test("expanded editor escapes the project transition backdrop and remains clickable @core", async ({
+test("expanded editor escapes the project transition backdrop and remains clickable", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-workspace");

@@ -33,14 +33,13 @@ Catalex is a desktop app with related workspace packages, using pnpm workspaces,
 
 Verify the working branch or the final merge candidate after any version update.
 
-- **Subissue gate.** Use `npx --yes corepack pnpm` for these commands.
-  - `exec biome ci`.
-  - `-C apps/desktop build` for frontend TypeScript and Vite, and `-C apps/desktop electron:typecheck` for Electron main and preload.
-  - `-C apps/desktop test` and `-C apps/desktop test:electron` for renderer and Electron unit tests.
-  - `-C apps/desktop exec playwright test -c playwright.config.ts` with the spec files for the changed area, including the applicable specs listed below.
-- **Parent or standalone gate.** Run the subissue checks plus `npx --yes corepack pnpm build:desktop`, `npx --yes corepack pnpm package:desktop`, and the relevant Electron smoke scripts. For stable releases, use the signed packaging command below. Check native IPC, subprocess, and packaged-resource changes in Electron.
+- Run commands from the repository root with `pnpm` or `npx --yes corepack pnpm`.
+- **Subissue checks.** Run `pnpm check` for source checks, test hygiene, script and document-core tests, type checks, and unit tests. Run `pnpm test:affected` for checks selected by changed files. Preview with `pnpm test:affected --dry-run` and add any relevant checks it misses. Use `--files path ...` for changes already committed locally.
+- **Parent or standalone checks.** Include the subissue checks and `pnpm verify:desktop` on macOS. It builds the app directory once and runs launch and profile-persistence smokes. Reuse a successful run on the same candidate, including one selected by `test:affected`. Exercise changed native IPC, subprocesses, restart behavior and packaged resources with the relevant Electron checks. Reserve installer packaging for installer work or approved releases. Follow the signing and version rules below.
+- **Keep one test owner per subsystem.** Extend the owning suite or fixture for bug fixes. Do not add ticket-named `?debug=` routes, `*.spec.ts` files or `e2e/electron/*-smoke.mjs` scripts. Keep `@core` focused on 25–35 portable Author and Reviewer journeys, with a hard limit of 40 discovered cases. Run `pnpm test:hygiene` after changing tests. Wait for observable outcomes and lower the sleep ceiling when removing sleeps.
+- **Flakes.** Fix the cause. If quarantine is necessary, link a tracking issue, record an owner and expiry, and restore coverage within 14 days. No permanent `test.fixme`.
 - Never run the full browser suite serially as a gate. Do not start Docker, containers, or VMs on the developer's machine for checks.
-- **After pushing.** For eligible pushes to `dev` or `main`, GitHub's **Tests** workflow runs lint, type checks, unit tests, Rust tests, and the `@core` browser set. Report the result. If it fails, reopen the same issue if closed and fix the failure there as a small follow-up before starting the next task.
+- **After pushing.** For eligible pushes to `dev` or `main`, GitHub's **Tests** workflow runs lint, type checks, unit tests and the Ubuntu `@core` browser set. It selects Rust and packaged Electron checks by change scope. Report the result. If it fails, reopen the same issue if closed and fix the failure there as a small follow-up before starting the next task.
 - **Release Tests.** GitHub's **Release Tests** workflow (full browser suite and Electron smoke tests on macOS) is optional and not a release gate until it passes reliably. It no longer starts on tags: start it by hand (`gh workflow run release-tests.yml --ref <branch>`) when useful and report the result; local parent checks remain the gate.
 - Tests must pass on a clean machine. Do not rely on local tools or state such as a system LaTeX installation, agent CLIs, or saved settings; set up what a test needs or cover the missing case explicitly.
 - Set `CATALEX_TEST_BACKGROUND_WINDOWS=1` when running the real Electron application for checks, so its windows open on a secondary display without taking focus. See `docs/testing/README.md`.

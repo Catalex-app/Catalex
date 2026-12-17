@@ -288,6 +288,20 @@ test("mirrors the Reviewer workspace handoff in both directions", async ({
     useProjectStore.getState().addRecentProject(path, "reviewer");
     harness.invoke = async (command, args, options) => {
       if (command === "reviewer_workflow_load") return fixture.load();
+      if (command === "desktop:reviewer:leave") return null;
+      if (
+        command === "plugin:fs|read_dir" &&
+        (args as { path: string }).path === path
+      )
+        return [
+          ...(await invoke(command, args, options)),
+          {
+            name: "paper.pdf",
+            isDirectory: false,
+            isFile: true,
+            isSymlink: false,
+          },
+        ];
       if (
         command === "plugin:fs|read_file" &&
         (args as { path: string }).path === `${path}/paper.pdf`
@@ -331,6 +345,9 @@ test("mirrors the Reviewer workspace handoff in both directions", async ({
   );
   await finishTransition(page);
   await expect(root).not.toHaveAttribute(marker);
+  await expect(
+    page.getByTestId("reviewer-project").locator(".mupdf-text-layer").first(),
+  ).toBeVisible();
 
   await page
     .getByRole("button", { name: "Close project", exact: true })
@@ -442,7 +459,7 @@ test("a new navigation can interrupt a transition and leave one usable screen", 
   await expect(page.locator(".cm-content").first()).toBeVisible();
 });
 
-test("rows stay still until loading finishes and remain usable after failure @core", async ({
+test("rows stay still until loading finishes and remain usable after failure", async ({
   page,
 }) => {
   await prepare(page);

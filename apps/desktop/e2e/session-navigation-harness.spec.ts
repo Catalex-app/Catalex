@@ -133,7 +133,7 @@ for (const surface of ["vibe", "duet"] as const) {
   });
 }
 
-test("history ages locally and refreshes an existing chat after saving @core", async ({
+test("history ages locally and refreshes an existing chat after saving", async ({
   page,
 }) => {
   await page.clock.install();

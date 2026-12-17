@@ -49,7 +49,6 @@ test("instruction rows follow enabled providers without Global controls", async 
       await expect(
         section.getByRole("button", { name: "Create CLAUDE.md", exact: true }),
       ).toBeVisible();
-      await page.waitForTimeout(250); // Capture after the section expansion settles.
       await saveEvidence(
         page,
         test.info().outputPath("system-prompts-create.png"),
@@ -63,7 +62,7 @@ test("instruction rows follow enabled providers without Global controls", async 
   ).toHaveCount(0);
 });
 
-test("Create and Edit open root instruction files in the ordinary Markdown editor @core", async ({
+test("Create and Edit open root instruction files in the ordinary Markdown editor", async ({
   page,
 }) => {
   const errors: string[] = [];

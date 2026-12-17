@@ -4,7 +4,6 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { saveEvidence } from "./evidence";
-const sidebarScreenshots = resolve("../../output/worker-reports/491");
 
 test("Artisan comments follow text and share the Reviewer comment store", async ({
   page,
@@ -79,19 +78,6 @@ test("Artisan comments follow text and share the Reviewer comment store", async 
     await saveComment(card, note);
     await expect(card.getByRole("button", { name: /to chat/i })).toHaveCount(0);
   };
-  const screenshot = async (name: string) => {
-    if (!process.env.CATALEX_REVIEWER_ARTISAN_COMMENT_SCREENSHOTS) return;
-    await page.mouse.move(5, 5);
-    await saveEvidence(page, {
-      path: fileURLToPath(
-        new URL(
-          `../../../output/worker-reports/540-a/${name}.png`,
-          import.meta.url,
-        ),
-      ),
-      animations: "disabled",
-    });
-  };
 
   const stageEditor = project.getByRole("textbox", { name: "Review point" });
   await stageEditor.fill("A selection in the Duet stage.");
@@ -156,7 +142,6 @@ test("Artisan comments follow text and share the Reviewer comment store", async 
   await expect(
     writing.getByRole("button", { name: /show problems/i }),
   ).toHaveCount(0);
-  await screenshot("latex-inline-comment");
   await open("notes.md");
   await expect(mark).toHaveText(anchoredText);
   await expect(card).toContainText(markdownNote);
@@ -168,7 +153,6 @@ test("Artisan comments follow text and share the Reviewer comment store", async 
   await open("notes.md");
   await expect(mark).toHaveText(anchoredText);
   await expect(card).toContainText(markdownNote);
-  await screenshot("markdown-inline-comment");
   await card
     .getByRole("button", { name: "Delete comment", exact: true })
     .click();
@@ -221,7 +205,6 @@ test("Artisan comments follow text and share the Reviewer comment store", async 
     .getByRole("button", { name: "Collapse comments in main.tex" })
     .click();
   await expect(manager.getByText(paperNote, { exact: true })).toBeInViewport();
-  await screenshot("manage-reviewer-comments");
 });
 
 test("Freeform keeps expanded Files folders through a Guided round trip", async ({
@@ -403,7 +386,7 @@ for (const theme of ["light", "dark"] as const) {
     ).toHaveCount(0);
     await page.mouse.move(5, 5);
     await saveEvidence(sidebar, {
-      path: resolve(sidebarScreenshots, `reviewer-guided-${theme}.png`),
+      path: test.info().outputPath(`reviewer-guided-${theme}.png`),
       animations: "disabled",
     });
 
@@ -419,7 +402,7 @@ for (const theme of ["light", "dark"] as const) {
     ).toContainText("Supporting notes");
     await page.mouse.move(5, 5);
     await saveEvidence(sidebar, {
-      path: resolve(sidebarScreenshots, `reviewer-freeform-${theme}.png`),
+      path: test.info().outputPath(`reviewer-freeform-${theme}.png`),
       animations: "disabled",
     });
 
@@ -428,7 +411,7 @@ for (const theme of ["light", "dark"] as const) {
     await row("notes.md").click({ button: "right" });
     await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeEnabled();
     await saveEvidence(menu, {
-      path: resolve(sidebarScreenshots, "reviewer-menu-normal.png"),
+      path: test.info().outputPath("reviewer-menu-normal.png"),
       animations: "disabled",
     });
     await page.keyboard.press("Escape");
@@ -448,7 +431,7 @@ for (const theme of ["light", "dark"] as const) {
         page.getByRole("tooltip", { name: "Under review" }),
       ).toBeVisible();
       await saveEvidence(menu, {
-        path: resolve(sidebarScreenshots, `reviewer-menu-${name}.png`),
+        path: test.info().outputPath(`reviewer-menu-${name}.png`),
         animations: "disabled",
       });
       await page.keyboard.press("Escape");
@@ -546,438 +529,334 @@ for (const theme of ["light", "dark"] as const) {
       .toBe(hovered);
     await expect.poll(() => paint(paper, "background-color")).toBe(selected);
     await saveEvidence(page, {
-      path: resolve("../../output/worker-reports/508", `files-${theme}.png`),
+      path: test.info().outputPath(`files-${theme}.png`),
       animations: "disabled",
     });
   });
 }
 
-for (const theme of ["light", "dark"] as const) {
-  test(`Freeform edits notes without an assistant in every pane view in ${theme}`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.addInitScript(
-      (appearance) => localStorage.setItem("theme", appearance),
-      theme,
-    );
-    await page.goto("/?debug=reviewer-workspace&demo=all");
-    const project = page.getByTestId("reviewer-project");
-    const freeform = project.getByRole("tab", { name: "Artisan" });
-    await expect(freeform).toHaveAttribute("title", /No assistant/);
-    await freeform.click();
-    await expect(freeform).toBeEnabled();
-    const notes = project.locator('[data-sidebar-file-id="notes.md"]');
-    await notes.click();
-    const editor = project.locator(
-      '[data-reviewer-workspace="writing"] .cm-content',
-    );
-    const paper = project.getByTestId("pdf-scroll-container");
-    const view = (name: string) =>
-      project.getByRole("tab", { name, exact: true });
-    const screenshotDir = resolve("../../output/worker-reports/519-b");
-    await expect(editor).toBeEditable();
-    await editor.fill(
-      "Supporting notes\n\nA note written without the assistant.",
-    );
-    await expect(editor).toContainText("A note written without the assistant.");
-    await expect(
-      project.getByRole("button", { name: "Outline" }),
-    ).toBeVisible();
-    await expect(project.getByRole("button", { name: "Rewind" })).toHaveCount(
-      0,
-    );
+test(`Freeform edits notes without an assistant in every pane view and protects the paper @core`, async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=reviewer-workspace&demo=all");
+  const project = page.getByTestId("reviewer-project");
+  const freeform = project.getByRole("tab", { name: "Artisan" });
+  await expect(freeform).toHaveAttribute("title", /No assistant/);
+  await freeform.click();
+  await expect(freeform).toBeEnabled();
+  const notes = project.locator('[data-sidebar-file-id="notes.md"]');
+  await notes.click();
+  const editor = project.locator(
+    '[data-reviewer-workspace="writing"] .cm-content',
+  );
+  const paper = project.getByTestId("pdf-scroll-container");
+  const view = (name: string) =>
+    project.getByRole("tab", { name, exact: true });
+  await expect(editor).toBeEditable();
+  await editor.fill(
+    "Supporting notes\n\nA note written without the assistant.",
+  );
+  await expect(editor).toContainText("A note written without the assistant.");
+  await expect(project.getByRole("button", { name: "Outline" })).toBeVisible();
+  await expect(project.getByRole("button", { name: "Rewind" })).toHaveCount(0);
 
-    for (const layout of ["Split", "Paper", "Review"]) {
-      await view(layout).click();
+  for (const layout of ["Split", "Paper", "Review"]) {
+    await view(layout).click();
+    await expect(
+      project.locator("[data-workspace-layout-animating]"),
+    ).toHaveAttribute("data-workspace-layout-animating", "false");
+    await expect(editor).toBeVisible({ visible: layout !== "Paper" });
+    await expect(paper).toBeVisible({ visible: layout !== "Review" });
+    if (layout !== "Review") {
       await expect(
-        project.locator("[data-workspace-layout-animating]"),
-      ).toHaveAttribute("data-workspace-layout-animating", "false");
-      await expect(editor).toBeVisible({ visible: layout !== "Paper" });
-      await expect(paper).toBeVisible({ visible: layout !== "Review" });
-      if (layout !== "Review") {
-        await expect(
-          paper.locator("canvas[data-pdf-rendered-scale]").first(),
-        ).toBeVisible();
-      }
-      await expect(
-        project.locator(
-          "[data-chat-drawer-panel], [data-panel-id='reviewer-chat'], [data-sidebar-section='sessions']",
-        ),
-      ).toHaveCount(0);
-      await expect(
-        project.getByRole("button", {
-          name: /send.*to chat|agent permissions|writing permissions/i,
-        }),
-      ).toHaveCount(0);
-      await page.mouse.move(5, 5);
-      await saveEvidence(project, {
-        path: resolve(screenshotDir, `${theme}-${layout.toLowerCase()}.png`),
-        animations: "disabled",
-      });
+        paper.locator("canvas[data-pdf-rendered-scale]").first(),
+      ).toBeVisible();
     }
-
-    await view("Split").click();
-    await notes.click({ button: "right" });
-    const menu = page.getByRole("menu");
-    await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeEnabled();
     await expect(
-      menu.getByRole("menuitem", { name: "Send to chat" }),
+      project.locator(
+        "[data-chat-drawer-panel], [data-panel-id='reviewer-chat'], [data-sidebar-section='sessions']",
+      ),
     ).toHaveCount(0);
-    if (theme === "light") {
-      await saveEvidence(menu, {
-        path: resolve(screenshotDir, "file-context-menu.png"),
-        animations: "disabled",
-      });
-    }
-    await page.keyboard.press("Escape");
-    await view("Duet").click();
     await expect(
-      project.getByRole("button", { name: "Review rounds" }),
-    ).toBeVisible();
+      project.getByRole("button", {
+        name: /send.*to chat|agent permissions|writing permissions/i,
+      }),
+    ).toHaveCount(0);
+  }
+
+  await view("Split").click();
+  await notes.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeEnabled();
+  await expect(
+    menu.getByRole("menuitem", { name: "Send to chat" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const source = project.locator('[data-sidebar-file-id="paper.pdf"]');
+  await source.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeDisabled();
+  await expect(
+    menu.getByRole("menuitem", { name: "Move to Trash" }),
+  ).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(editor).toContainText("A note written without the assistant.");
+  await view("Duet").click();
+  await expect(
+    project.getByRole("button", { name: "Review rounds" }),
+  ).toBeVisible();
+});
+
+test("Reviewer titlebar follows sidebar width", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const bar = page.locator("[data-workspace-titlebar]");
+  const git = bar.locator("[data-git-actions-control]");
+  const gitGroup = bar.locator("[data-workspace-header-git]");
+  const stage = bar.locator("[data-review-stage-title]");
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+  const resize = page.getByRole("separator", { name: "Resize sidebar" });
+  const resolveControl = bar.getByRole("group", {
+    name: "Git conflict files",
   });
-}
+  const width = async (target: Locator) =>
+    (await target.boundingBox())?.width ?? null;
 
-const gitScreenshots = resolve("../../output/worker-reports/516-a");
-const modeScreenshots = resolve("../../output/worker-reports/516-c");
-const reviewerTitlebarScreenshots = resolve(
-  "../../output/worker-reports/526-a",
-);
-
-for (const theme of ["light", "dark"] as const) {
-  test(`Reviewer titlebar follows sidebar width in ${theme}`, async ({
-    page,
-  }) => {
-    test.setTimeout(90_000);
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    await page.addInitScript(
-      (appearance) => localStorage.setItem("theme", appearance),
-      theme,
-    );
-    await page.setViewportSize({ width: 1440, height: 900 });
-    const bar = page.locator("[data-workspace-titlebar]");
-    const git = bar.locator("[data-git-actions-control]");
-    const gitGroup = bar.locator("[data-workspace-header-git]");
-    const stage = bar.locator("[data-review-stage-title]");
-    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
-    const resize = page.getByRole("separator", { name: "Resize sidebar" });
-    const resolveControl = bar.getByRole("group", {
-      name: "Git conflict files",
+  for (const [gitState, label] of [
+    ["ready", "Commit"],
+    ["push", "Push"],
+    ["conflict", "Abort merge"],
+  ] as const) {
+    await page.goto(`/?debug=reviewer-workspace&demo=all&many&git=${gitState}`);
+    if (gitState === "ready") {
+      await sidebar
+        .getByRole("button", { name: "Free Discussion", exact: true })
+        .click();
+      await expect(stage).toHaveText("Free Discussion");
+      await sidebar.getByRole("tab", { name: "Artisan" }).click();
+    }
+    await expect(
+      git.getByRole("button", { name: label, exact: true }),
+    ).toBeEnabled();
+    await expect(stage).toHaveCount(0);
+    const nextFile = bar.getByRole("button", {
+      name: "Next file",
+      exact: true,
     });
-    const width = async (target: Locator) =>
-      (await target.boundingBox())?.width ?? null;
-    const screenshot = (target: Locator, name: string) =>
-      target.screenshot({
-        path: resolve(reviewerTitlebarScreenshots, `${theme}-${name}.png`),
-        animations: "disabled",
-      });
+    if (gitState === "conflict") await expect(nextFile).toBeHidden();
+    else await expect(nextFile).toBeEnabled();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
 
-    for (const [gitState, label] of [
-      ["ready", "Commit"],
-      ["push", "Push"],
-      ["conflict", "Abort merge"],
+    for (const [size, pixels, key] of [
+      ["minimum", 200, "Home"],
+      ["default", 240, ""],
+      ["wide", 420, "End"],
     ] as const) {
-      await page.goto(
-        `/?debug=reviewer-workspace&demo=all&many&git=${gitState}`,
+      if (key) await resize.press(key);
+      else await resize.dblclick();
+      await expect.poll(() => width(sidebar)).toBe(pixels);
+      await expect(git).toHaveAttribute(
+        "data-git-actions-compact",
+        String(size === "minimum"),
       );
-      if (gitState === "ready") {
-        await sidebar
-          .getByRole("button", { name: "Free Discussion", exact: true })
-          .click();
-        await expect(stage).toHaveText("Free Discussion");
+      if (gitState === "conflict") await expect(resolveControl).toBeVisible();
+
+      const controls = await width(gitGroup.locator(".."));
+      expect(controls).not.toBeNull();
+      if (gitState !== "conflict")
+        expect(controls!).toBeLessThanOrEqual(pixels);
+      if (gitState !== "push") {
         await page.mouse.move(4, 4);
-        await screenshot(sidebar, "free-discussion-sidebar");
-        await sidebar.getByRole("tab", { name: "Artisan" }).click();
-      }
-      await expect(
-        git.getByRole("button", { name: label, exact: true }),
-      ).toBeEnabled();
-      await expect(stage).toHaveCount(0);
-      const nextFile = bar.getByRole("button", {
-        name: "Next file",
-        exact: true,
-      });
-      if (gitState === "conflict") await expect(nextFile).toBeHidden();
-      else await expect(nextFile).toBeEnabled();
-      await page.evaluate(async () => {
-        await document.fonts.ready;
-      });
-
-      for (const [size, pixels, key] of [
-        ["minimum", 200, "Home"],
-        ["default", 240, ""],
-        ["wide", 420, "End"],
-      ] as const) {
-        if (key) await resize.press(key);
-        else await resize.dblclick();
-        await expect.poll(() => width(sidebar)).toBe(pixels);
-        await expect(git).toHaveAttribute(
-          "data-git-actions-compact",
-          String(size === "minimum"),
-        );
-        if (gitState === "conflict") await expect(resolveControl).toBeVisible();
-
-        const measure = async (state: string) => {
-          const controls = await width(gitGroup.locator(".."));
-          expect(controls).not.toBeNull();
-          if (gitState !== "conflict")
-            expect(controls!).toBeLessThanOrEqual(pixels);
-          console.log(
-            "526-a",
-            JSON.stringify({
-              theme,
-              size,
-              pixels,
-              label: state,
-              controls,
-              gitCompact: !(await git
-                .locator(".git-actions-label")
-                .isVisible()),
-            }),
-          );
-        };
-        await measure(label);
-        if (gitState !== "push") {
-          await page.mouse.move(4, 4);
-          await resize.blur();
-          await expect(
-            page.getByRole("tooltip", {
-              name: "Double-click to reset sidebar width",
-            }),
-          ).toBeHidden();
-          await screenshot(bar, `freeform-${size}-${gitState}`);
-        }
+        await resize.blur();
+        await expect(
+          page.getByRole("tooltip", {
+            name: "Double-click to reset sidebar width",
+          }),
+        ).toBeHidden();
       }
     }
+  }
 
-    await page.goto("/?debug=reviewer-workspace&git=ready&externalEditors");
-    await sidebar.getByRole("tab", { name: "Artisan" }).click();
-    await expect(
-      bar.getByRole("button", { name: "Open in Finder" }),
-    ).toBeVisible();
-    await resize.dblclick();
-    await expect.poll(() => width(sidebar)).toBe(240);
-    await expect(git).toHaveAttribute("data-git-actions-compact", "true");
-    await resize.press("End");
-    await expect(git).toHaveAttribute("data-git-actions-compact", "false");
-    await resize.press("Home");
-    await expect(git).toHaveAttribute("data-git-actions-compact", "true");
+  await page.goto("/?debug=reviewer-workspace&git=ready&externalEditors");
+  await sidebar.getByRole("tab", { name: "Artisan" }).click();
+  await expect(
+    bar.getByRole("button", { name: "Open in Finder" }),
+  ).toBeVisible();
+  await resize.dblclick();
+  await expect.poll(() => width(sidebar)).toBe(240);
+  await expect(git).toHaveAttribute("data-git-actions-compact", "true");
+  await resize.press("End");
+  await expect(git).toHaveAttribute("data-git-actions-compact", "false");
+  await resize.press("Home");
+  await expect(git).toHaveAttribute("data-git-actions-compact", "true");
 
-    await bar.getByRole("button", { name: "Hide right sidebar" }).click();
-    await expect(git).toHaveAttribute("data-git-actions-compact", "false");
-    await page.setViewportSize({ width: 800, height: 900 });
-    await expect(git).toHaveAttribute("data-git-actions-compact", "false");
-  });
-}
+  await bar.getByRole("button", { name: "Hide right sidebar" }).click();
+  await expect(git).toHaveAttribute("data-git-actions-compact", "false");
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(git).toHaveAttribute("data-git-actions-compact", "false");
+});
 
-for (const theme of ["light", "dark"] as const) {
-  test(`Reviewer compacts before clipping title-bar text in ${theme}`, async ({
-    page,
-  }) => {
-    test.setTimeout(90_000);
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    await page.addInitScript(
-      (appearance) => localStorage.setItem("theme", appearance),
-      theme,
-    );
-    const bar = page.locator("[data-workspace-titlebar]");
-    const git = bar.locator("[data-git-actions-control]");
-    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
-    const widths = [800, 1000, 1200, 1440] as const;
+test("Reviewer compacts before clipping title-bar text", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const bar = page.locator("[data-workspace-titlebar]");
+  const git = bar.locator("[data-git-actions-control]");
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+  const widths = [800, 1000, 1200, 1440] as const;
 
-    const check = async (name: string, width: number, conflict: boolean) => {
-      const compact =
-        (await git.getAttribute("data-git-actions-compact")) === "true";
-      if (width === 1440) expect(compact).toBe(false);
-      await expect(git.locator(".git-actions-label")).toBeVisible({
-        visible: conflict || !compact,
-      });
-      const sizes = await bar.evaluate((element) => {
-        const width = (selector: string) =>
-          element.querySelector(selector)?.getBoundingClientRect().width ??
-          null;
-        const text = Array.from(
-          element.querySelectorAll(":scope > :not([inert]) .truncate"),
-        ).map((node) => ({
-          text: node.textContent,
-          width: node.getBoundingClientRect().width,
-          clipped: node.scrollWidth > node.clientWidth,
-        }));
-        return {
-          title: width("[data-review-stage-title]"),
-          status: width("[data-review-stage-status]"),
-          text,
-        };
-      });
-      if (!compact)
-        expect(sizes.text.every(({ clipped }) => !clipped)).toBe(true);
-      console.log("526-b", JSON.stringify({ theme, name, compact, ...sizes }));
-      await page.mouse.move(4, 4);
-      await saveEvidence(bar, {
-        path: resolve(
-          "../../output/worker-reports/526-b",
-          `${theme}-${name}.png`,
+  // Read the current compact state and its rendered result together. A resize
+  // may cross the compact breakpoint between two separate locator calls.
+  const check = async (width: number, conflict: boolean) => {
+    await expect
+      .poll(() =>
+        bar.evaluate(
+          async (element, { width, conflict }) => {
+            await document.fonts.ready;
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            const actions = element.querySelector<HTMLElement>(
+              "[data-git-actions-control]",
+            )!;
+            const compact = actions.dataset.gitActionsCompact === "true";
+            const label =
+              actions.querySelector<HTMLElement>(".git-actions-label")!;
+            const clipped = Array.from(
+              element.querySelectorAll(":scope > :not([inert]) .truncate"),
+            )
+              .filter((node) => node.scrollWidth > node.clientWidth)
+              .map((node) => node.textContent);
+            return {
+              compactAtFullWidth: width === 1440 && compact,
+              labelMatchesMode:
+                label.getClientRects().length > 0 === (conflict || !compact),
+              clippedBeforeCompact: compact ? [] : clipped,
+            };
+          },
+          { width, conflict },
         ),
-        animations: "disabled",
+      )
+      .toEqual({
+        compactAtFullWidth: false,
+        labelMatchesMode: true,
+        clippedBeforeCompact: [],
       });
-    };
+  };
 
-    for (const state of ["ready", "conflict"] as const) {
-      const conflict = state === "conflict";
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.goto(`/?debug=reviewer-workspace&demo=all&many&git=${state}`);
-      if (!conflict)
-        await sidebar.getByRole("tab", { name: "Artisan" }).click();
-      await expect(
-        git.getByRole("button", {
-          name: conflict ? "Abort merge" : "Commit",
-          exact: true,
-        }),
-      ).toBeEnabled();
-      await bar.getByRole("button", { name: "Hide right sidebar" }).click();
-      await expect(sidebar).toBeHidden();
-      for (const width of widths) {
-        await page.setViewportSize({ width, height: 900 });
-        await check(`folded-freeform-${state}-${width}`, width, conflict);
-      }
+  for (const state of ["ready", "conflict"] as const) {
+    const conflict = state === "conflict";
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/?debug=reviewer-workspace&demo=all&many&git=${state}`);
+    if (!conflict) await sidebar.getByRole("tab", { name: "Artisan" }).click();
+    await expect(
+      git.getByRole("button", {
+        name: conflict ? "Abort merge" : "Commit",
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await bar.getByRole("button", { name: "Hide right sidebar" }).click();
+    await expect(sidebar).toBeHidden();
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      await check(width, conflict);
     }
+  }
+});
+
+test("Reviewer uses shared Git actions and file marks", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(
+    "/?debug=reviewer-workspace&demo=all&many&git=ready&externalEditors",
+  );
+  const titlebar = page.locator("[data-workspace-titlebar]");
+  const control = titlebar.locator("[data-git-actions-control]");
+  const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
+
+  const guided = sidebar.getByRole("tab", { name: "Duet" });
+  const freeform = sidebar.getByRole("tab", { name: "Artisan" });
+  const checkpoint = titlebar.getByRole("button", {
+    name: "Save checkpoint",
   });
-}
+  const rewind = titlebar.getByRole("button", { name: "Rewind" });
+  const conflictViews = page.locator(
+    "[data-git-conflict-panel], [aria-label='File conflict versions']",
+  );
+  await expect(guided).toHaveAttribute("aria-selected", "true");
+  await expect(titlebar.getByText("Summary", { exact: true })).toBeVisible();
+  await expect(control).toHaveCount(0);
+  await expect(checkpoint).toHaveCount(0);
+  await expect(rewind).toHaveCount(0);
+  await expect(
+    titlebar.getByRole("group", { name: "Git conflict files" }),
+  ).toHaveCount(0);
+  await expect(titlebar.getByLabel("Conflicted file")).toHaveCount(0);
+  await expect(conflictViews).toHaveCount(0);
+  await expect(
+    titlebar.getByRole("button", { name: "Open in Finder" }),
+  ).toBeVisible();
 
-for (const theme of ["light", "dark"] as const) {
-  test(`Reviewer uses shared Git actions and file marks in ${theme}`, async ({
-    page,
-  }) => {
-    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    await page.addInitScript(
-      (appearance) => localStorage.setItem("theme", appearance),
-      theme,
-    );
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(
-      "/?debug=reviewer-workspace&demo=all&many&git=ready&externalEditors",
-    );
-    await expect(page.locator("html")).toHaveClass(new RegExp(theme));
-    const titlebar = page.locator("[data-workspace-titlebar]");
-    const control = titlebar.locator("[data-git-actions-control]");
-    const sidebar = page.getByRole("complementary", { name: "Review sidebar" });
-    const screenshot = (name: string, target: Locator) =>
-      target.screenshot({
-        path: resolve(gitScreenshots, `${theme}-${name}.png`),
-        animations: "disabled",
-      });
+  await freeform.click();
+  await expect(
+    control.getByRole("button", { name: "Commit", exact: true }),
+  ).toBeEnabled();
+  await expect(checkpoint).toHaveCount(0);
+  await expect(rewind).toHaveCount(0);
+  await page.getByRole("separator", { name: "Resize sidebar" }).press("End");
+  const notes = sidebar.locator('[data-sidebar-file-id="notes.md"]');
+  await expect(notes.getByText("+3", { exact: true })).toBeVisible();
+  await expect(notes.getByText("-1", { exact: true })).toBeVisible();
+  await notes.click();
+  await expect(
+    page.locator('[data-reviewer-workspace="writing"] .cm-gitChangeGutter'),
+  ).toBeVisible();
 
-    const guided = sidebar.getByRole("tab", { name: "Duet" });
-    const freeform = sidebar.getByRole("tab", { name: "Artisan" });
-    const checkpoint = titlebar.getByRole("button", {
-      name: "Save checkpoint",
-    });
-    const rewind = titlebar.getByRole("button", { name: "Rewind" });
-    const conflictViews = page.locator(
-      "[data-git-conflict-panel], [aria-label='File conflict versions']",
-    );
-    await expect(guided).toHaveAttribute("aria-selected", "true");
-    await expect(titlebar.getByText("Summary", { exact: true })).toBeVisible();
-    await expect(control).toHaveCount(0);
-    await expect(checkpoint).toHaveCount(0);
-    await expect(rewind).toHaveCount(0);
-    await expect(
-      titlebar.getByRole("group", { name: "Git conflict files" }),
-    ).toHaveCount(0);
-    await expect(titlebar.getByLabel("Conflicted file")).toHaveCount(0);
-    await expect(conflictViews).toHaveCount(0);
-    await expect(
-      titlebar.getByRole("button", { name: "Open in Finder" }),
-    ).toBeVisible();
-    await saveEvidence(titlebar, {
-      path: resolve("../../output/worker-reports/533-a", `guided-${theme}.png`),
-      animations: "disabled",
-    });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await control.getByRole("button", { name: "More git actions" }).click();
+  const menu = page.getByRole("menu");
+  await expect(
+    menu.getByRole("menuitem", { name: "Git history…" }),
+  ).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Git history…" }).click();
+  const history = page.getByRole("dialog", { name: "Git history" });
+  await expect(
+    history.getByText("Import paper and supporting notes"),
+  ).toBeVisible();
+  await expect(history.getByRole("combobox", { name: "Branch" })).toHaveText(
+    "main",
+  );
 
-    await freeform.click();
-    await expect(
-      control.getByRole("button", { name: "Commit", exact: true }),
-    ).toBeEnabled();
-    await expect(checkpoint).toHaveCount(0);
-    await expect(rewind).toHaveCount(0);
-    await page.getByRole("separator", { name: "Resize sidebar" }).press("End");
-    const notes = sidebar.locator('[data-sidebar-file-id="notes.md"]');
-    await expect(notes.getByText("+3", { exact: true })).toBeVisible();
-    await expect(notes.getByText("-1", { exact: true })).toBeVisible();
-    await notes.click();
-    await expect(
-      page.locator('[data-reviewer-workspace="writing"] .cm-gitChangeGutter'),
-    ).toBeVisible();
-    await page.mouse.move(4, 4);
-    await saveEvidence(titlebar, {
-      path: resolve(
-        "../../output/worker-reports/533-a",
-        `freeform-${theme}.png`,
-      ),
-      animations: "disabled",
-    });
-    await screenshot(
-      "freeform-files",
-      sidebar.locator('[data-sidebar-section="files"]'),
-    );
-
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await control.getByRole("button", { name: "More git actions" }).click();
-    const menu = page.getByRole("menu");
-    await expect(
-      menu.getByRole("menuitem", { name: "Git history…" }),
-    ).toBeVisible();
-    await screenshot("menu", menu);
-    await menu.getByRole("menuitem", { name: "Git history…" }).click();
-    const history = page.getByRole("dialog", { name: "Git history" });
-    await expect(
-      history.getByText("Import paper and supporting notes"),
-    ).toBeVisible();
-    await expect(history.getByRole("combobox", { name: "Branch" })).toHaveText(
-      "main",
-    );
-    await screenshot("history", history);
-
-    await page.evaluate(() =>
-      localStorage.setItem(
-        "catalex-reviewer-workspace:reviewer-project-fixture",
-        "guided",
-      ),
-    );
-    await page.goto(
-      "/?debug=reviewer-workspace&demo=all&many&git=conflict&externalEditors",
-    );
-    await expect(freeform).toHaveAttribute("aria-selected", "true");
-    await expect(guided).toBeDisabled();
-    await expect(
-      control.getByRole("button", { name: "Abort merge" }),
-    ).toBeEnabled();
-    await expect(
-      titlebar.getByRole("group", { name: "Git conflict files" }),
-    ).toBeVisible();
-    await guided.hover();
-    const hint = page.getByRole("tooltip", {
-      name: "Finish or abort the merge first",
-    });
-    await expect(hint).toBeVisible();
-    await saveEvidence(page, {
-      path: resolve(modeScreenshots, `${theme}-merge.png`),
-      clip: { x: 0, y: 0, width: 1440, height: 140 },
-      animations: "disabled",
-    });
-
-    await page.goto("/?debug=git-actions&workspace");
-    const author = page.locator("[data-workspace-titlebar]");
-    await expect(
-      author.getByRole("button", { name: "Commit", exact: true }),
-    ).toBeEnabled();
-    await page.locator("html").evaluate((root, appearance) => {
-      root.classList.toggle("dark", appearance === "dark");
-    }, theme);
-    await page.mouse.move(4, 4);
-    await screenshot("author-titlebar", author);
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "catalex-reviewer-workspace:reviewer-project-fixture",
+      "guided",
+    ),
+  );
+  await page.goto(
+    "/?debug=reviewer-workspace&demo=all&many&git=conflict&externalEditors",
+  );
+  await expect(freeform).toHaveAttribute("aria-selected", "true");
+  await expect(guided).toBeDisabled();
+  await expect(
+    control.getByRole("button", { name: "Abort merge" }),
+  ).toBeEnabled();
+  await expect(
+    titlebar.getByRole("group", { name: "Git conflict files" }),
+  ).toBeVisible();
+  await guided.hover();
+  const hint = page.getByRole("tooltip", {
+    name: "Finish or abort the merge first",
   });
-}
+  await expect(hint).toBeVisible();
+
+  await page.goto("/?debug=git-actions&workspace");
+  const author = page.locator("[data-workspace-titlebar]");
+  await expect(
+    author.getByRole("button", { name: "Commit", exact: true }),
+  ).toBeEnabled();
+});
 
 test("Reviewer shows the shared merge state with conflict marks in Files", async ({
   page,

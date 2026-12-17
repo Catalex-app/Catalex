@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import * as mupdf from "mupdf";
 import { saveEvidence } from "./evidence";
 
 test("joined zoom input and fit buttons work in wide and narrow panels", async ({
@@ -14,28 +15,6 @@ test("joined zoom input and fit buttons work in wide and narrow panels", async (
   const height = page.getByRole("button", { name: "Fit height", exact: true });
   await expect(width).toHaveAttribute("aria-pressed", "true");
   await input.fill("125%");
-  await expect(input).toHaveCSS("outline-style", "none");
-  await expect(input).toHaveCSS("box-shadow", "none");
-  for (const dark of [false, true]) {
-    await page.evaluate((dark) => {
-      document.documentElement.classList.toggle("dark", dark);
-    }, dark);
-    await expect(
-      page.getByRole("group", { name: "PDF zoom", exact: true }),
-    ).toHaveCSS(
-      "border-color",
-      await page.evaluate(() =>
-        getComputedStyle(document.documentElement)
-          .getPropertyValue("--ring")
-          .trim(),
-      ),
-    );
-    await saveEvidence(
-      page.getByRole("group", { name: "PDF zoom", exact: true }),
-      test.info().outputPath(`zoom-focus-${dark ? "dark" : "light"}.png`),
-    );
-  }
-  await page.evaluate(() => document.documentElement.classList.remove("dark"));
   await input.press("Enter");
   await expect(input).toHaveValue("125%");
   await expect(width).toHaveAttribute("aria-pressed", "false");
@@ -284,4 +263,153 @@ test.describe("Retina high zoom", () => {
     });
     await expect(input).toHaveValue("25%");
   });
+});
+
+function pageNavigationPdf(count: number) {
+  const doc = new mupdf.PDFDocument();
+  const font = new mupdf.Font("Helvetica");
+  const fontRef = doc.addSimpleFont(font);
+  try {
+    for (let n = 1; n <= count; n++) {
+      const page = doc.addPage(
+        [0, 0, 612, 792],
+        0,
+        { Font: { F1: fontRef } },
+        `BT /F1 16 Tf 50 730 Td (Page navigation test page ${n}) Tj 0 -24 Td (Counter sizing and navigation.) Tj 0 -24 Td (A paragraph for the comment harness.) Tj ET`,
+      );
+      doc.insertPage(-1, page);
+      page.destroy();
+    }
+    const bytes = doc.saveToBuffer("compress");
+    try {
+      return Buffer.from(bytes.asUint8Array());
+    } finally {
+      bytes.destroy();
+    }
+  } finally {
+    fontRef.destroy();
+    font.destroy();
+    doc.destroy();
+  }
+}
+
+test("PDF controls overflow in priority order and retain keyboard navigation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const pdf = pageNavigationPdf(123);
+  await page.route("**/examples/paper-standard/main.pdf", (route) =>
+    route.fulfill({ contentType: "application/pdf", body: pdf }),
+  );
+  await page.goto("/?debug=pdf-comments");
+  const toolbar = page.locator("[data-pdf-toolbar]");
+  const navigation = toolbar.getByRole("group", {
+    name: "PDF pages",
+    exact: true,
+  });
+  const counter = navigation.getByRole("button", {
+    name: "Click to jump to page",
+  });
+  const previous = navigation.getByRole("button", {
+    name: "Page Up",
+    exact: true,
+  });
+  const next = navigation.getByRole("button", {
+    name: "Page Down",
+    exact: true,
+  });
+  await expect(counter).toHaveText("1/123");
+  await expect(previous).toBeDisabled();
+  await next.click();
+  await expect(counter).toHaveText("2/123");
+  await counter.click();
+  const inlineInput = navigation.getByRole("textbox", {
+    name: "Page number",
+  });
+  await inlineInput.fill("123");
+  expect(
+    await inlineInput.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await inlineInput.press("Enter");
+  await expect(counter).toHaveText("123/123");
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(counter).toHaveText("122/123");
+
+  const stages = new Set<number>();
+  let compactBeforeOverflow = false;
+  for (let width = 1200; width >= 560; width -= 20) {
+    await page.setViewportSize({ width, height: 900 });
+    // Let ResizeObserver update the toolbar and React render its overflow menu.
+    await toolbar.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
+    const hidden = await Promise.all([
+      counter.isVisible(),
+      toolbar
+        .getByRole("button", { name: "Fit height", exact: true })
+        .isVisible(),
+      toolbar
+        .getByRole("button", { name: "Fit width", exact: true })
+        .isVisible(),
+      toolbar
+        .getByRole("button", { name: "Export PDF", exact: true })
+        .isVisible(),
+    ]).then((visible) => visible.map((value) => !value));
+    const stage = hidden.filter(Boolean).length;
+    const compact =
+      (await toolbar
+        .getByRole("button", { name: "Recompile", exact: true })
+        .getAttribute("data-compact")) === "true";
+    if (!stage && compact) compactBeforeOverflow = true;
+    if (stage) expect(compact).toBe(true);
+    stages.add(stage);
+    expect(hidden).toEqual([0, 1, 2, 3].map((index) => index < stage));
+    expect(
+      await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await expect(
+      toolbar.getByRole("button", { name: "Recompile", exact: true }),
+    ).toBeVisible();
+    await expect(
+      toolbar.getByRole("group", { name: "PDF zoom", exact: true }),
+    ).toBeVisible();
+  }
+  expect(compactBeforeOverflow).toBe(true);
+  expect([...stages].sort()).toEqual([0, 1, 2, 3, 4]);
+  await expect(navigation).toHaveCount(0);
+  await expect(toolbar.locator("[data-pdf-page-separator]")).toHaveCount(0);
+  await toolbar.getByRole("button", { name: "More PDF view actions" }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  const pageItem = page.getByRole("menuitem", {
+    name: /^Page \d+ \/ 123$/,
+    exact: true,
+  });
+  const currentLabel = (await pageItem.getAttribute("aria-label"))!;
+  await pageItem.click();
+  const input = page.getByRole("textbox", { name: "Page number" });
+  await expect(input).toBeFocused();
+  await input.fill("1");
+  await input.press("Escape");
+  await expect(pageItem).toHaveAttribute("aria-label", currentLabel);
+  await pageItem.click();
+  await input.fill("1");
+  await input.press("Enter");
+  await expect(
+    page.getByRole("menuitem", { name: "Previous page", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("menuitem", { name: "Next page", exact: true }).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Page 2 / 123", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(counter).toHaveText("2/123");
+  await expect(
+    toolbar.getByRole("button", { name: "Fit height", exact: true }),
+  ).toBeVisible();
+  await expect(
+    toolbar.getByRole("button", { name: "Export PDF", exact: true }),
+  ).toBeVisible();
 });

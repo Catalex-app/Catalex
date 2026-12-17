@@ -44,7 +44,7 @@ test("an agent can reopen a resolved comment and undo that status change", async
   await saveEvidence(page, "test-results/comment-reopened.png");
 });
 
-test("a newly saved human comment keeps its number across undo and redo @core", async ({
+test("a newly saved human comment keeps its number across undo and redo", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-comments");

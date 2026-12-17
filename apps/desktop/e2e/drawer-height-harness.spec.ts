@@ -1,54 +1,45 @@
 import { expect, test, type Page } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+import { openWorkspace, waitForMotion } from "./workspace-layout";
 
 async function openDrawer(page: Page) {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   const drawer = page.locator('[data-chat-drawer-panel="true"]');
   await expect(drawer.locator("textarea:visible")).toBeVisible();
   await drawer.getByRole("button", { name: "Toggle drawer" }).click();
   await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
-  await page.waitForTimeout(350);
+  await waitForMotion(drawer);
   return drawer;
-}
-
-async function resize(page: Page, amount: number) {
-  const handle = page.getByRole("button", { name: "Toggle drawer" });
-  const box = (await handle.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(
-    box.x + box.width / 2,
-    box.y + box.height / 2 + amount,
-    { steps: 8 },
-  );
-  await page.mouse.up();
-  await page.mouse.move(1000, 10);
-  await page.waitForTimeout(350);
 }
 
 async function revealDisplay(page: Page) {
   // Let the previous height/hover transition finish before locating the handle.
   await page.mouse.move(1000, 10);
-  await page.waitForTimeout(350);
+  await waitForMotion(page.locator("[data-chat-drawer-panel]"));
   const handle = page.getByRole("button", { name: "Toggle drawer" });
   const box = (await handle.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await expect(
     page.getByRole("button", { name: "Half", exact: true }),
   ).toBeVisible();
-  await page.waitForTimeout(250);
+  await waitForMotion(page.locator("[data-chat-drawer-panel]"));
 }
 
-async function baseHeight(page: Page) {
-  return page.locator('[data-chat-drawer-panel="true"]').evaluate((panel) => {
-    const handle = panel.querySelector<HTMLElement>(
-      '[aria-label="Toggle drawer"]',
-    )!.parentElement!;
-    return (
-      parseFloat(getComputedStyle(panel).height) -
-      (parseFloat(handle.style.height) - 16)
-    );
-  });
+async function baseHeight(page: Page, excludeMessages = false) {
+  return page
+    .locator('[data-chat-drawer-panel="true"]')
+    .evaluate((panel, excludeMessages) => {
+      const handle = panel.querySelector<HTMLElement>(
+        '[aria-label="Toggle drawer"]',
+      )!.parentElement!;
+      const height =
+        parseFloat(getComputedStyle(panel).height) -
+        (parseFloat(handle.style.height) - 16);
+      if (!excludeMessages) return height;
+      // Read both heights in the same frame during a window resize.
+      const messages = panel.querySelector("[data-chat-messages]")!;
+      return height - messages.getBoundingClientRect().height;
+    }, excludeMessages);
 }
 
 async function dragHalf(page: Page, amount: number, release = true) {
@@ -62,7 +53,7 @@ async function dragHalf(page: Page, amount: number, release = true) {
   await page.mouse.down();
   await page.mouse.move(x, y + amount, { steps: 10 });
   if (release) await page.mouse.up();
-  await page.waitForTimeout(250);
+  await waitForMotion(page.locator("[data-chat-drawer-panel]"));
   return { x, y: y + amount };
 }
 
@@ -71,7 +62,7 @@ test("Mini moves the controls below a draft that would wrap", async ({
 }) => {
   const narrow = { width: 900, height: 760 };
   await page.setViewportSize(narrow);
-  await page.goto("/?debug=comment-workspace");
+  await openWorkspace(page, "/?debug=comment-workspace");
   const drawer = page.locator("[data-chat-drawer-panel]");
   const input = drawer.locator("[data-chat-composer-input]");
   const controlsBelow = () =>
@@ -148,7 +139,7 @@ test("a long draft and context badges scroll in Mini, Half, and Full", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 900, height: 640 });
-  await page.goto("/?debug=comment-workspace");
+  await openWorkspace(page, "/?debug=comment-workspace");
   const drawer = page.locator("[data-chat-drawer-panel]");
   await drawer.getByRole("button", { name: "Toggle drawer" }).click();
   const input = drawer.locator("[data-chat-composer-input]");
@@ -245,9 +236,8 @@ test("a long draft and context badges scroll in Mini, Half, and Full", async ({
     .poll(() => badges.evaluate((shell) => shell.scrollTop))
     .toBeGreaterThan(0);
   await saveEvidence(page, test.info().outputPath("half-scrolled-badges.png"));
-  const beforeDrag = await baseHeight(page);
-  const messages = drawer.locator("[data-chat-messages]");
-  const fittedHeight = beforeDrag - (await messages.boundingBox())!.height;
+  await waitForMotion(drawer);
+  const fittedHeight = await baseHeight(page, true);
   const pointer = await dragHalf(page, 64, false);
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(1);
   await expect
@@ -439,7 +429,7 @@ for (const interruption of ["lost release", "window blur"] as const) {
     );
     await page.mouse.move(pointer.x, pointer.y - 180, { steps: 8 });
     await page.mouse.up();
-    await page.waitForTimeout(250);
+    await waitForMotion(page.locator("[data-chat-drawer-panel]"));
     await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
     await expect(
       drawer.locator('[data-chat-display="Collapsed"]'),
@@ -450,7 +440,7 @@ for (const interruption of ["lost release", "window blur"] as const) {
 test("dragging Half upward from Mini opens and sizes the drawer", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   const drawer = page.locator('[data-chat-drawer-panel="true"]');
   await expect(drawer.locator("textarea:visible")).toBeVisible();
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
@@ -519,7 +509,7 @@ test("agent updates during a drag cannot replace the chosen height", async ({
     expect(await baseHeight(page)).toBeCloseTo(dragged, 0);
   }
   await page.mouse.up();
-  await page.waitForTimeout(250);
+  await waitForMotion(page.locator("[data-chat-drawer-panel]"));
   expect(await baseHeight(page)).toBeCloseTo(dragged, 0);
 });
 
@@ -540,7 +530,7 @@ test("Half fits the composer up to the workspace cap and returns to the chosen h
   page,
 }) => {
   await page.setViewportSize({ width: 1100, height: 900 });
-  await page.goto("/?debug=comment-workspace&question");
+  await openWorkspace(page, "/?debug=comment-workspace&question");
   const drawer = page.locator("[data-chat-drawer-panel]");
   const closeQuestion = page.getByRole("button", { name: "Close question" });
   await closeQuestion.click();
@@ -662,8 +652,9 @@ test("switching between history and New Chat does not accumulate drawer height",
     );
     await drawer.getByRole("button", { name: "New tab", exact: true }).click();
     await expect(drawer.locator("textarea:visible")).toHaveValue("");
-    await page.waitForTimeout(180);
-    expect((await drawer.boundingBox())!.height).toBeCloseTo(before, 0);
+    await expect
+      .poll(async () => (await drawer.boundingBox())!.height)
+      .toBeCloseTo(before, 0);
   }
 });
 
@@ -684,16 +675,16 @@ test("rewind scaling cannot leave the drawer with scaled layout coordinates", as
     }, scale);
     // Force a real ResizeObserver measurement during rewind's ancestor transform.
     await page.setViewportSize({ width: 1400, height: 900 });
-    await page.waitForTimeout(150);
+    await waitForMotion(page.locator("[data-chat-drawer-panel]"));
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.waitForTimeout(350);
+    await waitForMotion(page.locator("[data-chat-drawer-panel]"));
     await page.evaluate(() => {
       document.querySelector<HTMLElement>(
         "[data-input-transfer-harness-overlay]",
       )!.parentElement!.style.transform = "none";
     });
     // Do not focus/click the editor or resize after returning to the present.
-    await page.waitForTimeout(350);
+    await waitForMotion(page.locator("[data-chat-drawer-panel]"));
     const after = (await shell.boundingBox())!;
     for (const key of ["x", "y", "width", "height"] as const) {
       expect(Math.abs(after[key] - before[key])).toBeLessThan(1);
@@ -715,11 +706,11 @@ for (const { viewport, draft, fixture = "input-transfer" } of [
     page,
   }) => {
     await page.setViewportSize(viewport);
-    await page.goto(`/?debug=${fixture}`);
+    await openWorkspace(page, `/?debug=${fixture}`);
     const drawer = page.locator('[data-chat-drawer-panel="true"]');
     await expect(drawer.locator("textarea:visible")).toBeVisible();
     await drawer.locator("textarea:visible").fill(draft);
-    await page.waitForTimeout(500);
+    await waitForMotion(drawer);
     const collapsedHeight = (await drawer.boundingBox())!.height;
     for (const opening of [true, false]) {
       const frames = await drawer.evaluate(async (element) => {
@@ -771,10 +762,10 @@ for (const { viewport, draft, fixture = "input-transfer" } of [
   });
 }
 
-test("sending a file adds context without expanding the drawer @core", async ({
+test("sending a file adds context without expanding the drawer", async ({
   page,
 }) => {
-  await page.goto("/?debug=input-transfer");
+  await openWorkspace(page, "/?debug=input-transfer");
   const drawer = page.locator('[data-chat-drawer-panel="true"]');
   await expect(drawer.locator("textarea:visible")).toBeVisible();
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);

@@ -533,7 +533,7 @@ test("header separators keep 8px spacing across toolbar widths", async ({
   }
 });
 
-test.describe("blank headers @core", () => {
+test.describe("blank headers", () => {
   test.use({ viewport: { width: 1600, height: 900 } });
 
   test.beforeEach(async ({ page }) => {

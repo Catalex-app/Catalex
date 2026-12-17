@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
 for (const surface of ["sidebar", "popup"]) {
-  test(`${surface}: saved session context restores into a pop-out while the main agent keeps running${surface === "sidebar" ? " @core" : ""}`, async ({
+  test(`${surface}: saved session context restores into a pop-out while the main agent keeps running${surface === "sidebar" ? "" : ""}`, async ({
     page,
     context,
   }) => {

@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
 async function trackBarTransitions(motion: Locator) {
@@ -13,7 +13,7 @@ async function trackBarTransitions(motion: Locator) {
   });
 }
 
-test("editor search harness supports VS Code style search controls @core", async ({
+test("editor search harness supports VS Code style search controls", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-search", {
@@ -371,16 +371,25 @@ test("editor search slides in and out using the shared bar motion", async ({
   await saveEvidence(page, info.outputPath("search-after-close.png"));
 });
 
-test("Find refreshes the count and marks on edit and undo", async ({
-  page,
-}) => {
+async function openSearchDocument(page: Page, text: string) {
   await page.goto("/?debug=editor-comments");
   await page.waitForFunction(() => window.__editorCommentsHarness?.ready);
   const editor = page.locator(".cm-content");
+  // Select through CodeMirror. Filling the virtualized DOM can leave the
+  // original document after the inserted text.
+  await editor.press("ControlOrMeta+a");
+  await page.keyboard.insertText(text);
+  await expect(editor).toHaveText(text);
+  return editor;
+}
+
+test("Find refreshes the count and marks on edit and undo", async ({
+  page,
+}) => {
+  const editor = await openSearchDocument(page, "alpha beta alpha");
   const panel = page.getByTestId("editor-search-panel");
   const input = panel.getByPlaceholder("Search...");
   const marks = editor.locator(".cm-selectionMatch, .cm-selectionMatchActive");
-  await editor.fill("alpha beta alpha");
   await editor.press("ControlOrMeta+f");
   await input.fill("alpha");
   await expect(panel.getByRole("status")).toHaveText("1/2");
@@ -394,15 +403,12 @@ test("Find refreshes the count and marks on edit and undo", async ({
   await expect(marks).toHaveText(["alpha", "alpha"]);
 });
 
-test("Replace and Replace All refresh Find marks and the counter", async ({
+test("Replace and Replace All refresh Find marks and the counter @core", async ({
   page,
 }) => {
-  await page.goto("/?debug=editor-comments");
-  await page.waitForFunction(() => window.__editorCommentsHarness?.ready);
-  const editor = page.locator(".cm-content");
+  const editor = await openSearchDocument(page, "alpha beta alpha alpha");
   const panel = page.getByTestId("editor-search-panel");
   const marks = editor.locator(".cm-selectionMatch, .cm-selectionMatchActive");
-  await editor.fill("alpha beta alpha alpha");
   await editor.press("ControlOrMeta+f");
   await panel.getByPlaceholder("Search...").fill("alpha");
   await expect(panel.getByRole("status")).toHaveText("1/3");

@@ -6,6 +6,19 @@ import { parseArgs } from "node:util";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const desktop = ["pnpm", "-C", "apps/desktop"];
+const guidedReviewerSpecs = [
+  "reviewer-discussion",
+  "reviewer-assessment",
+  "reviewer-rounds",
+  "reviewer-proposals",
+];
+
+const pdfWorkspaceSpecs = [
+  "pdf-file-comments",
+  "pdf-layout-anchor",
+  "vibe-expand",
+];
+
 const browserAreas = [
   [
     /sidebar|workspace-layout/,
@@ -24,10 +37,109 @@ const browserAreas = [
     "workspace-scroll-sync",
   ],
   [/pdf|scroll-sync/, "pdf-comment-focus-harness", "workspace-scroll-sync"],
-  [/markdown/, "markdown-preview-harness"],
-  [/comment|document-store/, "editor-comments-harness"],
-  [/reviewer/, "reviewer-freeform"],
-  [/onboarding/, "onboarding"],
+  [
+    /pdf-viewer|pdf-(layout|reading)-anchor|pdf-preview|workspace-layout|comment-workspace/,
+    "pdf-layout-anchor",
+  ],
+  [/pdf-preview|agent-verify|latex-compiler/, "agent-compile-harness"],
+  [
+    /pdf-comments|pdf-(comment-)?selection/,
+    "pdf-comment-selection-harness",
+    "pdf-zoom-controls",
+  ],
+  [
+    /scroll-sync|navigation-scroll/,
+    "latex-scroll-sync-harness",
+    "navigation-scroll-harness",
+  ],
+  [/markdown/, "markdown-preview-harness", "markdown-comments-harness"],
+  [
+    /comment|document-store/,
+    "editor-comments-harness",
+    "comment-saving-harness",
+    "comment-workspace",
+  ],
+  [
+    /context-menu|session-navigation/,
+    "context-menu-input",
+    "context-menu-harness",
+  ],
+  [
+    /agent-pause|agent-chat-store|session-recovery|project-chat-lifecycle/,
+    "agent-lifecycle",
+  ],
+  [/agent-pause-harness|chat-attachment|chat-image/, "chat-attachments"],
+  [
+    /agent-pause-harness|agent-question|tool-widgets/,
+    "claude-permission-prompt",
+  ],
+  [
+    /history-workspace|history-store/,
+    "history-workspace-harness",
+    "checkpoint-harness",
+  ],
+  [
+    /history-management|history-panel|history-store/,
+    "history-management-harness",
+  ],
+  [/input-transfer|drawer-height/, "drawer-height-harness", "ui-themes"],
+  [/agent-file-review-demo/, "review-scroll-harness"],
+  [/agent-file-review-demo|markdown-preview-harness/, "guided-editor-search"],
+  [/comment-workspace|pdf-comments-harness/, "comment-chat-harness"],
+  [/comment-workspace|pdf-preview|pdf-zoom/, "pdf-zoom-controls"],
+  [/pdf-comments-harness|markdown-preview-harness/, "context-menu-harness"],
+  [/editor-scroll|comment-workspace/, "navigation-scroll-harness"],
+  [/sidebar-animation-harness/, "context-menu-input"],
+  [
+    /agent-file-review|agent-three-way|proposed-changes/,
+    "agent-file-review",
+    "agent-three-way-harness",
+  ],
+  [/chat-tab-bar|agent-file-review-demo/, "chat-tab-archive"],
+  [
+    /chat-prompt-queue|agent-chat-store|agent-file-review-demo|claude-models-harness/,
+    "chat-prompt-queue",
+  ],
+  [
+    /chat-messages|comment-workspace|agent-file-review-demo/,
+    "chat-history-loading",
+  ],
+  [
+    /context-badge|input-transfer|comment-workspace/,
+    "selection-context-harness",
+  ],
+  [
+    /claude-models|tooltip|model-description|agent-pause-harness|markdown-settings-harness/,
+    "tooltip-harness",
+  ],
+  [
+    /claude-models|subscription-usage|model-picker-transition/,
+    "subscription-usage",
+  ],
+  [
+    /editor-diff|proposal-review|reviewer-workspace-harness/,
+    "editor-diff-harness",
+  ],
+  [/external-files-harness/, "reviewer-proposals"],
+  [/focus-harness/, "focus-harness", "reviewer-rounds"],
+  [
+    /markdown-settings-harness/,
+    "markdown-settings-harness",
+    "reviewer-discussion",
+  ],
+  [
+    /reviewer/,
+    "reviewer-freeform",
+    "guided-editor-search",
+    ...guidedReviewerSpecs,
+  ],
+  [
+    /onboarding|welcome|new-project|project-picker/,
+    "onboarding",
+    "welcome-new-project-menu",
+  ],
+  [/ccfddl|conference-deadline|project-picker/, "conference-deadline-picker"],
+  [/project-navigation/, "project-navigation-harness"],
   [/git-/, "git-actions-harness"],
 ];
 
@@ -76,6 +188,24 @@ export function affectedChecks(files) {
     ) {
       specs.add(spec);
     }
+    if (file === "apps/desktop/e2e/reviewer-helpers.ts") {
+      for (const name of guidedReviewerSpecs) specs.add(`e2e/${name}.spec.ts`);
+    }
+    if (file === "apps/desktop/e2e/pdf-workspace.ts") {
+      for (const name of pdfWorkspaceSpecs) specs.add(`e2e/${name}.spec.ts`);
+    }
+    if (file === "apps/desktop/e2e/workspace-layout.ts") {
+      for (const name of [
+        "csv-workspace-harness",
+        "drawer-height-harness",
+        "git-conflict-recovery",
+        "input-transfer-harness",
+        ...pdfWorkspaceSpecs,
+        "ui-themes",
+      ]) {
+        specs.add(`e2e/${name}.spec.ts`);
+      }
+    }
     if (!/^apps\/desktop\/(src\/renderer|dev)\//.test(file)) continue;
     for (const [pattern, ...names] of browserAreas) {
       if (pattern.test(file)) {
@@ -100,7 +230,7 @@ export function affectedChecks(files) {
       "apps/desktop/{playwright.config,e2e/evidence}.ts",
     )
   ) {
-    commands.push([...browser, "--grep", "@core\\b"]);
+    commands.push([...browser, "--grep", "@core\\b", "--workers=2"]);
   }
 
   // Only run the packaged pair unattended. Specialist and live scripts have local prerequisites.

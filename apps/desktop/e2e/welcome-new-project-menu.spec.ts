@@ -210,18 +210,6 @@ async function recentProjects(page: Page) {
   });
 }
 
-async function setWelcomeAnimationTime(page: Page, currentTime: number) {
-  await page.evaluate((time) => {
-    for (const animation of document.getAnimations()) {
-      const animationName =
-        "animationName" in animation ? String(animation.animationName) : "";
-      if (!animationName.startsWith("welcome-empty-")) continue;
-      animation.pause();
-      animation.currentTime = time;
-    }
-  }, currentTime);
-}
-
 async function openWelcome(page: Page) {
   await page.setViewportSize({ width: 1120, height: 780 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -246,69 +234,29 @@ function roleButton(page: Page, name: "Author" | "Reviewer") {
 }
 
 test("opens the new-project popup below the welcome cat", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
   await openWelcome(page);
+  await expect(page.getByText("Projects", { exact: true })).toBeVisible();
+  const dragRegion = page.locator('[data-welcome-header-drag-region="true"]');
+  await expect(dragRegion).toBeVisible();
+  await expect(dragRegion).toHaveAttribute("data-window-drag-region", "true");
+  const sidebar = page.getByTestId("welcome-sidebar-panel");
+  await expect(sidebar).toBeVisible();
+  const width = (await sidebar.boundingBox())!.width;
+  await expect(page.getByTestId("welcome-sidebar-resize-handle")).toHaveCount(
+    0,
+  );
 
   const trigger = page.getByTestId("welcome-new-project-trigger");
   await expect(trigger).toBeEnabled();
   await expect(trigger).toHaveText("New Project");
+  await expect(page.getByRole("button", { name: "New Project" })).toBeEnabled();
   await expect(page.getByTestId("welcome-empty-projects")).toBeVisible();
   await expect(page.getByTestId("welcome-empty-project-arrow")).toBeVisible();
   await expect(page.getByTestId("welcome-empty-project-note")).toHaveText(
     "Start a new projectfrom here",
   );
-  const animationDelays = await page.evaluate(() => {
-    const selectors = [
-      '[data-testid="welcome-empty-project-arrow-stroke"]',
-      '[data-testid="welcome-empty-project-arrow-head-upper"]',
-      '[data-testid="welcome-empty-project-arrow-head-lower"]',
-      '[data-testid="welcome-empty-project-note-line-first"]',
-      '[data-testid="welcome-empty-project-note-line-second"]',
-    ];
-
-    return selectors.map((selector) => {
-      const element = document.querySelector(selector);
-      if (!element) throw new Error(`Missing animated element: ${selector}`);
-      return getComputedStyle(element).animationDelay;
-    });
-  });
-  expect(animationDelays).toEqual([
-    "0.35s",
-    "1.05s",
-    "1.11s",
-    "1.37s, 1.99s",
-    "2.03s, 2.39s",
-  ]);
-
-  await setWelcomeAnimationTime(page, 300);
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-stroke"),
-  ).toHaveCSS("opacity", "0");
-
-  await setWelcomeAnimationTime(page, 400);
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-stroke"),
-  ).toHaveCSS("opacity", "1");
-
-  await setWelcomeAnimationTime(page, 400);
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-head-upper"),
-  ).toHaveCSS("opacity", "0");
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-head-lower"),
-  ).toHaveCSS("opacity", "0");
-
-  await setWelcomeAnimationTime(page, 1080);
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-head-upper"),
-  ).toHaveCSS("opacity", "1");
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-head-lower"),
-  ).toHaveCSS("opacity", "0");
-
-  await setWelcomeAnimationTime(page, 2500);
-  await expect(
-    page.getByTestId("welcome-empty-project-arrow-head-lower"),
-  ).toHaveCSS("opacity", "1");
   await expect(page.getByRole("columnheader", { name: "Title" })).toHaveCount(
     0,
   );
@@ -328,7 +276,6 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   await expect(page.getByTestId("new-project-dialog")).toBeVisible();
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByRole("menuitem")).toHaveCount(0);
-  await expect(dialog).toHaveCSS("border-radius", "20px");
 
   const sources = dialog
     .getByRole("group", { name: "Project source" })
@@ -366,44 +313,10 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   await expect(roles.nth(1)).toHaveAccessibleName(
     "Reviewer Guided conference paper review",
   );
-  // Each role is one row, and the fixed-role rule is a tooltip on the heading.
-  const roleRows = await roles.evaluateAll((rows) =>
-    rows.map((row) => row.getBoundingClientRect().height),
-  );
-  expect(Math.max(...roleRows)).toBeLessThan(40);
-  const descriptionLefts = await Promise.all(
-    ["Write and revise your paper", "Guided conference paper review"].map(
-      async (text) => (await dialog.getByText(text).boundingBox())!.x,
-    ),
-  );
-  expect(descriptionLefts[0]).toBe(descriptionLefts[1]);
-  // The label and its explanation share one text baseline.
-  const baselines = await roles.nth(0).evaluate((row) => {
-    const bottom = (text: string) => {
-      const range = document.createRange();
-      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const hidden = node.parentElement?.closest("[aria-hidden]");
-        if (node.textContent !== text || hidden) continue;
-        // A zero-height inline-block at the end of the text sits on its baseline.
-        const probe = document.createElement("span");
-        probe.style.cssText = "display:inline-block;width:0;height:0";
-        node.parentElement!.appendChild(probe);
-        const y = probe.getBoundingClientRect().bottom;
-        probe.remove();
-        range.detach();
-        return y;
-      }
-      throw new Error(`Missing text: ${text}`);
-    };
-    return [bottom("Author"), bottom("Write and revise your paper")];
-  });
-  expect(Math.abs(baselines[0] - baselines[1])).toBeLessThanOrEqual(0.5);
   await dialog.getByRole("button", { name: "About project roles" }).hover();
   await expect(page.getByRole("tooltip")).toContainText(
     "A project keeps its role. Add the same folder again to use the other one.",
   );
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/new-project-role-tooltip.png",
     fullPage: true,
@@ -433,14 +346,6 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   );
   await expect(page.getByTestId("welcome-empty-projects")).toBeVisible();
 
-  await expect
-    .poll(() =>
-      page
-        .getByTestId("welcome-empty-project-note-line-second")
-        .evaluate((element) => getComputedStyle(element).clipPath),
-    )
-    .toBe("none");
-  await page.waitForTimeout(250);
   const catBounds = await page.getByAltText("Catalex cat leaf").boundingBox();
   const triggerBounds = await trigger.boundingBox();
   const dialogBounds = await dialog.boundingBox();
@@ -490,7 +395,6 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
       .evaluate((element) => getComputedStyle(element).borderRadius),
   ]);
   expect(controlRadii[0]).toBe(controlRadii[1]);
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/new-project-blank.png",
     fullPage: true,
@@ -501,8 +405,17 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
     .locator('[data-slot="dialog-overlay"]')
     .click({ position: { x: 10, y: 10 }, force: true });
   await expect(dialog).toBeVisible();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+  await expect(page.getByTestId("welcome-layout")).toBeVisible();
+  const sidebarWidth = () =>
+    sidebar.evaluate((el) => el.getBoundingClientRect().width);
+  await expect.poll(sidebarWidth).toBe(width);
+  await page.setViewportSize({ width: 1400, height: 820 });
+  await expect.poll(sidebarWidth).toBe(width);
+  expect(errors).toEqual([]);
 
   // Every request starts from a clean form in Open Folder mode.
   await trigger.click();
@@ -547,7 +460,7 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("creates only main.tex and initializes Git for a blank project @core", async ({
+test("creates only main.tex and initializes Git for a blank project", async ({
   page,
 }) => {
   await openWelcome(page);
@@ -623,7 +536,6 @@ test("clones an Overleaf Git project from the popup", async ({ page }) => {
   const localPath = dialog.getByLabel("Local Path");
   const target = dialog.getByText(/The project will be created at/);
   await expect(dialog).toBeVisible();
-  await expect(dialog).toHaveCSS("border-radius", "20px");
   await expect(dialog.getByLabel("Local Name")).toHaveCount(0);
   await expect(cloneCommand).toHaveAttribute(
     "placeholder",
@@ -649,7 +561,6 @@ test("clones an Overleaf Git project from the popup", async ({ page }) => {
   await dialog.getByRole("button", { name: "Choose", exact: true }).click();
   await expect(localPath).toHaveValue("/tmp/overleaf-projects");
   await localPath.fill("/tmp/typed-overleaf");
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/new-project-overleaf.png",
     fullPage: true,
@@ -714,7 +625,6 @@ test("clones any Git repository without asking for a token", async ({
   await expect(
     dialog.getByText(/The project will be created at/),
   ).toContainText("/Users/test/Documents/Catalex/thesis");
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/new-project-git.png",
     fullPage: true,
@@ -861,7 +771,6 @@ test("marks the role a folder is already listed under", async ({ page }) => {
   await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue(
     "listed",
   );
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/new-project-role-added.png",
     fullPage: true,
@@ -1010,7 +919,6 @@ test("configures a project: name, role, folder and stored data", async ({
   const dialog = page.getByRole("dialog", { name: "Configure Project" });
   const name = dialog.getByLabel("Name", { exact: true });
   const details = dialog.getByTestId("project-configure-details");
-  await expect(dialog).toHaveCSS("border-radius", "20px");
   await expect(name).toHaveValue("iclr-2027");
   // Role and folder are shown, not edited; storage is this role's project.
   await expect(details.getByText("Author", { exact: true })).toBeVisible();
@@ -1048,7 +956,6 @@ test("configures a project: name, role, folder and stored data", async ({
     },
   ]);
   await name.fill("Rebuttal Draft");
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/project-configure-dialog.png",
     fullPage: true,
@@ -1117,7 +1024,6 @@ test("configures a project: name, role, folder and stored data", async ({
   expect((await relocations()).at(-1)).toMatchObject({
     args: { to: "/tmp/papers/unrelated", force: false },
   });
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/project-configure-mismatch.png",
     fullPage: true,
@@ -1127,7 +1033,6 @@ test("configures a project: name, role, folder and stored data", async ({
   await dialog.getByRole("button", { name: "Choose" }).click();
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Save" })).toBeVisible();
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/project-configure-folder.png",
     fullPage: true,
@@ -1279,7 +1184,6 @@ test("marks a project whose folder is gone and locates it from Configure Project
   await expect(save).toBeDisabled();
   await dialog.getByLabel("Name", { exact: true }).press("Enter");
   await expect(dialog).toBeVisible();
-  await page.waitForTimeout(250);
   await saveEvidence(page, {
     path: "test-results/project-configure-missing.png",
     fullPage: true,

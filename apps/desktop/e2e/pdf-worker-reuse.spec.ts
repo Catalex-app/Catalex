@@ -41,7 +41,7 @@ async function currentDocumentId(page: Page) {
   });
 }
 
-test("PDF refresh retains one worker and identical page pixels and text", async ({
+test("PDF refresh retains one worker and identical page pixels and text @core", async ({
   page,
 }) => {
   const workers: string[] = [];
@@ -71,7 +71,7 @@ test("PDF refresh retains one worker and identical page pixels and text", async 
   await saveEvidence(page, test.info().outputPath("reused-worker.png"));
 });
 
-test("worker replacement discards page state even when document IDs repeat @core", async ({
+test("worker replacement discards page state even when document IDs repeat", async ({
   page,
 }) => {
   const workers: string[] = [];

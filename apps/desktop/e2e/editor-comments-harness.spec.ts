@@ -620,7 +620,7 @@ test("editor comments harness smoothly transitions the same card between read an
   );
 });
 
-test("editor comments harness rejects full-document comment ranges @core", async ({
+test("editor comments harness rejects full-document comment ranges", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-comments", {

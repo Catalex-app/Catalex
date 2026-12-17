@@ -9,7 +9,7 @@ async function requests(page: Page) {
   );
 }
 
-test("queries on open and provider switch, with only reported bars @core", async ({
+test("queries on open and provider switch, with only reported bars", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 720, height: 720 });
@@ -132,21 +132,42 @@ test("stale refresh keeps rows fixed through a failed read", async ({
 test("late Claude response cannot overwrite the selected Codex usage", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=claude-models&usage=slow");
   await page.getByRole("button", { name: /Opus 4.8/ }).click();
-  await page
-    .getByRole("group", { name: "Provider", exact: true })
-    .getByRole("button", { name: "Codex", exact: true })
-    .click();
+  const popup = page.getByRole("dialog", { name: "Model settings" });
+  const providers = popup.getByRole("group", { name: "Provider", exact: true });
+  const refresh = popup.getByRole("button", {
+    name: "Refresh subscription usage",
+  });
+  await expect(refresh).toBeEnabled();
+  await providers.getByRole("button", { name: "Codex", exact: true }).click();
+  await expect(refresh).toBeEnabled();
   const usage = page.getByRole("group", {
     name: "Subscription usage",
     exact: true,
   });
   await expect(usage.getByText("68% left")).toBeVisible();
-  await page.waitForTimeout(2000);
+  // Deliver the 1.8 s Claude response while Codex is selected.
+  await page.clock.runFor(2000);
   await expect(usage.getByRole("progressbar")).toHaveCount(1);
   await expect(usage.getByText("68% left")).toBeVisible();
   expect(await requests(page)).toHaveLength(2);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await providers.getByRole("button", { name: "Claude", exact: true }).click();
+  await expect(popup.locator('[data-model-provider="claude"]')).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  expect(
+    await popup.evaluate((element) =>
+      element
+        .getAnimations({ subtree: true })
+        .filter(
+          (animation) =>
+            !(animation instanceof CSSAnimation) &&
+            !(animation instanceof CSSTransition),
+        ),
+    ),
+  ).toHaveLength(0);
 });
 
 async function openAntigravity(page: Page, scenario = "ready") {
@@ -160,7 +181,7 @@ async function openAntigravity(page: Page, scenario = "ready") {
   return page.getByRole("group", { name: "Subscription usage", exact: true });
 }
 
-test("Antigravity shows both quota groups and reuses numbers on reopen @core", async ({
+test("Antigravity shows both quota groups and reuses numbers on reopen", async ({
   page,
 }, testInfo) => {
   const usage = await openAntigravity(page);

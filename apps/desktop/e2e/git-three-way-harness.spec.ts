@@ -13,6 +13,7 @@ test("external Git resolves inline regions with native undo and preserves manual
   page,
 }) => {
   await page.setViewportSize({ width: 1400, height: 1000 });
+  await page.clock.install();
   await page.goto("/?debug=editor-diff&gitConflict=three-way");
   const editor = page.locator(".cm-editor");
   const starting = editor.locator(".cm-threeWayAncestor").getByRole("button", {
@@ -48,7 +49,8 @@ test("external Git resolves inline regions with native undo and preserves manual
   await expect(starting).toHaveCount(1);
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.insertText("\n% Manual resolution retained\n");
-  await page.waitForTimeout(2200);
+  // Autosave must not resolve the remaining conflict.
+  await page.clock.runFor(2200);
   expect(await resolution(page)).toBeNull();
   await saveEvidence(page, {
     path: "../../output/playwright/git-three-way-demo.png",

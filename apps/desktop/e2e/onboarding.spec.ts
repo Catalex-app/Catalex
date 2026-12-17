@@ -3,7 +3,7 @@ import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
 import { saveEvidence } from "./evidence";
 
 const demo = process.env.CATALEX_ONBOARDING_DEMO_URL ?? "/?onboarding-demo";
-test("fullscreen onboarding persists choices and enters the full app", async ({
+test("fullscreen onboarding persists choices and enters the full app @core", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -30,8 +30,16 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   await expect(
     page.getByText("pdfTeX 3.141592653 (TeX Live 2025)", { exact: true }),
   ).toBeVisible();
+  // Compare against the simulated installation, independent of the host OS.
+  const folder = await page.evaluate(async () => {
+    const path = "/src/renderer/lib/desktop/bridge.ts";
+    const { browserHarness } = await import(path);
+    const { installations } = await browserHarness().invoke("detect_texlive");
+    return installations[0].id;
+  });
+  expect(folder).toBeTruthy();
   await page.getByRole("button", { name: "Installation folder" }).hover();
-  await expect(page.getByRole("tooltip")).toContainText("/Library/TeX/texbin");
+  await expect(page.getByRole("tooltip")).toContainText(folder);
   await saveEvidence(page, {
     path: "test-results/onboarding-installation.png",
     fullPage: true,
@@ -96,6 +104,14 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
     path: "test-results/onboarding-workspace.png",
     fullPage: true,
   });
+  await page
+    .getByRole("button", { name: "Close project", exact: true })
+    .click();
+  await expect(page.getByTestId("welcome-layout")).toBeVisible();
+  await expect(page.getByTestId("onboarding")).toHaveCount(0);
+  await page.getByRole("button", { name: "Open sample project" }).click();
+  await expect(page.locator(".cm-editor").first()).toBeVisible();
+  await expect(page.locator("html")).toHaveClass(/dark/);
   expect(errors).toEqual([]);
 });
 
@@ -166,7 +182,7 @@ test("missing dependencies can be skipped and compact screens remain usable", as
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
 });
 
-test("Antigravity works in onboarding when the other CLIs are missing @core", async ({
+test("Antigravity works in onboarding when the other CLIs are missing", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -292,8 +308,6 @@ test("appearance preview follows settings and switches example files", async ({
   await saveEvidence(page, "test-results/onboarding-preview-light.png");
   await page.getByRole("combobox", { name: "Appearance", exact: true }).click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();
-  // Allow the shared controls' theme transitions to settle for visual inspection.
-  await page.waitForTimeout(500);
   await saveEvidence(page, "test-results/onboarding-preview-dark.png");
 });
 

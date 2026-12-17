@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("context indicator updates from responses without querying usage @core", async ({
+test("context indicator updates from responses without querying usage", async ({
   page,
 }, testInfo) => {
   await page.goto("/?debug=claude-models");

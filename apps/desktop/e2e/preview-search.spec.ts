@@ -76,7 +76,7 @@ test("PDF search scans all pages, navigates, validates queries and closes", asyn
   await expect(panel).toHaveCount(0);
 });
 
-test("Markdown iframe routes search to preview and highlights rendered text @core", async ({
+test("Markdown iframe routes search to preview and highlights rendered text", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -417,7 +417,7 @@ test("Find follows focus between full chat and editor and skips the drawer", asy
     '[data-workspace-panel-screen="true"] textarea:visible',
   );
   await chat.click();
-  await page.keyboard.press("Meta+f");
+  await page.keyboard.press("ControlOrMeta+f");
   const chatSearch = page.getByTestId("chat-search-panel");
   const chatSearchInput = chatSearch.getByRole("textbox", {
     name: "Search",
@@ -449,11 +449,11 @@ test("Find follows focus between full chat and editor and skips the drawer", asy
   await page
     .locator('[data-chat-drawer-panel="true"] textarea:visible')
     .click();
-  await page.keyboard.press("Meta+f");
+  await page.keyboard.press("ControlOrMeta+f");
   await expect(page.getByTestId("editor-search-panel")).toHaveCount(0);
   await expect(chatSearch).toHaveCount(0);
   await page.locator(".cm-content").click({ position: { x: 40, y: 20 } });
-  await page.keyboard.press("Meta+f");
+  await page.keyboard.press("ControlOrMeta+f");
   await expect(page.getByTestId("editor-search-panel")).toBeVisible();
   await saveEvidence(page, test.info().outputPath("editor-focus-search.png"));
 });
@@ -768,6 +768,7 @@ for (const surface of ["editor", "PDF", "Markdown"] as const) {
       exact: true,
     });
     await toggle.click();
+    // Both bindings intentionally refocus an already open Find panel.
     for (const shortcut of ["Control+f", "Meta+f"]) {
       await focusContent();
       await page.keyboard.press(shortcut);

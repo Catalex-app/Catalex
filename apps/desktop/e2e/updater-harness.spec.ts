@@ -552,6 +552,9 @@ test("failed update checks can be retried without a false up-to-date message @co
   await expect(page.getByRole("status")).toContainText(
     "Could not reach GitHub",
   );
+  await expect(
+    page.getByText("Catalex is up to date.", { exact: true }),
+  ).toHaveCount(0);
   await page.evaluate(() => {
     window.__updaterHarness!.scenario = "available";
   });

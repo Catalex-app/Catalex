@@ -153,8 +153,9 @@ test("Duet workspace editor cards select, switch, and clear comment focus", asyn
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/?debug=comment-workspace");
   await page.locator(".cm-editor").first().waitFor();
-  // Let the fixture's initial settings and workspace layout settle.
-  await page.waitForTimeout(800);
+  await expect(
+    page.locator("[data-workspace-layout-animating]"),
+  ).toHaveAttribute("data-workspace-layout-animating", "false");
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
@@ -163,7 +164,13 @@ test("Duet workspace editor cards select, switch, and clear comment focus", asyn
   await expect(
     page.getByRole("tab", { name: "Duet", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
-  await page.waitForTimeout(800);
+  await expect(page.locator("[data-workspace-mode-area]")).toHaveAttribute(
+    "data-chat-layout",
+    "workspace",
+  );
+  await expect(
+    page.locator("[data-workspace-layout-animating]"),
+  ).toHaveAttribute("data-workspace-layout-animating", "false");
   await page
     .getByRole("tablist", { name: "Chat workspace content" })
     .getByRole("tab", { name: "Editor", exact: true })
@@ -201,7 +208,7 @@ test("Duet workspace editor cards select, switch, and clear comment focus", asyn
   await expect(chips).toHaveCount(0);
 });
 
-test("comments attach beneath selections, pin, replace, remove and send their identities @core", async ({
+test("comments attach beneath selections, pin, replace, remove and send their identities", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -361,7 +368,6 @@ test("comments attach beneath selections, pin, replace, remove and send their id
 test("a PDF comment can be attached from its preview card", async ({
   page,
 }) => {
-  test.fixme(true, "https://github.com/Catalex-app/Catalex-tasks/issues/455");
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/?debug=pdf-comments&mode=duet");
   await page
@@ -376,11 +382,13 @@ test("a PDF comment can be attached from its preview card", async ({
     .first();
   await expect(passage).toBeVisible();
   const card = page.getByRole("dialog", { name: "PDF comment", exact: true });
-  await expect(async () => {
-    const box = await passage.boundingBox();
-    await page.mouse.click(box!.x + 4, box!.y + box!.height / 2);
-    await expect(card).toBeVisible({ timeout: 500 });
-  }).toPass();
+  const openCard = () =>
+    expect(async () => {
+      const box = await passage.boundingBox();
+      await page.mouse.click(box!.x + 4, box!.y + box!.height / 2);
+      await expect(card).toBeVisible({ timeout: 500 });
+    }).toPass();
+  await openCard();
   const chip = page.locator(
     '[data-chat-drawer-panel="true"] [data-comment-chip="true"]',
   );
@@ -392,10 +400,16 @@ test("a PDF comment can be attached from its preview card", async ({
   await expect(focusBox).toHaveCSS("outline-style", "dashed");
   await expect(focusBox).toHaveCSS("outline-offset", "2px");
   await expect(commentCard).toHaveClass(/cm-inlineCommentSelected/);
+  const attach = card.getByRole("button", { name: /Add comment .* to chat/ });
+  await expect(attach).toHaveAttribute("aria-pressed", "true");
   await chip.getByRole("button", { name: "Remove context" }).click();
+  await expect(chip).toHaveCount(0);
   await expect(focusBox).toHaveCount(0);
-  await expect(commentCard).not.toHaveClass(/cm-inlineCommentSelected/);
-  await card.getByRole("button", { name: /Add comment .* to chat/ }).click();
+  await expect(card.locator(".cm-inlineCommentSelected")).toHaveCount(0);
+  // Removing the live context also dismisses the PDF popover. Reopening it
+  // and pressing its attach action must select the same comment only once.
+  await openCard();
+  await attach.click();
   await expect(chip).toHaveCount(1);
   await expect(focusBox).toHaveCount(1);
   await expect(commentCard).toHaveClass(/cm-inlineCommentSelected/);

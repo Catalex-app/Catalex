@@ -19,7 +19,13 @@ async function ready(
       .hover();
     await page.getByRole("button", { name: "Full", exact: true }).click();
   }
-  await page.waitForTimeout(800);
+  await expect(page.locator("[data-workspace-mode-area]")).toHaveAttribute(
+    "data-chat-layout",
+    mode,
+  );
+  await expect(
+    page.locator("[data-workspace-layout-animating]"),
+  ).toHaveAttribute("data-workspace-layout-animating", "false");
   for (const file of ["new-figure.png", "results.png"]) {
     await page.getByText(file, { exact: true }).first().click();
     await page
@@ -29,7 +35,7 @@ async function ready(
   }
   await page.getByText("manuscript.md", { exact: true }).first().click();
   await expect(page.locator("[data-proposed-changes-panel]")).toBeVisible();
-  await page.waitForTimeout(800);
+  await expect(page.locator(".cm-deletedChunk").first()).toBeVisible();
 }
 const marker = "- Store raw predictions before computing aggregate metrics.";
 async function position(page: Page) {
@@ -45,15 +51,11 @@ for (const mode of ["drawer", "workspace"] as const) {
     test(`${mode} ${action} preserves reading position across source restoration`, async ({
       page,
     }) => {
-      test.fixme(
-        mode === "drawer" && action === "Reject All",
-        "https://github.com/Catalex-app/Catalex-tasks/issues/455",
-      );
       await ready(page, mode);
       await page.locator(".cm-scroller").evaluate((el) => {
         el.scrollTop = 520;
       });
-      await page.waitForTimeout(300);
+      await expect.poll(() => position(page)).not.toBeNull();
       if (action === "Accept All") {
         await page
           .locator(".cm-line")
@@ -72,6 +74,7 @@ for (const mode of ["drawer", "workspace"] as const) {
           return after == null ? 9999 : Math.abs(after - before!);
         })
         .toBeLessThan(30);
+      // Guard against a late scroll correction after the editor is restored.
       await page.waitForTimeout(800);
       expect(Math.abs((await position(page))! - before!)).toBeLessThan(30);
       await saveEvidence(page, test.info().outputPath("settled.png"));
@@ -83,8 +86,11 @@ for (const mode of ["drawer", "workspace"] as const) {
         .poll(() => scroller.evaluate((el) => el.scrollTop))
         .toBeGreaterThan(restoredTop + 100);
       const userTop = await scroller.evaluate((el) => el.scrollTop);
+      const originalHeight = await scroller.evaluate((el) => el.clientHeight);
       await page.setViewportSize({ width: 1440, height: 850 });
-      await page.waitForTimeout(300);
+      await expect
+        .poll(() => scroller.evaluate((el) => el.clientHeight))
+        .toBeLessThan(originalHeight);
       expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(
         userTop - 30,
       );
@@ -102,7 +108,6 @@ for (const mode of ["drawer", "workspace"] as const) {
         `.cm-chunkButtons button[name="${action.toLowerCase()}"]`,
       );
       await button.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(300);
       await button.click();
       await expect(page.locator("[data-proposed-changes-panel]")).toHaveCount(
         0,

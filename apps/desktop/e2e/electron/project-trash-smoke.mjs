@@ -10,20 +10,60 @@ const desktopRoot = fileURLToPath(new URL("../..", import.meta.url));
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), "catalex-trash-"));
 const name = `Trash test ${path.basename(profile)}`;
 const project = path.join(profile, name);
-const artifacts = path.resolve(
-  desktopRoot,
-  "../../output/playwright/electron/project-trash",
-);
 await fs.mkdir(project);
 await fs.writeFile(path.join(project, "notes.md"), "Recoverable project\n");
-await fs.mkdir(artifacts, { recursive: true });
+// The sidebar and the welcome screen must both use recoverable native Trash.
+async function checkSidebar(page) {
+  const file = `file-${path.basename(profile)}.tex`;
+  const folder = `folder-${path.basename(profile)}`;
+  await fs.writeFile(path.join(project, file), "Sample text");
+  await fs.mkdir(path.join(project, folder));
+  await fs.writeFile(path.join(project, folder, "child.tex"), "Nested text");
+  await page.evaluate(async (root) => {
+    const { useDocumentStore } = await import(
+      "/src/renderer/stores/document-store.ts"
+    );
+    await useDocumentStore.getState().openProject(root);
+  }, project);
+  for (const item of [file, folder]) {
+    const row = page.getByText(item, { exact: true }).first();
+    await row.click({ button: "right" });
+    await page
+      .getByRole("menuitem", { name: "Move to Trash", exact: true })
+      .click();
+    await fs.access(path.join(project, item));
+    await page.getByRole("menuitem", { name: "Confirm", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await assert.rejects(fs.stat(path.join(project, item)), { code: "ENOENT" });
+  }
+  await page.evaluate(async () => {
+    const { useDocumentStore } = await import(
+      "/src/renderer/stores/document-store.ts"
+    );
+    await useDocumentStore.getState().closeProject();
+  });
+  if (process.platform === "darwin") {
+    for (const item of [file, folder]) {
+      const trashed = path.join(os.homedir(), ".Trash", item);
+      assert.equal(
+        await fs.readFile(
+          item === folder ? path.join(trashed, "child.tex") : trashed,
+          "utf8",
+        ),
+        item === folder ? "Nested text" : "Sample text",
+      );
+      await fs.rename(trashed, path.join(project, item));
+    }
+  }
+}
+
 let app;
 let vite;
 try {
   vite = await createServer({
     root: desktopRoot,
     configFile: path.join(desktopRoot, "vite.config.ts"),
-    server: { port: 0 },
+    server: { host: "127.0.0.1", port: 0 },
   });
   await vite.listen();
   const env = {
@@ -50,6 +90,7 @@ try {
     win.unmaximize();
     win.setSize(1200, 800);
   });
+  await checkSidebar(page);
   const add = () =>
     page.evaluate(async (project) => {
       const { useProjectStore } = await import(
@@ -58,29 +99,6 @@ try {
       useProjectStore.getState().addRecentProject(project);
     }, project);
   await add();
-  // Inspect the responsive column split and cap at narrow and wide widths.
-  for (const width of [900, 1200, 1800]) {
-    await (await app.browserWindow(page)).evaluate(
-      (win, width) => win.setSize(width, 800),
-      width,
-    );
-    await page.screenshot({
-      path: path.join(artifacts, `columns-${width}.png`),
-      animations: "disabled",
-    });
-    console.log(
-      "columns",
-      width,
-      await page
-        .locator("thead th")
-        .evaluateAll((cells) =>
-          cells.map((cell) => Math.round(cell.getBoundingClientRect().width)),
-        ),
-    );
-  }
-  await (await app.browserWindow(page)).evaluate((win) =>
-    win.setSize(1200, 800),
-  );
   const row = page
     .locator("tr[data-project-path]")
     .filter({ hasText: project });
@@ -104,10 +122,6 @@ try {
     .getByRole("button", { name: `Move ${name} to Trash`, exact: true })
     .click();
   await expect(dialog).toBeVisible();
-  await page.screenshot({
-    path: path.join(artifacts, "confirmation.png"),
-    animations: "disabled",
-  });
   // Simulate another window acquiring the project after the confirmation opened.
   const lease = await page.evaluate(
     async (project) =>
@@ -144,7 +158,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    "Remove preserves files; confirmation cancel, active-project failure, retry and real system Trash passed.",
+    "Recoverable file and folder Trash, project removal, cancel, active-project failure and retry passed.",
   );
 } finally {
   await app?.close();

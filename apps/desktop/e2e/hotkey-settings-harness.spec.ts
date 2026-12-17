@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("customizes keyboard shortcuts and prevents conflicts @core", async ({
+test("customizes keyboard shortcuts and prevents conflicts", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-settings", {
@@ -12,10 +12,6 @@ test("customizes keyboard shortcuts and prevents conflicts @core", async ({
   await expect(
     page.getByRole("heading", { name: "Keyboard Shortcuts" }),
   ).toBeVisible();
-  const primaryModifier = await page.evaluate(() =>
-    /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? "Meta" : "Control",
-  );
-
   const saveRow = page.locator('[data-settings-row-id="keyboard-save-file"]');
   const newWindowRow = page.locator(
     '[data-settings-row-id="keyboard-new-window"]',
@@ -32,7 +28,7 @@ test("customizes keyboard shortcuts and prevents conflicts @core", async ({
   await newWindowRow
     .getByRole("button", { name: "Change New Window shortcut" })
     .click();
-  await page.keyboard.press(`${primaryModifier}+Shift+A`);
+  await page.keyboard.press("ControlOrMeta+Shift+A");
   await expect(
     newWindowRow.getByRole("button", {
       name: "Change New Window shortcut",
@@ -42,7 +38,7 @@ test("customizes keyboard shortcuts and prevents conflicts @core", async ({
   await settingsRow
     .getByRole("button", { name: "Change Open Settings shortcut" })
     .click();
-  await page.keyboard.press(`${primaryModifier}+S`);
+  await page.keyboard.press("ControlOrMeta+S");
   await expect(settingsRow).toContainText("Already used by Save File.");
   await page.keyboard.press("Escape");
 

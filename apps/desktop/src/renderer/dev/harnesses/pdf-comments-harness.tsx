@@ -492,8 +492,13 @@ export function PdfCommentsHarness() {
       {ready && (
         <div className="flex min-h-0 flex-1">
           <div
-            className="min-h-0 shrink-0 overflow-hidden border-r transition-[width] duration-[220ms]"
-            style={{ width: editorVisible ? "50%" : "0%" }}
+            className="min-h-0 shrink-0 overflow-hidden border-r"
+            // Only the explicit toggle simulates a layout transition. Show
+            // source needs a measurable editor when it navigates to the match.
+            style={{
+              width: editorVisible ? "50%" : "0%",
+              transition: layoutAnimating ? "width 220ms" : "none",
+            }}
           >
             <LatexEditor assistantMode="artisan" suppressToolbar />
           </div>

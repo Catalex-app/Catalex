@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("credential demo supports host variants and simulated retry @core", async ({
+test("credential demo supports host variants and simulated retry", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1000, height: 760 });

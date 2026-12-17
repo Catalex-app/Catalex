@@ -4,13 +4,14 @@ import { saveEvidence } from "./evidence";
 test("shared hints respect timing, focus, visibility, disabled controls and composed triggers", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=tooltips");
   const tooltip = page.getByRole("tooltip");
   const save = page.getByRole("button", { name: "Save", exact: true });
   await expect(save).toBeVisible();
   await expect(page.locator("[title]")).toHaveCount(0);
   await save.hover();
-  await page.waitForTimeout(150);
+  await page.clock.runFor(150);
   await expect(tooltip).toHaveCount(0);
   await expect(tooltip).toHaveText("Save changes");
   await saveEvidence(page, {
@@ -31,15 +32,15 @@ test("shared hints respect timing, focus, visibility, disabled controls and comp
   await expect(tooltip).toHaveText("No changes to save");
   await page.getByLabel("Show tooltips", { exact: true }).uncheck();
   await save.hover();
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
   await expect(tooltip).toHaveCount(0);
   await page.getByRole("button", { name: "New chat" }).hover();
-  await page.waitForTimeout(500);
+  await page.clock.runFor(500);
   await expect(tooltip).toHaveCount(0);
   await page.getByLabel("Hover delay").uncheck();
   await page.getByLabel("Show tooltips", { exact: true }).check();
   await page.mouse.move(10, 10);
-  await page.waitForTimeout(350);
+  await page.clock.runFor(350);
   await save.hover();
   await expect(tooltip).toHaveText("Save changes", { timeout: 250 });
   await page.getByLabel("Dark theme").check();
@@ -94,6 +95,7 @@ test("Appearance exposes searchable tooltip preferences", async ({ page }) => {
 test("moving between neighboring buttons waits for each tooltip", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=tooltips");
   const save = page.getByRole("button", { name: "Save", exact: true });
   const next = page.getByRole("button", { name: "Disabled save", exact: true });
@@ -106,7 +108,7 @@ test("moving between neighboring buttons waits for each tooltip", async ({
     bounds.y + bounds.height / 2,
     { steps: 5 },
   );
-  await page.waitForTimeout(150);
+  await page.clock.runFor(150);
   await expect(
     page.getByRole("tooltip", { name: "No changes to save", exact: true }),
   ).toHaveCount(0);
@@ -224,4 +226,52 @@ test("model hints show the current thinking effort for both providers", async ({
     animations: "disabled",
     path: "test-results/model-tooltip-codex.png",
   });
+});
+
+test("model hints follow overflow and dismissing the picker leaves no interactive layer", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/?debug=agent-pause&provider=claude");
+  await page
+    .getByRole("button", {
+      name: "Default · default · Model settings",
+      exact: true,
+    })
+    .click();
+  const popup = page.getByRole("dialog", { name: "Model settings" });
+  await expect(popup).toBeVisible();
+  const model = popup.locator("[data-model-provider] button").last();
+  const description = model.locator("[data-model-description]");
+  const tip = page.locator('[data-slot="tooltip-content"]');
+  await description.hover();
+  await page.clock.runFor(600);
+  await expect(tip).toHaveCount(0);
+  // Simulate a narrower available description width, then verify resize updates.
+  await description.evaluate((element) => {
+    element.style.width = "40px";
+  });
+  await page.mouse.move(10, 10);
+  await expect(tip).toHaveCount(0);
+  await model.locator(".font-medium").hover();
+  await page.clock.runFor(600);
+  await expect(tip).toHaveCount(0);
+  await description.hover();
+  await expect(tip).toBeVisible();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    await description.innerText(),
+  );
+  await description.evaluate((element) => {
+    element.style.width = "";
+  });
+  await expect(tip).toHaveCount(0);
+  await model.click();
+  await expect(popup).toBeVisible();
+  await page.mouse.click(20, 20);
+  await expect(popup).toHaveCount(0);
+  const exit = page.locator("[data-popup-exit]");
+  await expect(exit).toHaveAttribute("inert", "");
+  await expect(exit).toHaveAttribute("aria-hidden", "true");
+  await expect(exit).toHaveCSS("pointer-events", "none");
+  await expect(exit).toHaveCount(0);
 });

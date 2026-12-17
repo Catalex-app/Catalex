@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("a collapsed composer updates pinned comments in inactive chat tabs @core", async ({
+test("a collapsed composer updates pinned comments in inactive chat tabs", async ({
   page,
 }) => {
   await page.goto("/?debug=comment-workspace");
@@ -85,7 +85,7 @@ test("a collapsed composer updates pinned comments in inactive chat tabs @core",
 });
 
 // Uses the real editor and composer in the existing workspace harness.
-test("live context follows deselection and pinned excerpts survive new selections", async ({
+test("live context follows deselection and pinned excerpts survive new selections @core", async ({
   page,
 }) => {
   await page.goto("/?debug=input-transfer");
@@ -164,4 +164,81 @@ test("un-pinned editor selection clears when explicitly deselected", async ({
   await page.locator(".cm-content").focus();
   await page.keyboard.press("ArrowRight");
   await expect(chips).toHaveCount(0);
+});
+
+test("pinned selections wrap and can still be removed in a narrow drawer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto("/?debug=input-transfer");
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await page
+    .locator("[data-input-transfer-harness-overlay]")
+    .evaluate((element) => element.remove());
+  await page.evaluate(() =>
+    window.__selectInputTransferHarnessText?.("Hello harness"),
+  );
+  const panel = page.locator('[data-chat-drawer-panel="true"]:visible');
+  const row = panel.locator("[data-context-row-shell]");
+  await expect(row.locator("[data-context-entry]")).toHaveCount(1);
+  const chips = panel.locator('[data-selection-chip="true"]');
+  await chips
+    .getByRole("button", { name: "Pin selection", exact: true })
+    .click();
+  await page.evaluate(() =>
+    window.__selectInputTransferHarnessText?.("document"),
+  );
+  await expect(chips).toHaveCount(2);
+  await chips
+    .getByRole("button", { name: "Pin selection", exact: true })
+    .click();
+  await page.evaluate(() =>
+    window.__selectInputTransferHarnessText?.("Introduction"),
+  );
+  await expect(chips).toHaveCount(3);
+  // Mini shows two rows at once. A third wrapped chip must be reachable by scrolling.
+  await expect
+    .poll(() =>
+      row.evaluate((element) => element.scrollHeight > element.clientHeight),
+    )
+    .toBe(true);
+  for (const chip of [chips.last(), chips.first()]) {
+    await chip.scrollIntoViewIfNeeded();
+    await expect(chip).toBeInViewport({ ratio: 0.95 });
+    await expect(
+      chip.getByRole("button", { name: "Remove context" }),
+    ).toBeEnabled();
+  }
+  await chips.first().getByRole("button", { name: "Remove context" }).click();
+  await expect(chips).toHaveCount(2);
+  await expect(chips.locator('[aria-label="Pinned selection"]')).toHaveCount(1);
+  await expect(
+    chips.getByRole("button", { name: "Pin selection", exact: true }),
+  ).toBeVisible();
+});
+
+test("starting a second selection reuses the live context entry", async ({
+  page,
+}) => {
+  await page.goto("/?debug=input-transfer");
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await page.evaluate(() =>
+    window.__selectInputTransferHarnessText?.("Hello harness"),
+  );
+  const row = page.locator(
+    '[data-chat-drawer-panel="true"] [data-context-row-shell]',
+  );
+  const entry = row.locator("[data-context-entry]");
+  const id = await entry.getAttribute("data-context-entry");
+  await page.locator(".cm-content").focus();
+  await page.keyboard.press("ArrowRight");
+  await page.evaluate(() =>
+    window.__selectInputTransferHarnessText?.("document"),
+  );
+  await expect(entry).toHaveCount(1);
+  await expect(entry).toHaveAttribute("data-context-entry", id!);
+  await expect(entry).not.toHaveAttribute("data-context-presence", "exiting");
+  await expect(
+    entry.getByRole("button", { name: "Pin selection", exact: true }),
+  ).toBeEnabled();
 });

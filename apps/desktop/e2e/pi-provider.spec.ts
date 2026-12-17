@@ -128,7 +128,7 @@ test("Pi onboarding shares saved path dropdowns and hides them when disabled", a
   await expect(config).toBeEnabled();
 });
 
-test("opts into installed Pi and chooses provider-qualified models with thinking controls", async ({
+test("opts into installed Pi and chooses provider-qualified models with thinking controls @core", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 900, height: 760 });
@@ -224,7 +224,7 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   );
 });
 
-test("Pi settings follow each model's supported thinking levels @core", async ({
+test("Pi settings follow each model's supported thinking levels", async ({
   page,
 }) => {
   await page.goto("/?debug=claude-models&section=agent&provider=pi");

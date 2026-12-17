@@ -206,7 +206,7 @@ test("switching branches immediately after editing saves first and lets Git prot
     });
   await expect(page.locator(".cm-content").first()).toContainText("82%");
   await page.clock.resume();
-  await page.waitForTimeout(400);
+
   await saveEvidence(page, {
     path: "test-results/git-buffer-checkout.png",
     animations: "disabled",
@@ -255,7 +255,7 @@ test("a failed save cancels checkout and leaves the edit available", async ({
   );
   await expect(page.locator(".cm-content").first()).toContainText("82%");
   await page.clock.resume();
-  await page.waitForTimeout(400);
+
   await saveEvidence(page, {
     path: "test-results/git-buffer-save-error.png",
     animations: "disabled",
@@ -344,7 +344,7 @@ for (const inFlight of [false, true]) {
       "true",
     );
     await page.clock.resume();
-    await page.waitForTimeout(400);
+
     await saveEvidence(page, {
       animations: "disabled",
       path: `test-results/git-buffer-reset-${inFlight ? "in-flight" : "pending"}.png`,

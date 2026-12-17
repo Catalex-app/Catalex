@@ -345,10 +345,20 @@ test("report retained-document cost without full-text wire transfers", () => {
         if (i >= 20) times.push(performance.now() - start);
       }
       assert.equal(current.anchors[999].from, 100_020);
-      assert.equal(
-        core.session({ type: "read", handle: opened.handle }).Ok.text,
-        `${"x".repeat(120)}${document.text}`,
-      );
+      const snapshot = core.session({ type: "read", handle: opened.handle }).Ok;
+      assert.equal(snapshot.text, `${"x".repeat(120)}${document.text}`);
+      assert.equal(snapshot.anchors.length, document.anchors.length);
+      for (const [i, anchor] of snapshot.anchors.entries()) {
+        assert.equal(anchor.from, i * 100 + 120);
+        assert.equal(anchor.to, i * 100 + 130);
+        assert.equal(anchor.resolved, i % 2 === 0);
+      }
+      const stale = core.session({
+        type: "update",
+        handle: opened.handle,
+        update: { expectedRevision: 0, operations: [] },
+      });
+      assert.match(stale.Err, /Stale/);
       times.sort((a, b) => a - b);
       console.log(
         JSON.stringify({

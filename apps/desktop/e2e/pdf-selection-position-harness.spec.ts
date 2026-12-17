@@ -217,7 +217,7 @@ test("scopes Select All and copying to PDF text across all pages", async ({
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
 });
 
-test("new controls inherit shell defaults while editors and readable content remain selectable @core", async ({
+test("new controls inherit shell defaults while editors and readable content remain selectable", async ({
   page,
 }) => {
   await page.goto("/?debug=pdf-comments");

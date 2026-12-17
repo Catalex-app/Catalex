@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+import { openWorkspace } from "./workspace-layout";
 
 async function openProject(
   page: Page,
@@ -9,24 +10,9 @@ async function openProject(
   syntaxWarning = false,
   ancestor = false,
 ) {
-  await page.addInitScript(() => {
-    window.addEventListener(
-      "app-visibility-restored",
-      () => {
-        document.documentElement.dataset.harnessVisibilityReady = "true";
-      },
-      { once: true },
-    );
-  });
-  await page.goto(
+  await openWorkspace(
+    page,
     `/?debug=git-actions&recovery=${scenario}&workspace=1${rebase ? "&rebase=conflict" : ""}${syntaxWarning ? "&syntax=warning" : ""}${ancestor ? "&ancestor=1" : ""}`,
-    { waitUntil: "domcontentloaded" },
-  );
-  // Match the input-transfer harness: interact after startup visibility recovery.
-  await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await expect(page.locator("html")).toHaveAttribute(
-    "data-harness-visibility-ready",
-    "true",
   );
   await expect(
     page.locator('[data-git-conflicted="true"]').first(),
@@ -105,7 +91,7 @@ async function checkImageMenuFit(page: Page, trigger: Locator, image: Locator) {
   }
 }
 
-test("unresolved files keep their icons with a right-side merge marker and conflict colors @core", async ({
+test("unresolved files keep their icons with a right-side merge marker and conflict colors", async ({
   page,
 }) => {
   await openProject(page);
@@ -1331,9 +1317,9 @@ test("image headers share PDF zoom controls without cropping", async ({
   await child.close();
 });
 
-for (const [file, choice, key, hint] of [
-  ["figure.png", "current", "n", "⌘N"],
-  ["data.bin", "incoming", "y", "⌘Y"],
+for (const [file, choice, key] of [
+  ["figure.png", "current", "n"],
+  ["data.bin", "incoming", "y"],
 ] as const) {
   test(`${file} resolves ${choice} from its header shortcut`, async ({
     page,
@@ -1350,7 +1336,9 @@ for (const [file, choice, key, hint] of [
       exact: true,
     });
     await expect(accept).toContainText(`Accept ${choice}`);
-    await expect(accept.locator("kbd")).toHaveText(hint);
+    await expect(accept.locator("kbd")).toHaveText(
+      new RegExp(`^(?:⌘|Ctrl\\+?)${key.toUpperCase()}$`),
+    );
     await expect(pane.locator("header")).toHaveCount(1);
     if (file === "data.bin") {
       await expect(header).toContainText("BIN file · 4 KB");
@@ -1361,7 +1349,7 @@ for (const [file, choice, key, hint] of [
       });
     }
     await accept.focus();
-    await page.keyboard.press(`Meta+${key}`);
+    await page.keyboard.press(`ControlOrMeta+${key}`);
     await expect
       .poll(() =>
         page.evaluate(() =>

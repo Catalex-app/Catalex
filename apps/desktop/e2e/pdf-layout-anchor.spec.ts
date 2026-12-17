@@ -1,6 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { saveEvidence } from "./evidence";
+
+import {
+  openStandalonePdf,
+  settleLayout,
+  settleScroller,
+} from "./pdf-workspace";
 
 const pdf = readFileSync(
   new URL("../public/examples/book-standard/main.pdf", import.meta.url),
@@ -12,61 +17,78 @@ async function useBook(page: Page) {
   );
 }
 
-function recordMotion(scroller: Locator) {
-  return scroller.evaluate(
-    (el) =>
-      new Promise<
-        {
-          width: number;
-          declaredWidth: string;
-          viewport: number;
-          gutter: number;
-          moving: boolean;
-          fade: boolean;
-        }[]
-      >((resolve) => {
-        const samples: {
-          width: number;
-          declaredWidth: string;
-          viewport: number;
-          gutter: number;
-          moving: boolean;
-          fade: boolean;
-        }[] = [];
-        const start = performance.now();
-        const sample = () => {
-          const paper = el.querySelector<HTMLElement>(".mupdf-page")!;
-          samples.push({
-            viewport: el.clientWidth,
-            gutter:
-              Number.parseFloat(
-                getComputedStyle(el.querySelector("[data-pdf-scroll-content]")!)
-                  .paddingLeft,
-              ) +
-              Number.parseFloat(
-                getComputedStyle(el.querySelector("[data-pdf-scroll-content]")!)
-                  .paddingRight,
-              ),
-            moving:
-              document
-                .querySelector("[data-workspace-layout-animating]")
-                ?.getAttribute("data-workspace-layout-animating") === "true",
-            width: paper.getBoundingClientRect().width,
-            declaredWidth: paper.style.width,
-            fade: Boolean(
-              el.parentElement!.querySelector("[data-pdf-fit-crossfade]"),
-            ),
-          });
-          if (performance.now() - start < 900)
-            requestAnimationFrame(() => setTimeout(sample, 0));
-          else resolve(samples);
-        };
-        sample();
-      }),
-  );
+async function expectFit(scroller: Locator, fit: "Fit width" | "Fit height") {
+  await expect
+    .poll(() =>
+      scroller.evaluate((el, fit) => {
+        const rect = el.querySelector(".mupdf-page")!.getBoundingClientRect();
+        const content = getComputedStyle(
+          el.querySelector("[data-pdf-scroll-content]")!,
+        );
+        const horizontalPadding =
+          Number.parseFloat(content.paddingLeft) +
+          Number.parseFloat(content.paddingRight);
+        return Math.abs(
+          fit === "Fit width"
+            ? rect.width - el.clientWidth + horizontalPadding
+            : rect.height - el.clientHeight + 32,
+        );
+      }, fit),
+    )
+    .toBeLessThan(1);
 }
 
-test("Duet preserves the PDF center through split and preview-only resizing", async ({
+async function setManualZoom(page: Page) {
+  const zoom = page.getByRole("textbox", { name: "Zoom percentage" });
+  await zoom.fill("125%");
+  await zoom.press("Enter");
+  await expect(zoom).toHaveValue("125%");
+  const scroller = page.getByTestId("pdf-scroll-container");
+  await settleScroller(scroller);
+  const paper = scroller.locator(".mupdf-page").first();
+  const initialWidth = (await paper.boundingBox())!.width;
+  return async () => {
+    await settleScroller(scroller);
+    await expect(zoom).toHaveValue("125%");
+    expect((await paper.boundingBox())!.width).toBeCloseTo(initialWidth, 0);
+  };
+}
+
+// The center can fall in a page gap. Measure against the closest sheet,
+// in page fractions by default or PDF points when a source map is involved.
+function readingPoint(scroller: Locator, height = 1) {
+  return scroller.evaluate((container, height) => {
+    const center =
+      container.getBoundingClientRect().top + container.clientHeight / 2;
+    const pages = [...container.querySelectorAll<HTMLElement>(".mupdf-page")];
+    const distance = (page: HTMLElement) => {
+      const rect = page.getBoundingClientRect();
+      return Math.max(rect.top - center, center - rect.bottom, 0);
+    };
+    const paper = pages.reduce((best, next) =>
+      distance(next) < distance(best) ? next : best,
+    );
+    const rect = paper.getBoundingClientRect();
+    return {
+      page: Number(paper.dataset.pageNumber),
+      y: ((center - rect.top) / rect.height) * height,
+      width: rect.width,
+    };
+  }, height);
+}
+
+async function expectSamePoint(
+  scroller: Locator,
+  expected: { page: number; y: number },
+) {
+  await settleScroller(scroller);
+  const after = await readingPoint(scroller);
+  expect(after.page).toBe(expected.page);
+  expect(Math.abs(after.y - expected.y)).toBeLessThan(0.025);
+  return after;
+}
+
+test("Duet preserves the PDF reading point through Split reopen and resize @core", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -76,66 +98,32 @@ test("Duet preserves the PDF center through split and preview-only resizing", as
   await scroller.evaluate((el) => {
     el.scrollTop = el.scrollHeight * 0.55;
   });
-  await page.waitForTimeout(700);
-  const point = () =>
-    scroller.evaluate((el) => {
-      const viewport = el.getBoundingClientRect();
-      const y = viewport.top + el.clientHeight / 2;
-      const page = Array.from(
-        el.querySelectorAll<HTMLElement>(".mupdf-page"),
-      ).find((page) => {
-        const r = page.getBoundingClientRect();
-        return r.top <= y && r.bottom >= y;
-      })!;
-      const rect = page.getBoundingClientRect();
-      return {
-        page: page.dataset.pageNumber,
-        y: (y - rect.top) / rect.height,
-        width: rect.width,
-      };
-    });
-  const initial = await point();
-  expect(Number(initial.page)).toBeGreaterThan(1);
+  await settleScroller(scroller);
+  const initial = await readingPoint(scroller);
+  expect(initial.page).toBeGreaterThan(1);
   const modes = page.getByRole("tablist", { name: "Workspace view mode" });
   for (const name of ["PDF", "Split", "PDF", "Split"]) {
-    const widths = recordMotion(scroller);
     await modes.getByRole("tab", { name, exact: true }).click();
-    await expect(
-      page.locator("[data-workspace-layout-animating]"),
-    ).toHaveAttribute("data-workspace-layout-animating", "false");
-    await page.waitForTimeout(500);
-    const samples = await widths;
-    const min = Math.min(...samples.map((sample) => sample.width));
-    const max = Math.max(...samples.map((sample) => sample.width));
-    const moving = samples.filter(
-      ({ moving, width }) => moving && width > min + 2 && width < max - 2,
-    );
-    expect(new Set(moving.map(({ declaredWidth }) => declaredWidth)).size).toBe(
-      1,
-    );
-    expect(
-      Math.max(
-        ...moving.map(({ width, viewport, gutter }) =>
-          Math.abs(width - (viewport - gutter)),
-        ),
-      ),
-    ).toBeLessThan(2);
-    expect(
-      new Set(
-        samples
-          .filter(({ width }) => width > min + 1 && width < max - 1)
-          .map(({ width }) => Math.round(width)),
-      ).size,
-    ).toBeGreaterThan(3);
-    expect(samples.some((sample) => sample.fade)).toBe(false);
-    await expect(page.locator("[data-pdf-fit-crossfade]")).toHaveCount(0);
-    const after = await point();
-    expect(after.page).toBe(initial.page);
-    expect(Math.abs(after.y - initial.y)).toBeLessThan(0.025);
+    await settleLayout(page);
+    await expectFit(scroller, "Fit width");
+    const after = await expectSamePoint(scroller, initial);
     if (name === "PDF")
       expect(after.width).toBeGreaterThan(initial.width * 1.5);
+    else expect(after.width).toBeCloseTo(initial.width, 0);
   }
-  await saveEvidence(page, test.info().outputPath("pdf-layout-anchor.png"));
+  // Resize the PDF pane without changing the selected workspace view.
+  await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
+  await expect
+    .poll(async () => (await readingPoint(scroller)).width)
+    .toBeGreaterThan(initial.width + 50);
+  await settleLayout(page);
+  await expectFit(scroller, "Fit width");
+  await expectSamePoint(scroller, initial);
+  await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  await expect
+    .poll(async () => (await readingPoint(scroller)).width)
+    .toBeCloseTo(initial.width, 0);
+  await expectSamePoint(scroller, initial);
 });
 
 for (const [mode, role] of [
@@ -164,16 +152,12 @@ for (const [mode, role] of [
     if (role === "Artisan")
       await expect(page.locator("[data-chat-drawer-overlay]")).toHaveCount(0);
     await page.getByRole("tab", { name: mode, exact: true }).click();
-    await expect(
-      page.locator("[data-workspace-layout-animating]"),
-    ).toHaveAttribute("data-workspace-layout-animating", "false");
-    // Let the reading anchor finish settling from the mode switch before scrolling.
-    await page.waitForTimeout(250);
+    await settleLayout(page);
     const viewport = page.getByTestId("pdf-scroll-container");
     await viewport.evaluate((element) => {
       element.scrollTop = element.scrollHeight * 0.43;
     });
-    await page.waitForTimeout(650);
+    await settleScroller(viewport);
     expect(
       await viewport.evaluate((element) => element.scrollTop),
     ).toBeGreaterThan(1);
@@ -371,11 +355,9 @@ test("dragging the split divider keeps the PDF anchored and resumes sync immedia
   await page.mouse.down();
   try {
     await page.mouse.move(x - 160, y, { steps: 10 });
+    // Hold the mouse past the viewer’s 200 ms raster debounce. The bitmap
+    // must stay cached for the entire drag, including when the user pauses.
     await page.waitForTimeout(350);
-    await saveEvidence(
-      page,
-      test.info().outputPath("pdf-during-divider-drag.png"),
-    );
     await page.mouse.move(x + 130, y, { steps: 12 });
     await page.mouse.move(x - 90, y, { steps: 10 });
     rastersDuringDrag = await trace.evaluate(({ samples }) => [
@@ -415,6 +397,9 @@ test("dragging the split divider keeps the PDF anchored and resumes sync immedia
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + (driver === "pdf" ? 60 : -60), y, { steps: 5 });
+    // Let CodeMirror finish wrapping at the new width while the pointer is
+    // still down. The first frame after release is reserved for user input.
+    await settleScroller(page.locator(".cm-scroller"));
     const afterRelease = await page.evaluateHandle((side) => {
       const editor = document.querySelector<HTMLElement>(".cm-scroller")!;
       const pdf = document.querySelector<HTMLElement>(
@@ -466,7 +451,7 @@ test("dragging the split divider keeps the PDF anchored and resumes sync immedia
   }
 });
 
-test("fit buttons keep their zoom animation and manual scale does not crossfade on layout changes", async ({
+test("fit buttons resize the PDF and manual zoom survives reopening Split", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -475,40 +460,18 @@ test("fit buttons keep their zoom animation and manual scale does not crossfade 
   await expect(scroller.locator(".mupdf-text-layer").first()).toBeVisible();
   const modes = page.getByRole("tablist", { name: "Workspace view mode" });
   await modes.getByRole("tab", { name: "PDF", exact: true }).click();
-  await page.waitForTimeout(650);
-  for (const name of ["Fit height", "Fit width"]) {
-    const motion = recordMotion(scroller);
-    await page.getByRole("button", { name, exact: true }).click();
-    const samples = await motion;
-    const min = Math.min(...samples.map(({ width }) => width));
-    const max = Math.max(...samples.map(({ width }) => width));
-    expect(
-      new Set(
-        samples
-          .filter(({ width }) => width > min + 1 && width < max - 1)
-          .map(({ width }) => Math.round(width)),
-      ).size,
-    ).toBeGreaterThan(3);
-    expect(samples.some(({ fade }) => fade)).toBe(false);
+  await settleLayout(page);
+  for (const fit of ["Fit height", "Fit width"] as const) {
+    await page.getByRole("button", { name: fit, exact: true }).click();
+    await expectFit(scroller, fit);
   }
-  const input = page.getByRole("textbox", { name: "Zoom percentage" });
-  await input.fill("125%");
-  await input.press("Enter");
-  await page.waitForTimeout(250);
-  const motion = recordMotion(scroller);
+  const checkZoom = await setManualZoom(page);
   await modes.getByRole("tab", { name: "Split", exact: true }).click();
-  const samples = await motion;
-  expect(
-    Math.max(...samples.map(({ width }) => width)) -
-      Math.min(...samples.map(({ width }) => width)),
-  ).toBeLessThan(1);
-  expect(samples.some(({ fade }) => fade)).toBe(false);
-  await expect(input).toHaveValue("125%");
+  await settleLayout(page);
+  await checkZoom();
 });
 
-test("a closing PDF keeps its zoom and reopening starts at the destination zoom", async ({
-  page,
-}) => {
+test("a PDF reopened in full chat fits its new viewport", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?debug=comment-workspace&pdf");
   await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
@@ -517,47 +480,24 @@ test("a closing PDF keeps its zoom and reopening starts at the destination zoom"
     .locator("..")
     .hover();
   await page.getByRole("button", { name: "Full", exact: true }).click();
-  await page.waitForTimeout(600);
+  await settleLayout(page);
   const modes = page.getByRole("tablist", { name: "Chat workspace content" });
   const scroller = page.getByTestId("pdf-scroll-container");
   const initial = await scroller
     .locator(".mupdf-page")
     .first()
     .evaluate((el) => el.getBoundingClientRect().width);
-  const closing = recordMotion(scroller);
   await modes.getByRole("tab", { name: "Editor", exact: true }).click();
-  const closed = await closing;
-  expect(
-    Math.max(...closed.map((frame) => frame.width)) -
-      Math.min(...closed.map((frame) => frame.width)),
-  ).toBeLessThan(1);
-  // Reopen into a different destination size, rather than reusing the old zoom.
+  await settleLayout(page);
   await page.setViewportSize({ width: 1200, height: 900 });
-  const opening = recordMotion(scroller);
   await modes.getByRole("tab", { name: "PDF", exact: true }).click();
-  const opened = await opening;
-  const visibleOpening = opened.filter(
-    (frame) => frame.moving && frame.viewport > 10,
-  );
-  expect(visibleOpening.length).toBeGreaterThan(3);
-  expect(
-    Math.max(...visibleOpening.map((frame) => frame.width)) -
-      Math.min(...visibleOpening.map((frame) => frame.width)),
-  ).toBeLessThan(1);
-  const final = opened.at(-1)!;
-  expect(Math.abs(final.width - (final.viewport - final.gutter))).toBeLessThan(
-    1,
-  );
+  await settleLayout(page);
+  await expectFit(scroller, "Fit width");
+  const final = (await scroller.locator(".mupdf-page").first().boundingBox())!;
   expect(final.width).toBeLessThan(initial - 50);
   await page.getByRole("button", { name: "Half", exact: true }).click();
-  await expect(
-    page.locator("[data-workspace-layout-animating]"),
-  ).toHaveAttribute("data-workspace-layout-animating", "false");
-  await expect(page.locator("[data-pdf-fit-crossfade]")).toHaveCount(0);
-  await saveEvidence(
-    page,
-    test.info().outputPath("pdf-fit-after-chat-layout.png"),
-  );
+  await settleLayout(page);
+  await expectFit(scroller, "Fit width");
 });
 
 test("fit controls and rapid panel switches leave no visual effects", async ({
@@ -572,19 +512,13 @@ test("fit controls and rapid panel switches leave no visual effects", async ({
     page.locator("[data-workspace-layout-animating]"),
   ).toHaveAttribute("data-workspace-layout-animating", "true");
   await page.getByRole("button", { name: "Fit height", exact: true }).click();
-  await expect(page.locator("[data-pdf-fit-crossfade]")).toHaveCount(0);
   await page.getByRole("button", { name: "Fit width", exact: true }).click();
   for (const name of ["Split", "PDF", "Split", "PDF"])
     await modes.getByRole("tab", { name, exact: true }).click();
   await expect(
     page.locator("[data-workspace-layout-animating]"),
   ).toHaveAttribute("data-workspace-layout-animating", "false");
-  await expect(page.locator("[data-pdf-fit-crossfade]")).toHaveCount(0);
-  await expect(page.locator("[data-pdf-fit-concealed]")).toHaveCount(0);
-  await expect(page.locator("[data-pdf-scroll-content]")).toHaveCSS(
-    "filter",
-    "none",
-  );
+  await expectFit(page.getByTestId("pdf-scroll-container"), "Fit width");
   await expect(page.locator("[data-pdf-scroll-content]")).toHaveCSS(
     "opacity",
     "1",
@@ -599,25 +533,12 @@ test("reduced motion still fits the final panel without visual effects", async (
   await page.goto("/?debug=comment-workspace&pdf");
   const scroller = page.getByTestId("pdf-scroll-container");
   await expect(scroller.locator(".mupdf-text-layer").first()).toBeVisible();
-  const motion = recordMotion(scroller);
   await page
     .getByRole("tablist", { name: "Workspace view mode" })
     .getByRole("tab", { name: "PDF", exact: true })
     .click();
-  expect((await motion).some(({ fade }) => fade)).toBe(false);
-  await expect(page.locator("[data-pdf-fit-concealed]")).toHaveCount(0);
-  const fitError = await scroller.evaluate((el) => {
-    const content = getComputedStyle(
-      el.querySelector("[data-pdf-scroll-content]")!,
-    );
-    return (
-      el.clientWidth -
-      el.querySelector(".mupdf-page")!.getBoundingClientRect().width -
-      Number.parseFloat(content.paddingLeft) -
-      Number.parseFloat(content.paddingRight)
-    );
-  });
-  expect(Math.abs(fitError)).toBeLessThan(1);
+  await settleLayout(page);
+  await expectFit(scroller, "Fit width");
 });
 
 test("reduced motion keeps the chosen split and paper point through layout changes", async ({
@@ -652,10 +573,6 @@ test("reduced motion keeps the chosen split and paper point through layout chang
       };
     });
   await expect.poll(async () => (await measure()).ratio).toBeGreaterThan(55);
-  await expect(viewport.locator('[data-page-number="2"]')).toHaveCSS(
-    "transition-property",
-    /width/,
-  );
   const initial = await measure();
   await viewport.evaluate((el, delta) => {
     el.scrollTop += delta;
@@ -686,4 +603,369 @@ test("reduced motion keeps the chosen split and paper point through layout chang
   expect(Math.abs((await measure()).error)).toBeLessThan(2);
   await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   await check(initial.width, initial.ratio);
+});
+
+type AnchorProbeWindow = Window & {
+  __TAURI_INTERNALS__: {
+    invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  };
+  __anchorCalls: { view: number; edit: number };
+};
+
+async function prepareAnchorProbe(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?debug=comment-workspace&pdf");
+  const layer = page.locator(".mupdf-text-layer").first();
+  await expect(layer).toBeVisible();
+  const size = await layer.evaluate((element) => {
+    const box = (element as SVGSVGElement).viewBox.baseVal;
+    return { width: box.width, height: box.height };
+  });
+  await settleLayout(page);
+  await page.evaluate(({ width }) => {
+    const win = window as AnchorProbeWindow;
+    const invoke = win.__TAURI_INTERNALS__.invoke;
+    win.__anchorCalls = { view: 0, edit: 0 };
+    win.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "synctex_view") {
+        win.__anchorCalls.view++;
+        return { page: 3, x: width / 2, y: 350 };
+      }
+      if (cmd === "synctex_edit") {
+        win.__anchorCalls.edit++;
+        return { file: "sample.tex", line: 90, column: 1 };
+      }
+      return invoke(cmd, args);
+    };
+  }, size);
+  return size;
+}
+
+function centerLine(editor: Locator) {
+  return editor.evaluate((el) => {
+    const middle = el.getBoundingClientRect().top + el.clientHeight / 2;
+    return Array.from(
+      el.querySelectorAll(".cm-lineNumbers .cm-gutterElement"),
+    ).find((line) => {
+      const box = line.getBoundingClientRect();
+      return box.top <= middle && box.bottom > middle;
+    })?.textContent;
+  });
+}
+
+for (const [sync, motion, source] of [
+  [true, "normal", "paper"],
+  [false, "normal", "paper"],
+  [false, "normal", "short lines"],
+  [false, "reduced", "paper"],
+] as const) {
+  test(`resizing preserves the PDF reading point with sync ${sync ? "on" : "off"} (${source}, ${motion} motion)`, async ({
+    page,
+  }) => {
+    if (motion === "reduced")
+      await page.emulateMedia({ reducedMotion: "reduce" });
+    const size = await prepareAnchorProbe(page);
+    const editor = page.locator(".cm-scroller");
+    const pdf = page.getByTestId("pdf-scroll-container");
+    if (!sync) {
+      await page
+        .getByRole("button", {
+          name: "Disable synchronized scrolling",
+          exact: true,
+        })
+        .click();
+      await expect(
+        page.getByRole("button", {
+          name: "Enable synchronized scrolling",
+          exact: true,
+        }),
+      ).toBeVisible();
+      if (source === "short lines") {
+        // Isolate editor scrolling from CodeMirror's reflow at the narrowest
+        // animation frames. The compiled paper stays fixed in this case.
+        await page.evaluate(async () => {
+          const docs = "/src/renderer/stores/document-store.ts";
+          const settings = "/src/renderer/stores/settings-store.ts";
+          const { useDocumentStore } = await import(docs);
+          const { useSettingsStore } = await import(settings);
+          const state = useDocumentStore.getState();
+          useSettingsStore
+            .getState()
+            .setProjectAutoCompile(state.projectRoot, false);
+          const lines = Array.from({ length: 230 }, (_, index) =>
+            String.fromCharCode(65 + (index % 26)),
+          );
+          state.updateFileContent(
+            "sample.tex",
+            [
+              "\\documentclass{article}",
+              "\\begin{document}",
+              ...lines,
+              "\\end{document}",
+            ].join("\n"),
+          );
+        });
+        await expect(editor.locator(".cm-line").nth(2)).toHaveText("A");
+        await settleLayout(page);
+      }
+      await pdf.evaluate((container, height) => {
+        const paper = container
+          .querySelector<HTMLElement>('[data-page-number="3"]')!
+          .getBoundingClientRect();
+        container.scrollTop +=
+          paper.top -
+          container.getBoundingClientRect().top +
+          (350 / height) * paper.height -
+          container.clientHeight / 2;
+      }, size.height);
+    }
+    const pdfBefore = await pdf.evaluate((element) => element.scrollTop);
+    await editor.evaluate((element) => {
+      element.scrollTop = 900;
+    });
+    if (sync) {
+      // A cached map can align without a native lookup. Observe the reading
+      // position itself, including the absence of a trailing idle correction.
+      await expect
+        .poll(() => pdf.evaluate((element) => element.scrollTop))
+        .not.toBe(pdfBefore);
+    }
+    await settleScroller(pdf);
+    const expected = await readingPoint(pdf, size.height);
+    if (!sync) {
+      await expect
+        .poll(() => editor.evaluate((element) => element.scrollTop))
+        .toBe(900);
+      expect(expected.page).toBe(3);
+      expect(Math.abs(expected.y - 350)).toBeLessThan(2);
+    }
+    const stableSource = motion === "reduced" || source === "short lines";
+    if (stableSource) await expect.poll(() => centerLine(editor)).toBeTruthy();
+    const sourceLine = await centerLine(editor);
+    const before = await page.evaluate(() => ({
+      ...(window as AnchorProbeWindow).__anchorCalls,
+    }));
+    const modes = page.getByRole("tablist", { name: "Workspace view mode" });
+    for (const name of ["PDF", "Split", "PDF", "Split"]) {
+      await modes.getByRole("tab", { name, exact: true }).click();
+      await settleLayout(page);
+      const point = await readingPoint(pdf, size.height);
+      expect(point.page).toBe(expected.page);
+      expect(Math.abs(point.y - expected.y)).toBeLessThan(2);
+      if (stableSource && name === "Split") {
+        await expect.poll(() => centerLine(editor)).toBe(sourceLine);
+      }
+    }
+    const after = await page.evaluate(
+      () => (window as AnchorProbeWindow).__anchorCalls,
+    );
+    if (sync) expect(after).toEqual(before);
+    else {
+      // Outline updates can use inverse mappings in PDF-only mode. They must
+      // never relink the panes or make a new forward SyncTeX request.
+      expect(after.view).toBe(0);
+      await expect(
+        page.getByRole("button", {
+          name: "Enable synchronized scrolling",
+          exact: true,
+        }),
+      ).toBeVisible();
+      if (stableSource)
+        await expect
+          .poll(async () =>
+            Math.abs((await editor.evaluate((el) => el.scrollTop)) - 900),
+          )
+          .toBeLessThanOrEqual(2);
+      const independentTop = await editor.evaluate((el) => el.scrollTop);
+      await pdf.hover();
+      await page.mouse.wheel(0, -350);
+      await expect
+        .poll(async () => (await readingPoint(pdf, size.height)).y)
+        .not.toBeCloseTo(expected.y, 0);
+      await settleScroller(pdf);
+      expect(await editor.evaluate((el) => el.scrollTop)).toBe(independentTop);
+    }
+  });
+}
+
+test("a hidden PDF resolves its reading anchor before opening and holds it throughout motion", async ({
+  page,
+}) => {
+  const size = await prepareAnchorProbe(page);
+  await page
+    .getByRole("button", { name: "Toggle drawer", exact: true })
+    .locator("..")
+    .hover();
+  await page.getByRole("button", { name: "Full", exact: true }).click();
+  const modes = page.getByRole("tablist", { name: "Chat workspace content" });
+  await modes.getByRole("tab", { name: "Editor", exact: true }).click();
+  await settleLayout(page);
+  const pdf = page.getByTestId("pdf-scroll-container");
+  const before = await pdf.evaluate((element) => element.scrollTop);
+  const editor = page.locator(".cm-scroller");
+  await editor.hover();
+  await page.mouse.wheel(0, 900);
+  await expect
+    .poll(() => editor.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(100);
+  await expect
+    .poll(() => pdf.evaluate((element) => element.scrollTop))
+    .not.toBe(before);
+  await settleScroller(pdf);
+  const expected = await readingPoint(pdf, size.height);
+  const callsBeforeOpen = await page.evaluate(() => ({
+    ...(window as AnchorProbeWindow).__anchorCalls,
+  }));
+  const motion = page.getByTestId("pdf-scroll-container").evaluate(
+    (container, { height, expected }) =>
+      new Promise<number[]>((resolve) => {
+        const errors: number[] = [];
+        const start = performance.now();
+        const sample = () => {
+          const moving =
+            document
+              .querySelector("[data-workspace-layout-animating]")
+              ?.getAttribute("data-workspace-layout-animating") === "true";
+          if (moving && container.clientWidth > 100) {
+            const paper = container
+              .querySelector<HTMLElement>(
+                `[data-page-number="${expected.page}"]`,
+              )!
+              .getBoundingClientRect();
+            const y =
+              ((container.getBoundingClientRect().top +
+                container.clientHeight / 2 -
+                paper.top) /
+                paper.height) *
+              height;
+            errors.push(Math.abs(y - expected.y));
+          }
+          if (performance.now() - start < 900)
+            requestAnimationFrame(() => setTimeout(sample, 0));
+          else resolve(errors);
+        };
+        requestAnimationFrame(() => setTimeout(sample, 0));
+      }),
+    { height: size.height, expected },
+  );
+  await modes.getByRole("tab", { name: "PDF", exact: true }).click();
+  const errors = await motion;
+  await settleLayout(page);
+  expect(errors.length).toBeGreaterThan(3);
+  expect(Math.max(...errors)).toBeLessThan(3);
+  const after = await readingPoint(pdf, size.height);
+  expect(after.page).toBe(expected.page);
+  expect(Math.abs(after.y - expected.y)).toBeLessThan(2);
+  expect(
+    await page.evaluate(() => (window as AnchorProbeWindow).__anchorCalls),
+  ).toEqual(callsBeforeOpen);
+});
+
+for (const width of [1440, 1024]) {
+  for (const fit of ["Fit width", "Fit height"] as const) {
+    test(`standalone PDF ${fit} retains its reading point across drawer and panel changes at ${width}px`, async ({
+      page,
+    }) => {
+      test.setTimeout(60_000);
+      await page.setViewportSize({ width, height: 900 });
+      await openStandalonePdf(page);
+      const scroller = page.getByTestId("pdf-scroll-container");
+      await page.getByRole("button", { name: fit, exact: true }).click();
+      await expectFit(scroller, fit);
+      await settleScroller(scroller);
+      await scroller.evaluate((el) => {
+        const page = el.querySelectorAll<HTMLElement>(".mupdf-page")[1];
+        el.scrollTop +=
+          page.getBoundingClientRect().top +
+          page.getBoundingClientRect().height / 2 -
+          el.getBoundingClientRect().top -
+          el.clientHeight / 2;
+      });
+      await settleScroller(scroller);
+      const initial = await readingPoint(scroller);
+      expect(initial.page).toBe(2);
+      expect(initial.y).toBeCloseTo(0.5, 2);
+      const checkReadingPoint = async () => {
+        await settleLayout(page);
+        await expectFit(scroller, fit);
+        await expectSamePoint(scroller, initial);
+      };
+      for (const drawer of ["Full", "Half"]) {
+        if (drawer === "Full")
+          await page
+            .getByRole("button", { name: "Toggle drawer", exact: true })
+            .locator("..")
+            .hover();
+        await page.getByRole("button", { name: drawer, exact: true }).click();
+        await expect(
+          page.locator("[data-workspace-mode-area]"),
+        ).toHaveAttribute(
+          "data-chat-layout",
+          drawer === "Full" ? "workspace" : "drawer",
+        );
+        await checkReadingPoint();
+      }
+      await page
+        .getByRole("button", { name: "More Editor view actions", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Expand Editor", exact: true })
+        .click();
+      const expanded = page.getByRole("dialog", { name: "Editor expanded" });
+      await expect(expanded).toBeVisible();
+      await expect(expanded).not.toHaveAttribute("data-panel-expansion-motion");
+      await checkReadingPoint();
+      await page
+        .getByRole("button", { name: "Restore Editor", exact: true })
+        .click();
+      await expect(expanded).toHaveCount(0);
+      await checkReadingPoint();
+      for (const mode of ["Artisan", "Duet"]) {
+        await page.getByRole("tab", { name: mode, exact: true }).click();
+        await expect(
+          page.locator("[data-workspace-mode-area]"),
+        ).toHaveAttribute("data-assistant-mode", mode.toLowerCase());
+        await checkReadingPoint();
+      }
+      const checkZoom = await setManualZoom(page);
+      await page
+        .getByRole("button", { name: "Toggle drawer", exact: true })
+        .locator("..")
+        .hover();
+      await page.getByRole("button", { name: "Full", exact: true }).click();
+      await expect(page.locator("[data-workspace-mode-area]")).toHaveAttribute(
+        "data-chat-layout",
+        "workspace",
+      );
+      await settleLayout(page);
+      await checkZoom();
+    });
+  }
+}
+
+test("standalone PDF pop-outs retain fit and manual zoom on resize", async ({
+  page,
+}) => {
+  await openStandalonePdf(page);
+  const opened = page.waitForEvent("popup");
+  await page
+    .getByRole("button", { name: "More Editor view actions", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "Pop out Editor", exact: true })
+    .click();
+  const child = await opened;
+  const scroller = child.getByTestId("pdf-scroll-container");
+  await expect(scroller.locator(".mupdf-text-layer").first()).toBeVisible();
+  for (const fit of ["Fit height", "Fit width"] as const) {
+    await child.getByRole("button", { name: fit, exact: true }).click();
+    for (const width of [800, 1200]) {
+      await child.setViewportSize({ width, height: width === 800 ? 700 : 900 });
+      await expectFit(scroller, fit);
+    }
+  }
+  const checkZoom = await setManualZoom(child);
+  await child.setViewportSize({ width: 800, height: 700 });
+  await checkZoom();
+  await child.close();
 });

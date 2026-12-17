@@ -4,6 +4,7 @@ import { saveEvidence } from "./evidence";
 test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=latex-scroll-sync", {
     waitUntil: "domcontentloaded",
   });
@@ -45,7 +46,8 @@ test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core
     .poll(() => pdfScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(100);
 
-  await page.waitForTimeout(500);
+  // Advance past the sync feedback guard before changing the scroll leader.
+  await page.clock.runFor(500);
   const editCallsBeforePdfScroll = Number(await editCalls.textContent());
   const cursorBeforePdfScroll = Number(
     await page.getByTestId("latex-editor-cursor").textContent(),
@@ -72,10 +74,14 @@ test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core
   await expect(
     page.getByRole("button", { name: "Locate PDF position" }),
   ).toBeEnabled();
+  const unlockedTop = await editorScroller.evaluate((el) => el.scrollTop);
   const viewCallsBeforeUnlockedScroll = Number(await viewCalls.textContent());
   await editorScroller.hover();
   await page.mouse.wheel(0, -1_200);
-  await page.waitForTimeout(250);
+  await expect
+    .poll(() => editorScroller.evaluate((el) => el.scrollTop))
+    .toBeLessThan(unlockedTop);
+  await page.clock.runFor(250);
   await expect(viewCalls).toHaveText(String(viewCallsBeforeUnlockedScroll));
 
   await saveEvidence(page, {
@@ -91,6 +97,7 @@ test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core
 test("makes the PDF follow the editor after recompilation without reverse feedback", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=latex-scroll-sync", {
     waitUntil: "domcontentloaded",
   });
@@ -109,7 +116,8 @@ test("makes the PDF follow the editor after recompilation without reverse feedba
   await expect
     .poll(() => pdfScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(100);
-  await page.waitForTimeout(500);
+  // Advance past the sync feedback guard before changing the scroll leader.
+  await page.clock.runFor(500);
 
   const editorScrollBeforeCompile = await editorScroller.evaluate(
     (element) => element.scrollTop,
@@ -128,7 +136,7 @@ test("makes the PDF follow the editor after recompilation without reverse feedba
   await expect
     .poll(() => pdfScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(100);
-  await page.waitForTimeout(600);
+  await page.clock.runFor(600);
 
   expect(
     await editorScroller.evaluate((element) => element.scrollTop),
@@ -142,6 +150,7 @@ test("makes the PDF follow the editor after recompilation without reverse feedba
 test("keeps the PDF-led reading position after recompilation without moving the cursor", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=latex-scroll-sync");
   await expect(
     page.getByTestId("latex-scroll-sync-harness-shell"),
@@ -149,7 +158,7 @@ test("keeps the PDF-led reading position after recompilation without moving the 
   const pdf = page.getByTestId("pdf-scroll-container");
   const editor = page.locator(".cm-scroller");
   await expect(page.locator(".mupdf-page")).toHaveCount(8);
-  await page.waitForTimeout(650);
+  await page.clock.runFor(650);
   const editCalls = Number(
     await page.getByTestId("synctex-edit-calls").textContent(),
   );
@@ -164,7 +173,7 @@ test("keeps the PDF-led reading position after recompilation without moving the 
   await expect
     .poll(() => editor.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(500);
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   const editorBefore = await editor.evaluate((element) => element.scrollTop);
   const viewCalls = Number(
     await page.getByTestId("synctex-view-calls").textContent(),
@@ -178,7 +187,7 @@ test("keeps the PDF-led reading position after recompilation without moving the 
   await expect
     .poll(() => pdf.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(1_000);
-  await page.waitForTimeout(650);
+  await page.clock.runFor(650);
   expect(await pdf.evaluate((element) => element.scrollTop)).toBeGreaterThan(
     1_000,
   );
@@ -196,6 +205,7 @@ test("keeps the PDF-led reading position after recompilation without moving the 
 test("mutes continuous scrolling for every file in a multi-file LaTeX document", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto("/?debug=latex-multifile-scroll-sync", {
     waitUntil: "domcontentloaded",
   });
@@ -226,13 +236,13 @@ test("mutes continuous scrolling for every file in a multi-file LaTeX document",
 
   await editorScroller.hover();
   await page.mouse.wheel(0, 2_400);
-  await page.waitForTimeout(200);
+  await page.clock.runFor(200);
   await expect(viewCalls).toHaveText("0");
 
   await pdfScroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await page.waitForTimeout(200);
+  await page.clock.runFor(200);
   await expect(editCalls).toHaveText("0");
   await expect(page.getByTestId("latex-active-file")).toHaveText("main.tex");
 
@@ -244,7 +254,6 @@ test("mutes continuous scrolling for every file in a multi-file LaTeX document",
     "chapters/chapter-two.tex",
   );
   await expect(mutedButton).toBeDisabled();
-  await page.waitForTimeout(1_000);
   await expect(
     page.locator('[data-problems-motion="bar"]').filter({
       has: page.locator('[data-problems-panel="true"]'),

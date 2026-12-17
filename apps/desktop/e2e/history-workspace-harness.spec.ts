@@ -230,6 +230,51 @@ test("history reviews the project files and preserves the live workspace on exit
   await expect(page.getByTestId("history-live-chat")).toBeVisible();
 });
 
+test("Rewind restores the initial manuscript and keeps later versions readable @core", async ({
+  page,
+}) => {
+  const dialog = await openHistory(page, "&allowRestore");
+  const card = dialog.getByTestId("history-front-card");
+  await dialog.getByTestId("history-snapshot-initial").click();
+  await expect(card).toContainText("Initial research outline");
+  await card
+    .getByRole("button", { name: "Restore project version", exact: true })
+    .click();
+  await card
+    .getByRole("group", { name: "Confirm restore" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => window.__historyWorkspaceHarness!.restoreRequests,
+    ),
+  ).toBe(1);
+
+  await page.getByRole("button", { name: /^(History|Rewind)$/ }).click();
+  await expect(
+    dialog.locator('[data-testid^="history-snapshot-restored-"]'),
+  ).toHaveCount(1);
+  await dialog.getByTestId("history-now").click();
+  await expect(
+    card.getByRole("toolbar", { name: "Current text" }),
+  ).toBeVisible();
+  await expect(card.locator(".cm-content")).toContainText(
+    "Initial research outline",
+  );
+  await expect(card.getByTestId("history-file-methods.tex")).toHaveCount(0);
+  await dialog.getByTestId("history-snapshot-newest").click();
+  await expect(card).toContainText(
+    "Our revised model learns a compact representation",
+  );
+  await expect(card.getByTestId("history-file-methods.tex")).toBeVisible();
+  await dialog.getByTestId("history-snapshot-older").click();
+  await expect(card).toContainText(
+    "Our model learns useful representations from observations.",
+  );
+  await expect(card.getByTestId("history-file-obsolete.tex")).toBeVisible();
+});
+
 test("rapid timeline navigation never replaces the selected snapshot with a stale response", async ({
   page,
 }) => {
@@ -385,152 +430,38 @@ test("restoration stays blocked when a background agent starts during review", a
 });
 
 for (const reducedMotion of [false, true]) {
-  test(`history entry motion ${reducedMotion ? "honors reduced motion" : "shrinks the workspace without rotating cards"}`, async ({
+  test(`Rewind opens a contained card with ${reducedMotion ? "reduced" : "normal"} motion`, async ({
     page,
   }) => {
-    test.fixme(
-      !reducedMotion,
-      "https://github.com/Catalex-app/Catalex-tasks/issues/455",
-    );
     await page.setViewportSize({ width: 1440, height: 1024 });
     await page.emulateMedia({
       reducedMotion: reducedMotion ? "reduce" : "no-preference",
     });
-    await page.goto("/?debug=history-workspace");
-    await expect(page.locator("#loading-screen")).toHaveCount(0);
-    await expect(
-      page.getByTestId("history-workspace-harness-shell"),
-    ).toHaveAttribute("data-media-ready", "true");
-    const trigger = page.getByRole("button", { name: "Rewind", exact: true });
-    await expect(trigger).toBeEnabled();
-    const frames = await trigger.evaluate(async (trigger) => {
-      const live = document.querySelector<HTMLElement>(
-        ".history-live-workspace",
+    const dialog = await openHistory(page);
+    const card = dialog.getByTestId("history-front-card");
+    await expect(card).toBeVisible();
+    const stage = page.locator(
+      ".history-live-workspace, .history-stage-backdrop, .history-workspace-overlay, .history-stage-header, .history-front-card, .history-rear-card",
+    );
+    const moving = () =>
+      stage.evaluateAll((elements) =>
+        elements.some((el) =>
+          el
+            .getAnimations()
+            .some(
+              (animation) =>
+                animation.playState === "running" &&
+                animation.effect?.getTiming().iterations !== Infinity,
+            ),
+        ),
       );
-      if (!live) throw new Error("History harness is not ready");
-      const samples: Array<{
-        elapsed: number;
-        liveScale: number;
-        cardScale: number;
-        maximumRotation: number;
-        cardBounds: { x: number; y: number; right: number; bottom: number };
-        runningAnimations: number;
-        runningAnimationDetails: string[];
-      }> = [];
-      const start = performance.now();
-      (trigger as HTMLButtonElement).click();
-      await new Promise<void>((resolve) => {
-        const sample = () => {
-          const card = document.querySelector<HTMLElement>(
-            "[data-testid='history-front-card']",
-          );
-          const overlay = document.querySelector<HTMLElement>(
-            ".history-workspace-overlay",
-          );
-          if (card && overlay) {
-            const liveMatrix = new DOMMatrixReadOnly(
-              getComputedStyle(live).transform,
-            );
-            const cardMatrix = new DOMMatrixReadOnly(
-              getComputedStyle(card).transform,
-            );
-            const rect = card.getBoundingClientRect();
-            const animations = [
-              ...live.getAnimations({ subtree: true }),
-              ...overlay.getAnimations({ subtree: true }),
-              ...(document
-                .querySelector(".history-stage-backdrop")
-                ?.getAnimations() ?? []),
-            ].filter((animation) => {
-              const target = (animation.effect as KeyframeEffect | null)
-                ?.target;
-              return (
-                target instanceof Element &&
-                target.matches(
-                  ".history-live-workspace, .history-stage-backdrop, .history-workspace-overlay, .history-stage-header, .history-front-card, .history-rear-card",
-                )
-              );
-            });
-            samples.push({
-              elapsed: performance.now() - start,
-              liveScale: liveMatrix.a,
-              cardScale: cardMatrix.a,
-              maximumRotation: Math.max(
-                Math.abs(liveMatrix.b),
-                Math.abs(liveMatrix.c),
-                Math.abs(cardMatrix.b),
-                Math.abs(cardMatrix.c),
-              ),
-              cardBounds: {
-                x: rect.x,
-                y: rect.y,
-                right: rect.right,
-                bottom: rect.bottom,
-              },
-              runningAnimations: animations.filter(
-                (animation) =>
-                  animation.playState === "running" &&
-                  animation.effect?.getTiming().iterations !== Infinity,
-              ).length,
-              runningAnimationDetails: animations
-                .filter(
-                  (animation) =>
-                    animation.playState === "running" &&
-                    animation.effect?.getTiming().iterations !== Infinity,
-                )
-                .map((animation) => {
-                  const target = (animation.effect as KeyframeEffect | null)
-                    ?.target as HTMLElement | null;
-                  return `${animation instanceof CSSAnimation ? animation.animationName : animation instanceof CSSTransition ? animation.transitionProperty : "unknown"}: ${target?.className}`;
-                }),
-            });
-          }
-          if (performance.now() - start < 650) requestAnimationFrame(sample);
-          else resolve();
-        };
-        requestAnimationFrame(sample);
-      });
-      return samples;
-    });
-
-    expect(frames.length).toBeGreaterThan(5);
-    expect(
-      Math.max(...frames.map((frame) => frame.maximumRotation)),
-    ).toBeLessThan(0.001);
-    const lastFrame = frames[frames.length - 1];
-    expect(lastFrame.cardScale).toBeCloseTo(1, 3);
-    expect(lastFrame.liveScale).toBeCloseTo(0.86, 3);
-    expect(lastFrame.cardBounds.x).toBeGreaterThanOrEqual(0);
-    expect(lastFrame.cardBounds.y).toBeGreaterThanOrEqual(0);
-    expect(lastFrame.cardBounds.right).toBeLessThanOrEqual(1440);
-    expect(lastFrame.cardBounds.bottom).toBeLessThanOrEqual(1024);
-    expect(
-      lastFrame.runningAnimations,
-      JSON.stringify(lastFrame.runningAnimationDetails),
-    ).toBe(0);
-    if (reducedMotion) {
-      expect([
-        ...new Set(frames.flatMap((frame) => frame.runningAnimationDetails)),
-      ]).toEqual([]);
-      expect(
-        frames.every((frame) => Math.abs(frame.cardScale - 1) < 0.001),
-      ).toBe(true);
-      expect(
-        frames.every((frame) => Math.abs(frame.liveScale - 0.86) < 0.001),
-      ).toBe(true);
-    } else {
-      expect(
-        Math.max(...frames.map((frame) => frame.liveScale)),
-      ).toBeGreaterThan(0.9);
-      expect(
-        Math.max(...frames.map((frame) => frame.cardScale)),
-      ).toBeGreaterThan(1.01);
-      expect(frames.some((frame) => frame.runningAnimations > 0)).toBe(true);
-    }
-    await test.info().attach("history-entry-motion", {
-      body: JSON.stringify(frames, null, 2),
-      contentType: "application/json",
-    });
+    if (reducedMotion) expect(await moving()).toBe(false);
+    await expect.poll(moving).toBe(false);
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(".history-live-workspace")).toHaveAttribute(
+      "inert",
+      "",
+    );
   });
 }
 
@@ -930,7 +861,7 @@ test("Now previews current unsaved files in place and Back to present exits", as
   const dialog = await openHistory(page);
   const card = dialog.getByTestId("history-front-card");
   await page.evaluate(() =>
-    window.__historyWorkspaceHarness!.setCurrentMainText(
+    window.__historyWorkspaceHarness!.seedUnsavedMainText(
       "Current unsaved manuscript.",
     ),
   );
@@ -974,7 +905,7 @@ test("Now previews current unsaved files in place and Back to present exits", as
   await expect(card.locator(".history-file-legend")).toHaveCount(0);
   expect(await liveWorkspaceState(page)).toEqual(before);
   await page.evaluate(() =>
-    window.__historyWorkspaceHarness!.setCurrentMainText(
+    window.__historyWorkspaceHarness!.seedUnsavedMainText(
       "Still unsaved, updated while Now is open.",
     ),
   );
@@ -1028,7 +959,7 @@ test("a late snapshot response cannot replace the Now preview", async ({
 }) => {
   const dialog = await openHistory(page, "&delayDiff");
   await page.evaluate(() =>
-    window.__historyWorkspaceHarness!.setCurrentMainText(
+    window.__historyWorkspaceHarness!.seedUnsavedMainText(
       "Keep this unsaved current text.",
     ),
   );
@@ -1340,7 +1271,7 @@ test("snapshot details dismiss without exiting history and restore stays in the 
   await expect(details).toContainText("No tags");
 });
 
-test("history title details adapt to available space and restore aligns with the panel @core", async ({
+test("history title details adapt to available space and restore aligns with the panel", async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

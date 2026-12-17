@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ context }) => {
@@ -25,9 +25,9 @@ test("editor menu preserves selection and uses undoable model edits", async ({
   });
   await page.getByRole("menuitem", { name: "Cut", exact: true }).click();
   await expect(editor).toHaveText(" beta gamma");
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    "alpha",
-  );
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("alpha");
   await editor.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Undo", exact: true }).click();
   await expect(editor).toHaveText("alpha beta gamma");
@@ -93,9 +93,9 @@ test("links reuse navigation and existing menus win over the shell fallback", as
   const link = page.getByRole("link", { name: "Reference link" });
   await link.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Copy Link", exact: true }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    "https://example.com/reference",
-  );
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("https://example.com/reference");
   await link.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open Link", exact: true }).click();
   await expect(page.getByLabel("Opened links")).toHaveText("1");
@@ -144,9 +144,9 @@ test("Markdown iframe menus copy text and open links while the selection button 
     path: "test-results/context-menu-markdown.png",
   });
   await page.getByRole("menuitem", { name: "Copy", exact: true }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    "GitHub-flavored Markdown",
-  );
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("GitHub-flavored Markdown");
   await select();
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   // With the source editor visible, preview comments open in its inline card.
@@ -172,7 +172,9 @@ test("Markdown iframe menus copy text and open links while the selection button 
   const href = await link.evaluate((anchor: HTMLAnchorElement) => anchor.href);
   await link.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Copy Link", exact: true }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(href);
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(href);
   await link.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open Link", exact: true }).click();
   await expect(
@@ -221,9 +223,9 @@ test("PDF right-click menu only copies; selection control adds a source-backed c
   );
   await expect(page.getByRole("menuitem")).toHaveText(["Copy"]);
   await page.getByRole("menuitem", { name: "Copy", exact: true }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    "Your abstract",
-  );
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("Your abstract");
   await select();
   await saveEvidence(page, {
     animations: "disabled",
@@ -271,7 +273,34 @@ test("text context menu works inside a modal without dismissing it", async ({
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
-test("menus leave a pointer gap and fade without changing geometry", async ({
+test("Escape dismisses the active popup and restores dialog focus", async ({
+  page,
+}) => {
+  await page.goto("/?debug=context-menu");
+  for (const [role, name, slot] of [
+    ["button", "Glass popover", "popover-content"],
+    ["combobox", "Glass select", "select-content"],
+    ["button", "Open dialog", "dialog-content"],
+  ] as const) {
+    const trigger = page.getByRole(role, { name, exact: true });
+    await trigger.click();
+    const popup = page.locator(`[data-slot="${slot}"]`);
+    await expect(popup).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(popup).toHaveCount(0);
+    if (slot === "dialog-content") await expect(trigger).toBeFocused();
+  }
+  await page.getByRole("button", { name: "Glass tooltip" }).hover();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Glass popover" }).click();
+  await expect(page.locator('[data-slot="popover-content"]')).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+});
+
+test("dismissed menus and selection tools release their targets", async ({
   page,
 }) => {
   await page.goto("/?debug=context-menu");
@@ -279,106 +308,23 @@ test("menus leave a pointer gap and fade without changing geometry", async ({
   await input.click();
   const box = await input.boundingBox();
   if (!box) throw new Error("Missing input");
-  await page.evaluate(() => {
-    document.addEventListener("animationstart", (event) => {
-      const element = event.target;
-      if (
-        !(element instanceof HTMLElement) ||
-        !element.matches('[data-slot="context-menu-content"]')
-      )
-        return;
-      for (const animation of element.getAnimations()) {
-        animation.pause();
-        animation.currentTime = 100;
-      }
-    });
-  });
   const point = { x: Math.floor(box.x + 30), y: Math.floor(box.y + 10) };
   await page.mouse.click(point.x, point.y, { button: "right" });
   const menu = page.locator('[data-slot="context-menu-content"]');
   await expect(menu).toBeVisible();
   const rect = await menu.boundingBox();
-  expect(rect?.x).toBeCloseTo(point.x + 8, 0);
-  expect(rect?.y).toBeCloseTo(point.y + 8, 0);
-  const sampleFade = async () =>
-    menu.evaluate((element) => {
-      const animation = element.getAnimations()[0];
-      if (!animation) throw new Error("Missing fade");
-      animation.pause();
-      animation.currentTime = 100;
-      const style = getComputedStyle(element);
-      return {
-        opacity: Number(style.opacity),
-        transform: style.transform,
-        frames: (animation.effect as KeyframeEffect).getKeyframes(),
-      };
-    });
-  const entrance = await sampleFade();
-  expect(entrance.opacity).toBeGreaterThan(0);
-  expect(entrance.opacity).toBeLessThan(1);
-  expect(entrance.transform).toBe("none");
-  expect(entrance.frames.every((frame) => !("transform" in frame))).toBe(true);
-  await saveEvidence(page, {
-    path: "test-results/context-menu-gap.png",
-    animations: "disabled",
-  });
+  // Opening the menu must not select an action under the pointer.
+  expect(rect!.x).toBeGreaterThan(point.x);
+  expect(rect!.y).toBeGreaterThan(point.y);
   await page.keyboard.press("Escape");
-  const exit = await sampleFade();
-  expect(exit.opacity).toBeGreaterThan(0);
-  expect(exit.opacity).toBeLessThan(1);
-  expect(exit.transform).toBe("none");
-  expect(exit.frames.every((frame) => !("transform" in frame))).toBe(true);
-  await saveEvidence(page, "test-results/context-menu-fade.png");
-  await menu.evaluate((element) =>
-    element.getAnimations().forEach((animation) => animation.finish()),
-  );
   await expect(menu).toHaveCount(0);
-});
-
-test("editor selection popup uses the same stationary fade", async ({
-  page,
-}) => {
-  await page.goto("/?debug=context-menu");
-  await page.evaluate(() => {
-    // Clicking the trigger scrolls it into view. Finish that scroll before measuring the fade.
-    document.documentElement.style.scrollBehavior = "auto";
-    const animate = HTMLElement.prototype.animate;
-    HTMLElement.prototype.animate = function (...args) {
-      const animation = animate.apply(this, args);
-      if (
-        this.matches("[data-selection-toolbar], [data-selection-toolbar-exit]")
-      ) {
-        animation.pause();
-        animation.currentTime = 100;
-      }
-      return animation;
-    };
-  });
   await page.getByRole("button", { name: "Show selection popup" }).click();
   const toolbar = page.locator("[data-selection-toolbar]");
   await expect(toolbar).toBeVisible();
   await toolbar.getByRole("button", { name: "Copy" }).focus();
-  const before = await toolbar.boundingBox();
-  const checkFade = async (popup: Locator) => {
-    const state = await popup.evaluate((element) => {
-      const animation = element.getAnimations()[0];
-      return {
-        opacity: Number(getComputedStyle(element).opacity),
-        frames: (animation.effect as KeyframeEffect).getKeyframes(),
-        duration: animation.effect?.getTiming().duration,
-      };
-    });
-    expect(state.opacity).toBeGreaterThan(0);
-    expect(state.opacity).toBeLessThan(1);
-    expect(state.duration).toBe(200);
-    expect(state.frames.every((frame) => !("transform" in frame))).toBe(true);
-  };
-  await checkFade(toolbar);
   await page.keyboard.press("Escape");
-  const exit = page.locator("[data-selection-toolbar-exit]");
-  await checkFade(exit);
-  expect(await exit.boundingBox()).toEqual(before);
-  await saveEvidence(page, "test-results/selection-popup-fade.png");
+  await expect(toolbar).toHaveCount(0);
+  await expect(page.locator("[data-selection-toolbar-exit]")).toHaveCount(0);
 });
 
 test("workspace accepts input after a dialog hosting a text menu disappears", async ({

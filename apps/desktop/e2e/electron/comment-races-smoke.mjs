@@ -13,6 +13,7 @@ const profile = await fs.mkdtemp(
 const project = path.join(profile, "Project");
 const artifacts = path.resolve(root, "../../output/playwright/comment-races");
 const cases = [
+  "fast-delete",
   "edit-delete",
   "resolve-undo",
   "delete-undo",
@@ -189,6 +190,44 @@ try {
       useDocumentStore.getState().setActiveFile(file.id);
     }, `${name}.md`);
     await expect(content()).toContainText("Sample paragraph");
+    if (name === "fast-delete") {
+      // Exercise the same file before and after native first-save acknowledgement.
+      for (const delayed of [true, false]) {
+        if (delayed) await hold();
+        await create(
+          delayed ? "Quickly deleted" : "Deleted after acknowledgement",
+        );
+        if (delayed) {
+          await blocked();
+          await expect(
+            card().getByRole("status", { name: "Saving comment", exact: true }),
+          ).toBeVisible();
+          await expect(
+            card().getByRole("button", { name: "Delete comment", exact: true }),
+          ).toBeDisabled();
+          await expect(card()).not.toHaveClass(
+            /cm-inlineCommentCardTransitioning/,
+          );
+          await release();
+        } else {
+          assert.deepEqual(await flush(), []);
+          await expect(card()).toContainText("H-2");
+        }
+        await action("delete");
+        assert.deepEqual(await flush(), []);
+        await expect(page.locator(".cm-inlineCommentCard")).toHaveCount(0);
+        await expect(
+          page.getByText(/Comment changes were not saved/),
+        ).toHaveCount(0);
+        assert.ok(
+          Object.values(await snapshot()).every(
+            (comments) => comments.length === 0,
+          ),
+        );
+      }
+      expected[`${name}.md`] = [];
+      continue;
+    }
     if (["edit-delete", "resolve-undo", "save-retry"].includes(name))
       await hold();
     if (name === "lost-ack")
@@ -294,11 +333,6 @@ try {
       await expect(
         page.getByText(/Comment changes were not saved/),
       ).toBeVisible();
-      // Let notification entrance motion settle for the audit screenshot.
-      await page.waitForTimeout(400);
-      await page.screenshot({
-        path: path.join(artifacts, "01-failed-save.png"),
-      });
       await app.evaluate(() => {
         globalThis.raceGate.fail = false;
       });
@@ -410,12 +444,6 @@ try {
   await expect(
     page.getByRole("button", { name: "Keep mine", exact: true }),
   ).toBeVisible();
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: path.join(artifacts, "conflict-choices.png") });
-  await page
-    .locator('[data-sonner-toast][data-front="true"]')
-    .filter({ hasText: "Comment changed elsewhere" })
-    .screenshot({ path: path.join(artifacts, "conflict-toast.png") });
   await page.getByRole("button", { name: "Keep mine", exact: true }).click();
   assert.deepEqual(await flush(), []);
   await expect(card()).toContainText("Unsaved local conflict text");

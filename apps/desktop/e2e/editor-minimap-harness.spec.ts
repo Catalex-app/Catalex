@@ -383,7 +383,7 @@ test("persists filters, supports keyboard and drag navigation and resets for ano
   await saveEvidence(page, "test-results/editor-minimap-narrow.png");
 });
 
-test("shows pending review regions and updates after accepting them @core", async ({
+test("shows pending review regions and updates after accepting them", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-minimap");

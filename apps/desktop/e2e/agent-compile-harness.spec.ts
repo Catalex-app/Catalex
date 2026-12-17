@@ -1,16 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
-test("an in-turn Catalex verification compile renders in the PDF preview @core", async ({
-  page,
-}) => {
+test.beforeEach(async ({ page }) => {
   await page.goto("/?debug=pdf-preview&sample=paper-standard", {
     waitUntil: "domcontentloaded",
   });
 
   const shell = page.getByTestId("pdf-preview-harness-shell");
   await expect(shell).toHaveAttribute("data-compile-phase", "succeeded");
+});
 
+test("verification compiles a visible PDF and renders a separate page image for the agent", async ({
+  page,
+}) => {
   const firstPage = page.locator(".mupdf-page").first();
   await expect(firstPage).toBeVisible();
   const canvas = firstPage.locator("canvas");
@@ -54,6 +56,21 @@ test("an in-turn Catalex verification compile renders in the PDF preview @core",
     )
     .toBe(true);
 
+  const shell = page.getByTestId("pdf-preview-harness-shell");
+  await expect(shell).toHaveAttribute("data-render-phase", "succeeded");
+  const image = page.getByTestId("agent-rendered-page");
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() =>
+      image.evaluate(
+        (el: HTMLImageElement) => el.naturalWidth > 0 && el.naturalHeight > 0,
+      ),
+    )
+    .toBe(true);
+  await expect(canvas).toBeVisible();
+  expect(
+    await canvas.evaluate((el) => ({ width: el.width, height: el.height })),
+  ).toEqual(size);
   await saveEvidence(page, {
     path: "test-results/agent-compile-harness.png",
     fullPage: false,
@@ -63,12 +80,6 @@ test("an in-turn Catalex verification compile renders in the PDF preview @core",
 test("a merge choice schedules one debounced PDF recompile", async ({
   page,
 }) => {
-  await page.goto("/?debug=pdf-preview&sample=paper-standard", {
-    waitUntil: "domcontentloaded",
-  });
-
-  const shell = page.getByTestId("pdf-preview-harness-shell");
-  await expect(shell).toHaveAttribute("data-compile-phase", "succeeded");
   await page.waitForFunction(() => !!window.__pdfPreviewHarness);
 
   const initialCompileCount = await page.evaluate(

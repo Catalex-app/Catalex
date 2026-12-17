@@ -516,7 +516,7 @@ test("shows five recent Typora themes and opens the full list at the current the
   expect(await recentNames()).toEqual([26, 29, 30, 31].map(themeName));
 });
 
-test("keeps wide MathJax displays scrollable inside the preview and recovers from invalid math @core", async ({
+test("live Markdown scrolls wide MathJax, recovers invalid math and sanitizes links @core", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-preview");
@@ -557,9 +557,25 @@ test("keeps wide MathJax displays scrollable inside the preview and recovers fro
   await replaceSource("Before $\\frac{$ after.");
   await expect(preview.locator('[data-mml-node="merror"]')).toHaveCount(1);
   await expect(preview.locator("p")).toContainText("Before");
-  await replaceSource("Before $\\frac{a}{b}$ after.");
+  await replaceSource(
+    [
+      "Before $\\frac{a}{b}$ after.",
+      "[Read the notes](https://example.org/notes)",
+      '<a href="javascript:alert(1)" onclick="alert(1)">Unsafe link</a>',
+      "<script>alert(1)</script>",
+    ].join("\n\n"),
+  );
   await expect(preview.locator('[data-mml-node="merror"]')).toHaveCount(0);
   await expect(preview.locator("mjx-container svg")).toHaveCount(1);
+  await expect(
+    preview.getByRole("link", { name: "Read the notes" }),
+  ).toHaveAttribute("href", "https://example.org/notes");
+  await expect(preview.getByText("Unsafe link", { exact: true })).toBeVisible();
+  await expect(
+    preview.locator(
+      '#write script, #write [onclick], #write [href^="javascript:" i]',
+    ),
+  ).toHaveCount(0);
 });
 
 test("selects and persists the math engine independently of themes, with a second-level Typora menu", async ({
@@ -1477,6 +1493,10 @@ test("renders Markdown live and applies project Typora themes", async ({
   await expect(locateEditorButton).toBeHidden();
 
   const editorScroller = page.locator(".cm-scroller");
+  const previewOffset = () =>
+    preview
+      .locator("html")
+      .evaluate(() => document.scrollingElement?.scrollTop ?? 0);
   const cursorBeforeLockedScroll = await page
     .getByTestId("markdown-editor-cursor-position")
     .textContent();
@@ -1484,15 +1504,7 @@ test("renders Markdown live and applies project Typora themes", async ({
     const maxScrollTop = element.scrollHeight - element.clientHeight;
     element.scrollTop = maxScrollTop * 0.6;
   });
-  await expect
-    .poll(() =>
-      preview
-        .locator("html")
-        .evaluate(() => document.scrollingElement?.scrollTop ?? 0),
-    )
-    .toBeGreaterThan(200);
-  await page.waitForTimeout(500);
-
+  await expect.poll(previewOffset).toBeGreaterThan(200);
   await saveEvidence(page, {
     path: "test-results/markdown-preview-locked-editor-to-preview.png",
     fullPage: true,
@@ -1501,14 +1513,7 @@ test("renders Markdown live and applies project Typora themes", async ({
   await editorScroller.evaluate((element) => {
     element.scrollTop = 0;
   });
-  await expect
-    .poll(() =>
-      preview
-        .locator("html")
-        .evaluate(() => document.scrollingElement?.scrollTop ?? 0),
-    )
-    .toBeLessThan(1);
-  await page.waitForTimeout(500);
+  await expect.poll(previewOffset).toBeLessThan(1);
 
   await editorScroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
@@ -1526,42 +1531,24 @@ test("renders Markdown live and applies project Typora themes", async ({
       }),
     )
     .toBeLessThan(1);
-  await page.waitForTimeout(500);
 
+  const bottom = await previewOffset();
   await editorScroller.evaluate((element) => {
     const maxScrollTop = element.scrollHeight - element.clientHeight;
-    element.scrollTop = maxScrollTop * 0.6;
+    element.scrollTop = maxScrollTop * 0.4;
   });
-  await expect
-    .poll(() =>
-      preview
-        .locator("html")
-        .evaluate(() => document.scrollingElement?.scrollTop ?? 0),
-    )
-    .toBeGreaterThan(200);
+  await expect.poll(previewOffset).toBeLessThan(bottom - 1);
+  expect(await previewOffset()).toBeGreaterThan(200);
 
-  await page.waitForTimeout(150);
   await previewFrame.hover();
   await page.mouse.wheel(0, -2_000);
-  await expect
-    .poll(() =>
-      preview
-        .locator("html")
-        .evaluate(() => document.scrollingElement?.scrollTop ?? 0),
-    )
-    .toBeLessThan(50);
+  await expect.poll(previewOffset).toBeLessThan(50);
   await expect
     .poll(() => editorScroller.evaluate((element) => element.scrollTop))
     .toBeLessThan(100);
 
   await page.mouse.wheel(0, 900);
-  await expect
-    .poll(() =>
-      preview
-        .locator("html")
-        .evaluate(() => document.scrollingElement?.scrollTop ?? 0),
-    )
-    .toBeGreaterThan(100);
+  await expect.poll(previewOffset).toBeGreaterThan(100);
   await expect
     .poll(() => editorScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(50);
@@ -1616,7 +1603,6 @@ test("renders Markdown live and applies project Typora themes", async ({
   await editorScroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await page.waitForTimeout(200);
   await expect
     .poll(() =>
       preview
@@ -1941,8 +1927,7 @@ test("outline follows editor scrolling without moving the cursor", async ({
   await expect(outline.locator('[aria-current="location"]')).toHaveText(
     "Section three",
   );
-  // Allow the editor to finish revealing the clicked caret before measuring scrolling.
-  await page.waitForTimeout(300);
+  await expect(sectionThree).toBeInViewport();
   const scrollBefore = await scroller.evaluate((el) => el.scrollTop);
   await scroller.hover();
   await page.mouse.wheel(0, 40);
@@ -1954,7 +1939,6 @@ test("outline follows editor scrolling without moving the cursor", async ({
     .not.toBe("Section three");
   // Re-click the same caret after scrolling; it must reclaim the highlight even without a selection change.
   await sectionThree.click({ position: { x: 60, y: 8 } });
-  await page.waitForTimeout(300);
   await expect(outline.locator('[aria-current="location"]')).toHaveText(
     "Section three",
   );

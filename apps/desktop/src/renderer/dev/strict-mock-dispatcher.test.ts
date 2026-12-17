@@ -12,7 +12,7 @@ describe("desktop browser dispatch", () => {
   });
 
   afterEach(() => {
-    delete window.__TAURI_INTERNALS__;
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
     delete window.__catalexUnhandledCommands;
     useDocumentStore.setState(useDocumentStore.getInitialState(), true);
     localStorage.clear();

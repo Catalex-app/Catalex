@@ -203,56 +203,41 @@ export async function renderDebugWindow(
                           : debugMode === "git-actions"
                             ? (await import("./harnesses/git-actions-harness"))
                                 .GitActionsHarness
-                            : debugMode === "chat-images"
-                              ? (await import("./harnesses/chat-image-harness"))
-                                  .ChatImageHarness
-                              : debugMode === "chat-branching"
+                            : debugMode === "chat-branching"
+                              ? (
+                                  await import(
+                                    "./harnesses/chat-branching-harness"
+                                  )
+                                ).ChatBranchingHarness
+                              : debugMode === "agent-verify-skill"
                                 ? (
                                     await import(
-                                      "./harnesses/chat-branching-harness"
+                                      "./harnesses/agent-verify-skill-harness"
                                     )
-                                  ).ChatBranchingHarness
-                                : debugMode === "agent-activity"
+                                  ).AgentVerifySkillHarness
+                                : debugMode === "pdf-preview"
                                   ? (
                                       await import(
-                                        "./harnesses/agent-activity-harness"
+                                        "./harnesses/pdf-preview-harness"
                                       )
-                                    ).AgentActivityHarness
-                                  : debugMode === "agent-verify-skill"
+                                    ).PdfPreviewHarness
+                                  : debugMode === "history-management"
                                     ? (
                                         await import(
-                                          "./harnesses/agent-verify-skill-harness"
+                                          "./harnesses/history-management-harness"
                                         )
-                                      ).AgentVerifySkillHarness
-                                    : debugMode === "pdf-preview"
+                                      ).HistoryManagementHarness
+                                    : debugMode === "csv-workspace"
                                       ? (
                                           await import(
-                                            "./harnesses/pdf-preview-harness"
+                                            "./harnesses/csv-workspace-harness"
                                           )
-                                        ).PdfPreviewHarness
-                                      : debugMode === "history-management"
-                                        ? (
-                                            await import(
-                                              "./harnesses/history-management-harness"
-                                            )
-                                          ).HistoryManagementHarness
-                                        : debugMode === "csv-workspace"
-                                          ? (
-                                              await import(
-                                                "./harnesses/csv-workspace-harness"
-                                              )
-                                            ).CsvWorkspaceHarness
-                                          : debugMode === "new-project"
-                                            ? (
-                                                await import(
-                                                  "./harnesses/new-project-harness"
-                                                )
-                                              ).NewProjectHarness
-                                            : (
-                                                await import(
-                                                  "../components/debug/debug-page"
-                                                )
-                                              ).DebugPage;
+                                        ).CsvWorkspaceHarness
+                                      : (
+                                          await import(
+                                            "../components/debug/debug-page"
+                                          )
+                                        ).DebugPage;
   root.render(
     <React.StrictMode>
       <DebugComponent />

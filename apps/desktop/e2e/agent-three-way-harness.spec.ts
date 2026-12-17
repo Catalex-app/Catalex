@@ -20,7 +20,9 @@ async function open(page: Page, scenario = "simple") {
     page.locator(".cm-editor [data-three-way-ancestor]").first(),
   ).toBeVisible();
   // Workspace modes animate into their saved layout before review interaction.
-  await page.waitForTimeout(900);
+  await expect(
+    page.locator("[data-workspace-layout-animating]"),
+  ).toHaveAttribute("data-workspace-layout-animating", "false");
 }
 
 for (const version of ["starting", "current", "agent"] as const) {
@@ -602,7 +604,7 @@ test("gutter and minimap show only present three-way versions and follow undo", 
     "color(srgb 0.580392 0.639216 0.721569 / 0.34)",
   );
   await expect(gutter).toHaveCount(2);
-  await page.waitForTimeout(900);
+
   await saveEvidence(page, {
     path: "../../output/playwright/agent-three-way-indicators-dark.png",
     fullPage: true,

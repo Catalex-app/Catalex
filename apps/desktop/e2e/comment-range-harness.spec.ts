@@ -57,7 +57,7 @@ test("a cardless editor highlight uses the selection menu position and can be re
     .toMatchObject({ from: 2, to: 16, text: "", color: "blue" });
 });
 
-test("editor handles resize once, cancel, undo, redo, and persist", async ({
+test("editor handles resize once, cancel, undo, redo, and persist @core", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -222,7 +222,7 @@ test("undo restores a removed highlight to its source chapter from the compiled 
   await preview.close();
 });
 
-test("PDF focused highlight has draggable endpoints and persists a resize @core", async ({
+test("PDF focused highlight has draggable endpoints and persists a resize", async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -303,7 +303,7 @@ test("PDF focused highlight has draggable endpoints and persists a resize @core"
   expect(errors).toEqual([]);
 });
 
-test("Markdown preview endpoints resize across formatted source and undo @core", async ({
+test("Markdown preview endpoints resize across formatted source and undo", async ({
   page,
 }) => {
   const errors: string[] = [];

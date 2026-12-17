@@ -1,5 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+
+async function settleDialog(dialog: Locator) {
+  await dialog.evaluate(async (el) => {
+    await Promise.allSettled(
+      el.getAnimations().map((animation) => animation.finished),
+    );
+  });
+}
 
 declare global {
   interface Window {
@@ -88,7 +96,7 @@ test("git command disclosure stays synchronized across action dialogs", async ({
   await expect(dialog.getByTestId("git-command-preview")).toHaveCount(0);
 
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.waitForTimeout(220);
+  await settleDialog(dialog);
   await commitToggle.click();
   const resizeDuration = await dialog.evaluate((element) => {
     const animation = element
@@ -220,7 +228,6 @@ test("a rejected push opens concise recovery actions with predicted conflicts", 
     dialog.getByRole("button", { name: "Pull, merge & push", exact: true }),
   ).toHaveCount(0);
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.waitForTimeout(220);
 
   await saveEvidence(page, {
     path: "test-results/git-actions-push-recovery.png",
@@ -479,7 +486,7 @@ test("a resolved merge can still finish locally without pushing", async ({
   ).toHaveLength(0);
 });
 
-test("a failed merge commit never pushes and keeps the finish dialog", async ({
+test("a failed merge commit never pushes and keeps the finish dialog @core", async ({
   page,
 }) => {
   await page.goto("/?debug=git-actions&conflict=resolved&commit=failed");
@@ -663,7 +670,7 @@ test("rebase opens a selectable commit graph and runs only after Continue", asyn
   expect(
     commands.some((entry) => entry.command === "git_panel_force_push"),
   ).toBe(false);
-  await page.waitForTimeout(250);
+
   await saveEvidence(page, {
     path: "test-results/git-actions-update-remote.png",
     fullPage: true,
@@ -976,7 +983,7 @@ test("a zero-diff Current resolution can still finish the merge", async ({
   await expect(page.locator('[data-merge-actions="true"]')).toHaveCount(0);
 });
 
-test("the quick action updates as soon as the final conflict is resolved @core", async ({
+test("the quick action updates as soon as the final conflict is resolved", async ({
   page,
 }) => {
   await page.goto("/?debug=git-actions&conflict=merge", {
@@ -1038,7 +1045,7 @@ test("stash manager keeps the footer inside the dialog surface", async ({
   const continueButton = dialog.getByRole("button", { name: "Continue" });
   await expect(dialog).toBeVisible();
   await expect(continueButton).toBeVisible();
-  await page.waitForTimeout(250);
+  await settleDialog(dialog);
 
   const bounds = await dialog.evaluate((dialogElement) => {
     const footerElement = dialogElement.querySelector<HTMLElement>(
@@ -1096,7 +1103,7 @@ test("a project without Git can configure gitignore and a remote inline", async 
   await expect(
     dialog.getByRole("button", { name: "Initialize" }),
   ).toBeEnabled();
-  await page.waitForTimeout(250);
+
   await saveEvidence(page, {
     path: "test-results/git-actions-setup-options.png",
     fullPage: true,
@@ -1240,7 +1247,7 @@ test("a configured repository can manage multiple Git remotes", async ({
     name: "Commit your changes",
   });
   await expect(commitDialog).toBeVisible();
-  await page.waitForTimeout(250);
+  await settleDialog(commitDialog);
   const commitTitleBox = await commitDialog
     .getByRole("heading", { name: "Commit your changes" })
     .boundingBox();
@@ -1255,7 +1262,7 @@ test("a configured repository can manage multiple Git remotes", async ({
   await commitDialog.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "More git actions" }).click();
-  await page.waitForTimeout(150);
+
   await saveEvidence(page, {
     path: "test-results/git-actions-git-remote-menu.png",
     fullPage: true,
@@ -1266,7 +1273,7 @@ test("a configured repository can manage multiple Git remotes", async ({
     name: "Git remote configuration",
   });
   await expect(dialog.getByText("Configured Remote")).toBeVisible();
-  await page.waitForTimeout(250);
+  await settleDialog(dialog);
   const dialogTitleBox = await dialog
     .getByRole("heading", { name: "Git remote configuration" })
     .boundingBox();
@@ -1314,7 +1321,7 @@ test("a configured repository can manage multiple Git remotes", async ({
   await expect(dialog.getByRole("button", { name: "Select All" })).toHaveCount(
     0,
   );
-  await page.waitForTimeout(250);
+
   await saveEvidence(page, {
     path: "test-results/git-actions-remote-list.png",
     fullPage: true,
@@ -1376,7 +1383,7 @@ test("a configured repository can manage multiple Git remotes", async ({
     name: "Remote branch",
   });
   await expect(remoteBranch).toHaveText(/main/);
-  await page.waitForTimeout(250);
+
   await saveEvidence(page, {
     path: "test-results/git-actions-edit-remote.png",
     fullPage: true,

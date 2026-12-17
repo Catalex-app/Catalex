@@ -7,12 +7,7 @@ import { _electron as electron, expect } from "@playwright/test";
 import { createServer } from "vite";
 
 const desktopRoot = fileURLToPath(new URL("../..", import.meta.url));
-const profile = await fs.mkdtemp(path.join(os.tmpdir(), "catalex-zoom-"));
-const artifacts = path.resolve(
-  desktopRoot,
-  "../../output/playwright/electron/app-zoom",
-);
-await fs.mkdir(artifacts, { recursive: true });
+const profile = await fs.mkdtemp(path.join(os.tmpdir(), "catalex-settings-"));
 let app;
 let vite;
 async function ready(page) {
@@ -55,10 +50,25 @@ try {
   vite = await createServer({
     root: desktopRoot,
     configFile: path.join(desktopRoot, "vite.config.ts"),
-    server: { port: 0 },
+    server: { host: "127.0.0.1", port: 0 },
   });
   await vite.listen();
   let first = await launch();
+  // Rerunning setup closes the native Settings window and returns the main window to onboarding.
+  const start = first.getByRole("button", {
+    name: "Let’s get started",
+    exact: true,
+  });
+  await start.click();
+  await first
+    .getByRole("button", { name: "Skip for now", exact: true })
+    .click();
+  const setup = await settings(first);
+  const closed = setup.waitForEvent("close");
+  await setup.getByRole("button", { name: "Rerun setup", exact: true }).click();
+  await closed;
+  await expect(start).toBeVisible();
+
   let prefs = await settings(first);
   const level = () => prefs.getByLabel("App zoom level");
   await expect(level()).toHaveValue("100");
@@ -66,9 +76,7 @@ try {
   await expect(level()).toHaveValue("110");
   await nativeZoom(prefs, 1.1);
   await nativeZoom(first, 1.1);
-  await prefs.keyboard.press(
-    process.platform === "darwin" ? "Meta+=" : "Control+=",
-  );
+  await prefs.keyboard.press("ControlOrMeta+=");
   await expect(level()).toHaveValue("120");
   await nativeZoom(first, 1.2);
   await level().fill("137");
@@ -108,14 +116,6 @@ try {
   await level().press("Escape");
   await expect(level()).toHaveValue("120");
   await level().press("Tab");
-  const settingsWindow = await app.browserWindow(prefs);
-  const capture = await settingsWindow.evaluate(async (win) =>
-    (await win.webContents.capturePage()).toPNG().toString("base64"),
-  );
-  await fs.writeFile(
-    path.join(artifacts, "appearance-120.png"),
-    Buffer.from(capture, "base64"),
-  );
   await quit();
   first = await launch();
   prefs = await settings(first);
@@ -158,7 +158,7 @@ try {
     "1",
   );
   console.log(
-    "App zoom controls, shortcuts, window synchronization, limits, and restart persistence passed.",
+    "Setup rerun, app zoom controls, shortcuts, window synchronization, limits, and restart persistence passed.",
   );
 } finally {
   if (app) await app.close();
