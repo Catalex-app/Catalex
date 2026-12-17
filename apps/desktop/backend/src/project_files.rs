@@ -401,18 +401,24 @@ mod tests {
 
     fn expect_paths(root: &Path, rx: &Receiver<Value>, expected: &[&str]) {
         // The OS can split a burst across batches, report a path again in a
-        // later batch, or deliver a root-directory creation event ("") on a
-        // freshly created tempdir (macOS 15 FSEvents).
+        // later batch, or deliver directory notifications ("", parent dirs)
+        // alongside file writes on macOS 15 FSEvents.
         let deadline = Instant::now() + DEADLINE;
         let mut seen = BTreeSet::new();
         while seen.len() < expected.len() {
             let (paths, _) = next_change(root, rx, deadline);
             for path in paths {
-                if path.is_empty() {
+                if expected.contains(&path.as_str()) {
+                    seen.insert(path);
+                } else if path.is_empty()
+                    || expected
+                        .iter()
+                        .any(|item| Path::new(item).ancestors().any(|dir| dir == Path::new(&path)))
+                {
                     continue;
+                } else {
+                    panic!("unexpected path: {path}");
                 }
-                assert!(expected.contains(&path.as_str()), "unexpected path: {path}");
-                seen.insert(path);
             }
         }
     }
