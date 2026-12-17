@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { beforeAll, beforeEach, afterEach, it, expect, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
@@ -20,6 +20,13 @@ import {
   saveChatCheckpoint,
   includeChatReviewDecisions,
 } from "../../main/chat-checkpoints";
+
+const historyMessages = Array.from({ length: 10000 }, (_, index) => ({
+  type: "assistant",
+  uuid: `message-${index}`,
+  message: { content: [{ type: "text", text: `message ${index}` }] },
+}));
+let seed: string;
 let directory: string;
 const decision = {
   uuid: "review-one",
@@ -27,13 +34,23 @@ const decision = {
   subtype: "draft_review_decisions",
   message: { content: [{ type: "text" as const, text: "rejected" }] },
 };
+beforeAll(async () => {
+  // Write the immutable history chunks once. Each test gets a private copy
+  // and publishes its own tab and manifest through the real checkpoint code.
+  seed = await fs.mkdtemp(path.join(os.tmpdir(), "review-history-"));
+  await saveChatCheckpoint(seed, {
+    version: 1,
+    tabs: [{ id: "seed", messages: historyMessages }],
+  });
+  return () => fs.rm(seed, { recursive: true, force: true });
+});
 beforeEach(async () => {
   await waitForChatCheckpointWrites();
   directory = path.join(
     await fs.mkdtemp(path.join(os.tmpdir(), "review-append-")),
     "checkpoints",
   );
-  await fs.mkdir(directory);
+  await fs.cp(seed, directory, { recursive: true });
   vi.clearAllMocks();
   useDocumentStore.setState({ projectRoot: "/review-test" });
   useAgentChatStore.getState().restoreProjectTabs("/review-test");
@@ -46,17 +63,7 @@ beforeEach(async () => {
   };
   await saveChatCheckpoint(directory, {
     version: 1,
-    tabs: [
-      {
-        ...tab,
-        history: undefined,
-        messages: Array.from({ length: 10000 }, (_, index) => ({
-          type: "assistant",
-          uuid: `message-${index}`,
-          message: { content: [{ type: "text", text: `message ${index}` }] },
-        })),
-      },
-    ],
+    tabs: [{ ...tab, history: undefined, messages: historyMessages }],
   });
   useAgentChatStore.setState({
     tabs: [tab],

@@ -69,7 +69,7 @@ export function useProjectFileWatch() {
           toast.error(`Could not refresh project files: ${String(error)}`);
       } finally {
         running = false;
-        if (!disposed && (full || paths.size || rescan))
+        if (!disposed && !timer && (full || paths.size || rescan))
           timer = setTimeout(drain, 200);
       }
     };
@@ -110,7 +110,7 @@ export function useProjectFileWatch() {
           projectRoot: string;
           agent: boolean;
         }>("catalex-comments-cleared", ({ payload }) => {
-          if (payload.projectRoot === root)
+          if (!disposed && payload.projectRoot === root)
             receiveCommentsCleared(root, payload.agent);
         });
         if (disposed) {

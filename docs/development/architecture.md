@@ -24,7 +24,12 @@ importing native shell plugins. Browser harnesses implement the same boundary.
 
 | Location, relative to `apps/desktop/` | Responsibility |
 | --- | --- |
-| `src/main/index.ts` | Application/window lifecycle, host commands, protocols, resource and profile paths |
+| `src/main/index.ts` | Application startup, window creation, host commands, protocols, resource and profile paths |
+| `src/main/ipc-dispatch.ts` | Sender validation, reviewer permissions and command routing |
+| `src/main/window-lifecycle.ts` | Window close approval, termination signals and shutdown |
+| `src/main/window-projects.ts` | Project ownership, reviewer contexts, panel routing and cleanup |
+| `src/main/printing.ts` | Review printing and Markdown PDF export |
+| `src/main/updater-controller.ts` | Update settings, launch notes and restart requests |
 | `src/preload/index.ts` | Context-isolated renderer API and event bridge |
 | `src/main/service.ts` | Rust subprocess requests, responses, events, failure and shutdown |
 | `src/main/file-access.ts` | Filesystem adapter and local asset path access |
@@ -207,8 +212,9 @@ The user's Global Instructions are added to the first message of a provider
 session. Settings save them only when they differ from `DEFAULT_AGENT_MD`, so an
 untouched default follows the app.
 
-The sidecar's `src/index.ts` owns the persistent Claude query and JSON-lines
-protocol; `catalex-mcp.ts` and `catalex-skills.ts` configure the app-owned MCP
+The sidecar's `src/index.ts` connects the CLI and standard streams to
+`src/protocol.ts`, which owns the persistent Claude query and JSON-lines
+protocol. `catalex-mcp.ts` and `catalex-skills.ts` configure the app-owned MCP
 service and bundled skills. Its `scripts/build.mjs` uses esbuild to create
 `dist/index.mjs`, a self-contained Node-compatible ES module. The installed
 native Claude executable is supplied explicitly to the SDK. Claude installation

@@ -2567,36 +2567,4 @@ Postamble:
             ""
         );
     }
-
-    // --- persistent_build_dir ---
-
-    #[test]
-    fn test_stale_pdf_removal_pattern() {
-        // Simulates the pattern used in compile_latex: remove stale PDF
-        // before compilation so a failed compile doesn't return old results.
-        let build_dir = tempfile::tempdir().unwrap();
-        let pdf_path = build_dir.path().join("document.pdf");
-
-        // Simulate previous successful build left a PDF
-        std::fs::write(&pdf_path, "old pdf data").unwrap();
-        assert!(pdf_path.exists());
-
-        // This is what compile_latex does before running tectonic
-        let _ = std::fs::remove_file(&pdf_path);
-        assert!(!pdf_path.exists());
-
-        // If compilation fails, pdf_path.exists() is false → error returned
-    }
-
-    #[test]
-    fn test_stale_pdf_removal_no_existing_file() {
-        // remove_file on a non-existent path should not panic (we use let _ =)
-        let build_dir = tempfile::tempdir().unwrap();
-        let pdf_path = build_dir.path().join("document.pdf");
-
-        assert!(!pdf_path.exists());
-        let result = std::fs::remove_file(&pdf_path);
-        // It's an error but we ignore it with let _ =
-        assert!(result.is_err());
-    }
 }

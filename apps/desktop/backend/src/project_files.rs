@@ -83,6 +83,18 @@ pub fn watch_project_files(
     project_root: String,
     watch_id: String,
 ) -> Result<(), String> {
+    let target = window.clone();
+    watch_project_files_with_emitter(&window, project_root, watch_id, move |event, changes| {
+        let _ = target.emit(event, changes);
+    })
+}
+
+fn watch_project_files_with_emitter(
+    window: &WindowContext,
+    project_root: String,
+    watch_id: String,
+    emit: impl Fn(&str, FileChanges) + Send + 'static,
+) -> Result<(), String> {
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
     if !root.is_dir() {
         return Err("Project folder does not exist".into());
@@ -179,7 +191,7 @@ pub fn watch_project_files(
                 if stopped.load(Ordering::Relaxed) {
                     break;
                 }
-                let _ = window.emit(
+                emit(
                     "project-files-changed",
                     FileChanges {
                         project_root: project_root.clone(),
@@ -342,35 +354,104 @@ pub fn save_file_if_unchanged(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn native_watcher_reports_a_json_write() {
-        let root = tempfile::tempdir().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let _ = tx.send(event);
-            })
-            .unwrap();
-        watcher
-            .watch(root.path(), RecursiveMode::Recursive)
-            .unwrap();
-        let path = root.path().join("comments.json");
-        fs::write(&path, "[]").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if let Ok(Ok(event)) = rx.recv_timeout(Duration::from_millis(250)) {
-                if !matches!(event.kind, EventKind::Access(_))
-                    && event
-                        .paths
-                        .iter()
-                        .any(|changed| changed.file_name() == path.file_name())
-                {
-                    return;
-                }
-            }
-        }
-        panic!("No native notification for comments.json");
+    use crate::host::ServiceState;
+    use serde_json::{json, Value};
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+
+    const DEADLINE: Duration = Duration::from_secs(5);
+
+    fn watch(root: &Path) -> (WindowContext, Receiver<Value>) {
+        let window = WindowContext {
+            id: "main".into(),
+            service: ServiceState::with_storage(
+                root.join("data"),
+                root.join("cache"),
+                root.join("resources"),
+            ),
+        };
+        let (tx, rx) = channel();
+        watch_project_files_with_emitter(
+            &window,
+            root.to_string_lossy().into_owned(),
+            "current".into(),
+            move |event, changes| {
+                let _ = tx.send(json!({ "event": event, "payload": changes }));
+            },
+        )
+        .unwrap();
+        (window, rx)
     }
+
+    #[test]
+    fn watch_batches_writes_and_reports_unique_relative_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let chapter = root.path().join("chapters");
+        fs::create_dir(&chapter).unwrap();
+        let (_window, rx) = watch(root.path());
+        fs::write(root.path().join("comments.json"), "[]").unwrap();
+        fs::write(chapter.join("intro.tex"), "first").unwrap();
+        fs::write(chapter.join("intro.tex"), "second").unwrap();
+
+        let event = rx.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(event["event"], "project-files-changed");
+        let payload = &event["payload"];
+        assert_eq!(payload["projectRoot"], json!(root.path()));
+        assert_eq!(payload["watchId"], "current");
+        assert_eq!(payload["paths"], json!(["chapters/intro.tex", "comments.json"]));
+    }
+
+    #[test]
+    fn watch_ignores_build_and_internal_writes() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".catalex")).unwrap();
+        let (_window, rx) = watch(root.path());
+        for file in ["main.aux", "note.tmp", ".catalex/settings.json"] {
+            fs::write(root.path().join(file), "ignored").unwrap();
+        }
+        // A visible write proves the watcher was running and the batch drained.
+        fs::write(root.path().join("note.md"), "visible").unwrap();
+        let event = rx.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(event["payload"]["paths"], json!(["note.md"]));
+        fs::write(root.path().join("main.aux"), "updated").unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Timeout)
+        );
+    }
+
+    #[test]
+    fn watch_rescans_on_git_head_and_index_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(root.path()).unwrap();
+        let (_window, rx) = watch(root.path());
+        let rescan = || {
+            let event = rx.recv_timeout(DEADLINE).unwrap();
+            assert_eq!(event["payload"]["rescan"], true);
+            assert_eq!(event["payload"]["paths"], json!([]));
+        };
+        repo.set_head("refs/heads/next").unwrap();
+        rescan();
+        repo.index().unwrap().write().unwrap();
+        rescan();
+    }
+
+    #[test]
+    fn only_the_current_watch_id_stops_delivery() {
+        let root = tempfile::tempdir().unwrap();
+        let (window, rx) = watch(root.path());
+        unwatch_project_files(window.clone(), "previous".into()).unwrap();
+        let file = root.path().join("paper.tex");
+        fs::write(&file, "first").unwrap();
+        let event = rx.recv_timeout(DEADLINE).unwrap();
+        assert_eq!(event["payload"]["paths"], json!(["paper.tex"]));
+
+        fs::write(&file, "pending").unwrap();
+        unwatch_project_files(window.clone(), "current".into()).unwrap();
+        fs::write(&file, "after").unwrap();
+        // The sender lives on the debounce thread. Wait for its actual exit.
+        assert_eq!(rx.recv_timeout(DEADLINE), Err(RecvTimeoutError::Disconnected));
+    }
+
     #[test]
     fn stale_saves_and_external_deletions_preserve_disk() {
         let root = tempfile::tempdir().unwrap();
