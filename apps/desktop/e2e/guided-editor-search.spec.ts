@@ -11,7 +11,13 @@ test("Guided stage finds and replaces only its own document and restores focus @
   const input = bar.getByRole("textbox", { name: "Search", exact: true });
   const match = bar.getByRole("status");
   const text = "Outcome one.\nOutcome two.\nOutcome three.";
+  await expect(editor).toContainText("This paper presents");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await expect(editor).not.toContainText("This paper presents");
   await editor.fill(text);
+  await expect(editor).toHaveText("Outcome one.Outcome two.Outcome three.");
   await card.getByRole("button", { name: "Find", exact: true }).click();
   await expect(input).toBeFocused();
   await expect(bar.getByRole("group", { name: "Search scope" })).toHaveCount(0);
@@ -195,6 +201,10 @@ test("editor preferences apply to Author and Guided while read-only review disab
   await page.goto("/?debug=reviewer-workspace&demo=all");
   const editorCard = page.locator('[data-review-card="editor"]');
   const stage = editorCard.getByRole("textbox", { name: "Review point" });
+  await expect(stage).toContainText("This paper presents");
+  await stage.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
   await stage.fill(
     [
       "# Summary",
@@ -231,9 +241,14 @@ test("Find stays accessible above the drawer and follows the active review edito
   const step = page.getByRole("navigation", { name: "Review steps" });
   const editorCard = page.locator('[data-review-card="editor"]');
   const guidedEditor = await editorSurface(editorCard, false);
-  await editorCard
-    .getByRole("textbox", { name: "Review point" })
-    .fill("Review the method and the results.");
+  const reviewEditor = editorCard.getByRole("textbox", {
+    name: "Review point",
+  });
+  await expect(reviewEditor).toContainText("This paper presents");
+  await reviewEditor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await reviewEditor.fill("Review the method and the results.");
   const drawer = editorCard.locator("[data-chat-drawer-panel]");
   await expect(drawer).toHaveAttribute("data-chat-drawer-mode", "mini");
   await drawer.getByRole("button", { name: "Toggle drawer" }).click();
