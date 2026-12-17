@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("pending comment controls stay local, preserve typing, and recover after failure @core", async ({
   page,
@@ -79,7 +80,7 @@ test("pending comment controls stay local, preserve typing, and recover after fa
     other.getByRole("button", { name: "Edit comment", exact: true }),
   ).toBeEnabled();
   await expect(saving).not.toHaveClass(/cm-inlineCommentCardTransitioning/);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: testInfo.outputPath("saving.png"),
     animations: "disabled",
   });

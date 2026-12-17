@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -18,7 +19,7 @@ test("editor menu preserves selection and uses undoable model edits", async ({
   await expect(
     page.getByRole("menuitem", { name: "Copy", exact: true }),
   ).toBeEnabled();
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/context-menu-editor-light.png",
   });
@@ -46,7 +47,7 @@ test("editor menu preserves selection and uses undoable model edits", async ({
   await expect(editor).toHaveText(" beta gamma");
   await page.getByRole("button", { name: "Toggle theme" }).click();
   await editor.click({ button: "right" });
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/context-menu-editor-dark.png",
   });
@@ -138,7 +139,7 @@ test("Markdown iframe menus copy text and open links while the selection button 
     button: "right",
   });
   await expect(menuItems).toHaveText(["Copy"]);
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/context-menu-markdown.png",
   });
@@ -224,7 +225,7 @@ test("PDF right-click menu only copies; selection control adds a source-backed c
     "Your abstract",
   );
   await select();
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/pdf-selection-comment-control.png",
   });
@@ -317,7 +318,7 @@ test("menus leave a pointer gap and fade without changing geometry", async ({
   expect(entrance.opacity).toBeLessThan(1);
   expect(entrance.transform).toBe("none");
   expect(entrance.frames.every((frame) => !("transform" in frame))).toBe(true);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/context-menu-gap.png",
     animations: "disabled",
   });
@@ -327,7 +328,7 @@ test("menus leave a pointer gap and fade without changing geometry", async ({
   expect(exit.opacity).toBeLessThan(1);
   expect(exit.transform).toBe("none");
   expect(exit.frames.every((frame) => !("transform" in frame))).toBe(true);
-  await page.screenshot({ path: "test-results/context-menu-fade.png" });
+  await saveEvidence(page, "test-results/context-menu-fade.png");
   await menu.evaluate((element) =>
     element.getAnimations().forEach((animation) => animation.finish()),
   );
@@ -377,7 +378,7 @@ test("editor selection popup uses the same stationary fade", async ({
   const exit = page.locator("[data-selection-toolbar-exit]");
   await checkFade(exit);
   expect(await exit.boundingBox()).toEqual(before);
-  await page.screenshot({ path: "test-results/selection-popup-fade.png" });
+  await saveEvidence(page, "test-results/selection-popup-fade.png");
 });
 
 test("workspace accepts input after a dialog hosting a text menu disappears", async ({

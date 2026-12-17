@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const provider of ["codex", "claude"]) {
   test(`${provider} restores a paused conversation after welcome and reload`, async ({
@@ -35,7 +36,7 @@ for (const provider of ["codex", "claude"]) {
       }),
     ).toBeVisible();
     await expect(page.locator("#loading-screen")).toHaveCount(0);
-    await page.screenshot({ path: `/tmp/catalex-${provider}-restored.png` });
+    await saveEvidence(page, `/tmp/catalex-${provider}-restored.png`);
     await page.getByRole("textbox").fill("");
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByTestId("provider-calls")).toContainText(

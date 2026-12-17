@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { test, expect } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 // No errorInput flag: all errors render through the production composer.
 async function setup(page) {
@@ -54,7 +55,7 @@ test("production error panel preserves drafts and follows drawer and workspace l
       "[data-workspace-panel-screen] [data-chat-error-composer]:visible",
     ),
   ).toHaveCount(1);
-  await page.screenshot({ path: "/tmp/production-chat-error.png" });
+  await saveEvidence(page, "/tmp/production-chat-error.png");
   await panel.getByRole("button", { name: "Reconnect", exact: true }).click();
   await expect(page.locator("textarea:visible")).toHaveValue(
     "Keep my unsent feedback",
@@ -129,7 +130,7 @@ test("revoked Claude token shows terminal recovery and reloads without losing th
     "background-color",
     "rgb(207, 69, 75)",
   );
-  await page.screenshot({ path: "/tmp/claude-auth-recovery-drawer.png" });
+  await saveEvidence(page, "/tmp/claude-auth-recovery-drawer.png");
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
@@ -152,7 +153,7 @@ test("revoked Claude token shows terminal recovery and reloads without losing th
       return !!box && box.y + box.height <= page.viewportSize().height;
     })
     .toBe(true);
-  await page.screenshot({ path: "/tmp/claude-auth-recovery-workspace.png" });
+  await saveEvidence(page, "/tmp/claude-auth-recovery-workspace.png");
   await reload.click();
   await expect(reload).toBeDisabled();
   await expect(panel).toHaveCount(0);
@@ -204,7 +205,7 @@ test("unknown provider failure reconnects without sending and preserves new draf
     "background-color",
     "rgb(207, 69, 75)",
   );
-  await page.screenshot({ path: "/tmp/claude-reconnect-panel.png" });
+  await saveEvidence(page, "/tmp/claude-reconnect-panel.png");
   await panel.getByRole("button", { name: "Reconnect", exact: true }).click();
   expect(await page.evaluate(() => window.retryCalls)).toEqual([]);
   await expect(

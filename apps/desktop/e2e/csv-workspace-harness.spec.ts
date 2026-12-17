@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("switches CSV files between raw, split, and editable table views @core", async ({
   page,
@@ -58,7 +59,7 @@ test("switches CSV files between raw, split, and editable table views @core", as
   );
   await page.waitForTimeout(350);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/csv-workspace-table.png",
     fullPage: true,
   });

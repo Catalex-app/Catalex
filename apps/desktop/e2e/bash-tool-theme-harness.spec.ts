@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("uses a neutral light Bash tool palette without changing the dark palette", async ({
   page,
@@ -25,7 +26,7 @@ test("uses a neutral light Bash tool palette without changing the dark palette",
     };
   });
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/bash-tool-light-theme.png",
     fullPage: false,
   });
@@ -48,7 +49,7 @@ test("uses a neutral light Bash tool palette without changing the dark palette",
   expect(lightColors.output).not.toBe(darkColors.output);
   expect(darkColors.background).toBe("rgb(30, 30, 46)");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/bash-tool-dark-theme.png",
     fullPage: false,
   });

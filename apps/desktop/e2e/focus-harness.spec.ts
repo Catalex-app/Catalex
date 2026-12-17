@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const theme of ["modern", "classic"]) {
   for (const appearance of ["light", "dark"]) {
@@ -39,9 +40,7 @@ for (const theme of ["modern", "classic"]) {
       await expect(actions).toHaveCSS("outline-style", "solid");
       await expect(actions).toHaveCSS("outline-offset", "-3px");
       await page.waitForTimeout(250);
-      await page.screenshot({
-        path: `test-results/focus-${theme}-${appearance}.png`,
-      });
+      await saveEvidence(page, `test-results/focus-${theme}-${appearance}.png`);
 
       await page.keyboard.press("Tab");
       const select = page.getByRole("combobox", { name: "Format" });
@@ -82,9 +81,10 @@ for (const theme of ["modern", "classic"]) {
         ).toBe("0 0 #0000");
       }
       await page.waitForTimeout(250);
-      await page.screenshot({
-        path: `test-results/focus-buttons-${theme}-${appearance}.png`,
-      });
+      await saveEvidence(
+        page,
+        `test-results/focus-buttons-${theme}-${appearance}.png`,
+      );
 
       // Pointer focus colors the existing input border without a wide halo.
       const input = page.getByRole("textbox", { name: "Project name" });
@@ -100,9 +100,10 @@ for (const theme of ["modern", "classic"]) {
           getComputedStyle(el).getPropertyValue("--tw-ring-shadow").trim(),
         ),
       ).toBe("0 0 #0000");
-      await page.screenshot({
-        path: `test-results/focus-input-pointer-${theme}-${appearance}.png`,
-      });
+      await saveEvidence(
+        page,
+        `test-results/focus-input-pointer-${theme}-${appearance}.png`,
+      );
       await page.keyboard.press("Shift+Tab");
       await expect(select).toBeFocused();
       await expect(select).toHaveCSS("outline-style", "solid");
@@ -114,9 +115,10 @@ for (const theme of ["modern", "classic"]) {
       await expect(input).toHaveCSS("outline-style", "solid");
       await expect(input).toHaveCSS("outline-width", keyboardOutlineWidth);
       await expect(input).toHaveCSS("outline-offset", "-3px");
-      await page.screenshot({
-        path: `test-results/focus-input-keyboard-${theme}-${appearance}.png`,
-      });
+      await saveEvidence(
+        page,
+        `test-results/focus-input-keyboard-${theme}-${appearance}.png`,
+      );
     });
   }
 }
@@ -150,9 +152,7 @@ for (const theme of ["modern", "classic"]) {
       ),
     ).toBeGreaterThan(4);
     await page.waitForTimeout(250);
-    await page.screenshot({
-      path: `test-results/focus-split-open-${theme}.png`,
-    });
+    await saveEvidence(page, `test-results/focus-split-open-${theme}.png`);
     await page.keyboard.press("Tab");
     const choose = page.getByRole("button", {
       name: "Choose editor app",
@@ -171,9 +171,7 @@ for (const theme of ["modern", "classic"]) {
       ),
     ).toBeGreaterThan(4);
     await page.waitForTimeout(250);
-    await page.screenshot({
-      path: `test-results/focus-split-choose-${theme}.png`,
-    });
+    await saveEvidence(page, `test-results/focus-split-choose-${theme}.png`);
     await page.keyboard.press("Tab");
     const activate = page.getByRole("button", {
       name: "conference.tex",
@@ -184,7 +182,7 @@ for (const theme of ["modern", "classic"]) {
     const tab = page.locator(".editor-file-tab").first();
     await expect(tab).toHaveCSS("outline-style", "solid");
     await page.waitForTimeout(250);
-    await page.screenshot({ path: `test-results/focus-file-tab-${theme}.png` });
+    await saveEvidence(page, `test-results/focus-file-tab-${theme}.png`);
     await page.keyboard.press("Tab");
     const close = page.getByRole("button", {
       name: "Close conference.tex",
@@ -196,9 +194,7 @@ for (const theme of ["modern", "classic"]) {
     expect(box?.width).toBeGreaterThanOrEqual(20);
     expect(box?.height).toBeGreaterThanOrEqual(20);
     await page.waitForTimeout(250);
-    await page.screenshot({
-      path: `test-results/focus-file-close-${theme}.png`,
-    });
+    await saveEvidence(page, `test-results/focus-file-close-${theme}.png`);
     await page.keyboard.press("Enter");
     await expect(activate).toHaveCount(0);
   });
@@ -230,7 +226,7 @@ test("sidebar files have exactly one keyboard stop per row @core", async ({
   await page.keyboard.press("Shift+Tab");
   await expect(buttons.nth(count - 2)).toBeFocused();
   await page.waitForTimeout(250);
-  await page.screenshot({ path: "test-results/focus-sidebar-row.png" });
+  await saveEvidence(page, "test-results/focus-sidebar-row.png");
 });
 
 test("collapsed sidebar bodies skip focus without unmounting or changing animation", async ({

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function settings(page: Page, values: Record<string, unknown>) {
   await page.evaluate(async (values) => {
@@ -54,9 +55,9 @@ test("real Hunspell checks prose, corrects with undo, learns words, and toggles 
   await settings(page, { spellCheck: true, spellingLanguage: "en-GB" });
   await expect(marks(page).filter({ hasText: /^color$/ })).toBeVisible();
   await expect(marks(page).filter({ hasText: /^Colour$/ })).toHaveCount(0);
-  await page.screenshot({ path: "test-results/spelling-light.png" });
+  await saveEvidence(page, "test-results/spelling-light.png");
   await page.getByRole("button", { name: "Toggle theme" }).click();
-  await page.screenshot({ path: "test-results/spelling-dark.png" });
+  await saveEvidence(page, "test-results/spelling-dark.png");
   await page.reload();
   await expect(marks(page).filter({ hasText: /^color$/ })).toBeVisible();
   await expect(marks(page).filter({ hasText: /^sentnce$/ })).toHaveCount(0);
@@ -102,7 +103,7 @@ test("settings reuse existing controls and persist across reloads", async ({
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await language.click();
   await page.getByRole("option", { name: "English (UK)", exact: true }).click();
-  await page.screenshot({ path: "test-results/spelling-settings.png" });
+  await saveEvidence(page, "test-results/spelling-settings.png");
   await page.reload();
   await tab.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -144,10 +145,10 @@ test("the Spell Check tab is searchable and scrolls long dictionaries at a narro
   await page.getByPlaceholder("Search settings").clear();
   await tab.click();
   await expect(spellCheck.getByRole("switch")).toBeInViewport();
-  await page.screenshot({ path: "test-results/personal-dictionary.png" });
+  await saveEvidence(page, "test-results/personal-dictionary.png");
   await remove.focus();
   await expect(remove).toBeInViewport();
-  await page.screenshot({ path: "test-results/personal-dictionary-end.png" });
+  await saveEvidence(page, "test-results/personal-dictionary-end.png");
   await remove.press("Enter");
   await expect(list.getByRole("listitem")).toHaveCount(40);
   await expect(remove).toHaveCount(0);

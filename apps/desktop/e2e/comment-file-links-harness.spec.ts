@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("file groups preview conflicts, relink, and stay open with updated results", async ({
   page,
@@ -31,7 +32,7 @@ test("file groups preview conflicts, relink, and stay open with updated results"
     .click();
   await expect(submit).toBeEnabled();
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/comment-file-relink.png",
     animations: "disabled",
   });
@@ -42,7 +43,7 @@ test("file groups preview conflicts, relink, and stay open with updated results"
   await expect(
     dialog.getByText("No disconnected comments.", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/comment-file-relink-stays-disconnected.png",
     animations: "disabled",
   });

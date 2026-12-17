@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("sets the default Markdown math engine without replacing file choices @core", async ({
   page,
@@ -34,7 +35,7 @@ test("sets the default Markdown math engine without replacing file choices @core
       ];
     }),
   ).toEqual(["mathjax", "katex"]);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-default-math-engine.png",
     animations: "disabled",
   });
@@ -128,7 +129,7 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
     "background-color",
     "rgb(35, 99, 235)",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-settings-swatches-light.png",
     animations: "disabled",
   });
@@ -139,7 +140,7 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
     "box-shadow",
     /rgba\(255, 255, 255, 0\.45\) 0px 0px 0px 0\.75px inset/,
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-settings-swatches-dark.png",
     animations: "disabled",
   });
@@ -273,7 +274,7 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
   await resetFolderButton.click();
   await expect(folderInput).toHaveValue("/tmp/typora-config/Typora/themes");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-theme-settings.png",
     fullPage: true,
   });

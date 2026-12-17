@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function workspace(page: Page) {
   await page.addInitScript(() => {
@@ -150,9 +151,10 @@ test("Fix issues follows editor diagnostics and selection scope, preserving the 
     "[data-chat-drawer-panel] [data-chat-composer-input]:visible",
   );
   await input.fill("Keep my draft question");
-  await page
-    .locator("[data-chat-drawer-panel]")
-    .screenshot({ path: test.info().outputPath("fix-issues-mini.png") });
+  await saveEvidence(
+    page.locator("[data-chat-drawer-panel]"),
+    test.info().outputPath("fix-issues-mini.png"),
+  );
   const before = await activeTab(page);
   await page.evaluate(async () => {
     const path = "/src/renderer/stores/agent-chat-store.ts";
@@ -244,9 +246,7 @@ test("mini prompts toggle explicitly, retain drafts/history, and fold after send
       scroll.evaluate((element) => element.scrollWidth <= element.clientWidth),
     )
     .toBe(true);
-  await drawer.screenshot({
-    path: test.info().outputPath("grouped-strip-wide.png"),
-  });
+  await saveEvidence(drawer, test.info().outputPath("grouped-strip-wide.png"));
   await page.setViewportSize(originalViewport);
   await drawer.evaluate((element) => {
     element.style.width = "300px";
@@ -275,9 +275,10 @@ test("mini prompts toggle explicitly, retain drafts/history, and fold after send
     exact: true,
   });
   await expect(lastPrompt).toBeInViewport();
-  await drawer.screenshot({
-    path: test.info().outputPath("grouped-strip-narrow-scrolled.png"),
-  });
+  await saveEvidence(
+    drawer,
+    test.info().outputPath("grouped-strip-narrow-scrolled.png"),
+  );
   await drawer.evaluate((element, style) => {
     if (style === null) element.removeAttribute("style");
     else element.setAttribute("style", style);
@@ -285,9 +286,10 @@ test("mini prompts toggle explicitly, retain drafts/history, and fold after send
   await scroll.evaluate((element) => {
     element.scrollLeft = 0;
   });
-  await page
-    .locator("[data-chat-drawer-panel]")
-    .screenshot({ path: test.info().outputPath("grouped-strip-light.png") });
+  await saveEvidence(
+    page.locator("[data-chat-drawer-panel]"),
+    test.info().outputPath("grouped-strip-light.png"),
+  );
   await input.fill("");
   await page.evaluate(async () => {
     const path = "/src/renderer/stores/agent-chat-store.ts";
@@ -319,7 +321,7 @@ test("mini prompts toggle explicitly, retain drafts/history, and fold after send
     window.__selectInputTransferHarnessText?.("Hello harness"),
   );
   await expect(scroll).toBeHidden();
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-prompts-folded.png"),
     animations: "disabled",
   });
@@ -473,7 +475,7 @@ test("Mini pin overrides sends and chat defaults, persists, and unpins in one cl
   const stripBox = (await strip.boundingBox())!;
   expect(iconBox.x + iconBox.width).toBeLessThan(stripBox.x);
   await page.mouse.move(0, 0);
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-expanded-status.png"),
     animations: "disabled",
   });
@@ -494,7 +496,7 @@ test("Mini pin overrides sends and chat defaults, persists, and unpins in one cl
     expect(selectorBox.width).toBeLessThanOrEqual(Math.min(190, width * 0.32));
     expect(statusBox.x + statusBox.width).toBeLessThan(promptBox.x);
     expect(promptBox.width).toBeGreaterThan(width * 0.4);
-    await drawer.screenshot({
+    await saveEvidence(drawer, {
       path: test.info().outputPath(`mini-compact-${width}.png`),
       animations: "disabled",
     });
@@ -538,7 +540,7 @@ test("Mini pin overrides sends and chat defaults, persists, and unpins in one cl
   ).toBeVisible();
   await expect(statusIcon).toBeVisible();
   await expect(drawer.getByTestId("collapsed-chat-status")).toBeHidden();
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-pinned-status.png"),
     animations: "disabled",
   });
@@ -550,12 +552,12 @@ test("Mini pin overrides sends and chat defaults, persists, and unpins in one cl
   await expect(
     page.getByRole("menuitemcheckbox", { name: "Pin prompt bar" }),
   ).toBeChecked();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("mini-pin-menu.png"),
     animations: "disabled",
   });
   await page.keyboard.press("Escape");
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-pinned.png"),
     animations: "disabled",
   });
@@ -711,7 +713,7 @@ test("Mini presentation fades consistently across chat and prompt states", async
       animation.currentTime = 80;
     }
   });
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-new-chat-fade.png"),
     animations: "allow",
   });
@@ -798,7 +800,7 @@ test("Mini prompt animation keeps the input steady and supports reduced motion",
     .getByRole("button", { name: "Hide prompts", exact: true })
     .click();
   await page.waitForTimeout(70);
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-closing.png"),
     animations: "allow",
   });
@@ -809,7 +811,7 @@ test("Mini prompt animation keeps the input steady and supports reduced motion",
     strip.getByRole("button", { name: "Hide prompts", exact: true }),
   ).toBeVisible();
   await expect(strip.locator("[data-prompt-scroll]")).toBeVisible();
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-expanded.png"),
     animations: "disabled",
   });
@@ -824,7 +826,7 @@ test("Mini prompt animation keeps the input steady and supports reduced motion",
     .click();
   await expect(strip.locator("[data-prompt-scroll]")).toBeHidden();
   expect((await strip.boundingBox())!.width).toBe(23);
-  await drawer.screenshot({
+  await saveEvidence(drawer, {
     path: test.info().outputPath("mini-folded.png"),
     animations: "disabled",
   });
@@ -869,7 +871,7 @@ test("one prompt pin follows Mini, Half, and Full through sends and unpinning", 
   await expect(
     strip.getByRole("button", { name: "Unpin and collapse" }),
   ).toBeVisible();
-  await panel.screenshot({
+  await saveEvidence(panel, {
     path: test.info().outputPath("shared-pin-half.png"),
     animations: "disabled",
   });
@@ -910,7 +912,7 @@ test("one prompt pin follows Mini, Half, and Full through sends and unpinning", 
   await expect(panel.locator("[data-chat-composer-input]:visible")).toHaveValue(
     "Keep my draft across modes",
   );
-  await panel.screenshot({
+  await saveEvidence(panel, {
     path: test.info().outputPath("shared-pin-full-existing.png"),
     animations: "disabled",
   });
@@ -1016,7 +1018,7 @@ for (const display of ["Expanded", "Workspace"]) {
     );
     expect(composerBox.y - rowBox.y - rowBox.height).toBeGreaterThanOrEqual(0);
     expect(composerBox.y - rowBox.y - rowBox.height).toBeLessThanOrEqual(12);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`prompt-cards-${display}.png`),
       animations: "disabled",
     });
@@ -1028,7 +1030,7 @@ for (const display of ["Expanded", "Workspace"]) {
     await expect(
       scroll.getByRole("button", { name: /^Tighten layout/ }),
     ).toBeInViewport();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`prompt-cards-${display}-scrolled.png`),
       animations: "disabled",
     });
@@ -1092,7 +1094,7 @@ for (const display of ["Expanded", "Workspace"]) {
         animation.currentTime = 90;
       }
     });
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`prompt-cards-${display}-closing.png`),
       animations: "allow",
     });
@@ -1125,7 +1127,7 @@ for (const display of ["Expanded", "Workspace"]) {
     await expect.poll(async () => (await cards.boundingBox())!.width).toBe(23);
     expect((await cards.boundingBox())!.height).toBe(30);
     expect(await cards.getByRole("button").count()).toBe(1);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`prompt-cards-${display}-folded.png`),
       animations: "disabled",
     });
@@ -1174,7 +1176,7 @@ for (const display of ["Expanded", "Workspace"]) {
     expect(
       Math.abs(sizes.widths[0] + sizes.widths[1] - sizes.available),
     ).toBeLessThan(1);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`prompt-shelf-${display}-two.png`),
       animations: "disabled",
     });
@@ -1321,7 +1323,7 @@ for (const display of ["Expanded", "Workspace"]) {
           element.scrollTop = element.scrollHeight;
         });
       }
-      await page.screenshot({
+      await saveEvidence(page, {
         path: test.info().outputPath(`floating-${display}-${count}.png`),
         animations: "disabled",
       });
@@ -1471,18 +1473,20 @@ test("release prompt settings expose four built-ins with persistent toggles and 
   await expect(
     library.getByRole("switch", { name: "Enable Fix issues" }),
   ).toHaveAttribute("aria-checked", "false");
-  await library.screenshot({
-    path: test.info().outputPath("built-in-prompts-light.png"),
-  });
+  await saveEvidence(
+    library,
+    test.info().outputPath("built-in-prompts-light.png"),
+  );
   await page.evaluate(() => localStorage.setItem("theme", "dark"));
   await page.reload();
   await library.scrollIntoViewIfNeeded();
   await expect(
     library.getByRole("switch", { name: "Enable Improve writing" }),
   ).toHaveAttribute("aria-checked", "true");
-  await library.screenshot({
-    path: test.info().outputPath("built-in-prompts-dark.png"),
-  });
+  await saveEvidence(
+    library,
+    test.info().outputPath("built-in-prompts-dark.png"),
+  );
   await other.close();
 });
 
@@ -1515,7 +1519,7 @@ test("prompt settings add, edit, reorder, disable, delete, and synchronize acros
   await expect(
     page.getByRole("button", { name: "Default icon", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("prompt-icon-picker.png"),
     animations: "disabled",
   });
@@ -1534,7 +1538,7 @@ test("prompt settings add, edit, reorder, disable, delete, and synchronize acros
   await expect(
     page.locator('[data-slot="popover-content"] button[aria-pressed] svg'),
   ).toHaveCount(38);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("prompt-icon-catalog.png"),
     animations: "disabled",
   });
@@ -1644,9 +1648,10 @@ test("prompt settings add, edit, reorder, disable, delete, and synchronize acros
     library.getByRole("switch", { name: "Enable Check terms" }),
   ).toHaveAttribute("aria-checked", "false");
   await library.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("prompt-library-settings.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("prompt-library-settings.png"),
+  );
   await library.getByRole("button", { name: "Delete Check terms" }).click();
   await library.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(
@@ -1661,9 +1666,10 @@ test("prompt settings add, edit, reorder, disable, delete, and synchronize acros
   await page
     .getByLabel("Prompt text", { exact: true })
     .scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("prompt-library-edit-dark.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("prompt-library-edit-dark.png"),
+  );
 });
 
 async function promptFileFixtures(page: Page) {
@@ -1775,7 +1781,7 @@ for (const display of ["Collapsed", "Expanded", "Workspace"]) {
     await expect(
       cards.getByRole("button", { name: show, exact: true }),
     ).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`pdf-prompts-${display}-collapsed.png`),
       animations: "disabled",
     });
@@ -1831,7 +1837,7 @@ for (const display of ["Collapsed", "Expanded", "Workspace"]) {
     await expect(
       cards.getByRole("button", { name: hide, exact: true }),
     ).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`source-prompts-${display}-expanded.png`),
       animations: "disabled",
     });

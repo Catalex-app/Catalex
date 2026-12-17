@@ -10,6 +10,7 @@ import type {
   ReviewAction,
   ReviewWorkflow,
 } from "../src/renderer/lib/reviewer-workflow";
+import { saveEvidence } from "./evidence";
 
 const reviewerModeLabels = { Guided: "Duet", Freeform: "Artisan" };
 const stageDrawer = (page: Page) => page.locator("[data-chat-drawer-panel]");
@@ -33,7 +34,7 @@ async function captureChatPolish(page: Page, name: string) {
     page.locator("canvas[data-pdf-rendered-scale]").first(),
   ).toBeVisible();
   await page.mouse.move(4, 4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -46,7 +47,7 @@ async function captureNanoControls(page: Page, name: string) {
     page.locator("canvas[data-pdf-rendered-scale]").first(),
   ).toBeVisible();
   await page.mouse.move(4, 4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -76,7 +77,7 @@ for (const theme of ["light", "dark"]) {
       const directory = process.env.CATALEX_523A_ARTIFACTS;
       if (!directory) return;
       await page.mouse.move(4, 4);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: `${directory}/${name}.png`,
         animations: "disabled",
       });
@@ -164,7 +165,7 @@ for (const theme of ["light", "dark"]) {
     await badge.getByRole("button", { name: "Remove context" }).click();
     if (evidencePath) {
       await page.mouse.move(4, 4);
-      await page.screenshot({ path: evidencePath, animations: "disabled" });
+      await saveEvidence(page, { path: evidencePath, animations: "disabled" });
     }
     await shot("04-explain-passage-turn");
     await pane.getByRole("button", { name: "Show reference 1" }).click();
@@ -253,7 +254,7 @@ async function captureLivePaperSelection(page: Page, name: string) {
   const directory = process.env.CATALEX_523B_ARTIFACTS;
   if (!directory) return;
   await page.mouse.move(4, 4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -375,7 +376,7 @@ test("Guided Mini shows a live paper selection", async ({ page }) => {
 async function captureBadgePreview(page: Page, name: string) {
   const directory = process.env.CATALEX_523D_ARTIFACTS;
   if (!directory) return;
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -662,9 +663,10 @@ test("switching and creating rounds keep the reader mounted without reloading Gi
     "An earlier question about the evaluation.",
   );
   await assertProject();
-  await page.screenshot({
-    path: "../../output/worker-reports/524-b/round-switched.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/worker-reports/524-b/round-switched.png",
+  );
 
   const fileSwitcher = page.getByRole("combobox", { name: "Viewed file" });
   await fileSwitcher.click();
@@ -793,7 +795,7 @@ for (const theme of ["light", "dark"]) {
     const shot = async (name: string) => {
       if (!process.env.CATALEX_519C_ARTIFACTS) return;
       await page.mouse.move(4, 4);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: `${process.env.CATALEX_519C_ARTIFACTS}/${theme}-${name}.png`,
         animations: "disabled",
       });
@@ -1119,7 +1121,7 @@ for (const mode of ["light", "dark", "reduced"] as const) {
     const artifacts = process.env.CATALEX_481G_ARTIFACTS;
     const shot = async (frame: string) => {
       if (artifacts)
-        await nav.screenshot({ path: `${artifacts}/${mode}-${frame}.png` });
+        await saveEvidence(nav, `${artifacts}/${mode}-${frame}.png`);
     };
     await page.mouse.move(0, 0);
     await shot("01-before");
@@ -1189,7 +1191,7 @@ for (const mode of ["light", "dark", "reduced"] as const) {
 
 async function captureWordingCheck(page: Page, theme: string, state: string) {
   await page.mouse.move(5, 5);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath(`${theme}-${state}.png`),
     animations: "disabled",
   });
@@ -1197,7 +1199,7 @@ async function captureWordingCheck(page: Page, theme: string, state: string) {
 
 async function captureSingleStage(page: Page, theme: string, state: string) {
   await page.mouse.move(5, 5);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: fileURLToPath(
       new URL(
         `../../../output/playwright/476/${theme}-${state}.png`,
@@ -1307,7 +1309,7 @@ for (const theme of ["light", "dark"]) {
       nav.getByRole("button", { name, exact: true });
     const shot = async (state: string) => {
       await page.mouse.move(5, 5);
-      await bar.screenshot({
+      await saveEvidence(bar, {
         path: fileURLToPath(
           new URL(
             `../../../output/worker-reports/518-e/${theme}-${state}.png`,
@@ -1503,7 +1505,7 @@ test("Guided writing expansion fades the mounted nano and Half drawer", async ({
   const shot = async (name: string) => {
     if (!artifacts) return;
     await page.mouse.move(4, 4);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `${artifacts}/${name}.png`,
       animations: "disabled",
     });
@@ -1556,9 +1558,7 @@ test("Guided writing expansion fades the mounted nano and Half drawer", async ({
     if (expanding) {
       const firstFullSize = frames.find(({ fullSize }) => fullSize);
       if (artifacts && firstFullSize && firstFullSize.opacity > 0)
-        await page.screenshot({
-          path: `${artifacts}/stuck-first-expanded-frame.png`,
-        });
+        await saveEvidence(page, `${artifacts}/stuck-first-expanded-frame.png`);
       expect(firstFullSize?.opacity).toBe(0);
     }
     expect(frames.some(({ opacity }) => opacity > 0 && opacity < 1)).toBe(true);
@@ -1830,7 +1830,7 @@ async function captureStageSelection(page: Page, name: string) {
     page.locator("canvas[data-pdf-rendered-scale]").first(),
   ).toBeVisible();
   await page.mouse.move(4, 4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -2099,9 +2099,7 @@ for (const theme of ["light", "dark"]) {
         .toBe(0);
     };
     await checkGuided();
-    await sidebar.screenshot({
-      path: testInfo.outputPath("guided-sidebar.png"),
-    });
+    await saveEvidence(sidebar, testInfo.outputPath("guided-sidebar.png"));
     const mode = (name: string) =>
       sidebar.getByRole("tab", { name, exact: true });
     await mode("Artisan").click();
@@ -2186,7 +2184,7 @@ for (const theme of ["light", "dark"]) {
     const capture = async (state: string) => {
       const { x, y, width, height } = (await dialog.boundingBox())!;
       const top = Math.max(0, y - 16);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: fileURLToPath(
           new URL(
             `../../../output/worker-reports/518-c/${theme}-${state}.png`,
@@ -2717,7 +2715,7 @@ for (const theme of ["light", "dark"]) {
     const shots = process.env.CATALEX_481_ARTIFACTS;
     const shot = async (name: string) => {
       if (shots)
-        await page.screenshot({
+        await saveEvidence(page, {
           path: `${shots}/${theme}-${name}.png`,
           animations: "disabled",
         });
@@ -2991,7 +2989,7 @@ async function captureTrace(page: Page, name: string) {
   ).toBeVisible();
   await mkdir(traceArtifacts, { recursive: true });
   await page.mouse.move(4, 4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${traceArtifacts}/trace-${name}.png`,
     animations: "disabled",
   });
@@ -3258,7 +3256,7 @@ test("Trace shows a waiting stage proposal and its Free Discussion origin after 
   expect(await exportTrace()).toContain(
     "### Suggest wording · pending\n\nNo decision recorded.",
   );
-  await trace.screenshot({ path: testInfo.outputPath("trace-waiting.png") });
+  await saveEvidence(trace, testInfo.outputPath("trace-waiting.png"));
 
   await view.row("Summary").click();
   await view.accept.click();
@@ -3272,7 +3270,7 @@ test("Trace shows a waiting stage proposal and its Free Discussion origin after 
   expect(await exportTrace()).toContain(
     "### Suggest wording · accepted · Free Discussion",
   );
-  await trace.screenshot({ path: testInfo.outputPath("trace-accepted.png") });
+  await saveEvidence(trace, testInfo.outputPath("trace-accepted.png"));
 });
 
 for (const theme of ["light", "dark"]) {
@@ -3660,7 +3658,7 @@ for (const theme of ["light", "dark"]) {
       await expect(print).toHaveCount(0);
       await page.mouse.move(5, 5);
       if (slug === "weak-points") await reportScreenshot("locked");
-      await page.screenshot({
+      await saveEvidence(page, {
         path: fileURLToPath(
           new URL(
             `../../../output/worker-reports/518-f/${theme}-${slug}.png`,
@@ -3832,7 +3830,7 @@ for (const theme of ["light", "dark"]) {
     }
     if (process.env.CATALEX_481_ARTIFACTS) {
       await page.mouse.move(0, 0);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: `${process.env.CATALEX_481_ARTIFACTS}/${theme}-sidebar-locked.png`,
         animations: "disabled",
       });
@@ -3871,7 +3869,7 @@ for (const theme of ["light", "dark"]) {
       if (theme !== "light" || !directory) return;
       await message?.scrollIntoViewIfNeeded();
       await page.mouse.move(4, 4);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: `${directory}/${name}.png`,
         animations: "disabled",
       });
@@ -3913,7 +3911,7 @@ for (const theme of ["light", "dark"]) {
       ).toBeInViewport();
       await expect(messages.getByText(stageReply)).toBeInViewport();
       await page.mouse.move(4, 4);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: process.env.CATALEX_485_3C_1_SCREENSHOT,
         animations: "disabled",
       });
@@ -4165,7 +4163,7 @@ test("both Reviewer modes share the persisted Paper, Split, and Review layout", 
         .toBeLessThan(2);
     }
     await page.mouse.move(5, 5);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/worker-reports/504/${name}.png`,
       animations: "disabled",
     });
@@ -4467,7 +4465,7 @@ for (const theme of ["light", "dark"]) {
           .first(),
       ).toBeVisible({ timeout: 20_000 });
       await page.mouse.move(5, 5);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: testInfo.outputPath(`${theme}-${state}.png`),
         animations: "disabled",
       });
@@ -5258,7 +5256,7 @@ test.describe("Assessment focus", () => {
       await expect(page.locator("html")).toHaveClass(new RegExp(theme));
       const screenshot = async (target: Locator, name: string) => {
         if (!process.env.CATALEX_480_H_SCREENSHOTS) return;
-        await target.screenshot({
+        await saveEvidence(target, {
           path: fileURLToPath(
             new URL(
               `../../../output/worker-reports/480-h/${name}-${theme}.png`,
@@ -5531,7 +5529,7 @@ test("Reviewer titles follow the pane starts and controls stay at the workspace 
         .toBeLessThan(2);
     }
     await page.mouse.move(5, 5);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `${directory}/${name}.png`,
       animations: "disabled",
     });
@@ -5872,7 +5870,7 @@ async function captureStageProposal(
       document.activeElement.blur();
   });
   await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -6016,7 +6014,7 @@ async function captureProposalSelection(page: Page, name: string) {
     page.locator("canvas[data-pdf-rendered-scale]").first(),
   ).toBeVisible();
   await page.mouse.move(4, 4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: `${directory}/${name}.png`,
     animations: "disabled",
   });
@@ -6586,7 +6584,7 @@ test("Duet demo opens a chat-owned Summary draft for refinement and review", asy
   });
   const capture = async (name: string) => {
     await page.mouse.move(4, 4);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: testInfo.outputPath(`${name}.png`),
       animations: "disabled",
     });
@@ -6647,7 +6645,7 @@ test("Duet live stage draft follows its round and saves typing after acceptance"
   await enqueueStageDraft(page, "ask");
   await expect(view.navigator.getByRole("status")).toHaveText("Review1/1");
   await expect(view.status).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("waiting.png") });
+  await saveEvidence(page, testInfo.outputPath("waiting.png"));
 
   const openRound = async (name: string) => {
     await page
@@ -6674,7 +6672,7 @@ test("Duet live stage draft follows its round and saves typing after acceptance"
   );
   await expect(view.waitingRows).toHaveCount(0);
   await expect(view.status).toHaveText("In progress");
-  await page.screenshot({ path: testInfo.outputPath("accepted.png") });
+  await saveEvidence(page, testInfo.outputPath("accepted.png"));
 
   await view.editor.fill("Typing after acceptance");
   await expect
@@ -6696,7 +6694,7 @@ test("Duet live stage draft refreshes Summary after automatic apply", async ({
   await expect(view.status).toHaveText("In progress");
   await expect(view.waitingRows).toHaveCount(0);
   await expect(view.accept).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("automatic.png") });
+  await saveEvidence(page, testInfo.outputPath("automatic.png"));
 });
 
 test("Duet stage saves use Author's external change review", async ({
@@ -6728,9 +6726,7 @@ test("Duet stage saves use Author's external change review", async ({
   await expect(
     bar.getByRole("button", { name: "Use disk version" }),
   ).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("stage-external-change.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("stage-external-change.png"));
 
   await view.editor.fill("Reviewer wording.");
   await expect(bar).toBeVisible();
@@ -6759,9 +6755,7 @@ test("Duet stage saves use Author's external change review", async ({
   await expect(authorEditor.locator(".cm-line")).toHaveText(
     "This wording was saved on disk.",
   );
-  await page.screenshot({
-    path: testInfo.outputPath("author-external-change.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("author-external-change.png"));
   await bar.getByRole("button", { name: "Keep my version" }).click();
   await expect(bar).toHaveCount(0);
   await expect(authorEditor).toHaveText("Reviewer wording.");

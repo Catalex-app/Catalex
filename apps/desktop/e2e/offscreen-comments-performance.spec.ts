@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const count of [0, 50, 200]) {
   test(`measures ${count} additional offscreen comments`, async ({
@@ -8,7 +9,7 @@ for (const count of [0, 50, 200]) {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.goto(
-      `/?debug=pdf-comments&performance&offscreenComments=${count}`,
+      `/dev/typing-performance.html?performance&offscreenComments=${count}`,
     );
     await page
       .getByRole("button", { name: "Edit commented source", exact: true })
@@ -109,7 +110,7 @@ for (const count of [0, 50, 200]) {
       medianFrameMs: frames[Math.floor(frames.length * 0.5)],
       p95FrameMs: frames[Math.floor(frames.length * 0.95)],
       wallMs,
-      note: "Development build. Native saves and compilation mocked. Frame latency is a proxy, not physical keyboard-to-display timing.",
+      note: "Performance harness with mocked saves and compilation. Frame latency approximates keyboard-to-display timing.",
     };
     console.log(JSON.stringify(report));
     await writeFile(
@@ -121,21 +122,11 @@ for (const count of [0, 50, 200]) {
       JSON.stringify(profile),
     );
     if (count) {
-      await page.evaluate(async () => {
-        const { useDocumentStore } = await import(
-          "/src/renderer/stores/document-store.ts"
-        );
-        const saved = JSON.parse(
-          localStorage.getItem(
-            "catalex-harness-comments:/tmp/catalex-pdf-comments-harness",
-          )!,
-        )["chapter.tex"];
-        useDocumentStore
-          .getState()
-          .requestJumpToPosition(
-            saved.find((c: any) => c.id === "offscreen-0").from,
-          );
-      });
+      // Use the editor's jump control. The built harness has no source-module URLs.
+      await page
+        .locator("[data-editor-minimap]")
+        .getByRole("button", { name: /^Comment H-10,/ })
+        .click();
       await expect(
         page
           .locator(".cm-inlineCommentCard")
@@ -143,7 +134,7 @@ for (const count of [0, 50, 200]) {
           .first(),
       ).toBeVisible();
     }
-    await page.screenshot({ path: info.outputPath("comments.png") });
+    await saveEvidence(page, info.outputPath("comments.png"));
     await cdp.detach();
   });
 }

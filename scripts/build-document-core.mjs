@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -12,6 +13,10 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const directory = path.join(root, "packages/document-core");
+const wasm = path.join(
+  directory,
+  "target/wasm32-unknown-unknown/release/catalex_document_core.wasm",
+);
 const output = path.join(
   root,
   "apps/desktop/src/renderer/lib/document-core.generated.ts",
@@ -32,7 +37,9 @@ export function buildDocumentCore() {
     hash.update(input).update(readFileSync(path.join(directory, input)));
   const header = `// Generated document core ${hash.digest("hex")}. Do not edit.\n`;
   try {
-    if (readFileSync(output, "utf8").startsWith(header)) return;
+    // The Node parity tests also need the binary after a cargo clean.
+    if (existsSync(wasm) && readFileSync(output, "utf8").startsWith(header))
+      return;
   } catch {
     /* First build. */
   }
@@ -56,12 +63,7 @@ export function buildDocumentCore() {
     throw new Error(
       "Document core build failed. Install the Rust target with: rustup target add wasm32-unknown-unknown",
     );
-  const bytes = readFileSync(
-    path.join(
-      directory,
-      "target/wasm32-unknown-unknown/release/catalex_document_core.wasm",
-    ),
-  );
+  const bytes = readFileSync(wasm);
   mkdirSync(path.dirname(output), { recursive: true });
   const temporary = `${output}.${process.pid}.tmp`;
   writeFileSync(

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function chatAction(page: Page, action: string) {
   return page.evaluate(async (action) => {
@@ -78,7 +79,7 @@ for (const provider of ["claude", "codex"]) {
     await expect(
       page.getByText("I’m reviewing the introduction.", { exact: false }),
     ).toBeInViewport();
-    await page.screenshot({ path: testInfo.outputPath("paused.png") });
+    await saveEvidence(page, testInfo.outputPath("paused.png"));
     const stoppedDuration = page.getByTestId("round-duration").first();
     const stoppedText = await stoppedDuration.textContent();
     await expect(stoppedDuration).toBeVisible();
@@ -110,7 +111,7 @@ for (const provider of ["claude", "codex"]) {
       .locator("time")
       .getAttribute("datetime");
     await expect(duration).toContainText(/(?:AM|PM)/);
-    await page.screenshot({ path: testInfo.outputPath("completed-date.png") });
+    await saveEvidence(page, testInfo.outputPath("completed-date.png"));
     await page.clock.fastForward(60000);
     await expect(duration.locator("time")).toHaveAttribute(
       "datetime",
@@ -128,7 +129,7 @@ for (const provider of ["claude", "codex"]) {
     await page.clock.runFor(500);
     await duration.scrollIntoViewIfNeeded();
     await expect(duration).toBeInViewport();
-    await page.screenshot({ path: testInfo.outputPath("completed.png") });
+    await saveEvidence(page, testInfo.outputPath("completed.png"));
   });
 }
 
@@ -193,9 +194,7 @@ test("answer time display is shared across chats and remembered after reload", a
   await buttons.last().scrollIntoViewIfNeeded();
   await expect(page.getByText(/Loading Catalex/)).toBeHidden();
   await expect(buttons.first()).toBeInViewport();
-  await page.screenshot({
-    path: testInfo.outputPath("shared-date-preference.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("shared-date-preference.png"));
   await buttons.last().click();
   await expect(buttons).toHaveText(["Worked for: 26s", "Worked for: 1m 5s"]);
   await page.reload();
@@ -233,7 +232,5 @@ test("pause before output shows neither a standalone duration nor a paused timer
   await expect(page.getByTestId("round-timer")).toHaveText("Paused");
   await expect(page.getByTestId("round-duration")).toHaveCount(0);
   await expect(page.getByTestId("fork-response-action")).toHaveCount(0);
-  await page.screenshot({
-    path: testInfo.outputPath("paused-without-output.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("paused-without-output.png"));
 });

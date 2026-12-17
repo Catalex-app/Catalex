@@ -3,12 +3,17 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const mode = process.argv[2] ?? "build";
+const [mode = "build", flag] = process.argv.slice(2);
+const skipPrepare = flag === "--skip-prepare";
 if (
-  process.argv.length > 3 ||
-  !["build", "dev", "package", "signed"].includes(mode)
+  process.argv.length > 4 ||
+  !["build", "dev", "package", "signed"].includes(mode) ||
+  (flag !== undefined &&
+    (!skipPrepare || !["package", "signed"].includes(mode)))
 ) {
-  throw new Error("Usage: build-desktop.mjs [build|dev|package|signed]");
+  throw new Error(
+    "Usage: build-desktop.mjs [build|dev|package|signed] [--skip-prepare (package/signed only)]",
+  );
 }
 const signed = mode === "signed";
 if (signed && process.platform !== "darwin") {
@@ -39,14 +44,16 @@ function run(...args) {
 run("branding:check");
 run("version:check");
 run("guide:check");
-run("build:native");
-run("build:claude-sidecar");
-run("--filter=@catalex/desktop", "electron:typecheck");
-run("--filter=@catalex/desktop", "electron:build");
+if (!skipPrepare) {
+  run("build:native");
+  run("build:claude-sidecar");
+  run("--filter=@catalex/desktop", "electron:typecheck");
+  run("--filter=@catalex/desktop", "electron:build");
+  if (mode !== "dev") run("--filter=@catalex/desktop", "build");
+}
 if (mode === "dev") {
   run("--filter=@catalex/desktop", "electron:dev");
 } else {
-  run("--filter=@catalex/desktop", "build");
   run(
     "--filter=@catalex/desktop",
     "exec",

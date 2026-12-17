@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as mupdf from "mupdf";
+import { saveEvidence } from "./evidence";
 
 function fixture() {
   const doc = new mupdf.PDFDocument();
@@ -104,9 +105,7 @@ test("high zoom details track the viewport, preserve selection, and release offs
       top: canvas.style.top,
     })),
   ).toEqual(initial);
-  await viewport.screenshot({
-    path: testInfo.outputPath("sharp-1200-percent.png"),
-  });
+  await saveEvidence(viewport, testInfo.outputPath("sharp-1200-percent.png"));
   await viewport.evaluate((element) =>
     element.scrollBy({ left: 1600, top: 900 }),
   );
@@ -162,9 +161,7 @@ test("high zoom details track the viewport, preserve selection, and release offs
   });
   expect(selected.text).toContain("Page 1");
   expect(selected.hitText).toBe(true);
-  await viewport.screenshot({
-    path: testInfo.outputPath("panned-1200-percent.png"),
-  });
+  await saveEvidence(viewport, testInfo.outputPath("panned-1200-percent.png"));
   await papers
     .nth(1)
     .evaluate((element) => element.scrollIntoView({ block: "start" }));
@@ -243,7 +240,8 @@ test("details recover after panel resizing and pinch zoom settles", async ({
       }),
     )
     .toBe(true);
-  await page.screenshot({
-    path: testInfo.outputPath("detail-after-layout-and-pinch.png"),
-  });
+  await saveEvidence(
+    page,
+    testInfo.outputPath("detail-after-layout-and-pinch.png"),
+  );
 });

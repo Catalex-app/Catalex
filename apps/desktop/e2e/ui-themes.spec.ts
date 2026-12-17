@@ -1,5 +1,6 @@
 import { expect, type Locator, test, type Page } from "@playwright/test";
 import path from "node:path";
+import { saveEvidence } from "./evidence";
 
 const modes = [
   { id: "artisan", label: "Artisan" },
@@ -68,12 +69,13 @@ for (const appearance of ["light", "dark"] as const) {
       await page
         .locator("[data-input-transfer-harness-overlay]")
         .evaluate((element) => element.remove());
-      await page.screenshot({
-        path: path.resolve(
+      await saveEvidence(
+        page,
+        path.resolve(
           "../../output/playwright/ui-themes",
           `${mode.label}-${appearance}-modern.png`,
         ),
-      });
+      );
 
       await assignTheme(page, mode.id, "classic");
       await expect
@@ -156,12 +158,13 @@ for (const appearance of ["light", "dark"] as const) {
             getComputedStyle(el).getPropertyValue("--popover").trim(),
           ),
       );
-      await page.screenshot({
-        path: path.resolve(
+      await saveEvidence(
+        page,
+        path.resolve(
           "../../output/playwright/ui-themes",
           `${mode.label}-${appearance}-classic.png`,
         ),
-      });
+      );
       await page.keyboard.press("Escape");
       await expect(popup).toBeHidden();
       await assignTheme(page, mode.id, "modern");
@@ -197,9 +200,10 @@ test("theme assignments survive reload and follow changes from another window @c
   await expect(
     settings.getByRole("combobox", { name: "Duet theme", exact: true }),
   ).toContainText("Modern");
-  await settings.screenshot({
-    path: path.resolve("../../output/playwright/ui-themes/settings.png"),
-  });
+  await saveEvidence(
+    settings,
+    path.resolve("../../output/playwright/ui-themes/settings.png"),
+  );
   await expect(page.locator("html")).toHaveAttribute("data-ui-theme", "modern");
   await page.getByRole("tab", { name: "Artisan", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute(

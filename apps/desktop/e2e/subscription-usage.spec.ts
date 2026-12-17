@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function requests(page: Page) {
   return page.evaluate(
@@ -36,7 +37,7 @@ test("queries on open and provider switch, with only reported bars @core", async
     .boundingBox();
   expect(usageHeading!.x).toBe(providerHeading!.x);
   expect(usageHeading!.x).toBe(modelListLabel!.x);
-  await page.screenshot({ path: testInfo.outputPath("claude-usage.png") });
+  await saveEvidence(page, testInfo.outputPath("claude-usage.png"));
   await page
     .getByRole("group", { name: "Provider", exact: true })
     .getByRole("button", { name: "Codex", exact: true })
@@ -44,7 +45,7 @@ test("queries on open and provider switch, with only reported bars @core", async
   await expect(usage.getByRole("progressbar")).toHaveCount(1);
   await expect(usage.getByText("68% left")).toBeVisible();
   await expect(usage.getByText("5-hour", { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("codex-usage.png") });
+  await saveEvidence(page, testInfo.outputPath("codex-usage.png"));
   const tabs = page.getByRole("group", { name: "Provider", exact: true });
   for (const [provider, text] of [
     ["Claude", "82% left"],
@@ -122,7 +123,7 @@ test("stale refresh keeps rows fixed through a failed read", async ({
   await expect(usage.getByText("Updating…")).toBeVisible();
   await expect(usage.getByText("Loading usage...")).toHaveCount(0);
   expect(await row.boundingBox()).toEqual(before);
-  await page.screenshot({ path: testInfo.outputPath("updating.png") });
+  await saveEvidence(page, testInfo.outputPath("updating.png"));
   await expect(usage.getByText("Updating…")).toHaveCount(0);
   expect(await row.boundingBox()).toEqual(before);
   expect(await requests(page)).toEqual(["claude", "claude"]);
@@ -178,7 +179,7 @@ test("Antigravity shows both quota groups and reuses numbers on reopen @core", a
   await expect(
     page.getByRole("button", { name: "Gemini Fixture", exact: true }),
   ).toBeInViewport();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: testInfo.outputPath("antigravity-usage.png"),
     animations: "disabled",
   });

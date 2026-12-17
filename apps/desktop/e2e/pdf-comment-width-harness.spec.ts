@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -54,7 +55,7 @@ test("PDF-only width preference persists and preserves unfinished edits", async 
   await full.click();
   await card.getByRole("button", { name: "Save comment", exact: true }).click();
   await expect(card).toContainText("Unfinished edit survives changing width");
-  await page.screenshot({ path: test.info().outputPath("full-width.png") });
+  await saveEvidence(page, test.info().outputPath("full-width.png"));
   await page.reload();
   await page
     .getByRole("button", { name: "Toggle editor", exact: true })
@@ -64,7 +65,7 @@ test("PDF-only width preference persists and preserves unfinished edits", async 
   await expect(full).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await full.click();
   await expect(full).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await page.screenshot({ path: test.info().outputPath("capped-width.png") });
+  await saveEvidence(page, test.info().outputPath("capped-width.png"));
   await card.getByRole("button", { name: "Edit comment", exact: true }).click();
   await input.fill("Draft survives hiding the width toggle");
   await page.setViewportSize({ width: 700, height: 1000 });
@@ -73,7 +74,7 @@ test("PDF-only width preference persists and preserves unfinished edits", async 
   await expect
     .poll(async () => (await card.boundingBox())!.width)
     .toBeLessThan(700);
-  await page.screenshot({ path: test.info().outputPath("narrow-width.png") });
+  await saveEvidence(page, test.info().outputPath("narrow-width.png"));
   await page.setViewportSize({ width: 1600, height: 1000 });
   await expect(full).toHaveAttribute("aria-pressed", "false");
   await expect(input).toHaveValue("Draft survives hiding the width toggle");

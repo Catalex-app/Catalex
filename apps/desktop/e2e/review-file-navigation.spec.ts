@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { saveEvidence } from "./evidence";
 
 declare global {
   interface Window {
@@ -131,7 +132,7 @@ for (const kind of ["markdown", "pdf"] as const) {
       await expect(page.locator("[data-agent-file-review]")).toBeVisible();
       await page.waitForTimeout(800);
       expect(await navigations(page)).toEqual(["new-figure.png"]);
-      await page.screenshot({ path: test.info().outputPath("next-file.png") });
+      await saveEvidence(page, test.info().outputPath("next-file.png"));
     });
   }
 }
@@ -232,9 +233,7 @@ test("compact review navigation stays before the file tabs across file types", a
   expect(
     Math.abs(navBox.y + navBox.height / 2 - gitBox.y - gitBox.height / 2),
   ).toBeLessThan(1);
-  await page.screenshot({
-    path: test.info().outputPath("review-header-light.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("review-header-light.png"));
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await page.setViewportSize({ width: 900, height: 760 });
   await expect(navigation).toBeVisible();
@@ -244,9 +243,10 @@ test("compact review navigation stays before the file tabs across file types", a
   expect(narrowNav.x).toBe(initialNav.x);
   expect(narrowNav.x + narrowNav.width).toBeLessThanOrEqual(narrowGit.x);
   expect(narrowGit.x + narrowGit.width).toBeLessThanOrEqual(900);
-  await page.screenshot({
-    path: test.info().outputPath("review-header-dark-narrow.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("review-header-dark-narrow.png"),
+  );
 });
 
 test("review counter follows remaining files and clears when review finishes", async ({
@@ -323,7 +323,7 @@ test("Git conflict navigation uses the same header group and updates after resol
     .getByRole("button", { name: "Accept current", exact: true })
     .click();
   await expect(navigation).toContainText("1/2");
-  await page.screenshot({ path: test.info().outputPath("git-header.png") });
+  await saveEvidence(page, test.info().outputPath("git-header.png"));
 });
 
 for (const manualSelection of [false, true]) {
@@ -479,9 +479,7 @@ test("Git deletion resolution opens the next pending file after removing the sel
   await expect(
     page.locator('[data-workspace-layout-animating="true"]'),
   ).toHaveCount(0);
-  await page.screenshot({
-    path: test.info().outputPath("after-git-deletion.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("after-git-deletion.png"));
 });
 
 test("agent deletion resolution opens the next pending file after removing the selected file @core", async ({

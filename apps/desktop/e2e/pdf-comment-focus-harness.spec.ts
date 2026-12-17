@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const mode of ["Split", "PDF"]) {
   test(`PDF highlights update the shared comment info bar in ${mode} view`, async ({
@@ -54,9 +55,10 @@ for (const mode of ["Split", "PDF"]) {
         page.getByRole("dialog", { name: "PDF comment", exact: true }),
       ).toHaveCSS("opacity", "1");
     }
-    await page.screenshot({
-      path: test.info().outputPath(`pdf-comment-focus-${mode}.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`pdf-comment-focus-${mode}.png`),
+    );
     if (mode === "Split") {
       await bar
         .getByRole("button", { name: "All comments", exact: true })
@@ -143,9 +145,10 @@ for (const sourceMode of ["Editor", "Split", "Full chat"]) {
       );
       expect(Math.abs(viewport.scrollTop - expectedScroll)).toBeLessThan(6);
     }).toPass();
-    await page.screenshot({
-      path: test.info().outputPath(`focused-comment-from-${sourceMode}.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`focused-comment-from-${sourceMode}.png`),
+    );
     await modes.getByRole("tab", { name: "Editor", exact: true }).click();
     await expect(popup).toHaveCount(0);
     await expect(sourceCard).toBeVisible();

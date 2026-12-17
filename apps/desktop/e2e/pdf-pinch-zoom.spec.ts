@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1200, height: 750 } });
 
@@ -60,7 +61,7 @@ test("trackpad zoom previews existing pixels and preserves its PDF anchor @core"
       .locator("canvas")
       .evaluate((canvas: HTMLCanvasElement) => canvas.width),
   ).toBe(before.pixels);
-  await page.screenshot({ path: test.info().outputPath("pinch-preview.png") });
+  await saveEvidence(page, test.info().outputPath("pinch-preview.png"));
   await expect
     .poll(() => firstPage.evaluate((el) => el.getBoundingClientRect().width))
     .toBeGreaterThan(before.width * 1.45);
@@ -88,7 +89,7 @@ test("trackpad zoom previews existing pixels and preserves its PDF anchor @core"
         .evaluate((canvas: HTMLCanvasElement) => canvas.width),
     )
     .toBeGreaterThan(before.pixels);
-  await page.screenshot({ path: test.info().outputPath("pinch-settled.png") });
+  await saveEvidence(page, test.info().outputPath("pinch-settled.png"));
 });
 
 test("repeated zoom in and out preserves a later-page position and ordinary scrolling", async ({
@@ -179,7 +180,7 @@ test("repeated zoom in and out preserves a later-page position and ordinary scro
   await expect
     .poll(() => scroller.evaluate((el) => el.scrollTop))
     .toBeGreaterThan(beforeScroll);
-  await page.screenshot({ path: test.info().outputPath("multipage-zoom.png") });
+  await saveEvidence(page, test.info().outputPath("multipage-zoom.png"));
 });
 
 test("a fitted page smoothly returns to center after pointer-anchored zoom", async ({
@@ -221,5 +222,5 @@ test("a fitted page smoothly returns to center after pointer-anchored zoom", asy
     return rect.left + rect.width / 2 - (left + right) / 2;
   });
   expect(Math.abs(offset)).toBeLessThan(2);
-  await page.screenshot({ path: test.info().outputPath("center-settle.png") });
+  await saveEvidence(page, test.info().outputPath("center-settle.png"));
 });

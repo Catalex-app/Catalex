@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("shared editor styles preserve independent appearance and stop growing after warmup", async ({
   page,
@@ -123,5 +124,5 @@ test("shared editor styles preserve independent appearance and stop growing afte
       );
   }
   expect(result.readings.slice(30)).toEqual(result.readings.slice(0, 30));
-  await page.screenshot({ path: test.info().outputPath("editor.png") });
+  await saveEvidence(page, test.info().outputPath("editor.png"));
 });

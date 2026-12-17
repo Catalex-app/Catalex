@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const entry = readFileSync("../../CHANGELOG.md", "utf8")
   .split("## [0.5.0]")[1]
@@ -40,7 +41,7 @@ for (const theme of ["light", "dark"]) {
   test(`installed release toast and dialog in ${theme}`, async ({ page }) => {
     await visit(page, "found", theme);
     await expect(page.getByText("Catalex updated to 0.5.0")).toHaveCount(1);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/whats-new-toast-${theme}.png`,
       animations: "disabled",
     });
@@ -55,7 +56,7 @@ for (const theme of ["light", "dark"]) {
     expect(await calls(page)).toBe(1);
     await expect(page.locator("html")).toHaveClass(new RegExp(theme));
     await page.mouse.move(0, 0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/whats-new-${theme}.png`,
       animations: "disabled",
     });

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 type AnchorProbeWindow = Window & {
   __TAURI_INTERNALS__: {
@@ -157,9 +158,10 @@ for (const sync of [true, false]) {
         Math.abs((await editor.evaluate((element) => element.scrollTop)) - 900),
       ).toBeLessThan(2);
     }
-    await page.screenshot({
-      path: test.info().outputPath(`reading-anchor-sync-${sync}.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`reading-anchor-sync-${sync}.png`),
+    );
   });
 }
 
@@ -231,7 +233,8 @@ test("a hidden PDF resolves its reading anchor before opening and holds it throu
   expect(
     await page.evaluate(() => (window as AnchorProbeWindow).__anchorCalls),
   ).toEqual(callsBeforeOpen);
-  await page.screenshot({
-    path: test.info().outputPath("reading-anchor-opening.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("reading-anchor-opening.png"),
+  );
 });

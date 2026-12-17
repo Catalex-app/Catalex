@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const forceCommentFailure of [false, true]) {
   test(`stale comments preserve autosave (forced failure: ${forceCommentFailure})`, async ({
@@ -105,9 +106,7 @@ for (const forceCommentFailure of [false, true]) {
           "Your edit is preserved, but comment positions could not be updated.",
         ),
       ).toBeVisible();
-      await page.screenshot({
-        path: "/tmp/catalex-comment-failure-warning.png",
-      });
+      await saveEvidence(page, "/tmp/catalex-comment-failure-warning.png");
     }
     expect(
       errors.filter((message) => /out of range|update listener/i.test(message)),

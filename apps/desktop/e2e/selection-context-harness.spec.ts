@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("a collapsed composer updates pinned comments in inactive chat tabs @core", async ({
   page,
@@ -118,7 +119,7 @@ test("live context follows deselection and pinned excerpts survive new selection
   await expect(chips).toHaveCount(2);
   await input.click();
   await expect(chips).toHaveCount(2);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/selection-context-pinned-and-live.png",
     fullPage: true,
   });

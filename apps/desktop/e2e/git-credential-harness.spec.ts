@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("credential demo supports host variants and simulated retry @core", async ({
   page,
@@ -13,7 +14,7 @@ test("credential demo supports host variants and simulated retry @core", async (
     dialog.getByRole("button", { name: "Save and retry" }),
   ).toBeDisabled();
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/git-credential-overleaf.png",
   });
@@ -32,7 +33,7 @@ test("credential demo supports host variants and simulated retry @core", async (
     "alex",
   );
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/git-credential-github.png",
   });
@@ -46,7 +47,7 @@ test("credential demo supports host variants and simulated retry @core", async (
   await dialog.getByLabel("Username", { exact: true }).fill("alex");
   await dialog.getByLabel("Access token").fill("demo-token");
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/git-credential-dark-mobile.png",
   });

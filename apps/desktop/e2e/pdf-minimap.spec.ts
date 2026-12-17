@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import * as mupdf from "mupdf";
+import { saveEvidence } from "./evidence";
 
 async function openPdf(page: Page, standalone = false, minimap = true) {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -92,9 +93,10 @@ for (const standalone of [false, true]) {
         return pdf.x + pdf.width - mapBox.x;
       })
       .toBeLessThan(0);
-    await page.screenshot({
-      path: test.info().outputPath("pdf-minimap-fit-island.png"),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath("pdf-minimap-fit-island.png"),
+    );
     const scrubber = map.getByRole("button", { name: /Navigate PDF/ });
     await scrubber.focus();
     await page.keyboard.press("End");
@@ -168,9 +170,10 @@ for (const standalone of [false, true]) {
       })
       .toBeGreaterThan(0);
     await scroller.focus();
-    await page.screenshot({
-      path: test.info().outputPath("pdf-minimap-scrollbar-hidden.png"),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath("pdf-minimap-scrollbar-hidden.png"),
+    );
     await page.goto("/?debug=markdown-settings&section=appearance");
     await page.getByRole("button", { name: "Appearance", exact: true }).click();
     const toggle = page.getByRole("switch", {
@@ -208,9 +211,7 @@ test("compiled markers show PDF page labels, navigate source comments, and work 
   await map.locator("[data-minimap-marker]").first().hover();
   const card = page.locator('.editor-minimap-card[data-state="open"]');
   await expect(card).toContainText("Page 1");
-  await page.screenshot({
-    path: test.info().outputPath("compiled-minimap.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("compiled-minimap.png"));
   await card
     .getByRole("button")
     .filter({ hasText: "Describe the problem" })
@@ -239,9 +240,10 @@ test("compiled markers show PDF page labels, navigate source comments, and work 
   await expect(
     child.getByRole("dialog", { name: "PDF comment", exact: true }),
   ).toContainText("Describe the problem");
-  await child.screenshot({
-    path: test.info().outputPath("compiled-minimap-popout.png"),
-  });
+  await saveEvidence(
+    child,
+    test.info().outputPath("compiled-minimap-popout.png"),
+  );
   await child.close();
 });
 
@@ -318,9 +320,10 @@ test("standalone markers filter by author, open the comment and disappear on res
   await page.waitForTimeout(400);
   await map.locator("[data-minimap-marker]").click();
   await expect(comment).toContainText("Minimap agent comment");
-  await page.screenshot({
-    path: test.info().outputPath("standalone-minimap-dark.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("standalone-minimap-dark.png"),
+  );
   await comment
     .getByRole("button", { name: "Resolve comment", exact: true })
     .click();
@@ -397,9 +400,7 @@ test("mixed-size pages use physical scroll positions and retain comment navigati
   await expect(
     map.getByRole("button", { name: /Navigate PDF/ }),
   ).toHaveAttribute("aria-label", /visible pages 1/);
-  await page.screenshot({
-    path: test.info().outputPath("mixed-size-minimap.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("mixed-size-minimap.png"));
 });
 
 test("PDF overlays stay beneath the opaque minimap in both themes", async ({
@@ -475,10 +476,11 @@ test("PDF overlays stay beneath the opaque minimap in both themes", async ({
       expect(surface.filter).toBe("none");
       expect(surface.color).toBe(surface.expectedColor);
       expect(surface.shadow).toBe("none");
-      await page.screenshot({
-        path: test
+      await saveEvidence(
+        page,
+        test
           .info()
           .outputPath(`minimap-opaque-${theme}-${dark ? "dark" : "light"}.png`),
-      });
+      );
     }
 });

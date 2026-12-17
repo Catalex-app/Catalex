@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 test("expanding a long chat starts at the bottom without a scroll animation @core", async ({
   page,
 }) => {
@@ -47,9 +48,7 @@ test("expanding a long chat starts at the bottom without a scroll animation @cor
     return result;
   });
   expect(Math.max(...gaps)).toBeLessThan(3);
-  await page.screenshot({
-    path: test.info().outputPath("chat-expand-scroll.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("chat-expand-scroll.png"));
   await viewport.evaluate((element) => {
     element.scrollTop = 0;
   });

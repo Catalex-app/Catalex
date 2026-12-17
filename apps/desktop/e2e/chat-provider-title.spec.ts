@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
+import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ context }) => {
   // The browser harness loads the renderer as individual development modules.
@@ -80,14 +81,12 @@ test("chat titlebar names the conversation and panel header shows the last commu
   await expect(
     page.locator("[data-chat-title-current] [data-chat-last-model]"),
   ).toHaveText("Sonnet 4.6 · High");
-  await page.screenshot({ path: test.info().outputPath("provider-light.png") });
+  await saveEvidence(page, test.info().outputPath("provider-light.png"));
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  await page.screenshot({ path: test.info().outputPath("provider-dark.png") });
+  await saveEvidence(page, test.info().outputPath("provider-dark.png"));
   await page.setViewportSize({ width: 900, height: 750 });
   await expect(label).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("provider-narrow.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("provider-narrow.png"));
   await page.evaluate(async () => {
     const url = performance
       .getEntriesByType("resource")
@@ -206,9 +205,10 @@ test("chat header crossfades settings without moving or animating streamed repli
   expect(animation.current).toBeLessThan(1);
   expect(animation.current + animation.outgoing).toBeCloseTo(1, 2);
   expect(await header.boundingBox()).toEqual(before);
-  await page
-    .locator("[data-workspace-chat-pane] [data-workspace-panel-header]")
-    .screenshot({ path: test.info().outputPath("header-crossfade.png") });
+  await saveEvidence(
+    page.locator("[data-workspace-chat-pane] [data-workspace-panel-header]"),
+    test.info().outputPath("header-crossfade.png"),
+  );
   await page.evaluate(() => {
     for (const element of document.querySelectorAll(
       "[data-chat-title-current], [data-chat-title-outgoing]",
@@ -336,9 +336,10 @@ test("chat pop-out keeps the workspace header below a separate conversation titl
   await expect(chat.getByRole("menu")).toHaveCount(0);
   await childHeader.locator("[data-panel-header-space]").dblclick();
   await expect(chat.locator("[data-expanded-workspace-panel]")).toHaveCount(0);
-  await chat.screenshot({
-    path: test.info().outputPath("chat-popout-disabled-actions.png"),
-  });
+  await saveEvidence(
+    chat,
+    test.info().outputPath("chat-popout-disabled-actions.png"),
+  );
   await page.evaluate(async () => {
     const url = performance
       .getEntriesByType("resource")
@@ -396,9 +397,7 @@ test("chat pop-out keeps the workspace header below a separate conversation titl
       .locator("[data-workspace-chat-pane]")
       .locator("[data-chat-composer-input]:visible"),
   ).toHaveValue("");
-  await chat.screenshot({
-    path: test.info().outputPath("chat-workspace-popout.png"),
-  });
+  await saveEvidence(chat, test.info().outputPath("chat-workspace-popout.png"));
   await chat.close();
 });
 
@@ -489,7 +488,7 @@ test("empty chat header reflects existing readiness in the workspace and pop-out
     await expect(readiness).toHaveText(label);
     await expect(childReadiness).toHaveText(label);
   }
-  await chat.screenshot({
+  await saveEvidence(chat, {
     path: test.info().outputPath("new-chat-ready.png"),
     animations: "disabled",
   });
@@ -544,14 +543,15 @@ test("demo previews each passive chat status with a trailing colored dot", async
     const text = await current.locator("span").first().boundingBox();
     const dotBox = await dot.boundingBox();
     expect(dotBox!.x).toBeGreaterThan(text!.x + text!.width);
-    await page
-      .locator("[data-workspace-chat-pane] [data-workspace-panel-header]")
-      .screenshot({
+    await saveEvidence(
+      page.locator("[data-workspace-chat-pane] [data-workspace-panel-header]"),
+      {
         path: test.info().outputPath(`chat-status-${status}.png`),
         animations: "disabled",
-      });
+      },
+    );
   }
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("chat-status-demo.png"),
     animations: "disabled",
   });
@@ -682,11 +682,11 @@ test("each chat pop-out remains pinned while the owner changes chats", async ({
     .getByRole("menuitem", { name: "Pop out Chat", exact: true })
     .click();
   expect(page.context().pages()).toHaveLength(before);
-  await first.screenshot({
+  await saveEvidence(first, {
     path: test.info().outputPath("pinned-first-chat.png"),
     animations: "disabled",
   });
-  await second.screenshot({
+  await saveEvidence(second, {
     path: test.info().outputPath("pinned-second-chat.png"),
     animations: "disabled",
   });
@@ -1143,9 +1143,7 @@ test("provider and writing permissions share one menu and a paused draft shows i
   await expect(page.getByRole("tooltip")).toHaveText(
     "Available in a new chat. Codex keeps this chat’s approval setting.",
   );
-  await page.screenshot({
-    path: test.info().outputPath("permission-menu.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("permission-menu.png"));
 });
 
 test("the composer overlaps permission icons at both widths and lists Pi last @core", async ({

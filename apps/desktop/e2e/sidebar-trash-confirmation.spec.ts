@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const kind of ["file", "folder"] as const) {
   test(`${kind} Trash requires confirmation and resets after dismissal`, async ({
@@ -15,7 +16,7 @@ for (const kind of ["file", "folder"] as const) {
     const requests = () =>
       page.evaluate(() => window.__sidebarTrashRequests ?? []);
     await target.click({ button: "right" });
-    await page.screenshot({
+    await saveEvidence(page, {
       animations: "disabled",
       path: `test-results/trash-initial-${kind}.png`,
     });
@@ -43,7 +44,7 @@ for (const kind of ["file", "folder"] as const) {
     await page
       .getByRole("menuitem", { name: "Move to Trash", exact: true })
       .click();
-    await page.screenshot({
+    await saveEvidence(page, {
       animations: "disabled",
       path: `test-results/trash-confirmation-${kind}.png`,
     });
@@ -91,9 +92,7 @@ test("Trash confirmation swaps horizontally without resizing the menu @core", as
   expect(motion.count).toBeGreaterThan(0);
   expect(motion.enteringX).toBeLessThan(0);
   expect(motion.leavingX).toBeGreaterThan(0);
-  await page.screenshot({
-    path: "test-results/trash-confirmation-mid-swap.png",
-  });
+  await saveEvidence(page, "test-results/trash-confirmation-mid-swap.png");
   const confirmed = page.getByRole("menuitem", {
     name: "Confirm",
     exact: true,
@@ -114,7 +113,7 @@ test("Trash confirmation swaps horizontally without resizing the menu @core", as
     await confirmed.evaluate((element) => (element as HTMLElement).offsetWidth),
   ).toBe(before);
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/trash-confirmation-dark.png",
   });

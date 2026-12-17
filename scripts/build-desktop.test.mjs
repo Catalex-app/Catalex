@@ -20,7 +20,7 @@ appendFileSync(process.env.TEST_BUILD_LOG, JSON.stringify({ args, discovery: pro
 if (args[0] === process.env.TEST_FAIL_COMMAND) process.exit(7);
 `,
   );
-  const result = spawnSync(process.execPath, [script, mode], {
+  const result = spawnSync(process.execPath, [script].concat(mode), {
     encoding: "utf8",
     env: {
       ...process.env,
@@ -73,6 +73,25 @@ test("development prepares the helpers but does not package the app", (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(commands.at(-1).at(-1), "electron:dev");
   assert.ok(!commands.flat().includes("electron-builder"));
+});
+
+test("package --skip-prepare reuses a fresh build and keeps preflight checks", (t) => {
+  const { result, commands } = runBuild(t, ["package", "--skip-prepare"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(commands, [
+    ["branding:check"],
+    ["version:check"],
+    ["guide:check"],
+    [
+      "--filter=@catalex/desktop",
+      "exec",
+      "electron-builder",
+      "--config",
+      "electron-builder.cjs",
+      "--publish",
+      "never",
+    ],
+  ]);
 });
 
 test(

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function setup(page: Page, interactive: boolean) {
   await page.setViewportSize({ width: 1100, height: 900 });
@@ -115,9 +116,10 @@ for (const interactive of [false, true]) {
         (icon) => getComputedStyle(icon).maskImage,
       );
       expect(mask === "none").toBe(width >= 230);
-      await main.screenshot({
-        path: testInfo.outputPath(`file-indicators-${width}.png`),
-      });
+      await saveEvidence(
+        main,
+        testInfo.outputPath(`file-indicators-${width}.png`),
+      );
     }
     expect(await activeFile(page)).toBe("template.pdf");
     await main.getByRole("button", { name: "main.tex", exact: true }).click();
@@ -186,9 +188,10 @@ for (const mode of ["separate", "stacked", "reduced"] as const) {
       }, removing);
       if (removing && mode !== "reduced") {
         await page.waitForTimeout(300);
-        await page.screenshot({
-          path: `../../output/playwright/sidebar-slide-${mode}.png`,
-        });
+        await saveEvidence(
+          page,
+          `../../output/playwright/sidebar-slide-${mode}.png`,
+        );
       }
       const positions = await sampling;
       const start = positions[0];
@@ -226,9 +229,10 @@ for (const mode of ["separate", "stacked", "reduced"] as const) {
     ).toHaveCount(0);
     if (mode !== "reduced") {
       await expect(main.locator('[data-exiting="true"]')).toHaveCount(2);
-      await page.screenshot({
-        path: `../../output/playwright/sidebar-burst-${mode}.png`,
-      });
+      await saveEvidence(
+        page,
+        `../../output/playwright/sidebar-burst-${mode}.png`,
+      );
     }
     await expect(main.locator(".file-status-strip")).toHaveCount(0);
     await setMainDiagnostics(page, ["warning"]);

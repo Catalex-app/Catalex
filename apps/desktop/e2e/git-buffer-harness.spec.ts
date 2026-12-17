@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { saveEvidence } from "./evidence";
 
 const exec = promisify(execFile);
 const original = "The accuracy is 80%.\n";
@@ -204,7 +205,7 @@ test("switching branches immediately after editing saves first and lets Git prot
   await expect(page.locator(".cm-content").first()).toContainText("82%");
   await page.clock.resume();
   await page.waitForTimeout(400);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-buffer-checkout.png",
     animations: "disabled",
   });
@@ -253,7 +254,7 @@ test("a failed save cancels checkout and leaves the edit available", async ({
   await expect(page.locator(".cm-content").first()).toContainText("82%");
   await page.clock.resume();
   await page.waitForTimeout(400);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-buffer-save-error.png",
     animations: "disabled",
   });
@@ -342,7 +343,7 @@ for (const inFlight of [false, true]) {
     );
     await page.clock.resume();
     await page.waitForTimeout(400);
-    await page.screenshot({
+    await saveEvidence(page, {
       animations: "disabled",
       path: `test-results/git-buffer-reset-${inFlight ? "in-flight" : "pending"}.png`,
     });

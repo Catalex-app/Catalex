@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("a selected excerpt goes with custom answers only", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 900 });
@@ -79,9 +80,10 @@ test("a selected excerpt goes with custom answers only", async ({ page }) => {
   await expect(preset).toBeFocused();
   await expect(preset).toHaveCSS("outline-style", "none");
   await expect(preset.locator("..")).toHaveCSS("outline-offset", "-3px");
-  await question.screenshot({
-    path: test.info().outputPath("question-keyboard-focus.png"),
-  });
+  await saveEvidence(
+    question,
+    test.info().outputPath("question-keyboard-focus.png"),
+  );
   const form = question.locator("form");
   const formHeight = async () => (await form.boundingBox())!.height;
   const emptyHeight = await formHeight();
@@ -104,9 +106,10 @@ test("a selected excerpt goes with custom answers only", async ({ page }) => {
     "data-selection-pinned",
     "true",
   );
-  await page.screenshot({
-    path: test.info().outputPath("question-with-selection.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("question-with-selection.png"),
+  );
   await preset.click();
   await expect(question).toHaveCount(0);
   expect(await readAnswer()).toBe("Use the existing outline");
@@ -192,9 +195,7 @@ test("Duet workspace editor cards select, switch, and clear comment focus", asyn
   await expect(
     page.getByRole("tab", { name: "Duet", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
-  await page.screenshot({
-    path: test.info().outputPath("vibe-comment-focused.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("vibe-comment-focused.png"));
   await editor.locator(".cm-line").first().click();
   await expect(human).not.toHaveClass(/cm-inlineCommentSelected/);
   await expect(chips).toHaveCount(0);
@@ -260,7 +261,7 @@ test("comments attach beneath selections, pin, replace, remove and send their id
     editor.locator('[data-inline-comment-id="A-7"].cm-inlineCommentCard'),
   ).toBeInViewport();
   await expect(selection).toHaveCount(1);
-  await page.screenshot({ path: "test-results/comment-chat-pinned.png" });
+  await saveEvidence(page, "test-results/comment-chat-pinned.png");
   const draft = await page.evaluate(async () => {
     // @ts-expect-error Vite browser module
     const { useAgentChatStore } = await import(
@@ -405,7 +406,7 @@ test("a PDF comment can be attached from its preview card", async ({
         .map((animation) => animation.finished.catch(() => {})),
     );
   });
-  await page.screenshot({ path: "test-results/comment-chat-pdf.png" });
+  await saveEvidence(page, "test-results/comment-chat-pdf.png");
   await page
     .locator('[data-testid="pdf-scroll-container"]')
     .click({ position: { x: 20, y: 20 } });
@@ -438,9 +439,7 @@ test("selecting annotated text attaches its comments alongside the excerpt", asy
         .map((animation) => animation.finished.catch(() => {})),
     );
   });
-  await page.screenshot({
-    path: "test-results/comment-chat-text-and-comments.png",
-  });
+  await saveEvidence(page, "test-results/comment-chat-text-and-comments.png");
   await page.keyboard.press("ArrowLeft");
   await expect(selection).toHaveCount(0);
   await expect(comments).toHaveCount(0);
@@ -502,7 +501,7 @@ test("read-only comment cards select from their padding and show chat selection"
         .map((animation) => animation.finished.catch(() => {})),
     );
   });
-  await page.screenshot({ path: "test-results/comment-card-selected.png" });
+  await saveEvidence(page, "test-results/comment-card-selected.png");
   await chips.getByRole("button", { name: "Remove context" }).click();
   await expect(second).not.toHaveClass(/cm-inlineCommentSelected/);
   await second
@@ -574,7 +573,7 @@ test("comment selection stays in the compact drawer and clears on a cursor click
   });
   expect(colors.stroke).toContain("inset");
   expect(colors.stroke).toContain(colors.expected);
-  await page.screenshot({ path: "test-results/comment-card-inset.png" });
+  await saveEvidence(page, "test-results/comment-card-inset.png");
   await line.click();
   await expect(chip).toHaveCount(0);
   await expect(card).not.toHaveClass(/cm-inlineCommentSelected/);
@@ -613,9 +612,7 @@ test("comment toolbar navigation selects the card and chat badge", async ({
   ).toHaveClass(/cm-inlineCommentSelected/);
   await expect(chips).toHaveCount(1);
   await expect(chips).toContainText("@H-1");
-  await page.screenshot({
-    path: test.info().outputPath("toolbar-selected.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("toolbar-selected.png"));
 });
 
 test("Markdown preview cards follow chat comment selection without a width toggle", async ({
@@ -643,9 +640,7 @@ test("Markdown preview cards follow chat comment selection without a width toggl
   ).toHaveCount(0);
   const chip = page.locator('[data-comment-chip="true"]');
   await expect(chip).toContainText("@A-7");
-  await page.screenshot({
-    path: test.info().outputPath("markdown-selected.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("markdown-selected.png"));
   await chip.getByRole("button", { name: "Remove context" }).click();
   await expect(
     page.locator(".inline-comment-popup .cm-inlineCommentSelected"),
@@ -741,9 +736,10 @@ for (const action of ["resolve", "delete", "highlight"] as const) {
         ),
       ).toBe(true);
       expect(drafts.drafts.at(-1).input).toBe("Keep this draft");
-      await page.screenshot({
-        path: test.info().outputPath(`${action}-${pinned}.png`),
-      });
+      await saveEvidence(
+        page,
+        test.info().outputPath(`${action}-${pinned}.png`),
+      );
     });
   }
 }

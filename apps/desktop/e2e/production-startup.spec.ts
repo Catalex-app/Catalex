@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("production MathJax chunk renders without external resources", async ({
   page,
@@ -73,7 +74,7 @@ for (const [name, url, ready] of [
       page.getByText("App failed to start", { exact: true }),
     ).toHaveCount(0);
     expect(errors).toEqual([]);
-    await page.screenshot({ path: `/tmp/catalex-production-${name}.png` });
+    await saveEvidence(page, `/tmp/catalex-production-${name}.png`);
   });
 }
 

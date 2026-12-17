@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const surface of ["vibe", "duet"] as const) {
   for (const paused of [false, true]) {
@@ -46,7 +47,7 @@ for (const surface of ["vibe", "duet"] as const) {
         await expect(
           page.getByRole("img", { name: "Agent working" }),
         ).toHaveCount(paused ? 0 : 1);
-        await page.screenshot({
+        await saveEvidence(page, {
           animations: "disabled",
           path: `/tmp/session-navigation-history-${paused ? "paused" : "running"}.png`,
         });
@@ -83,7 +84,7 @@ for (const surface of ["vibe", "duet"] as const) {
       await expect(page.getByTestId("native-calls")).toContainText(
         "load_shared_session:saved-session",
       );
-      await page.screenshot({
+      await saveEvidence(page, {
         animations: "disabled",
         path: `/tmp/session-navigation-${surface}-${paused ? "paused" : "running"}.png`,
       });
@@ -158,7 +159,7 @@ test("history ages locally and refreshes an existing chat after saving @core", a
   ).toContainText("2m ago");
   await page.getByRole("button", { name: "Session history" }).click();
   await expect(menuChat).toContainText("just now");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/session-timestamps.png",
     animations: "disabled",
   });

@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1180, height: 800 } });
 
@@ -142,7 +143,7 @@ test("folded Problems and Comments stay accessible when the split editor is resi
   await expect(comments).toHaveCSS("width", "28px");
   await expect(actions).toBeVisible();
   await expectHeaderControlsFit();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: info.outputPath("editor-header-minimum.png"),
     animations: "disabled",
   });
@@ -168,7 +169,7 @@ test("folded Problems and Comments stay accessible when the split editor is resi
   await expect(comments.getByText("2", { exact: true }).first()).toBeVisible();
   await expect(find).toBeVisible();
   await expectHeaderControlsFit();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: info.outputPath("editor-header-restored.png"),
     animations: "disabled",
   });
@@ -220,7 +221,7 @@ test("navigates long-file changes, deletions and comments and tracks the viewpor
   await expect(
     page.locator('.editor-minimap-card[data-state="open"]'),
   ).toContainText("The revised result");
-  await page.screenshot({ path: "test-results/editor-minimap-light.png" });
+  await saveEvidence(page, "test-results/editor-minimap-light.png");
   const targetLine = Number(await modified.getAttribute("data-minimap-line"));
   await modified.click();
   await expect
@@ -272,7 +273,7 @@ test("navigates long-file changes, deletions and comments and tracks the viewpor
   await expect(
     page.locator('.editor-minimap-card[data-state="open"]'),
   ).toContainText("Undefined control sequence");
-  await page.screenshot({ path: "test-results/editor-minimap-dark.png" });
+  await saveEvidence(page, "test-results/editor-minimap-dark.png");
   expect(errors).toEqual([]);
 });
 
@@ -288,7 +289,7 @@ test("persists filters, supports keyboard and drag navigation and resets for ano
     .getByRole("button", { name: "Minimap layers", exact: true })
     .click();
   await expect(page.getByRole("menuitemcheckbox")).toHaveCount(3);
-  await page.screenshot({ path: "test-results/minimap-layer-groups.png" });
+  await saveEvidence(page, "test-results/minimap-layer-groups.png");
   await page
     .getByRole("menuitemcheckbox", { name: "Comments", exact: true })
     .click();
@@ -379,7 +380,7 @@ test("persists filters, supports keyboard and drag navigation and resets for ano
   ).toHaveAttribute("data-minimap-line", String(oldLine + 50));
   await page.setViewportSize({ width: 600, height: 500 });
   await expect(minimap).toBeVisible();
-  await page.screenshot({ path: "test-results/editor-minimap-narrow.png" });
+  await saveEvidence(page, "test-results/editor-minimap-narrow.png");
 });
 
 test("shows pending review regions and updates after accepting them @core", async ({
@@ -425,7 +426,7 @@ test("shows pending review regions and updates after accepting them @core", asyn
   await expect(
     page.locator(".cm-deletedLine").filter({ hasText: "Paragraph 850" }),
   ).toBeVisible();
-  await page.screenshot({ path: "test-results/editor-minimap-review.png" });
+  await saveEvidence(page, "test-results/editor-minimap-review.png");
   await page.getByRole("button", { name: "Accept All", exact: false }).click();
   await expect(minimap.getByRole("button", { name: /Pending/ })).toHaveCount(0);
   await expect(minimap.locator('[data-minimap-marker="delete"]')).toHaveCount(
@@ -443,7 +444,7 @@ test("settings toggle persists and exchanges the minimap for the vertical scroll
     exact: true,
   });
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await page.screenshot({ path: "test-results/minimap-settings-toggle.png" });
+  await saveEvidence(page, "test-results/minimap-settings-toggle.png");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await page.goto("/?debug=editor-minimap");
@@ -476,7 +477,7 @@ test("settings toggle persists and exchanges the minimap for the vertical scroll
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(0);
-  await page.screenshot({ path: "test-results/minimap-scrollbar-hidden.png" });
+  await saveEvidence(page, "test-results/minimap-scrollbar-hidden.png");
 });
 
 test("dragging preserves the grab offset and scrolls by pixels", async ({
@@ -554,7 +555,7 @@ test("dragging preserves the grab offset and scrolls by pixels", async ({
   await page.mouse.move(x, track.y - 60);
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(0);
   await page.mouse.up();
-  await page.screenshot({ path: "test-results/minimap-continuous-drag.png" });
+  await saveEvidence(page, "test-results/minimap-continuous-drag.png");
 });
 
 test("visible changes stay inside the pixel-based viewport indicator with wrapping and comment cards", async ({
@@ -583,9 +584,7 @@ test("visible changes stay inside the pixel-based viewport indicator with wrappi
         .toBe(true);
     }
   }
-  await page.screenshot({
-    path: "test-results/minimap-coordinate-alignment.png",
-  });
+  await saveEvidence(page, "test-results/minimap-coordinate-alignment.png");
 });
 
 test("minimap groups synchronize closed comment and problem bars without opening them", async ({
@@ -625,7 +624,7 @@ test("minimap groups synchronize closed comment and problem bars without opening
   await expect(problems).toContainText(
     "Reference needs another compilation pass.",
   );
-  await page.screenshot({ path: "test-results/minimap-synchronized-bars.png" });
+  await saveEvidence(page, "test-results/minimap-synchronized-bars.png");
 });
 
 test("minimap navigation updates the proposal header counter", async ({

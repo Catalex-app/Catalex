@@ -27,22 +27,7 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: pnpm -C apps/desktop exec playwright install --with-deps chromium
-    - name: Install TeX for browser demos (Linux)
-      if: runner.os == 'Linux'
-      shell: bash
-      run: |
-        sudo apt-get install -y --no-install-recommends \
-          texlive-latex-base texlive-latex-recommended texlive-xetex texlive-luatex lmodern
     - name: Install Chromium (macOS)
       if: runner.os == 'macOS'
       shell: bash
       run: pnpm -C apps/desktop exec playwright install chromium
-    - name: Install TeX for browser demos (macOS)
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        brew install --cask basictex
-        for engine in pdflatex xelatex lualatex; do
-          test -x "/Library/TeX/texbin/$engine"
-        done
-        echo "/Library/TeX/texbin" >> "$GITHUB_PATH"

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("an in-turn Catalex verification compile renders in the PDF preview @core", async ({
   page,
@@ -53,7 +54,7 @@ test("an in-turn Catalex verification compile renders in the PDF preview @core",
     )
     .toBe(true);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-compile-harness.png",
     fullPage: false,
   });

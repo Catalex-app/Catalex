@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { saveEvidence } from "./evidence";
 
 const modeButton = (page: Page, name: string) =>
   page.getByRole("tab", { name, exact: true });
@@ -644,7 +645,7 @@ async function captureSplit(page: Page) {
       Buffer.from(nearest.data, "base64"),
     );
   }
-  await page.screenshot({ path: resolve(directory, "05-freeform.png") });
+  await saveEvidence(page, resolve(directory, "05-freeform.png"));
   return frames;
 }
 

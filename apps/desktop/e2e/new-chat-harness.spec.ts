@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function chatState(page: Page) {
   return page.evaluate(async () => {
@@ -25,7 +26,7 @@ test("New Chat reuses an untouched chat, focuses input, and preserves drafts @co
   await page
     .locator("[data-input-transfer-harness-overlay]")
     .evaluate((el) => el.remove());
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("collapsed-new-chat.png"),
     animations: "disabled",
   });
@@ -48,7 +49,7 @@ test("New Chat reuses an untouched chat, focuses input, and preserves drafts @co
   await expect(
     page.getByRole("tooltip", { name: "New chat", exact: true }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("collapsed-plus-button.png"),
     animations: "disabled",
   });
@@ -71,7 +72,7 @@ test("New Chat reuses an untouched chat, focuses input, and preserves drafts @co
     page.getByRole("menuitem", { name: "New Chat", exact: true }),
   ).toHaveCount(0);
   expect((await chatState(page)).activeTabId).toBe(created.activeTabId);
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: test.info().outputPath("empty-session-history.png"),
   });
@@ -184,7 +185,7 @@ test("the single draft stays fixed on the right and disappears only when left em
   await page
     .locator("[data-input-transfer-harness-overlay]")
     .evaluate((element) => element.remove());
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("fixed-new-chat.png"),
     animations: "disabled",
   });
@@ -211,7 +212,7 @@ test("the single draft stays fixed on the right and disappears only when left em
       ),
     )
     .toBeLessThan(2);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("fixed-new-chat-plus.png"),
     animations: "disabled",
   });

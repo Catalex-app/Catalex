@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function observeScroll(page: Page, scroller: Locator) {
   await scroller.evaluate((element) => {
@@ -104,7 +105,7 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
   await expect(
     page.locator('[data-navigation-highlight="editor"]'),
   ).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath("located-pdf.png") });
+  await saveEvidence(page, test.info().outputPath("located-pdf.png"));
   expect(
     Number(await page.getByTestId("synctex-view-calls").textContent()) -
       callsBefore,
@@ -140,7 +141,7 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
     Number(await page.getByTestId("synctex-edit-calls").textContent()) -
       editsBefore,
   ).toBe(1);
-  await page.screenshot({ path: test.info().outputPath("located-editor.png") });
+  await saveEvidence(page, test.info().outputPath("located-editor.png"));
 
   const editorHighlight = page.locator('[data-navigation-highlight="editor"]');
   await expect(editorHighlight).toHaveCount(0);
@@ -151,9 +152,10 @@ test("Locate PDF/editor uses short scrolling without per-frame native mappings",
   await expect(page.getByTestId("synctex-edit-calls")).toHaveText(
     String(editsBefore + 2),
   );
-  await page.screenshot({
-    path: test.info().outputPath("double-click-located-editor.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("double-click-located-editor.png"),
+  );
 });
 
 test("reduced motion locates the PDF immediately", async ({ page }) => {
@@ -220,9 +222,7 @@ test("PDF highlight clicks animate the source comment into view", async ({
   expect(
     Math.abs(target.y + target.height / 2 - viewport.y - viewport.height / 2),
   ).toBeLessThan(12);
-  await page.screenshot({
-    path: test.info().outputPath("located-comment.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("located-comment.png"));
 });
 
 test("a 100,000-line editor stays virtualized during navigation", async ({

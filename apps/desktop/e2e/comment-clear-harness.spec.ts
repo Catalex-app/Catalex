@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const root = "/browser-demo/Comment Review";
 async function openManager(page: import("@playwright/test").Page) {
@@ -40,7 +41,7 @@ test("file rows start collapsed and expose read-only comments separately from se
     }),
   ).toBeEnabled();
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/unified-comment-manager.png",
     animations: "disabled",
   });

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as mupdf from "mupdf";
+import { saveEvidence } from "./evidence";
 
 function imageDocument() {
   const doc = new mupdf.PDFDocument();
@@ -98,7 +99,7 @@ test("image-heavy PDFs render only the settled zoom during repeated controls", a
     body: JSON.stringify(draws),
     contentType: "application/json",
   });
-  await page.screenshot({ path: testInfo.outputPath("image-heavy-zoom.png") });
+  await saveEvidence(page, testInfo.outputPath("image-heavy-zoom.png"));
   expect(draws.length).toBeGreaterThan(0);
   expect(new Set(draws.map(({ dpi }) => dpi)).size).toBe(1);
   expect(draws.some(({ moving }) => moving)).toBe(false);
@@ -139,5 +140,5 @@ test("image-heavy PDFs render only the settled zoom during repeated controls", a
   });
   expect(visibilityScans).toBeGreaterThanOrEqual(24);
   expect(visibilityScans).toBeLessThanOrEqual(48);
-  await page.screenshot({ path: testInfo.outputPath("image-heavy-panel.png") });
+  await saveEvidence(page, testInfo.outputPath("image-heavy-panel.png"));
 });

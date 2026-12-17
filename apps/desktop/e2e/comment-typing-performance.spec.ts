@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const storageKey = "catalex-harness-comments:/tmp/catalex-pdf-comments-harness";
 
@@ -161,9 +162,7 @@ for (const visible of [true, false]) {
       await writeFile(path, JSON.stringify(value, null, 2));
       await info.attach(name, { path, contentType: "application/json" });
     }
-    await page.screenshot({
-      path: info.outputPath("comments-after-typing.png"),
-    });
+    await saveEvidence(page, info.outputPath("comments-after-typing.png"));
     await cdp.detach();
   });
 }

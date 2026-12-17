@@ -1,4 +1,5 @@
 import { expect, type Locator, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function trackBarTransitions(motion: Locator) {
   return motion.evaluateHandle((element) => {
@@ -55,9 +56,7 @@ test("editor search harness supports VS Code style search controls @core", async
   expect(chevron.height).toBe(matchCase.height);
   expect(findInputLeft - chevron.x - chevron.width).toBe(4);
   await expect(searchInput).toHaveCSS("padding-left", "0px");
-  await page.screenshot({
-    path: test.info().outputPath("replace-collapsed.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("replace-collapsed.png"));
   await expandReplace.click();
   await expect(expandReplace).toHaveCount(0);
   const replaceField = page.getByRole("group", { name: "Replace options" });
@@ -72,9 +71,7 @@ test("editor search harness supports VS Code style search controls @core", async
   );
   expect((await replaceInput.boundingBox())!.x).toBe(findInputLeft);
   expect((await searchInput.boundingBox())!.x).toBe(findInputLeft);
-  await page.screenshot({
-    path: test.info().outputPath("replace-expanded.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("replace-expanded.png"));
   await collapseReplace.click();
   await expect(replaceField).toHaveCount(0);
   await expandReplace.click();
@@ -98,7 +95,7 @@ test("editor search harness supports VS Code style search controls @core", async
   await page.keyboard.press("ArrowUp");
   await expect(searchInput).toHaveValue("Search");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-search-harness.png",
     fullPage: true,
   });
@@ -176,7 +173,7 @@ test("real editor search fits narrow panes, keeps focus, and restores the query"
     const button = (await close.boundingBox())!;
     expect(bar.y + bar.height).toBeLessThanOrEqual(scroller.y + 1);
     expect(button.x + button.width).toBeLessThanOrEqual(bar.x + bar.width);
-    await page.screenshot({ path: info.outputPath(`search-${width}.png`) });
+    await saveEvidence(page, info.outputPath(`search-${width}.png`));
 
     await panel.getByRole("button", { name: "Toggle Replace" }).click();
     const replace = panel.getByPlaceholder("Replace...");
@@ -255,7 +252,7 @@ test("real editor search shows the toolbar for mouse and keyboard selections onl
   const searchBox = (await panel.boundingBox())!;
   const toolbarBox = (await toolbar.boundingBox())!;
   expect(toolbarBox.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: info.outputPath("editor-selection-with-search-open.png"),
     animations: "disabled",
   });
@@ -317,7 +314,7 @@ test("editor search lets a comment click open its bubble", async ({
     bubble.getByRole("button", { name: "Set color to Yellow", exact: true }),
   ).toBeVisible();
   await expect(panel).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: info.outputPath("comment-bubble-with-search.png"),
     animations: "disabled",
   });
@@ -356,14 +353,14 @@ test("editor search slides in and out using the shared bar motion", async ({
 
   await expect(motion).toHaveAttribute("data-open", "false");
   await expect(motion).toHaveCSS("height", "0px");
-  await page.screenshot({ path: info.outputPath("search-before-open.png") });
+  await saveEvidence(page, info.outputPath("search-before-open.png"));
   await content.focus();
   await page.keyboard.press("ControlOrMeta+f");
   await expect(motion).toHaveAttribute("data-open", "true");
   await expect(input).toBeFocused();
   await expect.poll(() => transitions.jsonValue()).toEqual(["true"]);
   await expect(motion).toHaveCSS("height", "48px");
-  await page.screenshot({ path: info.outputPath("search-open.png") });
+  await saveEvidence(page, info.outputPath("search-open.png"));
 
   await panel.getByRole("button", { name: "Close", exact: true }).click();
   await expect(motion).toHaveAttribute("data-open", "false");
@@ -371,7 +368,7 @@ test("editor search slides in and out using the shared bar motion", async ({
   await expect.poll(() => transitions.jsonValue()).toEqual(["true", "false"]);
   await expect(motion).toHaveCSS("height", "0px");
   await expect(panel).toHaveCount(0);
-  await page.screenshot({ path: info.outputPath("search-after-close.png") });
+  await saveEvidence(page, info.outputPath("search-after-close.png"));
 });
 
 test("Find refreshes the count and marks on edit and undo", async ({

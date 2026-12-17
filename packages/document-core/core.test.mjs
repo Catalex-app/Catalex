@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { ChangeSet, Text } from "@codemirror/state";
 import { createDocumentCore } from "./wasm-adapter.mjs";
+
+// Use the editor's dependency even when pnpm doesn't hoist it to the root.
+const requireDesktop = createRequire(
+  new URL("../../apps/desktop/package.json", import.meta.url),
+);
+const { ChangeSet, Text } = requireDesktop("@codemirror/state");
 
 const core = createDocumentCore(
   readFileSync(

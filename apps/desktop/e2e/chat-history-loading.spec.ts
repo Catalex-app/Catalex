@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("large saved chats load bounded windows and virtualize their messages @core", async ({
   page,
@@ -105,7 +106,7 @@ test("large saved chats load bounded windows and virtualize their messages @core
       .locator("[data-chat-drawer-panel]")
       .getByText(/History message 9400\./),
   ).toBeVisible();
-  await page.screenshot({ path: "/tmp/chat-history-loading.png" });
+  await saveEvidence(page, "/tmp/chat-history-loading.png");
   await page.evaluate(() => (window as any).chatStore.getState().createTab());
   await page.evaluate(() =>
     (window as any).chatStore.getState().setActiveTab("long-history"),
@@ -269,9 +270,7 @@ test("Find jumps from saved history to the live reply using one bounded window",
       ),
     )
     .toBe("quartz");
-  await page.screenshot({
-    path: test.info().outputPath("saved-chat-find.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("saved-chat-find.png"));
   await input.press("Enter");
   await expect(count).toHaveText("2/2");
   await expect(chat.getByText("Live quartz reply.")).toBeInViewport();

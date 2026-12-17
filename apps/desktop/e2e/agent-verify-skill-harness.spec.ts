@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const scenarios = [
   {
@@ -94,14 +95,14 @@ test("the built-in skill is discoverable and inserts a typed Codex marker @core"
     page.getByRole("heading", { name: "Catalex", exact: true }),
   ).toBeVisible();
   await expect(skill).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-verify-skill-picker.png",
     fullPage: false,
   });
   await skill.click();
   await expect(composer).toHaveValue("$catalex-verify-latex ");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-verify-skill-harness.png",
     fullPage: false,
   });

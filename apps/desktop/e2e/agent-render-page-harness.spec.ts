@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("an in-turn Catalex page render returns a real image without disturbing the preview @core", async ({
   page,
@@ -30,7 +31,7 @@ test("an in-turn Catalex page render returns a real image without disturbing the
     )
     .toBe(true);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-render-page-harness.png",
     fullPage: false,
   });

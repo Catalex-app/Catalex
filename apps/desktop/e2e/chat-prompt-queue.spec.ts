@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const state = (page: import("@playwright/test").Page) =>
   page.evaluate(async () => {
@@ -53,7 +54,7 @@ test("queue prompts with Enter, drag to reorder, edit, remove, and dispatch in o
     .getByRole("button", { name: "Remove queued prompt", exact: true })
     .click();
   await expect(rows).toHaveCount(2);
-  await page.screenshot({ path: test.info().outputPath("prompt-queue.png") });
+  await saveEvidence(page, test.info().outputPath("prompt-queue.png"));
 
   await page
     .getByRole("button", { name: "Finish first turn", exact: true })
@@ -101,9 +102,7 @@ test("queue rows sort vertically with a live gap, cancellation, and edge scrolli
     .poll(async () => (await rows.nth(1).boundingBox()).y)
     .toBeLessThan(next.y - 20);
   await expect(rows.first()).toHaveAttribute("data-queued-prompt-id", firstId);
-  await queue.screenshot({
-    path: test.info().outputPath("queue-drag-preview.png"),
-  });
+  await saveEvidence(queue, test.info().outputPath("queue-drag-preview.png"));
   await page.mouse.up();
   await expect(rows.last()).toHaveAttribute("data-queued-prompt-id", firstId);
 
@@ -240,9 +239,10 @@ test("dragging beyond the queue keeps its natural scroll bounds and inset outlin
     expect(
       await row.evaluate((el) => getComputedStyle(el).boxShadow),
     ).toContain("inset");
-    await queue.screenshot({
-      path: test.info().outputPath(`queue-bottom-drag-${count}.png`),
-    });
+    await saveEvidence(
+      queue,
+      test.info().outputPath(`queue-bottom-drag-${count}.png`),
+    );
     await page.mouse.up();
     await expect(queue.locator('[data-queue-dragging="true"]')).toHaveCount(0);
   }
@@ -375,9 +375,7 @@ test("edit replaces the normal composer draft without a cancel mode or previous 
     }),
   ).toHaveCount(0);
   await input.fill("Edited findings");
-  await page.screenshot({
-    path: test.info().outputPath("editing-in-composer.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("editing-in-composer.png"));
   await input.press("Enter");
   await expect(queue.locator("li").last()).toContainText("Edited findings");
   await expect(input).toHaveValue("");
@@ -426,9 +424,10 @@ test("the normal dummy project can start and finish a prompt queue demo in place
   await input.fill("Check citations too.");
   await input.press("Enter");
   await expect(queue.locator("li")).toHaveCount(3);
-  await page.screenshot({
-    path: test.info().outputPath("normal-demo-prompt-queue.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("normal-demo-prompt-queue.png"),
+  );
   await page
     .getByRole("button", { name: "Finish demo turn", exact: true })
     .click();
@@ -497,9 +496,7 @@ test("queue uses two-and-a-half or one-and-a-half rows based only on window heig
   expect(toolbarBox.y + toolbarBox.height).toBeLessThanOrEqual(
     panelBox.y + panelBox.height,
   );
-  await page.screenshot({
-    path: test.info().outputPath("small-half-queue.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("small-half-queue.png"));
   await page
     .getByRole("button", { name: "Toggle drawer", exact: true })
     .locator("..")
@@ -584,12 +581,12 @@ test("queue folding is remembered independently per mode and shared across chats
     panel.locator('[data-chat-composer-shell="true"]'),
   ).toHaveAttribute("data-composer-transfer-phase", "idle");
   await expect(fullHeader).toBeInViewport();
-  await page.screenshot({ path: test.info().outputPath("folded-queue.png") });
+  await saveEvidence(page, test.info().outputPath("folded-queue.png"));
   await fullHeader.focus();
   await expect(fullHeader).toBeFocused();
   await fullHeader.press("Enter");
   await expect(fullHeader).toHaveAttribute("aria-expanded", "true");
-  await page.screenshot({ path: test.info().outputPath("expanded-queue.png") });
+  await saveEvidence(page, test.info().outputPath("expanded-queue.png"));
   await mode("Mini");
   await page.evaluate(async () => {
     const path = "/src/renderer/stores/agent-chat-store.ts";
@@ -632,9 +629,7 @@ test("Antigravity shows context and dispatches a queued prompt after completion"
   });
   await meter.hover();
   await expect(page.getByRole("tooltip")).toContainText("10,334 / 1,048,576");
-  await drawer.screenshot({
-    path: test.info().outputPath("antigravity-queue.png"),
-  });
+  await saveEvidence(drawer, test.info().outputPath("antigravity-queue.png"));
   await page.getByRole("button", { name: "Finish first turn" }).click();
   await expect
     .poll(async () => (await state(page)).submittedPrompts.length)
@@ -689,9 +684,7 @@ test("Antigravity keeps duplicate permission names and submits the selected posi
   await expect(choices).toHaveCount(labels.length);
   for (const [index, label] of labels.entries())
     await expect(choices.nth(index)).toHaveAccessibleName(label);
-  await drawer.screenshot({
-    path: test.info().outputPath("antigravity-choices.png"),
-  });
+  await saveEvidence(drawer, test.info().outputPath("antigravity-choices.png"));
   await choices.last().scrollIntoViewIfNeeded();
   await expect(choices.last()).toBeInViewport({ ratio: 1 });
   await choices.nth(2).click();

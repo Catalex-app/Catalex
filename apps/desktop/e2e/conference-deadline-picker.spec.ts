@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const CONFERENCES = `
 - title: RTAS
@@ -57,7 +58,7 @@ test("exact conferences lead earlier fuzzy matches in the settings picker @core"
     await expect(options.first().locator("mark")).toHaveText(
       query === "RSS" ? ["RSS"] : ["RSS", "2027"],
     );
-    await page.screenshot({
+    await saveEvidence(page, {
       path: testInfo.outputPath(`${query}.png`),
       animations: "disabled",
     });

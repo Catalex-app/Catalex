@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const anotherFile of [false, true]) {
   test(`inline acceptance and rejection remain settled after feedback refinement${anotherFile ? " following another file decision" : ""}`, async ({
@@ -55,9 +56,10 @@ for (const anotherFile of [false, true]) {
     expect(remaining).not.toContain("Our initial experiment");
     expect(remaining).not.toContain("We evaluate a single random seed");
     await expect(page.locator(".cm-editor")).toContainText("Refinement 1");
-    await page.screenshot({
-      path: test.info().outputPath("inline-decisions-after-refinement.png"),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath("inline-decisions-after-refinement.png"),
+    );
   });
 }
 
@@ -100,7 +102,7 @@ test("review new and replaced figures alongside text; preserve unsent feedback",
     });
   const before = await readSource();
   expect(before.added).toBe(false);
-  await page.screenshot({ path: test.info().outputPath("new-figure.png") });
+  await saveEvidence(page, test.info().outputPath("new-figure.png"));
   const input = page
     .locator('[data-chat-drawer-panel="true"] textarea:visible')
     .last();
@@ -157,13 +159,13 @@ test("review new and replaced figures alongside text; preserve unsent feedback",
     "data-workspace-layout-animating",
     "false",
   );
-  await page.screenshot({ path: test.info().outputPath("replacement.png") });
+  await saveEvidence(page, test.info().outputPath("replacement.png"));
   await review.getByRole("button", { name: "Reject", exact: true }).click();
   await page.getByText("new-figure.png", { exact: true }).first().click();
   await review.getByRole("button", { name: "Accept", exact: true }).click();
   await page.getByText("manuscript.md", { exact: true }).first().click();
   await expect(page.locator("[data-proposed-changes-panel]")).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath("text-change.png") });
+  await saveEvidence(page, test.info().outputPath("text-change.png"));
   expect(await readSource()).toEqual({ ...before, added: true });
   await page.getByRole("button", { name: "Accept All", exact: false }).click();
   await expect(page.locator("[data-proposed-changes-panel]")).toHaveCount(0);
@@ -198,12 +200,12 @@ test("deleted and unpreviewable files remain reviewable after refresh @core", as
   await expect(
     review.getByRole("button", { name: "Keep file", exact: true }),
   ).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath("deleted-file.png") });
+  await saveEvidence(page, test.info().outputPath("deleted-file.png"));
   await review.getByRole("button", { name: "Keep file", exact: true }).click();
   await page.getByText("archive.zip", { exact: true }).first().click();
   await expect(review).toContainText("No preview available");
   await expect(review).toContainText("6 bytes");
-  await page.screenshot({ path: test.info().outputPath("binary-file.png") });
+  await saveEvidence(page, test.info().outputPath("binary-file.png"));
   await review.getByRole("button", { name: "Reject", exact: true }).click();
 });
 
@@ -290,7 +292,7 @@ test("refine the same draft twice, preserving approvals and manual edits", async
       return (await shell.boundingBox())?.height ?? 0;
     })
     .toBeGreaterThan(20);
-  await page.screenshot({ path: test.info().outputPath("refined-review.png") });
+  await saveEvidence(page, test.info().outputPath("refined-review.png"));
 });
 
 for (const kind of ["markdown", "latex"] as const) {
@@ -321,9 +323,7 @@ for (const kind of ["markdown", "latex"] as const) {
     await expect(editor).toContainText(
       kind === "markdown" ? "**text**" : "\\textbf{text}",
     );
-    await page.screenshot({
-      path: info.outputPath(`${kind}-editable-review.png`),
-    });
+    await saveEvidence(page, info.outputPath(`${kind}-editable-review.png`));
     // Hold only the mocked backend response; the app owns its editing lock.
     const applyGate = await page.evaluateHandle(async () => {
       const { browserHarness } = await import(
@@ -361,7 +361,7 @@ for (const kind of ["markdown", "latex"] as const) {
       page.locator("[data-chat-messages]:visible").first(),
     ).toBeVisible();
     await expect(bold).toBeDisabled();
-    await page.screenshot({ path: info.outputPath(`${kind}-applying.png`) });
+    await saveEvidence(page, info.outputPath(`${kind}-applying.png`));
     await applyGate.evaluate((release) => release());
     await applyGate.dispose();
     await expect(

@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openStandalonePdf(page: Page) {
   await page.goto("/?debug=comment-workspace&pdf");
@@ -173,7 +174,7 @@ for (const width of [1440, 1024]) {
       await expect(expanded).not.toHaveAttribute("data-panel-expansion-motion");
       await page.waitForTimeout(300);
       await checkReadingPoint();
-      await page.screenshot({
+      await saveEvidence(page, {
         path: test.info().outputPath(`standalone-${fit}-${width}.png`),
         animations: "disabled",
       });
@@ -269,7 +270,7 @@ test("standalone PDF pop-outs retain fit, explicit zoom animation and manual zoo
   const after = await scroller.locator(".mupdf-page").first().boundingBox();
   expect(after!.width).toBeCloseTo(before!.width, 0);
   await expect(zoom).toHaveValue("125%");
-  await child.screenshot({
+  await saveEvidence(child, {
     path: test.info().outputPath("standalone-pdf-popout.png"),
     animations: "disabled",
   });

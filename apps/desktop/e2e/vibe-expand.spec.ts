@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 type ScrollSyncProbeWindow = Window & {
   __TAURI_INTERNALS__: {
@@ -233,9 +234,7 @@ test("Duet workspace expands a live panel and restores the split and chat draft"
     expect(bounds!.y).toBe(36);
     expect(bounds!.width).toBe(1416);
     expect(bounds!.height).toBe(852);
-    await page.screenshot({
-      path: test.info().outputPath(`expanded-${label}.png`),
-    });
+    await saveEvidence(page, test.info().outputPath(`expanded-${label}.png`));
     await page.keyboard.press("Escape");
     await expect(expanded).toHaveCount(0);
     await expect(input).toHaveValue("Keep this draft");
@@ -260,9 +259,7 @@ test("Duet workspace expands a live panel and restores the split and chat draft"
   await expect(editor.getByTestId("latex-editor-toolbar")).toBeVisible();
   await expect(editor.locator(".cm-content")).toBeVisible();
   await expect(editor).not.toHaveAttribute("data-panel-expansion-motion");
-  await page.screenshot({
-    path: test.info().outputPath("expanded-editor.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("expanded-editor.png"));
   await page
     .getByRole("button", { name: "Restore Editor", exact: true })
     .click();
@@ -369,9 +366,7 @@ test("Full chat follows PDF reading points and restores both sides without drift
   expect(inverse?.[0].page).toBe(3);
   // The demo is Letter size. The selected reading point is one fifth down the page.
   expect(Math.abs(inverse![0].y - 792 / 5)).toBeLessThan(2);
-  await page.screenshot({
-    path: test.info().outputPath("vibe-scroll-sync.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("vibe-scroll-sync.png"));
 });
 
 async function switchToEditorWithoutScroll(page: Page) {
@@ -515,9 +510,10 @@ test("Full chat ignores an old PDF Locate result after switching again", async (
     latestScroll,
     0,
   );
-  await page.screenshot({
-    path: test.info().outputPath("vibe-scroll-sync-latest.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("vibe-scroll-sync-latest.png"),
+  );
 
   await page.evaluate(() => {
     const win = window as ScrollSyncProbeWindow;

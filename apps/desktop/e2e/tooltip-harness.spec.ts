@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("shared hints respect timing, focus, visibility, disabled controls and composed triggers", async ({
   page,
@@ -12,7 +13,7 @@ test("shared hints respect timing, focus, visibility, disabled controls and comp
   await page.waitForTimeout(150);
   await expect(tooltip).toHaveCount(0);
   await expect(tooltip).toHaveText("Save changes");
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/tooltips-light.png",
   });
@@ -46,7 +47,7 @@ test("shared hints respect timing, focus, visibility, disabled controls and comp
   await expect(tooltip).toHaveCount(0);
   await page.getByRole("button", { name: "Options", exact: true }).hover();
   await expect(tooltip).toHaveText("Open options");
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/tooltips-dark.png",
   });
@@ -80,7 +81,7 @@ test("Appearance exposes searchable tooltip preferences", async ({ page }) => {
     page.getByRole("switch", { name: "Tooltip hover delay" }),
   ).toHaveAttribute("aria-checked", "false");
   await expect(page.locator("#loading-screen")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/tooltip-settings.png",
   });
@@ -163,7 +164,7 @@ test("dismissed hints fade visually without retaining input or accessibility sta
   await expect(exit).toHaveAttribute("aria-hidden", "true");
   await expect(exit).toHaveAttribute("inert", "");
   await expect(exit).toHaveCSS("pointer-events", "none");
-  await page.screenshot({ path: "test-results/tooltip-exit-midpoint.png" });
+  await saveEvidence(page, "test-results/tooltip-exit-midpoint.png");
   await exit.evaluate((element) => {
     for (const animation of element.getAnimations({ subtree: true }))
       animation.play();
@@ -203,7 +204,7 @@ test("model hints show the current thinking effort for both providers", async ({
   await expect(page.getByRole("tooltip")).toContainText(
     "Thinking effort: High",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/model-tooltip-claude.png",
   });
@@ -219,7 +220,7 @@ test("model hints show the current thinking effort for both providers", async ({
   await expect(page.getByRole("tooltip")).toContainText(
     "Thinking effort: Medium",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "test-results/model-tooltip-codex.png",
   });

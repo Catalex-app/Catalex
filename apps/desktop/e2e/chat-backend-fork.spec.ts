@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 test("forks a long saved chat without transferring its complete history @core", async ({
   page,
 }) => {
@@ -111,5 +112,5 @@ test("forks a long saved chat without transferring its complete history @core", 
   await expect(
     drawer.getByText("Saved message 9998", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({ path: "/tmp/chat-backend-fork.png" });
+  await saveEvidence(page, "/tmp/chat-backend-fork.png");
 });

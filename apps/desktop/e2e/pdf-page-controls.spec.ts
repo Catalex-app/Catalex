@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as mupdf from "mupdf";
+import { saveEvidence } from "./evidence";
 
 function fixture(count: number) {
   const doc = new mupdf.PDFDocument();
@@ -144,7 +145,7 @@ for (const theme of ["light", "dark"] as const) {
     expect(inputBounds.x).toBeCloseTo(countBounds.x, 1);
     expect(inputBounds.width).toBeCloseTo(countBounds.width, 1);
     expect((await pageItem.boundingBox())!.height).toBe(rowHeight);
-    await page.getByRole("menu").screenshot({
+    await saveEvidence(page.getByRole("menu"), {
       path: testInfo.outputPath(`pdf-page-input-${theme}.png`),
       animations: "disabled",
     });
@@ -163,7 +164,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(
       page.getByRole("menuitem", { name: "Page 2 / 123", exact: true }),
     ).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: testInfo.outputPath(`pdf-overflow-${theme}.png`),
       animations: "disabled",
     });

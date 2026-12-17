@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("LaTeX project pickers show defaults, scope files, persist, and flag missing choices @core", async ({
   page,
@@ -48,9 +49,10 @@ test("LaTeX project pickers show defaults, scope files, persist, and flag missin
     page.getByRole("menuitem", { name: "Main file Auto: main.tex" }),
   ).toBeVisible();
   await page.waitForTimeout(350);
-  await page.screenshot({
-    path: "../../output/playwright/latex-project-defaults.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/latex-project-defaults.png",
+  );
   await page.getByRole("menuitem", { name: /^LaTeX root/ }).hover();
   await page.getByRole("menuitemradio", { name: "paper", exact: true }).click();
   await expect(
@@ -64,9 +66,7 @@ test("LaTeX project pickers show defaults, scope files, persist, and flag missin
     page.getByRole("menuitemradio", { name: "archive/old.tex", exact: true }),
   ).toHaveCount(0);
   await page.waitForTimeout(350);
-  await page.screenshot({
-    path: "../../output/playwright/latex-project-files.png",
-  });
+  await saveEvidence(page, "../../output/playwright/latex-project-files.png");
   await page
     .getByRole("menuitemradio", { name: "article.tex", exact: true })
     .click();
@@ -78,9 +78,7 @@ test("LaTeX project pickers show defaults, scope files, persist, and flag missin
   ).toBeVisible();
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await page.waitForTimeout(350);
-  await page.screenshot({
-    path: "../../output/playwright/latex-project-dark.png",
-  });
+  await saveEvidence(page, "../../output/playwright/latex-project-dark.png");
   await page.reload();
   await expect(page.getByTestId("pdf-preview-harness-shell")).toHaveAttribute(
     "data-compile-phase",

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function ready(page: Page, query: string) {
   await page.goto(`/?debug=latex-scroll-sync&${query}`);
@@ -85,9 +86,7 @@ test("cached mapping follows continuous scrolling in both directions without nat
   await page.waitForTimeout(350);
   await expect(page.getByTestId("latex-editor-cursor")).toHaveText("0");
   await expect(page.getByTestId("synctex-map-calls")).toHaveText("1");
-  await page.screenshot({
-    path: test.info().outputPath("continuous-sync.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("continuous-sync.png"));
   await page.getByTestId("simulate-latex-recompile").click();
   await expect(page.getByTestId("synctex-map-calls")).toHaveText("2");
 });
@@ -195,9 +194,10 @@ for (const driver of ["editor", "pdf"] as const) {
       ).toBeLessThanOrEqual(1);
     }
     await expect(nativeCalls).toHaveText(before!);
-    await page.screenshot({
-      path: test.info().outputPath(`idle-${driver}-stable.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`idle-${driver}-stable.png`),
+    );
   });
 }
 

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core", async ({
   page,
@@ -77,7 +78,7 @@ test("keeps LaTeX editor and PDF scrolling synchronized in both directions @core
   await page.waitForTimeout(250);
   await expect(viewCalls).toHaveText(String(viewCallsBeforeUnlockedScroll));
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/latex-scroll-sync-harness.png",
     fullPage: true,
   });
@@ -189,9 +190,7 @@ test("keeps the PDF-led reading position after recompilation without moving the 
   await expect(page.getByTestId("latex-editor-cursor")).toHaveText(
     cursor ?? "0",
   );
-  await page.screenshot({
-    path: test.info().outputPath("pdf-led-recompile.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("pdf-led-recompile.png"));
 });
 
 test("mutes continuous scrolling for every file in a multi-file LaTeX document", async ({
@@ -252,7 +251,7 @@ test("mutes continuous scrolling for every file in a multi-file LaTeX document",
     }),
   ).toHaveAttribute("data-open", "false");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/latex-multifile-scroll-sync-muted.png",
     fullPage: true,
   });

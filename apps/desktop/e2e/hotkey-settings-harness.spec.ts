@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("customizes keyboard shortcuts and prevents conflicts @core", async ({
   page,
@@ -73,7 +74,7 @@ test("customizes keyboard shortcuts and prevents conflicts @core", async ({
     )
     .toEqual({});
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/hotkey-settings.png",
     fullPage: true,
   });

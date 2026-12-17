@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as mupdf from "mupdf";
+import { saveEvidence } from "./evidence";
 
 // Generated, deterministic image pages: no binary fixture or native compiler needed.
 function fixture(pageCount: number, images: boolean) {
@@ -105,9 +106,10 @@ test("page clicks and dismissed selections release offscreen PDF text", async ({
   await viewport.focus();
   await page.keyboard.press("Escape");
   await expect(first).toHaveCount(0);
-  await page.screenshot({
-    path: test.info().outputPath("text-virtualization-restored.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("text-virtualization-restored.png"),
+  );
 });
 
 for (const [count, images] of [
@@ -195,9 +197,7 @@ for (const [count, images] of [
       el.closest(".mupdf-page")!.scrollIntoView({ block: "center" }),
     );
     await expect.poll(pixels).toBe(original);
-    await page.screenshot({
-      path: test.info().outputPath("returned-page.png"),
-    });
+    await saveEvidence(page, test.info().outputPath("returned-page.png"));
     await test.info().attach("canvas-memory", {
       body: JSON.stringify({
         pages: count,

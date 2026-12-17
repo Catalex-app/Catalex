@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 const editorKey = "catalex-harness-comments:/tmp/comment-harness";
@@ -106,7 +107,7 @@ test("editor handles resize once, cancel, undo, redo, and persist", async ({
   await expect
     .poll(async () => (await read(page, editorKey, "main.tex", "resize")).to)
     .toBe(16);
-  await page.screenshot({ path: "test-results/comment-range-editor.png" });
+  await saveEvidence(page, "test-results/comment-range-editor.png");
   await page.locator(".cm-content").focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect
@@ -268,7 +269,7 @@ test("PDF focused highlight has draggable endpoints and persists a resize @core"
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x - 40, box.y + box.height / 2, { steps: 8 });
-  await page.screenshot({ path: "test-results/comment-range-pdf-drag.png" });
+  await saveEvidence(page, "test-results/comment-range-pdf-drag.png");
   await page.mouse.up();
   try {
     await expect
@@ -288,7 +289,7 @@ test("PDF focused highlight has draggable endpoints and persists a resize @core"
   expect((await read(page, key, "chapter.tex", "human-pdf")).from).toBe(
     original.from,
   );
-  await page.screenshot({ path: "test-results/comment-range-pdf.png" });
+  await saveEvidence(page, "test-results/comment-range-pdf.png");
   const resized = await read(page, key, "chapter.tex", "human-pdf");
   await end.focus();
   await page.keyboard.press("ControlOrMeta+z");
@@ -338,7 +339,7 @@ test("Markdown preview endpoints resize across formatted source and undo @core",
   await page.locator(".cm-inlineCommentCard").click();
   await expect(editorHandles).toHaveCount(2);
   await expect(previewHandles).toHaveCount(2);
-  await page.screenshot({ path: "test-results/comment-focus-shared.png" });
+  await saveEvidence(page, "test-results/comment-focus-shared.png");
   await page.locator(".cm-inlineCommentMark").first().click();
   await expect(editorHandles).toHaveCount(0);
   await expect(previewHandles).toHaveCount(0);
@@ -371,7 +372,7 @@ test("Markdown preview endpoints resize across formatted source and undo @core",
   await expect
     .poll(async () => (await read(page, key, "README.md", "md-resize")).to)
     .toBeLessThan(51);
-  await page.screenshot({ path: "test-results/comment-range-markdown.png" });
+  await saveEvidence(page, "test-results/comment-range-markdown.png");
   await page.locator(".cm-content").focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect
@@ -424,7 +425,7 @@ test("PDF resize crosses a page boundary without creating a new comment", async 
   expect((await read(page, key, "multipage.tex", "page-comment-0")).from).toBe(
     original.from,
   );
-  await page.screenshot({ path: "test-results/comment-range-cross-page.png" });
+  await saveEvidence(page, "test-results/comment-range-cross-page.png");
 });
 
 test("reset point can expand, cancel, and undo its reset label", async ({
@@ -543,7 +544,7 @@ test("reset point can expand, cancel, and undo its reset label", async ({
     .evaluate((element) => getComputedStyle(element).boxShadow);
   await expect(page.locator(".cm-inlineCommentSuperscript")).toHaveCount(0);
   const right = (await marker.boundingBox())!;
-  await page.screenshot({ path: "test-results/comment-point-marker.png" });
+  await saveEvidence(page, "test-results/comment-point-marker.png");
   const target = await page.evaluate(
     () => window.__editorCommentsHarness!.coordsForText!("Comment harnes")!.end,
   );
@@ -723,9 +724,7 @@ test("lost card outline covers its solid header and handles adapt to the theme",
       expect(style.divider).not.toBe("rgba(0, 0, 0, 0)");
       expect(style.headerOpacity).toBe("1");
     }
-    await page.screenshot({
-      path: `test-results/lost-card-outline-${theme}.png`,
-    });
+    await saveEvidence(page, `test-results/lost-card-outline-${theme}.png`);
     await card.evaluate(async (element) => {
       element
         .querySelector<HTMLButtonElement>(
@@ -771,9 +770,10 @@ test("lost card outline covers its solid header and handles adapt to the theme",
     expect(Number(swipeState.textOpacity)).toBeLessThan(1);
     expect(swipeState.clip).not.toBe("inset(0px)");
     expect(swipeState.clip).not.toContain("100%");
-    await page.screenshot({
-      path: `test-results/lost-card-delete-mid-swipe-${theme}.png`,
-    });
+    await saveEvidence(
+      page,
+      `test-results/lost-card-delete-mid-swipe-${theme}.png`,
+    );
     await card.evaluate((element) =>
       element
         .getAnimations({ subtree: true })
@@ -874,7 +874,7 @@ test("lost card details fade on focus, confirmation and placement with reduced-m
   expect(
     await card.evaluate((element) => element.getBoundingClientRect().height),
   ).toBe(beforeHeight);
-  await page.screenshot({ path: "test-results/lost-metadata-crossfade.png" });
+  await saveEvidence(page, "test-results/lost-metadata-crossfade.png");
   await card.evaluate((element) =>
     element
       .getAnimations({ subtree: true })
@@ -934,7 +934,7 @@ test("lost card details fade on focus, confirmation and placement with reduced-m
   );
   expect(textOpacity).toBeGreaterThan(0.75);
   expect(textOpacity).toBeLessThan(1);
-  await page.screenshot({ path: "test-results/lost-text-crossfade.png" });
+  await saveEvidence(page, "test-results/lost-text-crossfade.png");
   await card.evaluate((element) =>
     element
       .getAnimations({ subtree: true })

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const firstPage = '[data-page-number="1"]';
 const startingTitle = "Quantum Computing Research Laboratory";
@@ -152,14 +153,14 @@ test("a failed conflict PDF read keeps decisions available and retries in place"
         .getByRole("region", { name: /^(Current|Incoming) version$/ })
         .locator(`${firstPage} .mupdf-text-layer`),
     ).toHaveCount(2);
-    await page.screenshot({ path: test.info().outputPath("loading.png") });
+    await saveEvidence(page, test.info().outputPath("loading.png"));
   } finally {
     failedRead.resolve();
   }
 
   await expect(starting.getByText("Could not load this PDF")).toBeVisible();
   await expect(accept).toBeEnabled();
-  await page.screenshot({ path: test.info().outputPath("error.png") });
+  await saveEvidence(page, test.info().outputPath("error.png"));
   await starting.getByRole("button", { name: "Retry" }).click();
   await expect(
     starting.locator(`${firstPage} .mupdf-text-layer`),

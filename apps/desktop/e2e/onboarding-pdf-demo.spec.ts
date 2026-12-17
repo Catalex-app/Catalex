@@ -1,4 +1,38 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
+
+test("demo compilation produces reproducible PDF bytes and source line boxes", async ({
+  request,
+  baseURL,
+}) => {
+  const file = "chapter.tex";
+  const source = [
+    "\\documentclass{article}",
+    "\\begin{document}",
+    "First page. % \\newpage",
+    "\\newpage Second page.",
+    "\\end{document}",
+  ].join("\r\n");
+  const compile = async (engine: string) => {
+    const response = await request.post("/__demo/compile", {
+      headers: { Origin: baseURL!, "X-Catalex-Demo": "comment-workspace" },
+      data: { file, source, engine },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const result = await compile("xelatex");
+  expect(await compile("lualatex")).toEqual(result);
+  expect(result.sourceMap.inputs).toEqual({ 1: file });
+  expect(result.sourceMap.boxes).toMatchObject([
+    { page: 1, sources: [{ tag: 1, line: 3 }] },
+    { page: 2, sources: [{ tag: 1, line: 4 }] },
+  ]);
+  for (const box of result.sourceMap.boxes) {
+    expect(box.width).toBeGreaterThan(0);
+    expect(box.height).toBeGreaterThan(0);
+  }
+});
 
 test("normal-demo PDFs scale with both panel transitions using existing pixels", async ({
   page,
@@ -211,7 +245,5 @@ test("the normal demo compiles portrait, landscape, and letter sources and their
       "short-letter.tex",
     ]),
   );
-  await page.screenshot({
-    path: test.info().outputPath("normal-demo-latex-pdf.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("normal-demo-latex-pdf.png"));
 });

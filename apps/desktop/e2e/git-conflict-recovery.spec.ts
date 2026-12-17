@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openProject(
   page: Page,
@@ -139,7 +140,7 @@ test("unresolved files keep their icons with a right-side merge marker and confl
   ).toEqual(
     await navigation.evaluate((el) => getComputedStyle(el).borderTopColor),
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-conflict-sidebar-colors.png",
     animations: "disabled",
   });
@@ -239,7 +240,7 @@ test("image tab opens fixed workspace panes with text conflict button styling", 
   const incomingStyle = await incoming
     .getByRole("button", { name: "Accept incoming" })
     .evaluate(buttonStyle);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-conflict-image-tab.png",
     animations: "disabled",
   });
@@ -329,7 +330,7 @@ for (const scenario of ["delete-current", "delete-incoming"]) {
       await expect(
         panel.getByRole("button", { name: "Use All Incoming" }),
       ).toHaveCount(0);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: `test-results/git-text-${scenario}.png`,
         animations: "disabled",
       });
@@ -368,7 +369,7 @@ test("ordinary text tabs keep the existing inline merge editor", async ({
   await expect(
     page.getByRole("region", { name: "File conflict versions", exact: true }),
   ).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-text-inline.png",
     animations: "disabled",
   });
@@ -386,7 +387,7 @@ test("image resolution errors stay in the file tab and allow retry", async ({
   await expect(view.getByRole("alert")).toContainText(
     "Could not lock the Git index",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-conflict-retry.png",
     animations: "disabled",
   });
@@ -462,7 +463,7 @@ for (const scenario of ["delete-incoming", "text"]) {
     await expect(conflict).toBeVisible();
     await expect(problems).not.toBeVisible();
     await expect(markers).toHaveCount(0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `test-results/git-conflict-no-lint-${scenario}.png`,
       animations: "disabled",
     });
@@ -930,7 +931,7 @@ test("Duet merge tabs reuse the Artisan drawer exit and entry animations", async
   await expect(overlay).toHaveAttribute("data-drawer-presence", "visible");
   await expect(overlay).toHaveAttribute("data-composer-transfer-phase", "idle");
   await expect(duet).toHaveAttribute("aria-selected", "true");
-  await page.screenshot({ path: "test-results/duet-text-drawer-restored.png" });
+  await saveEvidence(page, "test-results/duet-text-drawer-restored.png");
   const video = page.video();
   await page.context().close();
   await video?.saveAs("test-results/duet-merge-drawer-animation.webm");
@@ -1102,7 +1103,7 @@ test("image headers share PDF zoom controls without cropping", async ({
         }),
     ).toBe(true);
   }
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("image-fit-height-merge.png"),
     animations: "disabled",
   });
@@ -1117,7 +1118,7 @@ test("image headers share PDF zoom controls without cropping", async ({
     incoming.getByRole("button", { name: "Fit width", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   expect((await image.boundingBox())!.width).toBeGreaterThan(before!.width);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("image-merge-headers.png"),
     animations: "disabled",
   });
@@ -1185,7 +1186,7 @@ test("image headers share PDF zoom controls without cropping", async ({
       }),
     )
     .toBeLessThan(2);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("image-fit-height-normal.png"),
     animations: "disabled",
   });
@@ -1245,7 +1246,7 @@ test("image headers share PDF zoom controls without cropping", async ({
   await expect(
     page.getByRole("button", { name: "Crop", exact: true }),
   ).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("image-normal-header.png"),
     animations: "disabled",
   });
@@ -1286,9 +1287,7 @@ test("image headers share PDF zoom controls without cropping", async ({
   await expect(
     child.getByRole("img", { name: "figure.png", exact: true }),
   ).toHaveAttribute("src", sourceBefore!);
-  await child.screenshot({
-    path: test.info().outputPath("image-popout-narrow.png"),
-  });
+  await saveEvidence(child, test.info().outputPath("image-popout-narrow.png"));
   const childImage = child.getByRole("img", {
     name: "figure.png",
     exact: true,
@@ -1356,7 +1355,7 @@ for (const [file, choice, key, hint] of [
     if (file === "data.bin") {
       await expect(header).toContainText("BIN file · 4 KB");
       await expect(header.getByRole("combobox")).toHaveCount(0);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: "test-results/binary-merge-header.png",
         animations: "disabled",
       });
@@ -1428,7 +1427,7 @@ test("normal non-editor files show type and size without image controls", async 
   await expect(
     page.getByText("No preview available", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/binary-normal-header.png",
     animations: "disabled",
   });
@@ -1476,7 +1475,7 @@ test("external whole-file conflict shows three equal workspace cards and a selec
   });
   await expect(choice).toHaveCSS("color", "rgb(255, 255, 255)");
   await expect(choice).toHaveCSS("background-color", "rgb(100, 116, 139)");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-three-way-file.png",
     animations: "disabled",
   });
@@ -1518,7 +1517,7 @@ test("external text conflict labels ancestor restoration as the entire file", as
   await expect(
     page.getByText("Common ancestor · entire starting file", { exact: true }),
   ).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-three-way-text.png",
     animations: "disabled",
   });

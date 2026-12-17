@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("context indicator updates from responses without querying usage @core", async ({
   page,
@@ -34,7 +35,7 @@ test("context indicator updates from responses without querying usage @core", as
   );
   await indicator.hover();
   await expect(page.getByRole("tooltip")).toContainText("54,000 / 200,000");
-  await page.screenshot({ path: testInfo.outputPath("context-tooltip.png") });
+  await saveEvidence(page, testInfo.outputPath("context-tooltip.png"));
   expect(
     await page.evaluate(
       () =>

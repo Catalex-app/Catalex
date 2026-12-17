@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const firstChange of ["grows", "shrinks"] as const) {
   test(`remaining original blocks stay aligned after an accepted change ${firstChange}`, async ({
@@ -67,9 +68,10 @@ for (const firstChange of ["grows", "shrinks"] as const) {
         oldBlocks[index],
       ]);
       if (index === 1)
-        await page.screenshot({
-          path: test.info().outputPath("remaining-blocks.png"),
-        });
+        await saveEvidence(
+          page,
+          test.info().outputPath("remaining-blocks.png"),
+        );
       await block.locator(`button[name="${decisions[index]}"]`).click();
     }
     await expect(page.locator("[data-proposed-changes-panel]")).toHaveCount(0);

@@ -7,7 +7,12 @@ const pnpm = process.env.CI ? "pnpm" : "npx --yes corepack pnpm";
 
 export default defineConfig({
   testDir: "./e2e",
-  testIgnore: "production-startup.spec.ts",
+  testIgnore: [
+    "production-startup.spec.ts",
+    "comment-typing-performance.spec.ts",
+    "comment-session-performance.spec.ts",
+    "offscreen-comments-performance.spec.ts",
+  ],
   timeout: 30_000,
   expect: {
     timeout: 10_000,
@@ -18,8 +23,8 @@ export default defineConfig({
   use: {
     headless: true,
     baseURL: "http://127.0.0.1:4173",
-    trace: "retain-on-failure",
-    video: "retain-on-failure",
+    trace: process.env.CATALEX_PW_TRACE ? "retain-on-failure" : "off",
+    video: process.env.CATALEX_PW_VIDEO ? "retain-on-failure" : "off",
     screenshot: "only-on-failure",
   },
   webServer: {

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("popover, select, and dialog reuse context-menu opacity motion", async ({
   page,
@@ -57,6 +58,6 @@ test("custom model popup fades out without keeping an interactive layer", async 
   await expect(exit).toHaveAttribute("inert", "");
   await expect(exit).toHaveAttribute("aria-hidden", "true");
   await expect(exit).toHaveCSS("pointer-events", "none");
-  await page.screenshot({ path: "/tmp/shared-popup-exit.png" });
+  await saveEvidence(page, "/tmp/shared-popup-exit.png");
   await expect(exit).toHaveCount(0);
 });

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -67,7 +68,7 @@ test("PDF refresh retains one worker and identical page pixels and text", async 
     await expect.poll(() => renderedPage(page)).toEqual(before);
   }
   expect(workers).toHaveLength(initialWorkers);
-  await page.screenshot({ path: test.info().outputPath("reused-worker.png") });
+  await saveEvidence(page, test.info().outputPath("reused-worker.png"));
 });
 
 test("worker replacement discards page state even when document IDs repeat @core", async ({

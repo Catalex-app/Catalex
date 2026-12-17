@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const editor = (page: Page) =>
   page.locator(".cm-content[contenteditable=true]").first();
@@ -49,9 +50,10 @@ test("instruction rows follow enabled providers without Global controls", async 
         section.getByRole("button", { name: "Create CLAUDE.md", exact: true }),
       ).toBeVisible();
       await page.waitForTimeout(250); // Capture after the section expansion settles.
-      await page.screenshot({
-        path: test.info().outputPath("system-prompts-create.png"),
-      });
+      await saveEvidence(
+        page,
+        test.info().outputPath("system-prompts-create.png"),
+      );
     }
   }
   await expect(section.locator("[data-sidebar-header-actions]")).toHaveCount(0);
@@ -108,9 +110,10 @@ test("Create and Edit open root instruction files in the ordinary Markdown edito
   ).toContainText("AGENTS.md");
   await expect(editor(page)).toContainText("Keep these project instructions.");
   await expect(section.getByRole("switch")).toHaveCount(0);
-  await page.screenshot({
-    path: test.info().outputPath("system-prompts-instruction-files.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("system-prompts-instruction-files.png"),
+  );
   expect(errors).toEqual([]);
 });
 
@@ -148,9 +151,10 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   expect(
     helpBounds!.x - headingBounds!.x - headingBounds!.width,
   ).toBeLessThanOrEqual(8);
-  await page.screenshot({
-    path: test.info().outputPath("global-instructions-help.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("global-instructions-help.png"),
+  );
   await instructions.hover();
   await expect(instructions).toHaveJSProperty("readOnly", true);
   await expect(instructions).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
@@ -204,9 +208,10 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await expect(other.getByLabel("Global agent instructions")).toHaveValue(
     initial,
   );
-  await page.screenshot({
-    path: test.info().outputPath("global-instructions-edit.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("global-instructions-edit.png"),
+  );
 
   await other
     .getByRole("button", { name: "Edit global instructions", exact: true })
@@ -242,9 +247,10 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await expect(other.getByLabel("Global agent instructions")).toHaveValue("");
   await expect.poll(saved).toBeUndefined();
   await instructions.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("global-instructions-readonly.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("global-instructions-readonly.png"),
+  );
   await page
     .getByRole("button", { name: "Edit global instructions", exact: true })
     .click();
@@ -262,18 +268,20 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   await expect(page.locator("#loading-screen")).toHaveCount(0);
   await expect(instructions).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await instructions.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("global-instructions-readonly-dark.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("global-instructions-readonly-dark.png"),
+  );
   await page
     .getByRole("button", { name: "Edit global instructions", exact: true })
     .click();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(instructions).toHaveCSS("outline-style", "solid");
-  await page.screenshot({
-    path: test.info().outputPath("global-instructions-edit-dark.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("global-instructions-edit-dark.png"),
+  );
 });
 
 test("App instructions are collapsed, read-only, and follow the provider tab", async ({
@@ -305,9 +313,7 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await page.getByRole("tab", { name: /Claude Code/ }).click();
   await expect(text).toHaveValue(/for claude\./);
   await text.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("app-instructions-open.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("app-instructions-open.png"));
 
   const roles = page.getByRole("tablist", { name: "Instructions role" });
   const author = roles.getByRole("tab", { name: "Author" });
@@ -319,9 +325,10 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
   await expect(text).toHaveValue(
     /^Demo Reviewer app instructions for claude\./,
   );
-  await page.screenshot({
-    path: test.info().outputPath("app-instructions-reviewer.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("app-instructions-reviewer.png"),
+  );
   await reviewer.press("Home");
   await expect(author).toBeFocused();
   await expect(text).toHaveValue(/^Demo app instructions for claude\./);
@@ -331,9 +338,10 @@ test("App instructions are collapsed, read-only, and follow the provider tab", a
     .click();
   await expect(text).toHaveCount(0);
   await row.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("app-instructions-closed.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("app-instructions-closed.png"),
+  );
 });
 
 test("Global Instructions and the Prompt Library follow the shared role tabs", async ({
@@ -408,9 +416,10 @@ test("Global Instructions and the Prompt Library follow the shared role tabs", a
   ).toBeVisible();
   await selectRole("Reviewer");
   await expect(instructions).toHaveValue(reviewerDefault);
-  await page.screenshot({
-    path: test.info().outputPath("reviewer-global-instructions.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("reviewer-global-instructions.png"),
+  );
 });
 
 test("the Prompts tabs and library stay available with all agents disabled", async ({

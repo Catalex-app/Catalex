@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openWorkspace(page: Page) {
   await page.goto("/?debug=markdown-workspace");
@@ -89,11 +90,11 @@ for (const theme of ["light", "dark"]) {
     await expect(chips(page)).toHaveCount(2);
     await clearPreview(page);
     await expect(chips(page)).toHaveCount(1);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/playwright/markdown-selection-${theme}.png`,
       animations: "disabled",
     });
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/playwright/478/${theme}-author-selection.png`,
       animations: "disabled",
     });

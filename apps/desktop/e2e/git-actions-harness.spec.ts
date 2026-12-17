@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 declare global {
   interface Window {
@@ -30,7 +31,7 @@ test("Agent review disables both Git buttons and closes existing action dialogs"
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page.getByRole("menu")).toHaveCount(0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-pending-ai-review.png",
     fullPage: true,
   });
@@ -64,7 +65,7 @@ test("git actions harness truncates long paths and keeps full tooltip", async ({
     "supplementary-material/figures/37b682a9-64e9-4f42-a999-03dfaa7ce5b7.json",
   );
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-harness.png",
     fullPage: true,
   });
@@ -103,9 +104,7 @@ test("git command disclosure stays synchronized across action dialogs", async ({
     return animation.effect!.getTiming().duration;
   });
   expect(resizeDuration).toBe(180);
-  await page.screenshot({
-    path: "test-results/git-dialog-resize-midpoint.png",
-  });
+  await saveEvidence(page, "test-results/git-dialog-resize-midpoint.png");
   await dialog.evaluate((element) =>
     element.getAnimations().forEach((animation) => animation.finish()),
   );
@@ -131,7 +130,7 @@ test("git command disclosure stays synchronized across action dialogs", async ({
     commandLayout.clientWidth + 1,
   );
   expect(commandLayout.wrappedRowCount).toBeGreaterThan(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-command-disclosure.png",
     fullPage: true,
   });
@@ -223,7 +222,7 @@ test("a rejected push opens concise recovery actions with predicted conflicts", 
   await expect(dialog).toHaveCSS("opacity", "1");
   await page.waitForTimeout(220);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-push-recovery.png",
     fullPage: true,
   });
@@ -322,7 +321,7 @@ test("clean push recovery pulls, merges, and pushes once", async ({ page }) => {
     "Pull, merge & push should complete automatically.",
   );
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({ path: "test-results/git-pull-merge-push-clean.png" });
+  await saveEvidence(page, "test-results/git-pull-merge-push-clean.png");
   await dialog.getByRole("button", { name: "Continue" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(
@@ -623,7 +622,7 @@ test("rebase opens a selectable commit graph and runs only after Continue", asyn
   expect(
     commands.some((entry) => entry.command === "git_panel_rebase_onto"),
   ).toBe(false);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-rebase-graph.png",
     fullPage: true,
   });
@@ -665,7 +664,7 @@ test("rebase opens a selectable commit graph and runs only after Continue", asyn
     commands.some((entry) => entry.command === "git_panel_force_push"),
   ).toBe(false);
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-update-remote.png",
     fullPage: true,
   });
@@ -705,7 +704,7 @@ test("rebase and push uses a normal push in one flow", async ({ page }) => {
   await expect(commandPreview).not.toContainText("--force-with-lease");
   await expect(commandPreview).not.toContainText("git fetch");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-rebase-and-push.png",
     fullPage: true,
   });
@@ -757,7 +756,7 @@ test("rebase recommends a red force push only when normal push will fail", async
   const commandPreview = dialog.getByTestId("git-command-preview");
   await expect(commandPreview).toContainText("git fetch origin");
   await expect(commandPreview).toContainText("git push --force-with-lease");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-rebase-push-recommendation.png",
     fullPage: true,
   });
@@ -860,7 +859,7 @@ test("an unresolved merge surfaces Abort merge and mutes Finish merge", async ({
   await expect(menu.getByRole("menuitem", { name: "Push" })).toHaveCount(0);
   await expect(menu.getByRole("menuitem", { name: "Pull" })).toHaveCount(0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-conflict.png",
     fullPage: true,
   });
@@ -918,7 +917,7 @@ test("a resolved merge surfaces Finish merge and opens merge commit", async ({
   await expect(dialog.getByText("selected", { exact: false })).toHaveCount(0);
   await expect(dialog.getByTestId("git-commit-submit")).toBeVisible();
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-merge-resolved.png",
     fullPage: true,
   });
@@ -958,7 +957,7 @@ test("a zero-diff Current resolution can still finish the merge", async ({
   await expect(dialog.getByText("untracked", { exact: true })).toHaveCount(0);
   await expect(dialog.getByText("conflict", { exact: true })).toHaveCount(0);
   await expect(dialog.getByTestId("git-commit-submit")).toBeEnabled();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-zero-diff-merge.png",
     fullPage: true,
   });
@@ -1057,7 +1056,7 @@ test("stash manager keeps the footer inside the dialog surface", async ({
   });
   expect(bounds.footerBottom).toBeLessThanOrEqual(bounds.dialogBottom);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-stash-manager.png",
     fullPage: true,
   });
@@ -1098,7 +1097,7 @@ test("a project without Git can configure gitignore and a remote inline", async 
     dialog.getByRole("button", { name: "Initialize" }),
   ).toBeEnabled();
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-setup-options.png",
     fullPage: true,
   });
@@ -1117,7 +1116,7 @@ test("a project without Git can configure gitignore and a remote inline", async 
     remoteEditor.getByRole("status", { name: "Remote verified" }),
   ).toBeVisible();
   await expect(remoteEditor.getByLabel("Remote branch")).toContainText("main");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-connect-remote.png",
     fullPage: true,
   });
@@ -1183,7 +1182,7 @@ test("a project without Git can configure gitignore and a remote inline", async 
     },
   });
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-setup.png",
     fullPage: true,
   });
@@ -1257,7 +1256,7 @@ test("a configured repository can manage multiple Git remotes", async ({
 
   await page.getByRole("button", { name: "More git actions" }).click();
   await page.waitForTimeout(150);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-git-remote-menu.png",
     fullPage: true,
   });
@@ -1316,7 +1315,7 @@ test("a configured repository can manage multiple Git remotes", async ({
     0,
   );
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-remote-list.png",
     fullPage: true,
   });
@@ -1343,7 +1342,7 @@ test("a configured repository can manage multiple Git remotes", async ({
     "git@github.com:example/current-paper.git",
   );
   await expect(dialog.getByLabel("Verifying remote")).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-edit-remote-verifying.png",
     fullPage: true,
   });
@@ -1378,7 +1377,7 @@ test("a configured repository can manage multiple Git remotes", async ({
   });
   await expect(remoteBranch).toHaveText(/main/);
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-edit-remote.png",
     fullPage: true,
   });
@@ -1430,7 +1429,7 @@ test("a configured repository can manage multiple Git remotes", async ({
   await expect(
     dialog.getByRole("combobox", { name: "Remote branch" }),
   ).toHaveText(/main/);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-new-remote.png",
     fullPage: true,
   });
@@ -1490,7 +1489,7 @@ test("a configured repository can manage multiple Git remotes", async ({
     remoteCommandLayout.clientWidth + 1,
   );
   expect(remoteCommandLayout.wrappedRowCount).toBeGreaterThan(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/git-actions-pending-remotes.png",
     fullPage: true,
   });

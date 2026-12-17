@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function setup(page: Page) {
   await page.setViewportSize({ width: 1100, height: 900 });
@@ -77,7 +78,7 @@ test("expanded nested folder wins drop and confirmed move reveals the actual des
     0,
   );
   await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-file-move.png",
     animations: "disabled",
   });
@@ -142,7 +143,7 @@ test("file context menu exposes file actions @core", async ({ page }) => {
         .map((animation) => animation.finished),
     );
   });
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-file-context-menu.png",
     animations: "disabled",
   });
@@ -165,7 +166,7 @@ test("file context menu exposes file actions @core", async ({ page }) => {
         .map((animation) => animation.finished),
     );
   });
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-focused-file-menu.png",
     animations: "disabled",
   });
@@ -188,7 +189,7 @@ test("drop highlight stays inside the tree and right-click cancels an active dra
   await expect
     .poll(() => target.evaluate((el) => getComputedStyle(el).boxShadow))
     .toContain("inset");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-drop-highlight.png",
     animations: "disabled",
   });
@@ -241,7 +242,7 @@ test("mouse wheel scrolls the tree through the drag preview without ending the d
     .poll(() => scroller.evaluate((el) => el.scrollTop))
     .toBeGreaterThan(before + 100);
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-drag-wheel.png",
     animations: "disabled",
   });

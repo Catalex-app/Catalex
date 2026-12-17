@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openHistory(page: Page, query = "") {
   await page.goto(`/?debug=history-workspace${query}`, {
@@ -581,7 +582,7 @@ for (const theme of ["light", "dark"] as const) {
       expect(new Set(chrome.backgrounds).size).toBe(1);
       expect(new Set(chrome.tokens).size).toBe(1);
       expect(chrome.tokens[0]).not.toBe("");
-      await page.screenshot({
+      await saveEvidence(page, {
         animations: "disabled",
         path: test
           .info()
@@ -647,7 +648,7 @@ for (const theme of ["light", "dark"] as const) {
         ),
       ).toBe(true);
       await expectSingleHistoryPanel(card, "source");
-      await page.screenshot({
+      await saveEvidence(page, {
         animations: "disabled",
         path: test
           .info()
@@ -658,7 +659,7 @@ for (const theme of ["light", "dark"] as const) {
       await expectSingleHistoryPanel(card, "media");
       await expectRenderedImage(media);
       await expect(media).toContainText("Not a historical preview.");
-      await page.screenshot({
+      await saveEvidence(page, {
         animations: "disabled",
         path: test
           .info()
@@ -668,7 +669,7 @@ for (const theme of ["light", "dark"] as const) {
       await expectRenderedPdf(media, "Quantum");
       await waitForPdfCapture(media);
       await expectSingleHistoryPanel(card, "media");
-      await page.screenshot({
+      await saveEvidence(page, {
         animations: "disabled",
         path: test
           .info()
@@ -762,7 +763,7 @@ test("current image selection replaces source with a read-only image and preserv
     media.getByRole("button", { name: "Fit height", exact: true }),
   ).toHaveAttribute("aria-pressed", "false");
   await page.mouse.move(10, 10);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("image-history-controls.png"),
     animations: "disabled",
   });
@@ -981,7 +982,7 @@ test("Now previews current unsaved files in place and Back to present exits", as
     "Still unsaved, updated while Now is open.",
   );
   const updated = await liveWorkspaceState(page);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("history-now.png"),
     animations: "disabled",
   });
@@ -1512,14 +1513,14 @@ test("recorded assets show saved versions, including files deleted from the work
       atob((await asset.locator("img").getAttribute("src"))!.split(",")[1]),
     )
     .toContain("older figure");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("saved-asset-image.png"),
     animations: "disabled",
   });
   await card.getByTestId("history-file-report.pdf").click();
   await expectRenderedPdf(asset, "Quantum");
   await waitForPdfCapture(asset);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("saved-asset-pdf.png"),
     animations: "disabled",
   });
@@ -1538,7 +1539,7 @@ test("agent checkpoint label is visual and does not replace the action name", as
   await expect(
     dialog.getByRole("button", { name: "Label snapshot", exact: true }),
   ).toContainText("Agent");
-  await dialog.screenshot({
+  await saveEvidence(dialog, {
     path: "/tmp/270-agent-label.png",
     animations: "disabled",
   });
@@ -1550,12 +1551,13 @@ test("agent checkpoint label is visual and does not replace the action name", as
       .getByRole("dialog", { name: "Snapshot labels", exact: true })
       .getByText("Agent", { exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole("dialog", { name: "Snapshot labels", exact: true })
-    .screenshot({
+  await saveEvidence(
+    page.getByRole("dialog", { name: "Snapshot labels", exact: true }),
+    {
       path: "/tmp/270-agent-label-popup.png",
       animations: "disabled",
-    });
+    },
+  );
   await expect(
     page.getByRole("button", { name: "Remove label Agent", exact: true }),
   ).toHaveCount(0);
@@ -1569,7 +1571,7 @@ test("automatic labels precede manual labels", async ({ page }) => {
   );
   await expect(entry.getByText("Draft", { exact: true })).toBeVisible();
   await expect(entry.getByText("Checked", { exact: true })).toBeVisible();
-  await dialog.screenshot({
+  await saveEvidence(dialog, {
     path: "/tmp/270-timeline-labels.png",
     animations: "disabled",
   });
@@ -1590,7 +1592,7 @@ test("automatic labels precede manual labels", async ({ page }) => {
   await expect(
     popup.getByRole("button", { name: "Remove label Checked", exact: true }),
   ).toBeVisible();
-  await popup.screenshot({
+  await saveEvidence(popup, {
     path: "/tmp/270-label-order.png",
     animations: "disabled",
   });
@@ -1618,7 +1620,7 @@ test("project labels can be reused, created with spaces, and removed per checkpo
   await expect(save).toBeDisabled();
   await save.locator("..").hover();
   await expect(page.getByRole("tooltip")).toContainText("Reserved label");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/270-invalid-label.png",
     animations: "disabled",
   });
@@ -1644,7 +1646,7 @@ test("project labels can be reused, created with spaces, and removed per checkpo
   await expect(input).toHaveValue("");
   await input.fill("Second label");
   await expect(input).toHaveAttribute("aria-expanded", "false");
-  await popup.screenshot({
+  await saveEvidence(popup, {
     path: "/tmp/270-label-no-matches.png",
     animations: "disabled",
   });
@@ -1662,7 +1664,7 @@ test("project labels can be reused, created with spaces, and removed per checkpo
   await popup
     .getByRole("heading", { name: "Snapshot labels", exact: true })
     .click();
-  await popup.screenshot({
+  await saveEvidence(popup, {
     path: "/tmp/270-multiple-labels.png",
     animations: "disabled",
   });
@@ -1678,7 +1680,7 @@ test("project labels can be reused, created with spaces, and removed per checkpo
   await expect(
     page.getByRole("option", { name: "First draft 初稿", exact: true }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/270-label-picker.png",
     animations: "disabled",
   });
@@ -1727,13 +1729,13 @@ test("automatic history keeps concise copy with details in a help tooltip", asyn
     .getByRole("heading", { name: "Manage automatic history", exact: true })
     .click();
   await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await popup.screenshot({
+  await saveEvidence(popup, {
     path: "/tmp/270-automatic-history.png",
     animations: "disabled",
   });
   await popup.getByRole("button", { name: "About automatic history" }).hover();
   await expect(page.getByRole("tooltip")).toContainText("latest 50 snapshots");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/270-history-help.png",
     animations: "disabled",
   });
@@ -1769,7 +1771,7 @@ test("clearing mixed demo history replaces the timeline with a fresh baseline", 
       "history-snapshot-b94ef738a61024cbd5628f8390c2d57613bce4a9",
     ),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/270-rewind-cleared.png",
     animations: "disabled",
   });
@@ -1806,7 +1808,7 @@ test("over-budget limit changes confirm before cleanup and refresh the demo time
     .click();
   await expect(management).toContainText("200.0 MB of 250.0 MB");
   await choose("100 MB");
-  await confirmation.screenshot({
+  await saveEvidence(confirmation, {
     path: "/tmp/270-limit-confirmation.png",
     animations: "disabled",
   });
@@ -1836,7 +1838,7 @@ test("comment checkpoints share automatic label visuals and restrictions", async
     exact: true,
   });
   await expect(labels).toHaveText("AgentCommentsDraftChecked");
-  await dialog.screenshot({
+  await saveEvidence(dialog, {
     path: "/tmp/275-comment-label-timeline.png",
     animations: "disabled",
   });
@@ -1855,7 +1857,7 @@ test("comment checkpoints share automatic label visuals and restrictions", async
   await expect(
     popup.getByRole("button", { name: "Save label", exact: true }),
   ).toBeDisabled();
-  await popup.screenshot({
+  await saveEvidence(popup, {
     path: "/tmp/275-comment-label-popup.png",
     animations: "disabled",
   });

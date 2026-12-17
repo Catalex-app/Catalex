@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("highlights keep their number and color when adding or clearing comment text", async ({
   page,
@@ -40,7 +41,7 @@ test("highlights keep their number and color when adding or clearing comment tex
   await expect(
     toolbar.getByRole("button", { name: /^Set color to / }),
   ).toHaveCount(6);
-  await toolbar.screenshot({
+  await saveEvidence(toolbar, {
     path: info.outputPath("selection-palette.png"),
     animations: "disabled",
   });
@@ -532,7 +533,7 @@ test("editor comments harness adds an inline comment from selected text", async 
   await page.getByRole("button", { name: "Confirm resolve comment" }).click();
   await expect(page.locator(".cm-inlineCommentCard")).toHaveCount(0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-comments-harness.png",
     fullPage: true,
   });
@@ -912,7 +913,7 @@ test("undo restores a partially deleted or replaced highlight and persists it", 
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(range).toEqual({ from: 2, to: 9 });
   }
-  await page.screenshot({ path: "test-results/comment-anchor-undo.png" });
+  await saveEvidence(page, "test-results/comment-anchor-undo.png");
   await page.reload();
   await expect(page.locator(".cm-inlineCommentMark")).toHaveText("Comment");
   await expect.poll(range).toEqual({ from: 2, to: 9 });
@@ -1068,9 +1069,7 @@ test("sustained typing in a long document does not accumulate editor styles", as
       page.evaluate(() => window.__editorCommentsHarness?.getState?.().docText),
     )
     .toBe(`Warmup ${chunk.repeat(4)}${source}`);
-  await page.screenshot({
-    path: test.info().outputPath("sustained-typing.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("sustained-typing.png"));
 });
 
 test("typing optimizations preserve Chinese composition @core", async ({

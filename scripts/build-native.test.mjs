@@ -14,6 +14,48 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 test(
+  "--test runs only the locked native tests and propagates failures",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const bin = mkdtempSync(path.join(tmpdir(), "catalex-native-test-"));
+    t.after(() => rmSync(bin, { recursive: true, force: true }));
+    const script = fileURLToPath(new URL("build-native.mjs", import.meta.url));
+    const manifest = path.resolve(
+      path.dirname(script),
+      "../apps/desktop/backend/Cargo.toml",
+    );
+    writeFileSync(path.join(bin, "brew"), "#!/bin/sh\nexit 1\n", {
+      mode: 0o755,
+    });
+    writeFileSync(
+      path.join(bin, "cargo"),
+      '#!/bin/sh\nprintf "%s\\n" "$@" >> "$LOG"\nexit "$STATUS"\n',
+      { mode: 0o755 },
+    );
+    for (const status of [0, 1]) {
+      const log = path.join(bin, `cargo-${status}.log`);
+      const result = spawnSync(process.execPath, [script, "--test"], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: bin,
+          TECTONIC_DEP_BACKEND: "pkg-config",
+          LOG: log,
+          STATUS: String(status),
+        },
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.deepEqual(readFileSync(log, "utf8").trimEnd().split("\n"), [
+        "test",
+        "--manifest-path",
+        manifest,
+        "--locked",
+      ]);
+    }
+  },
+);
+
+test(
   "macOS discovery retains installed opt aliases when brew reports an uninstalled version",
   { skip: process.platform !== "darwin" },
   (t) => {

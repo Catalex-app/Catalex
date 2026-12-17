@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openDrawer(page: Page) {
   await page.goto("/?debug=input-transfer");
@@ -243,9 +244,7 @@ test("a long draft and context badges scroll in Mini, Half, and Full", async ({
   await expect
     .poll(() => badges.evaluate((shell) => shell.scrollTop))
     .toBeGreaterThan(0);
-  await page.screenshot({
-    path: test.info().outputPath("half-scrolled-badges.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("half-scrolled-badges.png"));
   const beforeDrag = await baseHeight(page);
   const messages = drawer.locator("[data-chat-messages]");
   const fittedHeight = beforeDrag - (await messages.boundingBox())!.height;
@@ -294,7 +293,7 @@ test("a long draft and context badges scroll in Mini, Half, and Full", async ({
       }),
     )
     .toBeGreaterThan(0);
-  await drawer.screenshot({ path: test.info().outputPath("mini-rails.png") });
+  await saveEvidence(drawer, test.info().outputPath("mini-rails.png"));
 });
 
 test("Half collapses only after releasing the drag", async ({ page }) => {
@@ -306,7 +305,7 @@ test("Half collapses only after releasing the drag", async ({ page }) => {
   ).toHaveAttribute("aria-pressed", "true");
   await page.mouse.up();
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("collapsed-after-release.png"),
     animations: "disabled",
   });
@@ -375,7 +374,7 @@ test("Half follows the pointer into the Mini snap zone and preserves its saved h
           mini.evaluate((button) => getComputedStyle(button).backgroundColor),
         )
         .not.toBe(idleColor);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: test.info().outputPath("mini-highlight-before-release.png"),
         animations: "disabled",
       });
@@ -459,7 +458,7 @@ test("dragging Half upward from Mini opens and sizes the drawer", async ({
   await expect(drawer.locator("[data-chat-messages]")).toBeVisible();
   expect(await baseHeight(page)).toBeGreaterThan(150);
   expect(await baseHeight(page)).toBeLessThan(360);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("mini-drag-to-half.png"),
     animations: "disabled",
   });
@@ -485,7 +484,7 @@ test("Full and Mini round trips retain the chosen Half height", async ({
   await revealDisplay(page);
   await page.getByRole("button", { name: "Half", exact: true }).click();
   await expect.poll(() => baseHeight(page)).toBeCloseTo(chosen, 0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("restored-half-height.png"),
     animations: "disabled",
   });
@@ -617,7 +616,7 @@ test("resizing an expanded drawer down keeps it open until dragged below its min
   await page.mouse.move(1000, 10);
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(1);
   expect(await baseHeight(page)).toBeCloseTo(before - 75, 0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("resized-drawer.png"),
     animations: "disabled",
   });
@@ -700,9 +699,7 @@ test("rewind scaling cannot leave the drawer with scaled layout coordinates", as
       expect(Math.abs(after[key] - before[key])).toBeLessThan(1);
     }
   }
-  await page.screenshot({
-    path: test.info().outputPath("drawer-after-rewind.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("drawer-after-rewind.png"));
 });
 
 for (const { viewport, draft, fixture = "input-transfer" } of [
@@ -813,7 +810,7 @@ test("sending a file adds context without expanding the drawer @core", async ({
       .first(),
   ).toBeVisible();
   await expect(drawer.locator("[data-chat-messages]")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/send-file-compact-drawer.png",
     animations: "disabled",
   });

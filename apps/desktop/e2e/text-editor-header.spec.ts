@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("text editors label LaTeX support files and retain live statistics and overflow", async ({
   page,
@@ -111,7 +112,7 @@ test("text editors label LaTeX support files and retain live statistics and over
     "16/16 chars",
   );
   const header = page.getByTestId("text-editor-toolbar");
-  await header.screenshot({
+  await saveEvidence(header, {
     path: testInfo.outputPath("bst-header.png"),
     animations: "disabled",
   });
@@ -130,7 +131,7 @@ test("text editors label LaTeX support files and retain live statistics and over
   await expect(page.locator("[data-editor-statistics-menu]")).toContainText(
     "16/16",
   );
-  await page.getByRole("menu").screenshot({
+  await saveEvidence(page.getByRole("menu"), {
     path: testInfo.outputPath("bst-menu.png"),
     animations: "disabled",
   });
@@ -202,9 +203,7 @@ for (const kind of ["markdown", "latex"] as const) {
       }
     }
     await setMode("applying");
-    await header.screenshot({
-      path: testInfo.outputPath(`${kind}-readonly.png`),
-    });
+    await saveEvidence(header, testInfo.outputPath(`${kind}-readonly.png`));
     await page.setViewportSize({ width: 680, height: 900 });
     const overflow = header.getByRole("button", {
       name: "Formatting options",

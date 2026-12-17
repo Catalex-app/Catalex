@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("Duet workspace outline starts collapsed and navigates the visible PDF", async ({
   page,
@@ -37,7 +38,7 @@ test("Duet workspace outline starts collapsed and navigates the visible PDF", as
   await expect(
     section.locator('[data-outline-line][aria-current="location"]'),
   ).toContainText("Introduction");
-  await page.screenshot({ path: test.info().outputPath("vibe-outline.png") });
+  await saveEvidence(page, test.info().outputPath("vibe-outline.png"));
   await page.getByRole("tab", { name: "Duet", exact: true }).click();
   await expect(header).toHaveAttribute("aria-expanded", "true");
 });
@@ -86,9 +87,7 @@ test("Duet workspace outline navigates and follows a Markdown preview", async ({
   await expect(
     section.locator('[data-outline-line][aria-current="location"]'),
   ).toContainText("Introduction");
-  await page.screenshot({
-    path: test.info().outputPath("vibe-outline-markdown.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("vibe-outline-markdown.png"));
 });
 
 test("outline changes ownership on view switches with scrolling unlocked", async ({
@@ -203,7 +202,5 @@ test("Markdown preview refreshes outline ownership without another scroll @core"
   const modes = page.getByRole("tablist", { name: "Workspace view mode" });
   await modes.getByRole("tab", { name: "Preview", exact: true }).click();
   await expect(current).not.toHaveText("Introduction");
-  await page.screenshot({
-    path: test.info().outputPath("outline-view-switch.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("outline-view-switch.png"));
 });

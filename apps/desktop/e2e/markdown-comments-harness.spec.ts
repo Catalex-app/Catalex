@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("a Markdown preview highlight can be resized and become a source comment", async ({
   page,
@@ -182,7 +183,7 @@ test("creates a Markdown preview comment, syncs it to the editor, and restores i
     })
     .toBe(8);
   await expect(card.locator('[aria-label="Close comment"]')).toHaveCount(0);
-  await page.screenshot({ path: "test-results/markdown-comment-light.png" });
+  await saveEvidence(page, "test-results/markdown-comment-light.png");
   await preview
     .getByRole("heading", { name: "Markdown Preview", exact: true })
     .click();
@@ -239,7 +240,7 @@ test("creates a Markdown preview comment, syncs it to the editor, and restores i
       return Math.round(popup!.y - box!.y - box!.height);
     })
     .toBe(8);
-  await page.screenshot({ path: "test-results/markdown-comment-dark.png" });
+  await saveEvidence(page, "test-results/markdown-comment-dark.png");
   await card
     .getByRole("button", { name: "Resolve comment", exact: true })
     .click();

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function resolution(page: Page) {
   return page.evaluate(async () => {
@@ -49,7 +50,7 @@ test("external Git resolves inline regions with native undo and preserves manual
   await page.keyboard.insertText("\n% Manual resolution retained\n");
   await page.waitForTimeout(2200);
   expect(await resolution(page)).toBeNull();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/git-three-way-demo.png",
     fullPage: true,
   });

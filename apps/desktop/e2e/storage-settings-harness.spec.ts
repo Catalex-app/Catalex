@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const theme of ["light", "dark"]) {
   test(`reviewer removal identifies its scope and preserves the author entry in ${theme}`, async ({
@@ -18,7 +19,7 @@ for (const theme of ["light", "dark"]) {
     await expect(
       extra.getByRole("button", { name: "Remove stored data…", exact: true }),
     ).toBeEnabled();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `test-results/storage-duplicate-reviewer-${theme}.png`,
       animations: "disabled",
     });
@@ -39,7 +40,7 @@ for (const theme of ["light", "dark"]) {
       "Application settings",
     ]);
     await expect(dialog).toContainText("Reopening creates a fresh review.");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`remove-reviewer-${theme}.png`),
       animations: "disabled",
     });
@@ -76,7 +77,7 @@ for (const theme of ["light", "dark"]) {
     await expect(donut).toHaveAccessibleName(
       /Stored projects.*Shared app data.*Settings and local data.*Browser cache/,
     );
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`storage-overview-${theme}.png`),
       animations: "disabled",
     });
@@ -93,7 +94,7 @@ for (const theme of ["light", "dark"]) {
         donut.evaluate((node) => (node as HTMLElement).style.background),
       )
       .toContain("color-mix");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`storage-hover-${theme}.png`),
       animations: "disabled",
     });
@@ -125,7 +126,7 @@ for (const theme of ["light", "dark"]) {
         donut.evaluate((node) => (node as HTMLElement).style.background),
       )
       .toContain("color-mix");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`storage-ring-hover-${theme}.png`),
       animations: "disabled",
     });
@@ -152,7 +153,7 @@ for (const theme of ["light", "dark"]) {
         name: "History budget for Research paper",
       }),
     ).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`storage-${theme}.png`),
       animations: "disabled",
     });
@@ -170,7 +171,7 @@ for (const theme of ["light", "dark"]) {
     await expect(page.getByRole("tooltip")).toContainText(
       "latest 50 checkpoints",
     );
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`history-budget-tooltip-${theme}.png`),
       animations: "disabled",
     });
@@ -228,7 +229,7 @@ test("unavailable projects can be removed after explicit confirmation, with fail
     "Project Git repository",
   ]);
   await expect(dialog).toContainText("Will not be deleted:");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("remove-stored-data-confirmation.png"),
     animations: "disabled",
   });
@@ -286,7 +287,7 @@ test("browser cache cleanup preserves local data and project history", async ({
   await expect(dialog).toContainText(
     "Settings, sign-ins, saved sessions, and project history are preserved",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("browser-cache-confirmation.png"),
     animations: "disabled",
   });
@@ -361,7 +362,7 @@ test("project search expands from the heading and Escape clears and closes it", 
   expect(after?.y).toBe(before?.y);
   await input.fill("Archived");
   await expect(page.getByTestId("stored-project-paper")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("storage-search-open.png"),
     animations: "disabled",
   });
@@ -394,7 +395,7 @@ test("history usage handles soft-budget overage and clearing history", async ({
   await expect(confirmation.locator("strong")).toHaveText(
     "This cannot be undone.",
   );
-  await confirmation.screenshot({
+  await saveEvidence(confirmation, {
     path: "/tmp/270-settings-clear-copy.png",
     animations: "disabled",
   });
@@ -420,7 +421,7 @@ test("stored project paths use the shared full-text tooltip", async ({
   await expect(page.getByRole("tooltip")).toHaveText(
     "/Users/researcher/Papers/Research paper",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("storage-path-tooltip.png"),
     animations: "disabled",
   });

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("welcome sidebar update opens About before the manual release action", async ({
   page,
@@ -27,10 +28,8 @@ test("welcome sidebar update opens About before the manual release action", asyn
   expect(updateBounds!.x + updateBounds!.width).toBeLessThan(
     appearanceBounds!.x,
   );
-  await page.screenshot({ path: "../../output/updater-welcome.png" });
-  await footer.screenshot({
-    path: "../../output/updater-footer-available.png",
-  });
+  await saveEvidence(page, "../../output/updater-welcome.png");
+  await saveEvidence(footer, "../../output/updater-footer-available.png");
   const popupPromise = page.waitForEvent("popup");
   await update.click();
   const settings = await popupPromise;
@@ -78,7 +77,7 @@ for (const project of [false, true]) {
       .boundingBox();
     if (project) {
       await expect(page.locator(".cm-content").first()).toBeVisible();
-      await page.screenshot({ path: "../../output/updater-project.png" });
+      await saveEvidence(page, "../../output/updater-project.png");
       const popupPromise = page.waitForEvent("popup");
       await update.click();
       const settings = await popupPromise;
@@ -112,9 +111,10 @@ for (const project of [false, true]) {
     expect(Math.abs(appearance!.x - (wide!.x + wide!.width) - 8)).toBeLessThan(
       1,
     );
-    await footer.screenshot({
-      path: `../../output/updater-footer-current-${project ? "project" : "welcome"}.png`,
-    });
+    await saveEvidence(
+      footer,
+      `../../output/updater-footer-current-${project ? "project" : "welcome"}.png`,
+    );
   });
 }
 
@@ -249,9 +249,10 @@ for (const project of [false, true]) {
         samples[i - 1].update - 1,
       );
     }
-    await footer.screenshot({
-      path: `../../output/updater-motion-${project ? "project" : "welcome"}.png`,
-    });
+    await saveEvidence(
+      footer,
+      `../../output/updater-motion-${project ? "project" : "welcome"}.png`,
+    );
   });
 }
 
@@ -349,9 +350,7 @@ test("known updates stay expanded when moving between a project and Welcome", as
     ),
   ).toBe(true);
   await expect(page.locator(".cm-content").first()).toBeVisible();
-  await page.screenshot({
-    path: "../../output/updater-known-after-navigation.png",
-  });
+  await saveEvidence(page, "../../output/updater-known-after-navigation.png");
 });
 
 test("full-app demo switches update states live in the workspace, welcome screen, and About", async ({
@@ -510,7 +509,7 @@ for (const width of [720, 900, 1280]) {
     ]);
     const centers = rowItems.map((bounds) => bounds!.y + bounds!.height / 2);
     expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: `../../output/updater-about-${width}.png` });
+    await saveEvidence(page, `../../output/updater-about-${width}.png`);
     await page
       .getByRole("button", {
         name: "Update available: Catalex 0.1.1-beta",
@@ -768,7 +767,7 @@ test("update menu opens the release and About undoes a skip across windows and r
     "Skip this version",
     "View release",
   ]);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/automatic-menu.png",
     animations: "disabled",
   });
@@ -791,7 +790,7 @@ test("update menu opens the release and About undoes a skip across windows and r
   const aboutUpdate = about.getByRole("button", { name: /Update available:/ });
   await expect(about.getByRole("status")).toHaveText("Skipped 0.1.1-beta");
   await expect(aboutUpdate).toHaveCount(0);
-  await about.screenshot({
+  await saveEvidence(about, {
     path: "../../output/automatic-about-skipped.png",
     animations: "disabled",
   });

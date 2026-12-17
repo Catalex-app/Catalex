@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const shots = "../../output/playwright/review-files";
 
@@ -61,12 +62,12 @@ test("a new review adds and orders its files on the workspace page", async ({
   ).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
   await expect(start).toBeDisabled();
-  await page.screenshot({ path: `${shots}/first-open.png` });
+  await saveEvidence(page, `${shots}/first-open.png`);
 
   // Files join at the end in the order they are added; nothing else moves.
   await add(page, "supplement.pdf");
   await add(page, "paper.pdf");
-  await page.screenshot({ path: `${shots}/adding.png` });
+  await saveEvidence(page, `${shots}/adding.png`);
 
   // The hovered chevron must leave the keyboard outline visible behind it.
   await page.getByRole("button", { name: "Remove paper.pdf" }).focus();
@@ -168,7 +169,7 @@ test("a new review adds and orders its files on the workspace page", async ({
   await page.getByRole("button", { name: "Remove supplement.pdf" }).click();
   expect(await reviewFiles(page)).toEqual(["paper.pdf", "proofs.pdf"]);
   await expect(picker).toBeVisible();
-  await page.screenshot({ path: `${shots}/chosen.png` });
+  await saveEvidence(page, `${shots}/chosen.png`);
   await start.click();
   await expect(heading).toBeHidden();
   await expect(sidebar).toBeVisible();
@@ -187,7 +188,7 @@ test("a new review adds and orders its files on the workspace page", async ({
     "Configure files",
   ]);
   await expect(page.getByRole("listbox")).toHaveCSS("opacity", "1");
-  await page.screenshot({ path: `${shots}/guided-list.png` });
+  await saveEvidence(page, `${shots}/guided-list.png`);
   await options.filter({ hasText: "proofs.pdf" }).click();
   await expect(switcher).toContainText("proofs.pdf");
 
@@ -338,7 +339,7 @@ test("a long file name is cut short instead of widening the popup", async ({
   const picker = dialog.getByRole("combobox", { name: "Add file" });
   await picker.fill("ablations supp");
   await expect(page.getByRole("option")).toHaveCount(1);
-  await page.screenshot({ path: `${shots}/search.png` });
+  await saveEvidence(page, `${shots}/search.png`);
   await page.getByRole("option").click();
   await expect(picker).toHaveValue("");
   const row = dialog.locator(`[data-review-file="${name}"]`);
@@ -350,7 +351,7 @@ test("a long file name is cut short instead of widening the popup", async ({
   // Let the file list close before the picture.
   await expect(page.getByRole("option")).toHaveCount(0);
   await page.waitForTimeout(300);
-  await page.screenshot({ path: `${shots}/long-name.png` });
+  await saveEvidence(page, `${shots}/long-name.png`);
 });
 
 test("the Guided file list has a width limit and keeps Configure files in view", async ({
@@ -374,5 +375,5 @@ test("the Guided file list has a width limit and keeps Configure files in view",
   await expect(configure).toBeInViewport();
   const row = (await configure.boundingBox())!;
   expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height);
-  await page.screenshot({ path: `${shots}/guided-list-long.png` });
+  await saveEvidence(page, `${shots}/guided-list-long.png`);
 });

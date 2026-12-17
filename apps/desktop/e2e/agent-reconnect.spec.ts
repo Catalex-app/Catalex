@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const provider of ["claude", "codex"] as const) {
   test(`Reconnect leaves interrupted ${provider} work paused until explicit Continue`, async ({
@@ -45,9 +46,10 @@ for (const provider of ["claude", "codex"] as const) {
     });
     expect(state.workspace.status).toBe("active");
     expect(state.count).toBe(2);
-    await page.screenshot({
-      path: test.info().outputPath(`${provider}-reconnected-paused.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`${provider}-reconnected-paused.png`),
+    );
     await resume.click();
     await expect
       .poll(() =>

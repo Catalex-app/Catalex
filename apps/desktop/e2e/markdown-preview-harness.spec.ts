@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("previews approximate theme palettes and uses neutral swatches for unknown colors", async ({
   page,
@@ -60,7 +61,7 @@ test("previews approximate theme palettes and uses neutral swatches for unknown 
     ]);
   };
   await expectGithubPalettes();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-github-swatches-light.png",
     animations: "disabled",
   });
@@ -88,7 +89,7 @@ test("previews approximate theme palettes and uses neutral swatches for unknown 
   );
   // The installed theme is read lazily; project themes also respond to unsaved edits.
   await expect(palette("Academic")).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-theme-swatches-all.png",
     animations: "disabled",
   });
@@ -98,7 +99,7 @@ test("previews approximate theme palettes and uses neutral swatches for unknown 
   ).toBeHidden();
   await page.getByRole("button", { name: "Markdown preview settings" }).click();
   await expectGithubPalettes();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-github-swatches-dark.png",
     animations: "disabled",
   });
@@ -114,7 +115,7 @@ test("previews approximate theme palettes and uses neutral swatches for unknown 
     "rgb(36, 37, 39)",
     "rgb(245, 245, 245)",
   ]);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-theme-dots-dark.png",
     animations: "disabled",
   });
@@ -141,7 +142,7 @@ test("previews approximate theme palettes and uses neutral swatches for unknown 
     "background-color",
     "rgb(34, 211, 238)",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-theme-swatches-recent.png",
     animations: "disabled",
   });
@@ -200,7 +201,7 @@ test("keeps preview settings open after choices and dismisses outside, including
     "true",
   );
   await expect(choice("KaTeX (fast)")).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-settings-stays-open.png",
     animations: "disabled",
   });
@@ -258,9 +259,10 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       } else {
         expect(motion).toBe(1);
         const middle = await surface.boundingBox();
-        await page.screenshot({
-          path: `../../output/playwright/markdown-menu-${forward ? "forward" : "back"}-midpoint.png`,
-        });
+        await saveEvidence(
+          page,
+          `../../output/playwright/markdown-menu-${forward ? "forward" : "back"}-midpoint.png`,
+        );
         await surface.evaluate((el) => {
           for (const animation of el.getAnimations()) animation.finish();
         });
@@ -340,7 +342,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect
       .poll(() => surface.evaluate((el) => el.getBoundingClientRect().width))
       .toBe(320);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/playwright/markdown-menu-long-theme-${reducedMotion}.png`,
       animations: "disabled",
     });
@@ -403,7 +405,7 @@ test("shows five recent Typora themes and opens the full list at the current the
       .map((name) => name.trim())
       .filter((name) => name.startsWith("themes/theme-"));
   expect(await recentNames()).toEqual([26, 27, 28, 29, 30].map(themeName));
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-typora-recents.png",
     animations: "disabled",
   });
@@ -416,7 +418,7 @@ test("shows five recent Typora themes and opens the full list at the current the
   await expect(recentChoice).toHaveAttribute("aria-checked", "true");
   expect(await recentNames()).toEqual([26, 27, 28, 29, 30].map(themeName));
   expect((await recentChoice.boundingBox())!.y).toBe(beforeSelection!.y);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-recents-stable.png",
     animations: "disabled",
   });
@@ -444,7 +446,7 @@ test("shows five recent Typora themes and opens the full list at the current the
   expect(selectedBounds!.y + selectedBounds!.height).toBeLessThanOrEqual(
     bounds!.y + bounds!.height,
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-typora-current.png",
     animations: "disabled",
   });
@@ -463,7 +465,7 @@ test("shows five recent Typora themes and opens the full list at the current the
   await expect
     .poll(() => list.evaluate((element) => element.scrollTop))
     .toBe(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-typora-top.png",
     animations: "disabled",
   });
@@ -489,7 +491,7 @@ test("shows five recent Typora themes and opens the full list at the current the
   await expect(
     page.getByRole("menuitemradio", { name: themeName(31), exact: true }),
   ).toHaveAttribute("aria-checked", "true");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-recents-replacement.png",
     animations: "disabled",
   });
@@ -548,7 +550,7 @@ test("keeps wide MathJax displays scrollable inside the preview and recovers fro
   expect(
     await display.evaluate((element) => element.scrollLeft),
   ).toBeGreaterThan(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-mathjax-wide.png",
     animations: "disabled",
   });
@@ -580,7 +582,7 @@ test("selects and persists the math engine independently of themes, with a secon
   await expect(
     page.getByRole("menuitemradio", { name: "themes/academic.css" }),
   ).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-settings-collapsed.png",
     animations: "disabled",
   });
@@ -636,7 +638,7 @@ test("selects and persists the math engine independently of themes, with a secon
     "data-color-scheme",
     "dark",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-settings-expanded-mathjax.png",
     animations: "disabled",
   });
@@ -663,7 +665,7 @@ test("selects and persists the math engine independently of themes, with a secon
   await expect(
     page.getByRole("menuitemradio", { name: "KaTeX (fast)", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/markdown-math-engine-per-file.png",
     animations: "disabled",
   });
@@ -755,9 +757,7 @@ test("highlights fenced code across preview themes while preserving text and pla
       body.ownerDocument.scrollingElement!.scrollTop = 0;
     });
   await scrollToTop();
-  await page.screenshot({
-    path: "../../output/playwright/markdown-code-light.png",
-  });
+  await saveEvidence(page, "../../output/playwright/markdown-code-light.png");
   const theme = page.getByRole("button", { name: "Markdown preview settings" });
   await theme.click();
   await page.getByRole("menuitemradio", { name: "GitHub Dark" }).click();
@@ -771,9 +771,7 @@ test("highlights fenced code across preview themes while preserving text and pla
     "rgb(165, 214, 255)",
   );
   await scrollToTop();
-  await page.screenshot({
-    path: "../../output/playwright/markdown-code-dark.png",
-  });
+  await saveEvidence(page, "../../output/playwright/markdown-code-dark.png");
   await theme.click();
   await page
     .getByRole("menuitem", { name: "All Typora themes", exact: true })
@@ -788,9 +786,7 @@ test("highlights fenced code across preview themes while preserving text and pla
   await expect(preview.locator("h1")).toHaveCSS("color", "rgb(126, 58, 47)");
   await expect(keyword).not.toHaveCSS("color", "rgb(255, 123, 114)");
   await scrollToTop();
-  await page.screenshot({
-    path: "../../output/playwright/markdown-code-custom.png",
-  });
+  await saveEvidence(page, "../../output/playwright/markdown-code-custom.png");
   // A project theme can supply its own token colors, including on a dark surface.
   await page.evaluate(async () => {
     const { useDocumentStore } = await import(
@@ -809,9 +805,10 @@ test("highlights fenced code across preview themes while preserving text and pla
     "rgb(32, 32, 32)",
   );
   await scrollToTop();
-  await page.screenshot({
-    path: "../../output/playwright/markdown-code-custom-dark.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/markdown-code-custom-dark.png",
+  );
   // Live edits update both tokenization and text without changing the source.
   await page
     .locator(".cm-content")
@@ -1018,7 +1015,7 @@ test("renders the Markdown outline and syncs through the real workspace layout",
     .poll(() => editorScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(100);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-outline.png",
     fullPage: true,
   });
@@ -1110,7 +1107,7 @@ test("formats Markdown from the editor header and reports live text counts", asy
   await expect(blankLine).toHaveText("", { useInnerText: false });
   await expect(cursorPosition).toHaveText(String(cursorBeforeList));
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-editor-toolbar.png",
     fullPage: true,
   });
@@ -1189,7 +1186,7 @@ test("renders Markdown live and applies project Typora themes", async ({
       color: "rgb(230, 237, 243)",
       colorScheme: "dark",
     });
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-github-dark-header.png",
     fullPage: true,
   });
@@ -1277,7 +1274,7 @@ test("renders Markdown live and applies project Typora themes", async ({
   const themeMenuGap =
     themeMenuBox!.y - (themeSelectBox!.y + themeSelectBox!.height);
   expect(themeMenuGap).toBeGreaterThanOrEqual(4);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-theme-menu.png",
     fullPage: true,
   });
@@ -1496,7 +1493,7 @@ test("renders Markdown live and applies project Typora themes", async ({
     .toBeGreaterThan(200);
   await page.waitForTimeout(500);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-locked-editor-to-preview.png",
     fullPage: true,
   });
@@ -1604,7 +1601,7 @@ test("renders Markdown live and applies project Typora themes", async ({
     .poll(() => editorScroller.evaluate((element) => element.scrollTop))
     .toBeLessThan(100);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-locked-sync.png",
     fullPage: true,
   });
@@ -1628,7 +1625,7 @@ test("renders Markdown live and applies project Typora themes", async ({
     )
     .toBe(0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-github.png",
     fullPage: true,
   });
@@ -1704,7 +1701,7 @@ test("renders Markdown live and applies project Typora themes", async ({
     .poll(() => editorScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(100);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-sync.png",
     fullPage: true,
   });
@@ -1903,7 +1900,7 @@ test("renders Markdown live and applies project Typora themes", async ({
   await page.emulateMedia({ media: "screen" });
   await expect(exportPdfButton).toBeEnabled();
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/markdown-preview-harness.png",
     fullPage: true,
   });
@@ -1961,7 +1958,7 @@ test("outline follows editor scrolling without moving the cursor", async ({
   await expect(outline.locator('[aria-current="location"]')).toHaveText(
     "Section three",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/outline-scroll-highlight.png",
     fullPage: true,
   });
@@ -2006,9 +2003,10 @@ test("follows heading, HTML anchor and line links while rendering HTML snippets"
   );
   await preview.getByText("More information").click();
   await expect(preview.getByText("Hidden details")).toBeVisible();
-  await page.screenshot({
-    path: "../../output/playwright/markdown-html-snippets.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/markdown-html-snippets.png",
+  );
   await preview.getByRole("link", { name: "Heading", exact: true }).click();
   await expect(page.getByTestId("markdown-editor-cursor-position")).toHaveText(
     String(source.indexOf("## Deep")),
@@ -2044,9 +2042,7 @@ test("follows heading, HTML anchor and line links while rendering HTML snippets"
   await expect(page.getByTestId("markdown-editor-cursor-position")).toHaveText(
     "0",
   );
-  await page.screenshot({
-    path: "../../output/playwright/markdown-linked-note.png",
-  });
+  await saveEvidence(page, "../../output/playwright/markdown-linked-note.png");
 });
 
 test("previews the sidebar file insertion caret without editing, and clears it on drop or cancel", async ({
@@ -2106,9 +2102,10 @@ test("previews the sidebar file insertion caret without editing, and clears it o
   expect(bounds!.y).toBeLessThan(target.y);
   expect(bounds!.y + bounds!.height).toBeGreaterThan(target.y);
   expect(await readDocument()).toEqual(before);
-  await page.screenshot({
-    path: "../../output/playwright/markdown-file-drop-caret.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/markdown-file-drop-caret.png",
+  );
   await page.mouse.move(10, 10, { steps: 5 });
   await expect(caret).toHaveCount(0);
   await page.mouse.move(target.x, target.y, { steps: 5 });
@@ -2169,9 +2166,10 @@ test("previews the sidebar file insertion caret without editing, and clears it o
       );
     })
     .toBe(true);
-  await page.screenshot({
-    path: "../../output/playwright/markdown-file-drop-caret-scrolled.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/markdown-file-drop-caret-scrolled.png",
+  );
   await page.mouse.up();
   await expect(caret).toHaveCount(0);
   expect(
@@ -2211,9 +2209,10 @@ for (const previewOnly of [false, true]) {
     const back = page.getByRole("button", { name: "Jump back", exact: true });
     await expect(back).toBeVisible();
     await expect.poll(scrollTop).toBeGreaterThan(origin + 200);
-    await page.screenshot({
-      path: `../../output/playwright/markdown-jump-back-${previewOnly}.png`,
-    });
+    await saveEvidence(
+      page,
+      `../../output/playwright/markdown-jump-back-${previewOnly}.png`,
+    );
     await back.click();
     await expect(back).toHaveCount(0);
     await expect
@@ -2350,8 +2349,9 @@ for (const direction of ["down", "up"] as const) {
     await expect(back).toHaveCount(0);
     if (direction === "down") await expect.poll(top).toBeLessThan(origin);
     else await expect.poll(top).toBeGreaterThan(origin);
-    await page.screenshot({
-      path: `../../output/playwright/markdown-return-passed-${direction}.png`,
-    });
+    await saveEvidence(
+      page,
+      `../../output/playwright/markdown-return-passed-${direction}.png`,
+    );
   });
 }

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function seed(page: Page, phase: string) {
   await page.evaluate(async (phase) => {
@@ -94,9 +95,7 @@ test("collapsed current-round status matches expanded tool headers", async ({
   await expect(status).toHaveText("Working...");
   await expect(timer).toHaveText(/^\d+s$/);
   await expect(timer).not.toHaveText("0s");
-  await page.screenshot({
-    path: testInfo.outputPath("collapsed-working-timer.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("collapsed-working-timer.png"));
   await seed(page, "thinking");
   await expect(status).toHaveText("Working...");
   await expect(timer).toHaveText(/^\d+s$/);
@@ -106,7 +105,7 @@ test("collapsed current-round status matches expanded tool headers", async ({
   );
   await expect(timer).toBeVisible();
   await expect(timer).not.toHaveText("0s");
-  await page.screenshot({ path: testInfo.outputPath("collapsed-tool.png") });
+  await saveEvidence(page, testInfo.outputPath("collapsed-tool.png"));
   await toggle.click();
   await expect(
     page
@@ -114,7 +113,7 @@ test("collapsed current-round status matches expanded tool headers", async ({
       .filter({ has: page.locator("code") })
       .last(),
   ).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("expanded-tool.png") });
+  await saveEvidence(page, testInfo.outputPath("expanded-tool.png"));
   await page.getByRole("button", { name: "Mini", exact: true }).click();
   await seed(page, "result");
   await expect(status).toHaveText(
@@ -124,7 +123,7 @@ test("collapsed current-round status matches expanded tool headers", async ({
   await page.setViewportSize({ width: 480, height: 760 });
   await expect(status).toBeVisible();
   await expect(timer).toBeInViewport();
-  await page.screenshot({ path: testInfo.outputPath("collapsed-narrow.png") });
+  await saveEvidence(page, testInfo.outputPath("collapsed-narrow.png"));
 });
 
 test("archives a paused refinement through the visible archive action", async ({
@@ -217,9 +216,10 @@ test("archives a paused refinement through the visible archive action", async ({
       .locator("..")
       .getByRole("button", { name: "Archive chat", exact: true }),
   ).toHaveCount(0);
-  await page.screenshot({
-    path: testInfo.outputPath("paused-acceptance-no-archive.png"),
-  });
+  await saveEvidence(
+    page,
+    testInfo.outputPath("paused-acceptance-no-archive.png"),
+  );
   await setReviewPhase("revising");
   await tab.hover();
   await tab.click({ button: "right" });
@@ -252,9 +252,10 @@ test("archives a paused refinement through the visible archive action", async ({
   expect(cleanup.commands.indexOf("discard_agent_workspace")).toBeLessThan(
     cleanup.commands.indexOf("set_shared_session_archived"),
   );
-  await page.screenshot({
-    path: testInfo.outputPath("paused-refinement-archived.png"),
-  });
+  await saveEvidence(
+    page,
+    testInfo.outputPath("paused-refinement-archived.png"),
+  );
 });
 
 test("interrupted refinement explains waiting reviews and links back to the holder @core", async ({
@@ -338,14 +339,10 @@ test("interrupted refinement explains waiting reviews and links back to the hold
     }));
   });
   await expect(hold).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("review-hold-expanded.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("review-hold-expanded.png"));
   await page.getByRole("button", { name: "Mini", exact: true }).click();
   await expect(hold).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("review-hold-collapsed.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("review-hold-collapsed.png"));
   await page.evaluate(() =>
     (window as any).__reviewStatusDemo.chat
       .getState()
@@ -355,9 +352,7 @@ test("interrupted refinement explains waiting reviews and links back to the hold
     "[data-chat-drawer-panel] [data-agent-draft-notice]:visible",
   );
   await expect(notice).toHaveText("Waiting for review of Shorten paper");
-  await page.screenshot({
-    path: testInfo.outputPath("review-waiting-link.png"),
-  });
+  await saveEvidence(page, testInfo.outputPath("review-waiting-link.png"));
   await notice
     .getByRole("button", { name: "Shorten paper", exact: true })
     .click();

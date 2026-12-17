@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 // These tests cover returning-user creation flows, not first-run onboarding.
 test.beforeEach(async ({ page }) => {
@@ -386,7 +387,7 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
     "A project keeps its role. Add the same folder again to use the other one.",
   );
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/new-project-role-tooltip.png",
     fullPage: true,
   });
@@ -434,7 +435,7 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   );
   expect(dialogBounds!.y).toBeGreaterThanOrEqual(0);
   expect(dialogBounds!.y + dialogBounds!.height).toBeLessThanOrEqual(780);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/welcome-new-project-dialog.png",
     fullPage: true,
   });
@@ -473,7 +474,7 @@ test("opens the new-project popup below the welcome cat", async ({ page }) => {
   ]);
   expect(controlRadii[0]).toBe(controlRadii[1]);
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/new-project-blank.png",
     fullPage: true,
   });
@@ -632,7 +633,7 @@ test("clones an Overleaf Git project from the popup", async ({ page }) => {
   await expect(localPath).toHaveValue("/tmp/overleaf-projects");
   await localPath.fill("/tmp/typed-overleaf");
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/new-project-overleaf.png",
     fullPage: true,
   });
@@ -697,7 +698,7 @@ test("clones any Git repository without asking for a token", async ({
     dialog.getByText(/The project will be created at/),
   ).toContainText("/Users/test/Documents/Catalex/thesis");
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/new-project-git.png",
     fullPage: true,
   });
@@ -764,7 +765,7 @@ for (const role of ["Author", "Reviewer"] as const) {
     await expect(
       dialog.getByText(/The project will be created at/),
     ).toHaveCount(0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `test-results/new-project-open-folder-${role.toLowerCase()}.png`,
       fullPage: true,
     });
@@ -844,7 +845,7 @@ test("marks the role a folder is already listed under", async ({ page }) => {
     "listed",
   );
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/new-project-role-added.png",
     fullPage: true,
   });
@@ -1031,7 +1032,7 @@ test("configures a project: name, role, folder and stored data", async ({
   ]);
   await name.fill("Rebuttal Draft");
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/project-configure-dialog.png",
     fullPage: true,
   });
@@ -1100,7 +1101,7 @@ test("configures a project: name, role, folder and stored data", async ({
     args: { to: "/tmp/papers/unrelated", force: false },
   });
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/project-configure-mismatch.png",
     fullPage: true,
   });
@@ -1110,7 +1111,7 @@ test("configures a project: name, role, folder and stored data", async ({
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Save" })).toBeVisible();
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/project-configure-folder.png",
     fullPage: true,
   });
@@ -1177,7 +1178,7 @@ test("configures a project: name, role, folder and stored data", async ({
   await name.press("Enter");
   await expect(dialog).toBeHidden();
   expect((await recentProjects(page))[0].name).toBe("iclr-2027-renamed");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/projects-configure-action.png",
     fullPage: true,
   });
@@ -1242,7 +1243,7 @@ test("marks a project whose folder is gone and locates it from Configure Project
     .evaluate((text) => getComputedStyle(text).color);
   expect(await configureColor(gone)).toBe(await configureColor(present));
   expect(await configureColor(gone)).not.toBe(notFoundColor);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/projects-folder-not-found.png",
     fullPage: true,
   });
@@ -1262,7 +1263,7 @@ test("marks a project whose folder is gone and locates it from Configure Project
   await dialog.getByLabel("Name", { exact: true }).press("Enter");
   await expect(dialog).toBeVisible();
   await page.waitForTimeout(250);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/project-configure-missing.png",
     fullPage: true,
   });
@@ -1364,7 +1365,7 @@ test("a folder dropped on Welcome opens the popup with that folder", async ({
   await expect(
     dialog.getByRole("button", { name: "Open Project" }),
   ).toBeEnabled();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/new-project-dropped-folder.png",
     fullPage: true,
   });

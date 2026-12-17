@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const [mode, layout, label] of [
   ["artisan", "drawer", "Artisan"],
@@ -72,9 +73,7 @@ for (const [mode, layout, label] of [
         page.locator('[data-chat-drawer-panel="true"]:visible'),
       ).toHaveCount(1);
     }
-    await page.screenshot({
-      path: `test-results/project-mode-${mode}-${layout}.png`,
-    });
+    await saveEvidence(page, `test-results/project-mode-${mode}-${layout}.png`);
   });
 }
 
@@ -86,5 +85,5 @@ test("Settings has no default app mode control @core", async ({ page }) => {
   await expect(page.getByText("Default App Mode", { exact: true })).toHaveCount(
     0,
   );
-  await page.screenshot({ path: "test-results/project-mode-settings.png" });
+  await saveEvidence(page, "test-results/project-mode-settings.png");
 });

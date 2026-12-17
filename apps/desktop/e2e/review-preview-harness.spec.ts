@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { saveEvidence } from "./evidence";
 
 for (const kind of ["markdown", "pdf"] as const) {
   for (const mode of ["workspace", "drawer"] as const) {
@@ -72,9 +73,7 @@ for (const kind of ["markdown", "pdf"] as const) {
       if (kind === "pdf")
         await expect(preview.locator("canvas").first()).toBeVisible();
       else await expect(preview.getByTestId("markdown-preview")).toBeVisible();
-      await page.screenshot({
-        path: test.info().outputPath("preview-review.png"),
-      });
+      await saveEvidence(page, test.info().outputPath("preview-review.png"));
       // Move the same toolbar back when the editor becomes visible.
       await tabs
         .getByRole("tab", {
@@ -209,7 +208,7 @@ test("Reviewer opens Markdown, LaTeX and CSV as editable source in Artisan", asy
         page.locator("[data-workspace-layout-animating]"),
       ).toHaveAttribute("data-workspace-layout-animating", "false");
       await page.mouse.move(5, 5);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: fileURLToPath(
           new URL(
             `../../../output/worker-reports/499/freeform-${file}.png`,

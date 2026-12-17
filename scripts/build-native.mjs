@@ -237,13 +237,7 @@ function bundleMacLibraries(sourceExecutable, packagedExecutable) {
   console.log(`Bundled ${copies.size} native macOS libraries`);
 }
 
-try {
-  configureDependencies();
-  // Use the same native library environment for unit/integration tests and the
-  // release build. In particular, Homebrew headers and pkg-config must agree.
-  if (runTests) {
-    run("cargo", ["test", "--manifest-path", manifest, "--locked"]);
-  }
+function buildRelease() {
   const metadata = JSON.parse(
     run(
       "cargo",
@@ -273,6 +267,12 @@ try {
   if (process.platform !== "win32") chmodSync(packaged, 0o755);
   if (process.platform === "darwin") bundleMacLibraries(source, packaged);
   console.log(`Native helper ready: ${packaged}`);
+}
+
+try {
+  configureDependencies();
+  if (runTests) run("cargo", ["test", "--manifest-path", manifest, "--locked"]);
+  else buildRelease();
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

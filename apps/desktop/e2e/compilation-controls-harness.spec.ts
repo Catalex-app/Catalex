@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openPreview(page: Page, empty = false) {
   await page.goto(`/?debug=pdf-preview${empty ? "&empty" : ""}`);
@@ -170,7 +171,7 @@ test("project toggles are independent and settings defaults apply only to newly 
     .getByRole("button", { name: "Rendering", exact: true })
     .click();
   await expect(defaultToggle).toHaveAttribute("aria-checked", "true");
-  await settings.screenshot({
+  await saveEvidence(settings, {
     path: test.info().outputPath("rendering-defaults.png"),
     animations: "disabled",
   });
@@ -275,7 +276,7 @@ for (const width of [400, 520, 1100]) {
     await expect(
       page.getByRole("menuitemradio", { name: "Tectonic", exact: true }),
     ).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`compilation-${width}.png`),
       animations: "disabled",
     });
@@ -353,12 +354,12 @@ test("Recompile becomes icon-only only when the preview pane runs out of room", 
   await expect(button.locator("svg.animate-spin")).toBeVisible();
   await expect.poll(buttonWidth).toBe(28);
   await expectFits();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("icon-only-compiling.png"),
     animations: "disabled",
   });
   await idle(page);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("icon-only-idle.png"),
     animations: "disabled",
   });
@@ -419,7 +420,7 @@ test("the default Auto engine becomes a concrete document choice that survives o
   await expect(
     second.getByRole("menuitemradio", { name: "pdfLaTeX", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("concrete-engine.png"),
     animations: "disabled",
   });
@@ -460,7 +461,7 @@ test("compilation settings stay open for pointer and keyboard edits and dismiss 
   await page.keyboard.press("Enter");
   await expect(engine).toHaveAttribute("aria-checked", "true");
   await expect(menu).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("settings-stay-open.png"),
     animations: "disabled",
   });
@@ -517,7 +518,7 @@ test("Stop clears queued and scheduled recompiles, preserves the PDF, and resume
     "opacity",
     "1",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compiling-normal.png"),
     animations: "disabled",
   });
@@ -531,7 +532,7 @@ test("Stop clears queued and scheduled recompiles, preserves the PDF, and resume
     "0",
   );
   expect((await group.boundingBox())!.width).toBe(width!.width);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compiling-hover-stop.png"),
     animations: "disabled",
   });
@@ -552,7 +553,7 @@ test("Stop clears queued and scheduled recompiles, preserves the PDF, and resume
   await expect(stopping).toBeDisabled();
   await expect(stopping).toContainText(/Stopping/);
   expect((await group.boundingBox())!.width).toBe(width!.width);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compilation-stopping.png"),
     animations: "disabled",
   });
@@ -595,7 +596,7 @@ test("Stop supports keyboard activation and the compilation menu", async ({
     "opacity",
     "1",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compilation-keyboard-stop.png"),
     animations: "disabled",
   });
@@ -605,7 +606,7 @@ test("Stop supports keyboard activation and the compilation menu", async ({
   await expect(stop).toBeEnabled();
   const autoCompile = await openOptions(page);
   await expect(autoCompile.locator("+ *")).toHaveText("Stop compilation");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compilation-stop-menu.png"),
     animations: "disabled",
   });
@@ -701,7 +702,7 @@ for (const theme of ["modern", "classic"]) {
           ),
         )
         .toBe(true);
-      await page.screenshot({
+      await saveEvidence(page, {
         path: test
           .info()
           .outputPath(`compact-stop-${theme}-${dark ? "dark" : "light"}.png`),
@@ -743,7 +744,7 @@ test("Recompile waits for pointer re-entry to reveal Stop and starts fading back
     "opacity",
     "1",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compiling-after-click.png"),
     animations: "disabled",
   });
@@ -757,14 +758,14 @@ test("Recompile waits for pointer re-entry to reveal Stop and starts fading back
   await expect(stop).toHaveAttribute("data-stop-visible", "false");
   await page.clock.runFor(50);
   await expect(stop).toHaveAttribute("data-stop-visible", "true");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("stop-after-reenter.png"),
     animations: "disabled",
   });
   await page.mouse.move(500, 500);
   // No timer advancement: leaving starts the existing crossfade immediately.
   await expect(stop).toHaveAttribute("data-stop-visible", "false");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("compiling-immediate-exit.png"),
     animations: "disabled",
   });

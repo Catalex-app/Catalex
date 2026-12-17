@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("automatic history management shows usage, limits, and clearing", async ({
   page,
@@ -22,7 +23,7 @@ test("automatic history management shows usage, limits, and clearing", async ({
   );
   await page.waitForTimeout(300);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/automatic-history-management.png",
     fullPage: true,
   });
@@ -48,7 +49,7 @@ test("automatic history management shows usage, limits, and clearing", async ({
     .getByRole("button", { name: "Clear history", exact: true })
     .click();
   await page.waitForTimeout(200);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/automatic-history-clear-confirmation.png",
     fullPage: true,
   });
@@ -121,7 +122,5 @@ test("restoring history does not hide intermediate versions @core", async ({
   await expect(page.getByText("Before restore", { exact: true })).toBeVisible();
   await expect(page.getByText("Later work", { exact: true })).toBeVisible();
   await expect(page.getByText("Initial", { exact: true })).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("restored-history.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("restored-history.png"));
 });

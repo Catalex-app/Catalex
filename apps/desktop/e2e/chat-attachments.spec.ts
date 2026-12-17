@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 test("files and pathless screenshots attach while viewing a draft @core", async ({
   page,
 }) => {
@@ -91,7 +92,7 @@ test("files and pathless screenshots attach while viewing a draft @core", async 
   await expect(
     page.getByTestId("chat-image-preview-dialog-image"),
   ).toBeVisible();
-  await page.screenshot({ path: "/tmp/attachment-preview.png" });
+  await saveEvidence(page, "/tmp/attachment-preview.png");
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("chat-image-preview-dialog-image")).toHaveCount(
     0,
@@ -110,5 +111,5 @@ test("files and pathless screenshots attach while viewing a draft @core", async 
     "/managed/project/sessions/media/shot.png",
   ]);
   await page.waitForTimeout(300);
-  await page.screenshot({ path: "/tmp/chat-attachments.png" });
+  await saveEvidence(page, "/tmp/chat-attachments.png");
 });

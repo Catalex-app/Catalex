@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("joined zoom input and fit buttons work in wide and narrow panels", async ({
   page,
@@ -29,13 +30,10 @@ test("joined zoom input and fit buttons work in wide and narrow panels", async (
           .trim(),
       ),
     );
-    await page
-      .getByRole("group", { name: "PDF zoom", exact: true })
-      .screenshot({
-        path: test
-          .info()
-          .outputPath(`zoom-focus-${dark ? "dark" : "light"}.png`),
-      });
+    await saveEvidence(
+      page.getByRole("group", { name: "PDF zoom", exact: true }),
+      test.info().outputPath(`zoom-focus-${dark ? "dark" : "light"}.png`),
+    );
   }
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
   await input.press("Enter");
@@ -79,9 +77,7 @@ test("joined zoom input and fit buttons work in wide and narrow panels", async (
   await expect(height).toHaveAttribute("aria-pressed", "true");
   await width.click();
   await expect(width).toHaveAttribute("aria-pressed", "true");
-  await page.screenshot({
-    path: test.info().outputPath("zoom-controls-wide.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("zoom-controls-wide.png"));
   await page.setViewportSize({ width: 1000, height: 800 });
   for (const control of [
     page.getByRole("button", { name: "Export PDF", exact: true }),
@@ -101,9 +97,7 @@ test("joined zoom input and fit buttons work in wide and narrow panels", async (
   }
   await height.click();
   await expect(height).toHaveAttribute("aria-pressed", "true");
-  await page.screenshot({
-    path: test.info().outputPath("zoom-controls-narrow.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("zoom-controls-narrow.png"));
 });
 
 test("page gaps and shadows scale with zoom and stay consistent when a pinch settles", async ({
@@ -157,9 +151,10 @@ test("page gaps and shadows scale with zoom and stay consistent when a pinch set
       viewport.getBoundingClientRect().top -
       viewport.clientHeight / 2;
   });
-  await page.screenshot({
-    path: test.info().outputPath("page-shadow-100-percent.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("page-shadow-100-percent.png"),
+  );
   await content.evaluate(async (element) => {
     const viewport = element.parentElement!;
     const frame = viewport.getBoundingClientRect();
@@ -187,9 +182,7 @@ test("page gaps and shadows scale with zoom and stay consistent when a pinch set
   const settledShadow = await pageShadow();
   for (const [index, length] of previewShadow.entries())
     expect(settledShadow[index]).toBeCloseTo(length, 1);
-  await page.screenshot({
-    path: test.info().outputPath("scaled-page-gap.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("scaled-page-gap.png"));
 });
 
 test.describe("Retina high zoom", () => {
@@ -255,9 +248,10 @@ test.describe("Retina high zoom", () => {
         text.top - bounds.top - 30,
       );
     });
-    await scroller.screenshot({
-      path: testInfo.outputPath("retina-1200-percent.png"),
-    });
+    await saveEvidence(
+      scroller,
+      testInfo.outputPath("retina-1200-percent.png"),
+    );
     await page.getByRole("button", { name: "Fit width", exact: true }).click();
     await expect(input).not.toHaveValue("1200%");
     await expect(paper.locator(".mupdf-text-layer")).toBeVisible();

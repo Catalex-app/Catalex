@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const kind of ["session", "file", "folder"] as const) {
   for (const dark of [false, true]) {
@@ -51,7 +52,7 @@ for (const kind of ["session", "file", "folder"] as const) {
         await expect(page.getByTestId("active-title")).toHaveText(
           "Background review",
         );
-      await page.screenshot({
+      await saveEvidence(page, {
         path: test.info().outputPath("source-highlight.png"),
         animations: "disabled",
       });

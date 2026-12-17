@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1120, height: 780 });
@@ -95,17 +96,17 @@ test("shows and refreshes only enabled agents, including Pi", async ({
     );
     await expect(sidebar.getByText("LaTeXmk", { exact: true })).toBeVisible();
     if (enabled.length === 1 && enabled[0] === "pi")
-      await page.screenshot({
+      await saveEvidence(page, {
         path: "/tmp/catalex-welcome-pi-only.png",
         animations: "disabled",
       });
     if (enabled.length === 0)
-      await sidebar.screenshot({
+      await saveEvidence(sidebar, {
         path: "/tmp/catalex-welcome-agents-off.png",
         animations: "disabled",
       });
   }
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-welcome-all-agents.png",
     animations: "disabled",
   });

@@ -1,4 +1,5 @@
 import { expect, type Locator, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function expectLeftChangeBar(editor: Locator, gutterClass: string) {
   const bar = editor.locator(gutterClass);
@@ -44,7 +45,7 @@ test("agent execution keeps the source editor and source PDF visible", async ({
       "% Diff harness\n\\documentclass{article}\n\\begin{document}\n\\section{Draft}\nThis paragraph is the original text.\n\\end{document}\n",
     );
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-workspace-working.png",
     fullPage: true,
   });
@@ -72,7 +73,7 @@ test("completed Ask draft uses a compact chat link to open the existing review",
     0,
   );
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-workspace-chat-link.png",
     fullPage: true,
   });
@@ -106,7 +107,7 @@ test("recovered draft opens its chat and review state without an error banner", 
     page.locator('[data-proposed-changes-panel="true"]'),
   ).toContainText("Review draft");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-workspace-recovered-chat.png",
     fullPage: true,
   });
@@ -144,7 +145,7 @@ test("completed Ask draft enters review with the accepted editor and PDF case", 
       "% Diff harness\n\\documentclass{article}\n\\begin{document}\n\\section{Revised Draft}\nThis paragraph has a proposed change from the assistant.\n\\end{document}\n",
     );
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/agent-workspace-review.png",
     fullPage: true,
   });
@@ -176,7 +177,7 @@ test("AI review puts reject actions before accept actions", async ({
   expect(blockReject?.x).toBeLessThan(blockAccept?.x ?? 0);
   expect(rejectAll?.x).toBeLessThan(acceptAll?.x ?? 0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-proposed-reject-first.png",
     fullPage: true,
   });
@@ -215,7 +216,7 @@ test("pending AI review survives Home navigation and an app reload", async ({
   await expect(page.locator(".cm-chunkButtons").first()).toBeVisible();
   await expect(page.locator("#loading-screen")).toHaveCount(0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-restored-ai-review.png",
     fullPage: true,
   });
@@ -238,7 +239,7 @@ test("ignored files hide Git line markers while untracked files keep them", asyn
 
   await expect(page.getByTestId("editor-diff-harness-shell")).toBeVisible();
   await expect(page.locator(".cm-gitChangeGutter")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-ignored-file-no-gutter.png",
     fullPage: true,
   });
@@ -252,7 +253,7 @@ test("ignored files hide Git line markers while untracked files keep them", asyn
   await expect(editor.locator(".cm-gitLineAdd").first()).toBeVisible();
   await expect(editor.locator(".cm-changeGutter")).toHaveCount(0);
   await expectLeftChangeBar(editor, ".cm-gitChangeGutter");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-untracked-file-gutter.png",
     fullPage: true,
   });
@@ -376,7 +377,7 @@ test("Git conflicts use a Current versus Incoming merge review", async ({
   expect(blockCurrent?.x).toBeLessThan(blockIncoming?.x ?? 0);
   expect(allCurrent?.x).toBeLessThan(allIncoming?.x ?? 0);
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-git-conflict.png",
     fullPage: true,
   });
@@ -432,7 +433,7 @@ test("Cmd+Z reopens the last resolved conflict before finishing the merge", asyn
   );
   await expect(page.locator(".cm-content")).not.toContainText("<<<<<<<");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-git-conflict-undo.png",
     fullPage: true,
   });
@@ -510,7 +511,7 @@ test("Cmd+Z restores Git conflict choices one action at a time", async ({
   await expect(editor).toContainText("First choice from incoming");
   await expect(editor).toContainText("First choice from current");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-git-conflict-action-undo.png",
     fullPage: true,
   });
@@ -576,7 +577,7 @@ test("Keep Current recompiles the provisional Current source", async ({
   expect(latestCompiledSource).toContain("Second choice from incoming");
   expect(latestCompiledSource).not.toContain("<<<<<<<");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-git-conflict-pdf-current.png",
     fullPage: true,
   });
@@ -601,7 +602,7 @@ test("accepted agent edits remain undoable and redoable", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "Reject All", exact: true }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-proposed-actions.png",
     fullPage: true,
   });

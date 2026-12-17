@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));
@@ -59,5 +60,5 @@ test("Claude permissions show the action and explicit approval scopes @core", as
   await expect(
     question.getByPlaceholder("Or type your own answer"),
   ).toHaveCount(0);
-  await page.screenshot({ path: "/tmp/claude-permission-prompt.png" });
+  await saveEvidence(page, "/tmp/claude-permission-prompt.png");
 });

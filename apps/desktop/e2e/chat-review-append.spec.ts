@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));
@@ -74,6 +75,6 @@ for (const action of ["keepAll", "undoAll"] as const) {
     expect(result.commands).not.toContain("desktop:chat:messages");
     expect(result.commands).not.toContain("save_shared_session");
     expect(result.history.start).toBe(10000);
-    await page.screenshot({ path: `/tmp/chat-review-${action}.png` });
+    await saveEvidence(page, `/tmp/chat-review-${action}.png`);
   });
 }

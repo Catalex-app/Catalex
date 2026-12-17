@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("welcome screen exposes draggable header region", async ({ page }) => {
   const pageErrors: string[] = [];
@@ -21,7 +22,7 @@ test("welcome screen exposes draggable header region", async ({ page }) => {
   await expect(dragRegion).toBeVisible();
   await expect(dragRegion).toHaveAttribute("data-window-drag-region", "true");
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-welcome-header-drag-region.png",
     fullPage: true,
   });

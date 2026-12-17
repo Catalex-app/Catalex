@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("reviews A first, then asks B about its conflicting draft", async ({
   page,
@@ -23,7 +24,7 @@ test("reviews A first, then asks B about its conflicting draft", async ({
   await expect(page.locator("[data-agent-draft-notice]")).toHaveText(
     "Waiting for review of Agent A",
   );
-  await page.screenshot({ path: "/tmp/catalex-inline-pending.png" });
+  await saveEvidence(page, "/tmp/catalex-inline-pending.png");
   await page
     .locator("[data-agent-draft-notice]")
     .getByRole("button", { name: "Agent A", exact: true })
@@ -45,7 +46,7 @@ test("reviews A first, then asks B about its conflicting draft", async ({
   await expect(
     page.getByRole("region", { name: "Agent question" }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-concurrency-question.png",
     animations: "disabled",
   });
@@ -80,7 +81,7 @@ test("rejecting A allows B to review unchanged source", async ({ page }) => {
   await expect(page.getByTestId("source-content")).toHaveText(
     "Original introduction",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-concurrency-review.png",
     animations: "disabled",
   });
@@ -96,7 +97,7 @@ test("keeps A's review visible while focusing working agent B @core", async ({
   await expect(
     page.getByText("Agent A proposal", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({ path: "/tmp/catalex-persistent-review.png" });
+  await saveEvidence(page, "/tmp/catalex-persistent-review.png");
   await page.getByRole("button", { name: /Accept All/ }).click();
   await expect(page.getByTestId("source-content")).toHaveText("Accepted A");
 });
@@ -112,7 +113,7 @@ test("collapsed chat shares the review link without requesting drawer collapse",
   await expect(link).toBeVisible();
   await link.click();
   await expect(page.getByRole("button", { name: /Accept All/ })).toBeVisible();
-  await page.screenshot({ path: "/tmp/catalex-unified-review-link.png" });
+  await saveEvidence(page, "/tmp/catalex-unified-review-link.png");
 });
 
 test("collapsed pending link focuses the earlier review @core", async ({
@@ -130,7 +131,7 @@ test("collapsed pending link focuses the earlier review @core", async ({
   await expect(
     compact.getByRole("button", { name: /Review draft/ }),
   ).toHaveCount(0);
-  await page.screenshot({ path: "/tmp/catalex-purple-pending.png" });
+  await saveEvidence(page, "/tmp/catalex-purple-pending.png");
   await waiting.click();
   await expect(
     compact.getByRole("button", {
@@ -167,13 +168,13 @@ test("vibe shows review and pending notices for the focused chat", async ({
   await expect(
     pane.getByRole("button", { name: "Review draft (1 change)", exact: true }),
   ).toBeVisible();
-  await page.screenshot({ path: "/tmp/catalex-vibe-review.png" });
+  await saveEvidence(page, "/tmp/catalex-vibe-review.png");
   await page.getByRole("button", { name: "Finish Agent B" }).click();
   await page.locator('[data-tab-id="b"]').click();
   await expect(pane.locator("[data-agent-draft-notice]")).toHaveText(
     "Waiting for review of Agent A",
   );
-  await page.screenshot({ path: "/tmp/catalex-vibe-pending.png" });
+  await saveEvidence(page, "/tmp/catalex-vibe-pending.png");
   await pane.getByRole("button", { name: "Agent A", exact: true }).click();
   await expect(
     pane.getByRole("button", { name: "Review draft (1 change)", exact: true }),
@@ -199,7 +200,7 @@ for (const provider of ["codex", "claude"]) {
     await expect(
       page.getByRole("button", { name: /Accept All|Reject All|Review draft/ }),
     ).toHaveCount(0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `/tmp/catalex-edit-auto-${provider}.png`,
       animations: "disabled",
     });
@@ -217,7 +218,7 @@ test("Edit pauses for conflicts and apply errors", async ({ page }) => {
     page.getByRole("region", { name: "Agent question" }),
   ).toBeVisible();
   await expect(page.getByTestId("source-content")).toHaveText("Accepted A");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-edit-conflict.png",
     animations: "disabled",
   });

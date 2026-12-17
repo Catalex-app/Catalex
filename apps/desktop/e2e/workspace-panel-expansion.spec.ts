@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const role of ["Author", "Reviewer"] as const) {
   test(`${role} expands and restores each whole-file conflict panel independently`, async ({
@@ -143,13 +144,14 @@ for (const markdown of [false, true]) {
           true,
         );
       expect(samples.at(-1)!.collapsed).toBe(action === "Restore Editor");
-      await toolbar.screenshot({
-        path: test
+      await saveEvidence(
+        toolbar,
+        test
           .info()
           .outputPath(
             `${action.startsWith("Expand") ? "expanded" : "compact"}-formatting.png`,
           ),
-      });
+      );
     }
     await toolbar
       .getByRole("button", { name: "Formatting options", exact: true })
@@ -312,9 +314,7 @@ test("expanded editor hides file tabs and retains its mounted editor, selection 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(expanded).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("expanded-editor-light.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("expanded-editor-light.png"));
   await page
     .getByRole("button", { name: "Restore Editor", exact: true })
     .click();
@@ -353,9 +353,10 @@ test("Markdown expansion supports its theme menu, iframe Escape and backdrop foc
     .click();
   await page.keyboard.press("Escape");
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  await page.screenshot({
-    path: test.info().outputPath("expanded-markdown-dark-narrow.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("expanded-markdown-dark-narrow.png"),
+  );
   await expanded.locator("iframe").contentFrame().locator("body").click();
   await page.keyboard.press("Escape");
   await expect(expanded).toHaveCount(0);
@@ -471,7 +472,7 @@ test("PDF and panel morph together on expand and restore", async ({ page }) => {
       body: JSON.stringify(samples, null, 2),
       contentType: "application/json",
     });
-    await page.screenshot({ path: test.info().outputPath(`${action}.png`) });
+    await saveEvidence(page, test.info().outputPath(`${action}.png`));
   }
   expect((await panel.boundingBox())!.width).toBeCloseTo(original!.width, 0);
   await expect(page.locator("[data-expanded-panel-ancestor]")).toHaveCount(0);
@@ -567,9 +568,10 @@ test("editor restore lands on the split width without shifting the text inset", 
   expect(Math.abs(lastMoving.width - restored.width)).toBeLessThan(1);
   expect(Math.abs(lastMoving.insetX - restored.insetX)).toBeLessThan(0.1);
   expect(Math.abs(lastMoving.insetY - restored.insetY)).toBeLessThan(0.1);
-  await page.screenshot({
-    path: test.info().outputPath("editor-restored-alignment.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("editor-restored-alignment.png"),
+  );
 });
 
 for (const label of ["Editor", "PDF", "Preview"]) {
@@ -641,9 +643,10 @@ for (const label of ["Editor", "PDF", "Preview"]) {
     await comment.click({ trial: true });
     await toolbar.hover();
     await expect(toolbar).toHaveCSS("width", "184px");
-    await page.screenshot({
-      path: test.info().outputPath("fullscreen-selection-toolbar.png"),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath("fullscreen-selection-toolbar.png"),
+    );
     await comment.focus();
     if (label !== "Editor") {
       // Open the hint explicitly before checking its Escape handling.
@@ -674,9 +677,7 @@ for (const label of ["Editor", "PDF", "Preview"]) {
         .last(),
     ).toBeVisible();
     await expect(panel).toBeVisible();
-    await page.screenshot({
-      path: test.info().outputPath("fullscreen-comment.png"),
-    });
+    await saveEvidence(page, test.info().outputPath("fullscreen-comment.png"));
   });
 }
 
@@ -717,11 +718,12 @@ test("the chat drawer fades out and back in when focusing a panel", async ({
         page.locator("[data-expanded-workspace-panel]"),
       ).toBeVisible();
     await page.waitForTimeout(80);
-    await page.screenshot({
-      path: test
+    await saveEvidence(
+      page,
+      test
         .info()
         .outputPath(entering ? "drawer-exiting.png" : "drawer-returning.png"),
-    });
+    );
     const frames = await recording;
     expect(frames.some(({ opacity }) => opacity > 0 && opacity < 1)).toBe(true);
     expect(
@@ -791,9 +793,10 @@ test("expanded window controls reveal their full icon and label together", async
       .locator("[data-expanded-panel-actions]")
       .waitFor({ state: "visible" });
     await page.waitForTimeout(60);
-    await page.screenshot({
-      path: test.info().outputPath(`${label}-controls-entering.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`${label}-controls-entering.png`),
+    );
     const samples = await frames;
     const visible = samples.filter((frame) => frame.opacity > 0.1);
     expect(visible.length).toBeGreaterThan(3);

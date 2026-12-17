@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const theme of ["light", "dark"]) {
   test(`shared glass surfaces and overrides in ${theme} mode`, async ({
@@ -37,7 +38,7 @@ for (const theme of ["light", "dark"]) {
     });
     expect(finish.filter).toBe("blur(18px) saturate(0.9)");
     expect(finish.background).toContain("0.86");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `test-results/glass-popover-${theme}.png`,
       animations: "disabled",
     });
@@ -73,7 +74,7 @@ for (const theme of ["light", "dark"]) {
     );
     await expect(dialog).toHaveCSS("box-shadow", surface.shadow);
     await expect(dialog).toHaveCSS("backdrop-filter", "none");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `test-results/glass-dialog-${theme}.png`,
       animations: "disabled",
     });
@@ -100,7 +101,7 @@ for (const theme of ["light", "dark"]) {
     );
     await expect(tooltip).toHaveCSS("color", expectedTooltipColors.text);
     await expect(tooltip).toHaveCSS("backdrop-filter", "none");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `test-results/glass-tooltip-${theme}.png`,
       animations: "disabled",
     });

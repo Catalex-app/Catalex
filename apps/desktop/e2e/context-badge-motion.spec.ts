@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const reduced of [false, true]) {
   test(`context badges animate layout without moving the drawer bottom (${reduced ? "reduced" : "normal"} motion)`, async ({
@@ -87,7 +88,7 @@ for (const reduced of [false, true]) {
             .length,
       ),
     ).toBe(0);
-    await page.screenshot({ path: test.info().outputPath("live-badge.png") });
+    await saveEvidence(page, test.info().outputPath("live-badge.png"));
     const leaving = await sample(true);
     expect(leaving.at(-1)!.height).toBe(0);
     expect(
@@ -129,9 +130,7 @@ test("badge motion stays aligned when wrapping and has inspectable entrance fram
         animation.currentTime = time;
       }
     }, time);
-    await panel.screenshot({
-      path: test.info().outputPath(`entrance-${time}.png`),
-    });
+    await saveEvidence(panel, test.info().outputPath(`entrance-${time}.png`));
   }
   await row.evaluate((element) =>
     element
@@ -178,9 +177,7 @@ test("badge motion stays aligned when wrapping and has inspectable entrance fram
   });
   expect(bounds.every((bound) => bound.within)).toBe(true);
   expect(new Set(bounds.map((bound) => bound.top)).size).toBeGreaterThan(1);
-  await panel.screenshot({
-    path: test.info().outputPath("wrapped-badges.png"),
-  });
+  await saveEvidence(panel, test.info().outputPath("wrapped-badges.png"));
   await chips.first().getByRole("button", { name: "Remove context" }).click();
   await expect(chips).toHaveCount(2);
   await expect
@@ -193,9 +190,7 @@ test("badge motion stays aligned when wrapping and has inspectable entrance fram
       ),
     )
     .toBe(0);
-  await panel.screenshot({
-    path: test.info().outputPath("after-removal.png"),
-  });
+  await saveEvidence(panel, test.info().outputPath("after-removal.png"));
 });
 
 test("a replacement selection reuses the fading live badge without sliding sideways @core", async ({
@@ -332,9 +327,10 @@ for (const theme of ["light", "dark"]) {
     expect(pulse.image).toContain("linear-gradient");
     expect(pulse.shadow).not.toBe("none");
     await page.mouse.move(900, 300);
-    await page
-      .locator('[data-chat-drawer-panel="true"]:visible')
-      .screenshot({ path: test.info().outputPath("text-glow-wave.png") });
+    await saveEvidence(
+      page.locator('[data-chat-drawer-panel="true"]:visible'),
+      test.info().outputPath("text-glow-wave.png"),
+    );
     await label.evaluate((element) =>
       element.getAnimations().forEach((animation) => animation.finish()),
     );

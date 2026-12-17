@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const mode of ["artisan", "duet"]) {
   for (const source of ["editor", "pdf"]) {
@@ -82,7 +83,7 @@ for (const mode of ["artisan", "duet"]) {
         exact: true,
       });
       await expect(comment).toBeEnabled();
-      await toolbar.screenshot({
+      await saveEvidence(toolbar, {
         path: test.info().outputPath(`${mode}-${source}-selection.png`),
         animations: "disabled",
       });

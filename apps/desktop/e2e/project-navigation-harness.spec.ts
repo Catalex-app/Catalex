@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function prepare(page: Page, hold = false, middleTarget = false) {
   await page.goto(
@@ -140,9 +141,10 @@ for (const theme of ["light", "dark"] as const) {
     expect(outgoingRows.every((row) => row.opacity > 0.5)).toBe(true);
     expect(open.newOpacity).toBe(0);
     expect(open.oldOpacity).toBeLessThan(1);
-    await page.screenshot({
-      path: `../../output/playwright/project-handoff-exit-${theme}.png`,
-    });
+    await saveEvidence(
+      page,
+      `../../output/playwright/project-handoff-exit-${theme}.png`,
+    );
     const entering = await captureFrame(page, 245);
     expect(entering.oldOpacity).toBe(0);
     expect(entering.newOpacity).toBeGreaterThan(0);
@@ -161,9 +163,10 @@ for (const theme of ["light", "dark"] as const) {
       ),
     );
     expect(outgoingOpacity).toEqual([0, 0, 0]);
-    await page.screenshot({
-      path: `../../output/playwright/project-handoff-open-${theme}.png`,
-    });
+    await saveEvidence(
+      page,
+      `../../output/playwright/project-handoff-open-${theme}.png`,
+    );
     await finishTransition(page);
     await page
       .getByRole("button", { name: "Close project", exact: true })
@@ -211,9 +214,10 @@ for (const theme of ["light", "dark"] as const) {
       expect(row.y).toBe(0);
       expect(row.outline).toBe("none");
     }
-    await page.screenshot({
-      path: `../../output/playwright/project-handoff-close-${theme}.png`,
-    });
+    await saveEvidence(
+      page,
+      `../../output/playwright/project-handoff-close-${theme}.png`,
+    );
     const visible = await captureFrame(page, 350);
     expect(visible.newOpacity).toBe(1);
     const stillMoving = await page.evaluate(() =>
@@ -231,9 +235,10 @@ for (const theme of ["light", "dark"] as const) {
     expect(stillMoving.every((row) => row.opacity > 0.9 && row.x > 0.2)).toBe(
       true,
     );
-    await page.screenshot({
-      path: `../../output/playwright/project-handoff-visible-motion-${theme}.png`,
-    });
+    await saveEvidence(
+      page,
+      `../../output/playwright/project-handoff-visible-motion-${theme}.png`,
+    );
     await captureFrame(page, 470);
     const landing = await page.evaluate((targetIndex) => {
       const read = (index: number) =>
@@ -320,9 +325,10 @@ test("mirrors the Reviewer workspace handoff in both directions", async ({
   const entering = await captureFrame(page, 245);
   expect(entering.newX).toBeGreaterThan(0);
   expect(entering.newOpacity).toBeGreaterThan(0);
-  await page.screenshot({
-    path: "../../output/playwright/project-handoff-reviewer-open.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/project-handoff-reviewer-open.png",
+  );
   await finishTransition(page);
   await expect(root).not.toHaveAttribute(marker);
 
@@ -334,9 +340,10 @@ test("mirrors the Reviewer workspace handoff in both directions", async ({
   await expect(root).toHaveAttribute("data-project-navigation", "close");
   await expect(root).toHaveAttribute(marker, "");
   await captureFrame(page, 280);
-  await page.screenshot({
-    path: "../../output/playwright/project-handoff-reviewer-close.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/project-handoff-reviewer-close.png",
+  );
   await finishTransition(page);
   await expect(root).not.toHaveAttribute(marker);
 });
@@ -476,9 +483,10 @@ test("rows stay still until loading finishes and remain usable after failure @co
   expect(
     await page.evaluate(() => (window as any).__navigationCapture.directions),
   ).toEqual([]);
-  await page.screenshot({
-    path: "../../output/playwright/project-handoff-loading.png",
-  });
+  await saveEvidence(
+    page,
+    "../../output/playwright/project-handoff-loading.png",
+  );
   // A second activation cannot start another open while the first is pending.
   await page
     .getByRole("button", { name: /^Research notes/ })

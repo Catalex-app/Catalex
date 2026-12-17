@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const provider of ["claude", "codex"]) {
   test(`Continue ignores new context for ${provider}`, async ({ page }) => {
@@ -54,6 +55,6 @@ for (const provider of ["claude", "codex"]) {
     await expect(
       page.getByText("PDF p.1 · “Selected text”", { exact: true }),
     ).toBeVisible();
-    await page.screenshot({ path: `/tmp/vib397-${provider}.png` });
+    await saveEvidence(page, `/tmp/vib397-${provider}.png`);
   });
 }

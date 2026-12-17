@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function setup(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -123,9 +124,7 @@ test("single target sends directly with Main and Main & Pop-out badges, preservi
         .map((animation) => animation.finished),
     );
   });
-  await page.screenshot({
-    path: test.info().outputPath("file-direct-both.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("file-direct-both.png"));
   await send.click();
   await expect
     .poll(async () => (await drafts(page)).tabs[0].draft.pinnedContexts.length)
@@ -178,9 +177,7 @@ test("chat choices replace the file menu on click, support back and keyboard, an
     choices.getByRole("menuitem", { name: "other chat Pop-out", exact: true }),
   ).toBeVisible();
   await expect(choices).not.toContainText("closed chat");
-  await page.screenshot({
-    path: test.info().outputPath("file-chat-choices.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("file-chat-choices.png"));
   await choices.getByRole("menuitem", { name: "Back to file actions" }).click();
   await expect(send).toBeFocused();
   await send.press("ArrowRight");
@@ -242,9 +239,7 @@ test("file context opens the clicked file and reuses its window without changing
         .map((animation) => animation.finished),
     );
   });
-  await page.screenshot({
-    path: test.info().outputPath("file-popout-menu.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("file-popout-menu.png"));
   const opened = page.waitForEvent("popup");
   await page
     .getByRole("menuitem", { name: "Open in pop-out", exact: true })

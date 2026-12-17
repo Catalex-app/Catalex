@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import * as mupdf from "mupdf";
 import { extractStructuredText } from "../src/renderer/lib/mupdf/structured-text";
+import { saveEvidence } from "./evidence";
 
 test("selection characters follow PDF glyph positions and mouse dragging", async ({
   page,
@@ -92,9 +93,7 @@ test("selection characters follow PDF glyph positions and mouse dragging", async
       ),
     ).toBe("rgba(0, 0, 0, 0)");
   }
-  await page.screenshot({
-    path: test.info().outputPath("mouse-selection.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("mouse-selection.png"));
 });
 
 test("paints separate continuous lines for backward multiline selection and clears on dismissal", async ({
@@ -120,9 +119,7 @@ test("paints separate continuous lines for backward multiline selection and clea
       );
   });
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(2);
-  await page.screenshot({
-    path: test.info().outputPath("continuous-lines.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("continuous-lines.png"));
   await page.evaluate(() => window.getSelection()!.removeAllRanges());
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
 });
@@ -168,7 +165,7 @@ test("follows the cursor row while dragging down through the right margin", asyn
     .toContain("or bullet points");
   await page.mouse.up();
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(3);
-  await page.screenshot({ path: test.info().outputPath("row-selection.png") });
+  await saveEvidence(page, test.info().outputPath("row-selection.png"));
 });
 
 test("scopes Select All and copying to PDF text across all pages", async ({
@@ -215,9 +212,7 @@ test("scopes Select All and copying to PDF text across all pages", async ({
   await page
     .locator('.mupdf-page[data-page-number="2"]')
     .scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: test.info().outputPath("cross-page-selection.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("cross-page-selection.png"));
   await page.keyboard.press("Escape");
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
 });

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { saveEvidence } from "./evidence";
 
 const pdf = readFileSync(
   new URL("../public/examples/book-standard/main.pdf", import.meta.url),
@@ -134,9 +135,7 @@ test("Duet preserves the PDF center through split and preview-only resizing", as
     if (name === "PDF")
       expect(after.width).toBeGreaterThan(initial.width * 1.5);
   }
-  await page.screenshot({
-    path: test.info().outputPath("pdf-layout-anchor.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("pdf-layout-anchor.png"));
 });
 
 for (const [mode, role] of [
@@ -373,9 +372,10 @@ test("dragging the split divider keeps the PDF anchored and resumes sync immedia
   try {
     await page.mouse.move(x - 160, y, { steps: 10 });
     await page.waitForTimeout(350);
-    await page.screenshot({
-      path: test.info().outputPath("pdf-during-divider-drag.png"),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath("pdf-during-divider-drag.png"),
+    );
     await page.mouse.move(x + 130, y, { steps: 12 });
     await page.mouse.move(x - 90, y, { steps: 10 });
     rastersDuringDrag = await trace.evaluate(({ samples }) => [
@@ -554,9 +554,10 @@ test("a closing PDF keeps its zoom and reopening starts at the destination zoom"
     page.locator("[data-workspace-layout-animating]"),
   ).toHaveAttribute("data-workspace-layout-animating", "false");
   await expect(page.locator("[data-pdf-fit-crossfade]")).toHaveCount(0);
-  await page.screenshot({
-    path: test.info().outputPath("pdf-fit-after-chat-layout.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("pdf-fit-after-chat-layout.png"),
+  );
 });
 
 test("fit controls and rapid panel switches leave no visual effects", async ({

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function ready(
   page: Page,
@@ -73,7 +74,7 @@ for (const mode of ["drawer", "workspace"] as const) {
         .toBeLessThan(30);
       await page.waitForTimeout(800);
       expect(Math.abs((await position(page))! - before!)).toBeLessThan(30);
-      await page.screenshot({ path: test.info().outputPath("settled.png") });
+      await saveEvidence(page, test.info().outputPath("settled.png"));
       const scroller = page.locator(".cm-scroller");
       const restoredTop = await scroller.evaluate((el) => el.scrollTop);
       await scroller.hover();

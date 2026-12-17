@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 interface TransitionCheck {
   name: string;
@@ -63,7 +64,7 @@ test("files awaiting AI review use a green pending state", async ({ page }) => {
     "rgba(0, 0, 0, 0)",
   );
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-pending-ai-review.png",
     fullPage: true,
   });
@@ -83,7 +84,7 @@ test("sidebar file tree shows project-root comments.json", async ({ page }) => {
   });
 
   await expect(page.getByText("comments.json", { exact: true })).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/sidebar-comments-file.png",
     fullPage: true,
   });
@@ -159,9 +160,10 @@ test("assistant modes retain their default themes and feature visibility", async
       ).toBe('""');
     }
 
-    await sidebar.screenshot({
-      path: `test-results/assistant-mode-${item.screenshot}.png`,
-    });
+    await saveEvidence(
+      sidebar,
+      `test-results/assistant-mode-${item.screenshot}.png`,
+    );
   }
 
   await page.getByRole("tab", { name: "Artisan", exact: true }).click();
@@ -329,9 +331,7 @@ test("assistant modes retain their default themes and feature visibility", async
         (element) => getComputedStyle(element, "::before").backgroundColor,
       ),
   ).toBe("rgb(251, 146, 60)");
-  await sidebar.screenshot({
-    path: "test-results/assistant-mode-artisan-dark.png",
-  });
+  await saveEvidence(sidebar, "test-results/assistant-mode-artisan-dark.png");
 });
 
 test("sidebar animation harness passes overlap and motion checks", async ({
@@ -479,7 +479,7 @@ test("sidebar sections align their rows and keep header actions separate", async
   const highlight = (await nestedFile.boundingBox())!;
   // The highlight starts 6px clear of the guide.
   expect(highlight.x).toBe(guideBounds.x + guideBounds.width / 2 + 6);
-  await sidebar.screenshot({ path: "test-results/sidebar-folder-guides.png" });
+  await saveEvidence(sidebar, "test-results/sidebar-folder-guides.png");
   await folder.click();
   await expect(nestedFile).toHaveCount(0);
   await expect(folderGuide).toHaveCount(0);
@@ -541,9 +541,10 @@ test("sidebar sections align their rows and keep header actions separate", async
         );
         expect(geometry.collisions).toBe(false);
         expect(geometry.overflow).toBe(false);
-        await sidebar.screenshot({
-          path: `test-results/sidebar-layout-${width}-${theme}-${dark ? "dark" : "light"}.png`,
-        });
+        await saveEvidence(
+          sidebar,
+          `test-results/sidebar-layout-${width}-${theme}-${dark ? "dark" : "light"}.png`,
+        );
       }
     }
   }
@@ -670,5 +671,5 @@ test("LaTeX outline uses fixed-width numbers with independent folding and naviga
   await expect(
     outline.getByRole("button", { name: "Details", exact: true }),
   ).toHaveAttribute("aria-current", "location");
-  await outline.screenshot({ path: "test-results/latex-outline.png" });
+  await saveEvidence(outline, "test-results/latex-outline.png");
 });

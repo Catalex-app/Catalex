@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1440, height: 1000 } });
 test("file undo includes grouped unsaved comment typing, save, and source edits", async ({
@@ -53,7 +54,7 @@ test("file undo includes grouped unsaved comment typing, save, and source edits"
   await expect(card.locator(".cm-inlineCommentText")).toContainText(
     "Added words",
   );
-  await page.screenshot({ path: "test-results/file-undo.png" });
+  await saveEvidence(page, "test-results/file-undo.png");
   expect(errors).toEqual([]);
 });
 
@@ -126,7 +127,7 @@ test("clicking a saved card transfers undo focus away from chat", async ({
   await card.click();
   await expect(card).toBeFocused();
   await expect(card).toHaveCSS("outline-style", "none");
-  await page.screenshot({ path: "test-results/comment-card-focus.png" });
+  await saveEvidence(page, "test-results/comment-card-focus.png");
   await page.keyboard.press("ControlOrMeta+z");
   await expect(content).not.toContainText("UNDO CARD ");
   await expect(chat).toHaveValue("Keep this chat draft");

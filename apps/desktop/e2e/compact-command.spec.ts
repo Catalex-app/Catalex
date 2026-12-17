@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(4096));
@@ -62,7 +63,7 @@ for (const provider of ["claude", "pi", "antigravity"] as const) {
           .map((animation) => animation.finished.catch(() => {})),
       ),
     );
-    await page.screenshot({ path: testInfo.outputPath("compact-menu.png") });
+    await saveEvidence(page, testInfo.outputPath("compact-menu.png"));
     await page
       .getByRole("button", { name: /\/compact.*Compact context/ })
       .click();
@@ -95,6 +96,6 @@ for (const provider of ["claude", "pi", "antigravity"] as const) {
           .map((animation) => animation.finished.catch(() => {})),
       ),
     );
-    await page.screenshot({ path: testInfo.outputPath("compact-queued.png") });
+    await saveEvidence(page, testInfo.outputPath("compact-queued.png"));
   });
 }

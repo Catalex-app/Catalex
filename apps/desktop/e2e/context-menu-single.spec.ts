@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function rightClick(page: Page, target: Locator) {
   const bounds = (await target.boundingBox())!;
@@ -75,7 +76,7 @@ for (const dark of [false, true]) {
       await expect(third).not.toHaveAttribute("data-context-menu-open", "true");
       expect(await menus.boundingBox()).toEqual(originalPosition);
     }
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath("single-menu.png"),
       animations: "disabled",
     });

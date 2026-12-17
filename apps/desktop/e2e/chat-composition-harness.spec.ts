@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const draft of ["你好", "@", "/"]) {
   test(`IME owns composition keys with draft ${draft}`, async ({ page }) => {
@@ -52,7 +53,7 @@ for (const draft of ["你好", "@", "/"]) {
       await page
         .locator("[data-input-transfer-harness-overlay]")
         .evaluate((element) => element.remove());
-      await page.screenshot({ path: test.info().outputPath("ime-draft.png") });
+      await saveEvidence(page, test.info().outputPath("ime-draft.png"));
     }
   });
 }

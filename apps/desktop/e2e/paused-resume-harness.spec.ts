@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const hasEdits of [true, false]) {
   test(`paused resume choices with ${hasEdits ? "unfinished edits" : "no edits"}`, async ({
@@ -96,9 +97,10 @@ for (const hasEdits of [true, false]) {
         page.getByText("Review the saved draft first", { exact: true }),
       ).toHaveCount(0);
     }
-    await page.screenshot({
-      path: `test-results/paused-resume-${hasEdits ? "edits" : "empty"}.png`,
-    });
+    await saveEvidence(
+      page,
+      `test-results/paused-resume-${hasEdits ? "edits" : "empty"}.png`,
+    );
     await page
       .getByRole("button", { name: "Stay paused", exact: true })
       .last()
@@ -206,8 +208,8 @@ test("retiring an old paused draft preserves chat and time and shows the existin
       { exact: true },
     ),
   ).toBeVisible();
-  await page
-    .locator("[data-sonner-toast]")
-    .last()
-    .screenshot({ path: "/tmp/269-retirement-toast.png" });
+  await saveEvidence(
+    page.locator("[data-sonner-toast]").last(),
+    "/tmp/269-retirement-toast.png",
+  );
 });

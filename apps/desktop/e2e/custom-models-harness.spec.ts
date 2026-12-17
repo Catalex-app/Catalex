@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("adds custom models, validates input, persists and selects them", async ({
   page,
@@ -34,7 +35,7 @@ test("adds custom models, validates input, persists and selects them", async ({
   await expect(
     page.locator("#custom-model-configuration").getByRole("combobox"),
   ).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "../../output/playwright/custom-model-add-stage.png",
   });
@@ -58,7 +59,7 @@ test("adds custom models, validates input, persists and selects them", async ({
   await page
     .locator('[data-settings-row-id="agent-provider-tabs"]')
     .evaluate((node) => node.scrollIntoView({ block: "start" }));
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "../../output/playwright/custom-model-settings-light.png",
   });
@@ -97,7 +98,7 @@ test("adds custom models, validates input, persists and selects them", async ({
   await expect(page.getByTestId("claude-model-selection")).toContainText(
     "gpt-custom-test",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "../../output/playwright/custom-model-picker-light.png",
   });
@@ -119,7 +120,7 @@ test("adds custom models, validates input, persists and selects them", async ({
     .click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();
   await page.getByRole("button", { name: "Agent", exact: true }).click();
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "../../output/playwright/custom-model-settings-dark.png",
   });
@@ -201,7 +202,7 @@ test("default approval choices show their icons and tips", async ({ page }) => {
   await expect(tooltip).toContainText(
     "Apply clean changes automatically. Pause on conflicts or errors.",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("approval-options.png"),
     animations: "disabled",
   });
@@ -278,7 +279,7 @@ test("provider tabs separate navigation from the exclusive default choice @core"
   await expect(
     page.getByRole("switch", { name: "Use Codex by default" }),
   ).toHaveAttribute("aria-checked", "true");
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "../../output/playwright/agent-provider-tabs-light.png",
   });
@@ -289,7 +290,7 @@ test("provider tabs separate navigation from the exclusive default choice @core"
     .click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();
   await page.getByRole("button", { name: "Agent", exact: true }).click();
-  await page.screenshot({
+  await saveEvidence(page, {
     animations: "disabled",
     path: "../../output/playwright/agent-provider-tabs-dark.png",
   });
@@ -326,7 +327,7 @@ test("verification gates saving and discards stale results", async ({
   await expect(
     page.locator("#custom-model-configuration").getByRole("status"),
   ).toContainText("GPT Custom Legacy");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/custom-model-verified.png",
     animations: "disabled",
   });

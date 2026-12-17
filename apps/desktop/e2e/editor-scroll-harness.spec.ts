@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("editor scroll harness reproduces scrollbar drag selection behavior @core", async ({
   page,
@@ -51,7 +52,7 @@ test("editor scroll harness reproduces scrollbar drag selection behavior @core",
 
   console.log(JSON.stringify(state, null, 2));
 
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/editor-scroll-harness.png",
     fullPage: true,
   });

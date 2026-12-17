@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function setup(page: Page) {
   await page.goto("/?debug=comment-workspace&pdf");
@@ -113,9 +114,10 @@ test("several chat pop-outs keep bounded histories and leave unopened histories 
   ).toBe(true);
   expect(await first.locator("[data-message-index]").count()).toBeLessThan(50);
   expect(await second.locator("[data-message-index]").count()).toBeLessThan(50);
-  await first.screenshot({
-    path: test.info().outputPath("bounded-history-popout.png"),
-  });
+  await saveEvidence(
+    first,
+    test.info().outputPath("bounded-history-popout.png"),
+  );
   await first.close();
   await second.close();
 });

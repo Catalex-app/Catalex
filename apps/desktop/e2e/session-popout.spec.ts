@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const surface of ["sidebar", "popup"]) {
   test(`${surface}: saved session context restores into a pop-out while the main agent keeps running${surface === "sidebar" ? " @core" : ""}`, async ({
@@ -38,9 +39,7 @@ for (const surface of ["sidebar", "popup"]) {
           .map((animation) => animation.finished),
       );
     });
-    await page.screenshot({
-      path: test.info().outputPath("session-popout-menu.png"),
-    });
+    await saveEvidence(page, test.info().outputPath("session-popout-menu.png"));
     const opened = page.waitForEvent("popup");
     await action.click();
     const child = await opened;
@@ -93,7 +92,7 @@ for (const surface of ["sidebar", "popup"]) {
       exact: true,
     });
     await expect(confirm).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath("session-archive-confirmation.png"),
       animations: "disabled",
     });

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function editorSurface(scope: Locator, showMinimap = true) {
   const editor = scope.locator(".cm-editor");
@@ -219,7 +220,7 @@ for (const theme of ["modern", "classic"]) {
 
       const capture = async (target: Page, name: string) => {
         await target.mouse.move(5, 5);
-        await target.screenshot({
+        await saveEvidence(target, {
           path: testInfo.outputPath(`${name}.png`),
           animations: "disabled",
         });

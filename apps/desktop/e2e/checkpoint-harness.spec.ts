@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openCheckpoint(page: Page, query = "") {
   await page.goto(`/?debug=history-workspace&checkpointDemo${query}`);
@@ -203,7 +204,7 @@ test("checkpoint controls and dialog fit the shared modern and classic styles", 
   for (const theme of ["light", "dark"]) {
     const dialog = await openCheckpoint(page, `&theme=${theme}`);
     await expect(dialog).toHaveCSS("opacity", "1");
-    await page.screenshot({ path: `test-results/checkpoint-${theme}.png` });
+    await saveEvidence(page, `test-results/checkpoint-${theme}.png`);
   }
   await page.keyboard.press("Escape");
   await expect(
@@ -244,13 +245,12 @@ test("checkpoint controls and dialog fit the shared modern and classic styles", 
       });
       expect(stroke).toEqual({ top: "8px", bottom: "8px", height: "16px" });
     }
-    await group.screenshot({
-      path: `test-results/checkpoint-group-${theme}.png`,
-    });
+    await saveEvidence(group, `test-results/checkpoint-group-${theme}.png`);
     await save.hover();
-    await group.screenshot({
-      path: `test-results/checkpoint-group-${theme}-hover.png`,
-    });
+    await saveEvidence(
+      group,
+      `test-results/checkpoint-group-${theme}-hover.png`,
+    );
   }
 });
 
@@ -277,17 +277,18 @@ test("normal project demo can save and inspect a labeled checkpoint", async ({
   await expect(
     page.getByRole("button", { name: "Save checkpoint", exact: true }),
   ).not.toHaveCSS("color", idleColor);
-  await page
-    .getByRole("group", { name: "Project history", exact: true })
-    .screenshot({ path: "test-results/checkpoint-idle-hover.png" });
+  await saveEvidence(
+    page.getByRole("group", { name: "Project history", exact: true }),
+    "test-results/checkpoint-idle-hover.png",
+  );
   const rewind = page.getByRole("button", { name: "Rewind", exact: true });
   const rewindLabel = rewind.locator(".workspace-history-rewind-label");
   await expect(rewindLabel).toBeVisible();
-  await page.screenshot({ path: "test-results/rewind-label-wide.png" });
+  await saveEvidence(page, "test-results/rewind-label-wide.png");
   await page.setViewportSize({ width: 780, height: 720 });
   await expect(rewindLabel).toBeHidden();
   await expect(rewind).toHaveCSS("width", "32px");
-  await page.screenshot({ path: "test-results/rewind-label-compact.png" });
+  await saveEvidence(page, "test-results/rewind-label-compact.png");
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect(rewindLabel).toBeVisible();
   await page
@@ -301,7 +302,7 @@ test("normal project demo can save and inspect a labeled checkpoint", async ({
     .getByRole("combobox", { name: "Snapshot label" })
     .fill("Demo checkpoint");
   await expect(dialog).toHaveCSS("opacity", "1");
-  await page.screenshot({ path: "test-results/checkpoint-normal-demo.png" });
+  await saveEvidence(page, "test-results/checkpoint-normal-demo.png");
   await dialog
     .getByRole("button", { name: "Save checkpoint", exact: true })
     .click();

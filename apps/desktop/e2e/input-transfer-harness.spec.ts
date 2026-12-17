@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 interface TransferCheck {
   name: "drawer_to_workspace" | "workspace_to_drawer";
@@ -66,7 +67,7 @@ test("removing a hovered selection chip clears its editor highlight", async ({
   await page
     .locator("[data-input-transfer-harness-overlay]")
     .evaluate((element) => element.remove());
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/selection-chip-hover-preview.png",
     fullPage: true,
   });
@@ -81,7 +82,7 @@ test("removing a hovered selection chip clears its editor highlight", async ({
         .selectionPreviewRange;
     }),
   ).toBeNull();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/selection-chip-removed-preview.png",
     fullPage: true,
   });
@@ -261,9 +262,10 @@ test("removing a badge while typing preserves chat focus and caret @core", async
   await page
     .locator("[data-input-transfer-harness-overlay]")
     .evaluate((element) => element.remove());
-  await page.screenshot({
-    path: test.info().outputPath("badge-removed-input-focused.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("badge-removed-input-focused.png"),
+  );
 });
 
 test("one header retains independent Git and rewind controls across all modes", async ({
@@ -362,7 +364,7 @@ test("one header retains independent Git and rewind controls across all modes", 
   await page
     .locator("[data-input-transfer-harness-overlay]")
     .evaluateAll((nodes) => nodes.forEach((node) => node.remove()));
-  await page.screenshot({ path: "test-results/shared-header-narrow-vibe.png" });
+  await saveEvidence(page, "test-results/shared-header-narrow-vibe.png");
 });
 
 test("sidebar changes with composer exit before workspace panels switch", async ({
@@ -871,7 +873,8 @@ test("Half keeps navigation and header actions together while Mini reveals contr
       }),
     )
     .toBeGreaterThanOrEqual(8);
-  await drawer.screenshot({
-    path: test.info().outputPath("half-sessions-narrow.png"),
-  });
+  await saveEvidence(
+    drawer,
+    test.info().outputPath("half-sessions-narrow.png"),
+  );
 });

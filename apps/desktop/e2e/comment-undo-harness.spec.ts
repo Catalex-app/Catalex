@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 const root = "/browser-demo/Comment Review";
 const key = `catalex-harness-comments:${root}`;
 
@@ -40,7 +41,7 @@ test("an agent can reopen a resolved comment and undo that status change", async
   await expect(card).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect(card).toBeVisible();
-  await page.screenshot({ path: "test-results/comment-reopened.png" });
+  await saveEvidence(page, "test-results/comment-reopened.png");
 });
 
 test("a newly saved human comment keeps its number across undo and redo @core", async ({
@@ -122,7 +123,7 @@ test("text and direct comment changes share undo/redo without review UI", async 
   await expect(content).toContainText("Test # Learning");
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect.poll(text).toBe("Updated directly");
-  await page.screenshot({ path: "test-results/comment-direct-undo.png" });
+  await saveEvidence(page, "test-results/comment-direct-undo.png");
 });
 
 test("human comment controls undo edit, resolve and deletion with attribution intact", async ({

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function workspace(page: Page) {
   await page.addInitScript(() => {
@@ -66,9 +67,7 @@ test("Mini fits a draft beside separate model and permission controls @core", as
   await input.fill("Keep this draft while resizing");
   const effort = model.getByText("M", { exact: true });
   await expect(effort).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("mini-wide-effort.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("mini-wide-effort.png"));
   const wideHeight = await inputHeight();
   await page.setViewportSize({ width: 800, height: 600 });
   await expect
@@ -83,9 +82,7 @@ test("Mini fits a draft beside separate model and permission controls @core", as
   await expect.poll(sendGaps).toMatchObject({ bottom: 8, right: 8 });
   await input.clear();
   await expect.poll(sendGaps).toEqual({ top: 8, bottom: 8, right: 8 });
-  await page.screenshot({
-    path: test.info().outputPath("mini-empty-800px.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("mini-empty-800px.png"));
   await input.fill("Keep this draft");
   await expect.poll(sendGaps).toEqual({ top: 8, bottom: 8, right: 8 });
   const inputBox = (await input.boundingBox())!;
@@ -118,7 +115,7 @@ test("Mini fits a draft beside separate model and permission controls @core", as
     const { x, width } = (await locator.boundingBox())!;
     return x + width / 2;
   };
-  await page.screenshot({ path: test.info().outputPath("mini-800px.png") });
+  await saveEvidence(page, test.info().outputPath("mini-800px.png"));
 
   await model.press("Enter");
   const models = page.getByRole("dialog", {
@@ -161,9 +158,7 @@ test("Mini fits a draft beside separate model and permission controls @core", as
     permissions.getByRole("button", { name: "Need approval", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(popup).toHaveCSS("opacity", "1");
-  await page.screenshot({
-    path: test.info().outputPath("mini-permission.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("mini-permission.png"));
   const auto = permissions.getByRole("button", {
     name: "Auto-apply",
     exact: true,
@@ -172,7 +167,7 @@ test("Mini fits a draft beside separate model and permission controls @core", as
   await auto.click();
   await expect(auto).toHaveAttribute("aria-pressed", "true");
   await expect(auto).toHaveClass(/\btext-purple-700\b/);
-  await popup.screenshot({
+  await saveEvidence(popup, {
     path: test.info().outputPath("permission-popup-auto-apply.png"),
     animations: "disabled",
   });
@@ -186,9 +181,10 @@ test("Mini fits a draft beside separate model and permission controls @core", as
   const executionIcon = permission.locator(":scope > svg.lucide-check-check");
   await expect(executionIcon).toBeVisible();
   await expect(executionIcon).toHaveClass(/\btext-purple-700\b/);
-  await page.screenshot({
-    path: test.info().outputPath("mini-permission-auto-apply.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("mini-permission-auto-apply.png"),
+  );
   await expect(input).toHaveValue("Keep this draft");
 });
 
@@ -273,9 +269,10 @@ for (const mode of ["Collapsed", "Expanded", "Workspace"]) {
     };
     await expect.poll(gap).toBeCloseTo(8, 0);
     await expect(popup).toHaveCSS("opacity", "1");
-    await page.screenshot({
-      path: test.info().outputPath(`commands-${mode}-expanded.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`commands-${mode}-expanded.png`),
+    );
     if (mode === "Collapsed") await input.press("Enter");
     else await command.click();
     await expect(input).toHaveValue("/compact Please keep this draft");
@@ -315,9 +312,10 @@ for (const mode of ["Collapsed", "Expanded", "Workspace"]) {
       await expect(command).toBeVisible();
       await expect.poll(gap).toBeCloseTo(8, 0);
       await expect(popup).toHaveCSS("opacity", "1");
-      await page.screenshot({
-        path: test.info().outputPath(`commands-${mode}-folded.png`),
-      });
+      await saveEvidence(
+        page,
+        test.info().outputPath(`commands-${mode}-folded.png`),
+      );
       await input.press("Escape");
     }
 
@@ -355,7 +353,7 @@ for (const mode of ["Collapsed", "Expanded", "Workspace"]) {
       expect(controlsBox.x + controlsBox.width).toBeLessThanOrEqual(
         surfaceBox.x + surfaceBox.width,
       );
-      await surface.screenshot({
+      await saveEvidence(surface, {
         path: test.info().outputPath(`narrow-toolbar-${mode}.png`),
         animations: "disabled",
       });
@@ -375,7 +373,7 @@ for (const mode of ["Collapsed", "Expanded", "Workspace"]) {
       await expect(agentControls).toHaveCSS("opacity", "0");
       await send.click({ trial: true });
       expect(await send.boundingBox()).toEqual(sendBox);
-      await surface.screenshot({
+      await saveEvidence(surface, {
         path: test.info().outputPath(`expanded-shortcuts-${mode}.png`),
         animations: "disabled",
       });

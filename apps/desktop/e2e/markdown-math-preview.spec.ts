@@ -1,8 +1,9 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function capture(editor: Locator, name: string) {
   await editor.page().evaluate(() => document.fonts.ready.then(() => true));
-  await editor.locator(".cm-editor").screenshot({
+  await saveEvidence(editor.locator(".cm-editor"), {
     path: `test-results/math-${name}.png`,
     animations: "disabled",
   });

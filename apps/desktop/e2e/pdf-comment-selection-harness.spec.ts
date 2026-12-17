@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -88,9 +89,7 @@ for (const backwards of [false, true]) {
         exact: false,
       }),
     ).toHaveCount(0);
-    await page.screenshot({
-      path: test.info().outputPath("formatted-comment.png"),
-    });
+    await saveEvidence(page, test.info().outputPath("formatted-comment.png"));
   });
 }
 
@@ -151,9 +150,7 @@ test("automatically chooses a tied match and reveals its source from the notice"
         .map((animation) => animation.finished),
     ),
   );
-  await page.screenshot({
-    path: test.info().outputPath("approximate-source.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("approximate-source.png"));
 });
 
 test("comments on a generated list number through the following ellipses", async ({
@@ -219,7 +216,7 @@ test("comments on a generated list number through the following ellipses", async
         .map((animation) => animation.finished),
     ),
   );
-  await page.screenshot({ path: test.info().outputPath("list-comment.png") });
+  await saveEvidence(page, test.info().outputPath("list-comment.png"));
 });
 
 test("creates a comment across bounded generated text with an approximate notice", async ({
@@ -252,7 +249,7 @@ test("creates a comment across bounded generated text with an approximate notice
     .fill("Generated text verified");
   await card.getByRole("button", { name: "Save comment", exact: true }).click();
   await line.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath("generated-gap.png") });
+  await saveEvidence(page, test.info().outputPath("generated-gap.png"));
 });
 
 test("unmatched selection shows unavailable without opening a comment", async ({
@@ -270,9 +267,7 @@ test("unmatched selection shows unavailable without opening a comment", async ({
   ).toBeVisible();
   await expect(button).toBeDisabled();
   await expect(button).not.toHaveAttribute("aria-busy", "true");
-  await page.screenshot({
-    path: test.info().outputPath("unavailable-comment.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("unavailable-comment.png"));
   await expect(
     page.getByRole("dialog", { name: "PDF comment", exact: true }),
   ).toHaveCount(0);
@@ -299,7 +294,7 @@ test("returning focus to the editor dismisses the PDF toolbar", async ({
   ).toHaveCount(0);
   await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
   await page.waitForTimeout(300); // Allow WebKit to paint the removed portal.
-  await page.screenshot({ path: test.info().outputPath("editor-focus.png") });
+  await saveEvidence(page, test.info().outputPath("editor-focus.png"));
 });
 
 test("PDF selection survives blur and returns on refocus", async ({ page }) => {
@@ -321,7 +316,7 @@ test("PDF selection survives blur and returns on refocus", async ({ page }) => {
   await expect
     .poll(() => page.evaluate(() => window.getSelection()?.toString()))
     .toBe("Your abstract");
-  await page.screenshot({ path: test.info().outputPath("pdf-refocused.png") });
+  await saveEvidence(page, test.info().outputPath("pdf-refocused.png"));
   await page.keyboard.press("Escape");
   await editor.focus();
   await viewport.focus();
@@ -363,7 +358,7 @@ test("chat badge follows PDF and editor selections without requiring a source ma
         selectedText: "Your abstract",
       },
     ]);
-  await page.screenshot({ path: test.info().outputPath("pdf-chat-badge.png") });
+  await saveEvidence(page, test.info().outputPath("pdf-chat-badge.png"));
   const composer = page.locator("[data-chat-composer-input]:visible");
   await composer.click();
   await composer.fill("Explain the selected passage");
@@ -390,9 +385,10 @@ test("chat badge follows PDF and editor selections without requiring a source ma
         selectedText: "Your abstract",
       },
     ]);
-  await page.screenshot({
-    path: test.info().outputPath("pdf-selection-chat-focus.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("pdf-selection-chat-focus.png"),
+  );
   await page.getByTestId("pdf-scroll-container").focus();
   await expect
     .poll(() => page.evaluate(() => window.getSelection()?.toString()))
@@ -442,9 +438,7 @@ test("PDF chat context reuses the matched source range @core", async ({
       { filePath: "chapter.tex", comment: { id: "human-pdf", agent: false } },
       { filePath: "chapter.tex", comment: { id: "agent-pdf", agent: true } },
     ]);
-  await page.screenshot({
-    path: test.info().outputPath("mapped-pdf-badge.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("mapped-pdf-badge.png"));
 });
 
 test("new selections clear the other pane, while focus alone preserves them", async ({
@@ -476,9 +470,7 @@ test("new selections clear the other pane, while focus alone preserves them", as
   await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
   await page.waitForTimeout(300);
-  await page.screenshot({
-    path: test.info().outputPath("exclusive-selection.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("exclusive-selection.png"));
 });
 
 test("first click back into PDF restores selection; the next click clears it", async ({
@@ -503,9 +495,7 @@ test("first click back into PDF restores selection; the next click clears it", a
     page.getByRole("button", { name: "Comment", exact: true }),
   ).toBeVisible();
   await page.waitForTimeout(300);
-  await page.screenshot({
-    path: test.info().outputPath("pdf-click-refocus.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("pdf-click-refocus.png"));
   await page.mouse.click(box!.x + 4, box!.y + box!.height / 2);
   await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
   await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
@@ -564,9 +554,10 @@ for (const pane of ["editor", "pdf"] as const) {
     await expect.poll(editorEmpty).toBe(true);
     await expect(page.locator(".pdf-selection-highlight")).toHaveCount(0);
     await expect(page.locator("[data-selection-toolbar]")).toHaveCount(0);
-    await page.screenshot({
-      path: test.info().outputPath(`${pane}-badge-removed.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`${pane}-badge-removed.png`),
+    );
   });
 }
 
@@ -600,9 +591,7 @@ test("PDF live context clears on deselection while pinned context survives", asy
   await page.keyboard.press("Escape");
   await expect(chips).toHaveCount(1);
   await expect(chips).toHaveAttribute("data-selection-pinned", "true");
-  await page.screenshot({
-    path: test.info().outputPath("pinned-pdf-context.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("pinned-pdf-context.png"));
 });
 
 test("pinning PDF text before source lookup finishes does not duplicate context", async ({
@@ -673,9 +662,7 @@ test("split-view draft has one editor and preserves its source anchor", async ({
         line: 81,
       },
     ]);
-  await page.screenshot({
-    path: test.info().outputPath("split-comment-saved.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("split-comment-saved.png"));
 });
 
 test("source-created draft never opens a second PDF input", async ({
@@ -735,9 +722,7 @@ test("source-created draft never opens a second PDF input", async ({
       }),
     )
     .toMatchObject(range);
-  await page.screenshot({
-    path: test.info().outputPath("source-comment-saved.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("source-comment-saved.png"));
 });
 
 test("canceling a PDF draft in the source removes its PDF marker", async ({

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 // These tests cover returning-user creation flows, not first-run onboarding.
 test.beforeEach(async ({ page }) => {
@@ -78,7 +79,7 @@ test.describe("guided setup layout", () => {
       })
       .toBeLessThanOrEqual(2);
 
-    await page.screenshot({
+    await saveEvidence(page, {
       path: "test-results/guided-setup-returned-welcome.png",
       fullPage: true,
     });

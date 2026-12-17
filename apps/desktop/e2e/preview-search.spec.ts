@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 function viewMode(page: Page, name: string) {
   return page
@@ -62,9 +63,7 @@ test("PDF search scans all pages, navigates, validates queries and closes", asyn
   await input.fill("[");
   await expect(panel).toContainText("Invalid regex");
   await page.setViewportSize({ width: 1000, height: 800 });
-  await page.screenshot({
-    path: test.info().outputPath("pdf-search-narrow.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("pdf-search-narrow.png"));
   await input.press("Escape");
   await expect(input).toBeFocused();
   await panel.getByRole("button", { name: "Close", exact: true }).click();
@@ -125,9 +124,7 @@ test("Markdown iframe routes search to preview and highlights rendered text @cor
     .toMatch(/the/i);
   await input.press("Enter");
   await expect(panel).toContainText(/2\/\d+/);
-  await page.screenshot({
-    path: test.info().outputPath("markdown-search.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("markdown-search.png"));
   await panel.getByRole("button", { name: "Close", exact: true }).click();
   await expect
     .poll(() =>
@@ -220,9 +217,7 @@ for (const pdf of [false, true]) {
     );
     await expect(input).toBeFocused();
     await expect(commentsBar).toBeHidden();
-    await page.screenshot({
-      path: test.info().outputPath("comment-search.png"),
-    });
+    await saveEvidence(page, test.info().outputPath("comment-search.png"));
     await panel.getByRole("button", { name: "Close", exact: true }).click();
     await expect(card).toBeHidden();
     await expect(commentsBar).toBeHidden();
@@ -332,7 +327,7 @@ test("editor search scope ignores obsolete replies, folds the info bar and suppo
   await expect.poll(() => field.evaluate(background)).not.toBe(idle);
   await page.locator(".cm-content").focus();
   await expect.poll(() => field.evaluate(background)).toBe(idle);
-  await panel.screenshot({ path: test.info().outputPath("search-idle.png") });
+  await saveEvidence(panel, test.info().outputPath("search-idle.png"));
   await page.evaluate(() => {
     const projectRoot = "/browser-demo/Comment Review";
     const key = `catalex-harness-comments:${projectRoot}`;
@@ -460,9 +455,7 @@ test("Find follows focus between full chat and editor and skips the drawer", asy
   await page.locator(".cm-content").click({ position: { x: 40, y: 20 } });
   await page.keyboard.press("Meta+f");
   await expect(page.getByTestId("editor-search-panel")).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("editor-focus-search.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("editor-focus-search.png"));
 });
 
 test("chat Find navigates virtualized matches and highlights rendered Markdown", async ({
@@ -528,7 +521,7 @@ test("chat Find navigates virtualized matches and highlights rendered Markdown",
         .join(""),
     );
   await expect.poll(activeMatch).toBe("needle in the conversation");
-  await page.screenshot({ path: test.info().outputPath("chat-find.png") });
+  await saveEvidence(page, test.info().outputPath("chat-find.png"));
   await input.press("Enter");
   await expect(search.getByRole("status")).toHaveText("2/2");
   await expect(second).toBeInViewport();
@@ -576,9 +569,7 @@ test("comment IDs match case-insensitively only when comments are included", asy
   }
   await chooseScope(panel, "Text only");
   await expect(panel).toContainText("0/0");
-  await page.screenshot({
-    path: test.info().outputPath("comment-id-search.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("comment-id-search.png"));
 });
 
 test("the split PDF routes Find to the editor and the preview owns Find when shown alone", async ({
@@ -594,9 +585,7 @@ test("the split PDF routes Find to the editor and the preview owns Find when sho
   await expect(
     pane.getByRole("button", { name: "Find", exact: true }),
   ).toHaveCount(0);
-  await page.screenshot({
-    path: test.info().outputPath("split-find-button.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("split-find-button.png"));
 
   const left = page.getByTestId("editor-search-panel");
   const right = page.getByTestId("preview-search-panel");
@@ -666,9 +655,7 @@ test("Find moves into panel actions after the editor statistics", async ({
     .click();
   const menu = page.getByRole("menu");
   await expect(menu.locator("[data-editor-statistics-menu]")).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("find-in-panel-actions.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("find-in-panel-actions.png"));
   await menu.getByRole("menuitem", { name: "Find…", exact: true }).click();
   await expect(
     page

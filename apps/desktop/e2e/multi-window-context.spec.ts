@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function stores(page: Page) {
   await page.evaluate(async () => {
@@ -159,9 +160,10 @@ test("included LaTeX files share one root preview while editors and other roots 
   await introClosed;
   expect(preview.isClosed()).toBe(false);
   await expect(preview.locator(".mupdf-text-layer").first()).toBeVisible();
-  await preview.screenshot({
-    path: test.info().outputPath("shared-root-preview.png"),
-  });
+  await saveEvidence(
+    preview,
+    test.info().outputPath("shared-root-preview.png"),
+  );
   const previewClosed = preview.waitForEvent("close");
   await page.evaluate(() => {
     const { doc } = (window as any).panelTest;
@@ -249,7 +251,7 @@ test("PDF excerpts from same-named roots retain distinct identities without sour
     expect(context.selectedText).toBe("Your abstract here.");
   }
   expect(contexts[0].selectionKey).not.toBe(contexts[1].selectionKey);
-  await chat.screenshot({
+  await saveEvidence(chat, {
     path: test.info().outputPath("distinct-pdf-excerpts.png"),
     animations: "disabled",
   });
@@ -310,7 +312,7 @@ for (const source of ["editor", "pdf"] as const) {
     await expect(
       toolbar.getByRole("button", { name: "Send to chat", exact: true }),
     ).toHaveCount(0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath(`${source}-main-selection.png`),
       animations: "disabled",
     });
@@ -344,7 +346,7 @@ for (const source of ["editor", "pdf"] as const) {
       "Highlight",
       "Comment",
     ]);
-    await toolbar.screenshot({
+    await saveEvidence(toolbar, {
       path: test.info().outputPath(`${source}-pop-out-toolbar.png`),
       animations: "disabled",
     });
@@ -385,7 +387,7 @@ for (const source of ["editor", "pdf"] as const) {
       exact: true,
     });
     await otherChoice.hover();
-    await reference.screenshot({
+    await saveEvidence(reference, {
       path: test.info().outputPath(`${source}-send-menu.png`),
       animations: "disabled",
     });
@@ -427,9 +429,7 @@ for (const source of ["editor", "pdf"] as const) {
     });
     await expect(chip(other)).toHaveCount(1);
     await expect(chip(third)).toHaveCount(0);
-    await other.screenshot({
-      path: test.info().outputPath("pinned-context.png"),
-    });
+    await saveEvidence(other, test.info().outputPath("pinned-context.png"));
     await reference.close();
     await mainPopout.close();
     await other.close();
@@ -453,7 +453,7 @@ test("reference editor and PDF windows send pinned selections to the main chat",
   await direct.hover();
   await expect(direct).toContainText("Main & Pop-out");
   await expect(editor.getByRole("menu")).toHaveCount(0);
-  await editor.screenshot({
+  await saveEvidence(editor, {
     path: test.info().outputPath("send-direct.png"),
     animations: "disabled",
   });
@@ -530,9 +530,7 @@ test("reference editor and PDF windows send pinned selections to the main chat",
   await expect(
     pdf.getByRole("button", { name: "Retry", exact: true }),
   ).toBeVisible();
-  await editor.screenshot({
-    path: test.info().outputPath("reference-editor.png"),
-  });
+  await saveEvidence(editor, test.info().outputPath("reference-editor.png"));
   await editor.close();
   await pdf.close();
 });
@@ -578,7 +576,7 @@ test("selection menu tracks open windows, status, and keyboard dismissal", async
   await editor
     .getByRole("button", { name: "Back to selection actions" })
     .hover();
-  await editor.screenshot({
+  await saveEvidence(editor, {
     path: test.info().outputPath("back-row.png"),
     animations: "disabled",
   });
@@ -650,9 +648,7 @@ test("a pinned editor survives source-to-review transitions and applies its shar
   await expect(editor.locator("[data-proposed-changes-panel]")).toHaveCount(0);
   await expect(editor.locator(".cm-content")).toBeVisible();
   expect(editor.isClosed()).toBe(false);
-  await editor.screenshot({
-    path: test.info().outputPath("accepted-editor.png"),
-  });
+  await saveEvidence(editor, test.info().outputPath("accepted-editor.png"));
   await editor.close();
 });
 
@@ -761,9 +757,7 @@ test("accepting one review block in a pop-out updates the shared review baseline
   const remaining = (await summary(page).textContent())!;
   await expect(summary(editor)).toHaveText(remaining);
   await expect(summary(page)).toBeVisible();
-  await editor.screenshot({
-    path: test.info().outputPath("partial-review.png"),
-  });
+  await saveEvidence(editor, test.info().outputPath("partial-review.png"));
   await editor.close();
 });
 

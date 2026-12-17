@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const activity = process.env.SESSION_ACTIVITY ?? "combined";
 for (const extra of process.env.SESSION_ACTIVITY ? [0] : [0, 50]) {
@@ -167,7 +168,7 @@ for (const extra of process.env.SESSION_ACTIVITY ? [0] : [0, 50]) {
       info.outputPath("session.json"),
       JSON.stringify(samples, null, 2),
     );
-    await page.screenshot({ path: info.outputPath("session.png") });
+    await saveEvidence(page, info.outputPath("session.png"));
     if (process.env.SESSION_HEAP) {
       const chunks: string[] = [];
       cdp.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) =>

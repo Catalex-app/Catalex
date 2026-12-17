@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function openExpandAction(page: Page, label: string) {
   await page
@@ -66,9 +67,7 @@ test("window-control separators follow visible right-aligned header content", as
   });
   await expectBalancedSeparator(editorToolbar, editorSummary, true);
   await expectBalancedSeparator(editorToolbar, editorFind);
-  await page.screenshot({
-    path: test.info().outputPath("balanced-header-gaps.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("balanced-header-gaps.png"));
   await editorSummary.click();
   await expectBalancedSeparator(
     editorToolbar,
@@ -107,9 +106,10 @@ test("window-control separators follow visible right-aligned header content", as
       .getByTestId("markdown-editor-toolbar")
       .locator("[data-panel-control-separator]"),
   ).toBeVisible();
-  await toolbar.screenshot({
-    path: test.info().outputPath("preview-controls-alone.png"),
-  });
+  await saveEvidence(
+    toolbar,
+    test.info().outputPath("preview-controls-alone.png"),
+  );
   await page.getByRole("tab", { name: "Preview", exact: true }).click();
   const hideComments = preview.getByRole("button", {
     name: "Hide comments",
@@ -125,9 +125,10 @@ test("window-control separators follow visible right-aligned header content", as
   await expectBalancedSeparator(toolbar, summary, true);
   await expectBalancedSeparator(toolbar, previewFind);
   await expect(separator).toBeVisible();
-  await toolbar.screenshot({
-    path: test.info().outputPath("preview-comment-separator.png"),
-  });
+  await saveEvidence(
+    toolbar,
+    test.info().outputPath("preview-comment-separator.png"),
+  );
   await summary.click();
   await expect(hideComments).toBeVisible();
   await expectBalancedSeparator(toolbar, previewFind);
@@ -379,9 +380,10 @@ test("browser demo opens synchronized editor and PDF pop-outs", async ({
       exact: true,
     }),
   ).toBeInViewport();
-  await editor.screenshot({
-    path: test.info().outputPath("browser-editor-popout.png"),
-  });
+  await saveEvidence(
+    editor,
+    test.info().outputPath("browser-editor-popout.png"),
+  );
   const pdfOpened = page.waitForEvent("popup");
   await page
     .getByRole("button", { name: "More PDF view actions", exact: true })
@@ -402,9 +404,7 @@ test("browser demo opens synchronized editor and PDF pop-outs", async ({
   await expect(
     pdf.getByRole("button", { name: "More PDF view actions", exact: true }),
   ).toBeInViewport();
-  await pdf.screenshot({
-    path: test.info().outputPath("browser-pdf-popout.png"),
-  });
+  await saveEvidence(pdf, test.info().outputPath("browser-pdf-popout.png"));
   await pdf.setViewportSize({ width: 320, height: 720 });
   const pdfActions = pdf.getByRole("button", {
     name: "More PDF view actions",
@@ -419,15 +419,17 @@ test("browser demo opens synchronized editor and PDF pop-outs", async ({
   await expect(
     pdf.getByRole("menuitem", { name: "Fit height", exact: true }),
   ).toBeVisible();
-  await pdf.screenshot({
-    path: test.info().outputPath("browser-pdf-popout-overflow.png"),
-  });
+  await saveEvidence(
+    pdf,
+    test.info().outputPath("browser-pdf-popout-overflow.png"),
+  );
   await pdf.keyboard.press("Escape");
   await pdf.setViewportSize({ width: 1440, height: 900 });
   await expect(pdfActions).toBeDisabled();
-  await page.screenshot({
-    path: test.info().outputPath("browser-popout-controls.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("browser-popout-controls.png"),
+  );
   expect(errors).toEqual([]);
   await editor.close();
   await pdf.close();
@@ -458,9 +460,7 @@ test("ellipsis opens panel actions without expanding and supports keyboard navig
   await expect(
     page.getByRole("menuitem", { name: "Pop out Editor", exact: true }),
   ).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("panel-actions-menu.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("panel-actions-menu.png"));
   await page.keyboard.press("Escape");
   await expect(primary).toBeFocused();
   await primary.press("Enter");
@@ -493,9 +493,7 @@ test("ellipsis opens panel actions without expanding and supports keyboard navig
     expect(rect!.y + rect!.height).toBeLessThanOrEqual(bounds!.y);
     await button.click({ trial: true });
   }
-  await page.screenshot({
-    path: test.info().outputPath("expanded-top-actions.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("expanded-top-actions.png"));
   await restore.focus();
   if (await page.getByRole("tooltip").isVisible()) {
     await page.keyboard.press("Escape");
@@ -528,9 +526,10 @@ test("header separators keep 8px spacing across toolbar widths", async ({
       "data-formatting-collapsed",
       width === 1200 ? "true" : "false",
     );
-    await toolbar.screenshot({
-      path: test.info().outputPath(`fixed-spacing-${width}.png`),
-    });
+    await saveEvidence(
+      toolbar,
+      test.info().outputPath(`fixed-spacing-${width}.png`),
+    );
   }
 });
 
@@ -552,7 +551,7 @@ test.describe("blank headers @core", () => {
       .filter({ hasText: "Double-click to expand" });
     await expect(expandHint).toBeVisible();
     await expect(expandHint).toContainText("Double-click to pop out");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath("panel-header-hint.png"),
       animations: "disabled",
     });
@@ -575,7 +574,7 @@ test.describe("blank headers @core", () => {
       expandedActions.getByRole("button", { name: "Restore Editor" }),
     ).toHaveText("Restore");
     await page.mouse.move(0, 0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath("expanded-panel-labels.png"),
       animations: "disabled",
     });
@@ -617,7 +616,7 @@ test.describe("blank headers @core", () => {
     const pdfSpace = pdfHeader.locator("[data-panel-header-space]");
     await pdfSpace.hover();
     await expect(pdfSpace).toHaveCSS("cursor", "pointer");
-    await page.screenshot({
+    await saveEvidence(page, {
       path: test.info().outputPath("panel-header-pointer.png"),
       animations: "disabled",
     });
@@ -682,7 +681,7 @@ for (const kind of ["latex", "markdown"] as const) {
     const menuStatistics = page.locator("[data-editor-statistics-menu]");
     await expect(menuStatistics).toContainText(words);
     await expect(menuStatistics).toContainText(characters);
-    await page.getByRole("menu").screenshot({
+    await saveEvidence(page.getByRole("menu"), {
       path: testInfo.outputPath(`${kind}-statistics-menu.png`),
       animations: "disabled",
     });

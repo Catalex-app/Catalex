@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const width of [1440, 1024]) {
   test(`Half drawer smoothly follows all workspace view changes at ${width}px`, async ({
@@ -66,9 +67,10 @@ for (const width of [1440, 1024]) {
       await expect(
         modes.getByRole("tab", { name, exact: true }),
       ).toHaveAttribute("aria-selected", "true");
-      await page.screenshot({
-        path: test.info().outputPath(`${name.toLowerCase()}-${width}.png`),
-      });
+      await saveEvidence(
+        page,
+        test.info().outputPath(`${name.toLowerCase()}-${width}.png`),
+      );
     }
   });
 }

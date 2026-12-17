@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("Pi onboarding shares saved path dropdowns and hides them when disabled", async ({
   page,
@@ -77,7 +78,7 @@ test("Pi onboarding shares saved path dropdowns and hides them when disabled", a
     .getByRole("heading", { name: "Agent provider", exact: true })
     .click();
   await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/pi-onboarding-paths.png",
     animations: "disabled",
   });
@@ -97,7 +98,7 @@ test("Pi onboarding shares saved path dropdowns and hides them when disabled", a
       ),
     );
   expect(overflow).toBe(false);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/pi-onboarding-paths-compact.png",
     animations: "disabled",
   });
@@ -146,7 +147,7 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   await expect(
     page.getByRole("status", { name: "Pi verification" }),
   ).toHaveText("Verified · v1.2.0");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-pi-settings.png",
     animations: "disabled",
   });
@@ -176,7 +177,7 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   await expect(page.getByTestId("claude-model-selection")).toContainText(
     "/ max",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-pi-picker.png",
     animations: "disabled",
   });
@@ -289,7 +290,7 @@ test("Pi path dropdowns add, select and remove saved choices", async ({
   await expect(
     page.getByRole("status", { name: "Pi verification" }),
   ).toHaveText("Verified · v1.2.0");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-pi-dropdown-default.png",
     animations: "disabled",
   });
@@ -309,7 +310,7 @@ test("Pi path dropdowns add, select and remove saved choices", async ({
     "/mock/custom bin/pi",
     "Add new",
   ]);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "/tmp/catalex-pi-dropdown-options.png",
     animations: "disabled",
   });

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { saveEvidence } from "./evidence";
 const sidebarScreenshots = resolve("../../output/worker-reports/491");
 
 test("Artisan comments follow text and share the Reviewer comment store", async ({
@@ -81,7 +82,7 @@ test("Artisan comments follow text and share the Reviewer comment store", async 
   const screenshot = async (name: string) => {
     if (!process.env.CATALEX_REVIEWER_ARTISAN_COMMENT_SCREENSHOTS) return;
     await page.mouse.move(5, 5);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: fileURLToPath(
         new URL(
           `../../../output/worker-reports/540-a/${name}.png`,
@@ -401,7 +402,7 @@ for (const theme of ["light", "dark"] as const) {
       sidebar.getByRole("switch", { name: "Show in preview" }),
     ).toHaveCount(0);
     await page.mouse.move(5, 5);
-    await sidebar.screenshot({
+    await saveEvidence(sidebar, {
       path: resolve(sidebarScreenshots, `reviewer-guided-${theme}.png`),
       animations: "disabled",
     });
@@ -417,7 +418,7 @@ for (const theme of ["light", "dark"] as const) {
       page.locator('[data-reviewer-workspace="writing"] .cm-content'),
     ).toContainText("Supporting notes");
     await page.mouse.move(5, 5);
-    await sidebar.screenshot({
+    await saveEvidence(sidebar, {
       path: resolve(sidebarScreenshots, `reviewer-freeform-${theme}.png`),
       animations: "disabled",
     });
@@ -426,7 +427,7 @@ for (const theme of ["light", "dark"] as const) {
     const menu = page.getByRole("menu");
     await row("notes.md").click({ button: "right" });
     await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeEnabled();
-    await menu.screenshot({
+    await saveEvidence(menu, {
       path: resolve(sidebarScreenshots, "reviewer-menu-normal.png"),
       animations: "disabled",
     });
@@ -446,7 +447,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(
         page.getByRole("tooltip", { name: "Under review" }),
       ).toBeVisible();
-      await menu.screenshot({
+      await saveEvidence(menu, {
         path: resolve(sidebarScreenshots, `reviewer-menu-${name}.png`),
         animations: "disabled",
       });
@@ -544,7 +545,7 @@ for (const theme of ["light", "dark"] as const) {
       .poll(() => paint(supplement, "background-color"))
       .toBe(hovered);
     await expect.poll(() => paint(paper, "background-color")).toBe(selected);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: resolve("../../output/worker-reports/508", `files-${theme}.png`),
       animations: "disabled",
     });
@@ -610,7 +611,7 @@ for (const theme of ["light", "dark"] as const) {
         }),
       ).toHaveCount(0);
       await page.mouse.move(5, 5);
-      await project.screenshot({
+      await saveEvidence(project, {
         path: resolve(screenshotDir, `${theme}-${layout.toLowerCase()}.png`),
         animations: "disabled",
       });
@@ -624,7 +625,7 @@ for (const theme of ["light", "dark"] as const) {
       menu.getByRole("menuitem", { name: "Send to chat" }),
     ).toHaveCount(0);
     if (theme === "light") {
-      await menu.screenshot({
+      await saveEvidence(menu, {
         path: resolve(screenshotDir, "file-context-menu.png"),
         animations: "disabled",
       });
@@ -812,7 +813,7 @@ for (const theme of ["light", "dark"] as const) {
         expect(sizes.text.every(({ clipped }) => !clipped)).toBe(true);
       console.log("526-b", JSON.stringify({ theme, name, compact, ...sizes }));
       await page.mouse.move(4, 4);
-      await bar.screenshot({
+      await saveEvidence(bar, {
         path: resolve(
           "../../output/worker-reports/526-b",
           `${theme}-${name}.png`,
@@ -888,7 +889,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(
       titlebar.getByRole("button", { name: "Open in Finder" }),
     ).toBeVisible();
-    await titlebar.screenshot({
+    await saveEvidence(titlebar, {
       path: resolve("../../output/worker-reports/533-a", `guided-${theme}.png`),
       animations: "disabled",
     });
@@ -908,7 +909,7 @@ for (const theme of ["light", "dark"] as const) {
       page.locator('[data-reviewer-workspace="writing"] .cm-gitChangeGutter'),
     ).toBeVisible();
     await page.mouse.move(4, 4);
-    await titlebar.screenshot({
+    await saveEvidence(titlebar, {
       path: resolve(
         "../../output/worker-reports/533-a",
         `freeform-${theme}.png`,
@@ -959,7 +960,7 @@ for (const theme of ["light", "dark"] as const) {
       name: "Finish or abort the merge first",
     });
     await expect(hint).toBeVisible();
-    await page.screenshot({
+    await saveEvidence(page, {
       path: resolve(modeScreenshots, `${theme}-merge.png`),
       clip: { x: 0, y: 0, width: 1440, height: 140 },
       animations: "disabled",
@@ -1392,11 +1393,10 @@ test("A merge started outside Reviewer switches Guided to Freeform and can be ab
   await expect(freeform).toHaveAttribute("aria-selected", "true");
   await expect(guided).toBeDisabled();
   await expect.poll(savedMode).toBe("duet");
-  await page
-    .getByRole("tablist", { name: "Workspace assistant mode" })
-    .screenshot({
-      path: testInfo.outputPath("forced-artisan.png"),
-    });
+  await saveEvidence(
+    page.getByRole("tablist", { name: "Workspace assistant mode" }),
+    testInfo.outputPath("forced-artisan.png"),
+  );
   const calls = await page.evaluateHandle(async () => {
     const path = "/src/renderer/lib/desktop/bridge.ts";
     const { browserHarness } = await import(path);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function state(page: Page) {
   return page.evaluate(async () => {
@@ -96,9 +97,7 @@ for (const scenario of [
     expect(stopped.entries[0].interrupted).toBe(true);
     expect(stopped.discarded).toBe(false);
     expect(stopped.candidate).toEqual(before.candidate);
-    await page.screenshot({
-      path: test.info().outputPath("project-changed.png"),
-    });
+    await saveEvidence(page, test.info().outputPath("project-changed.png"));
     await dialog.getByRole("button", { name: "Got it" }).click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await state(page)).workspace).toBeNull();

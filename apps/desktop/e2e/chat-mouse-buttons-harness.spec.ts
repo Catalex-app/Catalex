@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const mode of ["collapsed", "expanded", "workspace"] as const) {
   test(`${mode} composer preserves selection for non-primary mouse buttons`, async ({
@@ -124,7 +125,7 @@ for (const mode of ["collapsed", "expanded", "workspace"] as const) {
         (element) => (element as HTMLTextAreaElement).selectionStart,
       ),
     ).toBeLessThan(5);
-    await page.screenshot({
+    await saveEvidence(page, {
       animations: "disabled",
       path: test.info().outputPath(`${mode}-composer.png`),
     });

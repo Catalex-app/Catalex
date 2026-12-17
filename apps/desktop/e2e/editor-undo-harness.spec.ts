@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function switchFile(page: Page, file: string) {
   await page.evaluate(async (file) => {
@@ -109,7 +110,7 @@ test("review decisions share undo with typing and survive a file switch", async 
   await expect(accept).toHaveCount(2);
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect(accept).toHaveCount(1);
-  await page.screenshot({ path: test.info().outputPath("review-undo.png") });
+  await saveEvidence(page, test.info().outputPath("review-undo.png"));
   await page.getByRole("button", { name: "Accept All", exact: true }).click();
   await expect(accept).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+z");

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function mouseClick(
   page: Page,
@@ -68,7 +69,7 @@ test("non-primary buttons preserve focus without activating controls or browser 
   await expect(save).toHaveAttribute("data-activations", "1");
   await save.press("Enter");
   await expect(save).toHaveAttribute("data-activations", "2");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("controls.png"),
     animations: "disabled",
   });
@@ -154,7 +155,7 @@ test("middle clicks open project files in background tabs and close file tabs", 
     page.locator('[data-editor-file-tab][data-active="true"]'),
   ).toContainText("README.md");
   await expect(editor).toBeFocused();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("background-tab.png"),
     animations: "disabled",
   });

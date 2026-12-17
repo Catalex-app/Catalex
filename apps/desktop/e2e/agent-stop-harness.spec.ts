@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const provider of ["claude", "codex"] as const) {
   test(`manual Stop ends ${provider} without a paused return on reopening`, async ({
@@ -21,9 +22,7 @@ for (const provider of ["claude", "codex"] as const) {
     await expect(page.getByTestId("provider-calls")).toHaveText(
       `cancel_${provider}_execution (pause-tab)`,
     );
-    await page.screenshot({
-      path: testInfo.outputPath(`${provider}-stopped.png`),
-    });
+    await saveEvidence(page, testInfo.outputPath(`${provider}-stopped.png`));
     await page
       .getByRole("button", { name: "Back to welcome", exact: true })
       .click();
@@ -62,9 +61,10 @@ for (const provider of ["claude", "codex"] as const) {
         exact: true,
       }),
     ).toBeVisible();
-    await page.screenshot({
-      path: testInfo.outputPath(`${provider}-reopened-after-stop.png`),
-    });
+    await saveEvidence(
+      page,
+      testInfo.outputPath(`${provider}-reopened-after-stop.png`),
+    );
   });
 
   test(`closing running ${provider} work restores a paused chat and explicit Continue`, async ({
@@ -94,9 +94,10 @@ for (const provider of ["claude", "codex"] as const) {
         () => (window as any).__agentPauseChatStore.getState().activeTabId,
       ),
     ).toBe("pause-tab");
-    await page.screenshot({
-      path: testInfo.outputPath(`${provider}-paused-on-reopen.png`),
-    });
+    await saveEvidence(
+      page,
+      testInfo.outputPath(`${provider}-paused-on-reopen.png`),
+    );
     await resume.click();
     await expect(page.getByTestId("provider-calls")).toContainText(
       `resume_${provider}_code (native-session)`,

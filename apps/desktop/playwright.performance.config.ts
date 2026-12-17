@@ -4,9 +4,11 @@ import config from "./playwright.config";
 process.env.CATALEX_PERFORMANCE_BUILD = "1";
 export default defineConfig({
   ...config,
+  testIgnore: [],
   testMatch: [
     "comment-typing-performance.spec.ts",
     "comment-session-performance.spec.ts",
+    "offscreen-comments-performance.spec.ts",
   ],
   webServer: {
     command:

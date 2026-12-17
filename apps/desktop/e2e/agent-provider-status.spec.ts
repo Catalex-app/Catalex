@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function emit(page: Page, provider: string, message: unknown) {
   await page.evaluate(
@@ -41,7 +42,7 @@ for (const provider of ["claude", "codex"]) {
     await expect(label).toHaveText("Retrying...");
     await expect(page.getByTestId("pause-status")).toHaveText("working");
     await expect(page.locator("[data-chat-error-composer]")).toHaveCount(0);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: testInfo.outputPath("retry-status.png"),
       animations: "disabled",
     });
@@ -88,7 +89,7 @@ test("full-app preview reuses the expanded and collapsed chat status @core", asy
   await page.getByLabel("Agent status preview").selectOption("retrying");
   await expect(status).toContainText("Retrying...");
   await expect(status).toBeInViewport();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: testInfo.outputPath("full-app-retry.png"),
     animations: "disabled",
   });

@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { saveEvidence } from "./evidence";
 
 async function openStandalonePdf(page: Page) {
   await page.goto("/?debug=comment-workspace&pdf");
@@ -90,7 +91,7 @@ for (const theme of ["modern", "classic"]) {
       );
       const capture = async (state: string) => {
         if (!process.env.CATALEX_REVIEWER_COMMENT_SCREENSHOTS) return;
-        await page.screenshot({
+        await saveEvidence(page, {
           path: fileURLToPath(
             new URL(
               `../../../output/playwright/486/${theme}-${appearance}-${state}.png`,
@@ -691,7 +692,7 @@ test("standalone PDF handles resize a multiline highlight and keep its comment",
     .poll(async () => (await start.boundingBox())!.x)
     .toBeLessThan(initialStart.x - 2);
   expect((await read())[0].pdf).toEqual(original.pdf);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: info.outputPath("standalone-pdf-resize-preview.png"),
     animations: "disabled",
   });
@@ -792,7 +793,7 @@ test("standalone PDF text selection shows overlapping comment badges and preserv
   await expect(excerpt).toHaveCount(1);
   await expect(comment).toHaveCount(1);
   await expect(comment).toContainText(/H-\d+ · paper\.pdf/);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: info.outputPath("pdf-selection-with-comment-badge.png"),
     animations: "disabled",
   });
@@ -893,7 +894,7 @@ test("standalone PDF comments share saved geometry and edits across main and pop
   await page.setViewportSize({ width: 1440, height: 900 });
   await openStandalonePdf(page);
   await addComment(page, "Clarify this PDF passage");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("pdf-file-comment-main.png"),
     animations: "disabled",
   });
@@ -907,7 +908,7 @@ test("standalone PDF comments share saved geometry and edits across main and pop
   const child = await opened;
   await expect(child.locator(".mupdf-text-layer").first()).toBeVisible();
   const childCard = await addComment(child, "Added from the PDF pop-out");
-  await child.screenshot({
+  await saveEvidence(child, {
     path: test.info().outputPath("pdf-file-comment-popout.png"),
     animations: "disabled",
   });
@@ -1022,7 +1023,7 @@ test("standalone PDF comments share saved geometry and edits across main and pop
       })
       .toBeLessThan(2);
   }
-  await page.screenshot({
+  await saveEvidence(page, {
     path: test.info().outputPath("pdf-file-comments-scaled.png"),
     animations: "disabled",
   });

@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { test, expect } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const paused of [false, true]) {
   test(`expanded ${paused ? "paused" : "idle"} tabs require archive confirmation`, async ({
@@ -94,9 +95,7 @@ for (const paused of [false, true]) {
         });
       }, paused);
     }
-    await page.screenshot({
-      path: `/tmp/archive-${paused ? "paused" : "idle"}.png`,
-    });
+    await saveEvidence(page, `/tmp/archive-${paused ? "paused" : "idle"}.png`);
     await tab.hover();
     await tab.click({ button: "right" });
     await page

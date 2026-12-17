@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("typing preserves dirty indicators, file switching, and tab close actions", async ({
   page,
@@ -74,5 +75,5 @@ test("typing preserves dirty indicators, file switching, and tab close actions",
   await expect(
     tabs.getByRole("button", { name: "chapter.tex", exact: true }),
   ).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath("workspace-tabs.png") });
+  await saveEvidence(page, test.info().outputPath("workspace-tabs.png"));
 });

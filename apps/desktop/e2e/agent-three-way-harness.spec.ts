@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import fixtures from "../src/renderer/dev/harnesses/agent-three-way-fixtures.json" with {
   type: "json",
 };
+import { saveEvidence } from "./evidence";
 
 async function state(page: Page) {
   return page.evaluate(async () => {
@@ -67,9 +68,10 @@ for (const version of ["starting", "current", "agent"] as const) {
     expect(after.pending).toEqual(["checklist.md"]);
     expect(after.discarded).toBe(false);
     expect(after.queue).toHaveLength(1);
-    await page.screenshot({
-      path: test.info().outputPath(`${version}-partial-application.png`),
-    });
+    await saveEvidence(
+      page,
+      test.info().outputPath(`${version}-partial-application.png`),
+    );
   });
 }
 
@@ -186,7 +188,7 @@ test("three-way controls retain independent selections and support undo/redo", a
     exact: true,
   });
   await expect(starting).toHaveCount(2);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/agent-three-way-demo.png",
     fullPage: true,
   });
@@ -269,9 +271,10 @@ test("inline three-way acceptance stays applied when the remaining draft is refi
   const chunks = await page.locator(".cm-deletedChunk").allInnerTexts();
   expect(chunks.every((text) => !text.includes("samples"))).toBe(true);
   await expect(page.locator(".cm-editor")).toContainText("Refinement 1");
-  await page.screenshot({
-    path: test.info().outputPath("three-way-inline-after-refinement.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("three-way-inline-after-refinement.png"),
+  );
 });
 
 test("applying a clean file keeps conflicts open and permits agent refinement", async ({
@@ -327,9 +330,10 @@ test("applying a clean file keeps conflicts open and permits agent refinement", 
   await expect(
     page.locator(".cm-editor [data-three-way-ancestor]").first(),
   ).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("refined-conflict-retained.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("refined-conflict-retained.png"),
+  );
 });
 
 test("manual edits during inline conflict review survive Accept All", async ({
@@ -449,7 +453,7 @@ for (const fixture of fixtures) {
         exact: true,
       });
     await expect(starting).toHaveCount(conflicts.length);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/playwright/agent-three-way-${fixture.id}.png`,
       fullPage: true,
     });
@@ -566,7 +570,7 @@ test("gutter and minimap show only present three-way versions and follow undo", 
     "background-image",
     /rgb\(239, 68, 68\)/,
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/agent-three-way-indicators-light.png",
     fullPage: true,
   });
@@ -599,7 +603,7 @@ test("gutter and minimap show only present three-way versions and follow undo", 
   );
   await expect(gutter).toHaveCount(2);
   await page.waitForTimeout(900);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "../../output/playwright/agent-three-way-indicators-dark.png",
     fullPage: true,
   });
@@ -626,9 +630,10 @@ test("disconnected comment toast opens the existing manager with the sidebar sec
   await expect(
     dialog.getByText("old-manuscript.md", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("comment-notification-manager.png"),
-  });
+  await saveEvidence(
+    page,
+    test.info().outputPath("comment-notification-manager.png"),
+  );
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect(

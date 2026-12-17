@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -141,9 +142,7 @@ test("header copy appears on hover or keyboard focus and copies saved, lost and 
   await expect(
     editing.getByRole("button", { name: "Save comment", exact: true }),
   ).toBeEnabled();
-  await page.screenshot({
-    path: "test-results/comment-copy-edit-and-lost.png",
-  });
+  await saveEvidence(page, "test-results/comment-copy-edit-and-lost.png");
 });
 
 test("header copy remains available while saving and recovers from a clipboard failure", async ({

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("sidebar width is capped by the workspace and preserves its project preference", async ({
   page,
@@ -73,9 +74,7 @@ test("sidebar width is capped by the workspace and preserves its project prefere
   await page
     .locator("[data-input-transfer-harness-overlay]")
     .evaluate((el) => el.remove());
-  await page.screenshot({
-    path: test.info().outputPath("project-sidebar-width.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("project-sidebar-width.png"));
 });
 
 test("Home and sidebar controls stay anchored during sidebar motion", async ({
@@ -218,13 +217,13 @@ test("Half and Full share the same pane minimum with a wide saved sidebar", asyn
       }),
     )
     .toBe(true);
-  await page.screenshot({ path: test.info().outputPath("half-800px.png") });
+  await saveEvidence(page, test.info().outputPath("half-800px.png"));
 
   const views = page.getByRole("tablist", { name: "Workspace view mode" });
   await views.getByRole("tab", { name: "Editor", exact: true }).click();
   await expect.poll(panelWidths).toEqual([568]);
   await expect(sidebar).toHaveCSS("width", "200px");
-  await page.screenshot({ path: test.info().outputPath("single-800px.png") });
+  await saveEvidence(page, test.info().outputPath("single-800px.png"));
   await views.getByRole("tab", { name: "Split", exact: true }).click();
   await expect.poll(panelWidths).toEqual([280, 280]);
   await expect(sidebar).toHaveCSS("width", "200px");
@@ -243,7 +242,7 @@ test("Half and Full share the same pane minimum with a wide saved sidebar", asyn
   ).toHaveAttribute("data-composer-transfer-phase", "idle");
   await expect(sidebar).toHaveCSS("width", "200px");
   await expect.poll(panelWidths).toEqual([280, 280]);
-  await page.screenshot({ path: test.info().outputPath("full-800px.png") });
+  await saveEvidence(page, test.info().outputPath("full-800px.png"));
 
   await page.setViewportSize({ width: 1040, height: 700 });
   await expect(sidebar).toHaveCSS("width", "420px");

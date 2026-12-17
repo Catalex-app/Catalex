@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("model descriptions render above the model picker", async ({ page }) => {
   await page.goto("/?debug=agent-pause&provider=claude");
@@ -44,7 +45,7 @@ test("model descriptions render above the model picker", async ({ page }) => {
       });
     })
     .toBe(true);
-  await page.screenshot({ path: "/tmp/vib398-model-tooltip.png" });
+  await saveEvidence(page, "/tmp/vib398-model-tooltip.png");
   await description.evaluate((element) => {
     element.style.width = "";
   });

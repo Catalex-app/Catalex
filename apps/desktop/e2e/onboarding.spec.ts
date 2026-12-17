@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { BrowserHarness } from "../src/renderer/lib/desktop/bridge";
+import { saveEvidence } from "./evidence";
 
 const demo = process.env.CATALEX_ONBOARDING_DEMO_URL ?? "/?onboarding-demo";
 test("fullscreen onboarding persists choices and enters the full app", async ({
@@ -12,7 +13,7 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   await expect(
     page.getByRole("heading", { name: "Welcome to Catalex." }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-welcome.png",
     fullPage: true,
     animations: "disabled",
@@ -21,7 +22,7 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   await page.getByRole("combobox", { name: "Appearance", exact: true }).click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-theme.png",
     fullPage: true,
   });
@@ -31,7 +32,7 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   ).toBeVisible();
   await page.getByRole("button", { name: "Installation folder" }).hover();
   await expect(page.getByRole("tooltip")).toContainText("/Library/TeX/texbin");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-installation.png",
     fullPage: true,
   });
@@ -54,7 +55,7 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   await page.getByRole("option", { name: "Sonnet", exact: true }).click();
   await page.getByRole("combobox", { name: "Thinking level" }).click();
   await page.getByRole("option", { name: "High", exact: true }).click();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-dependencies.png",
     fullPage: true,
   });
@@ -81,7 +82,7 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   await expect(page.getByLabel("Your message", { exact: true })).toHaveValue(
     "One idea at a time.",
   );
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-cat.png",
     fullPage: true,
   });
@@ -91,7 +92,7 @@ test("fullscreen onboarding persists choices and enters the full app", async ({
   await expect(page.getByTestId("onboarding")).toHaveCount(0);
   await page.getByRole("button", { name: "Open sample project" }).click();
   await expect(page.locator(".cm-editor").first()).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-workspace.png",
     fullPage: true,
   });
@@ -120,7 +121,7 @@ test("missing dependencies can be skipped and compact screens remain usable", as
   await expect(
     page.getByRole("combobox", { name: "Preferred engine" }),
   ).toHaveCount(0);
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-missing.png",
     fullPage: true,
   });
@@ -128,7 +129,7 @@ test("missing dependencies can be skipped and compact screens remain usable", as
   await expect(
     page.getByText("Claude CLI not found", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-claude-missing.png",
     fullPage: true,
   });
@@ -145,7 +146,7 @@ test("missing dependencies can be skipped and compact screens remain usable", as
   });
   await continueWithoutAgent.scrollIntoViewIfNeeded();
   await expect(continueWithoutAgent).toHaveAttribute("data-variant", "outline");
-  await page.screenshot({
+  await saveEvidence(page, {
     path: "test-results/onboarding-no-agent-footer.png",
     fullPage: true,
   });
@@ -288,12 +289,12 @@ test("appearance preview follows settings and switches example files", async ({
   await page.getByRole("option", { name: "Med", exact: true }).click();
   await expect(page.locator("html")).toHaveClass(/solar-mode/);
   await page.getByRole("button", { name: "paper.tex", exact: true }).click();
-  await page.screenshot({ path: "test-results/onboarding-preview-light.png" });
+  await saveEvidence(page, "test-results/onboarding-preview-light.png");
   await page.getByRole("combobox", { name: "Appearance", exact: true }).click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();
   // Allow the shared controls' theme transitions to settle for visual inspection.
   await page.waitForTimeout(500);
-  await page.screenshot({ path: "test-results/onboarding-preview-dark.png" });
+  await saveEvidence(page, "test-results/onboarding-preview-dark.png");
 });
 
 test("large screens cap the preview without a breakpoint width jump", async ({
@@ -316,7 +317,7 @@ test("large screens cap the preview without a breakpoint width jump", async ({
   );
   await expect(preview).toHaveCSS("width", "1036px");
   await expect(preview).toHaveCSS("justify-self", "center");
-  await page.screenshot({ path: "test-results/onboarding-large.png" });
+  await saveEvidence(page, "test-results/onboarding-large.png");
   await page.setViewportSize({ width: 1535, height: 900 });
   await expect(preview).toHaveCSS("width", "1035px");
   await page.setViewportSize({ width: 1536, height: 900 });
@@ -363,9 +364,7 @@ test("preview waits for page entry and uses choices made while waiting", async (
       .getAnimations())
       animation.currentTime = 8_000;
   });
-  await page.screenshot({
-    path: "test-results/onboarding-preview-loading.png",
-  });
+  await saveEvidence(page, "test-results/onboarding-preview-loading.png");
   await page
     .getByRole("button", { name: "notes.md", exact: true })
     .click({ force: true });

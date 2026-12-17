@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 test("Codex Fast mode sits between models and effort and stays separate from Claude @core", async ({
   page,
@@ -52,7 +53,7 @@ test("Codex Fast mode sits between models and effort and stays separate from Cla
   const effort = await page.getByText("Effort", { exact: true }).boundingBox();
   expect(fast!.y).toBeGreaterThanOrEqual(models!.y + models!.height);
   expect(fast!.y + fast!.height).toBeLessThanOrEqual(effort!.y);
-  await page.screenshot({ path: testInfo.outputPath("codex-fast-mode.png") });
+  await saveEvidence(page, testInfo.outputPath("codex-fast-mode.png"));
   await providers.getByRole("button", { name: "Claude", exact: true }).click();
   await expect(toggle).toHaveCount(0);
   await expect(page.locator('[aria-label="Fast mode enabled"]')).toHaveCount(0);

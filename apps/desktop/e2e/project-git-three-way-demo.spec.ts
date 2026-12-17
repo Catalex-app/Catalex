@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import fixtures from "../src/renderer/dev/harnesses/agent-three-way-fixtures.json" with {
   type: "json",
 };
+import { saveEvidence } from "./evidence";
 
 const ancestorFill = "color(srgb 0.580392 0.639216 0.721569 / 0.12)";
 // Dark mode uses a stronger band tint so chunks stay distinct on the black editor.
@@ -47,7 +48,7 @@ for (const fixture of fixtures) {
       conflicted: true,
     });
     await page.waitForTimeout(900);
-    await page.screenshot({
+    await saveEvidence(page, {
       path: `../../output/playwright/project-git-${fixture.id}.png`,
       fullPage: true,
     });
@@ -111,9 +112,7 @@ test("project Git demo resolves multiple files independently through review navi
     ).toHaveCSS("color", "rgb(255, 255, 255)");
   }
   await page.mouse.move(0, 0);
-  await page.screenshot({
-    path: test.info().outputPath("git-merge-light.png"),
-  });
+  await saveEvidence(page, test.info().outputPath("git-merge-light.png"));
   await page.evaluate(() => localStorage.setItem("theme", "dark"));
   await page.reload();
   await expect(panel).toBeVisible();
@@ -121,7 +120,7 @@ test("project Git demo resolves multiple files independently through review navi
     "background-color",
     darkAncestorFill,
   );
-  await page.screenshot({ path: test.info().outputPath("git-merge-dark.png") });
+  await saveEvidence(page, test.info().outputPath("git-merge-dark.png"));
   await page.evaluate(() => localStorage.setItem("theme", "light"));
   await page.reload();
   await expect(navigation).toContainText("1/3");

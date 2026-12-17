@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 const names = ["A.md", "B.md", "C.md", "D.md", "E.md", "F.md", "G.md", "H.md"];
 
@@ -69,13 +70,9 @@ test("keeps recent slots stable, evicts the least used file, and persists across
   ).toHaveText(["E.md", "G.md", "H.md"]);
   await expect(page.locator('[data-slot="select-separator"]')).toHaveCount(1);
   await expect(page.getByRole("listbox")).toHaveCSS("opacity", "1");
-  await page.screenshot({
-    path: "../../output/playwright/recent-files-light.png",
-  });
+  await saveEvidence(page, "../../output/playwright/recent-files-light.png");
   await page.evaluate(() => document.documentElement.classList.add("dark"));
-  await page.screenshot({
-    path: "../../output/playwright/recent-files-dark.png",
-  });
+  await saveEvidence(page, "../../output/playwright/recent-files-dark.png");
   // Arrow navigation traverses the recent group and separator into other files.
   await page.keyboard.press("ArrowDown");
   await expect(
@@ -103,9 +100,7 @@ test("keeps recent slots stable, evicts the least used file, and persists across
   await trigger.click();
   await expect(page.getByRole("listbox")).toBeVisible();
   await expect(page.getByRole("listbox")).toHaveCSS("opacity", "1");
-  await page.screenshot({
-    path: "../../output/playwright/recent-files-narrow.png",
-  });
+  await saveEvidence(page, "../../output/playwright/recent-files-narrow.png");
   await page.keyboard.press("Escape");
 
   // A removed file is omitted immediately without leaving a stale option.

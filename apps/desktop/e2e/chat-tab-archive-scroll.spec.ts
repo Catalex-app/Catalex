@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 for (const active of [true, false]) {
   test(`confirms archive in the menu without resizing a short rightmost ${active ? "active" : "inactive"} chat`, async ({
@@ -99,7 +100,7 @@ for (const active of [true, false]) {
     expect(await viewport.evaluate((element) => element.scrollLeft)).toBe(
       initialLeft,
     );
-    await page.screenshot({
+    await saveEvidence(page, {
       path: testInfo.outputPath("archive-menu-confirmation.png"),
       animations: "disabled",
     });

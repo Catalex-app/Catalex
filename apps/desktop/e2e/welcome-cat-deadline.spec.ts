@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveEvidence } from "./evidence";
 
 async function expectOriginalTextScale(
   cat: import("@playwright/test").Locator,
@@ -65,7 +66,7 @@ for (const failure of ["network", "missing-deadline"] as const) {
     const actionBefore = await page
       .getByTestId("welcome-new-project-trigger")
       .boundingBox();
-    await page.screenshot({ path: testInfo.outputPath("before.png") });
+    await saveEvidence(page, testInfo.outputPath("before.png"));
     releaseRequest();
     await expect(cat).toContainText(/CCFDDL\s+unavailable/);
     await expectOriginalTextScale(cat);
@@ -94,7 +95,7 @@ for (const failure of ["network", "missing-deadline"] as const) {
       }
       return { textTop, clipTop };
     });
-    await page.screenshot({ path: testInfo.outputPath("unavailable.png") });
+    await saveEvidence(page, testInfo.outputPath("unavailable.png"));
     await testInfo.attach("geometry", {
       body: JSON.stringify(
         { before, after, actionBefore, actionAfter, clipping },
@@ -168,7 +169,7 @@ for (const failure of ["network", "missing-deadline"] as const) {
           expect(customStyle).toEqual(unavailableStyle);
         }
         if (name === "short-custom") await expectOriginalTextScale(cat);
-        await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+        await saveEvidence(page, testInfo.outputPath(`${name}.png`));
       }
     }
   });
